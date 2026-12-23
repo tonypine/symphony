@@ -565,7 +565,7 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 			last = fake.reports[len(fake.reports)-1]
 		}
 		fake.mu.Unlock()
-		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 {
+		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 && last.Capacity.PlacesByRuns {
 			// 4 CPUs and 8 GB: two slots, one held by the ticket.
 			if last.Capacity.SlotsTotal != 2 || last.Capacity.HostKind != "linux" || last.Capacity.Platform != testPlatform || !reflect.DeepEqual(last.Capacity.RunImages, []string{"run:abc"}) {
 				t.Fatalf("capacity %+v", last.Capacity)

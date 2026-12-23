@@ -238,7 +238,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end
   end
 
-  # The run's stay on its host ends once its `run.finished` is applied, and Symphony decides what
+  # The run's stay on its host ends once its `run.finished` is applied: its host is told, so the place is
+  # free there too (`Dispatcher.run_ended_on_host/1`), and Symphony decides what
   # comes after it (`FinishedRun`) from what the run's spec said, read before the spec is forgotten.
   # A `run.finished` resent after it was applied finishes again what a failure left undone; once its
   # spec is gone there is nothing left to decide.
@@ -250,6 +251,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       %{payload: payload} ->
         spec = with({:error, _reason} <- RunStore.get_run_spec(run_id), do: nil)
         :ok = Dispatcher.finish(run_id)
+        :ok = Dispatcher.run_ended_on_host(spec)
         FinishedRun.start(run_id, spec, payload)
     end
 
@@ -365,7 +367,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   # A run that only saved its ticket's work (`Dispatcher.save_work/3`) ends no run of the ticket: its end is recorded
-  # only when it could not report its save (lost, stopped), as the save that failed.
+  # only when it could not report its save (lost, stopped), as the save that failed. One its host declined for want of
+  # a place is no failed save.
   defp keep(run_id, progress, %{type: "run.finished"} = report) do
     if run_kind(run_id) == "save_work", do: keep_save_end(run_id, progress, report), else: keep_event(run_id, progress, report)
   end
@@ -373,6 +376,9 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp keep(run_id, progress, report), do: keep_event(run_id, progress, report)
 
   defp keep_save_end(_run_id, _progress, %{payload: %{outcome: "passed"}}), do: :ok
+  # A host that had no place for it started nothing: no save failed, and it is asked again when a place is free
+  # (`SymphonyElixir.Infrastructure.HostVmReplace`).
+  defp keep_save_end(_run_id, _progress, %{payload: %{ended_because: "host_full"}}), do: :ok
 
   defp keep_save_end(run_id, progress, %{payload: payload} = report) do
     error = Map.get(payload, :error) || "Its run ended (#{payload[:outcome]}) before it saved the work."

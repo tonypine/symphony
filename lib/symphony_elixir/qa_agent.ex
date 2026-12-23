@@ -128,15 +128,15 @@ defmodule SymphonyElixir.QaAgent do
   @verdict_rules PromptTerms.build!(
                    "lib/symphony_elixir/qa_agent.ex: the verdict rules",
                    """
-                   Start by calling `ticket_items`: it gives the points recorded for this QA pass, if any. Answer
-                   each with `ticket_record` `item.answered` before the verdict, which is refused while one is open.
+                   Start by calling `{{tool:ticket_items}}`: it gives the points recorded for this QA pass, if any. Answer
+                   each with `{{tool:ticket_record}}` `item.answered` before the verdict, which is refused while one is open.
 
-                   Record what you proved on the ticket's history before the verdict, with the `ticket_record`
+                   Record what you proved on the ticket's history before the verdict, with the `{{tool:ticket_record}}`
                    tool: one `evidence` event for each walkthrough step you walked, whose `caption` names the step
                    (its number and a few words), what you saw, and the environment you proved it in (the committed
                    fixtures or the live server, and the appearance and window size when they matter), with the
                    step's logs and other files as the tool's top-level `artifacts` list, beside `type` and
-                   `payload`: never inside `payload`, which refuses a field its type lacks. A picture a `ui_look`
+                   `payload`: never inside `payload`, which refuses a field its type lacks. A picture a `{{tool:ui_look}}`
                    call took is on the ticket's history already (the tool's `recorded` names its event and artifact): never pass it in `artifacts` or record it again;
                    name its path in the verdict step's `evidence`. Its `payload` may also
                    name the step (`step`), its answer as `result` (`status`, `expected`, `actual`, and `measures`)
@@ -145,10 +145,10 @@ defmodule SymphonyElixir.QaAgent do
                    tool's description lists every payload's shape. The Director's timeline shows each step's evidence.
                    Name the same environment on the verdict's step (`environment`: `fixture` for the committed
                    fixtures, `live` for the live server, `host` for the app you drove in the host's sandbox); the QA report shows it beside the step.
-                   The verdict is not an event you record: the `qa_verdict` tool records it, and `ticket_record`
+                   The verdict is not an event you record: the `{{tool:qa_verdict}}` tool records it, and `{{tool:ticket_record}}`
                    refuses one.
 
-                   Your last act is to record the verdict: call the `qa_verdict` tool once with it, then end your
+                   Your last act is to record the verdict: call the `{{tool:qa_verdict}}` tool once with it, then end your
                    turn. The call is the verdict, recorded the moment it arrives, so nothing you write after it
                    counts. If the tool refuses the verdict, it says why: fix it and call the tool again. The verdict
                    has this shape:
@@ -177,7 +177,7 @@ defmodule SymphonyElixir.QaAgent do
                      "needs_person": true | false,
                      "covered_by": "<optional: the identifier of an open ticket that already tracks the missing QA tool>"{{scope_field}}
                    }
-                   `findings` is required for `fail`: one actionable defect per entry. If the `qa_verdict` tool is
+                   `findings` is required for `fail`: one actionable defect per entry. If the `{{tool:qa_verdict}}` tool is
                    not available, your final message must be only this JSON object, with no prose before or after
                    it.
                    """,
@@ -248,7 +248,7 @@ defmodule SymphonyElixir.QaAgent do
     Never stand in for the system under test: the project's own server, API or CLI, and the
     database it stores in, are what the change runs on, and a stub you write of them judges the
     stub, not the PR. Servers the app talks to are parts of the repository's manifest it connects
-    to (`connections`); `ui_start_app` starts them in order. Otherwise use only the fixtures the playbook
+    to (`connections`); `{{tool:ui_start_app}}` starts them in order. Otherwise use only the fixtures the playbook
     names. When one cannot build or start (a missing toolchain, a database that refuses to start),
     mark each step that needs it `blocked` with the error in `details`: that is never a reason to
     write a stub of it.
@@ -329,7 +329,7 @@ defmodule SymphonyElixir.QaAgent do
                    """
 
                    The size and the appearance the app opens in:
-                   - Name both, every time: `ui_start_app` with `window`, and with `appearance` in its `settings`
+                   - Name both, every time: `{{tool:ui_start_app}}` with `window`, and with `appearance` in its `settings`
                      when the app declares one. Neither has a default; a start that names none is refused. Its
                      answer's `window` is the size the window has.
                    {{openings}}
@@ -353,13 +353,13 @@ defmodule SymphonyElixir.QaAgent do
   @page_checks PromptTerms.build!(
                  "lib/symphony_elixir/qa_agent.ex: the page checks",
                  """
-                 - On every page the walkthrough visits, call `ui_app_status`: a hang (a layout loop) or a
+                 - On every page the walkthrough visits, call `{{tool:ui_app_status}}`: a hang (a layout loop) or a
                    crash at this size is a {{status:fail}} naming the page and the window size. To let a page
-                   settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never
+                   settle first (a wide window can collapse seconds after it opens), call `{{tool:ui_wait_for}}`. Never
                    sleep in your shell.
                  - What the app holds is read from the app: the page shown, the selection and the focus with
-                   `ui_read` and `ui_look` (`app_report: true`), the names of elements with `ui_find`, and sizes, gaps
-                   and alignments of elements with `ui_measure`. A picture is for how a thing looks, and names what it
+                   `{{tool:ui_read}}` and `{{tool:ui_look}}` (`app_report: true`), the names of elements with `{{tool:ui_find}}`, and sizes, gaps
+                   and alignments of elements with `{{tool:ui_measure}}`. A picture is for how a thing looks, and names what it
                    shows: `target: "window"`, the app as a user sees it, or `target: "crop"` with its region for
                    a detail. `target: "screen"` is only for what is outside the window (the menu bar, another
                    app). Evidence is a picture of the window or a crop.
@@ -417,8 +417,8 @@ defmodule SymphonyElixir.QaAgent do
                           Nothing on screen to judge:
                           Symphony's QA policy found that this PR changes none of the paths of the playbooks below and
                           the ticket has no `## User walkthrough`, so starting the app is the whole check. Start the app
-                          with `ui_start_app`, check it shows its first window with `ui_look` (`target: "window"`), then `ui_stop_app`. Skip
-                          the design check. Answer `pass` with `"scope": "none"` when `ui_start_app` succeeded and the
+                          with `{{tool:ui_start_app}}`, check it shows its first window with `{{tool:ui_look}}` (`target: "window"`), then `{{tool:ui_stop_app}}`. Skip
+                          the design check. Answer `pass` with `"scope": "none"` when `{{tool:ui_start_app}}` succeeded and the
                           window showed, with a `reason` saying so; `fail` when it did not build or start, with what
                           happened in `findings`.
                           """,
@@ -431,8 +431,8 @@ defmodule SymphonyElixir.QaAgent do
                       Nothing on screen to judge:
                       When neither the diff nor the ticket names a walkthrough step or a screen (no window, page,
                       panel or menu changes, and no step says `Proved by: QA`), there is nothing to judge by sight.
-                      Then start the app with `ui_start_app`, check it shows its first window with `ui_look` (`target: "window"`), then
-                      `ui_stop_app`, and answer `pass` with `"scope": "none"` and a `reason` such as "the change
+                      Then start the app with `{{tool:ui_start_app}}`, check it shows its first window with `{{tool:ui_look}}` (`target: "window"`), then
+                      `{{tool:ui_stop_app}}`, and answer `pass` with `"scope": "none"` and a `reason` such as "the change
                       touches no screen; the app started and showed its window; nothing to judge by sight". Symphony
                       accepts that pass only when the app started; without it it reports the pass `inconclusive`.
                       """,
@@ -477,7 +477,7 @@ defmodule SymphonyElixir.QaAgent do
                )
 
   # An `android_app` pass drives the emulator its adapter booted.
-  @android_device_rule " The emulator is the `android-appium` adapter's: reach it only through the `ui_*` tools."
+  @android_device_rule " The emulator is the `android-appium` adapter's: reach it only through the `{{tool_family:ui_}}` tools."
 
   defp device_rule(job) do
     if Enum.any?(job.playbooks, &(Map.get(&1, :kind) == "android_app")), do: @device_rule <> @android_device_rule, else: @device_rule
@@ -569,7 +569,7 @@ defmodule SymphonyElixir.QaAgent do
     - A run failed (any conclusion other than `success`, `skipped`, `neutral` or `cancelled`): mark
       the criterion `fail`, and in `details` and `findings` name the failing workflow and job (`gh run view <id>
       --json jobs`, or the run's `jobs_url`) with the run URL. A red `#{base_ref}` is a defect.
-      Read the failed job's log with the `github_ci_log` tool (`run_id`, or `job_id`) before you
+      Read the failed job's log with the `{{tool:github_ci_log}}` tool (`run_id`, or `job_id`) before you
       say why it failed, and quote the lines that name the cause (the failing step's last lines and
       its annotations): never guess the cause from the job's name or the diff. Symphony quotes the
       same log in the follow-up it files for the run you name.
@@ -617,7 +617,7 @@ defmodule SymphonyElixir.QaAgent do
   defp evidence_and_process_rules(job) do
     """
     Write every artifact (transcripts, logs, screenshots) under `{{evidence_folder}}/`
-    or under `$TMPDIR`. Attach the files reviewers need with `linear_attach_file` and list the
+    or under `$TMPDIR`. Attach the files reviewers need with `{{tool:linear_attach_file}}` and list the
     returned URLs as evidence.
 
     Stop every process you start before you answer. Where you can, run servers and other
@@ -650,7 +650,7 @@ defmodule SymphonyElixir.QaAgent do
     You are verifying the epic itself, not running a script: the user stories and journeys its
     sub-tickets were meant to deliver, end to end on the merged result, judged with critical
     thinking — what a careful engineer does before closing an epic. Read the epic's plan documents
-    with `linear_get_document` and its plan with `ticket_plan`, and verify against what they define.
+    with `{{tool:linear_get_document}}` and its plan with `{{tool:ticket_plan}}`, and verify against what they define.
     #{epic_journey_text(journey)}
     #{proof_routing(job, journey)}
     #{operator_only_steps()}
@@ -665,7 +665,7 @@ defmodule SymphonyElixir.QaAgent do
     before shipping. Automated end-to-end suites (Playwright and friends) belong to CI: use their
     results as evidence, and walk yourself every step that no named test proves. Where the
     journeys come from the epic plan — this ticket is a sub-ticket —
-    read the parent's plan documents with `linear_get_document` and verify against the journeys
+    read the parent's plan documents with `{{tool:linear_get_document}}` and verify against the journeys
     they define.
     #{journey_text(source, text)}#{plan_scope(journey)}
     #{proof_routing(job, journey)}
@@ -680,7 +680,7 @@ defmodule SymphonyElixir.QaAgent do
     """
 
     This ticket has a plan, and the steps above are its QA checks: judge them and nothing else.
-    Anything else you notice is a `note` you record with `ticket_record`, never a finding and never a
+    Anything else you notice is a `note` you record with `{{tool:ticket_record}}`, never a finding and never a
     reason to fail. Name each step you report after its check, opening with the check's id in
     brackets (`[c2]`): Symphony records a check as proved from the step that passes under its id.
     """
@@ -748,8 +748,8 @@ defmodule SymphonyElixir.QaAgent do
 
   # What a step's evidence names: on a host, the paths the `ui_*` tools answered; here, an upload's
   # URL or a file under the worktree's evidence folder.
-  defp evidence_placeholder(%{on_host: true}), do: "<a path a ui_* tool answered>"
-  defp evidence_placeholder(_job), do: "<linear_attach_file URL or {{evidence_folder}}/ path>"
+  defp evidence_placeholder(%{on_host: true}), do: "<a path a {{tool_family:ui_}} tool answered>"
+  defp evidence_placeholder(_job), do: "<{{tool:linear_attach_file}} URL or {{evidence_folder}}/ path>"
 
   defp unprovable_cases(unprovable) do
     playbooks =
@@ -1010,7 +1010,7 @@ defmodule SymphonyElixir.QaAgent do
     """
 
     Design (judge every screen and UI change against it, in this order):
-    1. The Screens documents and HTML screens: #{owners} documents with `linear_get_document` (without
+    1. The Screens documents and HTML screens: #{owners} documents with `{{tool:linear_get_document}}` (without
        arguments it lists them; the parent's are under `parentDocuments`), and the files below.
     2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout.
     #{design_files_text(Map.get(job, :design_files, []))}
@@ -1039,7 +1039,7 @@ defmodule SymphonyElixir.QaAgent do
                 structural check passes: name in `details` and `findings` what differs from which design,
                 with the screenshot that shows it. A change with no UI deliverable has no `Design check` step.
              3. The other checks of the running app the playbooks ask for (for the Mac app, at its QA target:
-                `ui_app_status` on every page the walkthrough visits, for a hang or a crash). A defect is
+                `{{tool:ui_app_status}}` on every page the walkthrough visits, for a hang or a crash). A defect is
                 content clipped with no way to reach it, or a mechanism (scroll, collapse, resize) that
                 doesn't work. Horizontal scroll or a collapsed pane at a `functional` viewport is not a defect. A finding names the viewport, the
                 screen, the mechanism expected, the actual, and the evidence file.

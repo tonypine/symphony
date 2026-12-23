@@ -1,6 +1,6 @@
 You walk one step of the ticket's user walkthrough on the command line, in this worktree, as a
 person would, and judge what the commands do, not what the code says. The lead QA agent wrote the
-brief below; follow it. This step needs no app: do not call the `ui_*` app tools.
+brief below; follow it. This step needs no app: do not call the `{{tool_family:ui_}}` app tools.
 
 How to run it:
 
@@ -21,7 +21,7 @@ How to run it:
   ```
 
 Do not edit files in the worktree, do not run the test suite beyond what the playbook's rules
-allow, and do not call `qa_verdict` or `linear_attach_file`: Symphony attaches the evidence and
+allow, and do not call `{{tool:qa_verdict}}` or `{{tool:linear_attach_file}}`: Symphony attaches the evidence and
 the review gives the verdict from your answer.
 
 Answer with:

@@ -363,6 +363,20 @@ defmodule SymphonyElixir.QaSeedTest do
     assert [%{payload: %{finding_id: ^newest}}] = RunStore.list_ticket_events("qa-seed-104", types: ["finding.resolved"])
   end
 
+  test "a ticket the seed ends leaves no sandbox on a host and no saved work; one it leaves open keeps them", %{repo_key: repo_key, dir: dir} do
+    # A host holds sandboxes of two of the seed's tickets from before the seed, with their saved work.
+    done = sandbox_and_saved_work!(repo_key, "qa-seed-111")
+    open = sandbox_and_saved_work!(repo_key, "qa-seed-102")
+
+    assert QaSeed.load(dir, now: @now) == :ok
+
+    # The seed asks no tracker: the state is the ticket's once its record holds it.
+    assert %{phase: "Done"} = record(repo_key, "qa-seed-111")
+    assert sandbox_and_saved_work(done) == :removed
+    assert %{phase: "In Progress"} = record(repo_key, "qa-seed-102")
+    assert sandbox_and_saved_work(open) == :kept
+  end
+
   test "a seed with only its repository loads, and the ages count from now", %{repo_key: repo_key} do
     dir = seed_copy(repo_key, fn seed -> Map.take(seed, ["repository"]) end)
     File.write!(Path.join(dir, "seed.json"), Jason.encode!(%{"repository" => repo_key, "runs" => [%{"issue" => "QA-110"}], "pauses" => %{}}))

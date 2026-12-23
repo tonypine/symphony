@@ -25,6 +25,59 @@ variable listed in the partial's `Vars` column explicitly. Because rendering run
 with `strict_variables`, a missing variable fails the prompt build loudly rather
 than rendering blank, and an unknown partial name raises `template_render_error`.
 
+### Naming a Symphony tool
+
+A harness may call Symphony's tools by another name than the one Symphony defines them
+under: Claude Code calls `run_tests` as `mcp__symphony__run_tests`, Codex as `run_tests`. A
+`WORKFLOW.md` body, an instruction file and a partial name a tool with a filter, and the prompt
+prints the name the run's own harness calls:
+
+```liquid
+Run the tests of what you changed with `{{ "run_tests" | tool_name }}`.
+Use the scoped `{{ "github_" | tool_family }}` tools for the pull request.
+```
+
+- `tool_name` takes a tool's name, as Symphony defines it: a Claude run reads `mcp__symphony__run_tests`, a Codex run
+  `run_tests`.
+- `tool_family` takes the start the names of a family share (`github_`): a Claude run reads
+  `mcp__symphony__github_*`, a Codex run `github_*`.
+
+The filters work inside a partial too, with nothing passed to it. A filter takes a quoted name
+(`"run_tests"` or `'run_tests'`): the load reads each instruction file as the Liquid it is, and
+refuses one whose filter is given a name that is no tool of Symphony's, or anything but a quoted
+name (a variable, another filter's output), naming the file (`043-tests.md names \`run_tsts\`,
+which is no tool of Symphony's`). The same mistake in a `WORKFLOW.md` body or a partial raises
+`template_render_error` with its line. A harness's own tools (`Bash`, `Read`) and shell commands
+are not Symphony's: write them as they are.
+
+A file that writes a tool's name with no filter keeps working as before: the name is printed as
+written, for every harness, so a Claude run reads a name it cannot call. The load does not refuse
+it: it logs a warning that names each tool an instruction file writes in backticks with no filter,
+by file and line (`Workflow instructions name Symphony tools without the tool_name filter ...
+names=043-tests.md:12 run_tests`). `symphony workflow preview --agent claude` and `--agent codex`
+show the prompt each harness's run reads.
+
+What a tool itself tells the agent follows the same rule. A tool's description and its answer
+(a refusal that says which tool to call next, a usage example) name a tool by its marker in
+Symphony's code, and the session that serves the tool fills it as its harness calls it: Symphony's
+MCP server for Claude Code and OpenCode sessions and for a host's runner, the dynamic-tool reply
+for Codex. So does a machine step's output that the next turn reads (the plan's checks, the
+end-to-end tests), and the `pull` skill Symphony writes into each run. A text kept on the ticket
+for a person and for runs of any harness (a check's fault, a QA finding) names no tool.
+
+OpenCode is given Symphony's tools through the same MCP server. The name its agent calls them by
+is not established from a live session yet, so an OpenCode run's prompt prints the names as
+Symphony defines them.
+
+A QA playbook and a QA step's prompt (`phases.qa.playbooks.<kind>`) are not Liquid templates:
+they name a tool with a marker, `{{tool:ui_look}}`, and a family with `{{tool_family:ui_}}`,
+which the pass's session reads as its harness calls them (`mcp__symphony__ui_look`,
+`mcp__symphony__ui_*` on Claude Code). Symphony's own QA prompts and the Conductor's are written
+this way, and one of them that names no tool of Symphony's does not build. In a repository's own
+playbook a name with no marker, or a marker of no tool, is printed as written. A QA pass sent to a
+host leaves the Mac with its tools named for the harness of the run's agent; only its evidence
+folder stays a marker (`{{evidence_folder}}`), which the runner fills.
+
 This catalog is a menu, not a checklist: a repo renders only the blocks it wants.
 Some partials are intentionally left unrendered by a given repo — for example,
 symphony's own `WORKFLOW.md` authors a richer, repo-specific version of

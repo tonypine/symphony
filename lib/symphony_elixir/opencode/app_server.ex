@@ -46,7 +46,7 @@ defmodule SymphonyElixir.Opencode.AppServer do
 
     with :ok <- check_local(Keyword.get(opts, :worker_host)),
          {:ok, workspace} <- validate_workspace_cwd(workspace, settings),
-         {:ok, mcp_session} <- ToolSession.start(workspace, nil, opts) do
+         {:ok, mcp_session} <- ToolSession.start(workspace, nil, @harness, opts) do
       case prepare(workspace, settings, mcp_session, opts) do
         {:ok, session} ->
           {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{})})}
@@ -254,7 +254,7 @@ defmodule SymphonyElixir.Opencode.AppServer do
       |> AgentMcp.declared_servers(@harness)
       |> Map.new(fn {name, server} -> {name, mcp_server(AgentMcp.claude_server_config(server))} end)
 
-    %{"$schema" => "https://opencode.ai/config.json", "mcp" => %{"servers" => Map.put(declared, "symphony", mcp_server(symphony))}}
+    %{"$schema" => "https://opencode.ai/config.json", "mcp" => %{"servers" => Map.put(declared, McpServer.server_name(), mcp_server(symphony))}}
     |> Map.merge(small_model(run_profile))
   end
 

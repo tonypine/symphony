@@ -40,6 +40,7 @@ jobs:
       smoke: ${{ steps.groups.outputs.smoke }}
       installer: ${{ steps.groups.outputs.installer }}
       e2e: ${{ steps.groups.outputs.e2e }}
+      places: ${{ steps.groups.outputs.places }}
 
     steps:
       - name: Checkout
@@ -86,6 +87,7 @@ jobs:
       smoke: ${{ needs.changes.outputs.smoke == 'true' }}
       installer: ${{ needs.changes.outputs.installer == 'true' }}
       e2e: ${{ needs.changes.outputs.e2e == 'true' }}
+      places: ${{ needs.changes.outputs.places == 'true' }}
 
   # The required check. It passes when no group was needed or the checks passed, and fails when
   # choosing the groups or a check failed. It does not run when the run is cancelled (a newer push

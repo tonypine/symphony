@@ -5,7 +5,8 @@ name: macos-checks
 # that need no Mac in a third, on Linux. The VM runs two runners (ci-macos, ci-macos-2), so the two
 # Mac jobs run at once, one on each:
 #   macos checks (app)    the app's release build and what runs on it: the release smoke test, the
-#                       update test, the install script, and the scripts' tests that need a Mac.
+#                       update test, the install script, the app's end-to-end tests and its places, and the
+#                       scripts' tests that need a Mac.
 #   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA
 #                       appearance library.
 #   macos checks (scripts) on ubuntu-latest: the Xcode selection script, the shared test helpers and the
@@ -74,6 +75,10 @@ on:
         description: The app's end-to-end tests, XCUITests that drive its window.
         type: boolean
         default: false
+      places:
+        description: The app's named places the change reaches, each opened and proved on the screen (scripts/ci/mac-app-places.sh says which).
+        type: boolean
+        default: false
 
     outputs:
       tested-build-sha256:
@@ -127,6 +132,10 @@ jobs:
           sh scripts/ci/macos-host-remote-login-test.sh
           python3 -I scripts/ci/host-e2e/scripted_model_test.py
 
+      - name: Test the choice of the app's places
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: sh scripts/ci/mac-app-places-test.sh
+
       # scripts/ci/desktop-step.sh, and that each step that runs through it names the variables it reads.
       - name: Test the desktop steps
         if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
@@ -139,12 +148,12 @@ jobs:
   # The app's executable and everything that runs on it or on the Symphony release.
   app:
     name: macos checks (app)
-    if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.helpers }}
+    if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.places || inputs.helpers }}
     # The app targets macOS 26 (DD3): its tests run only on 26 or later, built with the Xcode pinned
     # in .xcode-version, which the runner has beside the image's own.
     runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     # Room for the desktop steps to wait for the other runner's.
-    timeout-minutes: 115
+    timeout-minutes: 150
     outputs:
       tested-build-sha256: ${{ steps.tested-build.outputs.sha256 }}
     env:
@@ -155,6 +164,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # What the change reaches is read from its base, or on main from the last published release (scripts/ci/mac-app-places.sh).
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
 
       - name: Select the pinned Xcode
@@ -167,7 +178,7 @@ jobs:
         run: |
           # Only the tools the job names: all of Homebrew's bin would put its Python ahead of Xcode's.
           tools="$RUNNER_TEMP/tools"; rm -rf "$tools"; mkdir -p "$tools"
-          for tool in mise minisign shellcheck jq socat; do ln -s "/opt/homebrew/bin/$tool" "$tools/$tool"; done
+          for tool in mise minisign shellcheck jq socat gh; do ln -s "/opt/homebrew/bin/$tool" "$tools/$tool"; done
           echo "$tools" >> "$GITHUB_PATH"
           export PATH="$tools:$PATH"
           mise trust -q && mise install -q
@@ -349,6 +360,71 @@ jobs:
           path: ${{ runner.temp }}/e2e-tests.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+      # The app's named places (.symphony/manifest.yml, `ui.macos.places`): the pages, tickets and sheets a QA pass is put
+      # on. Compiled here, as the check runs it, so the desktop is held for the check alone.
+      - name: Read the app's places the change reaches
+        id: places
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.places }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIX_ENV: test
+        run: |
+          mix local.hex --if-missing --force && mix local.rebar --if-missing --force && mix deps.get
+          time mix compile
+          places="$(sh scripts/ci/mac-app-places.sh)"
+          echo "places=$places" | tee -a "$GITHUB_OUTPUT"
+
+      # The app is driven through the macOS UI adapter, as QA drives it: packed as a host runs it. The app around the
+      # store's executable, which the build above filed.
+      - name: Prepare what opens the app's places
+        id: places-pieces
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && steps.places.outputs.places != '' }}
+        run: |
+          mise install -q node@22
+          export PATH="$(mise where node@22)/bin:$PATH"
+          echo "$(mise where node@22)/bin" >> "$GITHUB_PATH"
+          sh scripts/ci/mac-ui-adapter.sh check
+          sh scripts/ci/mac-ui-adapter.sh pack "$RUNNER_TEMP/adapters"
+          only=""; if [ "$CLEAN" = true ]; then only="--clean"; fi
+          executable="$RUNNER_TEMP/places-pieces/SymphonyBar"; rm -rf "$RUNNER_TEMP/places-pieces"
+          bash scripts/ci/build-store.sh app "$executable" $only
+          time make -C macos qa-app PREBUILT_EXECUTABLE="$executable"
+
+      # Each place opened from another one and proved on the screen, as a QA walk step's app is put on it. It names each
+      # that failed and why.
+      - name: Open the app's places
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && steps.places-pieces.outcome == 'success' }}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 20 --env TMPDIR --env PLACES --env CLEAN --env SYMPHONY_CI_REF -- bash -e {0}
+        timeout-minutes: 40
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PLACES: ${{ steps.places.outputs.places }}
+        run: |
+          [ "$PLACES" = all ] && set -- || set -- --places "$PLACES"
+          mix ui_places.check macos-appium --product mac-app --adapters-directory "$RUNNER_TEMP/adapters" "$@"
+
+      # What a failed or cancelled check left of the adapter's (one killed before its stop). Before the evidence upload,
+      # which keeps the records it is read from. The app's own server is stopped by the next start.
+      - name: Remove what opening the places left
+        if: ${{ always() && steps.places-pieces.outcome == 'success' }}
+        run: |
+          set -- "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+          if [ -d "$1" ]; then node "$RUNNER_TEMP/adapters/macos-appium/bin/leftovers.mjs" --remove "$@"; fi
+
+      - name: Upload the places' evidence
+        if: ${{ failure() && steps.places-pieces.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: places-evidence
+          path: ${{ runner.temp }}/ui-conformance-macos-appium-*/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Read-only as a host's, which the runner could not clean from its temp folder.
+      - name: Remove the packed adapter
+        if: ${{ always() && inputs.places }}
+        run: sh scripts/ci/mac-ui-adapter.sh remove "$RUNNER_TEMP/adapters"
 
       # The test runs the app, signs with a throwaway identity on the keychain search list and
       # trusts it, and its XCUITests click the app's menu and alerts, so it holds the desktop.

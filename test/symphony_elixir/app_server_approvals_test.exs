@@ -243,6 +243,12 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
                end
              end)
 
+      # A description names another tool as Codex's agent calls it: its source name, never a marker.
+      thread_start = lines |> Enum.filter(&String.starts_with?(&1, "JSON:")) |> Enum.map(&(&1 |> String.trim_leading("JSON:") |> Jason.decode!())) |> Enum.find(&(&1["id"] == 2))
+      listed = get_in(thread_start, ["params", "dynamicTools"])
+      assert Enum.find(listed, &(&1["name"] == "run_tests"))["description"] =~ "single `tests` by the name `list_tests` gives them"
+      refute Jason.encode!(listed) =~ "{{tool"
+
       assert Enum.any?(lines, fn line ->
                if String.starts_with?(line, "JSON:") do
                  payload =
@@ -1732,7 +1738,8 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
           "contentItems" => [
             %{
               "type" => "inputText",
-              "text" => ~s({"data":{"viewer":{"id":"usr_123"}}})
+              # An answer names the tool to call next by its marker.
+              "text" => ~s({"data":{"viewer":{"id":"usr_123"}},"next":"Call {{tool:linear_update_state}}."})
             }
           ]
         }
@@ -1753,10 +1760,11 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
                    |> String.trim_leading("JSON:")
                    |> Jason.decode!()
 
+                 # Codex's agent reads the tool by the name it calls it: the source name.
                  payload["id"] == 102 and
                    get_in(payload, ["result", "success"]) == true and
-                   get_in(payload, ["result", "output"]) ==
-                     ~s({"data":{"viewer":{"id":"usr_123"}}})
+                   get_in(payload, ["result", "output"]) == ~s({"data":{"viewer":{"id":"usr_123"}},"next":"Call linear_update_state."}) and
+                   get_in(payload, ["result", "contentItems"]) == [%{"type" => "inputText", "text" => ~s({"data":{"viewer":{"id":"usr_123"}},"next":"Call linear_update_state."})}]
                else
                  false
                end

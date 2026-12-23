@@ -192,7 +192,7 @@ defmodule SymphonyElixir.Runner.MissingRuntimes do
   @spec undeclared_message([String.t()]) :: String.t()
   def undeclared_message(runtimes) do
     "This run has #{Enum.join(runtimes, ", ")}, which the repository's manifest does not declare (Symphony installed it for a program a command needed, " <>
-      "or runtime_add did). Declare it under toolchain.runtimes in .symphony/manifest.yml in this change, so the next run has it from its start."
+      "or {{tool:runtime_add}} did). Declare it under toolchain.runtimes in .symphony/manifest.yml in this change, so the next run has it from its start."
   end
 
   defp install_missing(command, directory, env, run, options, deadline) do

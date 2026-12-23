@@ -49,14 +49,14 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
   @host_section """
   ## This pass runs on a host
 
-  This pass runs in a sandbox on a host. Drive the products through the `ui_*` tools
-  (`ui_start_app` starts a product's app environment and its UI adapter, and answers the platform,
-  the adapter and the app's named places; `ui_open` opens a place; `ui_look`, `ui_find`,
-  `ui_click`, `ui_type` and the rest act on it). A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
+  This pass runs in a sandbox on a host. Drive the products through the `{{tool_family:ui_}}` tools
+  (`{{tool:ui_start_app}}` starts a product's app environment and its UI adapter, and answers the platform,
+  the adapter and the app's named places; `{{tool:ui_open}}` opens a place; `{{tool:ui_look}}`, `{{tool:ui_find}}`,
+  `{{tool:ui_click}}`, `{{tool:ui_type}}` and the rest act on it). A tool that answers `gap` is a tool the adapter does not offer: it is reported with the pass
   and is never a finding. A tool that answers `environment_fault` names what the host lacks: block
   on it, naming it. The pictures and reports the tools keep are the pass's evidence: name their
   paths, as the tools answered them, in each step's `evidence`. Name `host` as each step's `environment`
-  (the app you drove in this host's sandbox), never `fixture` or `live`. End the pass with one `qa_verdict` call.
+  (the app you drove in this host's sandbox), never `fixture` or `live`. End the pass with one `{{tool:qa_verdict}}` call.
   """
 
   @doc """

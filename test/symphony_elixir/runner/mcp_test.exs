@@ -52,7 +52,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     start_supervised!({McpServer, name: context.server})
 
     options = Mcp.session_options(@spec_map, "code", run_api: forwarding.run_api, report_buffer: forwarding.report_buffer)
-    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
     try do
@@ -86,7 +86,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     options = Mcp.session_options(spec, "qa", run_api: forwarding.run_api, report_buffer: forwarding.report_buffer)
     assert options[:tool_scope] == :qa
     assert Mcp.session_options(@spec_map, "code")[:tool_scope] == nil
-    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
     try do
@@ -132,7 +132,7 @@ defmodule SymphonyElixir.Runner.McpTest do
 
     options = Mcp.session_options(@spec_map, "code", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions])
     assert Enum.map(options[:runner_tools].specs, & &1["name"]) == ["runtime_add", "services", "start_service"] ++ UiTools.tool_names()
-    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
     try do
@@ -171,7 +171,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     {:ok, pass} = UiSessions.start_link([manifest: manifest, open_session: open_session] ++ folders)
 
     options = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: pass])
-    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
     answer = fn id, tool, arguments ->
@@ -186,7 +186,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert {true, text} = answer.(3, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => true})
       assert Jason.decode!(text)["error"]["detail"] =~ "`look` is true, which is not what a picture can show."
       assert {true, text} = answer.(4, "ui_wait_for", %{"seconds" => "10", "page" => "overview"})
-      assert Jason.decode!(text)["error"]["detail"] =~ "ui_wait_for takes no `page`, `seconds`. ui_wait_for takes at least one of"
+      assert Jason.decode!(text)["error"]["detail"] =~ "mcp__symphony__ui_wait_for takes no `page`, `seconds`. mcp__symphony__ui_wait_for takes at least one of"
       assert {false, text} = answer.(5, "ui_look", %{"target" => "window"})
       assert %{"picture" => _picture, "frame" => %{"width" => 1280}} = Jason.decode!(text)
     after
@@ -256,7 +256,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     forwarding = start_client(%{context | client: :"#{context.client}_2"}, tool_result("not json"))
     %{call: call} = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions.()])[:runner_tools]
     assert %{"success" => false, "output" => output} = call.("qa_verdict", %{"verdict" => "pass"})
-    assert Jason.decode!(output)["error"]["detail"] =~ "could not say whether this run's items are answered. Call qa_verdict again."
+    assert Jason.decode!(output)["error"]["detail"] =~ "could not say whether this run's items are answered. Call {{tool:qa_verdict}} again."
   end
 
   test "run_tests and run_checks run their commands with the manifest's runtimes and the agent's environment, as the machine steps do", context do
@@ -285,7 +285,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     options = Mcp.session_options(spec, "code", report_buffer: context.buffer, workspace: context.workspace, run_command: run_command, added_runtimes: fn -> %{} end)
 
     assert options[:test_command_runner] == options[:checks_command_runner]
-    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
     try do
@@ -348,7 +348,7 @@ defmodule SymphonyElixir.Runner.McpTest do
         install_runtime: install
       )
 
-    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
     socket = connect!(session)
 
     try do
@@ -406,7 +406,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       # No runtime added during a run: the machine's own record (a sandbox's home) is not this test's.
       options = [report_buffer: context.buffer, workspace: context.workspace, run_command: run_command, added_runtimes: fn -> %{} end] ++ session_options
       options = Mcp.session_options(spec, "code", options) ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"]
-      {:ok, session} = ToolSession.start(context.workspace, nil, options)
+      {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options)
       socket = connect!(session)
 
       try do
@@ -491,6 +491,12 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Mcp.session_options(Map.put(@spec_map, "agent", agent), "code")[:run_profile] == %{model: "claude-test-model", effort: "high"}
     assert Mcp.session_options(Map.put(@spec_map, "agent", %{agent | "effort" => nil}), "code")[:run_profile] == %{model: "claude-test-model"}
     assert Mcp.session_options(@spec_map, "code")[:run_profile] == %{}
+  end
+
+  test "the run's agent is on the harness the spec names, else on Claude Code, the one the runner starts" do
+    assert Mcp.agent_harness(@spec_map) == "claude"
+    assert Mcp.agent_harness(Map.put(@spec_map, "agent", %{"harness" => "codex"})) == "codex"
+    assert Mcp.agent_harness(Map.put(@spec_map, "agent", %{"model" => "big"})) == "claude"
   end
 
   test "the harness settings carry the endpoint the spec's agent names as Anthropic's" do

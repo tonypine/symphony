@@ -41,16 +41,19 @@ asked to land a PR outside Symphony.
 ## When `gh` is unavailable
 
 Symphony denies raw `gh` to some harnesses (notably Claude). In that case, use
-the scoped Symphony tools in place of every `gh` command below:
+the scoped Symphony GitHub tools in place of every `gh` command below. Your tool
+list holds them, each named for what it does, and the run's prompt names the
+ones its steps use:
 
-- PR state and mergeability: `github_get_pull_request`.
-- Checks and failure logs: `github_get_pr_checks`, `github_get_failed_run_log`.
-- Review feedback: `github_list_pr_comments`, `github_list_pr_review_comments`,
-  `github_list_pr_reviews`, `github_reply_to_review_comment`.
-- Publishing fixes: `github_push_branch`.
-- Merging: `github_merge_pull_request`. It squash-merges with the PR title and
-  body, and refuses unless the issue is in `Merging` and no check is failing
-  or pending. When it reports pending checks, wait and call it again.
+- PR state and mergeability: the tool that gets the pull request.
+- Checks and failure logs: the tool that gets the PR's checks, and the one that
+  gets a failed run's log.
+- Review feedback: the tools that list the PR's comments, its review comments
+  and its reviews, and the one that replies to a review comment.
+- Publishing fixes: the tool that pushes the branch.
+- Merging: the tool that merges the pull request. It squash-merges with the PR
+  title and body, and refuses unless the issue is in `Merging` and no check is
+  failing or pending. When it reports pending checks, wait and call it again.
 
 Skip `land_watch.py`; it shells out to `gh`.
 

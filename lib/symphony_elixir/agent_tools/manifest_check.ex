@@ -52,7 +52,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "description" =>
         "Check the workspace's repository manifest (#{@manifest_path}) as Symphony reads it, or read the manifest's format. " <>
           "With no argument: whether Symphony accepts the file as it is on disk, the errors with the place of each, and what Symphony derives from it " <>
-          "(the toolchain, the commands of each step, what run_checks and run_tests pick from, the map's parts, connections and scenarios, the products and their services). " <>
+          "(the toolchain, the commands of each step, what {{tool:run_checks}} and {{tool:run_tests}} pick from, the map's parts, connections and scenarios, the products and their services). " <>
           "`show: \"format\"` returns the format's reference, `show: \"schema\"` its JSON schema. It changes nothing and has no call limit.",
       "inputSchema" => %{
         "type" => "object",
@@ -73,7 +73,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
   def run(context, args) do
     case Map.get(args, "show", "check") do
       "check" -> check(context)
-      "format" -> {:ok, %{"format" => @reference, "schema_note" => "The JSON schema the loader validates against: manifest_check with show: \"schema\"."}}
+      "format" -> {:ok, %{"format" => @reference, "schema_note" => "The JSON schema the loader validates against: {{tool:manifest_check}} with show: \"schema\"."}}
       "schema" -> {:ok, %{"schema" => Schema.document(7)}}
       other -> refusal("invalid_show", "#{inspect(other)} is not one of #{Enum.join(@shows, ", ")}.")
     end
@@ -106,7 +106,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
         {:ok, workspace}
 
       {:error, {:ssh_worker, worker_host}} ->
-        refusal("unsupported_for_ssh_worker", "manifest_check reads a local workspace; this run's is on #{worker_host}. `show: \"format\"` and `show: \"schema\"` need none.")
+        refusal("unsupported_for_ssh_worker", "{{tool:manifest_check}} reads a local workspace; this run's is on #{worker_host}. `show: \"format\"` and `show: \"schema\"` need none.")
 
       {:error, :no_workspace} ->
         refusal("no_workspace", "This session has no workspace to read #{@manifest_path} from. `show: \"format\"` and `show: \"schema\"` need none.")
@@ -132,7 +132,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "accepted" => false,
       "path" => @manifest_path,
       "errors" => errors,
-      "next" => "Fix each error at its place and call manifest_check again. The format: manifest_check with show: \"format\"."
+      "next" => "Fix each error at its place and call {{tool:manifest_check}} again. The format: {{tool:manifest_check}} with show: \"format\"."
     }
   end
 
@@ -150,7 +150,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     %{
       "by_this_run" => false,
       "note" =>
-        "This run's steps, run_checks and run_tests use the manifest the run started with, which differs from the workspace's. " <>
+        "This run's steps, {{tool:run_checks}} and {{tool:run_tests}} use the manifest the run started with, which differs from the workspace's. " <>
           "The workspace's takes effect for the runs that start after it is on the base branch."
     }
   end

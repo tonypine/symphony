@@ -28,6 +28,11 @@ defmodule SymphonyElixir.ChecksHoldTest do
     assert refused(ctx.issue_id, "run-1") == :retry
     assert [%{run_id: "run-1", payload: %{text: text}}] = notes(ctx.issue_id)
     assert text =~ "- [c1] The export matches. (test)"
+    # The note stays on the ticket, for a person and for runs of any harness: it names each tool as
+    # Symphony defines it, never as one harness calls it, and holds no marker.
+    assert text =~ "record it (`linear_record_walkthrough_proofs` with the check's id as `step`"
+    refute text =~ "mcp__"
+    refute text =~ "{{tool"
     assert refused(ctx.issue_id, "run-1", "sha-2") == :retry
     assert length(notes(ctx.issue_id)) == 2
   end
@@ -106,5 +111,24 @@ defmodule SymphonyElixir.ChecksHoldTest do
     assert log =~ "Could not waive check c9"
     assert TicketChecks.open(ctx.issue_id) == []
     assert [%{state: :waived, waived: %{reason: ^reason}}, %{state: :waived}] = TicketChecks.list(ctx.issue_id)
+  end
+
+  test "a pull request merged with checks still open asks whether to waive them and close the ticket, or cancel it", ctx do
+    checks = TicketChecks.open(ctx.issue_id)
+    asked = ChecksHold.merged_question("HOLD-1", "PR #12", checks)
+
+    assert asked.title == "HOLD-1: merged with checks of its plan still open"
+    assert asked.question == "PR #12 of HOLD-1 merged, but these checks of its plan are still not proved: [c1] The export matches. (test); [c2] A file. (test). Should Symphony close HOLD-1?"
+    assert asked.why =~ "PR #12 merged without Symphony, so nothing proved these checks first."
+    assert asked.if_unanswered == "HOLD-1 stays out of Done and nobody works on it."
+
+    reason = "The person waived it: the pull request merged before it was proved."
+    assert [waive_and_close, cancel] = asked.options
+    assert %{label: "Waive them and close it", recommended: true, move: waive} = waive_and_close
+    assert %{label: "Cancel the ticket", recommended: false, move: %{to: "Canceled"}} = cancel
+    assert waive == %{to: "Done", waive: [%{check_id: "c1", reason: reason}, %{check_id: "c2", reason: reason}]}
+
+    # A pull request Symphony cannot name is still asked about.
+    assert ChecksHold.merged_question("HOLD-1", nil, checks).question =~ "The pull request of HOLD-1 merged, but these checks"
   end
 end

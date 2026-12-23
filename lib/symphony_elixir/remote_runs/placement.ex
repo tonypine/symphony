@@ -4,11 +4,21 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   Placement is sticky: the host the ticket's last run was dispatched to (its last `run.dispatched`
   event) comes first while it is still enrolled and takes runs of the kind, since the ticket's
-  sandbox lives there and already holds its slot. A sandbox removed since (a `run.removed` after
-  that `run.dispatched`: the ticket ended or started over) holds nothing there any more, so the
-  ticket is placed afresh like any other: on the enrolled host of the kind with the most free slots,
-  the oldest first on a tie. A run with a sandbox of its own (a pull request's run, whose sandbox is
-  made for it and removed at its end) has no host to go back to, and is placed afresh too.
+  sandbox lives there. The sandbox is a folder and holds no place, so the run goes back only while
+  that host has a free place for it, the ticket's own aside (`Places.free_for/3`). When it has none,
+  the run goes to another host of the same system only if the work Symphony keeps saved for that
+  system (`SymphonyElixir.RemoteRuns.SavedWork`: the other host puts it back) is the save of the
+  latest run that went into that sandbox (`runs_on/2`). Otherwise the sandbox holds work no save
+  has, and the run waits for a place on that host, which the refusal names (`{:last_host_full,
+  name}`): a save older than the sandbox is never what a run goes on from. A full host that no longer
+  lists the sandbox, in a report that came after the last run there ended, holds nothing to wait for:
+  the ticket is placed like one with no sandbox. A host whose agent counts each sandbox as a place
+  held (no `places_by_runs` in its report) takes the run back into the sandbox it lists however full
+  it is, since that folder is the ticket's place there. A sandbox removed since
+  (a `run.removed` that names that run: the ticket ended or started over) is nowhere any more, so
+  the ticket is placed afresh like any other: on the enrolled host of the kind with the most free
+  slots, the oldest first on a tie. A run with a sandbox of its own (a pull request's run, whose
+  sandbox is made for it and removed at its end) has no host to go back to, and is placed afresh too.
 
   A host takes runs of the kind its agent last reported (`last_report["capacity"]["host_kind"]`,
   `linux` or `macos`) while it reports: a host whose last report is older than three minutes (six
@@ -26,6 +36,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
   @silent_after_seconds 180
+  # The events that say which runs went into a ticket's sandbox on a host (`runs_on/2`).
+  @sandbox_run_types ~w(run.dispatched work.save_asked run.finished)
 
   @type host_kind :: :linux | :macos
 
@@ -41,10 +53,15 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
           | {:stopped, String.t(), String.t()}
 
   @typedoc """
-  Why hosts that would take a run have no place for it now: every place is held; one host's free places are kept for
-  GitHub jobs; or one host's memory is low (its name, the MB free and the MB a run needs).
+  Why hosts that would take a run have no place for it now: every place is held; the host that holds the ticket's
+  sandbox, and work in it no save has, is full (its name); one host's free places are kept for GitHub jobs; or one host's
+  memory is low (its name, the MB free and the MB a run needs).
   """
-  @type full :: :no_free_slot | {:kept_for_github, String.t()} | {:low_memory, String.t(), integer(), pos_integer()}
+  @type full ::
+          :no_free_slot
+          | {:last_host_full, String.t()}
+          | {:kept_for_github, String.t()}
+          | {:low_memory, String.t(), integer(), pos_integer()}
 
   @typedoc "Host capabilities a run needs, each with the least version it needs or `true` for any."
   @type requirements :: %{String.t() => String.t() | true}
@@ -65,7 +82,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   `missing_status/1` reads.
   """
   @spec pick(ticket(), host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
-  def pick(%{issue_id: issue_id}, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
+  def pick(%{issue_id: issue_id} = ticket, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
     hosts = taking_hosts(host_kind, Infrastructure.list_hosts(), opts)
     requirements = Keyword.get(opts, :requires, %{})
     capable = Enum.filter(hosts, &(lacking(&1, requirements) == []))
@@ -74,7 +91,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     cond do
       hosts == [] -> {:error, :no_host}
       capable == [] -> {:error, {:missing, hosts |> Enum.map(&lacking(&1, requirements)) |> Enum.min_by(&length/1)}}
-      host = Enum.find(capable, &(&1.id == previous)) -> go_back(host)
+      host = Enum.find(capable, &(&1.id == previous)) -> go_back(host, ticket)
       true -> roomiest(capable)
     end
   end
@@ -153,32 +170,90 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
     case Enum.find(capable, fn {_host_kind, host} -> host.id == previous end) do
       {host_kind, host} ->
-        ticket |> go_back_or_on(host, host_kind) |> or_elsewhere(fn -> anew.(without(capable_by_entry, host)) end)
+        ticket |> go_back_or_on(host, host_kind) |> or_anew(anew, capable_by_entry, host)
 
       nil ->
         anew.(capable_by_entry)
     end
   end
 
-  # Its work is saved: another VM of the same system goes on from it, rather than wait for this one's memory.
+  # The work in its sandbox there is saved: another VM of the same system goes on from that save, rather than wait for a
+  # place or memory here. Work no save has waits for this host, unless the host no longer holds the sandbox: then there
+  # is nothing there to wait for, and the ticket is placed like one that has none.
   defp go_back_or_on(ticket, host, host_kind) do
-    case go_back(host) do
-      {:ok, host_id} -> {:ok, host_id, host_kind}
-      {:error, _low} = refused -> if saved?(ticket, host_kind), do: :elsewhere, else: refused
+    case go_back(host, ticket) do
+      {:ok, host_id} ->
+        {:ok, host_id, host_kind}
+
+      {:error, _full} = refused ->
+        events = sandbox_run_events(ticket)
+
+        cond do
+          sandbox_gone?(ticket, host, events) -> :anew
+          latest_work_saved?(ticket, host, host_kind, events) -> :elsewhere
+          true -> refused
+        end
     end
   end
 
-  defp or_elsewhere(:elsewhere, place_anew), do: place_anew.()
-  defp or_elsewhere(picked_or_refused, _place_anew), do: picked_or_refused
+  # Events that can't be read say nothing of the sandbox: the run waits for its host, as when no save is known.
+  defp sandbox_run_events(%{issue_id: issue_id}),
+    do: with({:error, _unread} <- TicketEvents.query(issue_id, types: @sandbox_run_types, limit: :all), do: [])
+
+  # Whether `host` no longer holds the ticket's sandbox: its last report lists its sandboxes, not the ticket's, and came
+  # after the end of the last run that went into it there. A report from before that end may be older than the sandbox.
+  defp sandbox_gone?(ticket, host, events) do
+    with listed when is_list(listed) <- get_in(host, [:last_report, "capacity", "sandboxes"]),
+         false <- own_sandbox(ticket) in listed,
+         [last_run | _earlier] <- runs_on(events, host.id),
+         %{at: %DateTime{} = ended_at} <- Enum.find(events, &(&1.type == "run.finished" and field(&1.payload, :run_id) == last_run)),
+         {:ok, reported_at, _offset} <- DateTime.from_iso8601(host.last_reported_at) do
+      DateTime.compare(reported_at, ended_at) == :gt
+    else
+      _listed_or_not_known -> false
+    end
+  end
+
+  # Placed anew among every capable host when its last host holds nothing of it, among the others when its work
+  # goes on from the save.
+  defp or_anew(:anew, anew, capable_by_entry, _host), do: anew.(capable_by_entry)
+  defp or_anew(:elsewhere, anew, capable_by_entry, host), do: anew.(without(capable_by_entry, host))
+  defp or_anew(picked_or_refused, _anew, _capable_by_entry, _host), do: picked_or_refused
 
   defp without(capable_by_entry, host), do: for({kind, hosts} <- capable_by_entry, do: {kind, Enum.reject(hosts, &(&1.id == host.id))})
 
-  defp saved?(%{repo_key: repo_key, issue_id: issue_id}, host_kind) when is_binary(repo_key) do
+  # Whether the save Symphony keeps for the system is the one the latest run in the ticket's sandbox on `host` made:
+  # an older save would take the ticket back to before what that sandbox holds.
+  defp latest_work_saved?(%{repo_key: repo_key, issue_id: issue_id}, host, host_kind, events) when is_binary(repo_key) do
     kind = to_string(host_kind)
-    match?(%{"host_kind" => ^kind}, SavedWork.latest(repo_key, issue_id))
+
+    case SavedWork.latest(repo_key, issue_id) do
+      %{"host_kind" => ^kind, "run_id" => saved_by} when is_binary(saved_by) -> List.first(runs_on(events, host.id)) == saved_by
+      _none_or_another_system -> false
+    end
   end
 
-  defp saved?(_ticket, _host_kind), do: false
+  defp latest_work_saved?(_ticket, _host, _host_kind, _events), do: false
+
+  @doc """
+  The runs of a ticket that went into its sandbox on host `host_id`, newest first, from the ticket's `events` in the
+  order they were recorded (its `run.dispatched`, `work.save_asked` and `run.finished`): each run sent there, a run that
+  only saved the work included, but one the host declined because it was full (its `run.finished` says `ended_because:
+  host_full`), which never reached the sandbox.
+  """
+  @spec runs_on([map()], String.t()) :: [String.t()]
+  def runs_on(events, host_id) when is_list(events) and is_binary(host_id) do
+    declined = for %{type: "run.finished", payload: payload} <- events, field(payload, :ended_because) == "host_full", into: MapSet.new(), do: field(payload, :run_id)
+
+    for %{type: type, payload: payload} <- Enum.reverse(events),
+        type in ["run.dispatched", "work.save_asked"],
+        field(payload, :host_id) == host_id,
+        run_id = field(payload, :run_id),
+        not MapSet.member?(declined, run_id),
+        do: run_id
+  end
+
+  defp field(payload, key), do: Map.get(payload, key) || Map.get(payload, Atom.to_string(key))
 
   @doc """
   The host with the most room for a GitHub job on `host_kind`, as `pick/3` picks a run's: one whose agent has GitHub's runner
@@ -426,19 +501,26 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp takes?(_host, _host_kind), do: false
 
   @doc """
-  Where the sandbox of ticket `issue_id` is: the host and run of its last `run.dispatched`, unless a
-  `run.removed` came after it; nil when the ticket has no sandbox on a host.
+  Where the sandbox of ticket `issue_id` its next run goes back to is: the host and run of its last
+  `run.dispatched`, unless a `run.removed` names that run; nil when the ticket has none. The
+  sandboxes it left on other hosts are `SymphonyElixir.RemoteRuns.SandboxRemoval`'s to find.
   """
   @spec sandbox(String.t()) :: %{run_id: String.t(), host_id: String.t()} | nil
   def sandbox(issue_id) when is_binary(issue_id) do
-    case TicketEvents.query(issue_id, types: ["run.dispatched", "run.removed"]) do
-      [_ | _] = events -> events |> List.last() |> placed_sandbox()
+    case TicketEvents.query(issue_id, types: ["run.dispatched", "run.removed"], limit: :all) do
+      [_ | _] = events -> placed_sandbox(events)
       _none -> nil
     end
   end
 
-  defp placed_sandbox(%{type: "run.dispatched", payload: %{run_id: run_id, host_id: host_id}}), do: %{run_id: run_id, host_id: host_id}
-  defp placed_sandbox(_removed), do: nil
+  defp placed_sandbox(events) do
+    with %{payload: %{run_id: run_id, host_id: host_id}} <- events |> Enum.filter(&(&1.type == "run.dispatched")) |> List.last(),
+         false <- Enum.any?(events, &match?(%{type: "run.removed", payload: %{run_id: ^run_id}}, &1)) do
+      %{run_id: run_id, host_id: host_id}
+    else
+      _none_or_removed -> nil
+    end
+  end
 
   # Only asked of a host that takes runs, which has reported: Infrastructure stamps every report.
   defp reporting?(%{last_reported_at: reported_at}, reported_since) do
@@ -458,13 +540,42 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
-  # A ticket's sandbox holds its place, so its run goes back however full the host is. Not while its memory is low.
-  defp go_back(host) do
+  # A ticket's sandbox is a folder, which holds no place: its run goes back while the host has a free place for it, the
+  # one the ticket itself holds there aside. A full one is named: the run waits for that host. The GitHub runners hold
+  # places too: while they can't be read, none is free.
+  #
+  # An agent that does not say it counts places by runs counts each sandbox as a place held, and takes a run into a
+  # sandbox it lists however many it holds: for such a host the ticket's folder there is its place, so its run goes
+  # back whatever the count, though not while the host's memory is low.
+  defp go_back(host, ticket) do
+    if folder_is_place?(host, ticket), do: go_back_into_folder(host), else: go_back_to_free_place(host, ticket)
+  end
+
+  defp folder_is_place?(host, ticket) do
+    capacity = get_in(host, [:last_report, "capacity"]) || %{}
+    capacity["places_by_runs"] != true and own_sandbox(ticket) in (capacity["sandboxes"] || [])
+  end
+
+  defp go_back_into_folder(host) do
     case Places.low_memory(host) do
       nil -> {:ok, host.id}
       low -> {:error, named(low, host)}
     end
   end
+
+  defp go_back_to_free_place(host, ticket) do
+    with {:ok, held} <- Places.fetch_holders(),
+         {free, _reason} when free > 0 <- Places.free_for(host, own_sandbox(ticket), held) do
+      {:ok, host.id}
+    else
+      {0, :no_free_slot} -> {:error, {:last_host_full, host.name}}
+      {0, reason} -> {:error, named(reason, host)}
+      {:error, _unread} -> {:error, :no_free_slot}
+    end
+  end
+
+  defp own_sandbox(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key), do: Places.ticket_sandbox(repo_key, issue_id)
+  defp own_sandbox(_ticket), do: nil
 
   # The GitHub runners hold places too: while they can't be read, no host has room.
   defp roomiest(hosts) do

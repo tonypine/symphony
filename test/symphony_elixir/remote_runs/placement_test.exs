@@ -25,6 +25,176 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux) == {:ok, small}
   end
 
+  describe "a ticket whose last host is full" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "placement-full-#{System.unique_integer([:positive])}")
+      Application.put_env(:symphony_elixir, :saved_work_root, root)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) && File.rm_rf(root) end)
+
+      # Two other tickets' runs go on the host that holds the ticket's sandbox: it has no place left.
+      full = host!("linux-1", "linux", 2, 2)
+      going = for other <- ["other-1", "other-2"], do: %{run_id: "#{other}-10-1", starting: false, runner_gone: false}
+      report_runs!(full, ["web-issue-1", "web-other-1", "web-other-2"], going)
+      roomy = host!("linux-2", "linux", 2, 0)
+      %{full: full, roomy: roomy, saved_work_root: root, order: [{:linux, %{}}]}
+    end
+
+    test "waits for that host, which the refusal and the reason a person reads name, while the work in its sandbox there has no save", ctx do
+      dispatched!(@ticket, "run-0", ctx.full)
+
+      assert Placement.pick(@ticket, :linux) == {:error, {:last_host_full, "linux-1"}}
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+      assert HostHold.describe({:last_host_full, "linux-1"}) == "linux-1 is full, and its sandbox there holds work Symphony has no save of: it waits for a place on linux-1"
+      # A ticket of no repository has no saved work to go on from.
+      assert Placement.pick_in_order(Map.delete(@ticket, :repo_key), ctx.order) == {:error, {:last_host_full, "linux-1"}}
+    end
+
+    test "goes on another VM of its system when the saved work is the save of the latest run in that sandbox", ctx do
+      dispatched!(@ticket, "run-0", ctx.full)
+      saved!(ctx.saved_work_root, "run-0", "linux")
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
+    end
+
+    test "is placed like a ticket with no sandbox once that host no longer lists it, in a report later than its last run's end", ctx do
+      dispatched!(@ticket, "run-0", ctx.full)
+      going = for other <- ["other-1", "other-2"], do: %{run_id: "#{other}-10-1", starting: false, runner_gone: false}
+
+      # A report from before that run's end may be older than the sandbox: the ticket still waits for the host.
+      report_runs!(ctx.full, ["web-other-1", "web-other-2"], going)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "run.finished", %{run_id: "run-0", outcome: "passed"}, run_id: "run-0")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+
+      # The VM was recreated without a save: its next report lists other tickets' sandboxes only. Nothing is there to
+      # wait for.
+      report_runs!(ctx.full, ["web-other-1", "web-other-2"], going)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
+
+      # With every other host full too, it is held as any ticket is, not for a sandbox that is gone.
+      report_runs!(ctx.roomy, ["web-other-3", "web-other-4"], for(other <- ["other-3", "other-4"], do: %{run_id: "#{other}-10-1", starting: false, runner_gone: false}))
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, :no_free_slot}
+    end
+
+    test "goes back into the sandbox a host lists when its agent counts each sandbox as a place held, however many it holds", ctx do
+      # An agent rolled back to before places were counted by runs, on a host where three open tickets left a folder.
+      folders = %{host_kind: "linux", slots_total: 2, slots_used: 3, sandboxes: ["web-issue-1", "web-other-1", "web-other-2"]}
+      {:ok, _host} = Infrastructure.report_host(ctx.full, %{status: "live", services: %{}, machine: %{}, capacity: folders})
+      dispatched!(@ticket, "run-0", ctx.full)
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.full, :linux}
+
+      # A ticket with no folder there is counted against the folders, as that agent counts them.
+      newcomer = %{repo_key: "web", issue_id: "issue-9", identifier: "SY-9"}
+      dispatched!(newcomer, "run-9", ctx.full)
+      assert Placement.pick_in_order(newcomer, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+    end
+
+    test "waits for that host when the saved work is older than its sandbox: a later run there never saved", ctx do
+      dispatched!(@ticket, "run-0", ctx.full)
+      saved!(ctx.saved_work_root, "run-0", "linux")
+      # The ticket's next run worked in the same sandbox and was lost before it saved.
+      dispatched!(@ticket, "run-1", ctx.full)
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "run.finished", %{run_id: "run-1", outcome: "lost", error: "its runner is gone"}, run_id: "run-1")
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+
+      # A run sent to save that sandbox's work is the latest in it: its save is the one to go on from.
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "work.save_asked", %{run_id: "issue-1-save-1", host_id: ctx.full}, run_id: "issue-1-save-1")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+      saved!(ctx.saved_work_root, "issue-1-save-1", "linux")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
+
+      # A run the full host declined never went into the sandbox: the save is still its latest.
+      dispatched!(@ticket, "run-2", ctx.full)
+      declined = %{run_id: "run-2", outcome: "lost", error: "no place left", ended_because: "host_full"}
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "run.finished", declined, run_id: "run-2")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
+
+      # A save made on another system goes back to no VM of this one.
+      saved!(ctx.saved_work_root, "issue-1-save-1", "macos")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+    end
+  end
+
+  describe "the report a host's agent sends (the contract fixture)" do
+    @contract "../../support/fixtures/host_agent/report.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!() |> Map.delete("host_manifest_id")
+
+    defp contract_host!(change) do
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "contract-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
+      capture_log(fn -> {:ok, _host} = Infrastructure.report_host(host.id, change.(@contract)) end)
+      Enum.find(Infrastructure.list_hosts(), &(&1.id == host.id))
+    end
+
+    defp runners_gone(report, run_ids), do: update_in(report, ["runs"], &Enum.map(&1, fn run -> if run["run_id"] in run_ids, do: %{run | "runner_gone" => true}, else: run end))
+
+    test "says its agent counts places by the runs that are going, and those runs are what holds the host's places" do
+      # It takes two at once. The run it is starting and the one whose runner is up hold both; the sandbox folder it
+      # lists and the run whose runner is gone hold none.
+      host = contract_host!(& &1)
+      assert host.last_report["capacity"]["places_by_runs"] == true
+      assert Places.free(host, :ticket) == {0, :no_free_slot}
+      assert Placement.pick(%{repo_key: "mayor-profile", issue_id: "SY-9"}, :linux) == {:error, :no_free_slot}
+    end
+
+    test "with a runner gone has that run's place free, though its sandbox folder is still listed" do
+      host = contract_host!(&runners_gone(&1, ["run-contract"]))
+      assert Places.free(host, :ticket) == {1, nil}
+      assert Placement.pick(%{repo_key: "mayor-profile", issue_id: "SY-9"}, :linux) == {:ok, host.id}
+
+      # No run going: both places are free beside the folder. An agent that does not say it counts by runs counts
+      # the folder, and so does Symphony.
+      idle = &(&1 |> runners_gone(["run-contract"]) |> update_in(["runs"], fn runs -> Enum.reject(runs, fn run -> run["starting"] end) end))
+      assert Places.free(contract_host!(idle), :ticket) == {2, nil}
+      assert Places.free(contract_host!(&(&1 |> idle.() |> update_in(["capacity"], fn capacity -> Map.delete(capacity, "places_by_runs") end))), :ticket) == {1, nil}
+    end
+  end
+
+  test "the runs that went into a ticket's sandbox on a host are the ones sent there, newest first, but one a full host declined" do
+    events = [
+      %{type: "run.dispatched", payload: %{run_id: "r1", host_id: "A"}},
+      %{type: "run.dispatched", payload: %{run_id: "r2", host_id: "B"}},
+      %{type: "work.save_asked", payload: %{"run_id" => "s1", "host_id" => "A"}},
+      %{type: "run.dispatched", payload: %{run_id: "r3", host_id: "A"}},
+      %{type: "run.finished", payload: %{run_id: "r3", ended_because: "host_full"}},
+      %{type: "run.finished", payload: %{run_id: "r1", outcome: "passed"}}
+    ]
+
+    assert Placement.runs_on(events, "A") == ["s1", "r1"]
+    assert Placement.runs_on(events, "B") == ["r2"]
+    assert Placement.runs_on(events, "C") == []
+  end
+
+  test "an agent that only says how many sandboxes it holds counts the asking ticket's among them" do
+    full = host!("linux-1", "linux", 2, 2)
+    dispatched!(@ticket, "run-0", full)
+
+    # One of the two it holds is the ticket's own: its run goes back. Another ticket finds no place.
+    assert Placement.pick(@ticket, :linux) == {:ok, full}
+    assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:error, :no_free_slot}
+  end
+
+  test "a ticket does not go back to its last host while the GitHub runners, which hold places, can't be read" do
+    host = host!("linux-1", "linux", 2, 0)
+    dispatched!(@ticket, "run-0", host)
+
+    log = capture_log(fn -> assert run_store_table_unreadable(:symphony_infrastructure_runners, fn -> Placement.pick(@ticket, :linux) end) == {:error, :no_free_slot} end)
+
+    assert log =~ "The GitHub runners could not be read"
+    assert Placement.pick(@ticket, :linux) == {:ok, host}
+  end
+
+  test "a sandbox removed from a host the ticket left keeps the ticket on the host of its last run" do
+    old = host!("linux-1", "linux", 2, 0)
+    new = host!("linux-2", "linux", 2, 0)
+    dispatched!(@ticket, "run-0", old)
+    dispatched!(@ticket, "run-1", new)
+    {:ok, _event} = TicketEvents.record("web", "issue-1", "run.removed", %{run_id: "run-0", host_id: old}, run_id: "run-0")
+
+    assert Placement.sandbox("issue-1") == %{run_id: "run-1", host_id: new}
+  end
+
   test "a run with a sandbox of its own is placed afresh, never back on its ticket's last host" do
     small = host!("small", "linux", 2, 1)
     big = host!("big", "linux", 8, 0)
@@ -215,7 +385,8 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux) == {:error, hold}
     assert Placement.pick_in_order(@ticket, order) == {:error, hold}
 
-    report_places!(low, ["web-issue-2"], 9000)
+    # Its own sandbox is not counted against it; another ticket finds the free place kept for GitHub.
+    report_places!(low, ["web-issue-1"], 9000)
     limits!(low, %{"github_jobs" => 1, "kept_for_github" => 1})
     assert Placement.pick_in_order(@ticket, order) == {:ok, low, :linux}
     assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:error, {:kept_for_github, "linux-1"}}
@@ -309,7 +480,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
 
     test "the ticket's last host comes first while it still qualifies, even after an earlier entry", %{order: order} do
       _windows = android_host!("windows-vm", "linux", "kvm", "hyperv")
-      orbstack = android_host!("orbstack", "linux", "kvm", "orbstack", 2, 2)
+      orbstack = android_host!("orbstack", "linux", "kvm", "orbstack", 2, 1)
       dispatched!(@ticket, "run-0", orbstack)
 
       assert Placement.pick_in_order(@ticket, order) == {:ok, orbstack, :linux}
@@ -405,6 +576,20 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
 
     {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
     host.id
+  end
+
+  # A report of an agent that counts its places by the runs that are going.
+  defp report_runs!(host_id, sandboxes, runs) do
+    capacity = %{host_kind: "linux", slots_total: 2, slots_used: length(runs), sandboxes: sandboxes, places_by_runs: true}
+    report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, runs: runs}
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
+  end
+
+  defp saved!(root, run_id, host_kind) do
+    ticket_folder = Path.join([root, "web", "issue-1"])
+    File.rm_rf!(ticket_folder)
+    File.mkdir_p!(Path.join(ticket_folder, run_id))
+    File.write!(Path.join([ticket_folder, run_id, "saved.json"]), Jason.encode!(%{run_id: run_id, host_kind: host_kind, pieces: []}))
   end
 
   defp dispatched!(ticket, run_id, host_id) do

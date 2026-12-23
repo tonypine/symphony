@@ -31,7 +31,10 @@ defmodule SymphonyElixir.Codex.AppServer do
   alias SymphonyElixir.SensitivePath
   alias SymphonyElixir.SharedSkills
   alias SymphonyElixir.SSH
+  alias SymphonyElixir.ToolNames
 
+  # This launcher's id (`SymphonyElixir.Harnesses`), which spells Symphony's tools to its agent.
+  @harness "codex"
   @initialize_id 1
   @thread_start_id 2
   @turn_start_id 3
@@ -733,7 +736,8 @@ defmodule SymphonyElixir.Codex.AppServer do
       tool_scope: Keyword.get(opts, :tool_scope),
       tool_opts: tool_opts(opts),
       dependency_gate: DependencyGate.build(workspace, issue, Keyword.get(opts, :settings), opts),
-      on_tool_call: Keyword.get(opts, :on_tool_call)
+      on_tool_call: Keyword.get(opts, :on_tool_call),
+      harness: @harness
     }
 
     mcp_opts =
@@ -1240,7 +1244,8 @@ defmodule SymphonyElixir.Codex.AppServer do
         "approvalPolicy" => approval_policy,
         "sandbox" => thread_sandbox,
         "cwd" => workspace,
-        "dynamicTools" => DynamicTool.tool_specs(tool_scope)
+        # A description names another tool by its marker: here as Codex's agent calls it.
+        "dynamicTools" => tool_scope |> DynamicTool.tool_specs() |> Enum.map(&ToolNames.fill_markers_within(&1, @harness))
       }
       |> maybe_put_thread_config(thread_config)
 
@@ -1927,9 +1932,11 @@ defmodule SymphonyElixir.Codex.AppServer do
         _ -> dynamic_tool_content_items(output)
       end
 
+    # An answer names another tool by its marker: here as Codex's agent calls it.
     result
     |> Map.put("output", output)
     |> Map.put("contentItems", content_items)
+    |> ToolNames.fill_markers_within(@harness)
   end
 
   defp normalize_dynamic_tool_result(result) do

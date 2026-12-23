@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.Orchestrator
-  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps, UnclosedPasses}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SandboxRemoval, SetupSteps, UnclosedPasses}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -547,7 +547,9 @@ defmodule SymphonyElixir.Infrastructure do
   its run.start is still `starting`, and for each sandbox's latest started run whether its
   `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
   `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
-  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). It also
+  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). Each sandbox it lists
+  (`capacity.sandboxes`) is decided again: one of a ticket that ended, or whose removal was decided, is removed
+  (`SymphonyElixir.RemoteRuns.SandboxRemoval`). It also
   reports the QA passes it ended for a runner that is gone and whose app still runs, was not checked or is
   gone since (`unclosed_passes`), told on their tickets and in the host's status
   (`SymphonyElixir.RemoteRuns.UnclosedPasses`).
@@ -581,6 +583,7 @@ defmodule SymphonyElixir.Infrastructure do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_entries, now)
       UnclosedPasses.tell(host)
       RunnerLoss.after_host_report(host, report.runs, now)
+      :ok = SandboxRemoval.after_host_report(host, now)
       :ok = notify_setup_steps(report.runs)
       :ok = GitHubRunners.after_report(host.id, report.github_runners)
       :ok = AgentUpdate.after_report(host.id, now)
@@ -2233,12 +2236,13 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp capacity(_capacity), do: nil
 
-  # What holds the host's places and the memory it has left (`SymphonyElixir.RemoteRuns.Places`), from an agent
-  # that says.
+  # The sandboxes on the host, whether its agent counts a place as held by a run that is going and never by a sandbox
+  # (`places_by_runs`), and the memory it has left (`SymphonyElixir.RemoteRuns.Places`), from an agent that says.
   defp place_facts(capacity) do
     sandboxes = attr(capacity, :sandboxes)
     available = attr(capacity, :memory_available_mb)
     facts = if is_list(sandboxes), do: %{"sandboxes" => Enum.filter(sandboxes, &is_binary/1)}, else: %{}
+    facts = if attr(capacity, :places_by_runs) == true, do: Map.put(facts, "places_by_runs", true), else: facts
     if is_integer(available) and available >= 0, do: Map.put(facts, "memory_available_mb", available), else: facts
   end
 

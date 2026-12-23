@@ -46,7 +46,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
     defp answer(%{started?: false, by_program?: false} = state, kept?, "ui_catalog_" <> _rest = name, arguments) do
       send(state.test, {:ui, state.label, kept?, name, arguments})
-      {:reply, encode({:error, "no_session", "No app is started in this pass: call ui_start_app first."}), state}
+      {:reply, encode({:error, "no_session", "No app is started in this pass: call {{tool:ui_start_app}} first."}), state}
     end
 
     defp answer(state, kept?, name, arguments) do
@@ -342,7 +342,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       statuses = [
         {:ok, %{"state" => "running"}},
         {:ok, %{"state" => "crashed", "detail" => "exited with status 1", "crash_reports" => ["crash.ips"]}},
-        {:error, "no_session", "No app is started"}
+        # A QA tool's answer names the tool to call next by its marker.
+        {:error, "no_session", "No app is started: call {{tool:ui_start_app}} first."}
       ]
 
       driver = driver(ctx, %{"ui_app_status" => statuses})
@@ -352,7 +353,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert QaStepDriver.call_tool(driver, "qa_check_app", %{}) ==
                {:ok, %{"healthy" => false, "problems" => ["exited with status 1", "crash.ips"], "state" => "crashed"}}
 
-      assert QaStepDriver.call_tool(driver, "qa_check_app", %{}) == {:error, {:qa_tool, "no_session", "No app is started"}}
+      # Symphony's own call reads it by the name Symphony defines the tool under: what it keeps is
+      # for the pass's record.
+      assert QaStepDriver.call_tool(driver, "qa_check_app", %{}) == {:error, {:qa_tool, "no_session", "No app is started: call ui_start_app first."}}
     end
 
     test "a quit stops the app, whatever it answers", ctx do

@@ -951,6 +951,8 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
         assert sign_in_questions.() == []
 
         # 2. The ticket waits for the provider in words, with the message and since when.
+        # The published snapshot follows the state a moment later.
+        wait_until(fn -> Orchestrator.snapshot(name, 1_000).retrying != [] end)
         snapshot = Orchestrator.snapshot(name, 1_000)
         assert [%{issue_id: "issue-sign-in", sign_in: sign_in}] = snapshot.retrying
         assert %{provider: "anthropic", cause: :sign_in, error: ^message, sign_in_since: ^since} = sign_in

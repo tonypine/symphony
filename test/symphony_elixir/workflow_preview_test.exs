@@ -93,7 +93,7 @@ defmodule SymphonyElixir.WorkflowPreviewLedgerTest do
 
   test "carries the sample ticket's history summary, with every decision, open finding and note in full", %{workflow: file} do
     assert {:ok, prompt} = WorkflowPreview.render(file: file)
-    brief = Brief.build(WorkflowPreview.sample_ticket_state(), WorkflowPreview.sample_ticket_events())
+    brief = Brief.build(WorkflowPreview.sample_ticket_state(), WorkflowPreview.sample_ticket_events(), harness: nil)
 
     assert %{runs: 3, open_findings: 12, decisions: 2, notes: 2} = brief
     assert prompt =~ "Ticket state:\n\n- Phase: Rework"

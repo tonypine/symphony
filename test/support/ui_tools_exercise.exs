@@ -22,7 +22,7 @@ defmodule SymphonyElixir.UiToolsExercise do
 
   alias SymphonyElixir.Artifacts
   alias SymphonyElixir.Harnesses.ToolSession
-  alias SymphonyElixir.Runner.{Mcp, UiSessions}
+  alias SymphonyElixir.Runner.{AppEnvironment, Mcp, UiSessions}
   alias SymphonyElixir.UiDriver.Capabilities
 
   @answer_characters 220
@@ -277,6 +277,8 @@ defmodule SymphonyElixir.UiToolsExercise do
           workspace: context.workspace,
           evidence_directory: context.evidence_directory,
           open_session: context.open_session,
+          # An exercise killed before its end leaves the app's server on its port: the next stops it.
+          app_options: [records_dir: AppEnvironment.default_records_dir()],
           keep_evidence: fn evidence ->
             send(test, {:kept, evidence})
             []
@@ -286,7 +288,7 @@ defmodule SymphonyElixir.UiToolsExercise do
 
     run_spec = %{"run_id" => "ui-tools-exercise", "ticket" => %{"issue_id" => "ui-tools-exercise"}, "manifest" => %{"version" => 5}}
     options = Mcp.session_options(run_spec, "qa", ui_sessions: pass) ++ [mcp_server: context.server, mcp_shim_path: "/nonexistent/shim"]
-    {:ok, session} = ToolSession.start(context.workspace, nil, options)
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options)
     socket = connect!(session)
 
     try do
@@ -321,14 +323,14 @@ defmodule SymphonyElixir.UiToolsExercise do
       environment(subject),
       catalog(subject),
       updates(subject),
-      [call("ui_stop_app", %{}), call("ui_look", %{"target" => "window"}, {:refused, ["call ui_start_app first"]})]
+      [call("ui_stop_app", %{}), call("ui_look", %{"target" => "window"}, {:refused, ["call mcp__symphony__ui_start_app first"]})]
     ])
   end
 
   defp call(tool, arguments, expected \\ :answer, options \\ []),
     do: %{tool: tool, arguments: arguments, expected: expected, find: options[:find], keep: options[:keep], effect: options[:effect], covers: [tool | List.wrap(options[:covers])]}
 
-  defp before_start, do: [call("ui_find", %{"role" => "button"}, {:refused, ["call ui_start_app first"]})]
+  defp before_start, do: [call("ui_find", %{"role" => "button"}, {:refused, ["call mcp__symphony__ui_start_app first"]})]
 
   # A phone's app has no window to size: a start that names one is refused.
   defp start(%{window: nil} = subject) do
@@ -352,7 +354,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     opening = %{"product" => subject.product, "window" => opens_at, "settings" => subject.settings}
 
     [
-      call("ui_start_app", Map.delete(opening, "window"), {:refused, ["`window` is missing", "Nothing was started", subject.sizes, "For example ui_start_app"]}),
+      call("ui_start_app", Map.delete(opening, "window"), {:refused, ["`window` is missing", "Nothing was started", subject.sizes, "For example mcp__symphony__ui_start_app"]}),
       call("ui_start_app", %{opening | "window" => "no-such-size"}, {:refused, ["no-such-size", "Nothing was started", subject.sizes]}),
       call("ui_start_app", %{opening | "window" => %{"width" => 10}}, {:refused, ["not a size", "Nothing was started"]}),
       if(subject.settings["appearance"],
@@ -377,8 +379,8 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_wait_for", Map.put(subject.element, "state", "visible")),
       call("ui_wait_for", %{"test_id" => "no-such-element", "absent" => true}),
       call("ui_wait_for", %{"test_id" => "no-such-element", "timeout_ms" => 1_000}, {:refused, ["no-such-element", "within 1000 ms"]}),
-      call("ui_wait_for", %{}, {:refused, ["was not told which element", "test_id", "For example ui_wait_for"]}),
-      call("ui_wait_for", %{"seconds" => 10}, {:refused, ["takes no `seconds`", "never for a time to pass", "For example ui_wait_for"]}),
+      call("ui_wait_for", %{}, {:refused, ["was not told which element", "test_id", "For example mcp__symphony__ui_wait_for"]}),
+      call("ui_wait_for", %{"seconds" => 10}, {:refused, ["takes no `seconds`", "never for a time to pass", "For example mcp__symphony__ui_wait_for"]}),
       call("ui_wait_for", Map.put(subject.element, "state", "ready"), {:refused, ["`state` is \"ready\"", "enabled"]})
     ]
   end
@@ -387,9 +389,9 @@ defmodule SymphonyElixir.UiToolsExercise do
     region = fn found -> region_around(found.element["frame"]) end
 
     [
-      call("ui_look", %{}, {:refused, ["`target` is missing", "`window`", "`crop`", "`screen`", "For example ui_look"]}),
-      call("ui_look", %{"target" => "page"}, {:refused, ["\"page\"", "`window`", "For example ui_look"]}),
-      call("ui_look", %{"target" => "crop"}, {:refused, ["`crop` is missing", "For example ui_look"]}),
+      call("ui_look", %{}, {:refused, ["`target` is missing", "`window`", "`crop`", "`screen`", "For example mcp__symphony__ui_look"]}),
+      call("ui_look", %{"target" => "page"}, {:refused, ["\"page\"", "`window`", "For example mcp__symphony__ui_look"]}),
+      call("ui_look", %{"target" => "crop"}, {:refused, ["`crop` is missing", "For example mcp__symphony__ui_look"]}),
       call("ui_look", %{"target" => "crop", "crop" => %{"x" => 1}}, {:refused, ["not a region"]}),
       call("ui_look", %{"target" => "window", "crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}}, {:refused, ["takes none"]}),
       call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window"),
@@ -405,15 +407,15 @@ defmodule SymphonyElixir.UiToolsExercise do
 
   defp elements(subject) do
     [
-      call("ui_find", %{}, {:refused, ["was not told which element", "For example ui_find"]}),
-      call("ui_find", %{"label" => "Save"}, {:refused, ["takes no `label`", "For example ui_find"]}),
+      call("ui_find", %{}, {:refused, ["was not told which element", "For example mcp__symphony__ui_find"]}),
+      call("ui_find", %{"label" => "Save"}, {:refused, ["takes no `label`", "For example mcp__symphony__ui_find"]}),
       call("ui_find", %{"test_id" => "no-such-element"}, {:refused, ["no-such-element"]}),
       call("ui_find", subject.element, :answer, find: :element),
       call("ui_find", subject.other, :answer, find: :other),
       call("ui_read", &%{"handle" => &1.element["handle"]}),
       call("ui_read", %{"handle" => "no-such-handle"}, {:refused, ["no-such-handle"]}),
       call("ui_measure", &%{"handles" => [&1.element["handle"], &1.other["handle"]]}),
-      call("ui_measure", %{}, {:refused, ["ui_measure takes handles"]})
+      call("ui_measure", %{}, {:refused, ["mcp__symphony__ui_measure takes handles"]})
     ]
   end
 
@@ -422,7 +424,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     slow_drag = %{"hold_ms" => 200, "steps" => 20, "look" => "window"}
 
     [
-      call("ui_click", %{"target" => subject.other, "look" => true}, {:refused, ["`look` is true", "For example ui_click"]}),
+      call("ui_click", %{"target" => subject.other, "look" => true}, {:refused, ["`look` is true", "For example mcp__symphony__ui_click"]}),
       call("ui_click", %{"target" => subject.other, "look" => "crop"}, {:refused, ["`crop` is missing"]}),
       call("ui_click", %{"target" => subject.other, "look" => "window"}),
       call("ui_click", %{"target" => %{"test_id" => "no-such-element"}}, {:refused, ["no-such-element"]}),
@@ -460,9 +462,9 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_scroll", &at.(&1, %{"x" => 0, "y" => Map.get(subject, :scroll_by, 200), "look" => "window"}), :answer, effect: {:scrolled, subject.row}),
       call("ui_scroll", &at.(&1, %{"to" => "bottom"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
       call("ui_scroll", &at.(&1, %{"to" => "top"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
-      call("ui_scroll", &at.(&1, %{"to" => "middle"}), {:refused, ["`to` is \"middle\"", "For example ui_scroll"]}),
-      call("ui_scroll", &at.(&1, %{"edge" => "bottom"}), {:refused, ["takes no `edge`", "For example ui_scroll"]}),
-      call("ui_scroll", &at.(&1, %{}), {:refused, ["not told how far", "For example ui_scroll"]})
+      call("ui_scroll", &at.(&1, %{"to" => "middle"}), {:refused, ["`to` is \"middle\"", "For example mcp__symphony__ui_scroll"]}),
+      call("ui_scroll", &at.(&1, %{"edge" => "bottom"}), {:refused, ["takes no `edge`", "For example mcp__symphony__ui_scroll"]}),
+      call("ui_scroll", &at.(&1, %{}), {:refused, ["not told how far", "For example mcp__symphony__ui_scroll"]})
     ] ++ if(subject[:reveal], do: reveal(subject.reveal), else: [])
   end
 
@@ -494,7 +496,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_write_workspace_file", %{"path" => Path.join(@folder, "copy.txt"), "from" => note}),
       call("ui_write_workspace_file", %{"path" => "../outside.txt", "content" => "x"}, {:refused, ["inside the pass's evidence folder"]}),
       call("ui_keep_file", %{"path" => note}),
-      call("ui_keep_file", %{}, {:refused, ["ui_keep_file takes a path"]}),
+      call("ui_keep_file", %{}, {:refused, ["mcp__symphony__ui_keep_file takes a path"]}),
       call("ui_keep_file", %{"path" => "/etc/hosts"}, {:refused, ["outside the workspace"]})
     ]
   end
@@ -510,7 +512,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       for({target, name} <- Enum.zip(uploads, ~w(note.txt copy.txt)), do: call("ui_upload", %{"target" => target, "from" => [Path.join(@folder, name)]})),
       if(subject[:uploads], do: call("ui_look", %{"target" => "window"}), else: []),
       call("ui_upload", %{"from" => [note]}, :answer, covers: "ui_upload.downloads"),
-      call("ui_upload", %{}, {:refused, ["ui_upload takes from"]}),
+      call("ui_upload", %{}, {:refused, ["mcp__symphony__ui_upload takes from"]}),
       dialogs(subject[:dialog]),
       call("ui_find", select.target, :answer, find: :select),
       call("ui_select", &%{"target" => %{"handle" => &1.select["handle"]}, "values" => [select.option], "look" => "window"}),
@@ -519,7 +521,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_open", %{"back" => true}, :answer, covers: "ui_open.back"),
       for(route <- subject |> Map.get(:routes, []) |> Enum.take(1), do: call("ui_open", %{"route" => route})),
       places(subject.places),
-      call("ui_open", %{}, {:refused, ["ui_open takes a place, a route"]})
+      call("ui_open", %{}, {:refused, ["mcp__symphony__ui_open takes a place, a route"]})
     ]
   end
 
@@ -612,7 +614,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     [
       call("ui_catalog_draw", Map.put(entry, "appearance", "dark"), {:refused, ["`width` is missing", "Nothing was drawn"]}),
       call("ui_catalog_draw", Map.put(entry, "width", 1300), {:refused, ["`appearance` is missing", "Nothing was drawn"]}),
-      call("ui_open", Map.merge(entry, opened), {:refused, ["`appearance` is missing", "Nothing was opened", "For example ui_open"]}, covers: "ui_open.catalog"),
+      call("ui_open", Map.merge(entry, opened), {:refused, ["`appearance` is missing", "Nothing was opened", "For example mcp__symphony__ui_open"]}, covers: "ui_open.catalog"),
       if(opened == %{}, do: [], else: call("ui_open", Map.put(entry, "appearance", "dark"), {:refused, ["`window` is missing", "Nothing was opened"]}, covers: "ui_open.catalog"))
     ]
   end

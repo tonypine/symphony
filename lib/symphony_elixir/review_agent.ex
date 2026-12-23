@@ -19,6 +19,7 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.TicketItems
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
+  alias SymphonyElixir.ToolNames
 
   @max_diff_prompt_bytes 120_000
   @self_check_max_iterations 4
@@ -428,10 +429,11 @@ defmodule SymphonyElixir.ReviewAgent do
 
     with {:ok, agent_module} <- resolve_agent_module(opts, reviewer_settings) do
       decision_opts = [repo_key: Keyword.get(opts, :repo_key)]
+      harness = reviewer_settings.execution.harness
       # The person's messages no run was given yet open the review's prompt, as they open every run's.
       prompt =
         issue
-        |> reviewer_prompt(source, decision_opts, reasons, pull_request(issue, opts))
+        |> reviewer_prompt(source, decision_opts, reasons, pull_request(issue, opts), harness)
         |> Messages.prepend_unread(Keyword.get(opts, :repo_key), issue.id, Keyword.get(opts, :run_id))
 
       message_collector = Keyword.get(opts, :review_agent_message_collector, self())
@@ -563,7 +565,9 @@ defmodule SymphonyElixir.ReviewAgent do
       {:error, {:review_agent_inconclusive, {:malformed_review_agent_response, reason}}} = malformed ->
         nudge_opts = Keyword.put(turn_opts, :max_iterations, @self_check_max_iterations)
 
-        case run_review_turn(agent_module, session, repair_prompt(reason), issue, message_collector, nudge_opts) do
+        repair = repair_prompt(reason, harness(turn_opts))
+
+        case run_review_turn(agent_module, session, repair, issue, message_collector, nudge_opts) do
           {:ok, _verdict} = ok -> ok
           {:error, {:model_api_unreachable, _info}} = unreachable -> unreachable
           {:error, _reason} -> malformed
@@ -574,13 +578,13 @@ defmodule SymphonyElixir.ReviewAgent do
     end
   end
 
-  defp repair_prompt(reason) do
+  defp repair_prompt(reason, harness) do
     """
     #{ProjectGuides.output_contract_marker()}
-    Symphony could not read your verdict: #{Verdict.describe_error(reason)}
-    Do not review again. Record the verdict for the review you just did, with any corrections you were asked for: call the `review_verdict` tool once with it, then end your turn. The verdict has this shape:
+    Symphony could not read your verdict: #{reason |> Verdict.describe_error() |> ToolNames.fill_markers(harness)}
+    Do not review again. Record the verdict for the review you just did, with any corrections you were asked for: call the `#{ToolNames.call_name(harness, "review_verdict")}` tool once with it, then end your turn. The verdict has this shape:
     #{verdict_shape()}
-    If the `review_verdict` tool is not available, your final message must be only this JSON object, with no prose before or after it.
+    If the `#{ToolNames.call_name(harness, "review_verdict")}` tool is not available, your final message must be only this JSON object, with no prose before or after it.
     """
   end
 
@@ -625,15 +629,15 @@ defmodule SymphonyElixir.ReviewAgent do
       {:ok, requested} ->
         turn = &review_or_nudge(agent_module, session, &1, issue, message_collector, turn_opts)
 
-        with {:ok, compared} <- turn.(earlier_review_prompt(verdict, requested)),
+        with {:ok, compared} <- turn.(earlier_review_prompt(verdict, requested, harness(turn_opts))),
              compared = EarlierReview.keep_trace(compared, EarlierReview.settle(verdict, [])),
-             {:ok, marked} <- mark_the_rest(compared, requested, turn) do
+             {:ok, marked} <- mark_the_rest(compared, requested, turn, harness(turn_opts)) do
           whole_change_read(marked)
         end
     end
   end
 
-  defp mark_the_rest(compared, requested, turn) do
+  defp mark_the_rest(compared, requested, turn, harness) do
     case EarlierReview.unmarked(compared, requested) do
       [] ->
         {:ok, EarlierReview.settle(compared, requested)}
@@ -641,7 +645,7 @@ defmodule SymphonyElixir.ReviewAgent do
       unmarked ->
         settled = EarlierReview.settle(compared, requested)
 
-        case turn.(unmarked_prompt(unmarked)) do
+        case turn.(unmarked_prompt(unmarked, harness)) do
           {:ok, marked} -> {:ok, marked |> EarlierReview.keep_trace(settled) |> EarlierReview.settle(requested)}
           {:error, {:model_api_unreachable, _info}} = unreachable -> unreachable
           {:error, _reason} -> {:ok, settled}
@@ -659,7 +663,7 @@ defmodule SymphonyElixir.ReviewAgent do
   end
 
   defp check_findings(agent_module, session, issue, result, message_collector, turn_opts) do
-    prompt = self_check_prompt(result)
+    prompt = self_check_prompt(result, harness(turn_opts))
     turn_opts = Keyword.put(turn_opts, :max_iterations, @self_check_max_iterations)
 
     case review_or_nudge(agent_module, session, prompt, issue, message_collector, turn_opts) do
@@ -705,7 +709,7 @@ defmodule SymphonyElixir.ReviewAgent do
   end
 
   defp requote(agent_module, session, issue, {result, payload}, source, message_collector, turn_opts) do
-    prompt = requote_prompt(result, payload)
+    prompt = requote_prompt(result, payload, harness(turn_opts))
     turn_opts = Keyword.put(turn_opts, :max_iterations, @self_check_max_iterations)
 
     case review_or_nudge(agent_module, session, prompt, issue, message_collector, turn_opts) do
@@ -721,7 +725,7 @@ defmodule SymphonyElixir.ReviewAgent do
     end
   end
 
-  defp requote_prompt(result, %{failures: failures}) do
+  defp requote_prompt(result, %{failures: failures}, harness) do
     """
     Symphony could not find the quoted snippet of these findings in the diff or the files at the reviewed head:
 
@@ -732,7 +736,7 @@ defmodule SymphonyElixir.ReviewAgent do
     Previous JSON:
     #{Jason.encode!(review_json(result))}
 
-    #{follow_up_json_rule()}
+    #{follow_up_json_rule(harness)}
     """
   end
 
@@ -759,7 +763,7 @@ defmodule SymphonyElixir.ReviewAgent do
     |> Enum.map_join("\n", &("    " <> &1))
   end
 
-  defp earlier_review_prompt(result, requested) do
+  defp earlier_review_prompt(result, requested, harness) do
     """
     The earlier review of this pull request asked for these changes. Check each one at the reviewed head:
 
@@ -770,35 +774,35 @@ defmodule SymphonyElixir.ReviewAgent do
     Previous JSON:
     #{Jason.encode!(review_json(result))}
 
-    #{follow_up_json_rule()}
+    #{follow_up_json_rule(harness)}
     """
   end
 
-  defp unmarked_prompt(unmarked) do
+  defp unmarked_prompt(unmarked, harness) do
     """
     Your verdict does not mark #{Enum.join(unmarked, ", ")} in `trace.earlier`. Mark each one.
 
-    #{follow_up_json_rule()}
+    #{follow_up_json_rule(harness)}
     """
   end
 
-  defp self_check_prompt(result) do
+  defp self_check_prompt(result, harness) do
     """
     For each finding, paste the exact lines from the diff or file that prove it (use the read-only tools if necessary). If you cannot paste the lines, retract the finding by removing it from `findings`.
 
     Previous JSON:
     #{Jason.encode!(review_json(result))}
 
-    #{follow_up_json_rule()}
+    #{follow_up_json_rule(harness)}
     """
   end
 
   # The verdict rule goes last, after the previous JSON, so a reply that explains itself
   # still ends in the verdict.
-  defp follow_up_json_rule do
+  defp follow_up_json_rule(harness) do
     """
     #{ProjectGuides.output_contract_marker()}
-    Call the `review_verdict` tool once with the corrected verdict, in the same shape as the previous JSON, then end your turn. If the `review_verdict` tool is not available, your final message must be only the corrected JSON object, with no prose before or after it.\
+    Call the `#{ToolNames.call_name(harness, "review_verdict")}` tool once with the corrected verdict, in the same shape as the previous JSON, then end your turn. If the `#{ToolNames.call_name(harness, "review_verdict")}` tool is not available, your final message must be only the corrected JSON object, with no prose before or after it.\
     """
   end
 
@@ -826,6 +830,9 @@ defmodule SymphonyElixir.ReviewAgent do
     |> then(&(String.contains?(&1, "max_iterations") or String.contains?(&1, "maximum iterations")))
   end
 
+  # The harness of the review's turns (`reviewer_turn_opts/4`), which spells Symphony's tools to the reviewer.
+  defp harness(turn_opts), do: Keyword.fetch!(turn_opts, :settings).execution.harness
+
   defp reviewer_settings(%Schema{} = settings), do: Config.for_run(settings, Config.run(settings, :code_review))
 
   defp resolve_agent_module(opts, %Schema{} = reviewer_settings) do
@@ -837,7 +844,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   # Code Review judges the pull request's diff for bugs and code quality, and against the ticket's
   # acceptance criteria, scope and intent.
-  defp reviewer_prompt(issue, source, decision_opts, reasons, pull_request) do
+  defp reviewer_prompt(issue, source, decision_opts, reasons, pull_request, harness) do
     """
     You are the reviewer agent in Symphony's Code Review of a pull request.
 
@@ -847,7 +854,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     Issue (context for what the diff is for):
     #{present_issue(issue)}
-    #{present_pull_request(pull_request)}
+    #{present_pull_request(pull_request, harness)}
     #{PlanTrace.prompt_section(issue.id)}#{MapSlice.prompt_section(source)}#{decisions_rule(issue, decision_opts)}
     Review criteria. Review the code, not the ticket:
     - Correctness: bugs in the changed code, such as wrong conditions, unhandled cases, broken callers, races and resource leaks.
@@ -860,7 +867,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     #{ticket_judgment()}
     #{completeness_rule()}
-    #{checks_rule(Verdict.plan_checks(issue.id))}#{items_rule(TicketItems.open_ids(issue.id, "code_review"))}#{rule_findings(reasons)}
+    #{checks_rule(Verdict.plan_checks(issue.id), harness)}#{items_rule(TicketItems.open_ids(issue.id, "code_review"), harness)}#{rule_findings(reasons)}
     Diff context:
     #{truncate(source.diff, @max_diff_prompt_bytes)}
 
@@ -872,9 +879,9 @@ defmodule SymphonyElixir.ReviewAgent do
     - Do not fabricate function or module names. If you cannot grep for the symbol you intend to cite, do not cite it.
 
     #{ProjectGuides.output_contract_marker()}
-    When the review is done, call the `review_verdict` tool once with your verdict, then end your turn. If the tool refuses the verdict, it says why: fix it and call the tool again. The verdict has this shape:
+    When the review is done, call the `#{ToolNames.call_name(harness, "review_verdict")}` tool once with your verdict, then end your turn. If the tool refuses the verdict, it says why: fix it and call the tool again. The verdict has this shape:
     #{verdict_shape()}
-    If the `review_verdict` tool is not available, your final message must be only this JSON object, with no prose before or after it.
+    If the `#{ToolNames.call_name(harness, "review_verdict")}` tool is not available, your final message must be only this JSON object, with no prose before or after it.
     """
   end
 
@@ -936,22 +943,22 @@ defmodule SymphonyElixir.ReviewAgent do
   # The plan's checks are what the change must prove. The reviewer states each one, proved or not,
   # and the `review_verdict` tool refuses an approve that leaves one unproved (`Verdict.from_map/2`).
   # Nothing for a ticket with no plan.
-  defp checks_rule([]), do: ""
+  defp checks_rule([], _harness), do: ""
 
-  defp checks_rule(check_ids) do
+  defp checks_rule(check_ids, harness) do
     """
-    The plan's checks. State each check of the plan in your verdict's `checks`, by its id (#{Enum.join(check_ids, ", ")}): `proved` true when the diff, its tests and the pull request's title and description prove it, false when they do not, with the `evidence` you read. Approve only when every check is proved: the `review_verdict` tool refuses an approve that leaves a check unproved or unstated. Request changes for a check the change does not meet, naming it. QA proves the plan's `qa_step` and `design_match` checks after the review: they are not yours to state.
+    The plan's checks. State each check of the plan in your verdict's `checks`, by its id (#{Enum.join(check_ids, ", ")}): `proved` true when the diff, its tests and the pull request's title and description prove it, false when they do not, with the `evidence` you read. Approve only when every check is proved: the `#{ToolNames.call_name(harness, "review_verdict")}` tool refuses an approve that leaves a check unproved or unstated. Request changes for a check the change does not meet, naming it. QA proves the plan's `qa_step` and `design_match` checks after the review: they are not yours to state.
     """
   end
 
   # The points the Conductor recorded for this review (`SymphonyElixir.TicketItems`) are data the
   # reviewer fetches, never text in this prompt: one line says to fetch them first. The
   # `review_verdict` tool refuses any verdict while one is open. Nothing when none is.
-  defp items_rule([]), do: ""
+  defp items_rule([], _harness), do: ""
 
-  defp items_rule(_open_ids) do
+  defp items_rule(_open_ids, harness) do
     """
-    Start by calling `ticket_items`: it gives the points recorded for this review. Answer each with `ticket_record` `item.answered` before your verdict, which is refused while one is open.
+    Start by calling `#{ToolNames.call_name(harness, "ticket_items")}`: it gives the points recorded for this review. Answer each with `#{ToolNames.call_name(harness, "ticket_record")}` `item.answered` before your verdict, which is refused while one is open.
     """
   end
 
@@ -993,7 +1000,7 @@ defmodule SymphonyElixir.ReviewAgent do
     end
   end
 
-  defp present_pull_request({:ok, pr}) do
+  defp present_pull_request({:ok, pr}, _harness) do
     """
     Pull request (its title and description are part of the change: judge them as you judge the code):
     URL: #{pr.url}
@@ -1003,15 +1010,15 @@ defmodule SymphonyElixir.ReviewAgent do
     """
   end
 
-  defp present_pull_request(:none) do
+  defp present_pull_request(:none, _harness) do
     """
     Pull request: the ticket has no open pull request, so there is no title or description to read.
     """
   end
 
-  defp present_pull_request({:error, reason}) do
+  defp present_pull_request({:error, reason}, harness) do
     """
-    Pull request: Symphony could not read its title and description (#{inspect(reason)}). Read them with the `github_get_pull_request` tool before you judge them or a check about them.
+    Pull request: Symphony could not read its title and description (#{inspect(reason)}). Read them with the `#{ToolNames.call_name(harness, "github_get_pull_request")}` tool before you judge them or a check about them.
     """
   end
 

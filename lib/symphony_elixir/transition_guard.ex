@@ -36,6 +36,7 @@ defmodule SymphonyElixir.TransitionGuard do
   require Logger
 
   alias SymphonyElixir.{Pauses, Questions, RunStore, SubIssueWait, TicketJourney, TicketSignals, Tracker}
+  alias SymphonyElixir.RemoteRuns.SandboxRemoval
 
   @in_progress_state "In Progress"
   @merging_state "Merging"
@@ -290,6 +291,15 @@ defmodule SymphonyElixir.TransitionGuard do
   record goes back to the phase it held and nothing is logged, and a caller that tries the team's
   other spelling next (`Canceled`, `Cancelled`) leaves the record in the one the team has. The
   caller records the move's signal after.
+
+  What a ticket's end takes with it (its sandboxes on hosts and its saved work,
+  `SymphonyElixir.RemoteRuns.SandboxRemoval.after_phase_entered/3`) goes once the move was made: after the tracker's
+  answer, when the record keeps the target, never for a target the record was put back from. Between the write and
+  that answer the record is marked not settled in the target (`SymphonyElixir.TicketSignals.record_phase_ahead/3`), in
+  the same write, so no other trigger of the removal (a host's report, a run's end, Symphony's start) takes the ticket
+  for ended; the write that confirms the move or puts the phase back drops the mark. A stop of Symphony between the
+  two leaves the mark, and the next start settles it (`settle_moves_in_flight/2`). A failure of the removal is never
+  the move's: it is logged, and the move stays made.
   """
   @spec perform(String.t(), signal(), context(), keyword()) :: :ok | {:error, term()}
   def perform(issue_id, signal, ctx \\ %{}, opts \\ []) do
@@ -328,7 +338,7 @@ defmodule SymphonyElixir.TransitionGuard do
       repo_key ->
         ctx = Map.put(ctx, :repo_key, repo_key)
         before = TicketSignals.recorded_phase(repo_key, issue_id)
-        :ok = TicketSignals.record_phase(repo_key, issue_id, target)
+        :ok = TicketSignals.record_phase_ahead(repo_key, issue_id, target)
         update_state(issue_id, target, ctx, before, opts)
     end
   end
@@ -357,19 +367,27 @@ defmodule SymphonyElixir.TransitionGuard do
     state_name_matches?(target, @merging_state) or closes_on_own_pr?
   end
 
+  # The tracker's answer settles the phase written ahead: it stands (the move was made, or Linear refused a move the
+  # record keeps) or it is put back, and the same write drops the mark. Only then is a ticket that ended handed to
+  # `SandboxRemoval`, whose failure is never the move's (`SandboxRemoval.after_phase_entered/3`).
   defp update_state(issue_id, target, ctx, before, opts) do
+    repo_key = Map.get(ctx, :repo_key)
+
     case Keyword.get(opts, :tracker, Tracker).update_issue_state(issue_id, target) do
       :ok when target == @merging_state ->
+        :ok = TicketSignals.settle_phase(repo_key, issue_id)
         Keyword.get(opts, :on_merging, &SymphonyElixir.PrWatch.poll_now/0).()
         :ok
 
       :ok ->
-        repo_key = Map.get(ctx, :repo_key)
+        :ok = TicketSignals.settle_phase(repo_key, issue_id)
+        # The move was made: a ticket that ended leaves nothing to go on from on any host.
+        :ok = SandboxRemoval.after_phase_entered(repo_key, issue_id, target)
         Keyword.get(opts, :on_moved, &SymphonyElixir.PrWatch.read_ticket/2).(repo_key, issue_id)
         :ok
 
       {:error, :state_not_found} = error ->
-        :ok = TicketSignals.restore_phase(Map.get(ctx, :repo_key), issue_id, before)
+        :ok = TicketSignals.restore_phase(repo_key, issue_id, before)
         error
 
       {:error, reason} = error ->
@@ -378,8 +396,57 @@ defmodule SymphonyElixir.TransitionGuard do
             "to=#{target} reason=#{inspect(reason)}"
         )
 
-        :ok = TicketSignals.mark_projection(Map.get(ctx, :repo_key), issue_id, :phase, reason)
+        :ok = TicketSignals.mark_projection(repo_key, issue_id, :phase, reason)
+        :ok = TicketSignals.settle_phase(repo_key, issue_id)
+        # The record keeps the move, so the ticket is where it says: one that ended has ended.
+        :ok = SandboxRemoval.after_phase_entered(repo_key, issue_id, target)
         error
+    end
+  end
+
+  @doc """
+  Runs `settle_moves_in_flight/1` in a task of `SymphonyElixir.TaskSupervisor` (started before the orchestrator, which
+  calls this at its start), so startup does not wait on the tracker.
+  """
+  @spec start_settle_moves_in_flight() :: :ok
+  def start_settle_moves_in_flight do
+    {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn -> settle_moves_in_flight() end)
+    :ok
+  end
+
+  @doc """
+  Settles each move Symphony's stop cut between the phase written ahead on the record and the tracker's answer: no
+  mover outlives a stop, so a record of `repo_keys` still marked not settled at Symphony's start
+  (`SymphonyElixir.TicketState.settled?/1`) waits on an answer nobody will take. The tracker is asked for the record's
+  phase again, as the move asked it, and its answer settles the record as it settles a move (`perform/4`): the phase
+  stands when the tracker made the move, or refused a move the record keeps (marked for the reconciler); it is put back
+  to the one held before when the ticket's team has no such state. Only then does a ticket that ended lose its sandboxes
+  and its saved work. A move an agent's own tool wrote ahead (`SymphonyElixir.AgentTools.Linear`) is settled the same
+  way. Options: `tracker`, `on_moved` and `on_merging`, as `perform/4`'s.
+  """
+  @spec settle_moves_in_flight([String.t()], keyword()) :: :ok
+  def settle_moves_in_flight(repo_keys \\ configured_repo_keys(), opts \\ []) do
+    for repo_key <- repo_keys, %{issue_id: issue_id, phase: phase} = record <- unsettled(repo_key) do
+      %{before: before} = record.phase_unsettled
+      identifier = record_identifier(record)
+      Logger.info("Settling a move Symphony's stop cut issue_id=#{issue_id} issue_identifier=#{identifier} to=#{phase} from=#{before}")
+      update_state(issue_id, phase, %{repo_key: repo_key, issue_identifier: identifier}, {:ok, before}, opts)
+    end
+
+    :ok
+  end
+
+  defp configured_repo_keys, do: for({:ok, repos} <- [SymphonyElixir.Config.repos()], %{name: repo_key} when is_binary(repo_key) <- repos, do: repo_key)
+
+  # A store that can't be read settles nothing now: the records stay marked, and open to the removal.
+  defp unsettled(repo_key) do
+    case RunStore.list_ticket_states(repo_key) do
+      records when is_list(records) ->
+        Enum.filter(records, &(is_binary(Map.get(&1, :phase)) and is_map(Map.get(&1, :phase_unsettled))))
+
+      {:error, reason} ->
+        Logger.warning("The moves in flight of #{repo_key} were not settled: its records could not be read (#{inspect(reason)})")
+        []
     end
   end
 

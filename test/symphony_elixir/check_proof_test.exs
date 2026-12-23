@@ -88,7 +88,9 @@ defmodule SymphonyElixir.CheckProofTest do
     assert [%{id: "c1", unproved: %{reason: "skipped", text: text}}] =
              CheckProof.unproved(claims, [tests_ran(["test/a_test.exs"]), tests_ran(["test/a_test.exs"], %{skipped: 3})], fn _path -> true end)
 
-    assert text =~ "skipped: the `run_tests` call that ran `test/a_test.exs` skipped 3 test(s)"
+    # A fault is kept on the ticket, for a person and a run of any harness: it names no tool.
+    assert text =~ "skipped: the agent's test run that ran `test/a_test.exs` skipped 3 test(s)"
+    assert text =~ "run `test/a_test.exs` alone with your tool that runs tests when the skipped tests are another file's"
 
     step = test_step("tests_changed", %{test_files: ["test/a_test.exs"], tests_skipped: 1})
     assert [%{unproved: %{reason: "skipped", text: "skipped: the step `tests_changed` that ran" <> _rest}}] = CheckProof.unproved(claims, [step], fn _path -> true end)
@@ -115,7 +117,7 @@ defmodule SymphonyElixir.CheckProofTest do
 
     found = CheckProof.unproved(claims, unseen, fn _path -> true end)
     assert [%{id: "c1", unproved: %{reason: "never_ran", text: text}}, %{id: "c2", unproved: %{reason: "never_ran"}}] = found
-    assert text == "never ran: no test step of Symphony and no `run_tests` call ran `test/a_test.exs`. Run it with `run_tests`."
+    assert text == "never ran: no test step of Symphony and no test run of an agent's ran `test/a_test.exs`. Run it with your tool that runs tests."
 
     empty = test_step("tests_changed", %{outcome: "empty", reason: "the repository's manifest has no test runner"})
     found = CheckProof.unproved(claims, unseen ++ [empty], fn _path -> true end)

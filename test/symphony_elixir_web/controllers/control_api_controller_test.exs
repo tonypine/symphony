@@ -413,7 +413,7 @@ defmodule SymphonyElixirWeb.ControlApiControllerTest do
              ]
 
       # Later runs read them in the summary of the ticket's history.
-      assert {:ok, %{text: text}} = Brief.render(ticket.issue_id)
+      assert {:ok, %{text: text}} = Brief.render(ticket.issue_id, harness: nil)
       assert text =~ ~r/Messages \(2\):\n- \S+, the Director wrote \(not read by a run yet\): Keep the export button where it is\.\n/
     end
 

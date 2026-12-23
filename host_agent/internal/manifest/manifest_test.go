@@ -168,7 +168,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		},
 		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: figure(3.5), RAMUsedMB: figure(912), DiskUsedGB: figure(7.2), VMPlatform: "hyperv"},
 		Capacity: &Capacity{
-			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1, Sandboxes: []string{"mayor-profile-SY-1"}, MemoryAvailableMB: &available,
+			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 2, PlacesByRuns: true, Sandboxes: []string{"mayor-profile-SY-1"}, MemoryAvailableMB: &available,
 			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
 			RunImages:    []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
 			ClaudeCode: &ClaudeCodeStatus{

@@ -266,7 +266,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       end)
 
       assert %{title: "QA could not finish its check of TP-816", why: why} = deciding()
-      assert why =~ "its agent never called qa_verdict"
+      assert why =~ "its agent recorded no result"
       refute why =~ "{:"
     end
 
