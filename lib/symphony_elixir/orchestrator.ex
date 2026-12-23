@@ -1866,8 +1866,8 @@ defmodule SymphonyElixir.Orchestrator do
     read_at = DateTime.utc_now()
     repo_result = fetch_due_repo_if_needed(input.due_repo)
     TicketPullRequest.Lookup.start(input.due_repo, repo_result)
-    list_records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0)
-    read = tick_reader(input.held, list_records)
+    records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0).()
+    read = recorded_tick_reader(records, input.held)
     {running_ids, running_result} = read.(ids.running)
     {watching_ids, watching_result} = read.(ids.watching)
     {stopped_ids, stopped_result} = read.(ids.stopped)
@@ -1883,7 +1883,10 @@ defmodule SymphonyElixir.Orchestrator do
       stopped_ids: stopped_ids,
       stopped_result: stopped_result,
       repo_result: repo_result,
-      update_hold_cache: resolve_update_holds(repo_result, input.update_hold_cache),
+      update_hold_cache:
+        input.due_repo
+        |> holdable_issues(repo_result, records)
+        |> resolve_update_holds(input.due_repo, input.update_hold_cache),
       base_commits: read_base_commits(input.repos),
       symphony_url: Dispatcher.read_symphony_url()
     }
@@ -1912,8 +1915,6 @@ defmodule SymphonyElixir.Orchestrator do
     polled = for {_repo, entry} <- state.repo_poll_cache, %Issue{id: issue_id} = issue <- Map.get(entry, :issues, []), into: %{}, do: {issue_id, issue}
     Map.merge(running, polled)
   end
-
-  defp tick_reader(held, list_records), do: recorded_tick_reader(list_records.(), held)
 
   # Each ticket read from its record: one whose record is marked removed is left out, so its run
   # stops and its watch or stop ends. One with no observed record is not judged this tick, as a
@@ -1978,11 +1979,31 @@ defmodule SymphonyElixir.Orchestrator do
     {repo_name, PollLog.record(repo, Tracker.fetch_candidate_issues_for_repo(repo))}
   end
 
+  # The tickets of the due repo a hold may be on: those dispatch would take from the records, a ticket only Symphony has
+  # among them, and what the poll read that no record is for yet. A failed read of Linear leaves the records' own;
+  # records that can't be read, the poll's. `:unread` when neither was read, or no repo is due.
+  defp holdable_issues(nil, _repo_result, _records), do: :unread
+  defp holdable_issues(_repo, {_repo_name, {:ok, polled}}, records) when is_list(polled) and not is_list(records), do: polled
+  defp holdable_issues(_repo, _repo_result, records) when not is_list(records), do: :unread
+
+  defp holdable_issues(repo, {repo_name, result}, records) do
+    settings = Config.settings!()
+    records = records |> TicketState.drop_external_relations() |> Enum.map(&TicketState.normalize/1)
+    # A hold's own write makes a record of a ticket not filed yet: that one is still the poll's.
+    filed = for %{observed_at: %DateTime{}} = record <- records, id <- [record.issue_id, TicketState.linear_id(record)], into: MapSet.new(), do: id
+    of_repo = Enum.filter(records, &(&1.repo_key == repo_name))
+    opts = [sub_tickets: TicketState.sub_tickets_by_parent(records)] ++ route_opts(repo, settings)
+    unfiled = for {:ok, polled} <- [result], issue <- polled, not MapSet.member?(filed, issue.id), do: issue
+
+    Candidates.from_records(repo_name, of_repo, settings, opts).candidates ++ unfiled
+  end
+
   # Runs in the poll task: looks up the blockers of the polled repo's Todo tickets that
   # `UpdateHold.hold/4` needs and writes each ticket's wait for an app update on its pause, so the
   # gate and `put_blocked/2` only read it. Tickets of repos not polled this cycle were looked up and
   # written when they were.
-  defp resolve_update_holds({repo_name, {:ok, issues}}, cache) when is_list(issues) do
+  defp resolve_update_holds(issues, repo, cache) when is_list(issues) do
+    repo_name = repo_name(repo)
     terminal_states = Config.settings!().tracker.terminal_states
     {_changed, cache} = sweep_dependencies(repo_name, issues, terminal_states, cache)
     build = BuildInfo.current()
@@ -1998,7 +2019,7 @@ defmodule SymphonyElixir.Orchestrator do
     resolve_released_dependencies(build, cache)
   end
 
-  defp resolve_update_holds(_repo_result, cache), do: cache
+  defp resolve_update_holds(:unread, _repo, cache), do: cache
 
   # Whether the running build includes the merge of each Done ticket a stored `:released` dependency
   # names, looked up into the update hold's cache (`SymphonyElixir.Dispatch.DependsOn.resolve/4`), so

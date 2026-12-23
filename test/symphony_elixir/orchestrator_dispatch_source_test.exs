@@ -19,6 +19,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     def score(issue, _settings), do: raise("scored #{issue.identifier} again")
   end
 
+  defmodule LinearDown do
+    def fetch_candidate_issues_for_repo(_repo), do: {:error, :linear_down}
+  end
+
   @linear_at ~U[2026-10-29 09:00:00Z]
 
   setup do
@@ -295,6 +299,57 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
       assert {:ok, [%Issue{identifier: "ACME-3", state: "Plan Review"}]} = result.watching_result
       assert {:ok, [%Issue{identifier: "ACME-2", state: "Plan Review"}]} = result.stopped_result
+    end
+  end
+
+  describe "the holds a poll lifts" do
+    # The build of these tests names no repository, so nothing is behind and every hold on a ticket the pass reads goes.
+    defp hold!(repo_key, issue_id) do
+      behind = %{commit: "d20a8a83123456789abcdef0123456789abcdef0", commits: [], total_commits: 0, files: [], branch: "main"}
+      :ok = SymphonyElixir.InstructionsHold.hold(repo_key, %{id: issue_id, identifier: issue_id}, behind)
+    end
+
+    defp held?(repo_key, issue_id), do: SymphonyElixir.InstructionsHold.reasons(repo_key, issue_id) != []
+
+    defp poll(ctx, polled, list_records \\ &RunStore.list_all_ticket_states/0) do
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, polled)
+      with_log(fn -> Orchestrator.run_repo_poll_task_for_test(orchestrator_state(), ctx.repos, 0, list_records) end)
+    end
+
+    test "are those of every ticket dispatch reads: one only Symphony has, and one of Linear's no record is for yet", ctx do
+      own = TicketState.new(ctx.repo_key, "own-#{ctx.repo_key}", %{issue_identifier: "SY-9", title: "Only here", phase: "Todo", observed_at: @linear_at})
+      :ok = RunStore.put_ticket_state(own)
+      new = issue(ctx.repo_key, 1, team: %{key: "ACME", name: "Acme"})
+      for id <- [own.issue_id, new.id], do: hold!(ctx.repo_key, id)
+
+      poll(ctx, [new])
+      refute held?(ctx.repo_key, own.issue_id)
+      refute held?(ctx.repo_key, new.id)
+    end
+
+    test "are those of the records' tickets while Linear can't be read", ctx do
+      own = TicketState.new(ctx.repo_key, "own-#{ctx.repo_key}", %{issue_identifier: "SY-9", title: "Only here", phase: "Todo", observed_at: @linear_at})
+      :ok = RunStore.put_ticket_state(own)
+      hold!(ctx.repo_key, own.issue_id)
+
+      write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear", tracker_assignee: nil)
+      Application.put_env(:symphony_elixir, :linear_client_module, LinearDown)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :linear_client_module) end)
+
+      {{result, _state}, _log} = poll(ctx, [])
+      assert {_repo_name, {:error, :linear_down}} = result.repo_result
+      refute held?(ctx.repo_key, own.issue_id)
+    end
+
+    test "are the poll's tickets' alone while the records can't be read", ctx do
+      own = TicketState.new(ctx.repo_key, "own-#{ctx.repo_key}", %{issue_identifier: "SY-9", title: "Only here", phase: "Todo", observed_at: @linear_at})
+      :ok = RunStore.put_ticket_state(own)
+      new = issue(ctx.repo_key, 1, team: %{key: "ACME", name: "Acme"})
+      for id <- [own.issue_id, new.id], do: hold!(ctx.repo_key, id)
+
+      poll(ctx, [new], fn -> {:error, :store_down} end)
+      assert held?(ctx.repo_key, own.issue_id)
+      refute held?(ctx.repo_key, new.id)
     end
   end
 
