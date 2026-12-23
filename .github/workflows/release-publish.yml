@@ -81,16 +81,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # As in macos-checks.yml: this runner's build cache is pruned down to its free-space floor
-      # first, and the job stops here, naming the free space and what fills the disk, when the
-      # floor is still not met. The build cache's folders are named by the pinned Xcode, which
-      # only this step selects (the adapters build with the runner's own).
-      - name: Make room on the disk
-        run: |
-          runner_work=$(dirname "$RUNNER_WORKSPACE")
-          developer_dir=$(sh scripts/ci/xcode-developer-dir.sh)
-          DEVELOPER_DIR="$developer_dir" bash scripts/ci/build-store.sh room "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
-
       - name: Build the darwin/arm64 artifacts
         env:
           ADAPTERS: ${{ needs.adapter-trees.outputs.adapters }}
@@ -196,8 +186,6 @@ jobs:
     runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     permissions:
       contents: write
-    env:
-      SYMPHONY_CI_REF: main
     # Room for the signing step to wait for the desktop: a newer merge's checks, on the other runner,
     # hold it for up to 25 minutes (the update test).
     timeout-minutes: 90
@@ -251,14 +239,6 @@ jobs:
           echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which go)")" >> "$GITHUB_PATH"
-
-      # As in macos-checks.yml: the build cache is pruned down to its free-space floor before the
-      # builds below, and the job stops here, naming the free space and what fills the disk, when
-      # the floor is still not met (or when another runner owns this runner's work area).
-      - name: Make room on the disk
-        run: |
-          runner_work=$(dirname "$RUNNER_WORKSPACE")
-          bash scripts/ci/build-store.sh room "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
 
       # The app's executable and the Symphony release the gate built from nothing for this commit and build number
       # and smoke-tested (scripts/ci/tested-build.sh). Anything else is refused: a release builds nothing itself.

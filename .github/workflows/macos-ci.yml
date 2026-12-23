@@ -77,7 +77,6 @@ jobs:
     if: ${{ needs.changes.outputs.any == 'true' }}
     uses: ./.github/workflows/macos-checks.yml
     with:
-      ref: ${{ github.head_ref }}
       fail_fast: true
       build: ${{ needs.changes.outputs.build == 'true' }}
       unit: ${{ needs.changes.outputs.unit == 'true' }}

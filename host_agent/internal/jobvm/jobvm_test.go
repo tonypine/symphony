@@ -123,8 +123,8 @@ func TestTheFirstStartMakesTheRepositorysJobVMBehindTheFenceWithItsCacheDisk(t *
 		t.Fatalf("the runner in the VM: %+v", runner)
 	}
 	for _, want := range []string{"<string>com.symphony.job.rnr_1</string>", "<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>",
-		"<key>SYMPHONY_RUNNER_SLOT</key>\n\t\t<string>1</string>", "<key>SYMPHONY_CI_CACHE</key>\n\t\t<string>/Volumes/SymphonyCache/ci-cache</string>",
-		"<key>SYMPHONY_CI_WORK</key>\n\t\t<string>/Volumes/SymphonyCache/work-slot-1</string>"} {
+		"<key>SYMPHONY_RUNNER_SLOT</key>\n\t\t<string>1</string>", "<key>SYMPHONY_BUILD_STORE</key>\n\t\t<string>/Volumes/SymphonyCache/builds</string>",
+		"<key>SYMPHONY_BUILD_KEPT</key>\n\t\t<string>/Volumes/SymphonyCache/build-folders-slot-1</string>"} {
 		if !strings.Contains(runner.job, want) {
 			t.Fatalf("the runner's launchd job has no %q:\n%s", want, runner.job)
 		}
