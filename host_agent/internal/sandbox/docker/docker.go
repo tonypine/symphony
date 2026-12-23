@@ -651,7 +651,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 }
 
 // Health is missing without a container, stopped when it does not run, running when a runner
-// listens on its control socket, else idle.
+// listens on its control socket or its process is there, else idle.
 func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State, error) {
 	if err := sandbox.CheckName(box.Key); err != nil {
 		return "", err
@@ -667,11 +667,18 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 		return sandbox.StateStopped, nil
 	}
 	connection, err := d.dialControl(ctx, box.Key)
-	if err != nil {
-		return sandbox.StateIdle, nil
+	if err == nil {
+		connection.Close()
+		return sandbox.StateRunning, nil
 	}
-	connection.Close()
-	return sandbox.StateRunning, nil
+	// A refused connection is no proof that the runner is gone: a paused or busy machine leaves its backlog full.
+	switch runs, err := d.runnerRuns(ctx, box.Key); {
+	case err != nil:
+		return "", err
+	case runs:
+		return sandbox.StateRunning, nil
+	}
+	return sandbox.StateIdle, nil
 }
 
 type containerState struct {

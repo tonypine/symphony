@@ -921,6 +921,20 @@ func TestHealthIsTheContainerAndTheRunner(t *testing.T) {
 	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateIdle {
 		t.Fatalf("idle: %s", state)
 	}
+	// A runner whose socket refuses, on a paused or busy machine, is still there: its process says so.
+	runner := filepath.Join(f.state, "runner")
+	_ = os.WriteFile(runner, []byte("7 /opt/symphony/runner --control "+controlDir+"/"+controlSocket+"\n"), 0o644)
+	if state, err := f.driver.Health(ctx, box); err != nil || state != sandbox.StateRunning {
+		t.Fatalf("a runner that refuses: %s %v", state, err)
+	}
+	// Whether it is there cannot be asked: nothing is said of it, so no run is told gone.
+	topFails := filepath.Join(f.state, "top-fails")
+	_ = os.WriteFile(topFails, nil, 0o644)
+	if state, err := f.driver.Health(ctx, box); err == nil {
+		t.Fatalf("a container that does not answer: %s", state)
+	}
+	_ = os.Remove(topFails)
+	_ = os.Remove(runner)
 	listen(t, f, box.Key)
 	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateRunning {
 		t.Fatalf("running: %s", state)
