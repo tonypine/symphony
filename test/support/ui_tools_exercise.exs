@@ -22,7 +22,7 @@ defmodule SymphonyElixir.UiToolsExercise do
 
   alias SymphonyElixir.Artifacts
   alias SymphonyElixir.Harnesses.ToolSession
-  alias SymphonyElixir.Runner.{Mcp, UiSessions}
+  alias SymphonyElixir.Runner.{AppEnvironment, Mcp, UiSessions}
   alias SymphonyElixir.UiDriver.Capabilities
 
   @answer_characters 220
@@ -277,6 +277,8 @@ defmodule SymphonyElixir.UiToolsExercise do
           workspace: context.workspace,
           evidence_directory: context.evidence_directory,
           open_session: context.open_session,
+          # An exercise killed before its end leaves the app's server on its port: the next stops it.
+          app_options: [records_dir: AppEnvironment.default_records_dir()],
           keep_evidence: fn evidence ->
             send(test, {:kept, evidence})
             []

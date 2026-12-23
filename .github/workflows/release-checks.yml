@@ -40,6 +40,7 @@ jobs:
       smoke: true
       installer: true
       e2e: true
+      places: true
 
   # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
   # the adapters fed by what changed since the last published release; on a tag or by hand, all of them.

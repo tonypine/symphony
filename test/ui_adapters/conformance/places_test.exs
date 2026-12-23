@@ -5,7 +5,7 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Places, Product}
-  alias SymphonyElixir.Runner.UiSessions
+  alias SymphonyElixir.Runner.{AppEnvironment, UiSessions}
   alias SymphonyElixir.UiAdapterConformance
   alias SymphonyElixir.UiDriver.Session
   alias SymphonyElixir.UiToolsExercise
@@ -30,7 +30,9 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
         manifest: %{manifest | products: [product]},
         workspace: File.cwd!(),
         evidence_directory: adapter.evidence_directory,
-        open_session: open_session
+        open_session: open_session,
+        # A check killed before its end (a cancelled job) leaves the app's server on its port: the next stops it.
+        app_options: [records_dir: AppEnvironment.default_records_dir()]
       )
 
     names =
