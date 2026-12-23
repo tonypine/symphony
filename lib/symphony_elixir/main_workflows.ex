@@ -40,11 +40,12 @@ defmodule SymphonyElixir.MainWorkflows do
   `{:main_workflow_fixes, repo_key}`, one per workflow, and one is forgotten once its record in
   Symphony (`SymphonyElixir.TicketRecord`) says it is terminal.
 
-  A fix ticket holds nothing back: every other ticket is dispatched as usual. It goes first instead:
+  A fix ticket holds nothing back: every other ticket is dispatched as usual. It goes ahead of its own
+  repository's tickets instead:
 
-    * it is filed at the top of the dispatch queue (`place: :top`), and moved back there when a
-      later failure reuses it (`SymphonyElixir.DirectorQueue.move/3`, as `/control/queue/move`
-      moves a ticket; a move to where it already is changes nothing);
+    * it is filed right before the first of them in the dispatch queue (at its end when there is none),
+      never ahead of another repository's work. A later failure that reuses it leaves it where it is,
+      so the place the Director gave it stands;
     * it is created in Symphony's record, in Todo (`SymphonyElixir.TicketCreation.file/2`), and
       Linear holds only a copy, so nothing puts it in Backlog: it is dispatched without a person;
     * no update hold waits on it (`fix_ticket?/3`): `SymphonyElixir.UpdateHold` and
@@ -57,9 +58,10 @@ defmodule SymphonyElixir.MainWorkflows do
       failure is flaky. The ticket stays open, since a flaky check is a defect to fix at its cause,
       but it is no longer red on `main`: it is retitled to name the flaky tests (`Flaky in CI: …`,
       `SymphonyElixir.SelfHeal.Fixer.retitle/3`), a comment says the rerun passed with its link,
-      and it moves from the top of the queue to its end, where a new ticket goes. Only a failure
-      still red keeps the top: the workflow's next failure adds to the same ticket, gives it back the
-      failure's title and moves it back there;
+      and it moves to the end of the queue, where a new ticket goes
+      (`SymphonyElixir.DirectorQueue.move/3`, as `/control/queue/move` moves a ticket). The workflow's
+      next failure adds to the same ticket, gives it back the failure's title and moves it ahead of
+      its repository's tickets again;
     * the workflow is red from its failure until a later run passes or its fix ticket is terminal;
       `red_workflows/1` lists the red ones, each with its fix ticket, for the state payload. A pass
       delivered while a failure's evidence is still read counts all the same: the newest pass of each
@@ -73,7 +75,7 @@ defmodule SymphonyElixir.MainWorkflows do
   request (`.github/workflows/macos-ci.yml`, the `changes` job).
 
   Every effect is injectable: `opts[:fixer]`, `opts[:move]`
-  (`(identifier, :top | :end) -> {:ok, map} | {:error, term}`), `opts[:run_store]`, `opts[:store]` (the store the
+  (`(identifier, target) -> {:ok, map} | {:error, term}`, a `t:SymphonyElixir.DirectorQueue.target/0`), `opts[:run_store]`, `opts[:store]` (the store the
   fix ticket's record is read from, `SymphonyElixir.RunStore`), `opts[:github]` with
   `opts[:gh_runner]`, `opts[:manifest]` (`(repo_key, sha) -> manifest | nil`, the repository's
   manifest, read for a failed XCUITest test's command), `opts[:repos]` (`{:ok, repos}`, default `SymphonyElixir.Config.repos/0`),
@@ -82,11 +84,13 @@ defmodule SymphonyElixir.MainWorkflows do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore, TicketRecord}
+  alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore}
+  alias SymphonyElixir.Dispatch.Queue
   alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, Repo}
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
+  alias SymphonyElixir.{TicketRecord, TicketState}
 
   @key :main_workflow_fixes
   # The newest pass seen of each workflow, per repo: a failure recorded after it is green at once.
@@ -578,12 +582,12 @@ defmodule SymphonyElixir.MainWorkflows do
     evidence = evidence(scope, run, opts)
     description = description(run, evidence)
     attrs = %{scope: scope, repo_key: scope, component: @component, title: title(run), description: description}
-    attrs = Map.put(attrs, :place, :top)
+    attrs = Map.put(attrs, :place, place_ahead(scope, nil, opts))
 
     case fixer(opts).create(attrs, Keyword.put(opts, :priority, @urgent)) do
       {:ok, %{identifier: identifier}} when is_binary(identifier) ->
         caught_up = record_red(scope, run, red(identifier, run, evidence), opts)
-        Logger.warning("#{what(run)} failed on #{run.sha} (#{place(run)}); filed #{identifier} to fix it, first in the queue")
+        Logger.warning("#{what(run)} failed on #{run.sha} (#{place(run)}); filed #{identifier} to fix it, ahead of its repository's tickets")
         tell_caught_up(caught_up, scope, opts)
         {:filed, identifier}
 
@@ -610,8 +614,12 @@ defmodule SymphonyElixir.MainWorkflows do
       :ok ->
         caught_up = record_red(scope, run, red(identifier, run, evidence), opts)
         Logger.warning("#{what(run)} failed again on #{run.sha} (#{place(run)}); added it to #{identifier}")
-        if Map.get(fix, :flaky), do: unflake(identifier, run, opts)
-        move(identifier, :top, opts)
+
+        if Map.get(fix, :flaky) do
+          unflake(identifier, run, opts)
+          move(identifier, place_ahead(scope, identifier, opts), opts)
+        end
+
         tell_caught_up(caught_up, scope, opts)
         {:attached, identifier}
 
@@ -621,12 +629,27 @@ defmodule SymphonyElixir.MainWorkflows do
     end
   end
 
-  # The reused fix ticket goes back to the top of the queue, and a flaky one to its end, as the
-  # Director's move puts it there.
+  # Right before the first queued ticket of `repo_key` but the fix ticket itself, among the ones that are no
+  # ticket's sub-tickets; at the end of the queue when there is none, or the records can't be read.
+  defp place_ahead(repo_key, fix_identifier, opts) do
+    records = with {:error, _unread} <- Keyword.get(opts, :run_store, RunStore).list_all_ticket_states(), do: []
+
+    records
+    |> Enum.map(&TicketState.normalize/1)
+    |> Enum.filter(&(&1.repo_key == repo_key and is_binary(&1.sort_key) and Queue.scope(&1) == nil and &1.issue_identifier != fix_identifier))
+    |> Enum.min_by(& &1.sort_key, fn -> nil end)
+    |> case do
+      nil -> :end
+      first -> {:before, first.issue_id}
+    end
+  end
+
+  # A flaky fix ticket goes to the end of the queue, and one that is red again ahead of its repository's
+  # tickets, as the Director's move puts it there.
   defp move(identifier, target, opts) do
     case Keyword.get(opts, :move, &DirectorQueue.move(&1, &2, [])).(identifier, target) do
       {:ok, _moved} -> :ok
-      {:error, reason} -> Logger.warning("Could not move the fix ticket #{identifier} to the #{target} of the queue: #{inspect(reason)}")
+      {:error, reason} -> Logger.warning("Could not move the fix ticket #{identifier} in the queue (#{inspect(target)}): #{inspect(reason)}")
     end
   end
 
@@ -796,7 +819,7 @@ defmodule SymphonyElixir.MainWorkflows do
         "#{build_name(run)} was not published and the app stays on its current version until a merge passes the gate."
     else
       "Symphony filed this from GitHub's `workflow_run` delivery. The workflow `#{run.workflow}` failed on `main`#{trigger_words(run)}. " <>
-        "This ticket is first in the queue; other tickets keep running."
+        "This ticket goes ahead of this repository's other tickets; the ones that work keep running."
     end
   end
 
@@ -854,7 +877,7 @@ defmodule SymphonyElixir.MainWorkflows do
     first =
       if release?(run),
         do: "The release gate failed again on `main`, on a later merge. The #{build_name(run)} was not published either.",
-        else: "The workflow `#{run.workflow}` failed again on `main`. This ticket is back at the top of the queue."
+        else: "The workflow `#{run.workflow}` failed again on `main`."
 
     Enum.join([first, what_failed(run, evidence), tests_section(evidence.jobs)] |> Enum.reject(&is_nil/1), "\n\n")
   end
@@ -889,8 +912,8 @@ defmodule SymphonyElixir.MainWorkflows do
           "#{rerun}. #{flaky} failed and then passed: it is flaky.",
         "This ticket stays open: a check that fails at random is a defect in the check. Find why it fails only some of the time and " <>
           "fix it at that cause, so it passes on every run; never skip, loosen or retry it to hide it. Its title now names what is " <>
-          "flaky, and it moved from the top of the queue to its end, where a new ticket goes: only a failure still red on `main` " <>
-          "keeps the top. If it fails again, the failure is added here and the ticket goes back to the top."
+          "flaky, and it moved to the end of the queue, where a new ticket goes. If it fails again, the failure is added here and " <>
+          "the ticket goes ahead of this repository's other tickets again."
       ],
       "\n\n"
     )

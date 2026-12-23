@@ -4136,15 +4136,15 @@ every published build.
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
-  evidence to it as a comment and moves it back to the top of the queue (the same move as
-  `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
+  evidence to it as a comment and leaves it where it is in the queue; a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
 - The release build watch names the gate's failed job and step from the same jobs API, with the
   jobs' times, so a job that only waited on a failed one is not the one named. A release run cancelled
   while a newer one exists on `main` was replaced by it, whether or not a job had started: it files
   nothing, asks nothing and is not run again, and the tickets held for it wait for the newer build.
-- A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
-  the rest is dispatched as usual. No update hold waits on it (Section 8.2).
+- A fix ticket MUST NOT hold any other ticket at dispatch: it is filed right before the
+  first queued ticket of its own repository, never ahead of another repository's, and the rest is
+  dispatched as usual. No update hold waits on it (Section 8.2).
 - A run of the workflow on a later commit that passes on `main` while its fix ticket is open adds a
   comment saying so and what the ticket still asks for (a check that fails at random is a defect in
   the check); the ticket is neither closed nor moved.
@@ -4153,9 +4153,8 @@ every published build.
   title becomes `Flaky in CI: <the flaky tests>` (the failed step when no test was named), in
   Symphony's record and its Linear copy (a Linear write that fails is written again by the reconcile
   until Linear holds the record's title), a comment says the rerun passed with its link, and it moves
-  from the top of the queue to its end, where a new ticket goes. Only a failure still red keeps the
-  top: the workflow's next failure adds its evidence to the same ticket, gives it back the failure's
-  title and moves it back there.
+  to the end of the queue, where a new ticket goes. The workflow's next failure adds its evidence to
+  the same ticket, gives it back the failure's title and moves it ahead of its repository's tickets.
 - The workflow is red from its failure until a later run, or a rerun, passes or its fix ticket is
   terminal; the state payload lists the red ones under `red_workflows`. A pass delivered while the
   failure's evidence is still read counts: a failure recorded after a pass of a later run, or of a

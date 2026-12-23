@@ -3870,7 +3870,7 @@ result on the ticket names each failed suite in its reason and keeps that list. 
 `prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
 back to `code`; an XCUITest suite that exits 0 but says it ran no test fails. A failing suite is the
 ticket's: the step never runs it again on the commit the ticket branched from, whose CI already ran
-it (a red base branch is Symphony's own watch, which files its fix ticket at the top of the queue,
+it (a red base branch is Symphony's own watch, which files its fix ticket ahead of the repository's others,
 naming the failed tests; one that a rerun of the same commit passes is retitled as flaky and moves
 to the queue's end).
 The step never
