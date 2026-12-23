@@ -153,7 +153,7 @@ defmodule SymphonyElixir.TestRunner.PythonUnittestTest do
     File.mkdir_p!(Path.join(workspace, "t"))
     source = "import unittest\nclass ATests(unittest.TestCase):\n    def test_a(self): self.fail('no')\n    def test_ab(self): pass\n"
     for name <- ["test_a.py", "test_b.py"], do: File.write!(Path.join([workspace, "t", name]), source)
-    runner = %{"name" => "py", "tool" => "unittest", "test_files" => ["t/*.py"], "run" => "python3 -m unittest discover -s t -p 'test_*.py'"}
+    runner = %{"name" => "py", "tool" => "unittest", "test_files" => ["t/*.py"], "run" => "#{python3()} -m unittest discover -s t -p 'test_*.py'"}
     toolchain = %Toolchain{host: :linux, tests: [runner]}
     {:ok, %{tests: [test_a | _more]}} = TestRunner.tests_in(toolchain, "t/test_a.py", workspace)
 
@@ -161,4 +161,8 @@ defmodule SymphonyElixir.TestRunner.PythonUnittestTest do
     assert %{counts: %{passed: 0, failed: 1, skipped: 0}, failures: [failure]} = outcome
     assert {"t/test_a.py", ^test_a} = TestRunner.failed_test(toolchain, failure, ["t/test_a.py", "t/test_b.py"], workspace)
   end
+
+  # The command runs with the agent's PATH, which may not reach the python3 these tests found
+  # (a run image with python from mise only): start the one found.
+  defp python3, do: System.find_executable("python3") || "python3"
 end

@@ -376,6 +376,22 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
       assert deny_read =~ ~s{(prefix "#{real(System.tmp_dir!())}/symphony-codex-home-")}
     end
 
+    test "reads mise's folder on another disk alone, and denies the credential paths after it", %{workspace: workspace, home: home} do
+      opts = [home: home, socket_dir: workspace]
+      profile = &DevServerSandbox.profile(workspace, [workspace], [], [{:mise_data_dir, &1} | opts])
+      rules = String.split(profile.("/Volumes/Tools/ci/mise"), ~r/\n(?=\()/)
+
+      assert [_first_deny, metadata, read, last_deny] = Enum.filter(rules, &(&1 =~ "file-read"))
+      assert metadata == ~s{(allow file-read-metadata\n  (literal "/Volumes/Tools/ci")\n  (literal "/Volumes/Tools")\n  (literal "/Volumes"))}
+      assert read == ~s{(allow file-read*\n  (subpath "/Volumes/Tools/ci/mise"))}
+      assert last_deny =~ ~s{(subpath "#{real(home)}/.ssh")}
+      refute last_deny =~ ~s{(subpath "/Volumes")}
+
+      # Any other folder is readable or denied as before.
+      assert profile.(Path.join(home, ".local/share/mise")) == profile.(nil)
+      assert profile.("/Volumes") == profile.(nil)
+    end
+
     test "allows writes only to the given paths and the /dev sinks, then takes the protected paths back, and no TCP listener", %{workspace: workspace, tmp_dir: tmp_dir, home: home} do
       write_paths = [workspace, tmp_dir, workspace]
       profile = DevServerSandbox.profile(workspace, write_paths, [".git"], home: home, socket_dir: tmp_dir)

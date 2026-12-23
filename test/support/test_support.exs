@@ -1045,13 +1045,28 @@ defmodule SymphonyElixir.TestSupport do
     :exit, _reason -> nil
   end
 
+  # The pool is a permanent child of the app when the app started while a test's workflow had
+  # verification on. Stopped directly, the app's supervisor restarts it, and each restart counts
+  # towards that supervisor's limit (3 in 5 seconds): this runs twice a test, so two tests reach it,
+  # and the supervisor then stops every child, the TaskSupervisor among them, under the next test.
+  # Terminated through the supervisor, it is not restarted and counts nothing.
   def stop_verification_port_pool do
     case Process.whereis(SymphonyElixir.Verification.PortPool) do
-      pid when is_pid(pid) -> GenServer.stop(pid)
+      pid when is_pid(pid) -> stop_port_pool(pid)
       _ -> :ok
     end
   catch
     :exit, _reason -> :ok
+  end
+
+  defp stop_port_pool(pid) do
+    with supervisor when is_pid(supervisor) <- named_process(SymphonyElixir.Supervisor),
+         true <- Enum.any?(Supervisor.which_children(supervisor), &match?({SymphonyElixir.Verification.PortPool, ^pid, _type, _modules}, &1)) do
+      _ = Supervisor.terminate_child(supervisor, SymphonyElixir.Verification.PortPool)
+      :ok
+    else
+      _not_the_apps -> GenServer.stop(pid)
+    end
   end
 
   # Every test runs on the memory ticket system, never Linear: a test of the Linear adapter opts into

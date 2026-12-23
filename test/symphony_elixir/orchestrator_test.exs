@@ -378,6 +378,39 @@ defmodule SymphonyElixir.OrchestratorTest do
     assert step(state, machine_notice(), "gone") == state
   end
 
+  # SY-98: a cycle that found the gate's task in flight ended at once and cleared
+  # `poll_check_in_progress` while the cycle that started the task went on. The deferred cycle the
+  # task's end asked for was a tick at 0; the first cycle's end (here a cycle skipped because the
+  # poll task is in flight, in CI the readiness check's result) replaced it with the repo's next
+  # poll, 30 seconds away, so the ticket waited for that poll.
+  test "a cycle that ends keeps a tick asked for sooner rather than moving it to the next poll" do
+    token = make_ref()
+
+    state = %{
+      orchestrator_state(1)
+      | poll_interval_ms: 30_000,
+        repo_poll_task_ref: make_ref(),
+        tick_timer_ref: make_ref(),
+        tick_token: token,
+        next_poll_due_at_ms: System.monotonic_time(:millisecond)
+    }
+
+    {:noreply, ended} = Orchestrator.handle_info(:run_poll_cycle, state)
+
+    assert ended.tick_token == token
+    refute ended.poll_check_in_progress
+    {:noreply, ticked} = Orchestrator.handle_info({:tick, token}, ended)
+    assert ticked.poll_check_in_progress
+    assert_receive :run_poll_cycle, 1_000
+
+    # With no tick due sooner, the cycle's end schedules the next one as before.
+    no_tick = %{state | tick_timer_ref: nil, tick_token: nil, next_poll_due_at_ms: nil}
+    {:noreply, idle} = Orchestrator.handle_info(:run_poll_cycle, no_tick)
+    assert is_reference(idle.tick_timer_ref)
+    refute idle.tick_token == token
+    Process.cancel_timer(idle.tick_timer_ref)
+  end
+
   defp issue(id, identifier, state) do
     %Issue{id: id, identifier: identifier, title: "Ticket #{identifier}", description: "Do it", state: state, priority: 3, labels: [], url: "https://example.org/#{identifier}"}
   end

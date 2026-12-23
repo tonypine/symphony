@@ -608,7 +608,7 @@ defmodule SymphonyElixir.TestRunnerTest do
       write!(ctx.workspace, "tests/test_base.py", base)
       write!(ctx.workspace, "tests/test_a.py", "import unittest, test_base\nclass ATests(unittest.TestCase):\n    def test_a(self): test_base.check(self, 2)\n")
       globs = ["tests/*.py"]
-      entry = %{"name" => "py", "tool" => "unittest", "run" => "python3 -m unittest discover -s tests -p 'test_*.py'", "test_files" => globs}
+      entry = %{"name" => "py", "tool" => "unittest", "run" => "#{python3()} -m unittest discover -s tests -p 'test_*.py'", "test_files" => globs}
 
       run = fn files ->
         {:ok, outcome} = TestRunner.run(toolchain(tests: [entry]), :changed, files, host: :linux, workspace: ctx.workspace)
@@ -778,4 +778,8 @@ defmodule SymphonyElixir.TestRunnerTest do
     many = for n <- 1..7, do: %{test: "T test#{n}", location: nil, lines: []}
     assert TestRunner.failures_block(many) =~ "- T test7\n7 test(s) failed: T test1, T test2, T test3, T test4, T test5 and 2 more\n"
   end
+
+  # The command runs with the agent's PATH, which may not reach the python3 these tests found
+  # (a run image with python from mise only): start the one found.
+  defp python3, do: System.find_executable("python3") || "python3"
 end

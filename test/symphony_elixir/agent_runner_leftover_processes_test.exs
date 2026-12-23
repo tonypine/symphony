@@ -88,13 +88,23 @@ defmodule SymphonyElixir.AgentRunnerLeftoverProcessesTest do
     @describetag :process_table
 
     test "a run that backgrounds `sleep 1000 &`, a nohup and a setsid variant leaves none of them running", %{workspace: workspace} do
+      # `$!` is the forked child, which is still the shell, `nohup` or `perl` until it has exec'd
+      # `sleep`: a pid is reported, and the run ends, only once `ps` reads it as `sleep 1000`, so the
+      # sweep at the run's end finds what the agent left, never the step before it.
       Application.put_env(:symphony_elixir, :leftover_agent_script, ~S"""
+      started() {
+        for _ in $(seq 1000); do
+          case "$(LC_ALL=C ps -ww -o args= -p "$1")" in "sleep 1000"*) break ;; esac
+          sleep 0.01
+        done
+        echo "$1"
+      }
       sleep 1000 >/dev/null 2>&1 &
-      echo $!
+      started $!
       nohup sleep 1000 >/dev/null 2>&1 &
-      echo $!
+      started $!
       perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec "sleep", "1000"' >/dev/null 2>&1 &
-      echo $!
+      started $!
       """)
 
       unrelated = detached_sleep(System.tmp_dir!())

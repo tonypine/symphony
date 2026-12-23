@@ -146,8 +146,8 @@ defmodule SymphonyElixir.WorkspaceWorktreeBranchesTest do
 
       assert log =~ "Workspace worktree preparation failed"
       assert log =~ "auto/MT-BAD-BASE"
-      # git's stderr
-      assert log =~ "fatal: invalid reference: origin/does-not-exist"
+      # git's stderr, in the words of a newer git or of an older one (2.39: "not a valid object name").
+      assert log =~ ~r/fatal: (invalid reference: origin\/does-not-exist|not a valid object name: 'origin\/does-not-exist')/
     after
       File.rm_rf(test_root)
     end
