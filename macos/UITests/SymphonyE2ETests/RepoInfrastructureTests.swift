@@ -51,9 +51,12 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertTrue(page.wait(for: try page.button("Deploy"), "isEnabled == true"), "the plan never came")
         page.keepPicture("the deploy's sheet")
         try page.found("label == 'Version' AND elementType == \(XCUIElement.ElementType.popUpButton.rawValue)", "the version's pop-up").click()
-        _ = try page.found("label BEGINSWITH '785e85d, Buyers can leave a review of a product'", "an older version in the menu")
+        let older = try page.found("label BEGINSWITH '785e85d, Buyers can leave a review of a product'", "an older version in the menu")
         page.keepPicture("the menu of versions")
         page.app.typeKey(.escape, modifierFlags: [])
+        // A click while the menu is still closing is swallowed by it, and Cancel would never reach the sheet.
+        let closed = waitForValue(10, every: 0.1) { older.exists && older.isHittable ? nil : true } ?? false
+        XCTAssertTrue(closed, "Escape left the menu of versions open")
         try page.button("Cancel").click()
         XCTAssertTrue(page.app.sheets.firstMatch.isGone(within: 10), "Cancel left the deploy's sheet open")
 
