@@ -251,10 +251,25 @@ let stepAnswersRun: RunGroupModel = {
     return run
 }()
 
+/// An implementation run (`Tests/Fixtures/timeline/done-step-long-reason.json`) whose Write the code step ended Done with
+/// a summary of several lines, and whose Tests step failed with a long reason.
+let doneStepLongReasonRun: RunGroupModel = {
+    guard let events = try? Data(contentsOf: timelineFixtures.appendingPathComponent("done-step-long-reason.json")),
+          let history = TicketEventsPayload.decode(events),
+          let run = TimelineModel.build(history, reference: timelineReference, calendar: timelineCalendar).run("impl-1")
+    else { fatalError("The done step long reason fixture is missing from \(timelineFixtures.path)") }
+    return run
+}()
+
 @MainActor
 func stepAnswersRunGroup(unfolding stepID: String) -> AnyView {
+    stepAnswersRunGroup(stepAnswersRun, unfolding: [stepID])
+}
+
+@MainActor
+func stepAnswersRunGroup(_ run: RunGroupModel, unfolding stepIDs: Set<String>) -> AnyView {
     AnyView(
-        RunGroup(run: stepAnswersRun, transcripts: StepTranscripts { _ in .unreachable }, unfolded: true, unfoldedSteps: [stepID])
+        RunGroup(run: run, transcripts: StepTranscripts { _ in .unreachable }, unfolded: true, unfoldedSteps: stepIDs)
             .padding(DesignTokens.Space.s5)
             .frame(width: 760)
             .background(DesignTokens.Surface.content.color)
@@ -265,4 +280,5 @@ func stepAnswersRunGroup(unfolding stepID: String) -> AnyView {
 func stepAnswerRenders(_ scheme: ColorScheme, suffix: String) {
     render(stepAnswersRunGroup(unfolding: "code"), scheme, to: "run-group-step-answer-\(suffix).png")
     render(stepAnswersRunGroup(unfolding: "tests"), scheme, to: "run-group-failed-step-long-reason-\(suffix).png")
+    render(stepAnswersRunGroup(doneStepLongReasonRun, unfolding: ["code", "tests"]), scheme, to: "run-group-done-step-long-reason-\(suffix).png")
 }

@@ -79,4 +79,21 @@ final class StepAnswerViewTests: XCTestCase {
         let reason = (1...5).map { "Reason line \($0)" }.joined(separator: "\n")
         XCTAssertGreaterThan(size(StepAnswerView(reason: reason)).height, size(StepAnswerView(reason: "One line")).height * 3)
     }
+
+    func testAFailedStepsLongReasonIsDrawnInTheProblemColour() {
+        XCTAssertEqual(StepAnswerView.reasonColor(failed: true), DesignTokens.Status.problem.text)
+        XCTAssertTrue(StepAnswerView(reason: "Why it failed").failed, "a reason with no state stays a failure's, in red")
+    }
+
+    func testAStepThatDidNotFailDrawsItsLongReasonInTheSecondaryColour() {
+        XCTAssertEqual(StepAnswerView.reasonColor(failed: false), DesignTokens.TextColor.secondary.color)
+        XCTAssertNotEqual(StepAnswerView.reasonColor(failed: false), DesignTokens.Status.problem.text)
+    }
+
+    func testOnlyAFailedStepsReasonIsAFailures() {
+        for state in [RunStep.State.done, .current, .paused, .skipped, .blocked] {
+            XCTAssertFalse(StepAnswerView.reasonIsFailure(state), "\(state)")
+        }
+        XCTAssertTrue(StepAnswerView.reasonIsFailure(.failed))
+    }
 }
