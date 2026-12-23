@@ -45,8 +45,11 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @type variant :: %{method: method(), param: String.t(), value: String.t() | nil, group: String.t()}
   @type frame :: {:result, integer(), map()} | {:error, integer(), error()} | {:ended, ended()}
 
-  @typedoc "How a relayed adapter ended, as its host agent says (the `$/ended` notification): its process's end and the last of its stderr."
-  @type ended :: %{status: String.t(), stderr: String.t()}
+  @typedoc """
+  How a relayed adapter ended, as its host agent says (the `$/ended` notification): its process's end,
+  the last of its stderr, and whether its input had ended first (nil from an agent that does not say).
+  """
+  @type ended :: %{status: String.t(), stderr: String.t(), input_ended: boolean() | nil}
 
   @doc "The protocol version this side speaks."
   @spec version() :: pos_integer()
@@ -153,9 +156,12 @@ defmodule SymphonyElixir.UiDriver.Protocol do
     end
   end
 
-  defp decode_ended(%{"jsonrpc" => "2.0", "method" => @ended, "params" => %{"status" => status, "stderr" => stderr}}, _line)
-       when is_binary(status) and is_binary(stderr),
-       do: {:ok, {:ended, %{status: status, stderr: stderr}}}
+  # `input_ended` is a newer agent's: an older one leaves it out, and nothing is said of it.
+  defp decode_ended(%{"jsonrpc" => "2.0", "method" => @ended, "params" => %{"status" => status, "stderr" => stderr} = params}, _line)
+       when is_binary(status) and is_binary(stderr) do
+    input_ended = if is_boolean(params["input_ended"]), do: params["input_ended"]
+    {:ok, {:ended, %{status: status, stderr: stderr, input_ended: input_ended}}}
+  end
 
   defp decode_ended(_other, line), do: {:error, "not a JSON-RPC response: #{SecretRedaction.first_characters(line, 200)}"}
 

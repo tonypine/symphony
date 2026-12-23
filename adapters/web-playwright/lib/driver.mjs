@@ -80,7 +80,7 @@ function cutTo(viewport, region) {
   return { x, y, width, height };
 }
 
-export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, log = () => {} }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
   let stops = 0;
@@ -400,6 +400,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         throw new AdapterError("app_crashed", "the app was stopped while it started");
       }
       browser = launched;
+      log("browser launched");
+      // The browser's end, whether this driver closed it or it died: the adapter lives on either way.
+      launched.on?.("disconnected", () => log("browser exited"));
       return { ...(await openApp()), appearance: media.colorScheme ?? UNSET_COLOUR_SCHEME };
     },
 

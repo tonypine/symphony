@@ -11,6 +11,10 @@ import { AdapterError, errorObject } from "./errors.mjs";
 
 export const PROTOCOL = 7;
 
+// The adapter's log, in its evidence directory: Symphony reads it back when the session ends and
+// keeps it on the ticket.
+export const LOG_FILE = "adapter.log";
+
 // The notification Symphony cancels a request with (protocol.schema.json, cancel): params {id}.
 export const CANCEL = "$/cancel";
 
@@ -120,8 +124,10 @@ const AT_ONCE = new Set(["hello", "status", "stop"]);
 const CLOSE_GRACE_MS = 5_000;
 
 // Serves the protocol on input and output until input ends; then stops the driver at once, so a
-// stuck call never keeps the browser (or this process) alive after the session.
-export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GRACE_MS }) {
+// stuck call never keeps the browser (or this process) alive after the session. `log` is told one
+// line per request (logLine: its method, id, outcome and duration, never its params or result) and
+// that input ended; `stderr` is told that input ended too, so an adapter that exits after it says why.
+export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GRACE_MS, log = () => {}, stderr = (line) => process.stderr.write(line + "\n") }) {
   const lines = createInterface({ input, crlfDelay: Infinity });
   let queue = Promise.resolve();
   const atOnce = new Set();
@@ -159,18 +165,25 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
 
   async function handle(request) {
     const { signal } = cancels.get(request.id);
+    const began = Date.now();
+    let outcome = "ok";
     try {
       if (signal.aborted) throw new AdapterError("timeout", "Symphony gave up on this call before it started");
       send({ id: request.id, result: await answer({ identity, driver }, request, signal) });
     } catch (error) {
-      send({ id: request.id, error: errorObject(error) });
+      const object = errorObject(error);
+      outcome = object.message;
+      send({ id: request.id, error: object });
     } finally {
       cancels.delete(request.id);
+      log(logLine(request, outcome, Date.now() - began));
     }
   }
 
   return new Promise((resolve) => {
     lines.on("close", async () => {
+      log("input ended");
+      stderr("the adapter's input ended: it stops what it drives and exits");
       // No call is left to answer it: the host agent logs what the adapter wrote on its stderr.
       await Promise.resolve(driver.close?.()).catch((error) => process.stderr.write(`close: ${error?.detail ?? error?.message ?? error}\n`));
       let timer;
@@ -180,4 +193,12 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
       resolve();
     });
   });
+}
+
+// A request's line in the adapter's log: its method (only a protocol method's name, else "unknown"),
+// its id, its outcome (ok or the error's code) and how long it took. Never its params, its result or
+// anything the page holds: the log is kept on the ticket.
+export function logLine(request, outcome, milliseconds) {
+  const method = typeof request?.method === "string" && (request.method in TOOLS || request.method === "hello") ? request.method : "unknown";
+  return `request ${method} id=${Number.isInteger(request?.id) ? request.id : "?"} ${outcome} ${milliseconds}ms`;
 }

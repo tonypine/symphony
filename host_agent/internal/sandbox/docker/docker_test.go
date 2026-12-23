@@ -26,7 +26,7 @@ import (
 // it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
 // A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
-// script), and the kill of its session is only recorded. The run image's Node (node-bin) is
+// script; with $FAKE_EXEC_LIKE_RUNC set, through the real setsid as runc and Docker run an exec), and the kill of its session is only recorded. The run image's Node (node-bin) is
 // /opt/mise/installs/node/24.11.1/bin, none while $FAKE_DOCKER_STATE/no-node exists. An app service started with `run -d` is
 // kept by name in services, which `ps` lists (with --format, as its service name and image) and
 // `rm` takes from, as a container whose status is
@@ -166,8 +166,31 @@ exec)
     # $FAKE_ADAPTER_EXEC stands in for the adapter, else the adapter echoes its input.
     while [ "$1" != "setsid" ]; do shift; done
     [ -n "$FAKE_ADAPTER_EXEC" ] || exec cat
-    exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
-      sh -c "$4" adapter "$6" "$state/adapter.pid" "$8" "$FAKE_ADAPTER_EXEC" ;;
+    shift; options=""
+    while case "$1" in -*) true ;; *) false ;; esac; do options="$options $1"; shift; done
+    if [ -z "$FAKE_EXEC_LIKE_RUNC" ]; then
+      exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+        sh -c "$3" adapter "$5" "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC"
+    fi
+    # As runc and Docker run an exec: the command starts as a session leader (runc's init calls
+    # setsid), and once it exits Docker closes the exec's streams after a grace, even while a
+    # process it left behind still holds them.
+    streams="$state/exec.$$"; mkdir "$streams"; mkfifo "$streams/in" "$streams/out"
+    exec 3<&0
+    setsid -w env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+      sh -c 'exec "$@"' leader setsid $options sh -c "$3" adapter "$5" "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" \
+      < "$streams/in" > "$streams/out" &
+    main=$!
+    cat < "$streams/out" &
+    output=$!
+    cat <&3 > "$streams/in" &
+    input=$!
+    exec 3<&-
+    wait "$main"
+    status=$?
+    sleep 0.3
+    kill "$input" "$output" 2> /dev/null
+    exit "$status" ;;
   *" node-bin "*)
     # The run image's Node, looked for by path: none while $state/no-node exists.
     [ -f "$state/no-node" ] && exit 1
