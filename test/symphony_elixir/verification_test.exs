@@ -5,6 +5,7 @@ defmodule SymphonyElixir.VerificationTest do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Verification.DevServer, as: DevServerConfig
+  alias SymphonyElixir.FreePort
   alias SymphonyElixir.Verification
   alias SymphonyElixir.Verification.{DevServer, PortPool}
 
@@ -152,7 +153,7 @@ defmodule SymphonyElixir.VerificationTest do
 
   @tag :unix_socket
   test "dev server starts in workspace cwd, becomes healthy, and stops" do
-    port = free_tcp_port()
+    port = FreePort.pick()
     workspace = System.tmp_dir!()
     run_id = "dev-server-run"
 
@@ -197,7 +198,7 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   test "dev server returns verification_failed when health check times out" do
-    port = free_tcp_port()
+    port = FreePort.pick()
 
     # Something is at the socket, so the server did try to listen there.
     config = %DevServerConfig{
@@ -220,7 +221,7 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   test "dev server logs its own output when its health check times out" do
-    port = free_tcp_port()
+    port = FreePort.pick()
 
     config = %DevServerConfig{
       start_cmd: ~s{touch "$SYMPHONY_VERIFICATION_SOCKET"; echo dev-server-said-hello; sleep 5},
@@ -248,7 +249,7 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   test "dev server reports an exit during startup with its output, without waiting out the health check" do
-    port = free_tcp_port()
+    port = FreePort.pick()
 
     config = %DevServerConfig{
       start_cmd: "echo dev-server-crashed; exit 3",
@@ -276,7 +277,7 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   test "dev server that never listens on its unix socket says so when its health check times out" do
-    port = free_tcp_port()
+    port = FreePort.pick()
 
     config = %DevServerConfig{
       start_cmd: "sleep 1",
@@ -327,7 +328,7 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   test "dev server fails fast when process-group isolation is unavailable" do
-    port = free_tcp_port()
+    port = FreePort.pick()
     shell = System.find_executable("sh") || System.find_executable("bash")
     assert is_binary(shell)
 
@@ -352,7 +353,7 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   test "dev server reports verification_failed when Python is unavailable" do
-    port = free_tcp_port()
+    port = FreePort.pick()
 
     config = %DevServerConfig{
       start_cmd: "sleep 1",
@@ -396,7 +397,7 @@ defmodule SymphonyElixir.VerificationTest do
         stop_timeout_ms: 1_000
       }
 
-      %{root: root, workspace: workspace, config: config, port: free_tcp_port()}
+      %{root: root, workspace: workspace, config: config, port: FreePort.pick()}
     end
 
     @tag :unix_socket
@@ -819,7 +820,7 @@ defmodule SymphonyElixir.VerificationTest do
       workspace_root = Path.join(test_root, "workspaces")
       fake_codex = Path.join(test_root, "fake-codex")
       trace_file = Path.join(test_root, "codex.trace")
-      port = free_tcp_port()
+      port = FreePort.pick()
 
       File.mkdir_p!(test_root)
 
@@ -936,7 +937,7 @@ defmodule SymphonyElixir.VerificationTest do
       File.mkdir_p!(test_root)
       workspace_root = Path.join(test_root, "workspace-root-file")
       File.write!(workspace_root, "not a directory")
-      port = free_tcp_port()
+      port = FreePort.pick()
 
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: workspace_root,
@@ -1025,13 +1026,6 @@ defmodule SymphonyElixir.VerificationTest do
       :gen_tcp.close(holder)
       held_port_before_a_free_one(attempts - 1)
     end
-  end
-
-  defp free_tcp_port do
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
-    {:ok, port} = :inet.port(socket)
-    :gen_tcp.close(socket)
-    port
   end
 
   defp http_server_responding_after_wait?(url, attempts \\ 50)
