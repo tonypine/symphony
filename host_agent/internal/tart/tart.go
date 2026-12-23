@@ -154,7 +154,7 @@ func New(dir, tartPath string) *VM {
 		Run:          Exec{},
 		GuestWait:    10 * time.Minute,
 		AnswerWithin: 10 * time.Second,
-		ImagesDir:    filepath.Join(home, "Library", "Application Support", "Symphony", "images"),
+		ImagesDir:    ImagesFolder(home),
 		FreeDiskGB:   func() float64 { return machine.New().Read().DiskFreeGB },
 		Sleep:        time.Sleep,
 		pulling:      &sync.Mutex{},

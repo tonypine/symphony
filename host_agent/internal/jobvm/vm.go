@@ -285,9 +285,9 @@ mkdir -p "$2/ci-cache" "$2/tools"
 chown "$1" "$2/ci-cache" "$2/tools"`
 
 // writeJob writes the launchd job that runs VM name: tart behind the fence, with disk when it is not "", its PATH
-// starting at FenceFolder. It is not kept alive, and in no folder launchd loads at login: a VM that stopped is deleted.
+// starting at FenceFolder, and tart's other options. It is not kept alive, and in no folder launchd loads at login: a VM that stopped is deleted.
 // tart takes a disk's options after a colon (`tart run --help`: --disk <path[:options]>), so a path with one is refused.
-func (m *Machine) writeJob(name, disk string) error {
+func (m *Machine) writeJob(name, disk string, options ...string) error {
 	if strings.Contains(disk, ":") {
 		return fmt.Errorf("the cache disk's path %q has a colon, which tart reads as the start of its options", disk)
 	}
@@ -302,7 +302,7 @@ func (m *Machine) writeJob(name, disk string) error {
 	if disk != "" {
 		command = append(command, "--disk", disk)
 	}
-	command = append(command, name)
+	command = append(append(command, options...), name)
 	path := FenceFolder
 	if m.Path != "" {
 		path += ":" + m.Path

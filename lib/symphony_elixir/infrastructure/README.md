@@ -781,7 +781,8 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   restart only a job VM the Mac recorded as having passed its checks is taken on, when its guest answers within 30 seconds, and
   in it only the runners the Mac recorded; any other is deleted, and its runners reported ended, with why.
 - A job VM is cloned from the job copy and nothing is set in it at its start. The job copy (`jobcopy.go`) is made in the
-  background from the set-up copy: the desktop user logged in at boot and an administrator with passwordless sudo, the desktop
+  background from the set-up copy, this agent's or an earlier one's: this agent's own set-up is run on it, whose steps skip what
+  is done, so a release that changes the set-up needs no new tickets VM for the jobs to go on. Then the desktop user logged in at boot and an administrator with passwordless sudo, the desktop
   provisioned as a tickets VM's (WebDriverAgentMac signed, its grants and their record), the desktop user's pf rules taken away, the job starter (the agent's own program at `/opt/symphony/job-starter`) granted the screen,
   GitHub's runner program and a pinned tart guest agent. Its name holds the set-up copy's and a digest of that recipe, the job
   starter's SHA-256 among it, so a new agent build or a change of any of them makes another, and the older ones are deleted.

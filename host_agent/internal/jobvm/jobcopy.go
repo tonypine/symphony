@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -152,13 +154,12 @@ func (m *Machine) now() time.Time {
 	return m.Now()
 }
 
-// MakeJobCopy makes the job copy: it clones the set-up's copy into a VM of its own, runs it behind the fence (it needs no
-// network), sets it up through `tart exec` as root (the desktop user logged in at boot, the desktop provisioned
-// as a tickets VM's, an administrator with passwordless sudo, the job starter granted the screen, GitHub's runner program), shuts it down and keeps it as the job
+// MakeJobCopy makes the job copy: it clones the set-up's copy into a VM of its own, runs it behind the fence, sets it up through `tart exec` as root (this agent's set-up, the desktop user logged in at boot,
+// the desktop provisioned as a tickets VM's, an administrator with passwordless sudo, the job starter granted the screen, GitHub's runner program), shuts it down and keeps it as the job
 // copy. A making that fails, or one an earlier agent cut short, leaves nothing: its VM is deleted, and so is a job copy
 // its note says is not whole.
 func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
-	setUp, name := tart.CopyName(m.Image), m.jobCopyName()
+	name := m.jobCopyName()
 	vms, err := m.localVMs(ctx)
 	if err != nil {
 		return err
@@ -168,7 +169,8 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if _, held := vms[name]; held && !m.copyMaking().Unfinished() {
 		return nil
 	}
-	if _, held := vms[setUp]; !held {
+	setUp := m.setUpCopy(vms)
+	if setUp == "" {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
 	// A job VM is counted in, as Ready counts it: the making's VM would be one more.
@@ -208,7 +210,11 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if _, err := m.Run.Run(ctx, nil, m.Tart, "clone", setUp, copyMakingName); err != nil {
 		return fmt.Errorf("the set-up's copy could not be cloned: %w", err)
 	}
-	if err := m.writeJob(copyMakingName, ""); err != nil {
+	var options []string
+	if info, err := os.Stat(m.ImagesDir); err == nil && info.IsDir() {
+		options = append(options, tart.ShareImages(m.ImagesDir))
+	}
+	if err := m.writeJob(copyMakingName, "", options...); err != nil {
 		return err
 	}
 	if _, err := m.Run.Run(ctx, nil, m.Launchctl, "bootstrap", m.domain(), m.jobPath(copyMakingName)); err != nil {
@@ -236,16 +242,33 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	return nil
 }
 
+// agentSteps bring the set-up's copy the VM was cloned from, whichever release made it, to what this agent gives a tickets
+// VM: its set-up again, whose steps skip what is done, the desktop user logged in at boot, and what a tests' driver of the
+// screen needs, which a set-up's copy goes without (macuser.ProvisionOwnDesktop). The certificate that last one makes is
+// in every job VM of this Mac: a job is an administrator of its VM anyway, and nothing outside the job VMs trusts it.
+var agentSteps = []struct{ command, failure string }{
+	{"set-up", "the set-up's copy could not be brought up to this agent's set-up"},
+	{"desktop-user", "the desktop user could not be logged in at boot"},
+	{"provision-desktop", "the desktop could not be provisioned"},
+}
+
+// setUpCopy is the set-up's copy, among vms, the job copy is made from: this agent's, else one of an earlier set-up, which
+// agentSteps bring up to date, so a release that changes the set-up needs no new tickets VM for the jobs to go on; ""
+// with none.
+func (m *Machine) setUpCopy(vms map[string]string) string {
+	return tart.AnyCopy(slices.Collect(maps.Keys(vms)), m.Image)
+}
+
 // setUpJobCopy gives the job copy's VM, as root, what every job VM has.
 func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) error {
-	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "desktop-user"); err != nil {
-		return fmt.Errorf("the desktop user could not be logged in at boot: %w", err)
+	// First, for what follows is this agent's own: its program does it.
+	if err := m.pushStarter(ctx); err != nil {
+		return err
 	}
-	// What a tests' driver of the screen needs and a set-up's copy goes without (macuser.ProvisionOwnDesktop): the signed
-	// WebDriverAgentMac, its grants and their record. The certificate they name is made here and every job VM of this Mac
-	// has it: a job is an administrator of its VM anyway, and nothing outside the job VMs trusts it.
-	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "provision-desktop"); err != nil {
-		return fmt.Errorf("the desktop could not be provisioned: %w", err)
+	for _, step := range agentSteps {
+		if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, step.command); err != nil {
+			return fmt.Errorf("%s: %w", step.failure, err)
+		}
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, homeScript, "home", DesktopUser, "/Users/"+DesktopUser); err != nil {
 		return fmt.Errorf("the desktop user's home: %w", err)
@@ -255,9 +278,6 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) 
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, networkScript, "network", desktopPfRules, desktopPfDaemon, desktopPfLabel, desktopPfAnchor); err != nil {
 		return fmt.Errorf("the desktop user's packet filter could not be taken away: %w", err)
-	}
-	if err := m.pushStarter(ctx); err != nil {
-		return err
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", JobStarter, tccDatabase); err != nil {
 		return fmt.Errorf("the job starter could not be granted the screen: %w", err)
@@ -298,7 +318,7 @@ func (m *Machine) pushStarter(ctx context.Context) error {
 	}
 	defer starter.Close()
 	sent := sha256.New()
-	if _, err := m.asRoot(ctx, copyMakingName, io.TeeReader(starter, sent), starterScript, "starter", JobStarter); err != nil {
+	if _, err := m.asRoot(ctx, copyMakingName, io.TeeReader(starter, sent), starterScript, "starter", JobStarter, agentProgram); err != nil {
 		return fmt.Errorf("the job starter could not be put in place: %w", err)
 	}
 	if sum := hex.EncodeToString(sent.Sum(nil)); sum != named {
@@ -353,12 +373,14 @@ chmod 0440 "$rule"
 mv -f "$rule" /etc/sudoers.d/symphony-job
 /usr/bin/sudo -l -U "$1" | grep -q 'NOPASSWD: ALL' || { echo "sudo does not take the rule"; exit 1; }`
 
-// starterScript puts the program on its standard input at $1, root's, whole or not at all.
+// starterScript puts the program on its standard input at $1, and at $2 too, root's, each whole or not at all.
 const starterScript = `set -eu
 mkdir -p "$(dirname "$1")"
 cat > "$1.new"
 chown root:wheel "$1.new"
 chmod 0755 "$1.new"
+cp -p "$1.new" "$2.new"
+mv -f "$2.new" "$2"
 mv -f "$1.new" "$1"`
 
 // grantsScript grants the program at $1, by its path, the screen's accessibility, its capture and posting events, in the

@@ -299,6 +299,9 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 			return "gui/502 = {...}", nil
 		}
 		return "", errors.New("Could not find domain for gui/502")
+	case line == "/usr/bin/sudo -n "+agentProgram+" set-up":
+		vm.recipe = append(vm.recipe, "set-up")
+		return "", nil
 	case line == "/usr/bin/sudo -n "+agentProgram+" desktop-user":
 		vm.autoLogin = true
 		vm.recipe = append(vm.recipe, "desktop-user")
