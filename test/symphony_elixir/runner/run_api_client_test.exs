@@ -332,6 +332,38 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert Agent.get(answers, & &1) == []
   end
 
+  test "a wait for the Conductor's answers is asked again when it is lost, and ends on an answer or a refusal", context do
+    lost = [
+      :refused,
+      {502, "bad gateway"},
+      {404, %{"error" => %{"code" => "unknown_call"}}},
+      {202, %{"call_id" => "c1"}},
+      {200, %{"refused" => [], "unanswered" => []}},
+      {500, %{"error" => %{"code" => "tool_failed"}}}
+    ]
+
+    {:ok, answers} = Agent.start_link(fn -> lost end)
+
+    plug = fn conn ->
+      case Agent.get_and_update(answers, fn [next | rest] -> {next, rest} end) do
+        :refused -> Req.Test.transport_error(conn, :closed)
+        {status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+      end
+    end
+
+    context = Map.put(context, :plug, plug)
+    start_buffer(context)
+    start_client(context)
+
+    capture_log(fn ->
+      assert RunApiClient.await_waiver_answers(["c1"], context.client) == {:ok, %{"refused" => [], "unanswered" => []}}
+      # A crash inside Symphony would only crash again.
+      assert {:error, {:status, 500, _body}} = RunApiClient.await_waiver_answers(["c1"], context.client)
+    end)
+
+    assert Agent.get(answers, & &1) == []
+  end
+
   test "a client with nothing to send sends nothing", context do
     context = answer_with(context, [{200, %{"applied_through" => 0}}])
     start_buffer(context)

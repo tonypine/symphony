@@ -189,6 +189,7 @@ defmodule SymphonyElixir.Conductor do
     TransitionGuard,
     UsageLimit,
     UsageReadings,
+    WaiverRequests,
     WorkflowSource
   }
 
@@ -249,6 +250,8 @@ defmodule SymphonyElixir.Conductor do
   @reads_code [@grooming, @plan_trace]
   # How a turn ends that `SymphonyElixir.ConductorGate` did not let start.
   @closed "closed"
+  # How a turn fails when its provider takes no work now.
+  @provider_held [:usage_limited, :model_api_unreachable]
   @final_check "final_check"
   @sub_ticket_ended "sub_ticket_ended"
   @tree_junctions [@sub_ticket_ended, @final_check]
@@ -951,7 +954,7 @@ defmodule SymphonyElixir.Conductor do
   rescue
     error ->
       Logger.warning("Conductor turn failed #{context(issue, plan)}: #{Exception.message(error)}; the next run starts without it")
-      :ok
+      leave_unanswered(plan)
   end
 
   # The turn after a failed run. The next run starts only when the turn let it: one that could not run
@@ -1291,6 +1294,18 @@ defmodule SymphonyElixir.Conductor do
     {held, route}
   end
 
+  # The run's requests to waive a check that a watch turn was given and did not answer: counted, so
+  # the person is asked once the Conductor cannot answer (`SymphonyElixir.WaiverRequests`). One the
+  # Conductor asked the person about waits for their answer. A turn no provider took, or that the gate
+  # refused before a restart, is not counted: the watch takes the requests up again.
+  defp leave_unanswered({:error, {held, %{}}, _tokens}, _plan) when held in @provider_held, do: :ok
+  defp leave_unanswered(_outcome, plan), do: leave_unanswered(plan)
+
+  defp leave_unanswered(%{waiver_requests: requests, issue_id: issue_id, watch: %{run: %{run_id: run_id}}}),
+    do: WaiverRequests.record_unanswered(issue_id, run_id, Enum.reject(requests, &asked_person_since?(issue_id, &1)), "turn_failed")
+
+  defp leave_unanswered(_plan), do: :ok
+
   # The same, with how the turn ended (`answered`, or why it wrote nothing). The turn enters
   # `SymphonyElixir.ConductorGate` as it starts: one the gate refuses (Symphony is about to stop
   # for an update or a restart) runs and records nothing, and ends `closed`.
@@ -1350,6 +1365,7 @@ defmodule SymphonyElixir.Conductor do
     tokens = elem(outcome, 2)
     seen_usage_limit(outcome, issue, opts)
     {exit, held, route} = record_outcome(outcome, plan, %{issue | state: phase}, run_id, {facts, record, opts})
+    leave_unanswered(outcome, plan)
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase})
     held = rerouted(route, held, plan, issue, run_id, opts)
     # The move goes last, once the turn is recorded: a move into Backlog or a closed stage stops the
@@ -1383,7 +1399,7 @@ defmodule SymphonyElixir.Conductor do
   # next Conductor turn takes a fallback of `runs.conductor` or waits for the reset, never the same
   # provider again at once (TP-1617). So does one whose model API could not be reached: the hold is
   # the backoff between its tries. `opts[:usage_limit_seen]` replaces the orchestrator's record.
-  defp seen_usage_limit({:error, {held, %{} = info}, _tokens}, issue, opts) when held in [:usage_limited, :model_api_unreachable],
+  defp seen_usage_limit({:error, {held, %{} = info}, _tokens}, issue, opts) when held in @provider_held,
     do: Keyword.get(opts, :usage_limit_seen, &Orchestrator.usage_limit_seen/2).(info, issue.identifier)
 
   defp seen_usage_limit(_outcome, _issue, _opts), do: :ok
@@ -1624,7 +1640,7 @@ defmodule SymphonyElixir.Conductor do
   end
 
   # The refusals of an answer that go back to the Conductor in the same turn.
-  @given_back [:unreadable_answer, :plan_refused, :waiver_refused]
+  @given_back [:unreadable_answer, :plan_refused, :waiver_refused, :waiver_unanswered]
   @refused_back """
 
 
@@ -1652,6 +1668,7 @@ defmodule SymphonyElixir.Conductor do
   defp accepted(asked, kinds, {plan, issue, run_id, _prompt, _turn, _deadline, opts} = asking) do
     # A waiver refused again is left out, and the rest of the answer is carried out (`waive/4`).
     asked = if :waiver_refused in kinds, do: person_waivers(asked, plan), else: asked
+    asked = if :waiver_unanswered in kinds, do: every_request_answered(asked, plan), else: asked
 
     case with_plan(asked, plan, issue, run_id, opts) do
       {:error, refusal, tokens} = refused when elem(refusal, 0) in @given_back ->
@@ -1675,8 +1692,8 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp next_answer({:ok, answer, more}, _refused, tokens), do: {:ok, answer, tokens + more}
-  # The next try failed: an answer refused only for a waiver is carried out without it (`waive/4`).
-  defp next_answer({:error, _reason, more}, {:error, {:waiver_refused, _why, first}, tokens}, _tokens), do: {:ok, first, tokens + more}
+  # The next try failed: an answer refused only for its waivers is carried out without them (`waive/4`).
+  defp next_answer({:error, _reason, more}, {:error, {kind, _why, first}, tokens}, _tokens) when kind in [:waiver_refused, :waiver_unanswered], do: {:ok, first, tokens + more}
   # Refused again, the turn ends on why the newest answer was refused, the one it can still act on.
   defp next_answer({:error, refusal, more}, _refused, tokens) when elem(refusal, 0) in @given_back, do: {:error, refusal, tokens + more}
   defp next_answer({:error, _reason, more}, {:error, reason, tokens}, _tokens), do: {:error, reason, tokens + more}
@@ -1699,6 +1716,23 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp person_waivers(outcome, _plan), do: outcome
+
+  # The run waits for an answer on each check it asked to waive: one in `waive` or in
+  # `refuse_waiver`. A plan written again may settle them, and so may a question to the person.
+  defp every_request_answered({:ok, %{plan: nil, ask_person: nil} = answer, tokens} = outcome, %{waiver_requests: requests}) do
+    answered = Enum.map(answer.waive ++ answer.refuse_waiver, & &1.check_id)
+
+    case for(%{check_id: id} <- requests, id not in answered, do: id) do
+      [] ->
+        outcome
+
+      left ->
+        why = "the run asked to waive check #{Enum.join(left, ", ")} and waits for your answer: put each in `waive` or in `refuse_waiver`, with its reason."
+        {:error, {:waiver_unanswered, why, answer}, tokens}
+    end
+  end
+
+  defp every_request_answered(outcome, _plan), do: outcome
 
   # A final check's answer that is not done, changes nothing (no sub-ticket to add or change, no
   # plan written again, no move) and asks nothing: read from the answer, never from its update.
@@ -1770,6 +1804,7 @@ defmodule SymphonyElixir.Conductor do
       message: reply_read(plan),
       new_ticket: match?(%{message: %{finished: true}}, plan),
       waive: true,
+      refuse_waiver: Map.has_key?(plan, :waiver_requests),
       prove: true,
       settle: true,
       items: true,
@@ -1819,6 +1854,7 @@ defmodule SymphonyElixir.Conductor do
     # The waivers go first: what the answer says to the person, the next run and the working run is
     # corrected with the ones Symphony refused, so none of them reads of a waiver that did not happen.
     answer = answer |> waive(plan, issue, run_id) |> unwaived(answer)
+    refuse_waivers(answer, plan, issue, run_id)
     {route, filed} = answer |> route_taken(plan, issue, run_id) |> ticket_route(plan, issue, run_id, opts)
     record_instructions(answer, plan, issue, route, run_id)
     prove(Map.get(answer, :prove, []), plan, issue, run_id)
@@ -1978,6 +2014,19 @@ defmodule SymphonyElixir.Conductor do
       end
     end)
   end
+
+  # The run's requests the answer refuses, each with what the run should do instead: the plan's checks
+  # step that waits for it goes back to the code with those words. A check the answer also waives is waived.
+  defp refuse_waivers(answer, %{waiver_requests: requests} = plan, issue, run_id) do
+    waiting = plan.issue_id |> Facts.events() |> WaiverRequests.waiting(plan.watch.run.run_id) |> MapSet.new(& &1.id)
+
+    for %{check_id: check_id, reason: reason} <- answer.refuse_waiver, request <- requests, request.check_id == check_id, request.id in waiting do
+      refused = WaiverRequests.refuse(plan.issue_id, request, reason, run_id: run_id)
+      Logger.info("Conductor refused to waive check #{check_id} #{context(issue, plan)} junction=#{plan.junction} recorded=#{elem(refused, 0)}")
+    end
+  end
+
+  defp refuse_waivers(_answer, _plan, _issue, _run_id), do: []
 
   defp waive_check(plan, check_id, reason) do
     with {:error, :outcome_binds} <- TicketChecks.waive(plan.repo_key, plan.issue_id, check_id, reason) do
@@ -2241,8 +2290,11 @@ defmodule SymphonyElixir.Conductor do
   A watch turn on the running `run` (an orchestrator snapshot's running entry: its `issue_id`,
   `run_id`, `run_profile`, `started_at`, `total_tokens` and newest lines), looked at for `trigger`
   (`SymphonyElixir.Conductor.Watch`): the facts at `during_run` with the run's live state, then what
-  the turn answered (`run/3`), which may steer or stop the run. Always `:ok`. It runs on
-  `runs.conductor`'s own choice: the watch sees no provider's hold.
+  the turn answered (`run/3`), which may steer or stop the run. The checks the run asked to waive
+  (`SymphonyElixir.WaiverRequests`) are under `waiver_requests`, and the turn answers each: it waives
+  it, or refuses with what the run should do instead. Always `:ok`. It runs on
+  the first of `runs.conductor` whose provider takes work now; with none, no turn runs and nothing is
+  recorded, and the watch looks again at its timer.
   """
   @spec watch(map(), String.t(), keyword()) :: :ok
   def watch(%{issue_id: issue_id, run_id: run_id} = run, trigger, opts) do
@@ -2250,17 +2302,40 @@ defmodule SymphonyElixir.Conductor do
     record = record(issue_id, opts)
     repo_key = Map.get(run, :repo_key) || record.repo_key
 
-    {:ok, run_profile} = profile(repo_key, fn _profile -> true end, [])
+    case profile(repo_key, &is_nil(UsageLimit.persisted_holding(&1)), []) do
+      {:ok, run_profile} ->
+        watch_turn(run, trigger, {settings, record, repo_key, run_profile}, opts)
+
+      {:held, why} ->
+        Logger.info("Conductor watch waits issue_id=#{issue_id} run_id=#{run_id} trigger=#{trigger}: #{why}")
+    end
+  rescue
+    error ->
+      # What `run/3` rescues it counts itself; this is a turn that could not be planned.
+      requests = issue_id |> Facts.events() |> WaiverRequests.waiting(run_id)
+      WaiverRequests.record_unanswered(issue_id, run_id, requests, "turn_failed")
+      reraise error, __STACKTRACE__
+  end
+
+  defp watch_turn(%{issue_id: issue_id, run_id: run_id} = run, trigger, {settings, record, repo_key, run_profile}, opts) do
     events = Facts.events(issue_id)
+    requests = WaiverRequests.waiting(events, run_id)
     live = Watch.live(run, Enum.filter(events, &(&1.run_id == run_id)))
-    facts = record |> Facts.build("during_run", Keyword.put(opts, :events, events)) |> Map.put(:live, live)
+    facts = record |> Facts.build("during_run", Keyword.put(opts, :events, events)) |> Map.put(:live, live) |> with_waiver_requests(requests)
     watch = %{run: run, trigger: trigger, allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_running/1)}
     plan = %{junction: "during_run", issue_id: issue_id, repo_key: repo_key, run_profile: run_profile, watch: watch}
     plan = Map.put(plan, :timeout_ms, settings.timeout_ms)
+    plan = if requests == [], do: plan, else: Map.put(plan, :waiver_requests, requests)
     issue = %Issue{id: issue_id, identifier: Map.get(run, :identifier) || record.issue_identifier, title: record.title, state: record.phase}
     _ran = run(plan, issue, Keyword.put(opts, :facts, facts))
     :ok
   end
+
+  # What the watched run asked to be waived and waits on, which the turn answers.
+  defp with_waiver_requests(facts, []), do: facts
+
+  defp with_waiver_requests(facts, requests),
+    do: Map.put(facts, :waiver_requests, for(request <- requests, do: %{event_id: request.id, check_id: request.check_id, reason: request.reason}))
 
   # A watch turn's steer waits for the run's next agent turn, and one asked for `now` interrupts the
   # turn it is in, on the Claude harness, which resumes its session; elsewhere it waits too. A stop
@@ -2390,6 +2465,11 @@ defmodule SymphonyElixir.Conductor do
       do: {:ok, %{to: TransitionGuard.target(:qa_pass, %{settings: settings}), verdict: %{kind: "qa", outcome: "skip", head_sha: head, reason: "skipped by decision"}}},
       else: {:error, "accepts the change without QA, but the ticket is in #{state}, not #{settings.tracker.qa_state}"}
   end
+
+  @doc "Whether the Conductor asked the person on ticket `issue_id` since the run's `request` to waive a check, and still waits for their answer."
+  @spec asked_person_since?(String.t(), WaiverRequests.request()) :: boolean()
+  def asked_person_since?(issue_id, %{repo_key: repo_key, at: at}),
+    do: {:ticket, repo_key, issue_id} |> Questions.open() |> Enum.any?(&(asked?(&1) and DateTime.compare(&1.asked_at, at) != :lt))
 
   @doc "Whether `question` was asked by the Conductor (`SymphonyElixir.Questions` reads it as about the stage it was asked in)."
   @spec asked?(map()) :: boolean()

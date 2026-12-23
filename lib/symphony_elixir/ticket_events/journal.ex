@@ -111,7 +111,10 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "plan.publish_refused" => "note",
     "check.proved" => "finding",
     "check.waived" => "finding",
-    "check.reopened" => "finding"
+    "check.reopened" => "finding",
+    "check.waiver_requested" => "finding",
+    "check.waiver_refused" => "finding",
+    "check.waiver_unanswered" => "finding"
   }
 
   @typedoc """

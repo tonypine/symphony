@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.reopened
+    ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.waiver_requested check.waiver_refused check.waiver_unanswered check.reopened
     item.recorded item.answered
     design.stored
     run.dispatched run.placed_on_old_agent run.removed run.prepared run.setup_step runtime.added runtime.not_added service.started work.save_asked desktop.control_taken desktop.control_released work.saved work.save_failed work.restored heavy_step.waiting heavy_step.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
@@ -481,7 +481,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
   end
 
   describe "agent_types/1" do
-    test "a QA run and a Conductor turn also record findings, the runs that write the code a brief; every other run kind the same agent types; nothing else is an agent's" do
+    test "a QA run and a Conductor turn also record findings, the runs that write the code a brief and a request to waive a check; every other run kind the same agent types; nothing else is an agent's" do
       every = ~w(check.proved checklist.answered evidence finding.resolved item.answered note step.completed step.started)
       briefing = ~w(implementation rework review_feedback)
 
@@ -489,7 +489,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.agent_types(:qa) == Types.agent_types("qa")
       assert Types.agent_types("conductor") == Types.agent_types("qa")
 
-      with_brief = Enum.sort(["brief.written" | every])
+      with_brief = Enum.sort(["brief.written", "check.waiver_requested" | every])
       for run_kind <- briefing, do: assert(Types.agent_types(run_kind) == with_brief, run_kind)
 
       for run_kind <- Types.agent_run_kinds() -- ["qa", "conductor" | briefing],

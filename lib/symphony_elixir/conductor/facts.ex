@@ -81,7 +81,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   (`problem` is what was asked, `acceptance` the plan's outcome checks, `walkthrough` its QA
   checks, `proved_steps` the checks a test proved), and the document also holds `checks` (each
   check of the plan with where it stands, how a proved one was proved, the reason of a waived one, and for an open one whose proof Symphony found not to hold, why, as `reopened`), `check_notes` (the
-  newest notes the runs wrote, which is where a run says a check cannot be proved) and `waive`
+  newest notes the runs wrote and the waivers they asked for, which is where a run says a check cannot be proved) and `waive`
   (the rule for waiving one). Every other junction's document also holds `earlier_tries`
   (`turn_tries/1`), and, on a ticket with sub-tickets, its `sub_tickets` as the tree's, since every
   turn on such a ticket may change them.
@@ -541,10 +541,13 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   defp run_notes(events) do
     events
-    |> Enum.filter(&match?(%Event{type: "note", actor: %{kind: :agent}}, &1))
+    |> Enum.filter(&(&1.type in ["note", "check.waiver_requested"] and match?(%{kind: :agent}, &1.actor)))
     |> Enum.take(-@max_check_notes)
-    |> Enum.map(&drop_nil(%{event_id: &1.id, run_id: &1.run_id, at: iso8601(&1.at), text: cut(payload(&1, :text), @text_max)}))
+    |> Enum.map(&drop_nil(%{event_id: &1.id, run_id: &1.run_id, at: iso8601(&1.at), text: cut(note_text(&1), @text_max)}))
   end
+
+  defp note_text(%Event{type: "check.waiver_requested"} = event), do: "Asked to waive #{payload(event, :check_id)}: #{payload(event, :reason)}"
+  defp note_text(event), do: payload(event, :text)
 
   @doc """
   The events of the ticket `issue_id`, oldest first; none when the store can't read them. A caller

@@ -105,6 +105,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/tools/:name", RunApiController, :tools, log: false)
     get("/tool_calls/:call_id", RunApiController, :tool_call, log: false)
     get("/unproved_checks", RunApiController, :unproved_checks, log: false)
+    post("/waiver_answers", RunApiController, :waiver_answers, log: false)
     get("/path_unlocks", RunApiController, :path_unlocks, log: false)
     put("/saved_work/:piece", RunApiController, :put_saved_work, log: false)
     get("/saved_work/:piece", RunApiController, :get_saved_work, log: false)

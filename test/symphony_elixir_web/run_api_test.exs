@@ -983,6 +983,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"error" => %{"code" => "not_found"}} = json_response(conn, 404)
     end
 
+    test "a wait for the Conductor's answers whose ticket's history cannot be read is refused, to be asked again", %{token: token} do
+      wait = fn -> post_json("/waiver_answers", %{"check_ids" => ["c1"]}, token) |> json_response(503) end
+      assert %{"error" => %{"code" => "unavailable"}} = run_store_table_unreadable(:symphony_run_store_ticket_events, wait)
+    end
+
     test "a runner that continues calls is never kept past the wait: a call going on answers 202 and is waited on again", %{token: token} do
       continue = fn conn -> conn |> put_req_header("authorization", "Bearer " <> token) |> put_req_header("symphony-tool-calls", "continue") end
       post_continue = fn path, body -> build_conn() |> put_req_header("content-type", "application/json") |> continue.() |> post("/run-api/run-1" <> path, Jason.encode!(body)) end

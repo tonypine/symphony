@@ -11,7 +11,7 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, Config, Questions, RunStore}
   alias SymphonyElixir.PhaseSteps.StepSink
-  alias SymphonyElixir.{TicketEvents, TicketJourney, TransitionGuard}
+  alias SymphonyElixir.{TicketEvents, TicketJourney, TransitionGuard, WaiverRequests}
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -74,6 +74,12 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   @impl true
   def refuse_checks(context, checks), do: ChecksHold.refused(context.repo_key, context.issue_id, checks, %{run_id: Map.get(context, :run_id)})
+
+  @impl true
+  def waiver_requests(context), do: context |> step_events() |> WaiverRequests.list(Map.get(context, :run_id))
+
+  @impl true
+  def await_waiver_answers(context, check_ids), do: WaiverRequests.await_answers(context.issue_id, context.run_id, check_ids)
 
   @impl true
   def find_agent_completion(context, step_id, since) do

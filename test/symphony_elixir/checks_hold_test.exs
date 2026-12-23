@@ -116,6 +116,7 @@ defmodule SymphonyElixir.ChecksHoldTest do
   test "a pull request merged with checks still open asks whether to waive them and close the ticket, or cancel it", ctx do
     checks = TicketChecks.open(ctx.issue_id)
     asked = ChecksHold.merged_question("HOLD-1", "PR #12", checks)
+    refute ChecksHold.asked_here?(asked)
 
     assert asked.title == "HOLD-1: merged with checks of its plan still open"
     assert asked.question == "PR #12 of HOLD-1 merged, but these checks of its plan are still not proved: [c1] The export matches. (test); [c2] A file. (test). Should Symphony close HOLD-1?"

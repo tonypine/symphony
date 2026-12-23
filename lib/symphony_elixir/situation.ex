@@ -80,6 +80,7 @@ defmodule SymphonyElixir.Situation do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.{SilentWait, StalledRun}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
+  alias SymphonyElixir.WaiverRequests
 
   @kinds ~w(waiting_on_you retrying blocked_by_ticket waiting_on_sub_tickets waiting_for_provider paused_by_rule waiting_for_ci waiting_for_build waiting_for_slot working done cancelled unknown)
   # The order a ticket's kind is picked in: a live run reads as working over any hold still on the
@@ -93,6 +94,8 @@ defmodule SymphonyElixir.Situation do
   @max_cause 300
   # The watcher's decisions a run carries out, which the orchestrator starts.
   @run_kinds [:dispatch, :ci_fix, :land_agent]
+  # What the watcher does to a PR that has its checks run again, which it then waits for.
+  @checked_acts [:rerun_failed, :update_branch]
   # The phases whose next run is the phase's own when the watcher has no decision on the ticket.
   # A parent whose sub-tickets all ended moves to Epic Review, where its epic review runs.
   @phase_runs %{
@@ -983,6 +986,7 @@ defmodule SymphonyElixir.Situation do
 
   defp known_wait?(%{owner: owner, reason: reason}) when owner in [:ci, :github, :person, :symphony] and is_binary(reason), do: true
   defp known_wait?(%{owner: :agent}), do: true
+  defp known_wait?(%{kind: kind, reason: reason}) when kind in @checked_acts and is_binary(reason), do: true
   defp known_wait?(_decision), do: false
 
   # The pause a dispatch pass set on a run that never started (`SymphonyElixir.PrWatch.StalledRun`):
@@ -1098,6 +1102,11 @@ defmodule SymphonyElixir.Situation do
 
   defp undecided(%{owner: :symphony, reason: reason} = decision, _ctx) do
     base("waiting_for_ci", "Waiting on Symphony", sentence(reason), clears(decision[:clears_when]), decision[:since])
+  end
+
+  # Symphony did it, and the PR was not read since: its checks say what comes next.
+  defp undecided(%{kind: kind, reason: reason} = decision, _ctx) when kind in @checked_acts do
+    base("waiting_for_ci", "Waiting for CI", sentence(reason), clears("the checks finish"), decision[:since])
   end
 
   # The decision was made while a run worked, and that run ended: the watcher reads the PR next.
@@ -1450,8 +1459,29 @@ defmodule SymphonyElixir.Situation do
     word = working_word(running, step)
     run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
 
-    base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
+    working =
+      base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
+
+    working
+    |> Map.merge(waiting_for_waivers(waivers_waited_for(step, ctx.events, run.id), label))
     |> Map.merge(%{run: run, step: step && Map.take(step, [:id, :title])})
+  end
+
+  # The requests to waive a check the run's plan-checks step waits for the Conductor's answer to.
+  defp waivers_waited_for(%{id: "plan_checks"}, events, run_id), do: WaiverRequests.waiting(events, run_id)
+  defp waivers_waited_for(_step, _events, _run_id), do: []
+
+  defp waiting_for_waivers([], _label), do: %{}
+
+  defp waiting_for_waivers(requests, label) do
+    ids = Enum.map_join(requests, ", ", & &1.check_id)
+    {checks, them} = if match?([_one], requests), do: {"check", "it"}, else: {"checks", "them"}
+
+    %{
+      word: "Waiting on the Conductor to decide on a check",
+      cause: "#{label} says nothing can prove #{checks} #{ids} of the plan, and asked the Conductor to waive #{them}.",
+      next: "The run goes on once the Conductor answers."
+    }
   end
 
   # The dispatch takes a step of the loop the ticket's first plan goes through

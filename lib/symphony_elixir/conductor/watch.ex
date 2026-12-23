@@ -7,6 +7,8 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   It looks when (`trigger/4`):
 
+    * the run asked for a check of the plan to be waived and waits for the answer (`waiver_requested`,
+      `SymphonyElixir.WaiverRequests`);
     * a step of the run ended `failed` (`step_failed`), or the same step failed twice
       (`step_failed_twice`);
     * a step of a stepped QA pass answered `plan_mismatch` or `blocked` (`qa_step_answer`), read from
@@ -15,7 +17,11 @@ defmodule SymphonyElixir.Conductor.Watch do
       unless it waits on a person's answer (its step's `waiting` is `answer`).
 
   Never more often than `watch.min_interval_minutes` per run, at most `watch.max_turns_per_run`
-  turns per run, one at a time. It checks the running runs on a timer and, while it is on, as each
+  turns per run, one at a time. Neither limit holds a request to waive a check, nor counts its turn:
+  it is looked at as it is recorded, or as the turn under way ends. A turn that ended without
+  answering it is taken again at once, and after two such turns the request gets no answer, so the
+  person is asked. A turn that asked the person leaves the request waiting until they answer, then
+  looks again. Turned off, the watch leaves the requests that wait without an answer. It checks the running runs on a timer and, while it is on, as each
   step of a running run is recorded (it listens to the ticket events only while on). A failed
   watch turn changes nothing for the run. It owns the steer table;
   a run that ended drops what still waited for it (`Steer.drop/1`).
@@ -25,7 +31,7 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, Conductor, Config, Orchestrator}
+  alias SymphonyElixir.{Artifacts, Conductor, Config, Orchestrator, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer}
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixirWeb.ObservabilityPubSub
@@ -35,8 +41,21 @@ defmodule SymphonyElixir.Conductor.Watch do
   @output_chars 3_000
   @qa_answer_statuses ["plan_mismatch", "blocked"]
 
-  @typedoc "One run's watch: turns run, when the last started (monotonic ms), the events already read, and whether a turn runs."
-  @type run_watch :: %{turns: non_neg_integer(), last_ms: integer() | nil, seen: MapSet.t(String.t()), busy: boolean()}
+  @typedoc """
+  One run's watch: turns run, when the last started (monotonic ms), the events already read, whether a
+  turn runs, and the requests to waive a check a turn took, each with its failed turns then.
+  """
+  @type run_watch :: %{
+          required(:turns) => non_neg_integer(),
+          required(:last_ms) => integer() | nil,
+          required(:seen) => MapSet.t(String.t()),
+          required(:busy) => boolean(),
+          optional(:issue_id) => String.t(),
+          optional(:requests) => [{String.t(), non_neg_integer()}]
+        }
+
+  @typedoc "What makes the watch look: its timer, a step's end, a request to waive a check (or the end of a turn, which may have let one wait) or a person's answer."
+  @type occasion :: :tick | :step | :request | :answer
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -53,6 +72,8 @@ defmodule SymphonyElixir.Conductor.Watch do
        tick_ms: tick_ms,
        subscribe: Keyword.get(opts, :subscribe, true),
        subscribed: false,
+       # On until a look finds it off, so what waited over a restart is let go when it is off after it.
+       on: true,
        running: Keyword.get(opts, :running, &running/0),
        start_turn: Keyword.get(opts, :start_turn) || (&start_turn/3),
        now_ms: Keyword.get(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
@@ -62,32 +83,59 @@ defmodule SymphonyElixir.Conductor.Watch do
   @impl true
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, state.tick_ms)
-    {:noreply, look(state, nil)}
+    {:noreply, look(state, nil, :tick)}
   end
 
-  def handle_info({:ticket_event, %{type: "step.completed", issue_id: issue_id}}, state),
-    do: {:noreply, look(state, issue_id)}
+  def handle_info({:ticket_event, %{type: "step.completed", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :step)}
+  def handle_info({:ticket_event, %{type: "check.waiver_requested", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :request)}
+  def handle_info({:ticket_event, %{type: "question.answered", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :answer)}
 
-  def handle_info({:watch_done, run_id}, state), do: {:noreply, update_in(state, [:runs], &mark_done(&1, run_id))}
+  # A request to waive a check that came while the turn ran is taken up now.
+  def handle_info({:watch_done, run_id}, state) do
+    case state.runs do
+      %{^run_id => run_watch} ->
+        runs = Map.put(state.runs, run_id, %{run_watch | busy: false})
+        {:noreply, look(%{state | runs: runs}, run_watch.issue_id, :request)}
+
+      _forgotten ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp mark_done(runs, run_id), do: if(Map.has_key?(runs, run_id), do: put_in(runs, [run_id, :busy], false), else: runs)
+  @doc "Whether the Conductor watches running runs (`conductor.enabled` and `conductor.watch.enabled`)."
+  @spec on?() :: boolean()
+  def on?, do: on?(Config.conductor_settings())
+
+  defp on?(settings), do: settings.enabled and settings.watch.enabled
 
   # The running runs (all, or `issue_id`'s), each looked at; runs no longer running are forgotten.
-  defp look(state, issue_id) do
+  @spec look(map(), String.t() | nil, occasion()) :: map()
+  defp look(state, issue_id, occasion) do
     settings = Config.conductor_settings()
 
-    on? = settings.enabled and settings.watch.enabled
+    on? = on?(settings)
     state = listen(state, on?)
+    if state.on and not on?, do: Enum.each(state.running.(), &leave_unanswered/1)
+    state = %{state | on: on?}
 
     if on? do
       running = state.running.()
       state = if is_nil(issue_id), do: forget_ended(state, running), else: state
-      running |> Enum.filter(&(is_nil(issue_id) or &1.issue_id == issue_id)) |> Enum.reduce(state, &consider(&2, &1, settings.watch))
+      running |> Enum.filter(&(is_nil(issue_id) or &1.issue_id == issue_id)) |> Enum.reduce(state, &consider(&2, &1, settings.watch, occasion))
     else
       state
     end
   end
+
+  # With the watch off no turn will answer the requests that wait, so the step that waits hears it.
+  defp leave_unanswered(%{run_id: run_id, issue_id: issue_id}) when is_binary(run_id) do
+    requests = issue_id |> Facts.events() |> WaiverRequests.waiting(run_id)
+    WaiverRequests.record_unanswered(issue_id, run_id, requests, "watch_off")
+  end
+
+  defp leave_unanswered(_run), do: :ok
 
   # The ticket events are heard only while the watch is on.
   defp listen(%{subscribe: true, subscribed: false} = state, true) do
@@ -109,21 +157,48 @@ defmodule SymphonyElixir.Conductor.Watch do
     %{state | runs: kept}
   end
 
-  defp consider(state, %{run_id: run_id} = run, watch) when is_binary(run_id) do
+  defp consider(state, %{run_id: run_id, issue_id: issue_id} = run, watch, occasion) when is_binary(run_id) do
     now = state.now_ms.()
-    run_watch = Map.get(state.runs, run_id, %{turns: 0, last_ms: nil, seen: MapSet.new(), busy: false})
+    run_watch = Map.get(state.runs, run_id, %{turns: 0, last_ms: nil, seen: MapSet.new(), busy: false, issue_id: issue_id, requests: []})
+    events = if run_watch.busy, do: [], else: Facts.events(issue_id)
+    run_events = Enum.filter(events, &(&1.run_id == run_id))
+    requests = new_requests(events, run, run_watch, occasion)
 
-    with true <- may_look?(run_watch, watch, now),
-         {trigger, seen} <- trigger(run_events(run), run, watch, run_watch.seen) do
-      Logger.info("Conductor watch looks at issue_id=#{run.issue_id} run_id=#{run_id} trigger=#{trigger}")
-      state.start_turn.(run, trigger, self())
-      put_in(state, [:runs, run_id], %{run_watch | turns: run_watch.turns + 1, last_ms: now, seen: seen, busy: true})
+    with [] <- requests,
+         true <- occasion != :request and may_look?(run_watch, watch, now),
+         {trigger, seen} <- trigger(run_events, run, watch, run_watch.seen) do
+      start_turn(state, run, trigger, %{run_watch | turns: run_watch.turns + 1, last_ms: now, seen: seen})
     else
-      _quiet -> put_in(state, [:runs, run_id], run_watch)
+      [_ | _] = requests ->
+        # The turn reads the run's failed steps too, so they are no reason to look again.
+        seen = with {_trigger, seen} <- trigger(run_events, run, watch, run_watch.seen) || run_watch.seen, do: seen
+        start_turn(state, run, "waiver_requested", %{run_watch | seen: seen, requests: requests})
+
+      _quiet ->
+        put_in(state, [:runs, run_id], run_watch)
     end
   end
 
-  defp consider(state, _run, _watch), do: state
+  defp consider(state, _run, _watch, _occasion), do: state
+
+  defp start_turn(state, run, trigger, run_watch) do
+    Logger.info("Conductor watch looks at issue_id=#{run.issue_id} run_id=#{run.run_id} trigger=#{trigger}")
+    state.start_turn.(run, trigger, self())
+    put_in(state, [:runs, run.run_id], %{run_watch | busy: true})
+  end
+
+  # The requests to waive a check that wait and that no turn took since they last changed. One a turn
+  # took and left as it was (Symphony is about to restart, its answer could not be stored) is taken
+  # again at the timer; one that waits on the Conductor's question to the person, once they answered.
+  defp new_requests(_events, _run, %{busy: true}, _occasion), do: []
+
+  defp new_requests(events, run, run_watch, occasion) do
+    waiting = events |> WaiverRequests.waiting(run.run_id) |> Enum.reject(&Conductor.asked_person_since?(run.issue_id, &1))
+    requests = for request <- waiting, do: {request.id, request.failed_turns}
+    taken = if occasion in [:tick, :answer], do: [], else: run_watch.requests
+
+    if requests -- taken == [], do: [], else: requests
+  end
 
   @doc "Whether a run may be looked at now: no turn runs on it, it has turns left and the interval passed."
   @spec may_look?(run_watch(), Config.Schema.Conductor.Watch.t(), integer()) :: boolean()
@@ -186,8 +261,6 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   defp minutes(%{started_at: %DateTime{} = started_at}), do: DateTime.diff(DateTime.utc_now(), started_at, :second) / 60
   defp minutes(_run), do: 0
-
-  defp run_events(%{issue_id: issue_id, run_id: run_id}), do: issue_id |> Facts.events() |> Enum.filter(&(&1.run_id == run_id))
 
   defp running, do: running_in(Orchestrator.snapshot())
 

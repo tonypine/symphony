@@ -6,6 +6,8 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   buffers its reports for the Run API. The context's `:sink` is the module that does it.
   """
 
+  alias SymphonyElixir.WaiverRequests
+
   @typedoc "What a kept artifact is: its `kind`, its `label` and the file `extension` of its bytes."
   @type artifact_meta :: %{kind: String.t(), label: String.t(), extension: String.t()}
 
@@ -48,6 +50,21 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   time, `:ask` the person when the run before it met the same.
   """
   @callback refuse_checks(context :: map(), checks :: [map()]) :: :retry | :ask
+
+  @doc """
+  The run's requests to waive open checks of the plan (`SymphonyElixir.WaiverRequests.list/2`), each
+  by its `check_id`, with the Conductor's words once it refused one (`refusal`, else nil).
+  """
+  @callback waiver_requests(context :: map()) :: [
+              %{:check_id => String.t(), :refusal => String.t() | nil, optional(atom()) => term()}
+            ]
+
+  @doc """
+  Waits for the Conductor's answers to the run's requests to waive `check_ids`: the ones it refused,
+  with its words, and the ones it did not answer (`t:SymphonyElixir.WaiverRequests.answers/0`).
+  """
+  @callback await_waiver_answers(context :: map(), check_ids :: [String.t()]) ::
+              {:ok, WaiverRequests.answers()} | {:error, term()}
 
   @doc """
   The last `step.completed` the agent recorded for `step_id` in the run since `since`, or nil when

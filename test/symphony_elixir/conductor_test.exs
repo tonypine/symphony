@@ -1570,6 +1570,137 @@ defmodule SymphonyElixir.ConductorTest do
     end
   end
 
+  describe "a watched run that asked to waive a check" do
+    setup ctx do
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"},
+        %{id: "c2", kind: "evidence", statement: "The sign-in works.", proof: "test"}
+      ]
+
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+      %{run: %{issue_id: ctx.issue_id, run_id: "run-asks-#{System.unique_integer([:positive])}", repo_key: "default", started_at: DateTime.utc_now()}}
+    end
+
+    defp ask_waivers!(ctx, ids) do
+      for id <- ids,
+          do: record!(ctx.issue_id, "check.waiver_requested", %{check_id: id, reason: "Nothing here can test #{id}."}, actor: {:agent, ctx.run.run_id, "implementation"})
+    end
+
+    # The turn whose tries answer `answers`, in order; each prompt goes to the test.
+    defp turns(answers) do
+      test = self()
+      {:ok, left} = Agent.start_link(fn -> answers end)
+
+      fn _plan, _issue, _run_id, prompt ->
+        send(test, {:prompt, prompt})
+
+        left |> Agent.get_and_update(&List.pop_at(&1, 0)) |> turn_end()
+      end
+    end
+
+    defp turn_end(%{} = answer), do: {:ok, [Jason.encode!(Map.put(answer, "instructions", nil))], 5}
+    defp turn_end(:crash), do: raise("the turn broke")
+    defp turn_end(failed), do: failed
+
+    defp watch!(ctx, answers, opts \\ []) do
+      log = capture_log([level: :info], fn -> assert Conductor.watch(ctx.run, "waiver_requested", [turn: turns(answers), settings: @on] ++ opts) == :ok end)
+      {log, ctx.issue_id |> Facts.events() |> SymphonyElixir.WaiverRequests.list(ctx.run.run_id)}
+    end
+
+    test "is answered check by check: one waived, one refused with what the run should do", ctx do
+      ask_waivers!(ctx, ["c1", "c2"])
+      waived = [%{"check_id" => "c2", "reason" => "The sign-in needs a live account."}]
+      refused = [%{"check_id" => "c1", "reason" => "Build with the fake registry."}, %{"check_id" => "c2", "reason" => "Both."}, %{"check_id" => "c9", "reason" => "None."}]
+      {log, requests} = watch!(ctx, [%{"waive" => waived, "refuse_waiver" => refused}])
+
+      assert_received {:prompt, prompt}
+      assert prompt =~ ~s("reason": "Nothing here can test c1.")
+      assert prompt =~ "When the facts hold `waiver_requests`"
+      assert [%{check_id: "c1", state: :refused, refusal: "Build with the fake registry."}] = requests
+      assert [%{state: :open}, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+      assert log =~ "Conductor refused to waive check c1"
+      assert [_one] = events(ctx.issue_id, "check.waiver_refused")
+      assert events(ctx.issue_id, "check.waiver_unanswered") == []
+    end
+
+    test "an answer that leaves a request out is given back once, naming it", ctx do
+      ask_waivers!(ctx, ["c1", "c2"])
+      refuse_c1 = %{"check_id" => "c1", "reason" => "Build it."}
+      {_log, requests} = watch!(ctx, [%{"refuse_waiver" => [refuse_c1]}, %{"refuse_waiver" => [refuse_c1, %{"check_id" => "c2", "reason" => "Fake it."}]}])
+
+      assert_received {:prompt, _first}
+      assert_received {:prompt, again}
+      assert again =~ "the run asked to waive check c2 and waits for your answer: put each in `waive` or in `refuse_waiver`"
+      assert [%{state: :refused}, %{state: :refused}] = requests
+    end
+
+    test "a second try that fails keeps what the first answered, and the rest is counted as not answered", ctx do
+      ask_waivers!(ctx, ["c1", "c2"])
+      {_log, requests} = watch!(ctx, [%{"refuse_waiver" => [%{"check_id" => "c1", "reason" => "Build it."}]}, {:error, :boom, 0}])
+      assert [%{check_id: "c1", state: :refused}, %{check_id: "c2", state: :waiting, failed_turns: 1}] = requests
+    end
+
+    test "a turn that failed or crashed counts; one refused by the gate does not", ctx do
+      ask_waivers!(ctx, ["c2"])
+      gate = start_supervised!({ConductorGate, name: :"gate_#{ctx.issue_id}"})
+      :ok = ConductorGate.handover(gate)
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [], gate: gate)
+
+      assert {_log, [%{state: :waiting, failed_turns: 1}]} = watch!(ctx, [{:error, :boom, 0}])
+      assert {_log, [%{state: :unanswered, failed_turns: 2}]} = watch!(ctx, [:crash])
+    end
+
+    test "a turn no provider took is not counted, and none runs while every provider is at its limit", ctx do
+      ask_waivers!(ctx, ["c2"])
+      seen = fn _info, _identifier -> :ok end
+      limited = {:error, {:usage_limited, %{provider: "anthropic"}}, 0}
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited], usage_limit_seen: seen)
+      assert_received {:prompt, _asked}
+
+      on_exit(fn -> RunStore.put_usage_limits(%{}) end)
+      now = DateTime.utc_now()
+      resets_at = DateTime.add(now, 3600)
+      limit = [now: now, config: Config.settings!().execution.usage_limit]
+
+      held =
+        for %{provider: provider} <- Config.runs(Config.settings!(), :conductor),
+            into: %{},
+            do: {{provider, :all}, SymphonyElixir.UsageLimit.put(nil, %{provider: provider, scope: nil, resets_at: resets_at}, limit)}
+
+      :ok = RunStore.put_usage_limits(held)
+
+      assert {log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited])
+      refute_received {:prompt, _none}
+      assert log =~ "Conductor watch waits"
+    end
+
+    test "a turn that could not be planned counts too", ctx do
+      ask_waivers!(ctx, ["c2"])
+      assert_raise ArgumentError, fn -> Conductor.watch(%{ctx.run | repo_key: "no-such-repo"}, "waiver_requested", settings: @on) end
+      assert [%{failed_turns: 1}] = ctx.issue_id |> Facts.events() |> SymphonyElixir.WaiverRequests.list(ctx.run.run_id)
+    end
+
+    test "a question to the person leaves the request waiting on their answer, not counted", ctx do
+      ask_waivers!(ctx, ["c1"])
+
+      question = %{
+        "title" => "Is a real build needed",
+        "question" => "Can the image outcome go without a test?",
+        "why" => "Nothing the run can start builds an image.",
+        "if_unanswered" => "The run waits.",
+        "recommendation_reason" => "The release builds it.",
+        "options" => [
+          %{"label" => "Go without it", "effect" => "The check is set aside.", "recommended" => true, "action" => "continue", "waives" => ["c1"]},
+          %{"label" => "Keep it", "effect" => "The run tests it.", "action" => "continue"}
+        ]
+      }
+
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [%{"ask_person" => question}])
+      assert [_question] = Questions.open({:ticket, "default", ctx.issue_id})
+    end
+  end
+
   describe "holding the merge (TP-1589)" do
     setup ctx do
       checks = [%{id: "c1", kind: "outcome", statement: "No marker is written.", proof: "test"}]

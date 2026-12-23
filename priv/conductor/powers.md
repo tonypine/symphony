@@ -97,8 +97,8 @@ which pushes the branch and opens the pull request. `plan_checks` passes once ev
 request exists. A proof by a test counts on what Symphony saw: its own test steps or the run's test tool
 ran the test's file with no test skipped. One whose proof does not hold is open again, and its
 `reopened` says why (`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `found_again`).
-`check_notes` holds the newest notes the runs wrote, which is where a run says that a check
-cannot be proved that way. When you agree that nobody can prove a check the way the plan says,
+`check_notes` holds the newest notes the runs wrote and the waivers they asked for, which is where a
+run says that a check cannot be proved that way. When you agree that nobody can prove a check the way the plan says,
 waive it (`waive`): Symphony records it with your reason, and the handoff no longer waits on it. Do
 not waive a check because it is hard or still to do: then say how to prove it, in `instructions` or
 to the working run. {{waive_rule}}

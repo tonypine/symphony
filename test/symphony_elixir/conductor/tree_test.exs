@@ -1128,7 +1128,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       Orchestrator.tend_groomed_parents_for_test([ctx.parent], state)
 
-      assert mailbox() == []
+      # The end of the turn asks for a dispatch pass, whose tick may be here already: no read of the tracker is.
+      assert Enum.reject(mailbox(), &match?({:tick, _token}, &1)) == []
       assert ["Waiting for the Conductor: " <> _provider] = status_notes(ctx.issue_id)
     end
 
