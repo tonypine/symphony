@@ -546,7 +546,7 @@ defmodule SymphonyElixir.CLITest do
       assert_received {:started, "symphony-host", "uptime", "tony"}
 
       for args <- [[], ["shell"], ["shell", "--help"], ["run", "lab"], ["run", "lab", "--"], ["ls"]] do
-        assert {:error, "Usage: symphony vm shell <VM name or id>\n" <> _rest} = CLI.evaluate(["vm" | args], deps)
+        assert {:error, "Usage: symphony vm shell <VM name or id, or a ticket with a run going>\n" <> _rest} = CLI.evaluate(["vm" | args], deps)
       end
     end
   end

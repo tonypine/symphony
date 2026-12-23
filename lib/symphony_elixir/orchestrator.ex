@@ -84,6 +84,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
+  alias SymphonyElixir.GitHubRunners
   alias SymphonyElixir.Infrastructure.HostVmReplace
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
@@ -528,6 +529,9 @@ defmodule SymphonyElixir.Orchestrator do
       do: {:noreply, record_usage_limit_seen(state, info, identifier)},
       else: {:noreply, state}
   end
+
+  # A place of a host came free: the tickets that wait for one are decided again from the store, with no poll.
+  defp handle_cast_message(:place_freed, state), do: {:noreply, request_cycle(state)}
 
   defp handle_cast_message({:request_refresh, repo_key, :now}, state) do
     now_ms = System.monotonic_time(:millisecond)
@@ -4383,6 +4387,7 @@ defmodule SymphonyElixir.Orchestrator do
     |> used_usage_reads()
     |> note_passed_over(ordered, state)
     |> settle_dispatch_skipped(previous_skipped)
+    |> tell_waiting_for_mac(previous_skipped)
     |> recover_usage_limit_canaries()
     |> hold_stalled_runs(issues)
   end
@@ -4778,6 +4783,23 @@ defmodule SymphonyElixir.Orchestrator do
     end)
     |> list_pause_held_retries(pause_reason, pause_rule)
     |> settle_dispatch_skipped(state.dispatch_skipped || %{})
+    |> tell_waiting_for_mac(state.dispatch_skipped || %{}, [])
+  end
+
+  # The tickets that wait for one of a Mac's places, which GitHub's jobs take in the queue's order with them
+  # (`SymphonyElixir.RemoteRuns.MacQueue`). While nothing dispatches none waits: the jobs go on.
+  defp tell_waiting_for_mac(%State{dispatch_skipped: skipped} = state, previous),
+    do: tell_waiting_for_mac(state, previous, waiting_for_mac(skipped))
+
+  defp tell_waiting_for_mac(%State{} = state, previous, waiting) do
+    if waiting != [] or waiting_for_mac(previous) != [], do: GitHubRunners.tickets_wait_for_mac(waiting)
+    state
+  end
+
+  defp waiting_for_mac(skipped) do
+    for {issue_id, %{gate: gate, identifier: identifier}} <- skipped,
+        gate in HostHold.mac_place_gates(),
+        do: %{issue_id: issue_id, identifier: identifier}
   end
 
   # `rule` names the rule that stops the ticket being dispatched (`dispatch_gate_closed/4`); nil for a
@@ -6601,7 +6623,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
   defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true
-  defp uncounted_exit?({:host_held, {:kept_for_github, _host}}), do: true
+  defp uncounted_exit?({:host_held, {held, _host}}) when held in [:kept_for_github, :mac_full, :mac_place_for_github], do: true
   defp uncounted_exit?({:host_held, {:low_memory, _host, _free, _needed}}), do: true
   defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true
@@ -9311,6 +9333,10 @@ defmodule SymphonyElixir.Orchestrator do
   defp record_signal(_issue, _name, _details), do: :ok
 
   defp record_signal(repo_key, issue_id, name, details), do: TicketSignals.record(repo_key, issue_id, name, details)
+
+  @doc "Tells that a host has a place free it had not (a run or a GitHub job ended there): a dispatch cycle runs at once."
+  @spec place_freed(GenServer.server()) :: :ok
+  def place_freed(server \\ __MODULE__), do: GenServer.cast(server, :place_freed)
 
   @spec request_refresh() :: map() | :unavailable
   def request_refresh do

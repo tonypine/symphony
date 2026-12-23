@@ -66,6 +66,9 @@ const (
 	// JobStarter is the program each runner's launchd job runs, which the job copy has (the agent's own program): the
 	// screen grants are its, and it stays the responsible process of all a job starts.
 	JobStarter = "/opt/symphony/job-starter"
+	// TicketAgent is where a ticket's VM, a clone of the job copy too, has the agent's program that serves in it: the job
+	// copy has its screen grants, and macOS's record that it asked about them, before the program is there.
+	TicketAgent = "/opt/symphony/ticket-agent"
 	// agentProgram is where a set-up's copy has its host agent, which sets the VM up: the job copy's is this agent's own
 	// program too. Under JobStarter's name the program starts jobs and does nothing else.
 	agentProgram = "/opt/symphony/symphony-agent"
@@ -184,6 +187,10 @@ type Machine struct {
 	// copying is what is known of the job copy's making (jobcopy.go); fencing of the fence's fetch (fence.go).
 	copying copying
 	fencing fencing
+	// places are the Mac's places for macOS VMs (places.go); copies is held to read while a ticket's VM is cloned from a
+	// job copy, and whole while the older ones are deleted.
+	places places
+	copies sync.RWMutex
 	// listing is held while the VM's runners are read; listed is the last reading, which ListFor long stands for a new one.
 	listing sync.Mutex
 	listed  struct {
@@ -412,27 +419,27 @@ func (m *Machine) leftSentence() error {
 // says less. It is no failure of a making: nothing is kept of it, and the next look asks again.
 const twoMacOSVMs = "This Mac already runs two macOS VMs."
 
-var errTwoMacOSVMs = errors.New(twoMacOSVMs)
+var errTwoMacOSVMs error = twoMacOSVMsError{}
+
+type twoMacOSVMsError struct{}
+
+func (twoMacOSVMsError) Error() string { return twoMacOSVMs }
+
+// NoPlace says it is a want of a free place, not of anything a person can mend (githubrunner.Runners.Readiness).
+func (twoMacOSVMsError) NoPlace() bool { return true }
 
 // twoMacOSRunning is whether two macOS VMs run that are neither the job copy's own VM nor the VM named except ("" for
 // none). A job VM counts, whatever its state, for a job VM's making and for the job copy's making. Left out is only
 // this Mac's own job VM where it goes before the next one starts: for Ready, the one that takes no new runner (a start
 // waits for its end), and for another repository's start, the idle one that start deletes (ensureVM).
 func (m *Machine) twoMacOSRunning(ctx context.Context, vms map[string]string, except string) (bool, error) {
-	running := 0
-	for name, state := range vms {
-		if state != "running" || name == copyMakingName || except != "" && name == except {
-			continue
-		}
-		system, err := m.vmSystem(ctx, name)
-		if err != nil {
-			return false, err
-		}
-		if system == "darwin" {
-			running++
-		}
+	running, err := m.macOSRunning(ctx, vms)
+	if err != nil {
+		return false, err
 	}
-	return running >= 2, nil
+	delete(running, copyMakingName)
+	delete(running, except)
+	return len(running) >= macOSPlaces, nil
 }
 
 // vmSystem is the system VM name runs, as `tart get` says it: darwin or linux.
@@ -882,23 +889,30 @@ func (m *Machine) settle(ctx context.Context) {
 	}
 	defer m.lifecycle.Unlock()
 	m.retryDeletions(ctx)
+	m.takeOut(ctx, m.goes)
+}
+
+// takeOut deletes the job VM, with the lifecycle held, when goes, asked under mu, says why it goes ("" when it stays), and
+// says whether it is gone.
+func (m *Machine) takeOut(ctx context.Context, goes func(vm *jobVM) string) bool {
 	m.mu.Lock()
 	vm := m.vm
-	why := m.goes(vm)
+	why := goes(vm)
 	if why != "" {
 		m.vm = nil
 		m.notify()
 	}
 	m.mu.Unlock()
 	if why == "" {
-		return
+		return false
 	}
 	m.forgetListed()
 	if err := m.discard(context.WithoutCancel(ctx), vm.name, why); err != nil {
 		m.logf("the job VM %s goes (%s), and could not be deleted; it is tried again at the next look: %v", vm.name, why, err)
-		return
+		return false
 	}
 	m.logf("deleted the job VM %s: %s", vm.name, why)
+	return true
 }
 
 // discard deletes job VM name for good, why saying why, with the lifecycle held: the Mac's record says it is being

@@ -88,6 +88,9 @@ type Sessions struct {
 	Shell func(ctx context.Context, cols, rows int) (Terminal, error)
 	// Desktop is the VM's desktop; nil on a VM that has none to watch.
 	Desktop Desktop
+	// InRun opens a session in the VM of the run run, or says why there is none; nil where the runs have no VM of their own.
+	// With it every session is a run's, and none opens here.
+	InRun func(ctx context.Context, run string, opening Opening) (Carried, error)
 	// PictureEvery is the time between two pictures of the desktop (a second when zero).
 	PictureEvery time.Duration
 	// LostAfter is how long Symphony may not answer before the session is ended (a minute when zero).
@@ -105,25 +108,39 @@ type Sessions struct {
 
 // request is what session.open carries beside its type.
 type request struct {
+	Opening
 	SessionID string `json:"session_id"`
-	Kind      string `json:"kind"`
-	Cols      int    `json:"cols"`
-	Rows      int    `json:"rows"`
+	RunID     string `json:"run_id"`
+}
+
+// Refuses is why no session opens here as asked; nil when one does.
+func (s *Sessions) Refuses(asked Opening) error {
+	switch {
+	case asked.Cols <= 0 || asked.Rows <= 0:
+		return errors.New("the session has no window size")
+	case asked.Kind != "shell" && asked.Kind != "watch":
+		return errors.New("a session is a shell or a watch")
+	case s.InRun != nil:
+		return nil
+	case asked.Kind == "shell" && s.Shell == nil:
+		return errors.New("this VM opens no shell")
+	case asked.Kind == "watch" && s.Desktop == nil:
+		return errors.New("this VM has no desktop to watch")
+	}
+	return nil
 }
 
 // Start takes a session.open and answers at once: the session goes on beside the stream.
 func (s *Sessions) Start(ctx context.Context, command commands.Command) error {
 	var asked request
-	if err := json.Unmarshal(command.Data, &asked); err != nil || asked.SessionID == "" || asked.Cols <= 0 || asked.Rows <= 0 {
-		return commands.Decline("session.open carries no session or no window size")
+	if err := json.Unmarshal(command.Data, &asked); err != nil || asked.SessionID == "" {
+		return commands.Decline("session.open carries no session")
 	}
-	switch {
-	case asked.Kind == "shell" && s.Shell == nil:
-		return commands.Decline("this VM opens no shell")
-	case asked.Kind == "watch" && s.Desktop == nil:
-		return commands.Decline("this VM has no desktop to watch")
-	case asked.Kind != "shell" && asked.Kind != "watch":
-		return commands.Decline("a session is a shell or a watch")
+	if err := s.Refuses(asked.Opening); err != nil {
+		return commands.Decline(err.Error())
+	}
+	if s.InRun != nil && asked.RunID == "" {
+		return commands.Decline("a session on this Mac opens in a run's VM, and session.open names no run")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -228,7 +245,13 @@ func (s *Sessions) run(ctx context.Context, cancel context.CancelFunc, current *
 	go current.read(ctx, cancel)
 	var exit int
 	var cause string
-	if asked.Kind == "shell" {
+	if s.InRun != nil {
+		if carried, err := s.InRun(ctx, asked.RunID, asked.Opening); err != nil {
+			exit, cause = StatusLost, fmt.Sprintf("The session could not open in the run's VM: %v", err)
+		} else {
+			exit, cause = current.carry(ctx, carried)
+		}
+	} else if asked.Kind == "shell" {
 		exit, cause = current.shell(ctx, asked.Cols, asked.Rows)
 	} else {
 		exit, cause = current.watch(ctx)

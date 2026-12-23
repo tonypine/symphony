@@ -420,14 +420,15 @@ the desktop waits meanwhile. A macOS VM made before this needs a recreate for Co
 
 ```bash
 "$symphony" vm shell symphony-host            # a login shell, as root on Linux, the operator on macOS
+"$symphony" vm shell SY-97                    # the same, in the VM the ticket's run is in
 "$symphony" vm run symphony-host -- uptime    # one command
 ```
 
 ### Hosts and remote runs
 
 An Implementation, Rework, CI Fix or Review Feedback run, and every QA pass, runs on a host: a VM a
-machine keeps for runs, with a sandbox per ticket (a container on a Linux host, a hidden user under
-Seatbelt on a macOS host). Code Review, landing and the Conductor run on this Mac. A run goes to a
+machine keeps for runs, with a sandbox per ticket (a container on a Linux host), or a Mac, where each
+ticket has a macOS VM of its own. Code Review, landing and the Conductor run on this Mac. A run goes to a
 host of its repository's kind: `macos` when a toolchain of its manifest, or a check in one, targets
 macOS, else `linux`. Until one can take it, the ticket's status says why (for example "No manifest", "No host
 for linux", "Host full", "Claude not connected").
@@ -504,6 +505,10 @@ run a Symphony that touches neither launchd nor tart, start it with `SYMPHONY_TH
 ```bash
 SYMPHONY_THIS_MAC=off ./bin/symphony
 ```
+
+The Mac itself takes macOS runs too: each ticket gets a VM of its own, on while a run of it goes on, kept
+between runs and deleted when the ticket ends. macOS runs two macOS VMs at once, and tickets and GitHub's
+macOS jobs share those two places in the queue's order; a kept VM that is off holds disk alone.
 
 **Internet access.** A run's sandbox reaches only its allow list: Anthropic's API, GitHub's
 downloads (where mise fetches runtimes), Symphony, the package registries of its manifest's runtimes

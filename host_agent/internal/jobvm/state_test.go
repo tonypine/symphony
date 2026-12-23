@@ -876,7 +876,7 @@ func TestOnlyTheEndOfTartsRunLogIsRead(t *testing.T) {
 	if err := os.WriteFile(log, []byte(strings.Repeat("a line softnet wrote\n", 100_000)+"softnet: permission denied\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if end := endOfFile(log, runSaidBytes); len(end) != runSaidBytes || !strings.HasSuffix(end, "softnet: permission denied\n") {
+	if end := EndOfFile(log, runSaidBytes); len(end) != runSaidBytes || !strings.HasSuffix(end, "softnet: permission denied\n") {
 		t.Fatalf("read %d bytes", len(end))
 	}
 	if said := m.runSaid(NamePrefix + "greet"); !strings.HasPrefix(said, "; tart run said: ") || !strings.HasSuffix(said, "softnet: permission denied") || len(said) > 1600 {

@@ -79,16 +79,19 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   def kinds, do: @kinds
 
   @doc """
-  Records that `request.person` opens a session of `request.kind` on the VM `request.vm` (its id or name),
-  sends it to the VM's agent, and answers its id and the VM's name. A refusal is
+  Records that `request.person` opens a session of `request.kind` on the VM `request.vm` (its id or name, or a ticket's
+  whose run goes on: the VM that run is in), sends it to the VM's agent, and answers its id and the VM's name. A refusal is
   `{:error, {:operator_session_refused, sentence}}`.
   """
   @spec open(request()) :: {:ok, %{session_id: String.t(), host_id: String.t(), name: String.t()}} | {:error, term()}
   def open(%{kind: kind, cols: cols, rows: rows} = request) do
     with :ok <- known_kind(kind),
          :ok <- size(cols, rows),
-         {:ok, opened} <- OperatorSession.start_vm_session(request.vm, kind, request.person, DateTime.utc_now()) do
-      run = run(Map.get(request, :run_id), opened.host_id)
+         from = opened_from(Map.get(request, :run_id), request.vm),
+         vm = if(is_nil(Map.get(request, :run_id)) and from != nil, do: from.host_id, else: request.vm),
+         {:ok, opened} <- OperatorSession.start_vm_session(vm, kind, request.person, from && from.host_id, DateTime.utc_now()) do
+      # Its ticket is where control is recorded.
+      run = if from && from.host_id == opened.host_id, do: from
       state = %{session_id: opened.session_id, host_id: opened.host_id, kind: kind, person: request.person, cols: cols, rows: rows, run: run}
 
       case start_process(state) do
@@ -104,18 +107,22 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
     end
   end
 
-  # The run the window was opened from, while it runs on that VM: its ticket is where control is recorded.
-  defp run(run_id, host_id) when is_binary(run_id) do
-    case RunStore.get_run_spec(run_id) do
-      %{host_id: ^host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} ->
-        %{repo_key: repo_key, issue_id: issue_id, run_id: run_id}
+  # The run a session is opened from, while it goes on: the one named, else that of the ticket named in place of a VM.
+  defp opened_from(run_id, _vm) when is_binary(run_id), do: run_of(RunStore.get_run_spec(run_id), run_id)
 
-      _other ->
-        nil
-    end
+  defp opened_from(_none, vm) do
+    RunStore.list_run_specs()
+    |> List.wrap()
+    |> Enum.find_value(fn
+      %{run_id: run_id, ticket: %{identifier: ^vm}} = spec -> run_of(spec, run_id)
+      _other -> nil
+    end)
   end
 
-  defp run(_run_id, _host_id), do: nil
+  defp run_of(%{host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}}, run_id),
+    do: %{repo_key: repo_key, issue_id: issue_id, run_id: run_id, host_id: host_id}
+
+  defp run_of(_none, _run_id), do: nil
 
   defp known_kind(kind) when kind in @kinds, do: :ok
   defp known_kind(_kind), do: {:error, {:operator_session_refused, "A session is a shell or a watch."}}
@@ -210,7 +217,16 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
         ended_at: nil
       })
 
-    command = %{type: @command_type, host_id: state.host_id, session_id: state.session_id, kind: state.kind, cols: state.cols, rows: state.rows}
+    command = %{
+      type: @command_type,
+      host_id: state.host_id,
+      session_id: state.session_id,
+      kind: state.kind,
+      cols: state.cols,
+      rows: state.rows,
+      # A Mac that gives each ticket a VM of its own opens it in this run's.
+      run_id: state.run && state.run.run_id
+    }
 
     case send_down(state.host_id, command) do
       {:ok, command_id} -> {:ok, schedule_check(%{state | command_id: command_id})}

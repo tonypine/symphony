@@ -400,6 +400,10 @@ defmodule SymphonyElixir.VerificationTest do
 
     @tag :unix_socket
     test "spawns the start command through sandbox-exec, with the agent's env and the egress proxy, served on its port by the bridge", %{root: root, workspace: workspace, config: config, port: port} do
+      previous_data_dir = System.get_env("MISE_DATA_DIR")
+      System.put_env("MISE_DATA_DIR", "/Volumes/tools/mise")
+      on_exit(fn -> if previous_data_dir, do: System.put_env("MISE_DATA_DIR", previous_data_dir), else: System.delete_env("MISE_DATA_DIR") end)
+
       record = Path.join(root, "sandbox-exec-argv")
       sandbox_exec = Path.join(root, "sandbox-exec")
       File.write!(sandbox_exec, "#!/bin/sh\nprintf '%s\\0' \"$@\" > '#{record}'\nshift 2\nexec \"$@\"\n")
@@ -429,6 +433,7 @@ defmodule SymphonyElixir.VerificationTest do
       assert [_line, tmp_dir] = Regex.run(~r/^TMPDIR=(.+)$/m, env)
       assert File.dir?(tmp_dir)
       assert env =~ "SYMPHONY_VERIFICATION_SOCKET=#{Path.join(real_path(tmp_dir), "serve.sock")}\n"
+      assert env =~ "MISE_DATA_DIR=/Volumes/tools/mise\n"
       refute env =~ "lin-dev-server-test-secret"
       refute env =~ "SYMPHONY_DEV_SERVER_ARGV"
 

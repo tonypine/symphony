@@ -177,7 +177,7 @@ secret and no provider call. The states of an environment's page are `macos/Test
 | Provider account | `provider_accounts` | `provider_account.ex` | `pac_` | our credentials at one provider (as `credential_secret_id`), and the last credential check: `credential_check` (`ok` or `refused`), `credential_check_reason` ("The API key was refused (401).") and `credential_checked_at` |
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
 | Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
-| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report. `kind` `machine` is a Windows PC whose agent owns a host VM and takes no run; the host VM is a `host` row with that machine's `machine_id`, and its `recovery` (`step`, `at`, `by`, `reason`) while Symphony restarts or recreates it; `start_refusal` (`reason`, `runner_tree`, `agent_started_at`, `run_id`, `at`) once its agent declined a run's start permanently |
+| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report. `kind` `machine` is a computer whose agent owns VMs: a Windows PC takes no run itself, a Mac takes macOS runs, each ticket in a VM of its own; the host VM is a `host` row with that machine's `machine_id`, and its `recovery` (`step`, `at`, `by`, `reason`) while Symphony restarts or recreates it; `start_refusal` (`reason`, `runner_tree`, `agent_started_at`, `run_id`, `at`) once its agent declined a run's start permanently |
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, its running or failed deploy's `steps` and `cause`, the data project it was adopted with (`adopted_data`), and its `removal` while or after a person removes it |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the memory limit of each service that is on, the address of each web app with its domain account, the rollout rule. `released_fields` is what a revision from before that held (`environment_records_migration.ex`) |
 | Deploy | `deploys` | `deploy.ex` | `dep_` | one version of an environment's app on a host: its commit, who started it, its frozen plan (images by digest, projects, address), its `state` (`running`, `live`, `failed`, `replaced`), its steps, and why it failed with what the failed part printed. `kind` `adopted` is an app a person put up by hand |
@@ -729,6 +729,20 @@ session) waits for its turn on the agent (`POST /run/heavy-step` on the socket o
 `host_agent/internal/heavy`, `SymphonyElixir.Runner.HeavySteps`): first come first served, the steps of one ticket
 sharing a turn, given back when the connection closes. The ticket says what it waits for, and the wait counts against no
 time limit. A build an agent starts itself in its shell takes no turn: only its memory and its cores hold it.
+
+### A ticket's VM on a Mac
+
+A Mac's own agent takes macOS runs, and reports a `capacity` for them. A ticket's sandbox there is a tart VM of its own
+(`host_agent/internal/sandbox/ticketvm`), so placement, saved work, sandbox removal and the run commands are those of any host:
+the host is the Mac, the sandbox is the VM. It is cloned from the job copy at the ticket's first run, runs only while a run of it
+goes on, keeps its disk between runs and is deleted by `run.remove`. Its one account, the desktop user, owns the files, runs the
+runner and holds the screen. It reaches one port of the Mac, the agent's egress proxy, which holds the ticket's allow list: the
+wall is outside the VM. The agent's own program serves in it over `tart exec` (`internal/sandbox/guest`) and holds no credential.
+A Shell or a Watch opens in the VM from its run (`session.open` carries `run_id`), and from no other place on the Mac.
+
+macOS runs two macOS VMs at once per Mac. The VMs that run hold those places: the tickets', GitHub's job VMs, the making of a copy
+and any host VM the Mac still keeps. Of a ticket and a GitHub job that wait for the last place, the one first in the queue takes
+it: a pull request's jobs stand at its ticket's place, any other branch's before every ticket (`SymphonyElixir.RemoteRuns.MacQueue`).
 
 ### GitHub jobs
 

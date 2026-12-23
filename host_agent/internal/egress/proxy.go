@@ -61,6 +61,14 @@ var registries = map[string][]string{
 	"go":     {"proxy.golang.org", "sum.golang.org"},
 }
 
+// VMDownloads are what a ticket's VM reaches beside its run's allowlist, as its own program installs there what a host's
+// agent installs outside a sandbox: mise's version lists, the sites the core runtimes come from beside Base's and the
+// registry of the UI adapters. Each serves files anyone may read.
+var VMDownloads = []string{
+	"mise-versions.jdx.dev", "nodejs.org", "builds.hex.pm", "go.dev", "dl.google.com",
+	"ghcr.io", "pkg-containers.githubusercontent.com",
+}
+
 // Allowlist is a run's allowlist: Base, the Symphony host the run reports to (apiURL's host and
 // port), the registries of runtimes, in order, and extra hosts, each once.
 func Allowlist(apiURL string, runtimes []string, extra []string) []string {

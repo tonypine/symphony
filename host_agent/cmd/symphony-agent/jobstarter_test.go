@@ -39,10 +39,7 @@ func TestAMacsMachineRunsJobVMsSizedAsSymphonySaid(t *testing.T) {
 		t.Fatal("only a Mac's machine runs job VMs")
 	}
 	said := &channel.JobVMSettings{CPU: 4, MemoryMB: 8192, Slots: 2}
-	jobs, ok := machineJobVMs("darwin", t.TempDir(), "/opt/homebrew/bin/tart", "image")(func() *channel.JobVMSettings { return said }, log.New(&bytes.Buffer{}, "", 0)).(*jobvm.Machine)
-	if !ok {
-		t.Fatal("not the job VMs")
-	}
+	jobs := machineJobVMs("darwin", t.TempDir(), "/opt/homebrew/bin/tart", "image")(func() *channel.JobVMSettings { return said }, log.New(&bytes.Buffer{}, "", 0))
 	if got := jobs.Settings(); got != (jobvm.Settings{CPUs: 4, MemoryMB: 8192, Slots: 2}) {
 		t.Fatalf("settings %+v", got)
 	}
