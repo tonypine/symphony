@@ -461,22 +461,26 @@ defmodule SymphonyElixir.Situation do
 
   defp context(record, events, live, tickets) do
     issue_id = record.issue_id
+    phase = normalized(record.phase)
     running = Map.get(live.running, issue_id)
-    gate_skip = live.skipped |> Map.get(issue_id) |> gate_skip(running)
+    # What the last dispatch pass said of a ticket that has ended since was said before its end: it waits on nothing.
+    waits? = phase != "done" and phase not in Enum.map(live.terminal_states, &normalized/1)
+    skip = if waits?, do: live.skipped |> Map.get(issue_id) |> skip_that_stands(record)
+    gate_skip = gate_skip(skip, running)
 
     %{
       record: record,
       events: events,
       live: live,
-      tickets: read_once(tickets, normalized(record.phase), gate_skip),
+      tickets: read_once(tickets, phase, gate_skip),
       reasons: reasons(record),
-      phase: normalized(record.phase),
+      phase: phase,
       running: running,
       retry: live.retrying |> Map.get(issue_id) |> failure_retry(),
       ci_retry: live.retrying |> Map.get(issue_id) |> ci_retry(),
-      slot: Map.get(live.slot_waiting, issue_id),
-      skipped: live.skipped |> Map.get(issue_id) |> rule_skip(running),
-      provider_skip: provider_skip(Map.get(live.skipped, issue_id)) || sign_in_retry(Map.get(live.retrying, issue_id)),
+      slot: if(waits?, do: Map.get(live.slot_waiting, issue_id)),
+      skipped: rule_skip(skip, running),
+      provider_skip: provider_skip(skip) || sign_in_retry(Map.get(live.retrying, issue_id)),
       gate_skip: gate_skip,
       facts: facts(record)
     }
@@ -494,6 +498,11 @@ defmodule SymphonyElixir.Situation do
 
   defp facts(%{pr_watch: %{facts: %PrDecision.Facts{} = facts}}), do: facts
   defp facts(_record), do: nil
+
+  # A pass skipped the ticket for its pause, which the record says better: once it has none, the skip is over, though no
+  # pass went by the ticket since.
+  defp skip_that_stands(%{gate: :paused}, %{pause: nil}), do: nil
+  defp skip_that_stands(skip, _record), do: skip
 
   # A skip for a paused provider names it; nil for any other.
   defp provider_skip(%{rule: :provider_pause, provider: provider} = skip) when is_binary(provider), do: skip

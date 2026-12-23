@@ -147,7 +147,9 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
     assert length(Pauses.stopped()) == 4
 
     # A person moves MT-MOVED on the board: the record's phase is written after the stop.
-    :ok = RunStore.update_ticket_state("moved", %{phase: "In Progress", phase_at: DateTime.add(DateTime.utc_now(), 1)})
+    :ok = RunStore.update_ticket_state("moved", %{phase: "In Progress", phase_at: DateTime.add(DateTime.utc_now(), 1), phase_owner: :external})
+    # Symphony moves MT-KEPT itself after the stop, as a merge or CI does.
+    :ok = RunStore.update_ticket_state("kept", %{phase: "Todo", phase_at: DateTime.add(DateTime.utc_now(), 1), phase_owner: :symphony})
     tracked([%{moved | state: "In Progress"}, %{backlog | state: "Backlog"}, kept])
     state = poll(state, DateTime.add(DateTime.utc_now(), 2))
 

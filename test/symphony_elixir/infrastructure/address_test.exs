@@ -1361,6 +1361,12 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert Address.run_api_base("h-lan", "https://default", server) == "https://192.168.1.5:4443"
     assert Address.run_api_base("h-public", "https://default", server) == "https://default"
     assert Address.run_api_base("h-none", "https://default", server) == "https://default"
+
+    # The agent of the machine Symphony runs on: its loopback is not the one of a run's VM.
+    for own <- ["127.0.0.1:4000", "localhost:4000", "[::1]:4000"] do
+      :ok = Address.host_reached("h-own", own, server)
+      assert Address.run_api_base("h-own", "https://default", server) == "https://default"
+    end
   end
 
   test "this Symphony's id is made once and kept" do

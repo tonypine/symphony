@@ -164,10 +164,12 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     # One case per pair: the kind listed first wins, whichever was arranged last.
-    # A live run reads as working over a wait on a ticket (its own test, below).
+    # A live run reads as working over a wait on a ticket, and an ended ticket as ended over what the dispatch pass
+    # said of it (each its own test).
     for {first, index} <- Enum.with_index(Situation.kinds()),
         second <- Enum.drop(Situation.kinds(), index + 1),
-        {first, second} != {"blocked_by_ticket", "working"} do
+        {first, second} != {"blocked_by_ticket", "working"},
+        not (first in ["waiting_for_provider", "waiting_for_slot"] and second in ["done", "cancelled"]) do
       test "#{first} goes before #{second}" do
         :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
         low = arrange(unquote(second))
@@ -282,6 +284,20 @@ defmodule SymphonyElixir.SituationTest do
 
       assert Situation.headline(todo, live()) == headline_of_read(todo, live())
       assert Situation.headline(nil, live()) == headline_of_read(nil, live())
+    end
+  end
+
+  test "what a dispatch pass said of a ticket before it ended never reads over its end" do
+    paused = %{since: @at, reason: "Dispatch is paused by the operator", rule: :symphony_pause}
+    provider = %{since: @at, reason: "you paused OpenRouter", rule: :provider_pause, provider: "openrouter"}
+    pause = %{reason: "fixing", paused_at: @at}
+    slot = %{@id => %{since: @at, reason: "work slots full"}}
+
+    for skip <- [paused, provider], {phase, kind} <- [{"Done", "done"}, {"Canceled", "cancelled"}] do
+      facts = live(%{skipped: %{@id => skip}, slot_waiting: slot, symphony_pause: pause})
+      assert %{kind: ^kind} = compute(record(%{phase: phase}), [], facts)
+      assert %{kind: waiting} = compute(record(), [], facts)
+      assert waiting in ["paused_by_rule", "waiting_for_provider"]
     end
   end
 
@@ -704,7 +720,6 @@ defmodule SymphonyElixir.SituationTest do
     # Every gate no rule is behind, as `SymphonyElixir.Orchestrator` names it, with the kind and word
     # a ticket nothing else holds reads from it.
     @gates [
-      {:paused, "Stopped by you at 08:41", "paused_by_rule", "Paused"},
       {:sub_tickets, "waiting on its sub-tickets", "waiting_on_sub_tickets", "Waiting on its sub-tickets"},
       {:instructions_hold, "Holding for the build of d1dffa9: the instructions on main need it", "waiting_for_build", "Waiting for a build"},
       {:update_hold, "Waiting for a Symphony update that includes MT-5's fix", "waiting_for_build", "Waiting for a build"},
@@ -873,6 +888,13 @@ defmodule SymphonyElixir.SituationTest do
       refute Situation.not_known?(record(%{phase: "Human Review"}), gate_skip(:not_candidate, "\"Human Review\" is not an active state"))
       assert Situation.not_known?(record(%{phase: "Human Review"}), gate_skip(:watch, "the PR watcher: x"))
     end
+  end
+
+  test "a ticket whose pause was lifted no longer reads paused, though no dispatch pass went by it since" do
+    skipped = live(%{skipped: %{@id => %{since: @later, reason: "stopped by you at 11:04", rule: nil, gate: :paused}}})
+    lifted = record(%{phase: "In Progress", pause: nil})
+    assert compute(lifted, [], skipped) == compute(lifted, [], live(%{}))
+    refute compute(lifted, [], skipped).kind in ["paused_by_rule", "not_known"]
   end
 
   describe "a wait for CI on a commit" do

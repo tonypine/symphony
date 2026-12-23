@@ -247,6 +247,43 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert notes(server) == ["main was not merged into tp-1-change: it conflicts in change.txt"]
   end
 
+  test "a kept sandbox's commits never pushed get the base that moved since, and stay as they were when it conflicts",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    move_base = fn file, text ->
+      File.write!(Path.join(seed, file), text)
+      commit!(seed, "base moved")
+      git!(seed, ["push", "-q", origin, "main"])
+      seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    end
+
+    based_on = fn base_commit ->
+      repo = Map.merge(spec["repo"], %{"base_commit" => base_commit, "base_branch" => "main", "merge_base" => true})
+      %{spec | "repo" => repo} |> Map.put("commit_identity", %{"name" => "Pat Example", "email" => "pat@example.com"})
+    end
+
+    runner = recording_runner(start_recording())
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
+    git!(seed, ["checkout", "-q", "main"])
+    first_base = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    # A first run on the base itself has nothing to merge; it commits, and never pushes.
+    assert Prepare.run(based_on.(first_base), options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == first_base
+    File.write!(Path.join(workspace, "change.txt"), "change\n")
+    commit!(workspace, "change")
+    never_pushed = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    fixed_base = move_base.("base.txt", "the fix on main\n")
+    assert Prepare.run(based_on.(fixed_base), options) == :ok
+    assert workspace |> git!(["log", "-1", "--format=%P %s"]) |> String.trim() == "#{never_pushed} #{fixed_base} Merge main into tp-1-change"
+    merged = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    conflicting_base = move_base.("change.txt", "the base's own\n")
+    assert Prepare.run(based_on.(conflicting_base), options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == merged
+    assert notes(server) == ["main was not merged into tp-1-change: it conflicts in change.txt"]
+  end
+
   test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
     git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
     File.write!(Path.join(seed, "change.txt"), "first\n")

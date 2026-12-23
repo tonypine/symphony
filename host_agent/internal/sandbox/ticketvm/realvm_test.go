@@ -74,7 +74,8 @@ kill $server
 `
 
 // TestATicketsRunsInARealVM walks a ticket through real VMs on this Mac: SYMPHONY_TICKET_VM_COPY names the VM to clone and
-// SYMPHONY_TICKET_VM_AGENT a build of the agent; SYMPHONY_TICKET_VM_ADAPTER, the tree of a published macOS adapter, has it walk
+// SYMPHONY_TICKET_VM_AGENT a build of the agent; SYMPHONY_TICKET_VM_ROOTS, a file of roots its runs trust, is
+// none on a Mac whose Symphony has no CA of its own; SYMPHONY_TICKET_VM_ADAPTER, the tree of a published macOS adapter, has it walk
 // the screen too. CI has no Mac that can run a VM inside its own, so it is run by hand.
 func TestATicketsRunsInARealVM(t *testing.T) {
 	copied, agent := os.Getenv("SYMPHONY_TICKET_VM_COPY"), os.Getenv("SYMPHONY_TICKET_VM_AGENT")
@@ -116,7 +117,7 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 			Proxy: proxy, ProxyPort: 43128, Copy: func(context.Context) (string, func(), error) { return copied, func() {}, nil },
 			Place: func(context.Context, string) (func(), error) { return func() {}, nil }, Size: func() Size { return Size{CPUs: 6, MemoryMB: 8192} },
 			FreeDiskGB: func() (float64, error) { return 100, nil }, DiskFloorGB: 20, Gateway: MacGateway,
-			Releases: releases, AgentProgram: agent, CABundle: "/etc/ssl/cert.pem",
+			Releases: releases, AgentProgram: agent, CABundle: os.Getenv("SYMPHONY_TICKET_VM_ROOTS"),
 			StartWithin: 3 * time.Minute, StopWithin: time.Minute, UnusedFor: time.Hour, Poll: time.Second, Log: log.New(os.Stderr, "", log.Ltime),
 		}
 	}

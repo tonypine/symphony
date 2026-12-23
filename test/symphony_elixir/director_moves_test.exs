@@ -1418,6 +1418,24 @@ defmodule SymphonyElixir.DirectorMovesTest do
       refute deciding("pr")
     end
 
+    test "the Director's move, and a decision that directs one, release a stop; a move the Conductor rules does not", %{opts: opts} do
+      ticket = {:ticket, "repo-director", "pr"}
+
+      moves = [
+        {fn -> DirectorMoves.move(:move, "MOT-40", %{to: "QA"}, opts) end, false},
+        {fn -> DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), request_comment_id: "comment-1", move: "rework"}, opts) end, false},
+        {fn -> DirectorMoves.move(:move, "MOT-40", %{to: "QA"}, Keyword.put(opts, :by, {:conductor, "run-1"})) end, true}
+      ]
+
+      for {move, stopped?} <- moves do
+        put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
+        set_decision_hold()
+        stop("repo-director")
+        assert {:ok, %{moved: true}} = move.()
+        assert Pauses.stopped?(ticket) == stopped?
+      end
+    end
+
     test "a decision that directs a move sends the ticket there through the guard", %{opts: opts} do
       for {move, target} <- [{"rework", "Rework"}, {"DONE", "Done"}] do
         put_issues([%{pr("In Progress") | repo_key: "repo-director"}])

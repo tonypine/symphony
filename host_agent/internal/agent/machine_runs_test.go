@@ -91,6 +91,34 @@ func TestAMacTakesARunFromItsStartToItsEnd(t *testing.T) {
 	}
 }
 
+// A Mac's tickets' runs wait until it holds the Claude Code Symphony pins: the answer to its report names it, as any
+// host's does, and the Mac fetches it and reports it ready.
+func TestAMacFetchesTheClaudeCodeItsReportsAnswerPins(t *testing.T) {
+	fake := &symphony{answer: `{"host_id":"hst_mac","claude_code":{"version":"2.1.337","platform":"` + testPlatform + `","sha256":"` + claudeCodeDigest + `"},"job_vm_keep":[]}`}
+	a, _ := macAgent(t, fake)
+	a.claudeCode.Download = a.runs.DownloadClaudeCode
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		a.claudeCode.Run(ctx)
+	}()
+	defer func() { cancel(); <-ended }()
+	a.MachinePass(ctx)
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case <-a.wakeSignal():
+		case <-deadline:
+			t.Fatalf("never ready: %+v", fake.lastReport().Capacity.ClaudeCode)
+		}
+		a.MachinePass(ctx)
+		if status := fake.lastReport().Capacity.ClaudeCode; status != nil && *status == (manifest.ClaudeCodeStatus{Version: "2.1.337", State: manifest.ClaudeCodeReady}) {
+			return
+		}
+	}
+}
+
 // The Mac's own shell and screen are no session of Symphony's: one opens in the VM of a run that is on it, or nowhere.
 func TestAPersonsSessionOnAMacOpensInItsRunsVMOnly(t *testing.T) {
 	sessions := sessionSymphony{ended: make(chan channel.SessionOutput, 1)}

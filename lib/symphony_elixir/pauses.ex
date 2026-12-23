@@ -68,8 +68,9 @@ defmodule SymphonyElixir.Pauses do
   start the ticket again while Symphony's copy still reads the state it had. The reason is in the
   run store, so a stopped ticket is still stopped after Symphony restarts. Each poll reads the
   stopped tickets (`stopped/0`) by id and judges each one again (`confirm_stop/3`): one that is gone,
-  terminal or no longer in an active state, or whose phase was written after the stop (a person's
-  move on the board), has the reason released (`release_stop/2`). Unblock and Restart release it too.
+  terminal or no longer in an active state, or whose phase was taken from the board after the stop (a
+  person's move there), has the reason released (`release_stop/2`). The Director's Unblock, Restart, move
+  and decision that directs a move release it too; a phase Symphony or the Conductor writes does not.
 
   `backfilled: true` marks a reason the backfill from the holds sets (`SymphonyElixir.Pauses.Backfill`):
   its event carries `source: "backfill"` and an idempotency key starting `backfill:`, which the
@@ -152,14 +153,15 @@ defmodule SymphonyElixir.Pauses do
 
   @typedoc """
   A stopped ticket as the store holds it: its id, repo and identifier, when it was stopped, and
-  when its record's phase was last written (nil when never).
+  when its record's phase was last written and by whom (nil when never).
   """
   @type stop :: %{
           issue_id: String.t(),
           repo_key: String.t() | nil,
           identifier: String.t() | nil,
           stopped_at: DateTime.t() | nil,
-          phase_at: DateTime.t() | nil
+          phase_at: DateTime.t() | nil,
+          phase_owner: TicketState.phase_owner()
         }
 
   @doc """
@@ -508,11 +510,15 @@ defmodule SymphonyElixir.Pauses do
   @doc """
   What a poll's read calls for: keep the stop, or clear it. `issue` is the ticket as the poll read
   it by id (nil when Linear no longer returns it) and `candidate?` whether its state is active and
-  not terminal; a phase written after the stop is a move on the board.
+  not terminal; a phase taken from the board after the stop is a person's move there. One Symphony wrote (a
+  merge, a red or green CI) is no person's, and a person's move through Symphony releases the stop itself
+  (`SymphonyElixir.DirectorMoves`).
   """
   @spec confirm_stop(stop(), Issue.t() | nil, boolean()) :: :keep | :clear
   def confirm_stop(_stop, nil, _candidate?), do: :clear
   def confirm_stop(_stop, %Issue{}, false = _candidate?), do: :clear
+
+  def confirm_stop(%{phase_owner: :symphony}, %Issue{}, true), do: :keep
 
   def confirm_stop(%{phase_at: %DateTime{} = phase_at, stopped_at: %DateTime{} = stopped_at}, %Issue{}, true) do
     if DateTime.compare(phase_at, stopped_at) == :gt, do: :clear, else: :keep
@@ -533,7 +539,8 @@ defmodule SymphonyElixir.Pauses do
             repo_key: record.repo_key,
             identifier: record.issue_identifier,
             stopped_at: reason.set_at,
-            phase_at: record.phase_at
+            phase_at: record.phase_at,
+            phase_owner: record.phase_owner
           }
         ]
     end

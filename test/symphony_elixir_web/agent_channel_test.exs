@@ -439,6 +439,23 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
                build_conn() |> put_req_header("authorization", "Bearer " <> host_credential) |> put("/agent/vm_settings", %{}) |> json_response(422)
     end
 
+    test "a Mac that takes runs reads the Claude Code to fetch in its report's answer, and starts the runs that waited once it holds it", %{credential: credential} do
+      # What the Mac's own agent reports: a machine's report with the capacity of its tickets' VMs.
+      capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0, platform: "darwin-arm64", places_by_runs: true}
+      machine = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
+      report = %{status: "live", services: %{}, machine: machine, agent_arch: "darwin-arm64", capacity: capacity}
+      told_of_the_queue!()
+
+      {:ok, pin} = Release.for_platform("darwin-arm64")
+      assert %{"claude_code" => answered, "job_vm" => %{}} = post_json("/agent/report", report, credential) |> json_response(200)
+      assert answered == %{"version" => pin.version, "platform" => pin.platform, "sha256" => pin.sha256}
+      refute_received :queue_changed
+
+      ready = put_in(report, [:capacity, :claude_code], %{version: pin.version, state: "ready"})
+      post_json("/agent/report", ready, credential) |> json_response(200)
+      assert_received :queue_changed
+    end
+
     test "a Mac reads what its job VM is made with in each report's answer; any other machine reads none", %{machine_id: machine_id, credential: credential} do
       report = %{status: "live", services: %{}, machine: %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}}
 
@@ -635,21 +652,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     reported = fn available -> post_json("/agent/report", put_in(report, ["capacity", "memory_available_mb"], available), credential) |> json_response(200) end
     reported.(1000)
     {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"tickets" => 1})
-    test = self()
-
-    start_supervised!(
-      {Task,
-       fn ->
-         Process.register(self(), SymphonyElixir.Orchestrator)
-         send(test, :listening)
-
-         Enum.each(Stream.cycle([:ok]), fn _again ->
-           receive do: ({:"$gen_call", from, :queue_changed} -> GenServer.reply(from, :ok) && send(test, :queue_changed))
-         end)
-       end}
-    )
-
-    assert_receive :listening
+    told_of_the_queue!()
     reported.(1200)
     refute_received :queue_changed
     reported.(6000)
@@ -688,6 +691,25 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       File.rm!(Path.join(tmp_dir, "symphony-runner-#{tree}-darwin-arm64.tar.gz"))
       assert %{"error" => %{"code" => "not_built"}} = agent_get("/agent/runner/#{tree}/darwin-arm64", credential) |> json_response(404)
     end
+  end
+
+  # Stands in for the orchestrator: the test is told each time it is asked to look at the queue again.
+  defp told_of_the_queue! do
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Process.register(self(), SymphonyElixir.Orchestrator)
+         send(test, :listening)
+
+         Enum.each(Stream.cycle([:ok]), fn _again ->
+           receive do: ({:"$gen_call", from, :queue_changed} -> GenServer.reply(from, :ok) && send(test, :queue_changed))
+         end)
+       end}
+    )
+
+    assert_receive :listening
   end
 
   defp restore_build({:ok, build}), do: Application.put_env(:symphony_elixir, :build, build)
