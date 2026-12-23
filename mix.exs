@@ -25,6 +25,11 @@ defmodule SymphonyElixir.MixProject do
           ],
           # The steps that prove the push check (check_steps/0) are read by the runner's walk.
           "lib/symphony_elixir/remote_runs/git_endpoint.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
+          # A host with no VM of its own, and a machine's settings before it has one, are read through the API.
+          "lib/symphony_elixir/infrastructure/host_vm.ex" => [
+            "test/symphony_elixir_web/infrastructure_api_test.exs",
+            "test/symphony_elixir/infrastructure/vm_limits_test.exs"
+          ],
           # The stepped QA pass (walk/1, HostAgent) runs in the walk's tests, which reach it without naming it.
           "lib/symphony_elixir/runner/qa_steps.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
           # A host VM's steps and the Director's host actions read in the ticket's history from the host VM tests.
