@@ -80,7 +80,8 @@ type Driver struct {
 	Gateway func(address string) (string, error)
 	// Releases is the Mac's cache of runner releases and Claude Codes, a run's sent into its VM.
 	Releases string
-	// AgentProgram is this agent's own program, which serves in the VM (serve.go), and CABundle the roots a runner trusts.
+	// AgentProgram is this agent's own program, which serves in the VM (serve.go), and CABundle the roots a runner trusts;
+	// empty when Symphony serves hosts with no CA of its own: the VM's system roots.
 	AgentProgram, CABundle string
 	// Connect is the client of the VM's server; nil is the one through tart exec.
 	Connect func(vm string) Guest

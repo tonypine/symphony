@@ -4242,13 +4242,14 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # A turn on the ticket ended: one asked for meanwhile, or the next step of its Grooming, starts now;
-  # one still owed waits for a poll.
+  # one still owed waits for a poll. What the turn decided, or the ticket it held meanwhile
+  # (`blocker_turn_reason/3`), is dispatched at once.
   defp finish_tree_turn(%State{} = state, issue_id, result) do
     cond do
       MapSet.member?(state.conductor_owed, issue_id) -> tend_owed_turn(state, issue_id)
       result == {:ok, :again} -> tend_owed_turn(state, issue_id)
       result == {:ok, :owed} -> %{state | conductor_owed: MapSet.put(state.conductor_owed, issue_id)}
-      true -> state
+      true -> request_cycle(state)
     end
   end
 

@@ -11,7 +11,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   the run's branch in the clone (the ticket's branch a run left there, a pull request's head, a QA
   run's `qa.head`), else the base commit. A ticket's branch behind the base gets the base merged in
   by the runner (`repo.merge_base`) when `git merge-tree` merges it cleanly; one whose merge
-  conflicts runs as it is, and its prompt tells the agent to merge. The manifest that steers the run
+  conflicts runs as it is, and its prompt tells the agent to merge. A ticket with no branch in the
+  clone may have commits it never pushed in its sandbox or its save, so its runner is told to merge
+  the base too. The manifest that steers the run
   is never the ticket's own edit of it: it is the base's, as of the base commit the tree holds (the
   base commit itself once merged), so a branch older than the base never runs the base's newer
   commands on files it does not have. It picks the host among the places that manifest gives a run
@@ -727,7 +729,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   defp work_tree(base, ticket, _kind, opts) do
     case {branch_head(base.clone, branch(ticket, opts)), Keyword.get(opts, :subject, {:ticket, ticket.issue_id})} do
-      {nil, _subject} -> {:base, nil}
+      # Symphony's clone knows only what was pushed: the ticket's sandbox, or its save, may hold commits that were not,
+      # made on an older base. The runner merges the base into those; a new branch has nothing to merge.
+      # A pull request's head was fetched into the clone before, so it has one.
+      {nil, _ticket} -> {:merges, base.base_commit}
       {head, {:ticket, _issue_id}} -> ticket_branch_tree(base, head)
       {head, _pull_request} -> head_tree(base, head)
     end

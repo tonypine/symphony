@@ -17,7 +17,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   it is, since that folder is the ticket's place there. A sandbox removed since
   (a `run.removed` that names that run: the ticket ended or started over) is nowhere any more, so
   the ticket is placed afresh like any other: on the enrolled host of the kind with the most free
-  slots, the oldest first on a tie. A run with a sandbox of its own (a pull request's run, whose
+  slots, the oldest first on a tie, one that holds the pinned Claude Code before any that is still to
+  fetch it. A run with a sandbox of its own (a pull request's run, whose
   sandbox is made for it and removed at its end) has no host to go back to, and is placed afresh too.
 
   A host takes runs of the kind its agent last reported (`last_report["capacity"]["host_kind"]`,
@@ -34,6 +35,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   last host and holds work in its sandbox no save has, as a full last host is waited for.
   """
 
+  alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{GitHubRunners, Infrastructure, TicketEvents}
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{JobVmSettings, VmLimits}
@@ -105,7 +107,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
         hosts == [] -> {:error, :no_host}
         capable == [] -> {:error, {:missing, hosts |> Enum.map(&lacking(&1, requirements)) |> Enum.min_by(&length/1)}}
         host = Enum.find(capable, &(&1.id == previous)) -> go_back(host, ticket)
-        true -> roomiest(capable, issue_id)
+        true -> ready_first([{host_kind, capable}], &host_with_room(&1, issue_id))
       end
 
     or_updating(picked, updating)
@@ -118,7 +120,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   The host for the next run of `ticket` among `entries`, tried in order
   (`SymphonyElixir.RepoManifest.placement/2`), with the host kind it was found for. The ticket's last
   host comes first while it still meets any entry (its sandbox is there), else the first entry with
-  a host that meets it and has a free slot, the roomiest of them. A host meets an entry when it takes
+  a host that meets it and has a free slot, the roomiest of them; hosts that hold the pinned Claude Code
+  (`SymphonyElixir.ClaudeCode.Release.ready_on?/1`) are tried for every entry before the others. A host meets an entry when it takes
   runs of the entry's kind and offers every capability the entry requires, its `vm_platform` (the
   machine's report: `hyperv`, `orbstack` or `none`) counted as one. `:no_free_slot` when hosts meet
   an entry but every one is full, or what else keeps them from taking one more (`t:full/0`); `:no_host` when no host takes runs of any entry's kind, or when
@@ -185,7 +188,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
     anew = fn capable_by_entry ->
       capable_by_entry
-      |> first_with_room(issue_id, unmet_refusal(taking_by_entry, entries))
+      |> ready_first(&first_with_room(&1, issue_id, unmet_refusal(taking_by_entry, entries)))
       |> or_refused(refusing)
       |> or_stopped(stopped_host(all_hosts, entries))
       |> or_updating(Enum.map(updating, &elem(&1, 1)))
@@ -490,6 +493,19 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
       required -> {:error, {:missing, required}}
     end
   end
+
+  # A host that does not hold the pinned Claude Code yet starts no run until it does: any other host with room, a later
+  # entry's too, comes before it.
+  defp ready_first(capable_by_entry, choose) do
+    ready = for {host_kind, hosts} <- capable_by_entry, do: {host_kind, Enum.filter(hosts, &(&1 |> reported_capacity() |> Release.ready_on?()))}
+
+    with {:error, _no_ready_host_has_room} <- choose.(ready), do: choose.(capable_by_entry)
+  end
+
+  defp reported_capacity(host), do: get_in(host, [:last_report, "capacity"])
+
+  defp host_with_room([{_host_kind, []}], _issue_id), do: {:error, :no_host}
+  defp host_with_room([{_host_kind, hosts}], issue_id), do: roomiest(hosts, issue_id)
 
   defp first_with_room(capable_by_entry, issue_id, unmet) do
     Enum.reduce_while(capable_by_entry, unmet, fn

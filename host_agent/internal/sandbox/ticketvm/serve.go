@@ -20,9 +20,11 @@ import (
 const (
 	guestProgram = jobvm.TicketAgent
 	guestRoots   = "/etc/symphony-roots.pem"
-	guestJob     = "/opt/symphony/ticket-agent.plist"
-	guestLog     = "/var/log/symphony-ticket-agent.log"
-	guestLabel   = "com.symphony.ticket-agent"
+	// systemRoots are the VM's own, macOS's: what its runner trusts when Symphony's certificate is a public one.
+	systemRoots = "/etc/ssl/cert.pem"
+	guestJob    = "/opt/symphony/ticket-agent.plist"
+	guestLog    = "/var/log/symphony-ticket-agent.log"
+	guestLabel  = "com.symphony.ticket-agent"
 	// GuestSocket is where the VM's server listens, root's alone.
 	GuestSocket = "/var/run/symphony-ticket-agent.sock"
 	// ServeCommand and BridgeCommand are the agent's subcommands in the VM.
@@ -66,15 +68,19 @@ func (d *Driver) serve(ctx context.Context, name, proxy string) error {
 			return err
 		}
 	}
-	roots, err := os.ReadFile(d.CABundle)
-	if err != nil {
-		return fmt.Errorf("the roots a runner trusts: %w", err)
-	}
-	if err := d.put(ctx, name, roots, guestRoots, "644"); err != nil {
-		return err
+	trusted := systemRoots
+	if d.CABundle != "" {
+		roots, err := os.ReadFile(d.CABundle)
+		if err != nil {
+			return fmt.Errorf("the roots a runner trusts: %w", err)
+		}
+		if err := d.put(ctx, name, roots, guestRoots, "644"); err != nil {
+			return err
+		}
+		trusted = guestRoots
 	}
 	job := jobvm.LaunchdJob{Label: guestLabel, Log: guestLog, KeepAlive: true,
-		Command: []string{guestProgram, ServeCommand, "-socket", GuestSocket, "-proxy", proxy, "-roots", guestRoots}}
+		Command: []string{guestProgram, ServeCommand, "-socket", GuestSocket, "-proxy", proxy, "-roots", trusted}}
 	if err := d.put(ctx, name, []byte(job.Plist()), guestJob, "644"); err != nil {
 		return err
 	}

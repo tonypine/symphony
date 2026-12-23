@@ -107,7 +107,8 @@ second_host() {
   printf '%s' "$enrolment" | jq -rj .agent_url | on_second sh -c 'cat >/etc/symphony-agent/url'
   if printf '%s' "$enrolment" | jq -e .ca_pem >/dev/null; then printf '%s' "$enrolment" | jq -r .ca_pem; else sudo cat /etc/symphony-agent/ca.pem; fi \
     | on_second sh -c 'cat >/etc/symphony-agent/ca.pem'
-  on_second sh -c 'cat >/usr/local/bin/symphony-agent && chmod 0755 /usr/local/bin/symphony-agent' <"$work/symphony-agent"
+  # The build Symphony serves since serve_next_agent: it would update an older one, whose exit nothing in there restarts.
+  on_second sh -c 'cat >/usr/local/bin/symphony-agent && chmod 0755 /usr/local/bin/symphony-agent' <"$work/symphony-agent-next"
   sudo docker exec -d symphony-e2e-sites-1 sh -c 'exec /usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >>/var/log/symphony-agent.log 2>&1'
 
   second() { curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r --arg host "$host" '[.hosts[] | select(.id != $host and .last_report != null) | .id] | first // empty'; }

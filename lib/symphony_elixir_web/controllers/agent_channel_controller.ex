@@ -171,32 +171,39 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     was_held = run_holds(conn.assigns.host, Infrastructure.host_capacity(conn.assigns.host.id))
 
     case Infrastructure.report_host(conn.assigns.host.id, params, conn.assigns.host.agent_credential_id) do
-      {:ok, %{kind: "machine"} = host} ->
-        json(conn, %{
-          host_id: host.id,
-          reported_at: host.last_reported_at,
-          host_vm: Infrastructure.host_vm_summary(host.id),
-          host_vms: Infrastructure.host_vm_views(host.id),
-          vm_settings: Infrastructure.host_vm_settings(host.id),
-          job_vm: Infrastructure.job_vm_settings(host.id),
-          job_vm_keep: Runners.list_kept_job_vms(host.id),
-          installer_sha256: installer_sha256(host)
-        })
-
       {:ok, host} ->
         if was_held -- run_holds(host, Infrastructure.host_capacity(host.id)) != [], do: Orchestrator.queue_changed()
-        answer = %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)}
-        json(conn, if(limits = Map.get(host, :vm_limits), do: Map.put(answer, :vm_limits, limits), else: answer))
+        json(conn, Map.merge(run_host_answer(host), machine_answer(host)))
 
       {:error, reason} ->
         refuse(conn, 422, reason)
     end
   end
 
+  # What any host that takes runs is told, a Mac whose tickets each have a VM among them.
+  defp run_host_answer(host) do
+    answer = %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)}
+    if limits = Map.get(host, :vm_limits), do: Map.put(answer, :vm_limits, limits), else: answer
+  end
+
+  # What a machine is told besides: of its VMs, its job VM and its installer.
+  defp machine_answer(%{kind: "machine"} = host) do
+    %{
+      host_vm: Infrastructure.host_vm_summary(host.id),
+      host_vms: Infrastructure.host_vm_views(host.id),
+      vm_settings: Infrastructure.host_vm_settings(host.id),
+      job_vm: Infrastructure.job_vm_settings(host.id),
+      job_vm_keep: Runners.list_kept_job_vms(host.id),
+      installer_sha256: installer_sha256(host)
+    }
+  end
+
+  defp machine_answer(_host), do: %{}
+
   # What keeps runs from the host that its next report may end: a run held for one of them starts then.
   defp run_holds(host, capacity) do
     [
-      !claude_code_ready?(capacity) && :claude_code,
+      !Release.ready_on?(capacity) && :claude_code,
       Infrastructure.run_start_refusal(host) && :refuses_runs,
       Places.low_memory(host) && :low_memory
     ]
@@ -309,10 +316,6 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       {:error, :not_found} -> refuse(conn, 404, :not_found)
     end
   end
-
-  # Whether a host's capacity says it holds the pinned Claude Code.
-  defp claude_code_ready?(%{"claude_code" => %{"version" => version, "state" => "ready"}}), do: version == Release.version()
-  defp claude_code_ready?(_capacity), do: false
 
   defp refuse(conn, status, reason) do
     code = if is_tuple(reason), do: elem(reason, 0), else: reason

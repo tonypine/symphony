@@ -431,6 +431,22 @@ func TestTheAgentsProgramAndTheRunsReleasesArePutInTheVM(t *testing.T) {
 	}
 }
 
+// A Mac whose Symphony has a public certificate has no CA bundle to put in the VM: the runner trusts the VM's own roots.
+func TestWithNoCAOfSymphonysTheRunnerTrustsTheVMsOwnRoots(t *testing.T) {
+	m := newMac(t)
+	d := m.agent(t.TempDir())
+	d.CABundle = ""
+	if _, err := d.Create(ctx, specOf("1", "example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if put, ok := m.put[guestRoots]; ok {
+		t.Fatalf("put roots %q", put)
+	}
+	if job := m.put[guestJob]; !strings.Contains(job, "<string>-roots</string>\n\t\t<string>/etc/ssl/cert.pem</string>") {
+		t.Fatalf("the job is %s", job)
+	}
+}
+
 func TestAVMWhoseRunnerNeverStartedIsShutDown(t *testing.T) {
 	m := newMac(t)
 	d := m.agent(t.TempDir())

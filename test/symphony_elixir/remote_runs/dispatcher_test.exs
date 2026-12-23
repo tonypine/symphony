@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
-      assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: false}
+      assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: true}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low", base_url: nil}
@@ -1420,6 +1420,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{base_commit: ^base_commit, merge_base: true} = spec.repo
       assert spec.manifest == base_manifest.raw
       assert spec.caches == [%{path: "pnpm-lock.yaml", sha256: sha256("pnpm lock\n")}, %{path: "yarn.lock", sha256: sha256("lock\n")}]
+      assert spec.prompt == "Fix it."
+    end
+
+    test "a ticket with no branch on GitHub has the runner take the base in: its sandbox or its save may hold commits never pushed",
+         %{base_commit: base_commit} do
+      host!("linux", 2, 0)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
+      spec = RunStore.get_run_spec("run-1")
+      assert %{base_commit: ^base_commit, merge_base: true} = spec.repo
       assert spec.prompt == "Fix it."
     end
 
