@@ -1659,10 +1659,14 @@ defmodule SymphonyElixir.ConductorTest do
       assert_received {:prompt, _asked}
 
       on_exit(fn -> RunStore.put_usage_limits(%{}) end)
-      resume_at = DateTime.add(DateTime.utc_now(), 3600)
+      now = DateTime.utc_now()
+      resets_at = DateTime.add(now, 3600)
+      limit = [now: now, config: Config.settings!().execution.usage_limit]
 
       held =
-        for %{provider: provider} <- Config.runs(Config.settings!(), :conductor), into: %{}, do: {{provider, :all}, SymphonyElixir.UsageLimit.put(nil, %{provider: provider, resume_at: resume_at})}
+        for %{provider: provider} <- Config.runs(Config.settings!(), :conductor),
+            into: %{},
+            do: {{provider, :all}, SymphonyElixir.UsageLimit.put(nil, %{provider: provider, scope: nil, resets_at: resets_at}, limit)}
 
       :ok = RunStore.put_usage_limits(held)
 
