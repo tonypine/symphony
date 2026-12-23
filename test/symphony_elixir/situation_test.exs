@@ -720,7 +720,6 @@ defmodule SymphonyElixir.SituationTest do
     # Every gate no rule is behind, as `SymphonyElixir.Orchestrator` names it, with the kind and word
     # a ticket nothing else holds reads from it.
     @gates [
-      {:paused, "Stopped by you at 08:41", "paused_by_rule", "Paused"},
       {:sub_tickets, "waiting on its sub-tickets", "waiting_on_sub_tickets", "Waiting on its sub-tickets"},
       {:instructions_hold, "Holding for the build of d1dffa9: the instructions on main need it", "waiting_for_build", "Waiting for a build"},
       {:update_hold, "Waiting for a Symphony update that includes MT-5's fix", "waiting_for_build", "Waiting for a build"},
@@ -889,6 +888,13 @@ defmodule SymphonyElixir.SituationTest do
       refute Situation.not_known?(record(%{phase: "Human Review"}), gate_skip(:not_candidate, "\"Human Review\" is not an active state"))
       assert Situation.not_known?(record(%{phase: "Human Review"}), gate_skip(:watch, "the PR watcher: x"))
     end
+  end
+
+  test "a ticket whose pause was lifted no longer reads paused, though no dispatch pass went by it since" do
+    skipped = live(%{skipped: %{@id => %{since: @later, reason: "stopped by you at 11:04", rule: nil, gate: :paused}}})
+    lifted = record(%{phase: "In Progress", pause: nil})
+    assert compute(lifted, [], skipped) == compute(lifted, [], live(%{}))
+    refute compute(lifted, [], skipped).kind in ["paused_by_rule", "not_known"]
   end
 
   describe "a wait for CI on a commit" do

@@ -465,7 +465,7 @@ defmodule SymphonyElixir.Situation do
     running = Map.get(live.running, issue_id)
     # What the last dispatch pass said of a ticket that has ended since was said before its end: it waits on nothing.
     waits? = phase != "done" and phase not in Enum.map(live.terminal_states, &normalized/1)
-    skip = if waits?, do: Map.get(live.skipped, issue_id)
+    skip = if waits?, do: live.skipped |> Map.get(issue_id) |> skip_that_stands(record)
     gate_skip = gate_skip(skip, running)
 
     %{
@@ -498,6 +498,11 @@ defmodule SymphonyElixir.Situation do
 
   defp facts(%{pr_watch: %{facts: %PrDecision.Facts{} = facts}}), do: facts
   defp facts(_record), do: nil
+
+  # A pass skipped the ticket for its pause, which the record says better: once it has none, the skip is over, though no
+  # pass went by the ticket since.
+  defp skip_that_stands(%{gate: :paused}, %{pause: nil}), do: nil
+  defp skip_that_stands(skip, _record), do: skip
 
   # A skip for a paused provider names it; nil for any other.
   defp provider_skip(%{rule: :provider_pause, provider: provider} = skip) when is_binary(provider), do: skip

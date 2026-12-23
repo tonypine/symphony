@@ -847,8 +847,15 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       live = Situation.live_facts(snapshot_of(state))
       assert %{kind: "waiting_for_ci", word: "Waiting on Symphony"} = Situation.compute(record, [], live, [%{issue_identifier: "MT-51", phase: "Done"}])
 
-      # The turn read it: the ticket starts again where the turn left it.
+      # The turn read it: the ticket starts again where the turn left it, at the turn's end and not at the next poll.
       :ok = Tree.seen("default", done, ["Done", "Canceled"])
+      ref = make_ref()
+      reading = %{kind: :tree_turn, issue_ids: [parent.id], junction: "sub_ticket_ended"}
+      later = System.monotonic_time(:millisecond) + 60_000
+      state = %{state | tracker_tasks: %{ref => reading}, poll_check_in_progress: false, next_poll_due_at_ms: later}
+      assert {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, :ok}}, state)
+      assert state.next_poll_due_at_ms <= System.monotonic_time(:millisecond)
+
       state = Orchestrator.dispatch_chosen_issues_for_test([done], orchestrator_state())
       refute match?(%{gate: :conductor_turn}, state.dispatch_skipped[parent.id])
     end
