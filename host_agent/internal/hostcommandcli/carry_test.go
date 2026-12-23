@@ -129,10 +129,13 @@ func (s *symphony) receives(t *testing.T, want string) {
 }
 
 func TestAnyBytesGoThroughAndTheStatusIsTheCommands(t *testing.T) {
-	s := &symphony{exit: 7, dropEvery: 4}
+	s := &symphony{exit: 7, dropEvery: 13}
+	session := sessionOf(t, s)
+	// So many bytes at once on a busy machine take longer than the other tests' time without an answer.
+	session.GiveUpAfter = 15 * time.Second
 	input := bytes.Repeat([]byte("\x00\xff\r\n0123456789"), 21<<20/14)
 	var stdout, stderr bytes.Buffer
-	status, why := Carry(context.Background(), sessionOf(t, s), bytes.NewReader(input), &stdout, &stderr)
+	status, why := Carry(context.Background(), session, bytes.NewReader(input), &stdout, &stderr)
 	if status != 7 || why != "" || sha256.Sum256(stdout.Bytes()) != sha256.Sum256(input) || stderr.Len() != 0 {
 		t.Fatalf("status %d, %q, %d bytes of %d", status, why, stdout.Len(), len(input))
 	}

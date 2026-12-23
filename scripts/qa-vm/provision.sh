@@ -48,13 +48,13 @@
 #     {"unknown": <why>} when the TCC database can't be read here (SIP): a grant then given by hand
 #     in System Settings is recorded with `--record-grant <grant>`, and a later run that can't read
 #     the database keeps it true. `--appium-mac2` runs this part
-#     alone, on a Mac that only runs the adapter (the CI VM ci-macos).
+#     alone, on a Mac that only runs the adapter.
 #
 # A Mac's host VM that Symphony creates or recreates needs none of this run by hand: its enrolment
 # script has the host agent make the desktop user (`symphony-agent desktop-user`) and then provision,
 # once, the desktop user's network and the macOS UI adapter's host above (`symphony-agent
 # provision-desktop`, host_agent/internal/sandbox/macuser/desktopprovisioning.go), failing the
-# provisioning on the first step that fails. This script stays for the CI VM (`--appium-mac2`), a QA
+# provisioning on the first step that fails. This script stays for a Mac VM Symphony did not make (`--appium-mac2`), a QA
 # VM's toolchain, and grants given by hand (`--record-grant`).
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,

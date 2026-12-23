@@ -15,9 +15,10 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 times=()
+screen=yes
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
-    --no-screen) shift ;;
+    --no-screen) screen=no; shift ;;
     --wait | --limit | --env)
       [ $# -ge 2 ] || { echo "desktop-step: $1 needs a value" >&2; exit 2; }
       if [ "$1" != --env ]; then times+=("$1" "$2"); fi
@@ -28,4 +29,9 @@ done
 [ $# -ge 2 ] || { echo "desktop-step: no command given" >&2; exit 2; }
 shift
 
+# What macOS still asks over the screen when the turn comes is an earlier step's, with nobody to answer it, and would
+# cover this one's windows: ending the program that shows it takes it down, unanswered.
+if [ "$screen" = yes ]; then
+  set -- bash -c 'pkill -x -U "$(id -u)" UserNotificationCenter || true; exec "$@"' desktop-step "$@"
+fi
 exec bash "$here/desktop-lock.sh" ${times[@]+"${times[@]}"} -- "$@"

@@ -156,7 +156,10 @@ type Agent struct {
 // that waits (on the manifest, on an image pull) does not leave the host silent: Symphony ends the
 // runs of a silent host.
 type heartbeat struct {
-	mu sync.Mutex
+	// sending is held from what a report says being read until Symphony has it: a pass and the heartbeat report from
+	// loops of their own, and the older of two that crossed would stand as how the host is until the next.
+	sending sync.Mutex
+	mu      sync.Mutex
 	// last is the latest report a pass sent, which Heartbeat repeats; known once a pass reported.
 	last  manifest.Report
 	known bool
@@ -462,6 +465,8 @@ func (a *Agent) askReport() {
 // is reported applying its manifest, its services as the last pass read them; else as the last pass left it, and
 // applying before any pass reported. The report carries the host's runs and capacity as every report does.
 func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
 	if now.Sub(a.heartbeat.sentAt) < a.Interval {
 		a.heartbeat.mu.Unlock()
@@ -543,6 +548,8 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
 	contents := a.contents(ctx)
 	dataBytes := a.dataBytes(ctx)
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	if dataBytes != nil {
@@ -553,7 +560,7 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	a.send(ctx, report)
 }
 
-// send reports the host: report with its figures, capacity and runs.
+// send reports the host: report with its figures, capacity and runs. Its caller holds heartbeat.sending.
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
 	a.heartbeat.sentAt = time.Now()

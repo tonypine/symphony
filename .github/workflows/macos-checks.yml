@@ -1,9 +1,9 @@
 name: macos-checks
 
-# Every check that needs a Mac, in two jobs on the self-hosted runners of the `ci-macos` VM (a VM
-# that keeps its disk, so builds are incremental: scripts/ci/build-store.sh), and the script tests
-# that need no Mac in a third, on Linux. The VM runs two runners (ci-macos, ci-macos-2), so the two
-# Mac jobs run at once, one on each:
+# Every check that needs a Mac, in two jobs in the repository's job VM on a Mac of Symphony's, which it makes
+# and deletes (lib/symphony_elixir/infrastructure/README.md, GitHub jobs) and whose cache disk stays, so
+# builds are incremental (scripts/ci/build-store.sh), and the script tests that need no Mac in a third, on
+# Linux. With two slots in the VM the two Mac jobs run at once, one in each:
 #   macos checks (app)    the app's release build and what runs on it: the release smoke test, the
 #                       update test, the install script, the app's end-to-end tests and its places, and the
 #                       scripts' tests that need a Mac.
@@ -13,8 +13,8 @@ name: macos-checks
 #                       macOS end-to-end test's scripts.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
 # keychain search list or the Symphony app runs through scripts/ci/desktop-step.sh (its
-# `shell:`), under the desktop lock there or at the agent's word on a VM whose jobs have accounts of their own: one such step at a time on the VM, while builds and tests run beside it. Its
-# timeout-minutes is the lock's wait plus its run limit, so a step waiting in line never reads as a
+# `shell:`), under the desktop lock: one such step at a time on the VM, while builds and tests run
+# beside it. Its timeout-minutes is the lock's wait plus its run limit, so a step waiting in line never reads as a
 # hang. A job runs only when one of its groups is on.
 #
 # Two workflows call it, and each says which groups of steps run:
@@ -122,7 +122,7 @@ jobs:
         run: sh scripts/release/is-newest-build-test.sh
 
       # What the macOS end-to-end test (macos-e2e.yml) is run with: what decides whether a release
-      # needs it, what puts ci-macos back after a killed job, and the model it talks to, on scratch
+      # needs it, what puts the job VM back after a killed job, and the model it talks to, on scratch
       # folders and stand-in tools. The test itself never runs on a pull request.
       - name: Test the macOS end-to-end test's scripts
         if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
@@ -151,7 +151,7 @@ jobs:
     if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.places || inputs.helpers }}
     # The app targets macOS 26 (DD3): its tests run only on 26 or later, built with the Xcode pinned
     # in .xcode-version, which the runner has beside the image's own.
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 150
     outputs:
@@ -527,7 +527,7 @@ jobs:
   tests:
     name: macos checks (tests)
     if: ${{ inputs.unit || inputs.build || inputs.sandbox }}
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 115
     env:
