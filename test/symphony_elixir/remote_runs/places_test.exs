@@ -108,6 +108,19 @@ defmodule SymphonyElixir.RemoteRuns.PlacesTest do
     :ok = Places.release("run-mine")
   end
 
+  test "a report frees a place when a run it listed no longer goes, or its host takes more" do
+    going = %{"run_id" => "issue-1-10-1", "starting" => false, "runner_gone" => false}
+    host = fn runs, total -> [] |> host(nil, %{"slots_total" => total}) |> put_in([:last_report, "runs"], runs) end
+
+    assert Places.freed?(nil, host.([], 2))
+    assert Places.freed?(host.([going], 2), host.([], 2))
+    assert Places.freed?(host.([going], 2), host.([%{going | "runner_gone" => true}], 2))
+    assert Places.freed?(host.([], 1), host.([], 2))
+    refute Places.freed?(host.([going], 2), host.([going], 2))
+    refute Places.freed?(host.([], 2), host.([going], 2))
+    refute Places.freed?(%{last_report: nil}, %{last_report: nil})
+  end
+
   describe "a host whose agent counts places by runs" do
     defp by_runs(sandboxes, runs, limits \\ nil) do
       sandboxes |> host(limits, %{"places_by_runs" => true}) |> put_in([:last_report, "runs"], runs)

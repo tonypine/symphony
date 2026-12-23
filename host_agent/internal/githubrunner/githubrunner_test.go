@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"slices"
@@ -399,6 +400,24 @@ func TestReadinessIsReadOnceAMinute(t *testing.T) {
 	runners.readyAt = time.Now().Add(-2 * readyFor)
 	if said := runners.Readiness(context.Background()); said.Ready || said.Problem != "no Docker" {
 		t.Fatalf("%+v", said)
+	}
+}
+
+type fullMachineError struct{}
+
+func (fullMachineError) Error() string { return "two macOS VMs run" }
+func (fullMachineError) NoPlace() bool { return true }
+
+func TestReadinessSaysWhenAllItLacksIsAPlace(t *testing.T) {
+	runners, machine := newRunners()
+	machine.ready = fmt.Errorf("the job VM: %w", fullMachineError{})
+	if said := runners.Readiness(context.Background()); said.Ready || !said.Full || said.Problem == "" {
+		t.Fatalf("%+v", said)
+	}
+	machine.ready = errors.New("no tart")
+	runners.readyAt = time.Now().Add(-2 * readyFor)
+	if said := runners.Readiness(context.Background()); said.Full {
+		t.Fatalf("a missing tool is not a full Mac: %+v", said)
 	}
 }
 

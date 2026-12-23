@@ -416,7 +416,14 @@ func (m *Machine) leftSentence() error {
 // says less. It is no failure of a making: nothing is kept of it, and the next look asks again.
 const twoMacOSVMs = "This Mac already runs two macOS VMs."
 
-var errTwoMacOSVMs = errors.New(twoMacOSVMs)
+var errTwoMacOSVMs error = twoMacOSVMsError{}
+
+type twoMacOSVMsError struct{}
+
+func (twoMacOSVMsError) Error() string { return twoMacOSVMs }
+
+// NoPlace says it is a want of a free place, not of anything a person can mend (githubrunner.Runners.Readiness).
+func (twoMacOSVMsError) NoPlace() bool { return true }
 
 // twoMacOSRunning is whether two macOS VMs run that are neither the job copy's own VM nor the VM named except ("" for
 // none). A job VM counts, whatever its state, for a job VM's making and for the job copy's making. Left out is only

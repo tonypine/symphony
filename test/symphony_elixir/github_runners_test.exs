@@ -10,6 +10,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
+  alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketState
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @repository %{key: "web", github: "acme/web"}
@@ -977,7 +979,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       mac = mac!("tony-mac")
       :ok = Runners.start(mac, @repository, @macos, DateTime.utc_now())
 
-      assert place.("api") == {:error, "tony-mac's job VM runs the jobs of acme/web, and a Mac holds one job VM at a time."}
+      assert place.("api") == {:waits_for_mac, "tony-mac's job VM runs the jobs of acme/web, and a Mac holds one job VM at a time."}
       assert place.("web") == {:error, "tony-mac's job VM runs as many jobs as it takes at once."}
 
       slots!(mac, 2)
@@ -1164,6 +1166,130 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       assert [%{host_id: ^mac, state: "starting"}, %{host_id: ^mac, state: "starting"}] = Runners.list_unended()
       assert waits_by_job() == %{3 => "tony-mac's job VM runs as many jobs as it takes at once."}
+    end
+  end
+
+  describe "a Mac whose two places tickets and GitHub jobs share" do
+    setup do
+      mac = mac!("tony-mac", shared([]))
+      slots!(mac, 2)
+      queued!(["first", "second", "third"])
+      %{mac: mac}
+    end
+
+    test "a repository's job VM holds one place, however many of its jobs run in it", %{github: github, mac: mac} = world do
+      github!(github, for(id <- 1..2, do: job(id, "queued", %{"labels" => @macos})))
+      start!(world)
+
+      assert [%{host_id: ^mac}, %{host_id: ^mac}] = Runners.list_unended()
+      assert held(mac) == %{github_job: 1}
+      assert Placement.pick(ticket("first"), :macos) == {:ok, mac}
+
+      mac_report!(mac, [], shared(["first"]))
+      assert Placement.pick(ticket("second"), :macos) == {:error, {:mac_full, "tony-mac"}}
+    end
+
+    test "a job waits while tickets' VMs hold both places, and starts once one's run ended", %{github: github, mac: mac} = world do
+      mac_report!(mac, [], shared(["first", "second"]))
+      github!(github, [job(1, "queued", %{"labels" => @macos})])
+      start!(world)
+
+      assert waits_by_job() == %{1 => "tony-mac runs as many macOS VMs as macOS allows at once."}
+      assert [%{repository_id: "web", place: []}] = GitHubRunners.waiting_for_mac()
+
+      # The Mac's own word that it is full is not a problem of its set-up: Symphony counts its places.
+      mac_report!(mac, [], ["first"] |> shared() |> Map.put(:github_runner, %{"problem" => "Two macOS VMs run.", "full" => true}))
+      look!()
+      assert [%{host_id: ^mac}] = Runners.list_unended()
+      assert GitHubRunners.waiting_for_mac() == []
+    end
+
+    test "a place that came free has the waiting tickets decided again: a run's end in the Mac's report, a runner's end", %{github: github, mac: mac} = world do
+      Process.register(self(), SymphonyElixir.Orchestrator)
+      mac_report!(mac, [], shared(["first"]))
+      refute_received {:"$gen_cast", :place_freed}
+      mac_report!(mac, [], shared([]))
+      assert_received {:"$gen_cast", :place_freed}
+
+      github!(github, [job(1, "queued", %{"labels" => @macos})])
+      start!(world)
+      assert [%{id: runner}] = Runners.list_unended()
+      refute_received {:"$gen_cast", :place_freed}
+      github!(github, [])
+      mac_report!(mac, [%{"id" => runner, "state" => "ended", "took_job" => true, "broke" => false}], shared([]))
+      look!()
+      assert_received {:"$gen_cast", :place_freed}
+    end
+
+    test "the last place goes to a job of a branch no ticket owns before any ticket", %{github: github, mac: mac} = world do
+      waiting_jobs!(world, github, mac, "main")
+      assert Placement.pick(ticket("second"), :macos) == {:error, {:mac_place_for_github, "tony-mac"}}
+      assert Placement.pick_in_order(ticket("second"), [{:macos, %{}}]) == {:error, {:mac_place_for_github, "tony-mac"}}
+    end
+
+    test "the last place goes to the ticket before the job's in the queue, and not to the one after it", %{github: github, mac: mac} = world do
+      waiting_jobs!(world, github, mac, "auto/SY-SECOND")
+      assert Placement.pick(ticket("first"), :macos) == {:ok, mac}
+      assert Placement.pick(ticket("second"), :macos) == {:error, {:mac_place_for_github, "tony-mac"}}
+      assert Placement.pick(ticket("third"), :macos) == {:error, {:mac_place_for_github, "tony-mac"}}
+
+      # Its own sandbox there gives a ticket no place before the job.
+      {:ok, _event} = TicketEvents.record("web", "third", "run.dispatched", %{run_id: "third-9-1", host_id: mac, kind: "implementation"}, run_id: "third-9-1")
+      assert Placement.pick(ticket("third"), :macos) == {:error, {:mac_place_for_github, "tony-mac"}}
+
+      # With both places free a ticket leaves the job one and goes.
+      mac_report!(mac, [], shared([]))
+      assert Placement.pick(ticket("third"), :macos) == {:ok, mac}
+    end
+
+    test "a job leaves the last place to a waiting ticket before its own, and takes it once none waits", %{github: github, mac: mac} = world do
+      mac_report!(mac, [], shared(["other"]))
+      github!(github, [job(1, "queued", %{"labels" => @macos, "head_branch" => "auto/SY-SECOND"})])
+      record!(job(1, "queued", %{"labels" => @macos, "head_branch" => "auto/SY-SECOND"}))
+      :ok = start_waiting(world, [ticket("first"), ticket("third")])
+      assert waits_by_job() == %{1 => "SY-FIRST is before it in the queue and takes tony-mac's next place."}
+
+      :ok = GitHubRunners.tickets_wait_for_mac([Map.take(ticket("third"), [:issue_id, :identifier])])
+      # Said again by the next pass, it changes nothing.
+      :ok = GitHubRunners.tickets_wait_for_mac([Map.take(ticket("third"), [:issue_id, :identifier])])
+      _state = :sys.get_state(GitHubRunners)
+      assert [%{host_id: ^mac}] = Runners.list_unended()
+      assert waits_by_job() == %{}
+    end
+
+    # A Mac whose agent takes tickets too, with a run of each of `tickets` going.
+    defp shared(tickets) do
+      runs = for ticket <- tickets, do: %{run_id: "#{ticket}-10-1", starting: false, runner_gone: false}
+      sandboxes = Enum.map(tickets, &"web-#{&1}")
+      capacity = %{host_kind: "macos", slots_total: 2, slots_used: length(runs), sandboxes: sandboxes, places_by_runs: true}
+      %{capacity: capacity, runs: runs}
+    end
+
+    defp ticket(id), do: %{repo_key: "web", issue_id: id, identifier: "SY-#{String.upcase(id)}"}
+
+    defp queued!(ids) do
+      for id <- ids, do: :ok = RunStore.put_ticket_state(TicketState.new("web", id, %{issue_identifier: ticket(id).identifier, phase: "Todo"}))
+    end
+
+    # A job of `branch` that waits, as two other tickets hold both places; then one place is free.
+    defp waiting_jobs!(world, github, mac, branch) do
+      mac_report!(mac, [], shared(["other", "another"]))
+      github!(github, [job(1, "queued", %{"labels" => @macos, "head_branch" => branch})])
+      start!(world)
+      assert [%{repository_id: "web"}] = GitHubRunners.waiting_for_mac()
+      # The tickets are placed before the next look, which gives the job the place.
+      :ok = :sys.suspend(GitHubRunners)
+      mac_report!(mac, [], shared(["other"]))
+    end
+
+    defp start_waiting(world, tickets) do
+      mac_ids = for %{id: id, kind: "machine"} <- Infrastructure.list_hosts(), do: id
+      for id <- mac_ids, do: mac_report!(id, [], shared(["other", "another"]))
+      start!(world)
+      :ok = GitHubRunners.tickets_wait_for_mac(Enum.map(tickets, &Map.take(&1, [:issue_id, :identifier])))
+      _state = :sys.get_state(GitHubRunners)
+      for id <- mac_ids, do: mac_report!(id, [], shared(["other"]))
+      look!()
     end
   end
 
@@ -1727,7 +1853,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   # A Mac paired by a person: its own agent runs GitHub's macOS jobs in a job VM, and reports their runners.
   defp mac!(name, report \\ %{}) do
     now = DateTime.utc_now()
-    mac = Entity.new(Host, %{name: name, kind: "machine", provider_account_id: "pac_owned", created_by: "person"}, now)
+    fields = %{name: name, kind: "machine", provider_account_id: "pac_owned", created_by: "person", enrolled_at: DateTime.to_iso8601(now)}
+    mac = Entity.new(Host, fields, now)
     {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, mac), []} end)
     mac_report!(mac.id, [], report)
     mac.id

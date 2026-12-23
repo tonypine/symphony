@@ -872,6 +872,11 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:low_memory, skip, _ctx), do: base("waiting_for_slot", "Host low on memory", skip_cause(skip), "It starts once its host has the memory free.", skip[:since])
 
+  defp skipped(:mac_full, skip, _ctx), do: base("waiting_for_slot", "Mac full", skip_cause(skip), "It starts when a run or the GitHub jobs on the Mac end.", skip[:since])
+
+  defp skipped(:mac_place_for_github, skip, _ctx),
+    do: base("waiting_for_slot", "GitHub jobs first", skip_cause(skip), "It starts when a run or the GitHub jobs on the Mac end.", skip[:since])
+
   defp skipped(:start_refused, skip, _ctx) do
     base("paused_by_rule", "Host refuses runs", skip_cause(skip), "It starts once the host's agent restarts or Symphony runs another build.", skip[:since])
   end
