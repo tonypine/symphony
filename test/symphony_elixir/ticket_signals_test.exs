@@ -441,6 +441,52 @@ defmodule SymphonyElixir.TicketSignalsTest do
       assert %{phase: nil} = RunStore.get_ticket_state("issue-1")
     end
 
+    test "a phase written ahead is marked not settled in the same write; the tracker's answer settles it or puts it back" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-1", %{phase: "In Progress", issue_identifier: "MT-1"}))
+      before = TicketSignals.recorded_phase(@repo_key, "issue-1")
+
+      # The move stands: the mark goes, the phase stays.
+      assert :ok = TicketSignals.record_phase_ahead(@repo_key, "issue-1", "Done")
+
+      assert %{phase: "Done", phase_owner: :symphony, phase_unsettled: %{before: "In Progress"}, issue_identifier: "MT-1"} =
+               RunStore.get_ticket_state("issue-1")
+
+      assert :ok = TicketSignals.settle_phase(@repo_key, "issue-1")
+      assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("issue-1")
+      # A record with no mark, and no record, are left as they are.
+      assert :ok = TicketSignals.settle_phase(@repo_key, "issue-1")
+      assert :ok = TicketSignals.settle_phase(@repo_key, "never-filed")
+      assert RunStore.get_ticket_state("never-filed") == nil
+
+      # The move is not made: the same write puts the phase back and drops the mark.
+      :ok = TicketSignals.record_phase(@repo_key, "issue-1", "In Progress")
+      :ok = TicketSignals.record_phase_ahead(@repo_key, "issue-1", "Canceled")
+      refute TicketState.settled?(RunStore.get_ticket_state("issue-1"))
+      assert :ok = TicketSignals.restore_phase(@repo_key, "issue-1", before)
+      assert %{phase: "In Progress", phase_unsettled: nil} = RunStore.get_ticket_state("issue-1")
+
+      # A phase nobody could read before the move is left as the move wrote it, settled.
+      :ok = TicketSignals.record_phase_ahead(@repo_key, "issue-1", "Canceled")
+      assert :ok = TicketSignals.restore_phase(@repo_key, "issue-1", :unknown)
+      assert %{phase: "Canceled", phase_unsettled: nil} = RunStore.get_ticket_state("issue-1")
+
+      # A record already in the phase was there before the move: nothing to settle. A ticket with no record is filed
+      # in the phase, not settled.
+      assert :ok = TicketSignals.record_phase_ahead(@repo_key, "issue-1", "Canceled")
+      assert %{phase_unsettled: nil} = RunStore.get_ticket_state("issue-1")
+      assert :ok = TicketSignals.record_phase_ahead(@repo_key, "issue-2", "Done")
+      assert %{phase: "Done", phase_unsettled: %{before: nil}} = RunStore.get_ticket_state("issue-2")
+      # A settled write of the phase it is in says the ticket is there, whatever the move comes to.
+      assert :ok = TicketSignals.record_phase(@repo_key, "issue-2", "Done")
+      assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("issue-2")
+
+      assert :ok = TicketSignals.record_phase_ahead(nil, "issue-1", "QA")
+      assert :ok = TicketSignals.settle_phase(nil, "issue-1")
+      settle = fn -> TicketSignals.settle_phase(@repo_key, "issue-1") end
+      log = capture_log(fn -> assert :ok = ticket_records_unreadable(settle) end)
+      assert log =~ "Failed to settle the record's phase on issue_id=issue-1"
+    end
+
     test "a move's signal writes the phase it entered, with its phase.entered event" do
       assert :ok = TicketSignals.record(@repo_key, "issue-1", "claim", %{from: "Todo", to: "In Progress"})
 

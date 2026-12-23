@@ -53,7 +53,7 @@ defmodule SymphonyElixir.Runner.RunServices do
     %{
       "name" => @start_tool,
       "description" =>
-        "Start a service your work needs beside the sandbox and wait until it is ready. It answers what `services` answers for it: its host, port and variables, " <>
+        "Start a service your work needs beside the sandbox and wait until it is ready. It answers what `{{tool:services}}` answers for it: its host, port and variables, " <>
           "which your commands have from the next one. It runs until the run ends; for one that runs already, the answer is the same.",
       "inputSchema" => %{
         "type" => "object",

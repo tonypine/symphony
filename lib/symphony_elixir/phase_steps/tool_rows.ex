@@ -19,6 +19,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   """
 
   alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.ToolNames
 
   @typedoc "A call's row: the phrase, and for Symphony's tools the icon and `symphony: true`."
   @type row :: %{required(:phrase) => String.t(), optional(:icon) => String.t(), optional(:symphony) => true}
@@ -140,8 +141,8 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   def agent_tools, do: @agent_tools
 
   @doc """
-  The row of a call to `tool` with `input`: a Symphony tool by its own name or through Symphony's MCP
-  server (`mcp__symphony__run_tests`), a harness tool from its input, any other a neutral phrase.
+  The row of a call to `tool` with `input`: a Symphony tool by whichever name its harness
+  spelled it (`SymphonyElixir.ToolNames.source_name/1`), a harness tool from its input, any other a neutral phrase.
   A path in the input reads relative to the git repository that holds it.
   """
   @spec row(String.t(), term()) :: row()
@@ -152,8 +153,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     end
   end
 
-  defp symphony_entry("mcp__symphony__" <> name), do: symphony_entry(name)
-  defp symphony_entry(name), do: Map.get(@entries, name)
+  defp symphony_entry(tool), do: Map.get(@entries, ToolNames.source_name(tool))
 
   defp agent_phrase("Read", input), do: "Read " <> path(input)
   defp agent_phrase("NotebookRead", input), do: "Read " <> path(input)
@@ -247,9 +247,10 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   JSON), for a harness search from the count it gives; nil when the answer has nothing worth showing.
   """
   @spec summary(String.t() | nil, String.t() | nil) :: String.t() | nil
-  def summary("mcp__symphony__" <> name, output), do: summary(name, output)
+  def summary(tool, output) when is_binary(tool) and is_binary(output), do: source_summary(ToolNames.source_name(tool), output)
+  def summary(_tool, _output), do: nil
 
-  def summary(search, output) when search in ["Grep", "Glob"] and is_binary(output) do
+  defp source_summary(search, output) when search in ["Grep", "Glob"] do
     cond do
       output =~ ~r/\ANo (files|matches) found/ -> "no matches"
       found = Regex.run(~r/\AFound (\d+) (file|match)/, output) -> counted(String.to_integer(Enum.at(found, 1)), Enum.at(found, 2))
@@ -258,7 +259,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     end
   end
 
-  def summary(name, output) when is_binary(name) and is_binary(output) do
+  defp source_summary(name, output) do
     with true <- Map.has_key?(@entries, name),
          {:ok, %{} = fields} <- Jason.decode(output) do
       fields_summary(name, fields)
@@ -267,24 +268,23 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     end
   end
 
-  def summary(_name, _output), do: nil
-
   @doc """
   What Symphony's tool `tool` answered that a person may unfold under its row, one line each, read
   from the answer's fields: the tests that failed, the checks' findings. Empty when there is none:
   a Symphony tool's row never shows its raw answer.
   """
   @spec details(String.t() | nil, String.t() | nil) :: [String.t()]
-  def details("mcp__symphony__" <> name, output), do: details(name, output)
+  def details(tool, output) when is_binary(tool) and is_binary(output), do: source_details(ToolNames.source_name(tool), output)
+  def details(_tool, _output), do: []
 
-  def details(name, output) when name in ["run_tests", "run_checks"] and is_binary(output) do
+  defp source_details(name, output) when name in ["run_tests", "run_checks"] do
     case Jason.decode(output) do
       {:ok, %{} = fields} -> fields_details(name, fields)
       _other -> []
     end
   end
 
-  def details(_name, _output), do: []
+  defp source_details(_name, _output), do: []
 
   defp fields_details("run_tests", fields) do
     failures = for %{"test" => test} <- List.wrap(fields["failures"]), is_binary(test), do: test

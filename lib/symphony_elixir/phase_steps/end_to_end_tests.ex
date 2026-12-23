@@ -49,6 +49,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TestRunner
   alias SymphonyElixir.TestRunner.XcodeOutput
+  alias SymphonyElixir.ToolNames
 
   @printed_lines 12
   @printed_chars 1_200
@@ -140,7 +141,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
            do: run_desktop(context, desktop, deadline, results, output)
 
     case ran do
-      {:ok, results, output} -> judge(results, output)
+      {:ok, results, output} -> judge(results, output, context)
       {:prepare_failed, reason, output} -> {:ok, {output, 1}, %{reason: StepAnswer.reason("Failed: " <> reason)}}
       {:timeout, output} -> {:timeout, output}
       {:could_not_run, why, output} -> {:ask, could_not_run_output(output, why), question(context, why)}
@@ -241,7 +242,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   # Every suite passed: the step passes. Any failing suite fails the step back to the code, with
   # what each printed at the end of the output.
-  defp judge(results, output) do
+  defp judge(results, output, context) do
     failing =
       for {scenario, status, printed} <- results, not passed?(scenario, status, printed) do
         %{scenario: scenario, status: status, printed: printed}
@@ -249,7 +250,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
     case failing do
       [] -> {:ok, {output, 0}}
-      failing -> {:ok, {output <> summary(failing), 1}, details(failures(failing))}
+      failing -> {:ok, {output <> summary(failing) <> run_one_hint(failing, context), 1}, details(failures(failing))}
     end
   end
 
@@ -264,11 +265,12 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
           (failure |> said() |> elem(1) |> indent())
       end)
 
-    "\nWhat each failing suite printed:\n" <> suites <> run_one_hint(failing)
+    "\nWhat each failing suite printed:\n" <> suites
   end
 
-  # A failing desktop XCUITest suite's tests run alone with the `run_e2e_tests` tool, in a turn.
-  defp run_one_hint(failing) do
+  # A failing desktop XCUITest suite's tests run alone with the `run_e2e_tests` tool, in a turn: named
+  # as the agent of the run calls it (the step context's `harness_id`).
+  defp run_one_hint(failing, context) do
     case Enum.filter(failing, &(&1.scenario.tool == "xcuitest" and :desktop in &1.scenario.needs)) do
       [] ->
         ""
@@ -276,7 +278,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
       [failure | _rest] ->
         example = failure.printed |> XcodeOutput.failing_tests() |> List.wrap() |> List.first("<Class>/<test>")
 
-        "\nRun a failing end-to-end test alone with the `run_e2e_tests` tool (`scenario` #{inspect(failure.scenario.id)}, " <>
+        "\nRun a failing end-to-end test alone with the `#{ToolNames.call_name(Map.fetch!(context, :harness_id), "run_e2e_tests")}` tool (`scenario` #{inspect(failure.scenario.id)}, " <>
           "`tests` [#{inspect(example)}]) to check your fix before you end the turn.\n"
     end
   end

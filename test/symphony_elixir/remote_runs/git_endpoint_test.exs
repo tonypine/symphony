@@ -397,7 +397,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
         assert status != 0
         assert output =~ "Symphony does not take its .symphony/manifest.yml"
         assert output =~ "#/services: Type mismatch. Expected Array but got Object."
-        assert output =~ "check with manifest_check"
+        assert output =~ "check the file with your manifest check tool"
       end)
 
       refute_received {:github_push, _args, _cd}

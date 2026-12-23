@@ -44,7 +44,7 @@ Judge the change only by what the commands do.
 
 5. Compare what you saw with the acceptance criteria. Any mismatch between the
    documented or expected behaviour and the actual output is a failing step.
-6. Keep `{{evidence_folder}}/cli-transcript.md` as the steps' evidence: keep it with `ui_keep_file` and
+6. Keep `{{evidence_folder}}/cli-transcript.md` as the steps' evidence: keep it with `{{tool:ui_keep_file}}` and
    put the path it answers in each step's `evidence` list.
 
 Do not run long-lived services (`symphony` without a subcommand starts the

@@ -161,7 +161,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert text =~ "end 30"
       assert String.ends_with?(text, "end 30")
       refute text =~ "ask end"
-      assert text =~ "aaa\n\n[Cut here to fit the prompt. The `ticket_plan` tool reads it whole.]\n\n## Plan"
+      assert text =~ "aaa\n\n[Cut here to fit the prompt. The tool that reads the ticket's plan gives it whole.]\n\n## Plan"
       # The wrapped text is whole too: nothing after the fit is cut.
       refute TicketJourney.body(@issue_id, fn -> "" end) =~ "truncated by Symphony"
       assert text =~ "plan end"
@@ -212,6 +212,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       refute Enum.any?(TicketJourney.steps(issue()), &Map.has_key?(&1, :setting))
       assert TicketJourney.live_checks(issue()) == []
       assert TicketJourney.live_checks(nil) == []
+      assert TicketJourney.qa_checks?(issue())
 
       plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, live), @attached, Map.put(@design, :setting, fixture)]})
 
@@ -451,13 +452,23 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
     test "unproved/1 lists the open checks a test or an attachment proves, and its message names them" do
       assert [%{id: "c1"}, %{id: "c3"}] = unproved = TicketJourney.unproved(issue())
-      message = TicketJourney.unproved_message(unproved)
+      message = TicketJourney.unproved_message(unproved, nil)
 
       assert message =~ "The plan has 2 open check(s) that the coding work proves, so the ticket is not handed off yet:"
       refute message =~ "removed` check"
       assert message =~ "- [c1] The page shows the plan. (test)\n- [c3] The design was compared. (test)"
       assert message =~ "`linear_record_walkthrough_proofs` with the check's id as `step` and the test"
       assert message =~ "is waived by the Conductor after coding, with its reason"
+
+      # The run that reads it in its prompt reads each tool as its harness calls it.
+      for_claude = TicketJourney.unproved_message(unproved, "claude")
+
+      assert for_claude =~
+               "record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, named `<test file>: <test name>` as `mcp__symphony__list_tests` names it)"
+
+      assert for_claude =~ "(a test step of the step list, or `mcp__symphony__run_tests`)"
+      assert SymphonyElixir.BareToolNames.in_text(for_claude) == []
+      assert TicketJourney.unproved_message(unproved, "codex") == message
       refute message =~ "—"
 
       prove!(%{check_id: "c1", by: "test", test: "plan_test.exs"})
@@ -471,7 +482,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, Map.put(plan, :checks, [%{kind: "outcome", statement: "It works.", proof: "qa"}, removed]), change_outcomes: true)
 
       assert [%{type: "removed", search: "workpad"} = open] = TicketJourney.unproved(issue())
-      message = TicketJourney.unproved_message([Map.put(open, :found, "the search for `workpad` still finds it in: lib/pad.ex.")])
+      message = TicketJourney.unproved_message([Map.put(open, :found, "the search for `workpad` still finds it in: lib/pad.ex.")], nil)
       assert message =~ "(removed). Not proved yet: the search for `workpad` still finds it in: lib/pad.ex."
       assert message =~ "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself"
       refute message =~ "linear_record_walkthrough_proofs"
@@ -500,7 +511,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       {:ok, _reopened} = TicketChecks.reopen(@repo_key, @issue_id, "c1", %{reason: "never_ran", text: "never ran: nothing ran it."})
       assert [%{id: "c3"}] = TicketJourney.proof_claims(@issue_id)
       assert [%{id: "c1"}] = unproved = TicketJourney.unproved(@issue_id)
-      assert TicketJourney.unproved_message(unproved) =~ "- [c1] The page shows the plan. (test). Its proof did not hold: never ran: nothing ran it."
+      assert TicketJourney.unproved_message(unproved, nil) =~ "- [c1] The page shows the plan. (test). Its proof did not hold: never ran: nothing ran it."
     end
 
     test "a stored check that still carries after_merge is an open check like any other" do

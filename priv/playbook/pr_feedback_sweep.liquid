@@ -8,17 +8,17 @@ When a ticket has an attached PR, run this before the push that hands it off to
 `Code Review`:
 
 1. Identify the PR number from issue links/attachments.
-2. Gather feedback from every channel: `github_get_pull_request()` (body/metadata),
-   `github_get_pr_checks()` (CI), `github_list_pr_comments()` (top-level),
-   `github_list_pr_review_comments()` (inline), `github_list_pr_reviews()` (reviews).
+2. Gather feedback from every channel: `{{ "github_get_pull_request" | tool_name }}()` (body/metadata),
+   `{{ "github_get_pr_checks" | tool_name }}()` (CI), `{{ "github_list_pr_comments" | tool_name }}()` (top-level),
+   `{{ "github_list_pr_review_comments" | tool_name }}()` (inline), `{{ "github_list_pr_reviews" | tool_name }}()` (reviews).
 3. Treat every actionable comment (human or bot, inline included) as blocking until
    one of these is posted on its thread — a reply is mandatory even when fixed in code:
-   - the fix (code/test/docs) AND a `github_reply_to_review_comment(comment_id, body)`
+   - the fix (code/test/docs) AND a `{{ "github_reply_to_review_comment" | tool_name }}(comment_id, body)`
      reply naming what changed and the addressing commit hash, or
    - a justified pushback reply, or
    - a defer/non-actionable reply with concrete reasoning (out of scope + follow-up,
      duplicate, or generated PR overview).
-   Top-level comments use `github_add_pr_comment` instead. Word replies naturally,
+   Top-level comments use `{{ "github_add_pr_comment" | tool_name }}` instead. Word replies naturally,
    e.g. `Symphony AI handled this in <commit>: <what changed>` or
    `Symphony AI is leaving this unchanged because <reason>`.
 4. Re-run validation after feedback-driven changes and push.

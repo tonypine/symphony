@@ -36,8 +36,8 @@ in the code. Then answer:
     list), `appearance` (only for the exception below), `environment` (`fixture` or `live`), and
     the window size to set when it is not the QA target;
   - `do`: the actions, in order, as a person would take them. A drag names where it starts and where
-    it drops (the walk turn drags with `ui_drag`). A wait names the element it waits for (the walk
-    turn waits with `ui_wait_for`); never write `sleep` or a shell command into a brief;
+    it drops (the walk turn drags with `{{tool:ui_drag}}`). A wait names the element it waits for (the walk
+    turn waits with `{{tool:ui_wait_for}}`); never write `sleep` or a shell command into a brief;
   - `expect`: what must be true, from the check's own `expect` and, for how a thing looks, from the
     design. Use the fixture to make it concrete: it is the state the app is in, so it gives you the
     names and values to look for (a ticket's identifier, a title, a count). A fixture holds more
@@ -45,10 +45,10 @@ in the code. Then answer:
     says the app shows it (the check, the design, or the view's code). Where you find nothing,
     expect what the check states and no more. Name the elements a step acts on, reaches or measures
     by their QA names, as the screen rules give them (`queue-row-TP-12`, `done-row-TP-12:title`):
-    the walk turn lists them with `ui_find`, brings one into view with `ui_scroll` and measures a
-    size, a gap or an alignment between two with `ui_measure`, from the frames the app reports. The
+    the walk turn lists them with `{{tool:ui_find}}`, brings one into view with `{{tool:ui_scroll}}` and measures a
+    size, a gap or an alignment between two with `{{tool:ui_measure}}`, from the frames the app reports. The
     page shown, a selection or a focus is read from the app's `app_state`. Other positions and order
-    come from `ui_look`'s frames; a picture judges how a thing looks, of the window, or of a crop
+    come from `{{tool:ui_look}}`'s frames; a picture judges how a thing looks, of the window, or of a crop
     for a close look. Every size and distance you write is in px, as the design gives it;
   - `design`: the design reference to compare with (a Screens HTML file or image named below, or
     "the design system alone");

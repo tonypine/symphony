@@ -4,7 +4,7 @@ description: Split work and file out-of-scope improvements as sub-issues of the 
 vars: []
 {% endcomment %}## Splitting work and out-of-scope improvements
 
-Use `linear_create_subissue` to file new work. It always creates a child of the
+Use `{{ "linear_create_subissue" | tool_name }}` to file new work. It always creates a child of the
 current issue in Symphony's record at once, with a Symphony identifier, which it
 answers with; its Linear issue is created afterwards, in the same team and
 project, assigned to the same assignee. Where it lands, and what it
@@ -18,7 +18,7 @@ holds:
   continues in its phase on its own. The turn in flight finishes; the next run
   waits. If Symphony can't store that dependency, the tool says so after the new
   issue exists: mark the current issue blocked by it with
-  `linear_add_blocked_by`.
+  `{{ "linear_add_blocked_by" | tool_name }}`.
 
 It takes only `title`, `description`,
 an optional `priority` (0 none, 1 urgent, 2 high, 3 medium, 4 low) and an
@@ -26,12 +26,12 @@ optional `blocked_by` list of sibling sub-issue identifiers. It refuses a title
 this run already filed under the current issue and names the earlier sub-issue.
 
 When a ticket asks you to plan and split work into sub-tickets, create each
-sub-ticket with `linear_create_subissue` rather than only listing the plan.
+sub-ticket with `{{ "linear_create_subissue" | tool_name }}` rather than only listing the plan.
 Make every sub-ticket deliverable on its own, in the order they should land, and
 pass `blocked_by` with the earlier sub-tickets each one depends on.
 
 When you discover a meaningful improvement outside the current ticket's scope, do
-not expand scope. File it with `linear_create_subissue` instead.
+not expand scope. File it with `{{ "linear_create_subissue" | tool_name }}` instead.
 
 Every new issue must include a clear title, a description, and acceptance
 criteria. A user-facing issue also needs a `## User walkthrough` section: numbered
@@ -61,4 +61,4 @@ Shape each step when you write it:
   ticket owns the journey, and the other tickets leave it out.
 
 If the tool refuses, list the
-remaining issues in a `note` with `ticket_record` for a human to file.
+remaining issues in a `note` with `{{ "ticket_record" | tool_name }}` for a human to file.

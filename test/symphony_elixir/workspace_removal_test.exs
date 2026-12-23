@@ -98,6 +98,12 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
     assert :ok = WorkspaceRemoval.remove(issue, nil, :age_gc, missing_server)
     refute_receive {CommandStream, :command, _command}
 
+    # The ticket's end is read from its record: one whose record is open keeps its sandbox, whatever state it is handed
+    # in (a state seen in the tracker that Symphony's record does not hold).
+    assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, missing_server)
+    refute_received {CommandStream, :command, _command}
+
+    :ok = SymphonyElixir.TicketSignals.record_phase("default", "issue-sandbox", "Done")
     assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, missing_server)
     assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-2"}}
     assert [%{payload: %{run_id: "run-1"}}, %{payload: %{run_id: "run-2"}}] = TicketEvents.query("issue-sandbox", types: ["run.removed"])
@@ -106,13 +112,21 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
   test "a sandbox that could not be removed is logged, and the ticket's folder is removed all the same" do
     issue = %{id: "issue-stuck", identifier: "MT-STUCK", repo_key: "default", state: "Done"}
     dispatched!(issue, "run-1", "hst_stuck")
+    :ok = SymphonyElixir.TicketSignals.record_phase("default", "issue-stuck", "Done")
     table = :symphony_run_store_ticket_events
     on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
     {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
 
-    log = capture_log(fn -> assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, Module.concat(__MODULE__, MissingServer)) end)
+    log =
+      capture_log(fn ->
+        assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, Module.concat(__MODULE__, MissingServer))
+        assert :ok = WorkspaceRemoval.remove(issue, nil, :restart, Module.concat(__MODULE__, MissingServer))
+      end)
 
     {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+    # The ticket's end hands its sandboxes to SandboxRemoval, which says what it could not remove.
+    assert log =~ "The sandbox of issue-stuck on host hst_stuck was not removed run_id=run-1"
+    # Start over removes them itself.
     assert log =~ "Couldn't remove the sandbox of MT-STUCK from its host"
   end
 

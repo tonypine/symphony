@@ -319,7 +319,7 @@ defmodule SymphonyElixir.WorkflowPreview do
           agent_kind: agent_kind,
           repo_key: repo_key,
           run_kind: run_kind
-        ] ++ sample_ledger_opts()
+        ] ++ sample_ledger_opts(agent_kind)
       )
 
     {:ok, prompt}
@@ -330,10 +330,10 @@ defmodule SymphonyElixir.WorkflowPreview do
     error -> {:error, Exception.message(error)}
   end
 
-  defp sample_ledger_opts do
+  defp sample_ledger_opts(agent_kind) do
     if Config.prompt_brief_enabled?() do
       state = sample_ticket_state()
-      [ticket_state: state, ticket_ledger: Brief.build(state, sample_ticket_events())]
+      [ticket_state: state, ticket_ledger: Brief.build(state, sample_ticket_events(), harness: agent_kind)]
     else
       []
     end

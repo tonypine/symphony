@@ -127,6 +127,13 @@ You are working on a Linear ticket `{{ issue.identifier }}`
 {% render "dependency_guardrail", lockfile: "<your-lock-file>" %}
 ```
 
+Where the repo-specific parts name one of Symphony's tools, write it with the
+`tool_name` filter (`` `{{ "run_tests" | tool_name }}` ``), and a family of them with
+`tool_family` (`` `{{ "github_" | tool_family }}` ``): the prompt then prints the name
+the run's own harness calls it by (Claude Code and Codex differ), and a name that is
+no tool of Symphony's fails the render instead of reaching an agent. `docs/playbook.md`
+("Naming a Symphony tool") has the details.
+
 `{% render %}` uses isolated scope, so pass every variable the partial needs
 (`issue`, `lockfile`, …) explicitly. `completion_bar` and `guardrails` are
 designed to be *extended*: render the baseline, then add repo-specific bullets on

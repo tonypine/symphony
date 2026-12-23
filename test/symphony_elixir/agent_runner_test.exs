@@ -800,6 +800,16 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert List.last(code) == %{kind: "say", text: "The code step is done.", at: "2026-11-06T15:10:06.000Z"}
   end
 
+  test "a step's section of the turn's prompt names its tools as the run's harness calls them", ctx do
+    claude = %{code_review_profile() | harness: "claude"}
+    task = start_run(ctx, [], 1, run_profile: claude)
+
+    assert_receive {:turn, 1, 1, prompt}, 5_000
+    assert prompt =~ "This turn is the `code` step"
+    assert prompt =~ ~s(End this step by recording `step.completed` for it with `mcp__symphony__ticket_record` \(payload `step_id: "code"`)
+    Task.shutdown(task, :brutal_kill)
+  end
+
   test "an agent step may fail back to an earlier step, or to one the list lacks, which ends the walk", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
 

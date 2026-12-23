@@ -32,6 +32,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.Questions
+  alias SymphonyElixir.RemoteRuns.SandboxRemoval
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SensitivePath
   alias SymphonyElixir.TicketCreation
@@ -415,14 +416,20 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # own, so the ticket's record takes the target as its phase (`TicketSignals.record_phase/3`) before
   # Linear is asked, and a later read of Linear finds no drift to move back
   # (`SymphonyElixir.TicketObservation`). A move Linear doesn't make puts the record's phase back: the
-  # agent gets the error and the ticket stays where it was.
+  # agent gets the error and the ticket stays where it was. Until Linear answered, the record is marked
+  # not settled in the phase written ahead (`TicketSignals.record_phase_ahead/3`), so nothing reads the
+  # ticket as ended for good; the write that confirms the move or puts the phase back drops the mark.
+  # A move it made into a terminal state ended the ticket, and only then do its sandboxes on hosts and
+  # its saved work go (`SymphonyElixir.RemoteRuns.SandboxRemoval`).
   defp apply_state(repo_key, issue_id, state_id, move, opts) do
     before = TicketSignals.recorded_phase(repo_key, issue_id)
-    :ok = TicketSignals.record_phase(repo_key, issue_id, move.to)
+    :ok = TicketSignals.record_phase_ahead(repo_key, issue_id, move.to)
 
     with {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, response} <- graphql(@update_issue_state_mutation, %{id: linear_id, stateId: state_id}, opts),
          {:ok, result} <- check_mutation_success(response, "issueUpdate") do
+      :ok = TicketSignals.settle_phase(repo_key, issue_id)
+      :ok = SandboxRemoval.after_phase_entered(repo_key, issue_id, move.to)
       record_fix_verdict(repo_key, issue_id, move)
       {:ok, result}
     else

@@ -465,6 +465,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     test "the records are kept in the configured folder, else in the home's" do
       assert AppEnvironment.records_dir(records_dir: "/r") == "/r"
       assert AppEnvironment.records_dir([]) == Application.fetch_env!(:symphony_elixir, :app_environment_records_dir)
+      assert AppEnvironment.default_records_dir() == Path.join(System.user_home!(), ".symphony/app-environments")
     end
   end
 

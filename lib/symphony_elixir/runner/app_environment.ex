@@ -387,7 +387,13 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @spec records_dir(keyword()) :: Path.t()
   def records_dir(options), do: Keyword.get(options, :records_dir) || Application.get_env(:symphony_elixir, :app_environment_records_dir, default_records_dir())
 
-  defp default_records_dir, do: Path.join(System.user_home!(), ".symphony/app-environments")
+  @doc """
+  The records' folder of a machine whose starts follow one another (a sandbox, a CI runner): a start there stops what
+  one that was killed left. The unit tests' configuration names a folder of each test run's own instead, so a check
+  that starts real apps under `mix test` passes this one as `records_dir`.
+  """
+  @spec default_records_dir() :: Path.t()
+  def default_records_dir, do: Path.join(System.user_home!(), ".symphony/app-environments")
 
   @doc """
   Sends `signal` (`-TERM`, `-KILL`, `-0`) to `target` (a pid, or `-<pgid>` for a process group):

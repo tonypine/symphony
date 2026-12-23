@@ -28,7 +28,7 @@ defmodule SymphonyElixir.TicketJourney do
   hands in: nothing changes for it.
   """
 
-  alias SymphonyElixir.{CheckProof, CheckType, PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
+  alias SymphonyElixir.{CheckProof, CheckType, PromptSafety, RunStore, TicketChecks, TicketPlan, ToolNames, Walkthrough}
   alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
@@ -41,11 +41,12 @@ defmodule SymphonyElixir.TicketJourney do
   @qa_proofs ["qa", "design"]
   # What of a check the code step owes a rewrite changes: who proves it, and what it asks.
   # What a coding run does for an open check, by the check's type.
+  # Each tool is named by its marker, which `unproved_message/2` fills for the reader's harness.
   @how_proved [
     {"test",
-     "A `test` check: write the test in this PR, then record it (`linear_record_walkthrough_proofs` with the check's id as `step` " <>
-       "and the test, named `<test file>: <test name>` as `list_tests` names it); it counts once Symphony ran the test's file (a test step of the step list, or " <>
-       "`run_tests`) and the run passed and did not skip the test."},
+     "A `test` check: write the test in this PR, then record it (`{{tool:linear_record_walkthrough_proofs}}` with the check's id as `step` " <>
+       "and the test, named `<test file>: <test name>` as `{{tool:list_tests}}` names it); it counts once Symphony ran the test's file (a test step of the step list, or " <>
+       "`{{tool:run_tests}}`) and the run passed and did not skip the test."},
     {"removed",
      "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
        "text is gone, so remove what the search still finds; you record nothing."}
@@ -58,7 +59,7 @@ defmodule SymphonyElixir.TicketJourney do
   @outdating_types ["run.started", "plan.written", "conductor.instructions", "conductor.steer"]
   # Room left for the section headings and for what escaping untrusted text adds.
   @plan_text_margin 2_000
-  @cut "\n\n[Cut here to fit the prompt. The `ticket_plan` tool reads it whole.]"
+  @cut "\n\n[Cut here to fit the prompt. The tool that reads the ticket's plan gives it whole.]"
 
   @typedoc "A ticket: its issue (a struct or a map with `id` and `description`) or its issue id."
   @type ticket :: map() | String.t() | nil
@@ -623,11 +624,13 @@ defmodule SymphonyElixir.TicketJourney do
   @doc """
   Why a ticket with the `unproved/1` checks `checks` is not handed off, naming each and what proves
   it. A check whose proof Symphony found not to hold (`unproved`, from
-  `SymphonyElixir.CheckProof.unproved/3`, or `reopened`) says why.
+  `SymphonyElixir.CheckProof.unproved/3`, or `reopened`) says why. The tools it names read as
+  `harness`'s agent calls them (`SymphonyElixir.ToolNames`): the harness of the run that reads it
+  in its prompt, nil for a text kept on the ticket, which a person and a run of any harness read.
   """
-  @spec unproved_message([TicketChecks.check()]) :: String.t()
-  def unproved_message(checks) do
-    how = for {type, text} <- @how_proved, Enum.any?(checks, &(CheckType.of(&1) == type)), do: text
+  @spec unproved_message([TicketChecks.check()], ToolNames.harness()) :: String.t()
+  def unproved_message(checks, harness) do
+    how = for {type, text} <- @how_proved, Enum.any?(checks, &(CheckType.of(&1) == type)), do: ToolNames.fill_markers!(text, harness)
 
     """
     The plan has #{length(checks)} open check(s) that the coding work proves, so the ticket is not handed off yet:

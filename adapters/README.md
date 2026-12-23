@@ -302,5 +302,7 @@ emulator's (`wm density` over 160), which `lib/layout_px.mjs` converts with.
 
 - CI: add a job `ui adapters (<platform>: <tool>)` to `.github/workflows/ui-adapters-ci.yml`, filtered
   on the adapter's folder, the protocol and the conformance suite. The `ui-adapters-ci` gate counts it.
+  It tests the adapter alone, on its fixture app: a product's places are the product's own check (the Mac
+  app's run in `macos-checks.yml`).
 - Build: `scripts/build-adapter.sh <name> <platform>` packs the folder, its packages installed, per
   tree hash. The release workflow publishes it as `ghcr.io/tonypine/symphony-ui-adapter-<name>:<tree>`.

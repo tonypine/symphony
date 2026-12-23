@@ -329,7 +329,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert {%{"error" => %{"code" => "invalid_params", "detail" => unknown}}, false, state} = call!(state, "ui_open", %{"place" => "cart"})
       assert unknown =~ ~s("cart" is not a place of Web) and unknown =~ "`home`" and unknown =~ "Nothing was opened."
       assert {%{"error" => %{"detail" => both}}, false, state} = call!(state, "ui_open", %{"place" => "home", "route" => "/"})
-      assert both =~ "ui_open takes `place` with `params` alone, not `route`"
+      assert both =~ "{{tool:ui_open}} takes `place` with `params` alone, not `route`"
       assert {%{"error" => %{"detail" => param}}, false, _state} = call!(state, "ui_open", %{"place" => "home", "params" => %{"id" => "1"}})
       assert param =~ "id"
       assert opens.() == before
@@ -546,7 +546,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_fake, state} = started(context, web("Web", catalog: %Catalog{kind: :storybook}))
     {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     {%{"error" => %{"code" => "app_running", "detail" => detail}}, false, _state} = call!(state, "ui_start_app")
-    assert detail == "Web is running with a catalog entry opened in it since its launch: stop it with ui_stop_app, then start it"
+    assert detail == "Web is running with a catalog entry opened in it since its launch: stop it with {{tool:ui_stop_app}}, then start it"
   end
 
   describe "each product's appearance, on the one desktop they share," do
@@ -671,7 +671,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       assert refusal!(state, %{"window" => nil}) ==
                "`window` is missing: whoever opens the app says at what size, and there is no default. Nothing was started. #{sizes} " <>
-                 ~s|For example ui_start_app {"product":"app","window":"minimum"}.|
+                 ~s|For example {{tool:ui_start_app}} {"product":"app","window":"minimum"}.|
 
       assert refusal!(state, %{"window" => "huge"}) =~ "`window` is \"huge\", which is not a size app declares. Nothing was started. #{sizes}"
 
@@ -734,7 +734,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       phone = %Product{name: "phone", kind: :client, platform: :android, ui: ui}
       fake = fixture(context)
       detail = refusal!(new_state(context, [phone], %{}), %{"window" => "minimum"})
-      assert detail == "phone has no window of its own to size, so it takes no `window`. Nothing was started. For example ui_start_app {\"product\":\"phone\"}."
+      assert detail == "phone has no window of its own to size, so it takes no `window`. Nothing was started. For example {{tool:ui_start_app}} {\"product\":\"phone\"}."
       {started, true, _state} = call!(new_state(context, [phone], %{"phone" => fake}), "ui_start_app")
       refute Map.has_key?(started, "window")
       refute "resize" in methods(fake)
@@ -816,16 +816,16 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     target = %{"test_id" => "items"}
 
     for {arguments, why} <- [
-          {%{"target" => target, "edge" => "bottom"}, "ui_scroll takes no `edge`."},
-          {%{"target" => target}, "ui_scroll was not told how far to scroll."},
-          {%{"target" => target, "lines" => 3, "to" => "top"}, "ui_scroll takes one way to scroll a call, and was given 2."},
+          {%{"target" => target, "edge" => "bottom"}, "{{tool:ui_scroll}} takes no `edge`."},
+          {%{"target" => target}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{"target" => target, "lines" => 3, "to" => "top"}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
-          {%{"target" => target, "reveal" => "1:save"}, "ui_scroll takes no `target` with `reveal`"},
+          {%{"target" => target, "reveal" => "1:save"}, "{{tool:ui_scroll}} takes no `target` with `reveal`"},
           {%{"lines" => 3}, "`target` is missing: it is where to scroll."}
         ] do
       assert {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_scroll", arguments)
       assert String.starts_with?(detail, why), detail
-      assert detail =~ ~s(For example ui_scroll {"target":{"test_id":"items"},"lines":5})
+      assert detail =~ ~s(For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5})
     end
 
     refute "scroll" in methods(fake)
@@ -951,7 +951,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {%{"installed" => "next", "window" => ^size}, true, state} = call!(state, "ui_install", %{"build" => "next"})
 
     assert {%{"error" => %{"code" => "app_crashed", "detail" => detail}}, false, state} = call!(state, "ui_install", %{"build" => "next"})
-    assert detail == "next is installed, and App is not running: the app is no longer running. ui_app_status gives its crash reports, ui_relaunch starts it."
+    assert detail == "next is installed, and App is not running: the app is no longer running. {{tool:ui_app_status}} gives its crash reports, {{tool:ui_relaunch}} starts it."
 
     assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(state, "ui_install", %{"build" => "next"})
     assert detail == "next is installed, and then: no answer"
@@ -1692,12 +1692,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_look", arguments)
       assert detail =~ problem
       for choice <- ["`window`: the app as a user sees it", "`crop`: one detail", "`screen`: everything on the screen"], do: assert(detail =~ choice)
-      assert detail =~ ~s(For example ui_look {"target":"window"})
+      assert detail =~ ~s(For example {{tool:ui_look}} {"target":"window"})
     end
 
     {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "items"}, "y" => 40, "look" => true})
     assert detail =~ "`look` is true, which is not what a picture can show. No picture was taken and nothing was done."
-    assert detail =~ ~s(ui_scroll {"look":"window","target":{"test_id":"items"},"y":40})
+    assert detail =~ ~s(For example {{tool:ui_scroll}} {"look":"window","target":{"test_id":"items"},"y":40})
     {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_key", %{"key" => "Tab", "crop" => region})
     assert detail =~ "`look` is missing"
     assert methods(fake) == before, "nothing reached the adapter"
@@ -1713,19 +1713,19 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     before = methods(fake)
 
     for {arguments, problem} <- [
-          {%{"seconds" => "10", "page" => "overview"}, "ui_wait_for takes no `page`, `seconds`."},
-          {%{"timeout_ms" => 100}, "ui_wait_for was not told which element."},
-          {%{"test_id" => "", "within" => "1:items"}, "ui_wait_for was not told which element."},
+          {%{"seconds" => "10", "page" => "overview"}, "{{tool:ui_wait_for}} takes no `page`, `seconds`."},
+          {%{"timeout_ms" => 100}, "{{tool:ui_wait_for}} was not told which element."},
+          {%{"test_id" => "", "within" => "1:items"}, "{{tool:ui_wait_for}} was not told which element."},
           {%{"test_id" => "save", "state" => "loaded"}, ~s(`state` is "loaded", not one of enabled)}
         ] do
       {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", arguments)
       assert detail =~ problem
       assert detail =~ "at least one of `role`, `name`, `test_id` and `text`" and detail =~ "never for a time to pass"
-      assert detail =~ ~s(For example ui_wait_for {"test_id":"save","state":"enabled"})
+      assert detail =~ ~s(For example {{tool:ui_wait_for}} {"test_id":"save","state":"enabled"})
     end
 
     {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_find", %{"within" => "1:items"})
-    assert detail =~ "ui_find was not told which element." and detail =~ ~s(ui_find {"test_id":"save"})
+    assert detail =~ "{{tool:ui_find}} was not told which element." and detail =~ ~s({{tool:ui_find}} {"test_id":"save"})
     assert methods(fake) == before
   end
 
@@ -1959,13 +1959,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   test "a tool that raises or exits answers a failed call, and the pass goes on", context do
     state = new_state(context, [web("Web")], %{"Web" => fixture(context)})
     {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, state} = call!(state, "ui_start_app", %{"product" => %{}})
-    assert detail =~ "ui_start_app failed: "
+    assert detail =~ "{{tool:ui_start_app}} failed: "
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
 
     {%{"elements" => [_save]}, true, _state} = call!(state, "ui_find", %{"test_id" => "save"})
 
     exiting = %{state | sessions: %{}, primary: nil, current: nil, open_session: fn _product -> exit(:relay_gone) end}
-    {%{"error" => %{"code" => "tool_failed", "detail" => "ui_start_app failed: " <> reason}}, false, _state} = call!(exiting, "ui_start_app")
+    {%{"error" => %{"code" => "tool_failed", "detail" => "{{tool:ui_start_app}} failed: " <> reason}}, false, _state} = call!(exiting, "ui_start_app")
     assert reason =~ "relay_gone"
   end
 

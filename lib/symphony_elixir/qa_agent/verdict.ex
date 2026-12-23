@@ -79,7 +79,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   @evidence_schema %{
     "type" => "array",
     "items" => %{"type" => "string"},
-    "description" => "linear_attach_file URLs or {{evidence_folder}}/ paths."
+    "description" => "{{tool:linear_attach_file}} URLs or {{evidence_folder}}/ paths."
   }
 
   @finding_schema %{
@@ -254,14 +254,18 @@ defmodule SymphonyElixir.QaAgent.Verdict do
 
   defp read(_decoded, _origin), do: {:error, :not_a_json_object}
 
-  @doc "What was wrong with a verdict, in a sentence the agent can act on."
+  @doc """
+  What was wrong with a verdict, in a sentence the agent can act on. A tool it tells the agent to
+  call is named by its marker, which the tool's answer fills as the agent's harness calls it
+  (`SymphonyElixir.ToolNames`).
+  """
   @spec describe_error(term()) :: String.t()
   def describe_error(:empty_response), do: "the answer was empty."
 
   def describe_error({:open_items, ids}),
-    do: "the run's items #{Enum.join(ids, ", ")} are still open. Read them with ticket_items, answer each with ticket_record `item.answered`, then record the verdict again."
+    do: "the run's items #{Enum.join(ids, ", ")} are still open. Read them with {{tool:ticket_items}}, answer each with {{tool:ticket_record}} `item.answered`, then record the verdict again."
 
-  def describe_error(:no_verdict_object), do: "the answer had no #{@tool_name} call and no JSON verdict object."
+  def describe_error(:no_verdict_object), do: "the answer had no verdict tool call and no JSON verdict object."
   def describe_error(:not_a_json_object), do: "the verdict must be a JSON object."
   def describe_error(:invalid_verdict), do: "`verdict` must be one of pass, fail or blocked."
   def describe_error(:invalid_steps), do: "each step must be an object with a non-empty `name` and a `status` of pass, fail, blocked, skipped or unprovable."

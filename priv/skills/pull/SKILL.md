@@ -12,8 +12,8 @@ description:
 ## Workflow
 
 1. Verify git status is clean or commit/stash changes before merging.
-2. Under Symphony, sync with the `github_sync_base` tool (no arguments; Claude
-   sees it as `mcp__symphony__github_sync_base`). It runs outside the agent
+2. Under Symphony, sync with the `{{tool:github_sync_base}}` tool (no
+   arguments), which merges the base branch in. It runs outside the agent
    sandbox, so it can merge base-branch changes to write-protected files such
    as `.agents/skills` or `WORKFLOW.md`, which a `git merge` in the sandbox cannot.
    It fetches `origin`, fast-forwards to the branch's remote copy when that is

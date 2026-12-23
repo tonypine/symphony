@@ -195,10 +195,14 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
 
   def from_map(_decoded, _opts), do: {:error, :not_a_json_object}
 
-  @doc "What was wrong with a verdict, in a sentence the model can act on."
+  @doc """
+  What was wrong with a verdict, in a sentence the model can act on. A tool it names is named by
+  its marker, which the tool's answer and the reviewer's repair prompt fill as the reviewer's
+  harness calls it (`SymphonyElixir.ToolNames`).
+  """
   @spec describe_error(term()) :: String.t()
   def describe_error(:empty_response), do: "the reply was empty."
-  def describe_error(:no_json_object), do: "the reply had no review_verdict call and no JSON object."
+  def describe_error(:no_json_object), do: "the reply had no {{tool:review_verdict}} call and no JSON object."
   def describe_error(:not_a_json_object), do: "the verdict must be a JSON object."
   def describe_error({:invalid_json, %Jason.DecodeError{} = error}), do: "the JSON object did not parse (#{Exception.message(error)})."
   def describe_error(:invalid_verdict), do: "`verdict` must be one of approve, request_changes or block."
@@ -234,7 +238,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   def describe_error({:open_items, ids}),
     do:
       "the review's items #{Enum.join(ids, ", ")} #{if length(ids) == 1, do: "is", else: "are"} still open. " <>
-        "Read them with ticket_items, answer each with ticket_record `item.answered` (the answer and its evidence), then record the verdict again."
+        "Read them with {{tool:ticket_items}}, answer each with {{tool:ticket_record}} `item.answered` (the answer and its evidence), then record the verdict again."
 
   def describe_error({:invalid_trace, why}), do: "`trace` could not be read: #{why}."
   def describe_error(:missing_trace), do: "approve needs the `trace` of the path the change lives on."

@@ -58,7 +58,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
     id: "qa_pass",
     title: "QA pass",
     mode: "delegated",
-    prompt: "Verify the change through the ui_* tools as the pass's prompt says, then record the verdict with qa_verdict."
+    prompt: "Verify the change as the pass's prompt says, then record the verdict."
   }
 
   @enforce_keys [:run_id, :subject, :ticket, :repo, :kind, :manifest, :steps, :limits, :image, :runner_tree]

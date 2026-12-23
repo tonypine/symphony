@@ -66,6 +66,36 @@ defmodule SymphonyElixir.Infrastructure.CommandStreamTest do
     assert again > id
   end
 
+  test "a run's removal waits for its ack, is acked, or is one the stream does not hold", %{server: server} do
+    assert CommandStream.removal("hst_1", "run-1", server) == :lost
+
+    {:ok, _stop} = CommandStream.send("hst_1", %{type: "run.stop", run_id: "run-1"}, server)
+    {:ok, remove} = CommandStream.send("hst_1", %{type: "run.remove", run_id: "run-1"}, server)
+    assert CommandStream.removal("hst_1", "run-1", server) == :pending
+    # Another run's, and another host's, are their own.
+    assert CommandStream.removal("hst_1", "run-2", server) == :lost
+    assert CommandStream.removal("hst_2", "run-1", server) == :lost
+
+    assert {:ok, %{type: "run.remove"}} = CommandStream.ack("hst_1", remove, server)
+    assert CommandStream.removal("hst_1", "run-1", server) == {:acked, nil}
+
+    # The first report that lists its sandbox since the ack is kept; a later one changes nothing.
+    assert CommandStream.removal_listed("hst_1", "run-1", ~U[2026-12-22 10:00:00Z], server) == :ok
+    assert CommandStream.removal_listed("hst_1", "run-1", ~U[2026-12-22 10:00:30Z], server) == :ok
+    assert CommandStream.removal("hst_1", "run-1", server) == {:acked, ~U[2026-12-22 10:00:00Z]}
+    # A removal nobody acked, and one the stream does not hold, note nothing.
+    assert CommandStream.removal_listed("hst_1", "run-2", ~U[2026-12-22 10:00:00Z], server) == :ok
+    assert CommandStream.removal("hst_1", "run-2", server) == :lost
+
+    # Sent again, it waits again.
+    {:ok, _again} = CommandStream.send("hst_1", %{type: "run.remove", run_id: "run-1"}, server)
+    assert CommandStream.removal("hst_1", "run-1", server) == :pending
+    # Acked again, it was listed by no report since that ack.
+    {:ok, [_stop, %{id: again}]} = CommandStream.connect("hst_1", nil, server)
+    {:ok, _command} = CommandStream.ack("hst_1", again, server)
+    assert CommandStream.removal("hst_1", "run-1", server) == {:acked, nil}
+  end
+
   test "a command of another type or without a run is refused", %{server: server} do
     for command <- [%{type: "run.dance", run_id: "run-1"}, %{type: "run.start"}, %{type: "run.start", run_id: ""}, %{run_id: "run-1"}, "run.start"] do
       assert {:error, :invalid_command} = CommandStream.send("hst_1", command, server)

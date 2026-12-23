@@ -453,7 +453,7 @@ defmodule SymphonyElixir.QuestionsTest do
                RunStore.list_ticket_events(@issue_id, types: ["question.withdrawn"])
 
       # The prompt brief lists it as withdrawn, never as open.
-      assert {:ok, %{text: brief}} = Brief.render(@issue_id)
+      assert {:ok, %{text: brief}} = Brief.render(@issue_id, harness: nil)
       assert brief =~ "Withdrawn"
       refute brief =~ "Open: it waits"
 

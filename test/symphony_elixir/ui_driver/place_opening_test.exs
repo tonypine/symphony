@@ -253,7 +253,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     end
 
     test "say when the name is a place's, or its proof's" do
-      assert NearestNames.describe(%{"name" => "Ticket"}, nil, @places) == ~s(It names the place `ticket`: open it with ui_open {"params":{"id":"7"},"place":"ticket"}.)
+      assert NearestNames.describe(%{"name" => "Ticket"}, nil, @places) == ~s(It names the place `ticket`: open it with {{tool:ui_open}} {"params":{"id":"7"},"place":"ticket"}.)
       assert NearestNames.describe(%{"test_id" => "home"}, @tree, @places) =~ ~s(No name on the screen is like it. It names the place `home`)
       assert NearestNames.describe(%{"name" => "save"}, @tree, @places) =~ "Nearest on the screen: {"
     end
