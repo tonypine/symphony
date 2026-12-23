@@ -4741,7 +4741,9 @@ or with a running build that has no sha, it is released at `Done`).
    block report's dependency does:
    "Blocked by MT-1", `waits_on: {ticket: "MT-1"}`, naming the first dependency whose issue is not
    `Done`, else the first `released` one, whose cause says it waits for a Symphony update that
-   includes it.
+   includes it. Its situation says so only while it is true: once every issue it depends on is `Done`
+   (and none is a `released` one) it reads what holds it now, a slot say, before any pass goes by it
+   again; an issue that ended reads its end, whatever it depended on.
 4. Symphony writes its own order as stored dependencies (`done`), never as a tracker blocker link:
    a split's sub-issue that waits `after` siblings depends on each (it is created in `Todo` with
    those dependencies stored in the same transaction as its record); a sub-issue a run files to do
