@@ -111,6 +111,36 @@ func TestALaunchEndsOnceLaunchdHasStartedTheJob(t *testing.T) {
 	}
 }
 
+// What macOS asks over the screen and nobody answered is taken down before a job starts, unless another runner's job is
+// there: one that ended is not.
+func TestALaunchTakesDownWhatAnEarlierJobLeftMacOSAsking(t *testing.T) {
+	for _, test := range []struct{ name, services, ended string }{
+		{"no other job", "\t     410      - \tcom.apple.Finder\n", "-x -U 502 UserNotificationCenter\n"},
+		{"an ended job", "\t       0      0 \t" + jobLabel + "rnr_1\n", "-x -U 502 UserNotificationCenter\n"},
+		{"another job runs", "\t     813      - \t" + jobLabel + "rnr_1\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			folder := t.TempDir()
+			launchctl, pkill, ended := filepath.Join(folder, "launchctl"), filepath.Join(folder, "pkill"), filepath.Join(folder, "ended")
+			for path, script := range map[string]string{
+				launchctl: "[ \"$*\" = 'print gui/502' ] || exit 64\nprintf '" + test.services + "'\n",
+				// No question on the screen: the program that shows them does not run, and pkill fails.
+				pkill: "echo \"$*\" > '" + ended + "'\nexit 1\n",
+			} {
+				if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if said, err := exec.Command("/bin/sh", "-c", questionsFunction+`set -eu; questions "$1" "$2" 502`, "questions", launchctl, pkill).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, said)
+			}
+			if got, _ := os.ReadFile(ended); string(got) != test.ended {
+				t.Fatalf("ended %q, not %q", got, test.ended)
+			}
+		})
+	}
+}
+
 // A runner's job, run by a real shell, reads and deletes its configuration, keeps its own files the user's alone, and gives the
 // job the file mode GitHub's own runners give: a folder a job makes for another user is one that user can enter.
 func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
@@ -153,5 +183,16 @@ func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(runner, "configuration")); !os.IsNotExist(err) {
 		t.Errorf("the configuration is still there: %v", err)
+	}
+}
+
+// Two jobs of one VM that install the same tool at the same time each have a folder of their own for it, kept on the
+// cache disk for the slot's next job, in the job VM after this one too.
+func TestEachSlotInstallsItsToolsInItsOwnFolderOfTheCacheDisk(t *testing.T) {
+	one, two, later := jobEnvironment("rnr_1", 1), jobEnvironment("rnr_2", 2), jobEnvironment("rnr_3", 1)
+	for _, tools := range []string{"MISE_DATA_DIR", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY", "SYMPHONY_CI_WORK"} {
+		if !strings.HasPrefix(one[tools], CacheVolume+"/") || one[tools] == two[tools] || one[tools] != later[tools] {
+			t.Fatalf("%s: slot 1 %q, then %q; slot 2 %q", tools, one[tools], later[tools], two[tools])
+		}
 	}
 }

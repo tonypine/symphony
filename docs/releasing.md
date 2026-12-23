@@ -180,12 +180,10 @@ and builds nothing itself. It signs, smoke-tests the signed app, packages and pu
 
 ## Which Macs the jobs run on
 
-Every Mac job takes its runner's labels from a repository variable, a JSON list: `MACOS_RUNNER`, and `MACOS_HOST_RUNNER`
-for the macOS end-to-end test, which installs a host agent of its own with `sudo` and so needs a Mac where nothing else
-runs. With the variable unset, and in a pull request from a fork, which gets no variables, the labels are
-`["self-hosted","macOS","tahoe"]`. `MACOS_RUNNER` set to `["self-hosted","symphony-macos"]` sends the others to the Macs whose
-GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in a slot of its
-repository's job VM. The jobs of one repository are not kept apart there: they run as one administrator user, so a release job,
+Every Mac job, the macOS end-to-end test among them, asks for `["self-hosted","symphony-macos"]`: a Mac whose GitHub jobs
+Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), in a slot of the repository's job VM.
+The repository variable `MACOS_RUNNER`, a JSON list of labels, sends them to other runners while it is set: the way to release
+a fix when the Symphony that is installed can't run its own jobs. A pull request from a fork gets no variables. The jobs of one repository are not kept apart there: they run as one administrator user, so a release job,
 which holds the signing secrets, would run in the same job VM as the repository's other jobs, and they can read what it has.
 A fork's code is kept off those Macs by GitHub's approval for outside contributors: Symphony starts no runner for a repository
 whose settings let their workflows run without a person's approval, and a job a person approved on GitHub runs as the

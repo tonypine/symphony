@@ -1,5 +1,5 @@
 #!/bin/sh
-# The macos-e2e job (.github/workflows/macos-e2e.yml), inside ci-macos:
+# The macos-e2e job (.github/workflows/macos-e2e.yml), inside the repository's job VM:
 #
 #   scripts/ci/macos-e2e.sh <work dir>             the run
 #   scripts/ci/macos-e2e.sh --teardown <work dir>  stops and removes what the run installed
@@ -460,7 +460,8 @@ BUILD
   left="$(pgrep -U "$desktop_user" -lf "$pass_own" || true)"
   [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
   log "stage passed: the UI session's pass left nothing"
-  [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \
+  # -a: the runner this job runs under counts, which pgrep leaves out as its own ancestor.
+  [ "$(id -un)" != "$desktop_user" ] || pgrep -a -U "$desktop_user" -f Runner.Listener >/dev/null \
     || fail "the desktop user's GitHub runner (Runner.Listener) did not outlive the UI session's pass"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {

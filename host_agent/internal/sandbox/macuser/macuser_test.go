@@ -134,7 +134,10 @@ dseditgroup)
   esac
   exit 0 ;;
 stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
-pkill) exit 1 ;;
+pkill)
+  # A question of macOS's goes with the program that shows it, but one that stays asked.
+  case "$*" in *UserNotificationCenter) [ -f "$state/question-stays" ] || rm -f "$state/screen-fails" "$state/screen-says"; exit 0 ;; esac
+  exit 1 ;;
 # The port's holder: <root>/s/lsof and <root>/s/ps say it; none listens without them.
 lsof) [ -f "$state/lsof-fails" ] && exit 2; cat "$state/lsof" 2> /dev/null || exit 1; exit 0 ;;
 ps)

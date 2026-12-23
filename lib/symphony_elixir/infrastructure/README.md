@@ -788,6 +788,8 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   starter's SHA-256 among it, so a new agent build or a change of any of them makes another, and the older ones are deleted.
   Its making counts a running job VM toward macOS's two VMs. While it is made, or its making failed, a start into the job VM
   that is there goes on.
+  A job that starts while no other runs there finds nothing an earlier one left: neither its processes nor a question macOS
+  still asks over the screen (`launchScript`).
 - A job VM runs behind softnet's fence: it reaches the internet and the Mac's DNS and DHCP, and not the Mac, so no port the Mac
   serves, Symphony's and the host VMs' among them. At every start, before any runner, the agent checks it from inside: the jobs'
   user reaches github.com on port 443, neither that user nor root reaches the Mac at the VM's gateway, and that user reaches it
@@ -804,7 +806,8 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   runs, in the lowest free slot. A start ends once launchd has started that job, which it holds back for some seconds after the
   login. A job's files get the mode they get on GitHub's runners (umask 022). A start waits for a removal of the same VM that goes on, or for that of a runner that ended,
   and takes the slot it frees; it is refused only when it asks for more runners than slots. A job gets `SYMPHONY_RUNNER_SLOT`,
-  `SYMPHONY_CI_CACHE` and `SYMPHONY_CI_WORK` (its slot's work area), on the repository's cache disk: a raw image on the Mac
+  `SYMPHONY_CI_CACHE`, `SYMPHONY_CI_WORK` (its slot's work area), `RUNNER_TOOL_CACHE` and `MISE_DATA_DIR` (its slot's own, so two
+  jobs never install a tool in one folder), on the repository's cache disk: a raw image on the Mac
   (`job-caches/<repository>.img`, 80 GB, formatted on the Mac), mounted at `/Volumes/SymphonyCache` and kept when the VM goes,
   with GitHub's tool cache. `scripts/ci/build-store.sh` keeps its work area by the slot there. A slot's copy of GitHub's
   program is fresh for each job, and the desktop user's processes that still carry the slot's mark (`SYMPHONY_RUNNER_SLOT`)

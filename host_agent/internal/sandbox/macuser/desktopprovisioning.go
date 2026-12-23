@@ -56,8 +56,8 @@ import (
 //   - the desktop user's approval of screenshots over SSH (`symphony host screenshot`), so none raises a
 //     prompt over the desktop;
 //   - a plain dark grey wallpaper, so a picture of the screen holds the app and nothing else;
-//   - no private network counted as a local one, so no program raises macOS's "find devices on local networks" prompt
-//     over the desktop (macOS reads it at its start);
+//   - no private network counted as a local one, so a program that connects to one raises no "find devices on local
+//     networks" prompt over the desktop (macOS reads it at its start);
 //   - the desktop user's pf anchor, which lets its TCP and UDP out only on the loopback (the egress
 //     proxy's), loaded now and by a LaunchDaemon at every boot;
 //   - last, GrantsFile with the grants given, which the agent offers as capabilities (grants).
@@ -920,8 +920,10 @@ const localNetworkDomain = "com.apple.network.local-network"
 
 var (
 	localNetworkKeys = []string{"AllowedEthernetLocalNetworkAddresses", "AllowedWiFiLocalNetworkAddresses"}
-	// privateNetworks are the private, link-local and multicast ranges: what a VM's own network can be.
-	privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "fc00::/7", "fe80::/10", "ff00::/8"}
+	// privateNetworks are the private and link-local ranges: what a VM's own network can be. macOS refuses the ranges
+	// 224.0.0.0/4 and fc00::/7 here, and still asks when a program sends to many machines at once or looks up a name on
+	// the network itself.
+	privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "ff00::/8"}
 )
 
 // ensureNoLocalNetworkPrompt has macOS count no private network as a local one. A program of the desktop user's that

@@ -83,6 +83,26 @@ func TestACoveredDesktopRefusesTheJob(t *testing.T) {
 	}
 }
 
+// A question macOS still asks over the desktop, which an earlier job left and nobody answers, is taken down
+// before the job; one that stays refuses it.
+func TestAQuestionLeftOverTheDesktopIsTakenDownBeforeTheJob(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "screen-fails", "5")
+	f.write(t, "screen-says", "macOS asks a question over the desktop\n")
+
+	logged := openTheDesktop(t, f)
+
+	if !strings.Contains(f.read(t, "argv"), "pkill -x -U 502 UserNotificationCenter\n") || !strings.Contains(logged, "a question macOS asked over the desktop was taken down") {
+		t.Fatalf("logged %q after\n%s", logged, f.read(t, "argv"))
+	}
+
+	f.write(t, "screen-fails", "5")
+	f.write(t, "question-stays", "")
+	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "the desktop is covered by a question") {
+		t.Fatalf("a job under a question that stays: %v", err)
+	}
+}
+
 func TestAScreenNoDesktopUserIsAtIsLeft(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "console", "admin\n")

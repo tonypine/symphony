@@ -3,4 +3,9 @@ set -eu
 [ -s "$TUNNEL_TOKEN_FILE" ] || { echo "no tunnel token"; exit 1; }
 [ "$1" = tunnel ] || { echo "not asked to run a tunnel: $*"; exit 1; }
 echo "stand-in connector up"
-exec nc -lk -p 8080 -e /app/pass
+# Told to stop (TERM), it takes no new connection and ends once those it has are answered, as the real one does within
+# the grace Symphony gives it: a connector that is replaced drops no request it had taken.
+nc -lk -p 8080 -e /app/pass &
+listener=$!
+trap 'kill "$listener" 2> /dev/null; while pgrep -f /app/pass$ > /dev/null; do sleep 0.1; done; exit 0' TERM
+wait "$listener"

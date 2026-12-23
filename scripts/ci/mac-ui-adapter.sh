@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.."
 
 check() {
   version=$(node -p 'require("./adapters/macos-appium/package.json").dependencies["appium-mac2-driver"]')
-  provision="run scripts/qa-vm/provision.sh --appium-mac2 admin@<ci-macos> from the Symphony Mac"
+  provision="a job VM has it from its Mac's job copy (symphony-agent provision-desktop); on another Mac run scripts/qa-vm/provision.sh --appium-mac2 <user>@<vm>"
   if ! ls "/opt/symphony/wda-mac/$version"/Build/Products/*.xctestrun > /dev/null 2>&1; then
     echo "::error::WebDriverAgentMac $version is not built at /opt/symphony/wda-mac/$version: $provision"
     exit 1

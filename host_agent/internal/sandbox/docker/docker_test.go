@@ -19,6 +19,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // fakeDocker is a `docker` on PATH that keeps every command line in $FAKE_DOCKER_STATE/argv and
@@ -301,8 +302,11 @@ func (f fixture) linesStarting(t *testing.T, prefix string) []string {
 // run image's Node each adapter's launch makes first.
 func (f fixture) sandboxScripts(t *testing.T) []string {
 	t.Helper()
+	launched := strings.Join(f.linesStarting(t, "exec -i -u runner -w "), "\n")
 	return slices.DeleteFunc(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c "), func(line string) bool {
-		return strings.Contains(line, " node-bin ")
+		// The end of a session of the test before this one, which finds docker where this one put it.
+		_, mark, isEnd := strings.Cut(line, " stop "+uisession.SessionMark+"=")
+		return strings.Contains(line, " node-bin ") || (isEnd && !strings.Contains(launched, " "+mark+" "))
 	})
 }
 

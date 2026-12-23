@@ -1,6 +1,6 @@
 name: macos-e2e
 
-# The macOS end-to-end test, on our own runners in the ci-macos tart VM: ci-macos itself is the
+# The macOS end-to-end test, in the repository's job VM (macos-checks.yml): the VM itself is the
 # host (no nested VM). The tree's host agent is installed as a launchd daemon and enrolled against a
 # headless Symphony (bin/symphony, no Mac app) beside it; a ticket's coding run is dispatched to it,
 # the real runner and the real Claude Code run in the sandbox, and only the model is faked
@@ -23,9 +23,8 @@ name: macos-e2e
 # going out with the next one untested. On a tag, by hand (here or on release.yml), and when what
 # changed cannot be read, it runs.
 #
-# One at a time across the whole repository: ci-macos has two runners, and two host agents cannot
-# share a machine. The runner user needs sudo without a password: scripts/ci/macos-e2e-setup.sh,
-# run from the Mac that holds the VM, makes sure of it through tart exec.
+# One at a time across the whole repository: the job VM runs several jobs at once, and two host agents cannot
+# share a machine. The job's user has sudo without a password there, as on GitHub's own Mac runners.
 on:
   workflow_call:
   workflow_dispatch:
@@ -74,7 +73,7 @@ jobs:
     name: macos end-to-end test
     needs: changes
     if: ${{ needs.changes.outputs.reached == 'true' }}
-    runs-on: ${{ fromJSON(vars.MACOS_HOST_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     timeout-minutes: 100
     # One at a time across the whole repository (see the top), the others in line: `queue: max`, since
     # by default a job that comes to wait cancels the one already waiting, and a run by hand would
@@ -90,7 +89,7 @@ jobs:
           fetch-depth: 0
 
       # Erlang, Elixir and Go from mise.toml, for the release, the runner and the host agent the job
-      # builds. ci-macos keeps mise's installs between jobs, so no cache.
+      # builds. No cache: a restored one could swap files under another job of the VM.
       - name: Set up mise tools
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
@@ -100,7 +99,7 @@ jobs:
       - name: Sudo without a password
         run: |
           sudo -n true 2>/dev/null || {
-            echo "::error::The runner user needs sudo without a password: run scripts/ci/macos-e2e-setup.sh on the Mac that holds ci-macos."
+            echo "::error::The job's user needs sudo without a password, which a job VM gives it: this runner is no job VM's."
             exit 1
           }
 

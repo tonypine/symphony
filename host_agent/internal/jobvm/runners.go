@@ -121,15 +121,18 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 const jobMark = "SYMPHONY_JOB"
 
 // jobEnvironment is what runner id's job runs with in slot: the desktop user's, its marks, and its slot's places on the
-// cache disk.
+// cache disk. The tools a job installs, GitHub's set-up actions' and mise's, are a slot's own: two jobs that install one at
+// the same time in one folder find each other's half unpacked, which jobs on GitHub's runners never do.
 func jobEnvironment(id string, slot int) map[string]string {
+	ofSlot := func(folder string) string { return CacheVolume + "/" + folder + "-slot-" + strconv.Itoa(slot) }
 	return map[string]string{
 		jobMark: id, "HOME": "/Users/" + DesktopUser, "USER": DesktopUser, "LOGNAME": DesktopUser, "SHELL": "/bin/zsh", "LANG": "en_US.UTF-8",
 		"PATH":                 "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		"SYMPHONY_RUNNER_SLOT": strconv.Itoa(slot),
 		"SYMPHONY_CI_CACHE":    CacheVolume + "/ci-cache",
-		"SYMPHONY_CI_WORK":     CacheVolume + "/work-slot-" + strconv.Itoa(slot),
-		"RUNNER_TOOL_CACHE":    CacheVolume + "/tools", "AGENT_TOOLSDIRECTORY": CacheVolume + "/tools",
+		"SYMPHONY_CI_WORK":     ofSlot("work"),
+		"RUNNER_TOOL_CACHE":    ofSlot("tools"), "AGENT_TOOLSDIRECTORY": ofSlot("tools"),
+		"MISE_DATA_DIR": ofSlot("mise"),
 	}
 }
 
@@ -167,14 +170,26 @@ const startedFunction = `started() {
 }
 `
 
-// launchScript is run as root in the VM: it ends what an earlier job left in slot $5, writes runner $4's folder, its
+// questionsFunction takes down what macOS asks over the desktop of user $3 (a program's first look on the local network, a
+// permission), which nobody is there to answer and which would cover the next job's windows, by ending the program that
+// shows it ($2 is pkill): macOS takes it for no answer. With another runner's job there ($1 is launchctl) it is left, for
+// that job may be the one to answer it.
+const questionsFunction = `questions() {
+  if ! "$1" print "gui/$3" | /usr/bin/awk '$1 > 0 && index($3, "` + jobLabel + `") == 1 { found = 1 } END { exit !found }'; then
+    "$2" -x -U "$3" UserNotificationCenter || true
+  fi
+}
+`
+
+// launchScript is run as root in the VM: it ends what an earlier job left in slot $5 and on the screen, writes runner $4's folder, its
 // configuration from standard input (the user's alone), its slot, its launchd job $6 and its job script $7, and loads
 // the job in the desktop session of user $1 (uid $2), whose symphony-jobs folder is $3. It ends once launchd has started
 // the job (startedFunction), so a runner whose launch ended and that does not run has ended; a job launchd does not start is taken back.
-const launchScript = sweepFunction + startedFunction + `set -eu
+const launchScript = sweepFunction + questionsFunction + startedFunction + `set -eu
 user=$1 uid=$2 jobs=$3 id=$4 slot=$5
 runner="$jobs/runners/$id"
 sweep "$user" "SYMPHONY_RUNNER_SLOT=$slot"
+questions /bin/launchctl /usr/bin/pkill "$uid"
 umask 077
 mkdir -p "$jobs/runners" "$jobs/slot-$slot"
 rm -rf "$runner"
