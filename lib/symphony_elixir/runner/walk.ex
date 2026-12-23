@@ -556,7 +556,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp start_ui_sessions(context), do: context
 
-  # A run that writes code has each commit's builds made while it goes on, for the QA pass after it. They end with the walk.
+  # A run that writes code has each commit's builds made while it goes on, for the QA pass after it.
   defp start_commit_builds(%{kind: "qa"} = context), do: context
 
   defp start_commit_builds(context) do

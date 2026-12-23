@@ -30,12 +30,13 @@ defmodule SymphonyElixir.Runner.CommitBuilds do
 
   @doc """
   Starts it for a run, linked to the caller. Options: `workspace`, `base_branch`, `manifest`, `log_directory`,
-  `app_options` (`AppEnvironment.run_step/3`'s: `secrets`, `toolchain`), `in_turn` (runs a function in the run's turn for a
-  heavy step), and `host` (this machine's platform by default). `:ignore` where the sandbox has no build store.
+  `app_options` (`AppEnvironment.run_step/3`'s: `secrets`, `toolchain`), `in_turn` (runs a function in the run's turn for
+  a heavy step), and `host` (this machine's platform by default). `:ignore` where the sandbox has no build store.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(options) do
-    if Keyword.get_lazy(options, :stored?, &BuildStore.available?/0), do: GenServer.start_link(__MODULE__, options), else: :ignore
+    stored? = Keyword.get_lazy(options, :stored?, &BuildStore.available?/0)
+    if stored?, do: GenServer.start_link(__MODULE__, options), else: :ignore
   end
 
   @doc "The run started a step: the builds of its HEAD start, when it is a new commit."
@@ -67,7 +68,8 @@ defmodule SymphonyElixir.Runner.CommitBuilds do
     Process.flag(:trap_exit, true)
     workspace = Keyword.fetch!(options, :workspace)
     # The commit the run starts from was built by the run that made it.
-    {:ok, %{options: options, workspace: workspace, copy: workspace <> @copy_suffix, commit: commit(workspace), task: nil}}
+    copy = workspace <> @copy_suffix
+    {:ok, %{options: options, workspace: workspace, copy: copy, commit: commit(workspace), task: nil}}
   end
 
   @impl true
@@ -105,10 +107,11 @@ defmodule SymphonyElixir.Runner.CommitBuilds do
 
   defp make(commit, %{options: options} = state) do
     base = "origin/#{Keyword.fetch!(options, :base_branch)}"
+    host = Keyword.get_lazy(options, :host, &MachinePlatform.current/0)
 
     with {:ok, changed} <- Git.run(["diff", "--name-only", "-z", "#{base}...#{commit}"], state.workspace, nil),
          files = String.split(changed, <<0>>, trim: true),
-         [_build | _more] = builds <- builds(Keyword.fetch!(options, :manifest), files, Keyword.get_lazy(options, :host, &MachinePlatform.current/0)) do
+         [_build | _more] = builds <- builds(Keyword.fetch!(options, :manifest), files, host) do
       Keyword.fetch!(options, :in_turn).(fn -> make_in_copy(builds, commit, state) end)
     else
       [] -> :ok
@@ -116,12 +119,12 @@ defmodule SymphonyElixir.Runner.CommitBuilds do
     end
   end
 
-  defp make_in_copy(builds, commit, %{copy: copy} = state) do
+  defp make_in_copy(builds, commit, %{copy: copy, options: options} = state) do
     with :ok <- copy_workspace(state.workspace, copy),
          {:ok, _output} <- Git.run(["reset", "-q", "--hard", commit], copy, nil),
          {:ok, _output} <- Git.run(["clean", "-fdq"], copy, nil) do
-      app_options = Keyword.merge(Keyword.get(state.options, :app_options, []), workspace: copy, log_directory: Keyword.fetch!(state.options, :log_directory))
-      Enum.each(builds, &make_build(&1, app_options))
+      in_copy = [workspace: copy, log_directory: Keyword.fetch!(options, :log_directory)]
+      Enum.each(builds, &make_build(&1, Keyword.merge(Keyword.get(options, :app_options, []), in_copy)))
     else
       {:error, why} -> Logger.warning("The builds of commit #{commit} were not made: #{why}")
     end
@@ -132,13 +135,15 @@ defmodule SymphonyElixir.Runner.CommitBuilds do
   defp make_build({product, step}, app_options) do
     case AppEnvironment.run_step(product, step, app_options) do
       {:ok, 0} -> :ok
-      {:exited, status, output} -> Logger.warning("#{product.name}: `#{step["run"]}` exited #{status} ahead of its QA pass: #{output}")
-      {:error, why} -> Logger.warning("#{product.name}: `#{step["run"]}` was not made ahead of its QA pass: #{why}")
+      {:exited, status, output} -> not_made(product, step, "exited #{status}: #{output}")
+      {:error, why} -> not_made(product, step, why)
     end
   end
 
-  # A file that goes while it is copied fails `cp`, which copies the rest: whether the copy is whole is git's to say, which
-  # then sets it to the commit. A lock the agent's own git held at that moment is nobody's in the copy.
+  defp not_made(product, step, why), do: Logger.warning("#{product.name}: `#{step["run"]}` was not made ahead of its QA pass: #{why}")
+
+  # A file that goes while it is copied fails `cp`, which copies the rest: whether the copy is whole is git's to say,
+  # which then sets it to the commit. A lock the agent's own git held at that moment is nobody's in the copy.
   defp copy_workspace(workspace, copy) do
     File.rm_rf(copy)
     options = if MachinePlatform.current() == :macos, do: ["-cRp"], else: ["-a", "--reflink=auto"]

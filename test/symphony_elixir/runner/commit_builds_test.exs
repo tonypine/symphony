@@ -28,6 +28,18 @@ defmodule SymphonyElixir.Runner.CommitBuildsTest do
         builds:
           - {name: app, run: make app, artifact: mac/App.app, source: Makefile}
           - {name: notes, run: make notes, source: Makefile}
+    - id: tray
+      kind: client
+      platforms: [windows]
+      paths: [tray]
+      delivery: release
+      app: {builds: [{name: tray, run: make tray, artifact: tray/app.exe, source: Makefile}]}
+    - id: keyed
+      kind: client
+      platforms: [web]
+      paths: [keyed]
+      delivery: deploy
+      app: {secrets: [KEY], builds: [{name: site, run: make site, artifact: keyed/dist, source: Makefile}]}
     - {id: docs, kind: library, paths: [docs]}
   """
 
@@ -63,15 +75,29 @@ defmodule SymphonyElixir.Runner.CommitBuildsTest do
     manifest
   end
 
-  defp start(context, build) do
+  # Tells the server of a step, and waits for what it starts to end.
+  defp settle(server) do
+    CommitBuilds.step_started(server)
+
+    with %{task: %Task{pid: pid}} <- :sys.get_state(server) do
+      monitor = Process.monitor(pid)
+      assert_receive {:DOWN, ^monitor, :process, _pid, _reason}, 10_000
+    end
+
+    :sys.get_state(server)
+  end
+
+  defp start(context, build, in_turn \\ nil) do
     test = self()
 
-    in_turn = fn builds ->
-      send(test, {:turn, self()})
-      builds.()
-      send(test, :made)
-      :ok
-    end
+    in_turn =
+      in_turn ||
+        fn builds ->
+          send(test, {:turn, self()})
+          builds.()
+          send(test, :made)
+          :ok
+        end
 
     start_supervised!(
       {CommitBuilds, [workspace: context.workspace, base_branch: "main", manifest: manifest(build), log_directory: Path.join(context.root, "logs"), in_turn: in_turn, stored?: true, host: :linux]}
@@ -86,6 +112,7 @@ defmodule SymphonyElixir.Runner.CommitBuildsTest do
     assert steps.(["mac/a"], :linux) == []
     assert steps.(["web/a", "mac/a"], :macos) == [{"web", "true"}, {"mac", "make app"}]
     assert steps.(["docs/a"], :macos) == []
+    assert steps.(["tray/a"], :linux) == []
   end
 
   test "a new commit is built with what is installed, and without what the agent has not committed", context do
@@ -143,7 +170,52 @@ defmodule SymphonyElixir.Runner.CommitBuildsTest do
         assert Process.alive?(server)
       end)
 
-    assert log =~ "exited 3 ahead of its QA pass: oops"
+    assert log =~ "was not made ahead of its QA pass: exited 3: oops"
+  end
+
+  test "a build whose secret the run does not hold is said not to be made", context do
+    log =
+      capture_log(fn ->
+        server = start(context, "true")
+        commit!(context.workspace, "keyed/page", "keyed")
+        CommitBuilds.step_started(server)
+        assert_receive :made, 10_000
+      end)
+
+    assert log =~ "`make site` was not made ahead of its QA pass: the run holds no value for the secrets KEY"
+  end
+
+  test "a commit that reaches no client, or that git cannot compare or copy, is not built, and the next one is", context do
+    server = start(context, "cat web/page > #{context.built}")
+    commit!(context.workspace, "docs/a", "docs")
+    assert capture_log(fn -> settle(server) end) == ""
+
+    git!(context.workspace, ["update-ref", "-d", "refs/remotes/origin/main"])
+    commit!(context.workspace, "web/page", "no base")
+    assert capture_log(fn -> settle(server) end) =~ "were not made"
+    refute_received {:turn, _builds}
+
+    git!(context.workspace, ["update-ref", "refs/remotes/origin/main", "HEAD~2"])
+    commit!(context.workspace, "web/page", "built")
+    settle(server)
+    assert File.read!(context.built) == "built"
+  end
+
+  test "a workspace that goes, or a turn that crashes, ends the builds alone", context do
+    git = Path.join(context.workspace, ".git")
+    gone = fn builds -> File.rename!(git, git <> "-gone") && builds.() end
+    server = start(context, "true", gone)
+    commit!(context.workspace, "web/page", "gone")
+    assert capture_log(fn -> settle(server) end) =~ "the workspace could not be copied"
+    # No commit is read there: nothing starts.
+    assert capture_log(fn -> settle(server) end) == ""
+    File.rename!(git <> "-gone", git)
+    stop_supervised!(CommitBuilds)
+
+    server = start(context, "true", fn _builds -> exit(:crashed) end)
+    commit!(context.workspace, "web/page", "crash")
+    assert capture_log(fn -> settle(server) end) =~ "crashed"
+    assert Process.alive?(server)
   end
 
   test "a sandbox with no build store has none, and a run without it goes on" do

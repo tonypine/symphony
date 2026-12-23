@@ -1672,6 +1672,10 @@ app:
       source: package.json scripts.build
 ```
 
+While a coding run goes on, each new commit's builds, those of the clients its changes reach, are made
+in the background, in a copy of the workspace set to that commit, so the QA pass after it finds them
+made. They take the run's turn for a heavy step on the host.
+
 A step of a GitHub workflow has the same on Symphony's runners, as a command. There the builds are
 shared by the repository's jobs, and a `--keep` folder is saved per branch, so a build of changed
 sources compiles the change alone:
