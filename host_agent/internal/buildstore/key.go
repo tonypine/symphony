@@ -24,7 +24,9 @@ type buildKey struct {
 	hash string
 	// root is the working copy's top folder, toolsHash the tools' versions alone, branch the one checked out.
 	root, toolsHash string
-	files           []trackedFile
+	// tree is the whole working copy's, whatever the build's inputs.
+	tree  string
+	files []trackedFile
 }
 
 type trackedFile struct{ blob, path string }
@@ -43,7 +45,7 @@ func (s Store) keyOf(build Build) (buildKey, error) {
 	if err != nil {
 		return buildKey{}, err
 	}
-	sources, files, err := sourcesOf(root, folder, build)
+	tree, sources, files, err := sourcesOf(root, folder, build)
 	if err != nil {
 		return buildKey{}, err
 	}
@@ -63,7 +65,7 @@ func (s Store) keyOf(build Build) (buildKey, error) {
 		"version": keyVersion, "sources": sources, "tools": tools, "folder": folder,
 		"command": build.Command, "artifacts": build.Artifacts, "env": variables,
 	})
-	return buildKey{hash: hash, root: root, toolsHash: toolsHash, files: files}, err
+	return buildKey{hash: hash, root: root, toolsHash: toolsHash, tree: tree, files: files}, err
 }
 
 func hashOf(value any) (string, error) {
@@ -76,50 +78,50 @@ func hashOf(value any) (string, error) {
 }
 
 // sourcesOf is what the build is made from: the git tree of the working copy as it is now, uncommitted and untracked files
-// included and ignored ones left out, or the objects of the build's inputs in it. It is written with an index and an object
+// included and ignored ones left out, and, for a build with inputs, their objects in it. It is written with an index and an object
 // folder of its own, so the repository's are untouched. What the build itself leaves is no source of it.
-func sourcesOf(root, folder string, build Build) ([]string, []trackedFile, error) {
+func sourcesOf(root, folder string, build Build) (string, []string, []trackedFile, error) {
 	scratch, err := os.MkdirTemp("", "symphony-build-")
 	if err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	defer os.RemoveAll(scratch)
 	index, objects := filepath.Join(scratch, "index"), filepath.Join(scratch, "objects")
 	if err := os.Mkdir(objects, 0o700); err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	places, err := gitOutput(root, nil, "rev-parse", "--path-format=absolute", "--git-path", "index", "--git-path", "objects")
 	if err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	own, shared, _ := strings.Cut(places, "\n")
 	if err := copyIndex(own, index); err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	env := []string{"GIT_INDEX_FILE=" + index, "GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + shared}
 	if _, err := gitOutput(root, env, "add", "--all", "--", ":/"); err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	left := []string{"rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--force", "--"}
 	for _, path := range append(append([]string{}, build.Artifacts...), build.Kept...) {
 		left = append(left, ":(top,literal)"+filepath.Join(folder, path))
 	}
 	if _, err := gitOutput(root, env, left...); err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	if err := unchangedSubmodules(root); err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	files, err := trackedFiles(root, env)
 	if err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	tree, err := gitOutput(root, env, "write-tree")
 	if err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
 	if len(build.Inputs) == 0 {
-		return []string{tree}, files, nil
+		return tree, []string{tree}, files, nil
 	}
 	sources := []string{}
 	for _, input := range build.Inputs {
@@ -131,7 +133,7 @@ func sourcesOf(root, folder string, build Build) ([]string, []trackedFile, error
 		sources = append(sources, path+" "+object)
 	}
 	sort.Strings(sources)
-	return sources, files, nil
+	return tree, sources, files, nil
 }
 
 // copyIndex copies the repository's index, which carries the files' times, so only what changed is read again. The copy keeps

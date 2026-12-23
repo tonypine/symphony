@@ -310,8 +310,38 @@ func TestKeptFoldersFollowTheBranchAndACleanBuildHasNone(t *testing.T) {
 		t.Fatalf("a clean build started from what was kept: %q", c.read("cache/objects"))
 	}
 	c.expect(build, 5)
+	// Another clean build of the same sources goes on from it, one of other sources starts from nothing.
+	t.Setenv("NUMBER", "2")
+	build.Env = []string{"NUMBER"}
+	c.expect(build, 6)
+	if c.read("cache/objects") != "made\nmade\n" {
+		t.Fatalf("a second clean build of the same sources did not go on from the first: %q", c.read("cache/objects"))
+	}
+	c.write("src/main.txt", "feature 4")
+	c.expect(build, 7)
+	if c.read("cache/objects") != "made\n" {
+		t.Fatalf("a clean build of other sources went on from the last: %q", c.read("cache/objects"))
+	}
+	// A build that is not clean leaves none that is.
 	build.Clean = false
-	c.expect(build, 5)
+	t.Setenv("NUMBER", "3")
+	c.expect(build, 8)
+	build.Clean = true
+	t.Setenv("NUMBER", "4")
+	c.expect(build, 9)
+	if c.read("cache/objects") != "made\n" {
+		t.Fatalf("a clean build went on from one that was not: %q", c.read("cache/objects"))
+	}
+}
+
+func TestACleanBuildServesAnyJobAndAnotherServesNoCleanOne(t *testing.T) {
+	c := newCheckout(t)
+	build := c.build()
+	c.expect(build, 1)
+	build.Clean = true
+	c.expect(build, 2)
+	build.Clean = false
+	c.expect(build, 2)
 }
 
 func TestPruneDropsTheUnusedAndUnderTheFloorTheLeastRecent(t *testing.T) {

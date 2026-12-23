@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// cleanMark, in a kept folder, says that only clean builds of the source tree it names wrote there. Another clean build of
+// that tree (a second build number, say) goes on from it: nothing in it came from other sources.
+const cleanMark = ".symphony-clean"
+
 // keptFolders are the compiler's own folders of a build on a machine of jobs, where each job starts from a fresh checkout:
 // saved per branch after a build and put back before the next, so a build of changed sources compiles the change alone. A
 // branch's first build starts from the default branch's. A compiler's folder holds its own absolute path, so they are kept
@@ -34,13 +38,19 @@ func (s Store) keptFolders(build Build, key buildKey) keptFolders {
 	return kept
 }
 
-// prepare puts the folders back, or empties them for a clean build, and gives the sources the times the folders know.
+// prepare puts the folders back, or empties them for a clean build of another tree than theirs, and gives the sources the times the folders know.
 func (k keptFolders) prepare() error {
-	if k.build.Clean {
-		for _, folder := range k.build.Kept {
-			if err := os.RemoveAll(filepath.Join(k.build.Dir, folder)); err != nil {
+	for _, folder := range k.build.Kept {
+		path := filepath.Join(k.build.Dir, folder)
+		mark := filepath.Join(path, cleanMark)
+		if tree, err := os.ReadFile(mark); k.build.Clean && (err != nil || string(tree) != k.key.tree) {
+			if err := os.RemoveAll(path); err != nil {
 				return err
 			}
+		}
+		// It is clean again once a clean build ends.
+		if err := os.Remove(mark); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
 	if k.base == "" {
@@ -72,6 +82,17 @@ func (k keptFolders) prepare() error {
 }
 
 func (k keptFolders) save() error {
+	if k.build.Clean {
+		for _, folder := range k.build.Kept {
+			path := filepath.Join(k.build.Dir, folder)
+			if _, err := os.Lstat(path); err != nil {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(path, cleanMark), []byte(k.key.tree), 0o644); err != nil {
+				return err
+			}
+		}
+	}
 	if k.base == "" {
 		return nil
 	}
