@@ -974,6 +974,14 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert target["builds"] == %{"qa app" => Path.join(context.workspace, "build/App.app")}
     assert File.read!(Path.join(context.workspace, "builds.log")) == "built\n"
 
+    # One made already from this tree is started as it is; from a tree that can't be read, it is asked for as ever.
+    options = [built: [qa_app.run], head_tree: fn _workspace -> {:ok, "tree"} end]
+    {_status, true, _state} = context |> new_state([product], %{"Gallery" => fixture(context)}, options) |> call!("ui_start_app")
+    assert File.read!(Path.join(context.workspace, "builds.log")) == "built\n"
+
+    options = [built: [qa_app.run], head_tree: fn _workspace -> {:error, "no tree"} end]
+    {_error, false, _state} = context |> new_state([product], %{"Gallery" => fixture(context)}, options) |> call!("ui_start_app")
+
     for {build, detail} <- [{"outside", "outside the workspace"}, {"missing", ~s("missing" is not a build of Gallery)}] do
       refused = desktop("Gallery", app: app, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: build}})
       state = new_state(context, [refused], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end)

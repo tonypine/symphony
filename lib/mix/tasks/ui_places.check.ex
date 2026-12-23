@@ -16,16 +16,25 @@ defmodule Mix.Tasks.UiPlaces.Check do
   manifest names is one QA can be put on. It fails naming each place that did not open, or whose proof
   also shows elsewhere, and why.
 
-      mix ui_places.check <adapter> --product <product> [--places home,ticket] [--base <commit>]
+      mix ui_places.check <adapter> --product <product> [--places home,ticket] [--base <commit>] [--built]
 
   `--places` checks those alone; `--base` those the change from that commit to HEAD reaches: a place it
   declares anew or otherwise, or whose screen is made of a file it touches (the place's `files` and
   `parts`). With `--list` nothing is opened: it prints `places=` and the JSON list of their names, a
   GitHub step output. The product is built and started as a QA pass does; `fixture` is the web
   conformance fixture, as for `mix ui_adapters.conformance`, whose `--adapters-directory` it takes too.
+  `--built` says the build the product starts from (its `ui.target.build`) was made already from this
+  tree, by a job that then holds a shared desktop for the check alone: it is started as it is.
   """
 
-  @switches [product: :string, places: :string, base: :string, list: :boolean, adapters_directory: :string]
+  @switches [
+    product: :string,
+    places: :string,
+    base: :string,
+    list: :boolean,
+    built: :boolean,
+    adapters_directory: :string
+  ]
 
   @impl Mix.Task
   def run(args) do
@@ -36,7 +45,7 @@ defmodule Mix.Tasks.UiPlaces.Check do
          product when is_binary(product) <- opts[:product] do
       answer(adapter, product, names(adapter, product, opts), opts)
     else
-      _wrong -> Mix.raise("usage: mix ui_places.check <adapter> --product <product> [--places <place>,...] [--base <commit>] [--list]")
+      _wrong -> Mix.raise("usage: mix ui_places.check <adapter> --product <product> [--places <place>,...] [--base <commit>] [--list] [--built]")
     end
   end
 
@@ -49,7 +58,7 @@ defmodule Mix.Tasks.UiPlaces.Check do
   end
 
   defp check(adapter, names, opts) do
-    System.put_env("UI_PLACES", if(names == :all, do: "", else: Enum.join(names, ",")))
+    System.put_env(%{"UI_PLACES" => if(names == :all, do: "", else: Enum.join(names, ",")), "UI_BUILT" => to_string(opts[:built] == true)})
     Conformance.run_suite(adapter, Keyword.take(opts, [:product, :adapters_directory]), "ui_places_check")
   end
 
