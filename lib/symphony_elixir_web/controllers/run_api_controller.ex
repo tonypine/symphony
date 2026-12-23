@@ -9,7 +9,8 @@ defmodule SymphonyElixirWeb.RunApiController do
                                          -> {"question_id", "answer"}
       POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}, or 202 {"call_id"}
       GET  /run-api/:run_id/tool_calls/:call_id  -> the MCP result, or 202 {"call_id"} again
-      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims"}
+      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims", "waiver_requests"}
+      POST /run-api/:run_id/waiver_answers {check_ids} -> {"refused", "unanswered"}, or 202 {"call_id"}
       PUT  /run-api/:run_id/saved_work/:piece  the piece's bytes, `x-sha256` -> {"kept": true}
       GET  /run-api/:run_id/saved_work/:piece  -> the bytes of the piece of the saved work the run's spec puts back
 
@@ -44,13 +45,21 @@ defmodule SymphonyElixirWeb.RunApiController do
   Mac (`SymphonyElixir.PhaseSteps.LocalSink`), with what a refusal of them would answer
   (`SymphonyElixir.ChecksHold.refusal_answer/3`, `retry` or `ask`): the spec's copy is as old as
   the dispatch. `proof_claims` are the proved checks whose proof the step judges before the handoff
-  (`SymphonyElixir.TicketJourney.proof_claims/1`). `404` for a run Symphony has no spec of.
+  (`SymphonyElixir.TicketJourney.proof_claims/1`), and `waiver_requests` the checks the
+  run asked the Conductor to waive (`check_id`), with its words once it refused (`refusal`:
+  `SymphonyElixir.WaiverRequests.list/2`). `404` for a run Symphony has no spec of.
+
+  `waiver_answers` waits for the Conductor's answers to the run's requests to waive `check_ids`
+  (`SymphonyElixir.WaiverRequests.await_answers/3`): `refused` holds each check it did not waive with
+  its words, `unanswered` the ones no Conductor can answer. It is waited for as a forwarded tool's
+  call is (`202`, then `GET tool_calls/:call_id`); a runner whose call Symphony no longer knows, after
+  a restart, sends it again. `409` (`run_ended`) once the run ended.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{ChecksHold, PathUnlock, RunStore}
+  alias SymphonyElixir.{ChecksHold, PathUnlock, RunStore, WaiverRequests}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
   alias SymphonyElixir.RemoteRuns.{SavedWork, ToolCalls, TransferLimits}
@@ -106,6 +115,8 @@ defmodule SymphonyElixirWeb.RunApiController do
   defp tool_answer(conn, {:ok, {:error, :unknown_run}}, _name), do: refuse(conn, 404, "not_found", "No such run")
   defp tool_answer(conn, {:ok, {:error, :invalid_arguments}}, _name), do: refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
   defp tool_answer(conn, {:ok, {:error, {:crashed, _reason}}}, _name), do: refuse(conn, 500, "tool_failed", "The tool failed inside Symphony")
+  defp tool_answer(conn, {:ok, {:error, :run_ended}}, _name), do: refuse(conn, 409, "run_ended", "The run has ended")
+  defp tool_answer(conn, {:ok, {:error, _unread}}, _name), do: refuse(conn, 503, "unavailable", "The ticket's history could not be read; ask again")
   defp tool_answer(conn, {:pending, call_id}, _name), do: conn |> put_status(202) |> json(%{call_id: call_id})
   defp tool_answer(conn, :unknown, _name), do: refuse(conn, 404, "unknown_call", "No such tool call of this run")
 
@@ -120,12 +131,31 @@ defmodule SymphonyElixirWeb.RunApiController do
         answer = ChecksHold.refusal_answer(events, run_id, to_string(spec.kind))
         claims = TicketContext.encode_checks(LocalSink.proof_claims(%{issue_id: ticket.issue_id}))
         open = TicketContext.encode_checks(checks)
-        json(conn, %{unproved_checks: open, refused_checks_answer: answer, proof_claims: claims})
+        requests = for request <- WaiverRequests.list(events, run_id), do: Map.take(request, [:check_id, :refusal])
+        answered = %{unproved_checks: open, refused_checks_answer: answer, proof_claims: claims}
+        json(conn, Map.put(answered, :waiver_requests, requests))
 
       {:error, :unknown_run} ->
         refuse(conn, 404, "not_found", "No such run")
     end
   end
+
+  @doc "Waits for the Conductor's answers to the run's requests to waive the checks `check_ids`."
+  @spec waiver_answers(Conn.t(), map()) :: Conn.t()
+  def waiver_answers(conn, %{"check_ids" => [_ | _] = check_ids}) do
+    run_id = conn.assigns.run_id
+
+    case RunSpec.stored(run_id) do
+      {:ok, %{ticket: ticket}} ->
+        call = fn -> WaiverRequests.await_answers(ticket.issue_id, run_id, check_ids) end
+        tool_answer(conn, ToolCalls.run(run_id, call, TransferLimits.response_wait_ms()), nil)
+
+      {:error, :unknown_run} ->
+        refuse(conn, 404, "not_found", "No such run")
+    end
+  end
+
+  def waiver_answers(conn, _params), do: refuse(conn, 422, "invalid_check_ids", "A list of check_ids is required")
 
   @doc """
   The ticket's grants of protected paths now (`SymphonyElixir.PathUnlock.for_run/2`), which the

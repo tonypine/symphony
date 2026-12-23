@@ -241,6 +241,16 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert log =~ "could not answer"
   end
 
+  test "the waivers the run asked for are read from Symphony, and an answer of another shape to the wait for them is an error", %{context: context, buffer: buffer} do
+    client = start_client(buffer, fn _conn -> {200, %{"unproved_checks" => [], "refused_checks_answer" => "retry", "waiver_requests" => [%{"check_id" => "c2", "refusal" => nil}]}} end)
+    context = Map.put(context, :run_api, client)
+    assert RemoteSink.waiver_requests(context) == [%{check_id: "c2", refusal: nil}]
+    assert {:error, {:unexpected_answer, %{"unproved_checks" => []}}} = RemoteSink.await_waiver_answers(context, ["c2"])
+
+    unreached = %{context | run_api: start_client(buffer, fn _conn -> {404, %{}} end)}
+    capture_log(fn -> assert RemoteSink.waiver_requests(unreached) == [] end)
+  end
+
   test "a question is asked at its step through the Run API; an answer already given is delivered at once", %{context: context, buffer: buffer} do
     test = self()
 

@@ -3455,7 +3455,9 @@ key. The shapes are in `docs/control-api.md`. An inline code span holding exactl
 The Conductor looks at a running run when one of its steps ended `failed`, the same step failed
 twice, a step of a stepped QA pass answered `plan_mismatch` or `blocked`, or the run passed
 `run_minutes` or `run_tokens`; never more often than `min_interval_minutes` per run, and at most
-`max_turns_per_run` times per run, one turn at a time. The turn reads the facts at the junction
+`max_turns_per_run` times per run, one turn at a time. It also looks at once when the run asked to
+waive a check of the plan (`waiver_requested`), which neither limit holds nor counts; one that came
+during a turn is looked at as that turn ends, and one that waited over a restart after it. The turn reads the facts at the junction
 `during_run` plus the live run (its kind and model, steps so far with results, the step it is on,
 its newest lines, elapsed time and tokens, and `failed_step`, the newest step that ended `failed`
 with its `step_id`, `title`, `reason` and `output`, the last 40 lines of its `step_output` artifact
@@ -3814,9 +3816,17 @@ that left the branch all leave the check unproved: the step fails with the reaso
 the tests it skipped (`mix cover.changed` does: `tests_not_run`) refuses only a proof by one of
 them, or by a file it ran no test of. Other frameworks' readers name none, so a skip anywhere in the
 run that covered the file counts; running that file alone with `run_tests` settles it. The failure says how each
-check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
-answer's `waive` (each a `check_id` and a `reason`) is read at every turn, a watch turn's too (a
-`plan_checks` step that fails again wakes one, `step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
+check is proved, and that a check nothing can prove this way is the Conductor's to waive. The run
+asks for it with `ticket_record`'s `check.waiver_requested` (`check_id`, `reason`), one for each
+check. While every check still open has such a request of the run without an answer, the step waits:
+it neither fails nor asks the person, and the ticket reads "Waiting on the Conductor to decide on a
+check". The Conductor's watch looks at a request at once, whatever its interval and turn limit, and
+its answer covers each: `waive` (recorded as `check.waived`; with nothing left open the step passes)
+or `refuse_waiver` (`check.waiver_refused`; the step fails back to the code with the Conductor's
+words). When the Conductor or its watch is off, or its turn on a request ended without an answer
+twice (`check.waiver_unanswered`), the step asks the person the question below. With a check open
+that the run asked nothing about, the step fails naming those. The Conductor's `waive` (each a
+`check_id` and a `reason`) is read at every other turn too. Outcomes bind: Symphony refuses the
 Conductor's waiver of a check of kind `outcome`, which only the person's own pick waives, and it
 refuses a plan version that removes an outcome check or changes its statement unless the person
 asked for something new since the version before it (an `ask.recorded`). So that a check nobody

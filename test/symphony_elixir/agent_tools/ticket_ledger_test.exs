@@ -796,6 +796,25 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert [%{id: "c1", state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
     end
 
+    test "a coding run asks once to waive an open check its own work proves; any other request is refused", ctx do
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan)
+
+      ask = fn id, run_kind ->
+        args = %{"type" => "check.waiver_requested", "payload" => %{"check_id" => id, "reason" => "Only a real screen shows it."}}
+        call("ticket_record", args, session(ctx, run_kind: run_kind))
+      end
+
+      assert {false, %{"error" => %{"reason" => "unknown_check", "known" => ["c1", "c2"]}}} = ask.("c9", "implementation")
+      assert {false, %{"error" => %{"reason" => "not_this_runs", "message" => "Check c2 is proved by QA" <> _}}} = ask.("c2", "implementation")
+      assert {false, %{"error" => %{"reason" => "not_allowed"}}} = ask.("c1", "qa")
+
+      assert {true, %{"event" => %{"type" => "check.waiver_requested", "run_id" => "run-1"}, "note" => "The Conductor looks at it now. End the turn:" <> _}} = ask.("c1", "implementation")
+      assert {false, %{"error" => %{"reason" => "already_asked"}}} = ask.("c1", "implementation")
+
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c1", "Nothing can test it.", by: :person)
+      assert {false, %{"error" => %{"reason" => "not_open", "message" => "Check c1 is waived already" <> _}}} = ask.("c1", "rework")
+    end
+
     test "a proof on the same head is recorded once; with no head each proof is its own event", ctx do
       {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan)
       proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test"}}

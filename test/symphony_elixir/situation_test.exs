@@ -813,6 +813,25 @@ defmodule SymphonyElixir.SituationTest do
       refute compute(record(), [started(1, "implementation")], running).word == "Tracing the plan"
     end
 
+    test "a run whose plan's checks step waits for the Conductor says so, and which checks" do
+      check = &%{id: &1, kind: "outcome", statement: "#{&1} holds.", proof: "test", type: "test"}
+      plan = event("plan.written", %{version: 1, checks: [check.("c1"), check.("c2")]}, %{id: "p1"})
+      started = started(1, "implementation")
+      run_id = started.payload.run_id
+      ask = &event("check.waiver_requested", %{check_id: &1, reason: "Only a real build shows it."}, %{id: "ask-#{&1}", run_id: run_id})
+      step = event("step.started", %{step_id: "plan_checks", title: "The plan's checks are proved", mode: "machine"}, %{id: "s1", run_id: run_id})
+      running = live(arrange("working"))
+
+      assert %{kind: "working", word: "Waiting on the Conductor to decide on a check", cause: cause, next: "The run goes on once the Conductor answers.", step: %{id: "plan_checks"}} =
+               compute(record(), [plan, started, ask.("c1"), step], running)
+
+      assert cause =~ "says nothing can prove check c1 of the plan, and asked the Conductor to waive it."
+      assert compute(record(), [plan, started, ask.("c1"), ask.("c2"), step], running).cause =~ "checks c1, c2 of the plan, and asked the Conductor to waive them."
+
+      waived = event("check.waived", %{check_id: "c1", reason: "Fine."}, %{id: "w1"})
+      assert compute(record(), [plan, started, ask.("c1"), step, waived], running).word == "Working on the plan_checks step"
+    end
+
     test "a run held for want of an image pull credential says where to add it" do
       assert %{word: "No image pull credential", cause: "Symphony can't pull the run image.", next: "Add the pull credential in Settings › Infrastructure."} =
                compute(record(), [], gate_skip(:no_pull_credential, "Symphony can't pull the run image"))
@@ -1212,7 +1231,10 @@ defmodule SymphonyElixir.SituationTest do
          "It moves on when GitHub reports whether the PR can merge."},
         {%{owner: :person, reason: "A person marked PR #915 as a draft", clears_when: "the PR is marked ready for review."}, "waiting_on_you", "Waiting on you",
          "It moves on when the PR is marked ready for review."},
-        {%{owner: :symphony, reason: "PR #915 is behind main", clears_when: nil}, "waiting_for_ci", "Waiting on Symphony", nil}
+        {%{owner: :symphony, reason: "PR #915 is behind main", clears_when: nil}, "waiting_for_ci", "Waiting on Symphony", nil},
+        # What Symphony did itself waits on nobody (`owner`), but on the checks it had run again.
+        {%{kind: :rerun_failed, owner: nil, reason: "The `lint` check failed on PR #915: rerunning it once before CI Fix"}, "waiting_for_ci", "Waiting for CI", "It moves on when the checks finish."},
+        {%{kind: :update_branch, owner: nil, reason: "PR #915 is behind main: updating its branch"}, "waiting_for_ci", "Waiting for CI", "It moves on when the checks finish."}
       ]
 
       for {wait, kind, word, next} <- waits do
@@ -1223,7 +1245,7 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     test "when Symphony can't tell what the ticket waits on, it says exactly that, and the Inbox lists it" do
-      to_rework = conflicted("QA", %{kind: :to_rework, rule: "R15a", reason: "x"})
+      to_rework = conflicted("QA", %{kind: :to_rework, rule: "R15a", owner: nil, reason: "x"})
       unknowns = [to_rework, record(%{phase: "Human Review"})]
 
       for record <- unknowns do

@@ -996,6 +996,81 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert {:failed, "clone", _output} = run_walk(context, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
   end
 
+  describe "wider tests that fail on something the change did not touch" do
+    setup context do
+      # They pass once `fixed.txt` is in the checkout.
+      wider = Path.join(context.root, "wider.sh")
+      File.write!(wider, "echo ran >> #{Path.join(context.root, "wider")}; test -e fixed.txt\n")
+
+      toolchain = %{
+        "host" => "linux",
+        "install" => [%{"run" => "echo installed >> #{Path.join(context.root, "installs")}", "source" => "test"}],
+        "wider" => [%{"run" => "sh #{wider}", "when" => ["README.md"], "source" => "test"}]
+      }
+
+      manifest = Map.put(context.spec["manifest"], "toolchain", toolchain)
+      spec = %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest), "repo" => Map.put(context.spec["repo"], "base_branch", "main")}
+      %{spec: spec}
+    end
+
+    defp push_to_main!(context, file, text) do
+      seed = Path.join(context.root, "seed")
+      File.write!(Path.join(seed, file), text)
+      commit!(seed, "main moves")
+      git!(seed, ["push", "-q", context.origin, "main"])
+    end
+
+    defp lines(context, file), do: context.root |> Path.join(file) |> File.read!() |> String.split("\n", trim: true) |> length()
+
+    test "pass on the base branch that fixed them since: it is merged in and the checks run again, with no turn of the agent", context do
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          push_to_main!(context, "fixed.txt", "")
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _prompt}
+      refute_received {:turn, "code", _session, _again}
+      assert {lines(context, "wider"), lines(context, "installs")} == {2, 2}
+      assert git!(context.origin, ["log", "--format=%s", "tp-1-change"]) =~ "Merge GitHub's main"
+
+      notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+      assert "Wider tests failed, and main had moved since this run took it in: Symphony merged it into tp-1-change and runs the checks again." in notes
+    end
+
+    test "go to the agent when the base did not move, and with the files in conflict when it can't be merged", context do
+      turns = :counters.new(1, [])
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          :counters.add(turns, 1, 1)
+          turn = :counters.get(turns, 1)
+          File.write!(Path.join(session.workspace, "README.md"), "changed #{turn}\n")
+          if turn == 2, do: push_to_main!(context, "README.md", "main's own\n")
+          if turn == 3, do: File.write!(Path.join(session.workspace, "fixed.txt"), "")
+          commit!(session.workspace, "change #{turn}")
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, same_base}
+      refute same_base =~ "git merge origin/main"
+      assert_received {:turn, "code", _session, conflicting}
+      assert conflicting =~ "GitHub's main has commits this branch does not, and they conflict with it in README.md. Run `git merge origin/main`"
+      assert {lines(context, "wider"), lines(context, "installs")} == {3, 1}
+    end
+  end
+
   test "a push GitHub refuses at the handoff goes back to the code step with the refusal, twice; the third refusal fails the run", context do
     marker = Path.join(context.root, "refuse-push")
     File.write!(marker, "")

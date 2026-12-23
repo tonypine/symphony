@@ -15,6 +15,8 @@ defmodule SymphonyElixir.MixProject do
       cover_changed: [
         covering_tests: %{
           "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs"],
+          # The changed answers a run starts with (record_corrections/3) are recorded in the agent runner's tests.
+          "lib/symphony_elixir/phase_steps.ex" => ["test/symphony_elixir/agent_runner_test.exs"],
           # The stepped QA pass (walk/1, HostAgent) runs in the walk's tests, which reach it without naming it.
           "lib/symphony_elixir/runner/qa_steps.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
           # A host VM's steps and the Director's host actions read in the ticket's history from the host VM tests.

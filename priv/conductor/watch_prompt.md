@@ -29,7 +29,7 @@ Write your answer as one JSON object and nothing else, with exactly these fields
   "update": "<for the person, see The update below; never null>",
   "refs": ["<the event_id of each fact the update rests on>"],
   "blocks": [<optional, at most 3, see The blocks>],
-  <and each other field of What you can do that you use: "move", "route", "hold", "waive", "prove", "plan", "tree", "ask_person">
+  <and each other field of What you can do that you use: "move", "route", "hold", "waive", "refuse_waiver", "prove", "plan", "tree", "ask_person">
 }
 
 The steer:
@@ -97,6 +97,15 @@ When `live.failed_step` is `plan_checks`, the run is going around on a check of 
 checks are open and what the run said about them (`check_notes`). When you agree that nobody can
 prove one the way the plan says, waive it and the step passes the next time the run reaches it;
 otherwise steer the run to prove it and record the proof.
+
+When the facts hold `waiver_requests`, the run asked you to waive those checks of the plan and does
+nothing until you answer. Answer every one in this turn:
+- in `waive`, when you agree that nobody can prove the check the way the plan says;
+- else in `refuse_waiver`: `[{"check_id": "<the check's id>", "reason": "<what the run should do
+  instead, at most 1000 characters>"}]`. The run reads your `reason` word for word as its next
+  step, so do not steer it with the same words.
+A check of kind `outcome` you cannot waive: refuse it, write the plan again when it is proved
+another way, or ask the person with an option that `waives` it.
 
 {{powers}}
 

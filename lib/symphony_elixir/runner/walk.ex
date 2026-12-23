@@ -30,6 +30,9 @@ defmodule SymphonyElixir.Runner.Walk do
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
+    * Tests that fail at a step that runs more than the change's own (`tests_wider`, say) are run again on the base
+      branch as GitHub holds it now, when it moved since the run took it in: the walk merges it into the branch and
+      goes through the checks again before the agent is asked to fix anything.
     * Each commit's builds are made in the background from the next step on (`SymphonyElixir.Runner.CommitBuilds`), so
       the QA pass after the run finds them made.
     * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
@@ -93,6 +96,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @prepare_step "prepare"
   @handoff_step "handoff"
   @push_refusals_max 2
+  # The steps that run tests the change did not write.
+  @reruns_on_new_base ~w(tests_last_failures tests_related tests_wider e2e_tests)
   # The most uncommitted files a refusal names.
   @files_named_max 10
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
@@ -478,6 +483,7 @@ defmodule SymphonyElixir.Runner.Walk do
       app_services: Keyword.get(options, :app_services, AppServices),
       run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
       save_upload: Keyword.get(options, :save_upload),
+      prepare_options: Keyword.put(options, :report_buffer, report_buffer),
       spec: spec
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
@@ -703,7 +709,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
       {:turn, next_step, carry} ->
-        walk(steps, next_step, carry, %{}, context)
+        after_machine_steps(steps, next_step, carry, context)
 
       {:paused, paused, question_id} ->
         with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), record_pending(&2)))
@@ -715,6 +721,29 @@ defmodule SymphonyElixir.Runner.Walk do
         {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
   end
+
+  # Tests the change did not write may fail for a fault the base branch has fixed since this run took it in: the
+  # base as GitHub holds it now goes into the branch, and the checks run again before the agent is asked to fix
+  # anything. Only a base that moved is taken, so the same failure on the same base goes to the agent. A base that
+  # conflicts is left out, and the agent is told with the failure.
+  defp after_machine_steps(steps, next_step, %{step: %{id: id} = failed} = carry, context) when id in @reruns_on_new_base do
+    case fetch_and_take(context, context.base_branch) do
+      :taken ->
+        text = "#{failed.title} failed, and #{context.base_branch} had moved since this run took it in: Symphony merged it into #{context.branch} and runs the checks again."
+        RemoteSink.record_event(context, "note", %{text: text}, [])
+        # Its own failure is on the ticket, as the step it is reported as; the checks then say what is missing.
+        _installed_or_told = Prepare.install_dependencies(context.spec, context.workspace, context.prepare_options)
+        walk(steps, first_check_step(steps) || next_step, nil, %{}, context)
+
+      {:conflict, [_ | _] = files} ->
+        walk(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, %{}, context)
+
+      _current_or_not_taken ->
+        walk(steps, next_step, carry, %{}, context)
+    end
+  end
+
+  defp after_machine_steps(steps, next_step, carry, context), do: walk(steps, next_step, carry, %{}, context)
 
   defp machine_notice(context, {:started, step, _deadline}), do: at_step(context, step.id)
   defp machine_notice(_context, _notice), do: :ok
@@ -766,7 +795,7 @@ defmodule SymphonyElixir.Runner.Walk do
          :ok <- take_github_branch(context),
          :ok <- checked(steps, context),
          {:refused, output} <- push_branch(context) do
-      taken = fetch_and_take(context)
+      taken = fetch_and_take(context, context.branch)
       check_step = if taken == :taken, do: first_check_step(steps)
       if check_step, do: {:check_again, check_step}, else: {:refused, output}
     end
@@ -787,16 +816,16 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp take_github_branch(context) do
-    case fetch_and_take(context) do
+    case fetch_and_take(context, context.branch) do
       {:conflict, files} -> {:refused, conflict_words(context.branch, files)}
       _current_or_taken -> :ok
     end
   end
 
   # A fetch that fails takes nothing: the push then says what is wrong.
-  defp fetch_and_take(context) do
+  defp fetch_and_take(context, branch) do
     case Git.run(["fetch", "--quiet", "origin"], context.workspace, context.run_token) do
-      {:ok, _output} -> Git.take_origin_branch(context.workspace, context.branch)
+      {:ok, _output} -> Git.take_origin_branch(context.workspace, branch)
       {:error, _output} -> :current
     end
   end

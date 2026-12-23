@@ -158,6 +158,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
     def refuse_checks(%{sink_store: store}, checks), do: Agent.get_and_update(store, &{:retry, %{&1 | refused: &1.refused ++ [checks]}})
 
     @impl true
+    def waiver_requests(_context), do: []
+
+    @impl true
+    def await_waiver_answers(_context, _check_ids), do: {:ok, %{refused: [], unanswered: []}}
+
+    @impl true
     def find_agent_completion(%{sink_store: store}, step_id, _since) do
       store |> Agent.get(& &1.events) |> Enum.filter(&(&1.actor.kind == :agent and &1.payload.step_id == step_id)) |> List.last()
     end
@@ -963,7 +969,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "- [c1] The guard fails. (test)"
       assert output =~ "- [c3] The design is attached. (test)"
       refute output =~ "[c2]"
-      assert output =~ "is waived by the Conductor after coding"
+      assert output =~ "ask the Conductor to waive it: record `check.waiver_requested` with `ticket_record`"
+      assert output =~ "The plan's checks step then waits for the Conductor's answer."
       refute_received {:ran, _command, _env, _timeout}
 
       # The failure is a failed machine step of the run, which is what wakes the Conductor's watch
@@ -1019,6 +1026,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{id: ^question_id, title: "TP-77: checks of its plan are still not proved", options: options}] = Questions.open({:ticket, @repo_key, @issue_id})
       assert [%{label: "Send it back for the checks"}, %{label: "Waive them and pass it on", move: move}, _cancel] = options
       assert %{to: "Code Review", waive: [%{check_id: "c1"}, %{check_id: "c3"}]} = move
+
+      # "Send it back for the checks" goes to the code step with the answer, not to the same step again.
+      assert PhaseSteps.machine_resume(%{answer: %{option: 1}, options: options}) == :words
     end
 
     defp prove_guard!(proof), do: SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, proof, actor: {:agent, "run-steps", "implementation"}) |> elem(1)

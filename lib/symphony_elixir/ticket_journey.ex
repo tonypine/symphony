@@ -51,6 +51,10 @@ defmodule SymphonyElixir.TicketJourney do
      "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
        "text is gone, so remove what the search still finds; you record nothing."}
   ]
+  # What a coding run does for an open check nothing can prove the way its type says.
+  @ask_waiver "When nothing can prove a check this way, ask the Conductor to waive it: record `check.waiver_requested` with " <>
+                "`{{tool:ticket_record}}`, one for each such check (its `check_id`, and why as `reason`), and end the turn. " <>
+                "The plan's checks step then waits for the Conductor's answer."
   @code_check_fields [:id, :kind, :statement, :proof, :expect, :search, :path]
   # The runs that write the code a pull request carries.
   @coding_kinds ["implementation", "rework", "review_feedback"]
@@ -636,8 +640,7 @@ defmodule SymphonyElixir.TicketJourney do
     The plan has #{length(checks)} open check(s) that the coding work proves, so the ticket is not handed off yet:
     #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{one_line(&1.statement)} (#{CheckType.of(&1)})#{fault(&1)}")}
     #{Enum.join(["Prove each one the way its type says." | how], " ")}
-    A check nothing can prove this way is waived by the Conductor after coding, with its reason: \
-    say which one and why in a `note`, and end the turn.\
+    #{ToolNames.fill_markers!(@ask_waiver, harness)}\
     """
   end
 

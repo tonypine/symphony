@@ -29,8 +29,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   The run's other calls to the Run API are made in the caller's process, with the client's address
   and token: `call_tool/3` (`POST <api_url>/tools/:name`, a tool Symphony answers for the run,
-  `SymphonyElixir.RemoteRuns.ForwardedTools`), `ask_question/2` (`POST <api_url>/questions`) and
-  `unproved_checks/1` (`GET <api_url>/unproved_checks`). Each answers `{:ok, body}` for a `200`, and
+  `SymphonyElixir.RemoteRuns.ForwardedTools`), `ask_question/2` (`POST <api_url>/questions`),
+  `unproved_checks/1` (`GET <api_url>/unproved_checks`) and `await_waiver_answers/2`
+  (`POST <api_url>/waiver_answers`). Each answers `{:ok, body}` for a `200`, and
   `{:error, {:status, status, body}}` or `{:error, exception}` otherwise. A tool call that outlasts
   one request (Cloudflare ends one whose answer hasn't started within 100 s) is answered `202` with
   its `call_id`; the client waits on it again (`GET <api_url>/tool_calls/:call_id`) until its result,
@@ -116,9 +117,40 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec ask_question(map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
   def ask_question(body, server \\ __MODULE__) when is_map(body), do: request(server, :post, "/questions", json: body)
 
-  @doc "The plan's open checks now, with what a refusal of them answers (`unproved_checks`, `refused_checks_answer`)."
+  @doc "The plan's open checks now, with what a refusal of them answers (`unproved_checks`, `refused_checks_answer`) and the waivers asked for (`waiver_requests`)."
   @spec unproved_checks(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def unproved_checks(server \\ __MODULE__), do: request(server, :get, "/unproved_checks", [])
+
+  @doc """
+  Waits for the Conductor's answers to the run's requests to waive `check_ids` (`refused`,
+  `unanswered`), however long they take. A wait Symphony cannot be reached for, or no longer knows
+  of because it restarted, is asked again after the backoff the reports wait; any other refusal is
+  the answer.
+  """
+  @spec await_waiver_answers([String.t()], GenServer.server()) :: {:ok, map()} | {:error, term()}
+  def await_waiver_answers(check_ids, server) when is_list(check_ids) do
+    %{backoff: %{first: first, most: most}} = GenServer.call(server, :connection)
+    await_waiver_answers(check_ids, server, first, most)
+  end
+
+  defp await_waiver_answers(check_ids, server, wait_ms, most_ms) do
+    answer = server |> request(:post, "/waiver_answers", json: %{check_ids: check_ids}) |> continue_call(server, @lost_waits)
+
+    if lost_wait?(answer) do
+      Logger.warning("Runner asks again for the Conductor's answer on #{Enum.join(check_ids, ", ")} in #{wait_ms} ms: #{inspect(answer)}")
+      Process.sleep(wait_ms)
+      await_waiver_answers(check_ids, server, min(wait_ms * 2, most_ms), most_ms)
+    else
+      answer
+    end
+  end
+
+  # A crash inside Symphony (`tool_failed`) would only crash again.
+  defp lost_wait?({:error, {:status, 404, %{"error" => %{"code" => "unknown_call"}}}}), do: true
+  defp lost_wait?({:error, {:status, _status, %{"error" => %{"code" => "tool_failed"}}}}), do: false
+  defp lost_wait?({:error, {:status, status, _body}}), do: status >= 500
+  defp lost_wait?({:error, _unreached}), do: true
+  defp lost_wait?({:ok, _answers}), do: false
 
   @doc "The ticket's grants of protected paths now (`path_unlocks`), as each turn starts."
   @spec path_unlocks(GenServer.server()) :: {:ok, map()} | {:error, term()}
@@ -196,7 +228,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   def handle_continue(:flush, state), do: {:noreply, deliver(state)}
 
   @impl true
-  def handle_call(:connection, _from, state), do: {:reply, Map.take(state, [:api_url, :run_token, :req_options]), state}
+  def handle_call(:connection, _from, state), do: {:reply, Map.take(state, [:api_url, :run_token, :req_options, :backoff]), state}
 
   def handle_call(:await_delivered, _from, %{stopped: reason} = state) when not is_nil(reason), do: {:reply, {:error, reason}, state}
 
