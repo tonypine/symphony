@@ -83,3 +83,30 @@ func TestTheRunnersTheMacDidNotRecordAreRemoved(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// A launch ends once launchd has started the runner's job: launchd holds a job back for some seconds after the desktop user's
+// login, and the launch does not take one it holds for one that ran.
+func TestALaunchEndsOnceLaunchdHasStartedTheJob(t *testing.T) {
+	for _, test := range []struct{ name, launchctl, said, looks string }{
+		{"held back, then running", `if [ "$looks" -lt 3 ]; then printf '\tstate = not running\n\truns = 0\n'; else printf '\tstate = running\n\truns = 1\n'; fi`, "", "3"},
+		{"ran and ended", `printf '\tstate = not running\n\truns = 1\n'`, "", "1"},
+		{"ran ten times", `printf '\tstate = not running\n\truns = 10\n'`, "", "1"},
+		{"gone from launchd", `exit 113`, "launchd no longer has the runner's job.", "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			folder := t.TempDir()
+			launchctl, count := filepath.Join(folder, "launchctl"), filepath.Join(folder, "looks")
+			fake := "#!/bin/sh\n[ \"$*\" = 'print gui/502/job' ] || exit 64\necho look >> '" + count + "'\nlooks=$(grep -c look '" + count + "')\n" + test.launchctl + "\n"
+			if err := os.WriteFile(launchctl, []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			said, err := exec.Command("/bin/sh", "-c", startedFunction+`started "$1" gui/502/job`, "started", launchctl).CombinedOutput()
+			if (err != nil) != (test.said != "") || strings.TrimSpace(string(said)) != test.said {
+				t.Fatalf("%v: %q", err, said)
+			}
+			if looks, _ := os.ReadFile(count); strings.Count(string(looks), "look") != int(test.looks[0]-'0') {
+				t.Fatalf("looked %d times", strings.Count(string(looks), "look"))
+			}
+		})
+	}
+}

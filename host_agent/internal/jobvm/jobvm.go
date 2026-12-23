@@ -319,8 +319,8 @@ func (m *Machine) settings() Settings {
 	return m.Settings().normal()
 }
 
-// defaultLaunchWithin is how long a guest has to end a runner's launch: a sweep of at most six seconds, a few files and
-// one launchctl.
+// defaultLaunchWithin is how long a guest has to end a runner's launch: a sweep of at most six seconds, a few files, and
+// at most a minute until launchd starts the job (startedFunction).
 const defaultLaunchWithin = 2 * time.Minute
 
 // Ready is githubrunner.Machine: one answer for the whole Mac. It is nil while a job VM is there that a runner can start
