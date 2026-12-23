@@ -47,6 +47,9 @@ import (
 // Driver makes the sandboxes as containers through the machine's docker CLI.
 type Driver struct {
 	Proxy *egress.Proxy
+	// AgentProgram is the agent's own program, which a sandbox has as symphony-build (package buildstore); "" gives it
+	// none.
+	AgentProgram string
 	// ControlRoot holds a folder per ticket with the runner's control socket in it.
 	ControlRoot string
 	// CacheRoot holds a folder per lockfile hash.
@@ -394,6 +397,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	args = append(args, d.runtimeMountArgs(runtimeCache)...)
 	args = append(args, d.caBundleArgs()...)
 	args = append(args, d.kvmArgs()...)
+	if d.AgentProgram != "" {
+		args = append(args, "--mount", "type=bind,src="+d.AgentProgram+",dst="+buildCommand+",readonly")
+	}
 	for _, lockfile := range spec.Caches {
 		hash := lockfile.SHA256
 		cache := filepath.Join(d.CacheRoot, hash)
@@ -418,6 +424,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	_, err := run(ctx, nil, nil, args...)
 	return err
 }
+
+// buildCommand is where a sandbox has symphony-build, on its PATH.
+const buildCommand = "/usr/local/bin/symphony-build"
 
 // sandboxCABundle is where a sandbox reads CABundle.
 const sandboxCABundle = "/opt/symphony/ca-bundle.pem"

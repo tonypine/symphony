@@ -176,6 +176,68 @@
         }
       }
     },
+    "prepare_step": {
+      "type": "object",
+      "required": [
+        "run",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string",
+          "description": "Relative to the repository root; default the root."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "What the step leaves, relative to the repository root, when it is a build and does nothing else: asked for again on the same sources, it is put back instead of run. Never on a step that migrates or seeds."
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "The only paths it is made from, relative to the repository root, so a change elsewhere takes the build already made. Left out: the whole repository. A path that feeds it and is missing here gives a stale build: when unsure, leave it out."
+        },
+        "input_env": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "Names of the variables its result depends on, such as a build number. Its own env is always one of them."
+        },
+        "keep": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "The compiler's own folders (.build, target, node_modules/.cache), relative to the repository root, never what it leaves."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
     "toolchain_platforms": {
       "type": "array",
       "minItems": 1,
@@ -764,7 +826,7 @@
         "prepare": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/step"
+            "$ref": "#/$defs/prepare_step"
           },
           "description": "Before start: env files, migrations, seed."
         },
@@ -827,6 +889,33 @@
               "artifact": {
                 "type": "string",
                 "description": "What the build leaves, relative to the repository root."
+              },
+              "inputs": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string"
+                },
+                "description": "The only paths it is made from, relative to the repository root, so a change elsewhere takes the build already made. Left out: the whole repository. A path that feeds it and is missing here gives a stale build: when unsure, leave it out."
+              },
+              "input_env": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Names of the variables its result depends on, such as a build number. Its own env is always one of them."
+              },
+              "keep": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string"
+                },
+                "description": "The compiler's own folders (.build, target, node_modules/.cache), relative to the repository root, never what it leaves."
               },
               "source": {
                 "$ref": "#/$defs/source"
@@ -1199,7 +1288,27 @@
       "description": "What on screen says this place, and no other, is open: an element (role, name, test_id and text, as ui_find takes them) and what the app's own report says, all that are given. An element every page shows proves nothing, and the check refuses it.",
       "properties": {
         "role": {
-          "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+          "enum": [
+            "button",
+            "link",
+            "textbox",
+            "checkbox",
+            "switch",
+            "menu",
+            "menuitem",
+            "list",
+            "listitem",
+            "row",
+            "cell",
+            "tab",
+            "dialog",
+            "image",
+            "heading",
+            "text",
+            "group",
+            "window",
+            "other"
+          ]
         },
         "name": {
           "type": "string",
@@ -1266,7 +1375,27 @@
           "description": "One element, as ui_find looks for it: every field given matches. A value may hold a param, as {id}.",
           "properties": {
             "role": {
-              "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+              "enum": [
+                "button",
+                "link",
+                "textbox",
+                "checkbox",
+                "switch",
+                "menu",
+                "menuitem",
+                "list",
+                "listitem",
+                "row",
+                "cell",
+                "tab",
+                "dialog",
+                "image",
+                "heading",
+                "text",
+                "group",
+                "window",
+                "other"
+              ]
             },
             "name": {
               "type": "string",
@@ -1310,7 +1439,27 @@
           "description": "One element, as ui_find looks for it: every field given matches. A value may hold a param, as {id}.",
           "properties": {
             "role": {
-              "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+              "enum": [
+                "button",
+                "link",
+                "textbox",
+                "checkbox",
+                "switch",
+                "menu",
+                "menuitem",
+                "list",
+                "listitem",
+                "row",
+                "cell",
+                "tab",
+                "dialog",
+                "image",
+                "heading",
+                "text",
+                "group",
+                "window",
+                "other"
+              ]
             },
             "name": {
               "type": "string",
@@ -1362,7 +1511,27 @@
               "description": "One element, as ui_find looks for it: every field given matches. A value may hold a param, as {id}.",
               "properties": {
                 "role": {
-                  "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+                  "enum": [
+                    "button",
+                    "link",
+                    "textbox",
+                    "checkbox",
+                    "switch",
+                    "menu",
+                    "menuitem",
+                    "list",
+                    "listitem",
+                    "row",
+                    "cell",
+                    "tab",
+                    "dialog",
+                    "image",
+                    "heading",
+                    "text",
+                    "group",
+                    "window",
+                    "other"
+                  ]
                 },
                 "name": {
                   "type": "string",

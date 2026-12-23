@@ -62,7 +62,7 @@ func recipeVersion(starter string) string {
 func recipeParts(starter string) string {
 	var parts strings.Builder
 	for _, part := range []string{starter, githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
-		JobStarter, TicketAgent, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
+		JobStarter, TicketAgent, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel, buildCommand,
 		administratorScript, networkScript, starterScript, grantsScript, approvalScript, programScript, homeScript, guestAgentScript, internetScript, CapabilitiesCommand} {
 		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
 	}
@@ -326,7 +326,7 @@ func (m *Machine) pushStarter(ctx context.Context) error {
 	}
 	defer starter.Close()
 	sent := sha256.New()
-	if _, err := m.asRoot(ctx, copyMakingName, io.TeeReader(starter, sent), starterScript, "starter", JobStarter, agentProgram); err != nil {
+	if _, err := m.asRoot(ctx, copyMakingName, io.TeeReader(starter, sent), starterScript, "starter", JobStarter, agentProgram, buildCommand); err != nil {
 		return fmt.Errorf("the job starter could not be put in place: %w", err)
 	}
 	if sum := hex.EncodeToString(sent.Sum(nil)); sum != named {
@@ -389,7 +389,9 @@ chown root:wheel "$1.new"
 chmod 0755 "$1.new"
 cp -p "$1.new" "$2.new"
 mv -f "$2.new" "$2"
-mv -f "$1.new" "$1"`
+mv -f "$1.new" "$1"
+mkdir -p "$(dirname "$3")"
+ln -sfn "$2" "$3"`
 
 // grantsScript grants the program at $1, by its path, the screen's accessibility, its capture and posting events, in the
 // TCC database $2, and checks the three are there.

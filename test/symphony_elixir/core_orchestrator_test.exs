@@ -1325,11 +1325,17 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     assert MapSet.member?(state.claimed, issue_id)
     refute Map.has_key?(state.watching, issue_id)
 
-    # The re-dispatched run fails against this test's workspace, and its Task is supervised
-    # outside this orchestrator, so it outlives the test. Wait for the run to finish before
-    # returning: its "Agent run failed" log would otherwise land in the next test's
-    # `capture_log` window and break an unrelated assertion.
-    wait_for_orchestrator_state(pid, fn state -> not Map.has_key?(state.running, issue_id) end, 5_000)
+    # The re-dispatched run is a real agent run, supervised outside this orchestrator, so it outlives
+    # the test, and how long it takes to fail against this test's workspace depends on the machine's
+    # load. Stop the orchestrator, then the run, rather than wait for it: its "Agent run failed" log
+    # would otherwise land in the next test's `capture_log` window and break an unrelated assertion.
+    :ok = GenServer.stop(pid)
+
+    with %{pid: run_pid} when is_pid(run_pid) <- state.running[issue_id] do
+      run_ref = Process.monitor(run_pid)
+      Process.exit(run_pid, :kill)
+      assert_receive {:DOWN, ^run_ref, :process, ^run_pid, _reason}, 5_000
+    end
   end
 
   test "a landing run that ends on pending checks is held in Merging instead of continued" do

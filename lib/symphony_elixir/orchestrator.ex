@@ -2102,9 +2102,21 @@ defmodule SymphonyElixir.Orchestrator do
       | linear_requests_last_poll: max(requests_total - state.linear_requests_mark, 0),
         linear_requests_mark: requests_total
     }
-    |> schedule_tick(max(next_cycle_delay_ms(state, now_ms), RateLimit.remaining_pause_ms()))
+    |> schedule_tick_unless_sooner(max(next_cycle_delay_ms(state, now_ms), RateLimit.remaining_pause_ms()))
     |> Map.merge(%{poll_check_in_progress: false, cycle_requested: false})
   end
+
+  # A cycle that ends never pushes back a tick already due sooner. Two cycles can overlap: one that
+  # found the gate's or the readiness check's task in flight ends at once and clears
+  # `poll_check_in_progress` while the cycle that started the task goes on. A cycle asked for in
+  # between (`request_cycle/1`, a deferred one when the task ends) is then a tick at 0, which the
+  # first cycle's end would otherwise replace with the repo's next poll, 30 seconds away.
+  defp schedule_tick_unless_sooner(%State{tick_timer_ref: ref, next_poll_due_at_ms: due_at_ms} = state, delay_ms)
+       when is_reference(ref) and is_integer(due_at_ms) do
+    if due_at_ms <= System.monotonic_time(:millisecond) + delay_ms, do: state, else: schedule_tick(state, delay_ms)
+  end
+
+  defp schedule_tick_unless_sooner(%State{} = state, delay_ms), do: schedule_tick(state, delay_ms)
 
   defp next_cycle_delay_ms(%State{cycle_requested: true}, _now_ms), do: 0
   defp next_cycle_delay_ms(%State{} = state, now_ms), do: next_repo_poll_delay_ms(state, now_ms)

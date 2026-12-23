@@ -190,9 +190,13 @@ func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
 // cache disk for the slot's next job, in the job VM after this one too.
 func TestEachSlotInstallsItsToolsInItsOwnFolderOfTheCacheDisk(t *testing.T) {
 	one, two, later := jobEnvironment("rnr_1", 1), jobEnvironment("rnr_2", 2), jobEnvironment("rnr_3", 1)
-	for _, tools := range []string{"MISE_DATA_DIR", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY", "SYMPHONY_CI_WORK"} {
+	for _, tools := range []string{"MISE_DATA_DIR", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY", "SYMPHONY_CI_WORK", "SYMPHONY_BUILD_KEPT"} {
 		if !strings.HasPrefix(one[tools], CacheVolume+"/") || one[tools] == two[tools] || one[tools] != later[tools] {
 			t.Fatalf("%s: slot 1 %q, then %q; slot 2 %q", tools, one[tools], later[tools], two[tools])
 		}
+	}
+	// What was built is the repository's: a slot takes the other's builds.
+	if store := one["SYMPHONY_BUILD_STORE"]; !strings.HasPrefix(store, CacheVolume+"/") || store != two["SYMPHONY_BUILD_STORE"] {
+		t.Fatalf("the builds: slot 1 %q, slot 2 %q", store, two["SYMPHONY_BUILD_STORE"])
 	}
 }

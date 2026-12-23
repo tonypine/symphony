@@ -8,6 +8,9 @@
 // jobs in a job VM of their repository's (jobvm.Machine). In a job VM, the agent's program copied to jobvm.JobStarter is
 // the job starter each runner's launchd job runs (startJob).
 //
+// Under the name symphony-build, which a ticket's sandbox and a GitHub job have it by, it is the build store's command
+// (package buildstore).
+//
 // On a Windows machine it is the symphony-agent service that symphony-agent-installer makes (a
 // person downloads the installer from Symphony's /join page), with Symphony's address in
 // C:\ProgramData\Symphony\agent\url: it waits for the pairing code a person types in the
@@ -73,6 +76,9 @@ var version = "dev"
 func main() {
 	if filepath.Base(os.Args[0]) == jobStarterName {
 		os.Exit(startJob(os.Args[1:], os.Stderr))
+	}
+	if filepath.Base(os.Args[0]) == buildCommandName {
+		os.Exit(runBuild(os.Args[1:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "as-user" {
 		err := execAsUser(os.Args[2:])

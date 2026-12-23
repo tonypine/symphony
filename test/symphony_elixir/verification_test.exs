@@ -167,7 +167,7 @@ defmodule SymphonyElixir.VerificationTest do
              })
 
     config = %DevServerConfig{
-      start_cmd: "exec python3 #{@dev_server}",
+      start_cmd: "exec #{python3()} #{@dev_server}",
       health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/",
       health_timeout_ms: 5_000,
       stop_signal: "TERM",
@@ -388,9 +388,10 @@ defmodule SymphonyElixir.VerificationTest do
       end)
 
       config = %DevServerConfig{
-        start_cmd: "env > dev-server-env.txt; exec python3 #{@dev_server}",
+        start_cmd: "env > dev-server-env.txt; exec #{python3()} #{@dev_server}",
         health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/",
-        health_timeout_ms: 5_000,
+        # Two Pythons start in the real sandbox, on a machine that may run other jobs.
+        health_timeout_ms: 30_000,
         stop_signal: "TERM",
         stop_timeout_ms: 1_000
       }
@@ -400,6 +401,10 @@ defmodule SymphonyElixir.VerificationTest do
 
     @tag :unix_socket
     test "spawns the start command through sandbox-exec, with the agent's env and the egress proxy, served on its port by the bridge", %{root: root, workspace: workspace, config: config, port: port} do
+      previous_data_dir = System.get_env("MISE_DATA_DIR")
+      System.put_env("MISE_DATA_DIR", "/Volumes/tools/mise")
+      on_exit(fn -> if previous_data_dir, do: System.put_env("MISE_DATA_DIR", previous_data_dir), else: System.delete_env("MISE_DATA_DIR") end)
+
       record = Path.join(root, "sandbox-exec-argv")
       sandbox_exec = Path.join(root, "sandbox-exec")
       File.write!(sandbox_exec, "#!/bin/sh\nprintf '%s\\0' \"$@\" > '#{record}'\nshift 2\nexec \"$@\"\n")
@@ -429,6 +434,7 @@ defmodule SymphonyElixir.VerificationTest do
       assert [_line, tmp_dir] = Regex.run(~r/^TMPDIR=(.+)$/m, env)
       assert File.dir?(tmp_dir)
       assert env =~ "SYMPHONY_VERIFICATION_SOCKET=#{Path.join(real_path(tmp_dir), "serve.sock")}\n"
+      assert env =~ "MISE_DATA_DIR=/Volumes/tools/mise\n"
       refute env =~ "lin-dev-server-test-secret"
       refute env =~ "SYMPHONY_DEV_SERVER_ARGV"
 
@@ -701,7 +707,7 @@ defmodule SymphonyElixir.VerificationTest do
                  run_id: "seatbelt-run",
                  port: port,
                  workspace: workspace,
-                 config: %{config | start_cmd: "python3 -c '#{listen_anywhere}' > tcp-listen.txt 2>&1; exec python3 #{@dev_server}"},
+                 config: %{config | start_cmd: "#{python3()} -c '#{listen_anywhere}' > tcp-listen.txt 2>&1; exec #{python3()} #{@dev_server}"},
                  env: Verification.env(%{port: port}),
                  owner: self(),
                  sandbox: []
@@ -979,6 +985,10 @@ defmodule SymphonyElixir.VerificationTest do
   end
 
   # Passes the probe, makes the placeholders as bwrap does, then runs the command unsandboxed.
+  # The dev server's command runs in a login shell, whose PATH may not reach the python3 these
+  # tests found (a runtime installed for the run rather than one in the system's paths).
+  defp python3, do: System.find_executable("python3") || "python3"
+
   defp fake_bwrap(root) do
     bwrap = Path.join(root, "bwrap")
     socat = Path.join(root, "socat")

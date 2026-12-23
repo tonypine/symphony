@@ -203,7 +203,7 @@ func setUpPlatform(ctx context.Context, images string, withoutSysbox bool, progr
 func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine {
 	switch driver := driver.(type) {
 	case *docker.Driver:
-		containers := &githubrunner.Containers{Firewall: driver.Firewall}
+		containers := &githubrunner.Containers{Firewall: driver.Firewall, AgentProgram: driver.AgentProgram}
 		if err := containers.Clean(context.Background()); err != nil {
 			logger.Printf("what a crash left of the GitHub jobs' disks stays: %v", err)
 		}
@@ -259,6 +259,11 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 		driver := docker.New(proxy)
 		driver.Log = logger
 		driver.CABundle = options.CABundle
+		if program, err := os.Executable(); err == nil {
+			driver.AgentProgram = program
+		} else {
+			logger.Printf("sandboxes have no symphony-build: the agent's own path: %v", err)
+		}
 		driver.StateRoot = options.StateDir
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	case "darwin":

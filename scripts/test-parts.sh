@@ -60,7 +60,12 @@ print_failures() {
   awk '/^ +[0-9]+\) test / { on = 1 } /^Finished in / { on = 0 } on && !/^[.*]+$/' "$1" | head -n 400
 }
 
-MIX_ENV=test mix compile >"$out/compile.log" 2>&1 || {
+# Exported, not only set for the build: `mix test` leaves the variable unset, and the app reads it.
+# Inside an agent's sandbox (SYMPHONY_AGENT_RUNTIME set) an app with no MIX_ENV=test starts
+# without its orchestrator and the children after it, and every test that calls one fails.
+export MIX_ENV=test
+
+mix compile >"$out/compile.log" 2>&1 || {
   cat "$out/compile.log"
   echo "test-parts: the test build failed"
   exit 1

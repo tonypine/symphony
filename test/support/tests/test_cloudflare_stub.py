@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import http.server
+import io
 import json
 import re
 import socket
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.request
@@ -30,7 +33,11 @@ def free_port(kind=socket.SOCK_STREAM):
         return probe.getsockname()[1]
 
 
+STUB = Path(__file__).resolve().parents[1] / "stubs" / "cloudflare.py"
+
+
 def edge_certificate(directory):
+    """A self-signed certificate and key for *.e2e.test in `directory`."""
     cert, key = Path(directory, "edge.pem"), Path(directory, "edge-key.pem")
     subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                     "-subj", "/CN=e2e.test", "-addext", "subjectAltName=DNS:*.e2e.test", "-days", "1",
@@ -702,16 +709,18 @@ class CloudflareStubTest(unittest.TestCase):
             # The listing as the command line starts it, but for its pace, and ended by this test.
             started["listing"] = keep_refreshed(connectors, log=log, every=0, stopped=stopped)
 
-        def dns(cloudflare, port):
-            started["dns"] = (cloudflare, port)
+        def dns(cloudflare, bound):
+            started["dns"] = (cloudflare, bound)
             dns_served.set()
 
         # Each server it starts is a stand-in here, so that nothing is left listening or running behind the test; the
         # API's own is bound and never served.
         with unittest.mock.patch.multiple(
                 stand_in, Connectors=Listed, keep_refreshed=beside, serve_dns=dns,
-                serve_tunnel_edge=lambda cloudflare, host, port: started.update(tunnel_edge=(cloudflare, host, port)),
-                serve_edge=lambda cloudflare, address, port, cert, key: started.update(edge=(cloudflare, address, port, cert, key)),
+                bind=lambda name, kind, host, port, wait, reuse=False: (name, host, port),
+                bind_tunnel_edge=lambda host, port, wait: ("tunnel edge", host, port),
+                serve_tunnel_edge=lambda cloudflare, host, port, bound: started.update(tunnel_edge=(cloudflare, bound)),
+                serve_edge=lambda cloudflare, address, port, cert, key, sock: started.update(edge=(cloudflare, sock, cert, key)),
                 serve_cli=lambda server, banner: started.update(api=server)):
             self.addCleanup(stopped.set)
             self.assertEqual(stand_in.main(["--zone", "e2e.test", "--address", "127.0.0.1", "--dns-port", "15353", "--edge-port", "8443",
@@ -728,7 +737,8 @@ class CloudflareStubTest(unittest.TestCase):
         self.assertIn("RuntimeError: Docker said something no listing expects", logged[0]["why"])
         self.assertTrue(dns_served.wait(10))
         self.assertEqual((started["dns"], started["tunnel_edge"], started["edge"]),
-                         ((cloudflare, 15353), (cloudflare, "127.0.0.1", 7844), (cloudflare, "127.0.0.1", 8443, "edge.pem", "edge-key.pem")))
+                         ((cloudflare, ("DNS", "127.0.0.1", 15353)), (cloudflare, ("tunnel edge", "127.0.0.1", 7844)),
+                          (cloudflare, ("edge", "127.0.0.1", 8443), "edge.pem", "edge-key.pem")))
 
     def test_docker_is_asked_once_for_a_connector_not_at_each_request_and_again_when_it_is_replaced(self):
         _tunnel, token = self.site("shop.e2e.test")
@@ -880,7 +890,97 @@ class CloudflareStubTest(unittest.TestCase):
         self.assertEqual([e for e in self.stub.requests if "edge" in e], [{"edge": "one.e2e.test", "path": "/api/v1/health"}])
 
 
-STUB = Path(__file__).resolve().parents[1] / "stubs" / "cloudflare.py"
+def hold(kind, host, port):
+    """A socket holding `host`:`port` as another program would: listening, for TCP."""
+    holder = socket.socket(socket.AF_INET, kind)
+    holder.bind((host, port))
+    if kind == socket.SOCK_STREAM:
+        holder.listen()
+    return holder
+
+
+class BindTest(unittest.TestCase):
+    """The stand-in run as the end-to-end script runs it, with one of its ports held by another program."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cert, self.key = edge_certificate(directory.name)
+        self.ports = {"api": free_port(), "edge": free_port(), "dns": free_port(socket.SOCK_DGRAM),
+                      "tunnel": free_port(socket.SOCK_DGRAM)}
+
+    def start(self, bind_wait):
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(STUB), "--zone", "e2e.test", "--address", "127.0.0.1",
+             "--port", str(self.ports["api"]), "--dns-port", str(self.ports["dns"]), "--edge-port", str(self.ports["edge"]),
+             "--edge-cert", str(self.cert), "--edge-key", str(self.key),
+             "--tunnel-edge", f"127.0.0.1:{self.ports['tunnel']}", "--bind-wait", str(bind_wait)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def assert_ends_naming(self, kind, host, port):
+        with hold(kind, host, port):
+            began = time.monotonic()
+            process = self.start(bind_wait=0.5)
+            stdout, stderr = process.communicate(timeout=20)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertGreaterEqual(time.monotonic() - began, 0.5)
+        self.assertIn(f"{host}:{port}", stderr)
+        self.assertIn("address already in use", stderr)
+        self.assertEqual(len(stderr.strip().splitlines()), 1, stderr)
+        self.assertNotIn("cloudflare stub on", stdout)
+
+    def test_a_held_edge_port_ends_it_with_an_error_naming_the_port(self):
+        self.assert_ends_naming(socket.SOCK_STREAM, "127.0.0.1", self.ports["edge"])
+
+    def test_a_held_dns_port_ends_it_with_an_error_naming_the_port(self):
+        self.assert_ends_naming(socket.SOCK_DGRAM, "127.0.0.1", self.ports["dns"])
+
+    def test_a_held_tunnel_edge_port_ends_it_with_an_error_naming_the_port(self):
+        self.assert_ends_naming(socket.SOCK_DGRAM, "127.0.0.1", self.ports["tunnel"])
+        self.assert_ends_naming(socket.SOCK_STREAM, "127.0.0.1", self.ports["tunnel"])
+
+    def test_its_api_never_answers_while_a_port_is_held(self):
+        with hold(socket.SOCK_STREAM, "127.0.0.1", self.ports["edge"]):
+            process = self.start(bind_wait=5)
+            threading.Event().wait(1)
+            with self.assertRaises(OSError):
+                urllib.request.urlopen(f"http://127.0.0.1:{self.ports['api']}/_stub/state", timeout=1)
+        self.assertIsNone(process.poll())
+
+    def test_an_edge_port_freed_within_the_wait_is_taken_and_serves_tls(self):
+        holder = hold(socket.SOCK_STREAM, "127.0.0.1", self.ports["edge"])
+        process = self.start(bind_wait=20)
+        threading.Event().wait(1)
+        self.assertIsNone(process.poll())
+        holder.close()
+        self.assertIn("cloudflare stub on", process.stdout.readline())
+
+        context = ssl.create_default_context(cafile=str(self.cert))
+        with socket.create_connection(("127.0.0.1", self.ports["edge"]), timeout=5) as connection:
+            with context.wrap_socket(connection, server_hostname="one.e2e.test") as tls:
+                tls.sendall(b"GET / HTTP/1.1\r\nHost: one.e2e.test\r\n\r\n")
+                self.assertIn(b" 404 ", tls.recv(4096))
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.ports['api']}/_stub/state", timeout=5) as answer:
+            self.assertEqual(answer.status, 200)
+
+    def test_its_edge_binds_its_address_alone_never_every_address(self):
+        # GitHub's runners keep an outbound proxy on 127.0.0.2:443 for the whole job: an edge on every address
+        # (0.0.0.0) could never bind there, one on the address DNS answers does.
+        bound = []
+
+        def recording_bind(name, kind, host, port, wait=0, reuse=False):
+            bound.append((name, host, port))
+            raise stand_in.BindFailed(f"cloudflare stub: the {name} stops here")
+
+        with unittest.mock.patch.object(stand_in, "bind", recording_bind), contextlib.redirect_stderr(io.StringIO()):
+            status = stand_in.main(["--zone", "e2e.test", "--address", "192.0.2.7", "--dns-port", "15353",
+                                    "--edge-port", str(self.ports["edge"]), "--edge-cert", str(self.cert),
+                                    "--edge-key", str(self.key), "--tunnel-edge", "127.0.0.1:7844"])
+        self.assertEqual(status, 1)
+        self.assertEqual(bound, [("edge", "192.0.2.7", self.ports["edge"])])
 
 
 class CloudflareEdgeStartTest(unittest.TestCase):
@@ -902,7 +1002,7 @@ class CloudflareEdgeStartTest(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-B", str(STUB), "--zone", "e2e.test", "--address", "127.0.0.1", "--port", str(api_port),
              "--dns-port", str(free_port(socket.SOCK_DGRAM)), "--edge-port", str(edge_port), "--edge-cert", self.cert,
-             "--edge-key", self.key, "--tunnel-edge", f"127.0.0.1:{free_port()}"],
+             "--edge-key", self.key, "--tunnel-edge", f"127.0.0.1:{free_port()}", "--bind-wait", "0.5"],
             capture_output=True, text=True, timeout=30)
 
         self.assertNotEqual(result.returncode, 0)

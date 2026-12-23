@@ -141,11 +141,11 @@ sandboxes_left() {
   sudo docker volume ls --filter label=symphony.ticket --format '{{.Name}}'
 }
 
-# What the Cloudflare stand-in said, and who listens on the edge's port 443, for a failure that may
-# be the stand-in's: it exits with the reason when its edge cannot listen or stops.
+# What the Cloudflare stand-in said, and what holds its ports (stand_in_ports), for a failure that may
+# be the stand-in's: it exits with the reason when a listener cannot bind or its edge stops.
 cloudflare_diagnostics() {
   echo "--- cloudflare stand-in log" >&2; cat "$work/logs/cloudflare.log" >&2 || true
-  echo "--- listening on port 443" >&2; sudo ss -ltnp 'sport = :443' >&2 || true
+  stand_in_ports >&2
 }
 
 # Waits until `jq_test` holds for [GET /api/v1/infrastructure/address, the Cloudflare stand-in's
@@ -685,6 +685,18 @@ YAML
   move_site
 }
 
+# What holds the Cloudflare stand-in's ports (the edge 443, DNS 15353, the tunnel edge 7844), and the
+# processes: printed before the stand-in starts and when it did not, so a port taken names its holder.
+stand_in_ports() {
+  held="$(sudo ss -Hltnup 2>/dev/null | awk '$5 ~ /:(443|15353|7844)$/')"
+  [ -n "$held" ] || { echo "--- nothing holds 443, 15353 or 7844"; return 0; }
+  echo "--- what holds 443, 15353 or 7844"
+  echo "$held"
+  for pid in $(echo "$held" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
+    sudo ps -o pid=,ppid=,user=,etime=,args= -p "$pid" || true
+  done
+}
+
 # 6. Symphony's address through Cloudflare, every part of Cloudflare stood in (see the top).
 switch_address() {
   # The edge's certificate, for every name of the zone, under Symphony's own authority, which the
@@ -694,12 +706,17 @@ switch_address() {
   printf 'subjectAltName=DNS:*.e2e.test,DNS:e2e.test\nextendedKeyUsage=serverAuth\n' >"$work/edge.ext"
   openssl x509 -req -in "$work/edge.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
     -days 2 -extfile "$work/edge.ext" -out "$work/edge.pem" 2>/dev/null
+  # The stand-in binds its edge, DNS and tunnel edge before its API answers, waits up to 30s for a port
+  # something else holds, and otherwise exits naming the port: its API answering means every listener is up.
+  # Its edge binds this machine's address alone: GitHub's runner image keeps an outbound proxy on
+  # 127.0.0.2:443 for the whole job, so an edge on every address could never bind.
+  stand_in_ports >&2
   sudo sh -c "python3 -B '$repo/test/support/stubs/cloudflare.py' --zone e2e.test --address '$address' \
     --port '${E2E_CLOUDFLARE_PORT:-4780}' --dns-port 15353 --edge-port 443 --edge-cert '$work/edge.pem' \
-    --edge-key '$work/edge-key.pem' --tunnel-edge 127.0.0.1:7844 --log '$work/logs/cloudflare-requests.jsonl' \
-    >'$work/logs/cloudflare.log' 2>&1 & echo \$! >'$work/cloudflare.pid'"
-  # Stops waiting as soon as the stand-in exits: it does when its edge cannot listen.
-  for _ in $(seq 100); do
+    --edge-key '$work/edge-key.pem' --tunnel-edge 127.0.0.1:7844 --bind-wait 30 \
+    --log '$work/logs/cloudflare-requests.jsonl' >'$work/logs/cloudflare.log' 2>&1 & echo \$! >'$work/cloudflare.pid'"
+  # Stops waiting as soon as the stand-in exits: it does when a listener cannot bind within its 30s.
+  for _ in $(seq 400); do
     curl -fsS "$cloudflare/_stub/state" >/dev/null 2>&1 && break
     sudo kill -0 "$(cat "$work/cloudflare.pid")" 2>/dev/null || break
     sleep 0.1

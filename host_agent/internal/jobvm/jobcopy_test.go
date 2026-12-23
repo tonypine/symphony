@@ -107,7 +107,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		"tart clone " + setUp + " " + copyMakingName,
 		"launchctl bootstrap gui/501 " + filepath.Join(m.Dir, "job-vms", copyMakingName+".plist"),
 		"tart exec " + copyMakingName + " /usr/bin/true",
-		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + starterScript + " starter " + JobStarter + " " + agentProgram,
+		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + starterScript + " starter " + JobStarter + " " + agentProgram + " " + buildCommand,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " set-up",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " desktop-user",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " provision-desktop",

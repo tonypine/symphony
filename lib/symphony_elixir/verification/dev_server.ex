@@ -12,6 +12,7 @@ defmodule SymphonyElixir.Verification.DevServer do
   @port_line_bytes 1_048_576
   @launcher_argv_env "SYMPHONY_DEV_SERVER_ARGV"
   @socket_env "SYMPHONY_VERIFICATION_SOCKET"
+  @mise_data_dir_env "MISE_DATA_DIR"
   @launcher_marker "__SYMPHONY_DEV_SERVER_PGID__"
   @health_poll_interval_ms 250
   # How many of the dev server's output chunks to keep for the failure log. Enough to show why it
@@ -331,7 +332,10 @@ defmodule SymphonyElixir.Verification.DevServer do
     :ok
   end
 
-  defp sandbox_opts, do: Application.get_env(:symphony_elixir, :verification_dev_server_sandbox, [])
+  defp sandbox_opts do
+    configured = Application.get_env(:symphony_elixir, :verification_dev_server_sandbox, [])
+    [{:mise_data_dir, System.get_env(@mise_data_dir_env)} | configured]
+  end
 
   defp tmp_bases, do: Application.get_env(:symphony_elixir, :agent_run_tmp_bases) || AgentTmpDir.default_bases()
 
@@ -354,11 +358,14 @@ defmodule SymphonyElixir.Verification.DevServer do
 
   # The agent's env: the host's tokens and agent sockets are left out, the tool caches point
   # at the agent cache folder, and HTTP(S) goes through the egress proxy. On macOS the dev
-  # server is told the unix socket to listen on.
+  # server is told the unix socket to listen on. A dev server runs on Symphony's own machine with
+  # that machine's tools, so mise is told where they are when it isn't mise's default folder.
   defp child_env(env, %{tmp_dir: tmp_dir, proxy: proxy, socket: socket}) do
     proxy_url = "http://127.0.0.1:#{EgressProxy.port(proxy)}"
 
-    AgentCaches.env()
+    System.get_env()
+    |> Map.take([@mise_data_dir_env])
+    |> Map.merge(AgentCaches.env())
     |> Map.merge(if(socket, do: %{@socket_env => socket}, else: %{}))
     |> Map.merge(%{
       Verification.env_var() => verification_port(env),

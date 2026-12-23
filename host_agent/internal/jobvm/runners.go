@@ -128,6 +128,8 @@ func jobEnvironment(id string, slot int) map[string]string {
 		"SYMPHONY_CI_WORK":     ofSlot("work"),
 		"RUNNER_TOOL_CACHE":    ofSlot("tools"), "AGENT_TOOLSDIRECTORY": ofSlot("tools"),
 		"MISE_DATA_DIR": ofSlot("mise"),
+		// Builds are the repository's; a compiler's folders hold its checkout's path, so they are a slot's.
+		"SYMPHONY_BUILD_STORE": CacheVolume + "/builds", "SYMPHONY_BUILD_KEPT": ofSlot("build-folders"),
 	}
 }
 

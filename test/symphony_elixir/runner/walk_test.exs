@@ -199,6 +199,29 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert [%{id: "i1", state: :answered}] = SymphonyElixir.TicketItems.list(issue_id)
   end
 
+  test "a commit's build is made while the run goes on, from the commit alone", context do
+    built = Path.join(context.root, "built")
+    build = %{"name" => "site", "run" => "cat README.md > '#{built}.new' && mv '#{built}.new' '#{built}'", "artifact" => "dist", "source" => "Makefile"}
+    web = %{"id" => "web", "kind" => "client", "platforms" => ["web"], "paths" => ["README.md"], "delivery" => "deploy", "app" => %{"builds" => [build]}}
+    manifest = %{"version" => 7, "status" => "empty", "toolchain" => %{}, "parts" => [web]}
+    spec = Map.merge(context.spec, %{"manifest" => manifest, "steps" => encoded_steps(:implementation, manifest)})
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        assert wait_for(fn -> File.exists?(built) end)
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    context = Map.merge(context, %{spec: spec, commit_builds_options: [stored?: true]})
+    assert run_walk(context, script) == {:done, :handed_off}
+    assert File.read!(built) == "changed\n"
+  end
+
   test "an agent's question blocks the walk until its answer comes on the socket; the walk then goes on to handoff", context do
     script = fn
       "code", prompt, session, turn_options ->
@@ -2729,6 +2752,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       run_api: context.names.client,
       answers: context.names.answers,
       steers: context.names.steers,
+      commit_builds_options: Map.get(context, :commit_builds_options, []),
       run_services: [home: Path.join(context.root, "home"), set_env: &send(test, {:set_env, &1}), app_services: __MODULE__.FakeAppServices],
       # No host agent serves one here: a desktop end-to-end suite could not run.
       desktop_socket: Path.join(context.root, "desktop.sock"),
@@ -2882,6 +2906,20 @@ defmodule SymphonyElixir.Runner.WalkTest do
   defp limit_step(steps, id, fields), do: Enum.map(steps, &if(&1["id"] == id, do: Map.merge(&1, fields), else: &1))
 
   defp send_answer(context, question_id, answer), do: send_line(context.control, %{type: "answer", question_id: question_id, answer: answer})
+
+  defp wait_for(done?, tries \\ 200) do
+    cond do
+      done?.() ->
+        true
+
+      tries == 0 ->
+        false
+
+      true ->
+        Process.sleep(50)
+        wait_for(done?, tries - 1)
+    end
+  end
 
   defp wait_for_steer(steers, tries \\ 200) do
     cond do
