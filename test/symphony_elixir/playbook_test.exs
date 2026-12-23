@@ -33,13 +33,25 @@ defmodule SymphonyElixir.PlaybookTest do
     ticket_types
   )
 
+  # A partial's text with each tool it names by its source name, as a Codex run reads it: these
+  # tests read the instructions' wording, and `SymphonyElixir.ToolNamesTest` the spelling.
+  defp fetch(name) do
+    with {:ok, body} <- Playbook.fetch(name), do: {:ok, source_named(body)}
+  end
+
+  defp source_named(text) do
+    text
+    |> String.replace(~r/\{\{ "([a-z_0-9]+)" \| tool_name \}\}/, "\\1")
+    |> String.replace(~r/\{\{ "([a-z_]+)" \| tool_family \}\}/, "\\1*")
+  end
+
   test "names/0 lists the embedded playbook partials, sorted" do
     assert Playbook.names() == @expected_names
   end
 
   test "every partial is non-empty, parses as Solid, and declares a matching name header" do
     for name <- Playbook.names() do
-      assert {:ok, body} = Playbook.fetch(name)
+      assert {:ok, body} = fetch(name)
       assert byte_size(body) > 0
       assert {:ok, _template} = Solid.parse(body)
       assert body =~ "name: #{name}\n"
@@ -48,11 +60,11 @@ defmodule SymphonyElixir.PlaybookTest do
 
   test "every prompt that plans, writes or reviews tests holds the list of what gets one exactly once" do
     junctions = ~w(grooming message child_message sub_ticket_ended final_check during_run before_park) ++ ~w(after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge)
-    conductor = for junction <- junctions, do: {junction, Conductor.prompt(junction, %{})}
+    conductor = for junction <- junctions, do: {junction, Conductor.prompt(junction, %{}, nil, nil)}
 
     runs =
       for kind <- ["implementation", "rework", "review_feedback", "ci_fix"] do
-        assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "claude", run_kind: kind)
+        assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "codex", run_kind: kind)
         {kind, prompt}
       end
 
@@ -67,7 +79,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
   describe "the one machine's partials" do
     test "status_map names the phases and holds, and none of the retired states" do
-      assert {:ok, body} = Playbook.fetch("status_map")
+      assert {:ok, body} = fetch("status_map")
 
       assert body =~ "`Code Review`"
       refute body =~ "Plan Review"
@@ -78,7 +90,7 @@ defmodule SymphonyElixir.PlaybookTest do
     end
 
     test "escape_hatches holds the ticket instead of moving it, and hands a person no check" do
-      assert {:ok, body} = Playbook.fetch("escape_hatches")
+      assert {:ok, body} = fetch("escape_hatches")
 
       assert body =~ "The tool sets the `Needs Decision` hold and the `Needs Decision` label\n  and leaves the ticket exactly where it is"
       assert body =~ "Do not move the ticket"
@@ -91,7 +103,7 @@ defmodule SymphonyElixir.PlaybookTest do
     end
 
     test "the partials that write walkthroughs write plain steps: the implementer names the test, CI gates the merge" do
-      assert {:ok, backlog} = Playbook.fetch("out_of_scope_backlog")
+      assert {:ok, backlog} = fetch("out_of_scope_backlog")
       backlog = String.replace(backlog, ~r/\s+/, " ")
 
       assert backlog =~ "Write the walkthrough end to end, in plain words from the user's seat, and name no test and no check in it."
@@ -104,11 +116,11 @@ defmodule SymphonyElixir.PlaybookTest do
       assert backlog =~ "One journey sits in one walkthrough."
 
       for partial <- ["out_of_scope_backlog", "ticket_types"] do
-        assert {:ok, body} = Playbook.fetch(partial)
+        assert {:ok, body} = fetch(partial)
         refute body =~ "<check> › <test>", "#{partial} still asks for a check name"
       end
 
-      assert {:ok, types} = Playbook.fetch("ticket_types")
+      assert {:ok, types} = fetch("ticket_types")
       assert String.replace(types, ~r/\s+/, " ") =~ "record it on the step with `linear_record_walkthrough_proofs` (`Proved by: <test>`, never a check name)"
     end
 
@@ -122,7 +134,7 @@ defmodule SymphonyElixir.PlaybookTest do
           {"guardrails", "while a `Blocked` or `Needs Decision` hold is set, do not make changes"}
         ] do
       test "#{name} hands off to the machine" do
-        assert {:ok, body} = Playbook.fetch(unquote(name))
+        assert {:ok, body} = fetch(unquote(name))
         assert body =~ unquote(says)
 
         for word <- ["Auto Review", "In Review", "Human Review", "Supervisor check", "Final verification"] do
@@ -139,7 +151,7 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   test "escape_hatches checks a CI job's UTC age before asking a human, and withdraws a request not needed" do
-    assert {:ok, body} = Playbook.fetch("escape_hatches")
+    assert {:ok, body} = fetch("escape_hatches")
     flat = String.replace(body, ~r/\s+/, " ")
 
     assert flat =~ "Before requesting a human action for slow or stuck CI, compute the job's age from the API's UTC timestamps"
@@ -154,7 +166,7 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   test "ci_triage fixes every red check at its cause and ends a CI-fix run in one of three ways" do
-    assert {:ok, body} = Playbook.fetch("ci_triage")
+    assert {:ok, body} = fetch("ci_triage")
     flat = String.replace(body, ~r/\s+/, " ")
 
     assert flat =~ "Every red check is a defect to fix, never a check to rerun."
@@ -173,13 +185,13 @@ defmodule SymphonyElixir.PlaybookTest do
     refute flat =~ "flaky/retryable"
     refute flat =~ "rerun of a flaky check"
 
-    assert {:ok, status_map} = Playbook.fetch("status_map")
+    assert {:ok, status_map} = fetch("status_map")
     assert status_map =~ "every red check is fixed, never rerun"
     refute status_map =~ "rerun of a flaky check"
   end
 
   test "review_brief keeps one brief per ticket, edited in place, with the fixed format and the moves for each kind" do
-    assert {:ok, body} = Playbook.fetch("review_brief")
+    assert {:ok, body} = fetch("review_brief")
     flat = String.replace(body, ~r/\s+/, " ")
 
     assert flat =~ "At every handoff, leave one comment written for whoever judges the work next"
@@ -229,7 +241,7 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   test "the repo WORKFLOW.md renders the review brief and asks for it at every handoff" do
-    assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "claude")
+    assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "codex")
     flat = String.replace(prompt, ~r/\s+/, " ")
 
     # The brief's own section; no plan is handed over for review any more.
@@ -253,7 +265,7 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   test "the repo WORKFLOW.md hands a person only decisions, and routes checks an agent can't run to CI or QA" do
-    assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "claude")
+    assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "codex")
     flat = String.replace(prompt, ~r/\s+/, " ")
 
     assert prompt =~ "\n## Decisions for a person, checks for the machine (required behavior)\n"
@@ -291,12 +303,12 @@ defmodule SymphonyElixir.PlaybookTest do
       end
     end
 
-    assert {:ok, review_brief} = Playbook.fetch("review_brief")
+    assert {:ok, review_brief} = fetch("review_brief")
     assert String.replace(review_brief, ~r/\s+/, " ") =~ "each later one edits it in place with `linear_update_comment`"
   end
 
   test "scoped_tools lists the document tools for a ticket's long-lived artifacts" do
-    assert {:ok, body} = Playbook.fetch("scoped_tools")
+    assert {:ok, body} = fetch("scoped_tools")
     flat = String.replace(body, ~r/\s+/, " ")
 
     assert flat =~ "`linear_create_document(title, content)` creates one in the issue's project, titled `<identifier> · <title>`, and attaches it to the issue"
@@ -331,7 +343,7 @@ defmodule SymphonyElixir.PlaybookTest do
     test "a typed ticket gets its section after its context, and the text every ticket shares stays the same" do
       {:ok, workflow} = Workflow.load(@workflow_path)
       issue = %{WorkflowPreview.sample_issue() | labels: ["type:bug"]}
-      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "claude"]
+      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "codex"]
       prompt = PromptBuilder.build_prompt(issue, opts)
 
       {static, ticket} = PromptBuilder.split(prompt)
@@ -456,7 +468,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
   test "the description is edited only through linear_update_issue_summary, updated at each handoff" do
     flat = fn name ->
-      assert {:ok, body} = Playbook.fetch(name)
+      assert {:ok, body} = fetch(name)
       String.replace(body, ~r/\s+/, " ")
     end
 

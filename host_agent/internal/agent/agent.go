@@ -64,7 +64,8 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
-	// GitHubJobs is where the host runs GitHub jobs; nil for a host that runs none.
+	// GitHubJobs is where the host runs GitHub jobs, a Mac's machine in its job VMs (package jobvm); nil for one that runs
+	// none.
 	GitHubJobs githubrunner.Machine
 	// VMChecks are what a new host VM passes before it takes work; nil for none.
 	VMChecks *vmcheck.Checks
@@ -155,7 +156,10 @@ type Agent struct {
 // that waits (on the manifest, on an image pull) does not leave the host silent: Symphony ends the
 // runs of a silent host.
 type heartbeat struct {
-	mu sync.Mutex
+	// sending is held from what a report says being read until Symphony has it: a pass and the heartbeat report from
+	// loops of their own, and the older of two that crossed would stand as how the host is until the next.
+	sending sync.Mutex
+	mu      sync.Mutex
 	// last is the latest report a pass sent, which Heartbeat repeats; known once a pass reported.
 	last  manifest.Report
 	known bool
@@ -281,14 +285,19 @@ func (a *Agent) Start(ctx context.Context) error {
 		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
 	}
 	a.reportNow, a.passNow = make(chan struct{}, 1), make(chan struct{}, 1)
-	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: a.askReport, Log: a.Log}
+	// A machine reports from its pass, which a wake runs at once; a host from its heartbeat.
+	changed := a.askReport
+	if a.VM != nil {
+		changed = a.wakeUp
+	}
+	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: changed, Log: a.Log}
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
 		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
-		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
+		PinnedClaudeCode: a.claudeCode.Folder, Changed: changed,
 	}
 	if a.GitHubJobs != nil {
-		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: a.askReport, Log: a.Log}
+		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
@@ -456,6 +465,8 @@ func (a *Agent) askReport() {
 // is reported applying its manifest, its services as the last pass read them; else as the last pass left it, and
 // applying before any pass reported. The report carries the host's runs and capacity as every report does.
 func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
 	if now.Sub(a.heartbeat.sentAt) < a.Interval {
 		a.heartbeat.mu.Unlock()
@@ -527,6 +538,11 @@ type desktopSharing interface {
 	DesktopTurns() *manifest.Desktop
 }
 
+// placeCounting is a sandbox driver that knows how many of its sandboxes may run at once, as a Mac's: what its VMs leave.
+type placeCounting interface {
+	Places(ctx context.Context) (int, error)
+}
+
 // operatorReachable is a sandbox driver whose host a person reaches over SSH.
 type operatorReachable interface {
 	OperatorAccess() manifest.OperatorAccess
@@ -537,6 +553,8 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
 	contents := a.contents(ctx)
 	dataBytes := a.dataBytes(ctx)
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	if dataBytes != nil {
@@ -547,7 +565,7 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	a.send(ctx, report)
 }
 
-// send reports the host: report with its figures, capacity and runs.
+// send reports the host: report with its figures, capacity and runs. Its caller holds heartbeat.sending.
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
 	a.heartbeat.sentAt = time.Now()
@@ -565,30 +583,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
 	// A host without a sandbox driver takes no run.
-	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
+	report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
 	if a.Sandboxes != nil {
-		report.Capacity.SlotsTotal = a.slots(figures)
-		report.Capacity.Sandboxes = a.runs.Held()
-		report.Capacity.SlotsUsed = len(report.Capacity.Sandboxes)
-		if figures.RAMAvailableMB > 0 {
-			available := int(figures.RAMAvailableMB)
-			report.Capacity.MemoryAvailableMB = &available
-		}
-		report.Runs = a.runs.Reported(ctx, time.Now())
-		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
-			report.Capacity.Capabilities = offering.Capabilities()
-		}
-		if reachable, ok := a.Sandboxes.(operatorReachable); ok {
-			access := reachable.OperatorAccess()
-			report.OperatorAccess = &access
-		}
-		if ending, ok := a.Sandboxes.(passEnding); ok {
-			report.UnclosedPasses = ending.UnclosedPasses()
-		}
-		if sharing, ok := a.Sandboxes.(desktopSharing); ok {
-			report.Desktop = sharing.DesktopTurns()
-		}
-		a.reportImages(ctx, report.Capacity)
+		a.putRuns(ctx, &report, figures)
 	}
 	a.putDeploys(&report)
 	if a.VMChecks != nil {
@@ -612,6 +609,11 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		a.githubRunners.Taken(ctx, report.GitHubRunners)
 	}
 	usageAccepted()
+	a.runsReported(answer)
+}
+
+// runsReported tells the runs' keepers that Symphony has what a report said of them, and what it answered.
+func (a *Agent) runsReported(answer channel.ReportAnswer) {
 	if a.runs != nil {
 		a.runs.SetupStepsReported()
 		a.runs.SetLimits(answer.VMLimits)
@@ -622,6 +624,39 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	if a.keepsClaudeCode() {
 		a.claudeCode.Want(answer.ClaudeCode)
 	}
+}
+
+// putRuns adds to report, whose capacity is there, the host's runs and what it offers more of them.
+func (a *Agent) putRuns(ctx context.Context, report *manifest.Report, figures machine.Figures) {
+	report.Capacity.SlotsTotal = a.slots(figures)
+	if counting, ok := a.Sandboxes.(placeCounting); ok {
+		places, err := counting.Places(ctx)
+		if err != nil {
+			a.Log.Printf("report: the places for tickets: %v", err)
+		}
+		report.Capacity.SlotsTotal = places
+	}
+	// Every sandbox on the disk is listed; a place is used only by one with a run that is going.
+	report.Capacity.Sandboxes = a.runs.SandboxKeys()
+	report.Runs, report.Capacity.SlotsUsed = a.runs.ReportedWithPlaces(ctx, time.Now())
+	if figures.RAMAvailableMB > 0 {
+		available := int(figures.RAMAvailableMB)
+		report.Capacity.MemoryAvailableMB = &available
+	}
+	if offering, ok := a.Sandboxes.(capabilityOffering); ok {
+		report.Capacity.Capabilities = offering.Capabilities()
+	}
+	if reachable, ok := a.Sandboxes.(operatorReachable); ok {
+		access := reachable.OperatorAccess()
+		report.OperatorAccess = &access
+	}
+	if ending, ok := a.Sandboxes.(passEnding); ok {
+		report.UnclosedPasses = ending.UnclosedPasses()
+	}
+	if sharing, ok := a.Sandboxes.(desktopSharing); ok {
+		report.Desktop = sharing.DesktopTurns()
+	}
+	a.reportImages(ctx, report.Capacity)
 }
 
 // reportImages adds to capacity the platform of the host's sandboxes, which picks the runner and
@@ -659,6 +694,11 @@ type desktopWatching interface {
 	WatchedDesktop() vmsession.Desktop
 }
 
+// sessionsInRuns is a sandbox driver whose sandboxes are VMs a person opens a session in.
+type sessionsInRuns interface {
+	OpenSession(ctx context.Context, box sandbox.Sandbox, opening vmsession.Opening) (vmsession.Carried, error)
+}
+
 // sessionAccount is whose login shell a session opens: root on a Linux VM, the operator's user on a Mac's, as
 // `symphony host ssh` is.
 func sessionAccount() string {
@@ -668,10 +708,20 @@ func sessionAccount() string {
 	return "root"
 }
 
-// setUpVMSessions readies the VM's live sessions: only a host that takes runs (a VM) opens one.
+// setUpVMSessions readies the live sessions: on a VM that takes runs, its own; on a machine, those in the VMs of its runs.
 func (a *Agent) setUpVMSessions() {
 	a.vmSessions.Symphony, a.vmSessions.Log = vmsession.Channel{Client: a.client}, a.Log
 	if !a.takesVMSessions() {
+		return
+	}
+	if runs, ok := a.Sandboxes.(sessionsInRuns); ok && a.VM != nil {
+		a.vmSessions.InRun = func(ctx context.Context, run string, opening vmsession.Opening) (vmsession.Carried, error) {
+			key, known := a.runs.sandboxOf(run)
+			if !known || a.runs.latestRun(key) != run {
+				return nil, errors.New("the run is not on this Mac")
+			}
+			return runs.OpenSession(ctx, sandbox.Sandbox{Key: key}, opening)
+		}
 		return
 	}
 	a.vmSessions.Shell = vmsession.LoginShell(sessionAccount())
@@ -680,8 +730,12 @@ func (a *Agent) setUpVMSessions() {
 	}
 }
 
-// takesVMSessions is whether this agent opens a person's live sessions: a VM's that takes runs.
-func (a *Agent) takesVMSessions() bool { return vmsession.Supported && a.Sandboxes != nil }
+// takesVMSessions is whether this agent opens a person's live sessions: on the VM it runs on, or in the VMs of a machine's
+// runs, never on the machine itself.
+func (a *Agent) takesVMSessions() bool {
+	_, inRuns := a.Sandboxes.(sessionsInRuns)
+	return vmsession.Supported && a.Sandboxes != nil && (a.VM == nil || inRuns)
+}
 
 func readText(path string) (string, error) {
 	data, err := os.ReadFile(path)

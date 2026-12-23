@@ -13,6 +13,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
   alias SymphonyElixir.QaAgent.{PlanCheck, StepPrompts, Steps}
   alias SymphonyElixir.RepoManifest.Places
   alias SymphonyElixir.Runner.{QaEvidence, UiTools}
+  alias SymphonyElixir.ToolNames
 
   @issue_id "issue-qa-steps"
   @answers :qa_steps_test_answers
@@ -425,7 +426,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute walk_1.prompt =~ "Screen rules here."
       assert walk_1.prompt =~ "Step 1: open page 1."
       assert walk_1.prompt =~ ~s("where": "Page 1")
-      assert walk_1.prompt =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
+      assert walk_1.prompt =~ "Symphony started it for this session with `mcp__symphony__ui_start_app` (start 4242)"
       assert design.prompt =~ ~s("screen": "Home")
       assert design.prompt =~ "judge each of these files, and no other entry:\n- gallery/button-1-dark.png"
       assert design.prompt =~ "(1 changed, 0 new, 1 the same)"
@@ -712,7 +713,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert turns["plan"] =~ "This pass also runs the `cli` playbook"
       assert turns["walk_1"] =~ "in the app, as a person"
-      assert turns["walk_1"] =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
+      assert turns["walk_1"] =~ "Symphony started it for this session with `mcp__symphony__ui_start_app` (start 4242)"
       refute turns["walk_1"] =~ "CLI rules"
       assert turns["walk_2"] =~ "on the command line"
       assert turns["walk_2"] =~ "The playbook's rules for the command line:\n\nCLI rules: throwaway locations."
@@ -866,6 +867,12 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       prompts = Map.new(turns(), &{&1.id, &1.prompt})
       assert Enum.sort(Map.keys(prompts)) == ["design_check", "plan", "review", "walk_1_2", "walk_3"]
 
+      # Every session reads each tool as its harness spells it: no marker reaches it.
+      for {id, prompt} <- prompts do
+        refute prompt =~ ~r/\{\{tool(_family)?:/, id
+        assert prompt =~ "mcp__symphony__", id
+      end
+
       for id <- ["plan", "design_check", "review"] do
         assert prompts[id] =~ "Advice from the Conductor", id
         assert prompts[id] =~ "Point the app at the stand-in server before step 2.", id
@@ -876,8 +883,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       for id <- ["walk_1_2", "walk_3"] do
         refute prompts[id] =~ "Advice from the Conductor", id
         refute prompts[id] =~ "Point the app at the stand-in server", id
-        assert prompts[id] =~ "Symphony started it for this session with `ui_start_app` (start 4242)", id
-        assert prompts[id] =~ QaEvidence.fill_prompt(StepPrompts.prompt("macos_app", "walk"), ctx.evidence), id
+        assert prompts[id] =~ "Symphony started it for this session with `mcp__symphony__ui_start_app` (start 4242)", id
+        assert prompts[id] =~ StepPrompts.prompt("macos_app", "walk") |> QaEvidence.fill_prompt(ctx.evidence) |> ToolNames.fill_markers!("claude"), id
       end
 
       assert prompts["walk_1_2"] =~ "Step 1: open page 1."
@@ -1286,7 +1293,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       answers(%{"review" => [{:raw, "not json"}, {:write, %{verdict: "maybe"}}]})
       assert {:error, {:malformed_qa_response, :no_verdict_object}, _tokens} = run(ctx, %{}, [], [review()])
       [first, second] = turns()
-      assert first.prompt =~ "Write a recheck, or the verdict when `qa_verdict` is not available, to `"
+      assert first.prompt =~ "Write a recheck, or the verdict when `mcp__symphony__qa_verdict` is not available, to `"
       assert second.prompt =~ "the answer file does not hold a JSON object"
 
       answers(%{"review" => [{:write, %{verdict: "maybe"}}, {:write, @pass}]})
@@ -1295,7 +1302,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       answers(%{"review" => [:nothing]})
       assert {:error, {:malformed_qa_response, :no_verdict_object}, _tokens} = run(ctx, %{}, [], [review()])
-      assert List.last(turns()).prompt =~ "no verdict was recorded with `qa_verdict`, and no answer was written to"
+      assert List.last(turns()).prompt =~ "no verdict was recorded with the verdict tool, and no answer was written to"
     end
   end
 
@@ -1666,7 +1673,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       [design, review] = turns
       assert design.prompt =~ "- gallery/button-1-dark.png"
       assert design.prompt =~ ~s("screen": "Home")
-      assert design.prompt =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
+      assert design.prompt =~ "Symphony started it for this session with `mcp__symphony__ui_start_app` (start 4242)"
       assert review.prompt =~ "Page shows its title"
       assert review.prompt =~ "- `walk_1` (Walk a step 1): passed"
       assert review.turn[:resume_session_id] == "session-plan"
@@ -1796,19 +1803,19 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       turns = Map.new(turns(), &{&1.id, &1.prompt})
 
       assert turns["walk_1"] =~
-               "Symphony started it for this session with `ui_start_app` (start 4242), running now, in this step's setting: on the live server " <>
+               "Symphony started it for this session with `mcp__symphony__ui_start_app` (start 4242), running now, in this step's setting: on the live server " <>
                  "(`environment: live`), open on its Tickets page, light appearance, its window at 1440×900 px."
 
       assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 2000×1200 px."
       assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony opened it at the pass's target"
-      assert turns["design_check"] =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
+      assert turns["design_check"] =~ "Symphony started it for this session with `mcp__symphony__ui_start_app` (start 4242)"
 
       # A session in a setting uses the app as it is; one with no setting relaunches from its brief, as before.
       assert turns["walk_1"] =~ "Use it as it is: do not stop and restart it to reach this setting."
 
       for id <- ["walk_3", "design_check"] do
         assert turns[id] =~ "When your brief's `launch` (in the design check, the briefs' fixtures) names another state"
-        assert turns[id] =~ "stop it with `ui_stop_app` and call `ui_start_app` with those launch settings, the window size (`window`) and the appearance named"
+        assert turns[id] =~ "stop it with `mcp__symphony__ui_stop_app` and call `mcp__symphony__ui_start_app` with those launch settings, the window size (`window`) and the appearance named"
         refute turns[id] =~ "do not stop and restart it to reach this setting"
       end
     end
@@ -1829,7 +1836,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert sizes.("walk_1") == ["1440×900"]
       refute turns["walk_1"] =~ "The QA target, for every start"
-      assert turns["walk_1"] =~ "call `ui_app_status`: it says"
+      assert turns["walk_1"] =~ "call `mcp__symphony__ui_app_status`: it says"
       assert turns["walk_2"] =~ "on the default fixtures, at the QA target, light appearance, its window at 1440×900 px (`minimum`). The plan gives this step no setting"
       assert turns["design_check"] =~ "The QA target, for every start no check names them for: 1440×900 px, in light appearance."
     end
@@ -1924,7 +1931,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx)
       turns = Map.new(turns(), &{&1.id, &1.prompt})
 
-      assert turns["walk_1"] =~ "started it for this session with `ui_start_app` (start 5001), running now"
+      assert turns["walk_1"] =~ "started it for this session with `mcp__symphony__ui_start_app` (start 5001), running now"
 
       assert turns["walk_2"] =~
                "The app: Symphony could not start it for this session (qa_launch_failed: The app could not start: :enoent), so no app is running for you."
@@ -1981,10 +1988,10 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       prompts = Map.new(turns(), &{&1.id, &1.prompt})
       assert prompts["walk_1"] =~ "Symphony put it on the place your step starts from (start 4242), running now, on `ticket`"
       assert prompts["walk_1"] =~ ~s(on `ticket` {"id":"SHOP-410"}, in this step's setting)
-      assert prompts["walk_1"] =~ "You drive mac-app on macos, through the `ui_*` tools, which its macos-appium adapter answers."
+      assert prompts["walk_1"] =~ "You drive mac-app on macos, through the `mcp__symphony__ui_*` tools, which its macos-appium adapter answers."
       assert prompts["walk_1"] =~ "- `ticket`: A ticket (params `id`: such as `SHOP-1`)"
       assert prompts["design_check"] =~ "You drive mac-app on macos"
-      assert prompts["plan"] =~ "The app's places, which a brief's `where` names as `ui_open` opens them:\n  - `ticket`: A ticket"
+      assert prompts["plan"] =~ "The app's places, which a brief's `where` names as `mcp__symphony__ui_open` opens them:\n  - `ticket`: A ticket"
       assert prompts["plan"] =~ ~s(place: `ticket` {"id":"SHOP-410"} \(Symphony opens it before the session\))
     end
 
@@ -2283,7 +2290,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the ticket", text: "1. Open it.", steps: walkthrough([1])}})
       turns = Map.new(turns(), &{&1.id, &1.prompt})
-      assert turns["walk_1"] =~ ~s|`ui_app_status` found it unhealthy at start: {"healthy":false,"problems":["not responding"]}.|
+      assert turns["walk_1"] =~ ~s|`mcp__symphony__ui_app_status` found it unhealthy at start: {"healthy":false,"problems":["not responding"]}.|
 
       # Not running and checked unhealthy: the check's problems say why.
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_check_app", check))
@@ -2523,7 +2530,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert walk =~ "in your step's setting: on its fixture or\n  the live server, in its appearance, with its window at its size."
       assert walk =~ "When the setting names a\n  place, Symphony has put the app on it and checked that it shows: start your step there."
       assert walk =~ "may not be on the page its launch opened: go to the page your step starts\n  from. Do not quit and relaunch it to reach that setting."
-      assert walk =~ "`ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch"
+      assert walk =~ "`{{tool:ui_appearance}}` (it answers once the app has redrawn) or `{{tool:ui_resize}}`, never a relaunch"
       refute walk =~ "on the default fixtures, at the QA target: in its"
       refute walk =~ "After each launch you make, call `qa_resize_window`"
       refute walk =~ "When the brief's `launch` asks\n  for something else"

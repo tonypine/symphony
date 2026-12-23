@@ -655,6 +655,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
     test "done moves the ticket to Done through its own edge, with a note", ctx do
       :ok = RunStore.put_merged_wait(ctx.issue_id)
+      held = sandbox_and_saved_work!("default", ctx.issue_id)
       test = self()
 
       turn = fn _plan, _issue, _run_id, prompt ->
@@ -675,6 +676,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert_received {:memory_tracker_state_update, parent_id, "Done"}
       assert parent_id == ctx.issue_id
       assert %{phase: "Done", phase_owner: :symphony} = RunStore.get_ticket_state(ctx.issue_id)
+      # The ticket ended: its sandbox on its host and its saved work go with the move.
+      assert sandbox_and_saved_work(held) == :removed
       refute RunStore.merged_wait?(ctx.issue_id)
       assert [note] = status_notes(ctx.issue_id)
       assert note =~ "The final check passed"
@@ -936,7 +939,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
     test "a final check that drops an outcome nothing delivers, with its reason, closes the ticket and asks nothing", ctx do
       :ok = with_undelivered_outcome!(ctx)
-      prompt = Conductor.prompt("final_check", %{})
+      prompt = Conductor.prompt("final_check", %{}, nil, nil)
       assert prompt =~ "act within the plan, by adding\nthe sub-ticket that delivers it or by dropping it with the reason. That is your decision, never a\nquestion to the person."
 
       reason = "Nothing inside this ticket's life can export the list: the export service does not exist."
@@ -961,7 +964,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     end
 
     test "the final check judges the plan's delivery from the ticket's own work, closes without asking, and treats a waiver as settled" do
-      prompt = Conductor.prompt("final_check", %{})
+      prompt = Conductor.prompt("final_check", %{}, nil, nil)
 
       assert prompt =~ "The final check has one job: was the plan delivered."
       assert prompt =~ "what this ticket's own\nwork produced"
@@ -978,14 +981,14 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert rule =~ "it is proved another way now (a test, or what the record shows) or the plan no longer holds it"
 
       for junction <- ~w(message after_coding after_rework after_run_failed before_merge sub_ticket_ended final_check during_run) do
-        prompt = Conductor.prompt(junction, %{})
+        prompt = Conductor.prompt(junction, %{}, nil, nil)
         assert prompt =~ rule, "#{junction}'s prompt lacks the waiver rule"
         refute prompt =~ "{{waive_rule}}"
       end
 
       assert rule =~ "An outcome that rested on such a check is settled the same way in this turn: proved another way, or dropped"
       assert rule =~ "It is never carried to the final check."
-      refute Conductor.prompt("grooming", %{}) =~ rule
+      refute Conductor.prompt("grooming", %{}, nil, nil) =~ rule
     end
 
     test "every turn that writes a plan or its checks is told each outcome is proved inside the ticket's life" do
@@ -996,7 +999,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       family = %{sub_tickets: [%{identifier: "MT-2", state: "Todo"}]}
 
       for {junction, facts} <- [{"grooming", %{}}, {"message", %{}}, {"sub_ticket_ended", %{}}, {"final_check", %{}}, {"after_coding", family}, {"during_run", family}] do
-        prompt = Conductor.prompt(junction, facts)
+        prompt = Conductor.prompt(junction, facts, nil, nil)
         assert prompt =~ rule, "#{junction}'s prompt lacks the plan rule"
         refute prompt =~ "{{plan_rule}}"
       end
@@ -1043,11 +1046,14 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert log =~ "junction=final_check"
     end
 
-    test "a pass that could not move the ticket asks the person", ctx do
+    test "a pass that could not move the ticket asks the person, and takes nothing of the ticket's", ctx do
+      held = sandbox_and_saved_work!("default", ctx.issue_id)
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_not_found}])
       log = capture_log(fn -> assert final(ctx, answered(%{"done" => true})) == :ok end)
       assert log =~ "The final check passed, but the ticket could not be moved to Done"
       assert %{phase: @waiting} = RunStore.get_ticket_state(ctx.issue_id)
+      # The ticket is open: the move was not made, so its sandbox and its saved work stay.
+      assert sandbox_and_saved_work(held) == :kept
       assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
       assert question =~ "it passed, but the ticket could not be moved to Done"
       assert [_asked] = status_notes(ctx.issue_id)
@@ -1841,14 +1847,14 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       family = %{sub_tickets: [%{identifier: "MT-2", state: "Todo"}]}
 
       for junction <- junctions do
-        prompt = Conductor.prompt(junction, family)
+        prompt = Conductor.prompt(junction, family, nil, nil)
         assert prompt =~ @form
         assert prompt |> String.split(@form) |> length() == 2
         refute prompt =~ "{{"
       end
 
-      for junction <- ~w(message after_coding during_run), do: refute(Conductor.prompt(junction, %{sub_tickets: []}) =~ "Changing the sub-tickets")
-      refute Conductor.prompt("grooming", family) =~ "Changing the sub-tickets"
+      for junction <- ~w(message after_coding during_run), do: refute(Conductor.prompt(junction, %{sub_tickets: []}, nil, nil) =~ "Changing the sub-tickets")
+      refute Conductor.prompt("grooming", family, nil, nil) =~ "Changing the sub-tickets"
       assert @form =~ ~s({"op": "reorder", "ticket": <identifier>, "before": <identifier>, "reason": ...})
       assert @form =~ ~s({"op": "depend", "ticket": <identifier>, "after": [<identifiers>], "reason": ...})
       assert @form =~ "It never lists the\nsub-tickets"

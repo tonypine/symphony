@@ -20,6 +20,10 @@ defmodule SymphonyElixir.GitHubRunners do
   A job or runner row that changes sends a notice on the live channel (`SymphonyElixir.GitHubRunners.Jobs`,
   `SymphonyElixir.GitHubRunners.Runners`), and so does a queued job whose wait a look changed (`waits/1`): an open Runs
   tab reads again at once.
+
+  A Mac's places are shared with the tickets' runs, in the queue's order (`SymphonyElixir.RemoteRuns.MacQueue`): each look
+  keeps which jobs wait for one (`waiting_for_mac/1`), and the orchestrator says which tickets do (`tickets_wait_for_mac/2`).
+  A job that waits no more, or a runner that ended, has the tickets decided again at once.
   """
 
   use GenServer
@@ -30,7 +34,9 @@ defmodule SymphonyElixir.GitHubRunners do
   alias SymphonyElixir.GitHub.WebhookSetup
   alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, OutsideCode, Reruns, Runners}
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.RemoteRuns.Placement
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Orchestrator
+  alias SymphonyElixir.RemoteRuns.{MacQueue, Placement}
   alias SymphonyElixir.TicketEvents
 
   @busy_interval_ms 15_000
@@ -79,6 +85,19 @@ defmodule SymphonyElixir.GitHubRunners do
     wake(server)
   end
 
+  @doc "The jobs that wait for nothing but a Mac's place, by repository, as the last look found them."
+  @spec waiting_for_mac(atom()) :: [MacQueue.waiting_job()]
+  def waiting_for_mac(table \\ __MODULE__) do
+    case :ets.whereis(table) != :undefined and :ets.lookup(table, :waiting_for_mac) do
+      [{:waiting_for_mac, jobs}] -> jobs
+      _no_look_yet -> []
+    end
+  end
+
+  @doc "Takes the tickets that wait for a Mac's place, as a dispatch pass left them; the process looks when they changed."
+  @spec tickets_wait_for_mac([MacQueue.waiting_ticket()], GenServer.server()) :: :ok
+  def tickets_wait_for_mac(tickets, server \\ __MODULE__), do: GenServer.cast(server, {:tickets_wait_for_mac, Enum.sort(tickets)})
+
   @doc "Why each queued job has no runner yet, by the job's id: one for which a runner is on its way is not in it."
   @spec waits(GenServer.server()) :: %{String.t() => String.t()}
   def waits(server \\ __MODULE__), do: if(GenServer.whereis(server), do: GenServer.call(server, :waits, 60_000), else: %{})
@@ -120,6 +139,9 @@ defmodule SymphonyElixir.GitHubRunners do
       listening_since: Keyword.get_lazy(opts, :listening_since, &DateTime.utc_now/0),
       looked_at: nil,
       waits: %{},
+      kept: %{},
+      waiting_tickets: [],
+      runners: [],
       timer: nil
     }
 
@@ -131,6 +153,8 @@ defmodule SymphonyElixir.GitHubRunners do
 
   @impl true
   def handle_cast(:wake, state), do: {:noreply, look(state)}
+  def handle_cast({:tickets_wait_for_mac, tickets}, %{waiting_tickets: tickets} = state), do: {:noreply, state}
+  def handle_cast({:tickets_wait_for_mac, tickets}, state), do: {:noreply, look(%{state | waiting_tickets: tickets})}
 
   @impl true
   def handle_info(:look, state), do: {:noreply, look(state)}
@@ -141,11 +165,19 @@ defmodule SymphonyElixir.GitHubRunners do
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     waits = state.waits
-    state = looked(state)
+    jobs_waiting = waiting_for_mac(table(state))
+    state = state |> looked() |> tell_kept_job_vms()
     notify_waits(waits, state.waits)
-    busy? = Runners.list_unended() != [] or Jobs.list("queued") != [] or Runners.list_unsettled(DateTime.utc_now()) != []
-    %{state | timer: Process.send_after(self(), :look, if(busy?, do: @busy_interval_ms, else: @idle_interval_ms))}
+    # Against the runners the last look left: a report ends one between two looks (`after_report/3`).
+    runners = Enum.map(Runners.list_unended(), & &1.id)
+    freed = (jobs_waiting -- waiting_for_mac(table(state))) ++ (state.runners -- runners)
+    if freed != [], do: Orchestrator.place_freed()
+    busy? = runners != [] or Jobs.list("queued") != [] or Runners.list_unsettled(DateTime.utc_now()) != []
+    interval_ms = if busy?, do: @busy_interval_ms, else: @idle_interval_ms
+    %{state | runners: runners, timer: Process.send_after(self(), :look, interval_ms)}
   end
+
+  defp table(state), do: :ets.info(state.refusals, :name)
 
   defp looked(state) do
     now = DateTime.utc_now()
@@ -158,6 +190,7 @@ defmodule SymphonyElixir.GitHubRunners do
       :ok = Reruns.look(repositories, state.gh_opts)
       start_missing(state, repositories, now)
     else
+      :ets.insert(state.refusals, {:waiting_for_mac, []})
       %{state | waits: %{}}
     end
   rescue
@@ -165,6 +198,21 @@ defmodule SymphonyElixir.GitHubRunners do
     exception ->
       Logger.error("GitHub's runners could not be looked at reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
       state
+  end
+
+  # Each Mac that runs job VMs is told which repository's it keeps the moment that changes, as a look follows whatever
+  # changes it (GitHub's word of a job, a report of a runner): an idle job VM whose repository has no job left goes at
+  # once, at no report's time. The answer to each report says it too (`Runners.list_kept_job_vms/1`), for a Mac whose
+  # stream was down.
+  defp tell_kept_job_vms(state) do
+    macs = for %{kind: "machine"} = host <- Infrastructure.list_hosts(), Placement.takes_github_jobs?(host), do: host.id
+    kept = Map.new(macs, &{&1, Runners.list_kept_job_vms(&1)})
+
+    for {mac_id, repositories} <- kept, state.kept[mac_id] != repositories do
+      {:ok, _id} = CommandStream.send(mac_id, %{type: "job_vm.keep", host_id: mac_id, repositories: repositories})
+    end
+
+    %{state | kept: kept}
   end
 
   # The Runs tab shows why each queued job waits: a job whose wait changed is told.
@@ -232,21 +280,48 @@ defmodule SymphonyElixir.GitHubRunners do
     # A job that asks for no runner of Symphony's waits for none here, though it holds the runners it fits.
     held = for job <- jobs, Jobs.host_kind(job.labels), why = Demand.find_hold_reason(job, jobs, githubs), into: %{}, do: {job.id, why}
 
-    for job <- Jobs.list("in_progress"), Demand.runs_outside_code?(job, githubs), do: Runners.stop_outside_job(job, state.gh_opts)
+    for job <- Jobs.list("in_progress"), Demand.runs_outside_code?(job, githubs), do: Runners.stop_outside_job(job, now, state.gh_opts)
 
     for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs) do
       repository = %{key: repository_id, github: githubs[repository_id]}
       Runners.withdraw_free_runners(repository, labels, why, now, state.gh_opts)
     end
 
+    unstarted =
+      for missing <- jobs |> Demand.missing(Runners.list_unended(), githubs) |> in_queue_order(jobs),
+          do: {missing, start(missing, by_key[missing.repository_id], state, now)}
+
     waits =
-      for missing <- Demand.missing(jobs, Runners.list_unended(), githubs),
-          {unstarted, why} = start(missing, by_key[missing.repository_id], state, now),
-          job <- last_queued(jobs, missing, unstarted),
+      for {missing, {count, why}} <- unstarted,
+          job <- last_queued(jobs, missing, count),
           into: %{},
-          do: {job.id, why}
+          do: {job.id, get_sentence(why)}
+
+    waiting_for_mac =
+      for {missing, {_count, {:waits_for_mac, _why}}} <- unstarted, do: Map.take(missing, [:repository_id, :place])
+
+    :ets.insert(state.refusals, {:waiting_for_mac, waiting_for_mac})
 
     %{state | waits: Map.merge(waits, held)}
+  end
+
+  defp get_sentence({:waits_for_mac, why}), do: why
+  defp get_sentence(why), do: why
+
+  # The groups of jobs a Mac runs by where the first of each stands in the dispatch queue, as they share the Macs'
+  # places with the tickets; the rest stay as they came, with the place of none.
+  defp in_queue_order(missing, jobs) do
+    queue = MacQueue.read()
+    {macs, others} = Enum.split_with(missing, &(Jobs.host_kind(&1.labels) == :macos))
+
+    placed =
+      for group <- macs do
+        branches = for job <- jobs, job.repository_id == group.repository_id, job.labels == group.labels, do: job.head_branch
+        place = branches |> Enum.map(&MacQueue.get_place_of_branch(&1, queue)) |> Enum.min()
+        Map.merge(group, %{place: place, queue: queue})
+      end
+
+    Enum.sort_by(placed, & &1.place) ++ others
   end
 
   # The jobs of the group `missing` that the runners on their way are too few for: the `count` queued last, as
@@ -261,30 +336,34 @@ defmodule SymphonyElixir.GitHubRunners do
   # Starts the runners of `missing` until one can't: how many did not start, and why (nil when all did).
   defp start(missing, repository, state, now) do
     case :ets.lookup(state.refusals, missing.repository_id) do
-      [{_key, nil}] -> Enum.find_value(missing.count..1//-1, {0, nil}, &start_or_count(&1, missing, repository, now))
+      [{_key, nil}] -> Enum.find_value(missing.count..1//-1, {0, nil}, &start_or_count(&1, missing, repository, state, now))
       [{_key, refusal}] -> {missing.count, refusal}
     end
   end
 
-  defp start_or_count(left, missing, repository, now) do
-    if why = start_one(missing, repository, now), do: {left, why}
+  defp start_or_count(left, missing, repository, state, now) do
+    if why = start_one(missing, repository, state, now), do: {left, why}
   end
 
-  defp start_one(missing, repository, now) do
+  defp start_one(missing, repository, state, now) do
     case Runners.failing(repository.key, missing.labels, now) do
-      nil -> place_one(missing, repository, now)
+      nil -> place_one(missing, repository, state, now)
       why -> why
     end
   end
 
   # Picked and written down while no ticket is placed and no VM stopped (`Placement.exclusively/1`): a stop sees the
   # runner, and a ticket and a job never take one VM's last place both.
-  defp place_one(missing, repository, now), do: Placement.exclusively(fn -> place_and_start(missing, repository, now) end)
+  defp place_one(missing, repository, state, now), do: Placement.exclusively(fn -> place_and_start(missing, repository, state, now) end)
 
-  defp place_and_start(missing, repository, now) do
-    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now, architecture: Jobs.find_architecture(missing.labels)) do
+  defp place_and_start(missing, repository, state, now) do
+    ticket_before = if missing[:place], do: MacQueue.find_ticket_before(state.waiting_tickets, missing.place, missing.queue)
+    wanted = [now: now, architecture: Jobs.find_architecture(missing.labels), repository_id: missing.repository_id, ticket_before: ticket_before]
+
+    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(wanted) do
       {:ok, host_id} -> start_on(host_id, missing, repository, now)
       {:error, why} -> why
+      {:waits_for_mac, _why} = waits -> waits
     end
   end
 

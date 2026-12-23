@@ -4349,6 +4349,16 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       end
     end
 
+    # SY-132: what Claude Code 2.1.337 prints for `--resume` of a session it cannot find, captured from the pinned
+    # binary: one result line on stdout, the sentence on stderr, exit 1.
+    test "returns resume_not_found, with the session id, when claude refuses to resume a session it cannot find" do
+      run_resume_refusal(:result_line)
+    end
+
+    test "returns resume_not_found when claude prints the refusal only as a line of its output" do
+      run_resume_refusal(:stderr_only)
+    end
+
     test "bounds multi-byte diagnostic output by bytes when claude exits non-zero" do
       test_root =
         Path.join(
@@ -4850,5 +4860,52 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
              "--tcp-port",
              Integer.to_string(mcp_session.tcp_port)
            ]
+  end
+
+  defp run_resume_refusal(shape) do
+    test_root = Path.join(System.tmp_dir!(), "symphony-elixir-claude-code-resume-refused-#{System.unique_integer([:positive])}")
+    id = "80d79dc4-ef1f-4797-81f7-f7871c19b1ff"
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      workspace = Path.join(workspace_root, "ACME-RESUME")
+      fake_claude = Path.join(test_root, "fake-claude")
+      File.mkdir_p!(workspace)
+
+      result_line =
+        ~s({"type":"result","subtype":"error_during_execution","duration_ms":0,"duration_api_ms":0,"is_error":true,"num_turns":0,"stop_reason":null,) <>
+          ~s("session_id":"'"$id"'","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{},"permission_denials":[],) <>
+          ~s("errors":["No conversation found with session ID: '"$id"'"],"startup_failure_reason":"resume_target_not_found","result_index":0})
+
+      stdout = if shape == :result_line, do: "printf '%s\\n' '#{result_line}'\n", else: ""
+
+      File.write!(fake_claude, """
+      #!/bin/sh
+      id=none
+      while [ $# -gt 0 ]; do
+        if [ "$1" = --resume ]; then id=$2; fi
+        shift
+      done
+      #{stdout}echo "No conversation found with session ID: $id" >&2
+      exit 1
+      """)
+
+      File.chmod!(fake_claude, 0o755)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        agent_kind: "claude",
+        agent_command: fake_claude
+      )
+
+      session = local_session(workspace, test_root)
+
+      assert {:error, {:resume_not_found, %{session_id: ^id, message: message}}} =
+               AppServer.run_turn(session, "do the thing", %{}, resume_session_id: id)
+
+      assert message == "No conversation found with session ID: #{id}"
+    after
+      File.rm_rf(test_root)
+    end
   end
 end

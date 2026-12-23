@@ -315,7 +315,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   acts, said by the agent started then) first records that the host refuses runs
   (`Infrastructure.refuse_run_starts/4`), so placement holds the runs it would take rather than
   send them again, and the run's ticket is held, not retried (`HostRun`). One declined because the host is
-  `:full` made no sandbox there: the ticket waits for a place, on any host. A `:transient` one may
+  `:full` waits for a place: on any host when that one holds no sandbox of the ticket, on that one (or elsewhere from
+  its saved work) when it does (`RunnerLoss.start_declined/4`). A `:transient` one may
   succeed when the run is sent again.
   """
   @spec decline(String.t(), integer(), String.t(), permanence(), String.t() | nil) ::

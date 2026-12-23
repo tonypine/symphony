@@ -6,6 +6,7 @@ defmodule SymphonyElixir.TicketState do
   a CI Fix stay came from (so a mechanical repair can return it), the CI state of each PR head it has seen, when the phase was last written
   (`phase_at`, by a move of Symphony's or an observation that changed it) and by whom (`phase_owner`:
   `:symphony` for a move of Symphony's or the Director's, `:external` for an observation of Linear),
+  and whether a move wrote that phase ahead of the tracker's answer and still waits for it (`phase_unsettled`),
   and the decisions a person recorded
   on it (`SymphonyElixir.Decisions`), which live only here, never in the description, and
   the PR and CI watcher's fact record (`pr_watch`, written by `SymphonyElixir.PrWatch.Repo`) and what
@@ -330,6 +331,7 @@ defmodule SymphonyElixir.TicketState do
           phase: String.t() | nil,
           phase_at: DateTime.t() | nil,
           phase_owner: phase_owner(),
+          phase_unsettled: phase_unsettled() | nil,
           ci_fix_origin: String.t() | nil,
           ci_states: [ci_state()],
           self_heal: self_heal() | nil,
@@ -392,6 +394,15 @@ defmodule SymphonyElixir.TicketState do
   """
   @type phase_owner :: :symphony | :external
 
+  @typedoc """
+  The mark of a phase a move wrote ahead of the tracker's answer (`put_phase_ahead/3`), with the phase the record held
+  `before` it, which the move puts back when the tracker says the ticket never entered the target. A record that holds
+  it is not settled in its phase: the move may still be put back, so nothing a ticket's end takes with it may go
+  (`settled?/1`). The write that confirms the move or puts the phase back drops it
+  (`SymphonyElixir.TicketSignals.settle_phase/2`, `put_phase/4`).
+  """
+  @type phase_unsettled :: %{before: String.t() | nil}
+
   @observation_sources [:poll, :by_id, :watcher, :webhook, :filed, :created]
 
   @queue_terminal_phases %SymphonyElixir.Config.Schema.Tracker{}.terminal_states |> MapSet.new(&String.downcase/1)
@@ -431,6 +442,7 @@ defmodule SymphonyElixir.TicketState do
       phase: map_string(record, :phase),
       phase_at: map_datetime(record, :phase_at),
       phase_owner: phase_owner(Map.get(record, :phase_owner)),
+      phase_unsettled: phase_unsettled(Map.get(record, :phase_unsettled)),
       ci_fix_origin: map_string(record, :ci_fix_origin),
       ci_states: normalize_ci_states(Map.get(record, :ci_states)),
       self_heal: normalize_self_heal(Map.get(record, :self_heal)),
@@ -481,6 +493,7 @@ defmodule SymphonyElixir.TicketState do
       phase: nil,
       phase_at: nil,
       phase_owner: :external,
+      phase_unsettled: nil,
       ci_fix_origin: nil,
       ci_states: [],
       self_heal: nil,
@@ -754,6 +767,9 @@ defmodule SymphonyElixir.TicketState do
 
   defp phase_owner(owner) when owner in [:symphony, "symphony"], do: :symphony
   defp phase_owner(_owner), do: :external
+
+  defp phase_unsettled(%{} = mark), do: %{before: map_string(mark, :before)}
+  defp phase_unsettled(_none), do: nil
 
   defp observed_fields(issue) do
     [
@@ -1064,8 +1080,27 @@ defmodule SymphonyElixir.TicketState do
     |> Map.put(:phase, normalize_string(phase))
     |> Map.put(:phase_at, at)
     |> Map.put(:phase_owner, owner)
+    |> Map.put(:phase_unsettled, nil)
     |> Map.put(:updated_at, at)
   end
+
+  @doc """
+  `put_phase/4` for a move of Symphony's that writes its target before the tracker is asked and may put the phase back:
+  the record takes `phase` and is marked not settled in it (`t:phase_unsettled/0`), with the phase it held before. A
+  record already not settled keeps the phase its first unsettled move started from.
+  """
+  @spec put_phase_ahead(t() | map(), String.t() | nil, DateTime.t()) :: t()
+  def put_phase_ahead(record, phase, at \\ DateTime.utc_now()) do
+    record = normalize(record)
+    record |> put_phase(phase, at) |> Map.put(:phase_unsettled, record.phase_unsettled || %{before: record.phase})
+  end
+
+  @doc """
+  Whether the record's phase is settled: no move that wrote it ahead of the tracker's answer still waits for that answer
+  (`t:phase_unsettled/0`). Only a settled phase says where the ticket is for good.
+  """
+  @spec settled?(t() | map()) :: boolean()
+  def settled?(record), do: record |> normalize() |> Map.fetch!(:phase_unsettled) |> is_nil()
 
   @doc """
   Sets the ticket's place in the dispatch queue (`sort_key`): a fractional sort key, or nil when

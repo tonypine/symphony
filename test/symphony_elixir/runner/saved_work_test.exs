@@ -110,6 +110,98 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
     assert {:error, "memory.tar: MEMORY.md: it could not be read: permission denied"} = SavedWork.save(clone, context.upload)
   end
 
+  # SY-132: lines in the shape Claude Code 2.1.337 writes a session (`claude -p --output-format stream-json`), saved in
+  # one sandbox and put back in another (another clone path, another home), where the process the runner launches reads
+  # it: its HOME's `.claude/projects`, in the folder Claude Code names after the clone's path, long ones cut and hashed.
+  test "a session saved in one sandbox and put back in another lands where Claude Code reads it, every line whole and the run's secret gone",
+       context do
+    %{root: root} = context
+    secret = "secret-value-of-the-run"
+    SecretRedaction.hold([secret])
+    on_exit(fn -> SecretRedaction.hold([]) end)
+
+    long = String.duplicate("w", 210)
+    workspace = Path.join([root, "vm-a", long, "workspace"])
+    git!(root, ["clone", "-q", context.origin, workspace])
+    git!(workspace, ["checkout", "-q", "main"])
+    home_a = Path.join(root, "home-a")
+    Application.put_env(:symphony_elixir, :claude_projects_dir, Path.join(home_a, ".claude/projects"))
+
+    id = "8844309d-f4c0-4093-92ce-ae5f9d0ab693"
+    lines = claude_session_lines(id, workspace, secret)
+    session = Transcript.session_path(:claude, workspace, id)
+    assert session |> Path.dirname() |> Path.basename() |> String.length() > 200
+    File.mkdir_p!(Path.dirname(session))
+    File.write!(session, Enum.map_join(lines, "\n", &Jason.encode!/1) <> "\n")
+
+    assert {:ok, saved} = SavedWork.save(%{workspace: workspace, branch: "main", base: "main", session_id: id}, context.upload)
+    assert saved.session_id == id
+    assert "session.jsonl" in Enum.map(saved.pieces, & &1["name"])
+
+    other = Path.join([root, "vm-b", String.duplicate("v", 220), "workspace"])
+    git!(root, ["clone", "-q", context.origin, other])
+    home_b = Path.join(root, "home-b")
+    Application.put_env(:symphony_elixir, :claude_projects_dir, Path.join(home_b, ".claude/projects"))
+    spec_saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+    assert :ok = SavedWork.restore_files(spec_saved, other, context.download)
+
+    folder = String.slice(String.replace(other, ~r/[^A-Za-z0-9]/, "-"), 0, 200)
+    [put_back] = Path.wildcard(Path.join([home_b, ".claude/projects", folder <> "-*", id <> ".jsonl"]))
+    assert put_back == Transcript.session_path(:claude, other, id)
+
+    restored = put_back |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+    assert length(restored) == length(lines)
+
+    for {before, after_round_trip} <- Enum.zip(lines, restored) do
+      assert Map.take(after_round_trip, ~w(type sessionId uuid parentUuid cwd)) == Map.take(before, ~w(type sessionId uuid parentUuid cwd))
+    end
+
+    refute File.read!(put_back) =~ secret
+    assert File.read!(put_back) =~ "the token is [redacted]"
+  end
+
+  test "a session that holds no message of the conversation is not saved: Claude Code would not resume it", context do
+    %{workspace: workspace} = context
+    id = "8844309d-f4c0-4093-92ce-ae5f9d0ab693"
+    session = Transcript.session_path(:claude, workspace, id)
+    File.mkdir_p!(Path.dirname(session))
+    meta = id |> claude_session_lines(workspace, "nothing") |> Enum.take(3)
+    File.write!(session, Enum.map_join(meta, "\n", &Jason.encode!/1) <> "\n")
+
+    assert {:ok, %{session_id: nil, pieces: pieces}} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "main", session_id: id}, context.upload)
+    refute "session.jsonl" in Enum.map(pieces, & &1["name"])
+  end
+
+  defp claude_session_lines(id, cwd, secret) do
+    [
+      %{"type" => "api-request-route", "provider" => "anthropic", "credential" => "none", "sessionId" => id},
+      %{"type" => "queue-operation", "operation" => "enqueue", "timestamp" => "2026-12-23T09:16:52.424Z", "sessionId" => id, "content" => "say hi"},
+      %{"type" => "queue-operation", "operation" => "dequeue", "timestamp" => "2026-12-23T09:16:52.426Z", "sessionId" => id},
+      %{
+        "parentUuid" => nil,
+        "isSidechain" => false,
+        "type" => "user",
+        "message" => %{"role" => "user", "content" => "the token is #{secret}"},
+        "uuid" => "cb982f64-053b-466e-9c30-bf444d073459",
+        "timestamp" => "2026-12-23T09:16:52.486Z",
+        "cwd" => cwd,
+        "sessionId" => id,
+        "version" => "2.1.337"
+      },
+      %{
+        "parentUuid" => "cb982f64-053b-466e-9c30-bf444d073459",
+        "isSidechain" => false,
+        "type" => "assistant",
+        "message" => %{"role" => "assistant", "content" => [%{"type" => "text", "text" => "hi"}]},
+        "uuid" => "39d02059-9c19-45c6-bfe3-bbcbfcc893ac",
+        "timestamp" => "2026-12-23T09:16:52.562Z",
+        "cwd" => cwd,
+        "sessionId" => id,
+        "version" => "2.1.337"
+      }
+    ]
+  end
+
   test "a change or a new file that holds the run's secret fails the save, naming the file: taking it out would change the work",
        context do
     %{workspace: workspace} = context

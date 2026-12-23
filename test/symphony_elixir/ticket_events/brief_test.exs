@@ -39,7 +39,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       assert {:ok, _events} = RunStore.append_ticket_events(findings ++ decisions ++ notes)
       :ok = RunStore.update_ticket_state(@issue_id, %{phase: "Rework"})
 
-      assert {:ok, brief} = Brief.render(@issue_id)
+      assert {:ok, brief} = Brief.render(@issue_id, harness: nil)
 
       assert %{decisions: 50, open_findings: 300, notes: 40, runs: 1} = brief
       assert brief.tokens == div(byte_size(brief.text), 4)
@@ -55,18 +55,18 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       events = [event(0, "note", %{text: "first"}), finding(1, "clipped", "cut off")]
       assert {:ok, _events} = RunStore.append_ticket_events(events)
 
-      assert Brief.render(@issue_id) == Brief.render(@issue_id)
-      assert Brief.build(nil, events) == Brief.build(nil, Enum.reverse(events))
+      assert Brief.render(@issue_id, harness: nil) == Brief.render(@issue_id, harness: nil)
+      assert Brief.build(nil, events, harness: nil) == Brief.build(nil, Enum.reverse(events), harness: nil)
     end
 
     test "returns the store's error" do
-      assert Brief.render(nil) == {:error, :invalid_issue_id}
+      assert Brief.render(nil, harness: nil) == {:error, :invalid_issue_id}
     end
   end
 
   describe "build/2" do
     test "an empty ledger names every section with nothing in it" do
-      assert %{text: text, decisions: 0, open_findings: 0, notes: 0, runs: 0} = Brief.build(nil, [])
+      assert %{text: text, decisions: 0, open_findings: 0, notes: 0, runs: 0} = Brief.build(nil, [], harness: nil)
 
       assert text == """
              Phase and pauses:
@@ -105,7 +105,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(5, "brief.written", %{text: "Each ticket says what it delivers.\nIn plain words.", walkthrough: "1. Read a ticket.\n2. See its brief."}, actor: rework, run_id: "run-2")
       ]
 
-      text = Brief.build(nil, events).text
+      text = Brief.build(nil, events, harness: nil).text
 
       assert text =~ """
              Brief (written 2026-10-22T10:05:00Z by an agent (Rework run)):
@@ -152,7 +152,9 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(8, "check.proved", %{check_id: "c4", by: "design"})
       ]
 
-      text = Brief.build(nil, events).text
+      text = Brief.build(nil, events, harness: nil).text
+      assert Brief.build(nil, events, harness: "claude").text =~ "Ask, plan and checks:\n- `mcp__symphony__ticket_plan` reads them."
+      assert Brief.build(nil, events, harness: "codex").text == text
 
       assert text =~ """
              Ask, plan and checks:
@@ -175,7 +177,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
     end
 
     test "an ask on a ticket with no plan stays among the other events, and the brief keeps its place" do
-      text = Brief.build(nil, [event(0, "ask.recorded", %{text: "Show the plan.", source: "linear"})]).text
+      text = Brief.build(nil, [event(0, "ask.recorded", %{text: "Show the plan.", source: "linear"})], harness: nil).text
 
       assert text =~ "Brief:\n- none"
       assert text =~ "Other events, newest first (1):\n- 2026-10-22T10:00:00Z Ask recorded: Show the plan."
@@ -197,7 +199,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
 
       record = TicketState.new(@repo_key, @issue_id, %{phase: "QA"}) |> TicketState.put_pause(pause, @at)
 
-      text = Brief.build(record, []).text
+      text = Brief.build(record, [], harness: nil).text
 
       assert text =~ "Phase and pauses:\n- Phase: QA\n"
       assert text =~ "\n- Paused: environment (tooling), since 2026-10-22T10:00:00Z\n"
@@ -227,7 +229,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(7, "question.answered", %{question_id: "q-unknown", answer: "Orphan"})
       ]
 
-      brief = Brief.build(nil, events)
+      brief = Brief.build(nil, events, harness: nil)
 
       assert brief.decisions == 4
 
@@ -262,10 +264,10 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       answered = event(1, "question.answered", %{question_id: "q-1", answer: "Merge"})
       reopened = event(2, "question.reopened", %{question_id: "q-1", title: "Merge TP-7"})
 
-      assert Brief.build(nil, [asked, answered, reopened]).text =~ "Merge TP-7?\n  Open: it waits on the Director's answer."
+      assert Brief.build(nil, [asked, answered, reopened], harness: nil).text =~ "Merge TP-7?\n  Open: it waits on the Director's answer."
 
       again = event(3, "question.answered", %{question_id: "q-1", answer: "Wait"})
-      assert Brief.build(nil, [asked, answered, reopened, again]).text =~ "Merge TP-7?\n  Answered 2026-10-22T10:03:00Z by Symphony: Wait"
+      assert Brief.build(nil, [asked, answered, reopened, again], harness: nil).text =~ "Merge TP-7?\n  Answered 2026-10-22T10:03:00Z by Symphony: Wait"
     end
 
     test "every decision: answered, withdrawn, open, and a ruling with no request" do
@@ -285,7 +287,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(8, "decision.withdrawn", %{title: "Gone", request: "evt-unknown"})
       ]
 
-      brief = Brief.build(nil, events)
+      brief = Brief.build(nil, events, harness: nil)
 
       assert brief.decisions == 5
 
@@ -329,7 +331,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       reopen = finding(10, "truncated", "Names still cut.", %{step: "Step 2"}, supersedes: claimed.id)
       pending = event(11, "finding.resolved", %{finding_id: awaiting.id, how: "Shortened it."}, actor: rework, head_sha: "beefcafe99")
 
-      brief = Brief.build(nil, [run, own_head, from_run, fixed, reopened, unclassified, awaiting, fix, claimed, confirm, reopen, pending])
+      brief = Brief.build(nil, [run, own_head, from_run, fixed, reopened, unclassified, awaiting, fix, claimed, confirm, reopen, pending], harness: nil)
 
       assert brief.open_findings == 5
 
@@ -353,10 +355,10 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
     test "a reopening the next verdict records by superseding the resolution reopens the finding, and a resolution with no head shows none" do
       found = finding(1, "clipped", "Cut off.")
       fix = event(2, "finding.resolved", %{finding_id: found.id, how: "Moved it."}, actor: {:agent, "run-rw", "rework"})
-      assert Brief.build(nil, [found, fix]).text =~ "- resolved, awaiting QA, major, last seen 2026-10-22T10:01:00Z: Cut off."
+      assert Brief.build(nil, [found, fix], harness: nil).text =~ "- resolved, awaiting QA, major, last seen 2026-10-22T10:01:00Z: Cut off."
 
       verdict = event(3, "verdict.recorded", %{kind: "qa", outcome: "fail"}, supersedes: fix.id)
-      assert Brief.build(nil, [found, fix, verdict]).text =~ "- reopened, major, last seen 2026-10-22T10:03:00Z: Cut off."
+      assert Brief.build(nil, [found, fix, verdict], harness: nil).text =~ "- reopened, major, last seen 2026-10-22T10:03:00Z: Cut off."
     end
 
     test "every note in full, a person's as the Director's" do
@@ -368,7 +370,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(3, "note", %{text: "Ship it narrow."}, actor: {:person, "the Director"})
       ]
 
-      assert %{notes: 4, text: text} = Brief.build(nil, events)
+      assert %{notes: 4, text: text} = Brief.build(nil, events, harness: nil)
 
       assert text =~
                """
@@ -391,7 +393,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       first = Enum.at(events, 1)
       read = event(3, "message.read", %{message_id: first.id, run_id: "run-1"}, run_id: "run-1")
 
-      assert %{text: text} = Brief.build(nil, events ++ [read])
+      assert %{text: text} = Brief.build(nil, events ++ [read], harness: nil)
 
       assert text =~
                """
@@ -416,17 +418,17 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       read = event(4, "message.read", %{message_id: Enum.at(events, 3).id, run_id: "run-0"}, run_id: "run-0")
       events = events ++ [read]
 
-      assert %{text: text} = Brief.build(nil, events, run_id: "run-1")
+      assert %{text: text} = Brief.build(nil, events, run_id: "run-1", harness: nil)
       assert text =~ "Messages (2):"
       assert text =~ "Before the run."
       assert text =~ "Read by an earlier run."
       refute text =~ "During the run."
 
-      assert %{text: text} = Brief.build(nil, events)
+      assert %{text: text} = Brief.build(nil, events, harness: nil)
       assert text =~ "Messages (3):"
       assert text =~ "During the run."
 
-      assert %{text: text} = Brief.build(nil, events, run_id: "run-2")
+      assert %{text: text} = Brief.build(nil, events, run_id: "run-2", harness: nil)
       assert text =~ "During the run."
     end
 
@@ -453,7 +455,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(19, "finding.recorded", %{class: "clipped", severity: "major", description: long}, actor: {:agent, "run-3", "qa"})
       ]
 
-      assert %{runs: 5, text: text} = Brief.build(nil, events)
+      assert %{runs: 5, text: text} = Brief.build(nil, events, harness: nil)
 
       assert text =~
                """
@@ -480,7 +482,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
     test "a latest run with no steps and no state says so" do
       events = [event(0, "run.started", %{run_id: "run-1", run_kind: "qa"}, run_id: "run-1")]
 
-      assert Brief.build(nil, events).text =~ "Runs (1):\n- QA run (latest): running, started 2026-10-22T10:00:00Z\n  - no steps recorded\n"
+      assert Brief.build(nil, events, harness: nil).text =~ "Runs (1):\n- QA run (latest): running, started 2026-10-22T10:00:00Z\n  - no steps recorded\n"
     end
 
     test "every event outside a run, newest first, from its summary, without the ones a section holds" do
@@ -491,7 +493,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(3, "hold.set", %{kind: "blocked", reason: "tooling"}, artifacts: ["log1"])
       ]
 
-      assert Brief.build(nil, events).text =~
+      assert Brief.build(nil, events, harness: nil).text =~
                """
                Other events, newest first (3):
                - 2026-10-22T10:03:00Z Blocked hold set: tooling (files: log1)
@@ -508,7 +510,10 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         event(3, "situation.changed", %{to: "working", word: "Working", cause: "Run is working on it."})
       ]
 
-      text = Brief.build(nil, events).text
+      text = Brief.build(nil, events, harness: nil).text
+      assert Brief.build(nil, events, harness: "claude").text =~ "which `mcp__symphony__ticket_events` reads when its `types` name them."
+      # Every caller says whose run the summary is for: one that forgets gets no summary with the wrong names.
+      assert_raise KeyError, fn -> Brief.build(nil, events, run_id: "run-1") end
 
       assert String.ends_with?(text, """
              Other events, newest first (1):
@@ -529,7 +534,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
         %{id: "e5", seq: 5, at: ~U[2026-10-22 10:04:00Z], type: "finding.recorded", run_id: "r", payload: %{description: "No class."}}
       ]
 
-      text = Brief.build(%{phase: "QA"}, records).text
+      text = Brief.build(%{phase: "QA"}, records, harness: nil).text
 
       assert text =~ "- 2026-10-22T10:01:00Z, the Director (Sam): string keys"
       assert text =~ "- Agent run (latest): running, started 2026-10-22T10:02:00Z\n  - 2026-10-22T10:03:00Z Blocked hold cleared\n"

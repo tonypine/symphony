@@ -241,6 +241,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("heavy_step.started", payload, _event), do: {"Started after waiting", [text(payload, :name)]}
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}
+  defp summary("agent.event", %{kind: "session_not_resumed"} = payload, _event), do: {"Started a new session", [text(payload, :text)]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}
@@ -508,6 +509,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
   defp summary("infrastructure.host_vm_kept", payload, _event), do: {"Host silent after its restart, and not recreated", [text(payload, :reason)]}
 
+  defp summary("infrastructure.sandbox_not_removed", payload, _event) do
+    {"Sandbox #{text(payload, :sandbox)} was not removed from its host", ["The host took the removal of run #{text(payload, :run_id)} and still lists the sandbox"]}
+  end
+
   defp summary("infrastructure.github_job_not_rerun", payload, _event) do
     job = text(payload, :name) || "GitHub job #{field(payload, :github_job_id)}"
     {"#{job} was not run again", ["GitHub could not show its workflow run: #{text(payload, :cause)}"]}
@@ -546,6 +551,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("infrastructure.host_limits_changed", payload, _event),
     do: {"Host limits changed", ["#{count(payload, :places)} places · #{count(payload, :tickets)} tickets · #{count(payload, :github_jobs)} GitHub jobs", text(payload, :reason)]}
+
+  defp summary("infrastructure.job_vm_changed", payload, _event),
+    do: {"Job VM settings changed", ["#{count(payload, :cpu)} cores · #{count(payload, :memory_mb)} MB · #{count(payload, :slots)} jobs at once"]}
 
   defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
   defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}
@@ -857,6 +865,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("attach_host_vm", _to), do: "The Director gave the machine its earlier host VM"
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("change_host_limits", _to), do: "The Director changed how much work the host takes"
+  defp person_action("change_job_vm", _to), do: "The Director changed the Mac's job VM"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")
   defp person_action("remove_dependency", on), do: "The Director removed the ticket's dependency on " <> (on || "a ticket")

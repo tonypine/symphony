@@ -890,7 +890,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
   end
 
   test "the preview carries the Visual work section and the rework findings step" do
-    assert {:ok, prompt} = WorkflowPreview.render(file: Path.expand("../../WORKFLOW.md", __DIR__), agent_kind: "claude")
+    assert {:ok, prompt} = WorkflowPreview.render(file: Path.expand("../../WORKFLOW.md", __DIR__), agent_kind: "codex")
     flat = String.replace(prompt, ~r/\s+/, " ")
 
     assert prompt =~ "### Visual work"
@@ -1256,7 +1256,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     test "with the setting off, the prompt keeps its recent signals and no summary", %{issue: issue, record: record} do
       ledger!("prompt_brief_enabled: false")
-      brief = Brief.build(record, [])
+      brief = Brief.build(record, [], harness: nil)
 
       prompt = PromptBuilder.build_prompt(issue, ticket_state: record)
 
@@ -1267,7 +1267,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
     end
 
     test "a summary built by the caller is used without reading the store", %{issue: issue, record: record} do
-      brief = Brief.build(record, [%{id: "e1", seq: 1, at: ~U[2026-10-22 09:00:00Z], type: "note", actor: %{kind: :machine}, payload: %{text: "from the caller"}}])
+      brief = Brief.build(record, [%{id: "e1", seq: 1, at: ~U[2026-10-22 09:00:00Z], type: "note", actor: %{kind: :machine}, payload: %{text: "from the caller"}}], harness: nil)
 
       assert PromptBuilder.build_prompt(issue, ticket_state: record, ticket_ledger: brief) =~ "Symphony: from the caller"
     end
@@ -1276,7 +1276,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
       ledger!("prompt_brief_max_tokens: 10")
       text = String.duplicate("long finding text ", 50)
       {:ok, _note} = TicketEvents.record("r", "i", "note", %{text: text}, at: at)
-      tokens = Brief.render("i") |> elem(1) |> Map.fetch!(:tokens)
+      tokens = Brief.render("i", harness: nil) |> elem(1) |> Map.fetch!(:tokens)
 
       build = fn -> send(self(), {:prompt, PromptBuilder.build_prompt(issue, ticket_state: record)}) end
       log = capture_log([level: :info], build)
@@ -1338,7 +1338,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     test "a summary over the limit asks the Director how to go on, in plain words", %{issue: issue} do
       assert {:ask, request} = PromptBuilder.ticket_ledger_gate(issue, repo_key: "r")
-      {:ok, brief} = Brief.render("i")
+      {:ok, brief} = Brief.render("i", harness: nil)
 
       assert request == PromptBuilder.summary_request(issue, brief, 10)
       assert :ok = DecisionRequest.check(request)
@@ -1489,7 +1489,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     defp parts(issue, run_kind) do
       {:ok, workflow} = Workflow.load(Path.expand("../../WORKFLOW.md", __DIR__))
-      issue |> PromptBuilder.build_prompt(workflow: workflow, prompt_mode: :issue, agent_kind: "claude", run_kind: run_kind) |> PromptBuilder.split()
+      issue |> PromptBuilder.build_prompt(workflow: workflow, prompt_mode: :issue, agent_kind: "codex", run_kind: run_kind) |> PromptBuilder.split()
     end
 
     test "what stands before the ticket is the same text for another ticket and for a rework run, and names no ticket" do
@@ -1541,7 +1541,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
       refute ticket =~ @marker
 
       {:ok, workflow} = Workflow.parse_repo_workflow("---\nprompts: {}\n---\nBody: {{ issue.description }}\n")
-      prompt = PromptBuilder.build_prompt(issue, workflow: workflow, prompt_mode: :issue, agent_kind: "claude")
+      prompt = PromptBuilder.build_prompt(issue, workflow: workflow, prompt_mode: :issue, agent_kind: "codex")
 
       assert PromptBuilder.split(prompt) == {nil, prompt}
       assert PromptBuilder.join(prompt) == prompt
@@ -1558,12 +1558,12 @@ defmodule SymphonyElixir.PromptBuilderTest do
     defp tools_prompt(opts) do
       {:ok, workflow} = Workflow.parse_repo_workflow("---\nprompts: {}\n---\nBody for {{ issue.identifier }} ({{ run.kind }}, {{ run.step_runner }})\n")
       issue = %Issue{identifier: "TOOLS-1", title: "t", state: "In Progress", repo_key: "your-repo"}
-      PromptBuilder.build_prompt(issue, [workflow: workflow, prompt_mode: :issue, agent_kind: "claude"] ++ opts)
+      PromptBuilder.build_prompt(issue, [workflow: workflow, prompt_mode: :issue, agent_kind: "codex"] ++ opts)
     end
 
     defp repo_prompt(run_kind, extra \\ []) do
       {:ok, workflow} = Workflow.load(@repo_workflow)
-      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "claude", run_kind: run_kind] ++ extra
+      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "codex", run_kind: run_kind] ++ extra
       PromptBuilder.build_prompt(WorkflowPreview.sample_issue(), opts)
     end
 
@@ -1663,6 +1663,139 @@ defmodule SymphonyElixir.PromptBuilderTest do
       refute rework =~ "Before you end the code step"
       refute rework =~ "Never run tests or coverage through the shell"
       refute rework =~ "The `findings` step ran before this turn"
+    end
+  end
+
+  describe "a tool's name, as the run's harness spells it" do
+    alias SymphonyElixir.BareToolNames
+
+    @real_workflow Path.expand("../../WORKFLOW.md", __DIR__)
+    @bare_family ~r/`(linear|github|ui|ticket|infrastructure)_\*`/
+    @planned %{
+      reason: "Grooming",
+      by: "grooming",
+      shape: "single",
+      layers: ["engine"],
+      summary: "The names are right.",
+      text: "Name each tool as the harness calls it.",
+      checks: [%{id: "c1", kind: "outcome", statement: "A Claude run calls no tool that is not there.", proof: "test"}],
+      size: %{tokens: 100_000, runs: 1}
+    }
+
+    # Every prompt the builder gives a run of `run_kind` on `harness`: from the repository's own
+    # instruction files and from a workflow of one line, with and without a step list, with every
+    # section the builder adds in code (the ticket's summary of a planned ticket that waited, the
+    # QA-mode contract of a repository with a macOS app), whole and compact, and a pull request run's.
+    defp every_prompt(harness, run_kind) do
+      {:ok, real} = Workflow.load(@real_workflow)
+      {:ok, bare} = Workflow.parse_repo_workflow("---\nprompts: {}\n---\nBody for {{ issue.identifier }}\n")
+      issue_id = "issue-names-#{System.unique_integer([:positive])}"
+      pull_request = %{number: 1, title: "A change", intent: "fix CI", url: "https://github.com/example/repo/pull/1", base_ref: "main", head_ref: "fix/ci", body: "What it does."}
+      issue = %{WorkflowPreview.sample_issue() | id: issue_id, pr_context: pull_request}
+      :ok = put_ticket_record(issue_id)
+      # The kinds that take recorded points get one, so their prompt carries the line that names the tools.
+      _recorded = SymphonyElixir.TicketItems.record("default", issue_id, [%{run_kind: run_kind, text: "A point."}], "after_qa_fail")
+      grant = %{id: "D1:WORKFLOW.md", decision: "D1", path: "WORKFLOW.md", answer: "Allow it."}
+      # A plan and a wait: the summary names the tools that read them.
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", issue_id, @planned)
+      waiting = %{to: "waiting_for_slot", word: "Waiting for a slot", cause: "One run is ahead of it."}
+      {:ok, _waited} = SymphonyElixir.TicketEvents.record("default", issue_id, "situation.changed", waiting)
+
+      builds = [:build_prompt, :build_compact_prompt]
+      ticket_state = SymphonyElixir.RunStore.get_ticket_state(issue_id)
+      shared = [run_kind: run_kind, path_unlocks: [grant], ticket_state: ticket_state]
+
+      # A repository with a macOS app: its coding prompts carry the QA-mode contract.
+      {:ok, with_macos_app} =
+        Schema.parse(%{"tracker" => %{"kind" => "memory"}, "auto_review" => %{"playbooks" => %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}})
+
+      built =
+        for workflow <- [real, bare],
+            step_runner <- [true, false],
+            mode <- ["polling", "tracker"],
+            prompt_mode <- [:issue, :pr],
+            build <- builds do
+          settings = %{execution: %{harness: harness}, pr_review: %{mode: mode}, ci: %{enabled: mode == "tracker"}}
+          opts = [workflow: workflow, prompt_mode: prompt_mode, settings: settings, step_runner: step_runner] ++ shared
+          apply(PromptBuilder, build, [issue, opts])
+        end
+
+      contract_opts = [settings: with_macos_app, agent_kind: harness] ++ shared
+      with_contract = &PromptBuilder.build_prompt(issue, [workflow: &1] ++ contract_opts)
+      built ++ Enum.map([real, bare], with_contract)
+    end
+
+    test "a Claude run's prompt names every Symphony tool through Symphony's MCP server and a Codex run's by its source name, for every run kind" do
+      for run_kind <- RunKind.names() do
+        prompts = every_prompt("claude", run_kind)
+
+        for prompt <- prompts do
+          # Every name, in backticks or not: no Symphony tool is written as Symphony defines it.
+          assert BareToolNames.in_text(prompt) == [], "a #{run_kind} run on claude reads a name it cannot call"
+          assert Regex.scan(@bare_family, prompt) == []
+        end
+
+        # The sections that only some prompts carry are in the scan.
+        assert Enum.any?(prompts, &(&1 =~ "Ask, plan and checks:\n- `mcp__symphony__ticket_plan` reads them."))
+        assert Enum.any?(prompts, &(&1 =~ "earlier waits and pauses, which `mcp__symphony__ticket_events` reads"))
+        assert Enum.any?(prompts, &(&1 =~ "`mcp__symphony__ui_requests` reads"))
+
+        for harness <- ["codex", "opencode"], prompt <- every_prompt(harness, run_kind) do
+          refute prompt =~ "mcp__", "a #{run_kind} run on #{harness} reads Claude Code's spelling"
+        end
+      end
+    end
+
+    test "the same instruction line, for a Claude run and for a Codex run" do
+      line = fn harness ->
+        {:ok, prompt} = WorkflowPreview.render(file: @real_workflow, agent_kind: harness, run_kind: "implementation")
+        prompt |> String.split("\n") |> Enum.find(&(&1 =~ "While you work, run the tests of what you change"))
+      end
+
+      assert line.("claude") == "- While you work, run the tests of what you change with `mcp__symphony__run_tests`: whole files, or"
+      assert line.("codex") == "- While you work, run the tests of what you change with `run_tests`: whole files, or"
+
+      # The whole preview, its sample ticket's summary included: a Claude run's holds no name it cannot call.
+      {:ok, for_claude} = WorkflowPreview.render(file: @real_workflow, agent_kind: "claude", run_kind: "implementation")
+      assert BareToolNames.in_text(for_claude) == []
+      {:ok, for_codex} = WorkflowPreview.render(file: @real_workflow, agent_kind: "codex", run_kind: "implementation")
+      refute for_codex =~ "mcp__"
+    end
+
+    test "the sections the builder writes in code name their tools for the harness" do
+      [claude | _rest] = every_prompt("claude", "rework")
+      [codex | _rest] = every_prompt("codex", "rework")
+
+      for {prompt, tool} <- [{claude, &("mcp__symphony__" <> &1)}, {codex, & &1}] do
+        assert prompt =~ "- `#{tool.("ticket_events")}` reads this ticket's history (Symphony's ledger) and `#{tool.("ticket_record")}` adds an event to it."
+        assert prompt =~ "- Prefer scoped `#{tool.("linear_*")}` and `#{tool.("github_*")}` tools for current issue and PR operations."
+        assert prompt =~ "This rework run reads `#{tool.("ticket_events")}` with `open_findings: true` before it plans"
+        assert prompt =~ "(`#{tool.("run_checks")}` and `#{tool.("run_tests")}` are your tools for what you changed"
+        assert prompt =~ "the `#{tool.("ticket_repo")}` tool reads the same"
+        assert prompt =~ "Start by calling `#{tool.("ticket_items")}`"
+        assert prompt =~ "and `#{tool.("github_sync_base")}` and `#{tool.("github_push_branch")}` accept this branch's change to them"
+        assert prompt =~ "wait for that re-activation instead of polling for review feedback with `#{tool.("github_*")}` tools yourself"
+      end
+    end
+
+    test "a workflow that names a tool Symphony does not have fails the render, with the name and its line" do
+      {:ok, workflow} = Workflow.parse_repo_workflow(~s(---\nprompts: {}\n---\nFirst line.\nRun `{{ "run_tsts" | tool_name }}`.\n))
+      issue = %Issue{identifier: "MT-BAD", title: "Bad", state: "In Progress"}
+
+      assert_raise RuntimeError, "template_render_error: Liquid error (line 2): `run_tsts` is no tool of Symphony's", fn ->
+        PromptBuilder.build_prompt(issue, workflow: workflow, agent_kind: "claude")
+      end
+
+      {:ok, family} = Workflow.parse_repo_workflow(~s(---\nprompts: {}\n---\nAny of `{{ "gitlab_" | tool_family }}`.\n))
+      assert_raise RuntimeError, ~r/template_render_error: .*`gitlab_\*` is no tool of Symphony's/, fn -> PromptBuilder.build_prompt(issue, workflow: family, agent_kind: "codex") end
+    end
+
+    test "a workflow that writes a tool's name itself keeps it as written, for every harness" do
+      {:ok, workflow} = Workflow.parse_repo_workflow(~s(---\nprompts: {}\n---\nRun `run_tests`, then `{{ "run_checks" | tool_name }}`{{ "x" | upcase: 1, 2 }}.\n))
+      issue = %Issue{identifier: "MT-OLD", title: "Old", state: "In Progress"}
+
+      assert PromptBuilder.build_prompt(issue, workflow: workflow, agent_kind: "claude") =~ "Run `run_tests`, then `mcp__symphony__run_checks`"
+      assert PromptBuilder.build_prompt(issue, workflow: workflow, agent_kind: "codex") =~ "Run `run_tests`, then `run_checks`"
     end
   end
 end

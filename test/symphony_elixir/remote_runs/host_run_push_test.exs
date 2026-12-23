@@ -160,6 +160,87 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     assert refusals() == []
   end
 
+  # SY-97: a push GitHub refused left its commit on Symphony's copy of the branch, known as refused only
+  # from the ticket's ledger, and GitHub's branch then got a merge of main. The next run gets GitHub's
+  # head before its first turn, and its push is a fast-forward for Symphony and for GitHub.
+  test "a refused push's leftover in a person's checkout gives way to GitHub's head, merged in before the first turn", context do
+    use_persons_checkout!(context)
+    assert_takes_github_head_past_leftover(context, :apart)
+  end
+
+  test "a refused push's leftover in Symphony's own clone gives way to GitHub's head, merged in before the first turn", context do
+    assert_takes_github_head_past_leftover(context, :apart)
+  end
+
+  test "a refused push's leftover ahead of GitHub's head, in a person's checkout, is pushed on top of it", context do
+    use_persons_checkout!(context)
+    assert_takes_github_head_past_leftover(context, :ahead)
+  end
+
+  defp assert_takes_github_head_past_leftover(context, state) do
+    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+
+    # The kept sandbox's commit, which Symphony's clone took and GitHub refused, its undo not taken.
+    _committed = commit!(context.workspace, "refused.txt")
+    leftover = rev!(context.workspace, "HEAD")
+    git!(context.workspace, ["push", "-q", clone(context), "HEAD:refs/heads/#{@branch}"])
+    refused = %{run_id: "run-1", branch: @branch, head: leftover, error: "non-fast-forward"}
+    {:ok, _event} = TicketEvents.record("web", @issue_id, "git.push_failed", refused, run_id: "run-1")
+    if state == :apart, do: update_branch_on_github!(context, "from_main.ex")
+    github_head = rev!(context.github, "refs/heads/#{@branch}")
+    test = self()
+
+    script = fn
+      "code", workspace ->
+        if not File.exists?(Path.join(workspace, "more.txt")) do
+          send(test, {:first_turn, ancestor?(workspace, github_head), sandbox_git(workspace)})
+          commit!(workspace, "more.txt")
+        end
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-2", script) == {:done, :handed_off}
+    assert_received {:first_turn, true, git_config}
+    # The sandbox holds no GitHub credential: origin is Symphony's endpoint, and no helper or token.
+    assert git_config.origin == "http://127.0.0.1:#{context.port}/run-api/run-2/git"
+    assert git_config.helpers == [""]
+    refute git_config.config =~ ~r/bearer|extraheader|token/i
+
+    assert_pushed(context)
+    assert ancestor?(context.github, github_head, "refs/heads/#{@branch}")
+    assert ancestor?(context.github, leftover, "refs/heads/#{@branch}")
+    assert "more.txt" in files(context)
+    # No push was refused but the one the ledger held already.
+    assert length(TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)) == 1
+  end
+
+  defp sandbox_git(workspace) do
+    {helpers, _status} = System.cmd("git", ["-C", workspace, "config", "--get-all", "credential.helper"], env: git_env())
+
+    %{
+      origin: workspace |> git!(["remote", "get-url", "origin"]) |> String.trim(),
+      helpers: String.split(helpers, "\n") |> Enum.drop(-1),
+      config: File.read!(Path.join(workspace, ".git/config"))
+    }
+  end
+
+  defp ancestor?(directory, commit, descendant \\ "HEAD"),
+    do: match?({_output, 0}, System.cmd("git", ["-C", directory, "merge-base", "--is-ancestor", commit, descendant], env: git_env()))
+
+  defp clone(context), do: Path.join([context.root, "clones", "acme/web"])
+
+  # The repository as a person's own checkout (`workspace.repo`), as SY-97's is: Symphony's clone
+  # stands in for it, its origin GitHub's stand-in.
+  defp use_persons_checkout!(context) do
+    write_symphony!(context.root, "repo: #{clone(context)}")
+    # Symphony reads such a repository's settings beside symphony.yml.
+    File.cp!(Path.join(context.person, "WORKFLOW.md"), Path.join(Path.dirname(Workflow.symphony_file_path()), "WORKFLOW.md"))
+    {:ok, system_config} = Config.system()
+    :ok = WorkflowSource.refresh_all(system_config)
+  end
+
   test "a file the agent left uncommitted is named to it, not a check that did not pass", context do
     script = fn
       "code", workspace ->
@@ -347,7 +428,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     host.id
   end
 
-  defp write_symphony!(root) do
+  defp write_symphony!(root, workspace \\ "source: git@github.com:acme/web.git") do
     File.write!(Workflow.symphony_file_path(), """
     issues:
       provider: memory
@@ -356,7 +437,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
         route:
           projects: [web]
         workspace:
-          source: git@github.com:acme/web.git
+          #{workspace}
     workspaces:
       root: #{Path.join(root, "workspaces")}
       clones_root: #{Path.join(root, "clones")}

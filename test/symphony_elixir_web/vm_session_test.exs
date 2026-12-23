@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.VmSessionTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, VmSession}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store, VmSession}
   alias SymphonyElixir.Infrastructure.HostCommand.Carriers
   alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixirWeb.VmSessionStream
@@ -283,6 +283,28 @@ defmodule SymphonyElixirWeb.VmSessionTest do
 
     assert Enum.all?(events, &(&1.payload.run_id == "run-qa" and &1.payload.session_id == id and &1.payload.host_id == mac.id))
     assert %{actor: %{kind: :person, name: "tony"}} = hd(events)
+  end
+
+  test "on a Mac that gives each ticket a VM, a session opens from a run that is on it, by the run or by its ticket's name", %{mac: vm} do
+    {:ok, _host, []} =
+      Store.write(fn ->
+        {:ok, host} = Store.update(Host, vm.id, %{kind: "machine"}, DateTime.utc_now())
+        {:ok, host, []}
+      end)
+
+    ticket = %{repo_key: "web", issue_id: "issue-qa", identifier: "WEB-7"}
+    :ok = RunStore.put_run_spec("run-qa", %{run_id: "run-qa", host_id: vm.id, ticket: ticket})
+    :ok = RunStore.put_run_spec("run-away", %{run_id: "run-away", host_id: "hst_other", ticket: %{ticket | identifier: "WEB-8"}})
+
+    assert {_id, %{run_id: "run-qa"}} = open!(vm, "watch", %{run_id: "run-qa"})
+    assert %{"host_id" => host_id} = person("", %{vm: "WEB-7", kind: "shell", cols: 120, rows: 30, person: "tony"}) |> json_response(200)
+    assert host_id == vm.id
+    assert_receive {CommandStream, :command, %{type: "session.open", kind: "shell", run_id: "run-qa"}}
+
+    for more <- [%{}, %{run_id: "run-away"}, %{run_id: "run-ended"}] do
+      asked = Map.merge(%{vm: vm.name, kind: "shell", cols: 80, rows: 24, person: "tony"}, more)
+      assert person("", asked) |> refusal() =~ "gives each ticket a VM of its own: open the session with the ticket's name"
+    end
   end
 
   test "a session that ends while a person holds control gives it back; one opened from no run records nothing on a ticket", %{port: port, mac: mac} do

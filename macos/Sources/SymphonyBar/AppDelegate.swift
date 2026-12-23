@@ -280,7 +280,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         settingsPage.infrastructure?.openWatchWindow = { [weak self] hostID, name, mac, run in
             self?.vmSessionWindows?.openWatch(hostID: hostID, name: name, mac: mac, run: run)
         }
-        settingsPage.infrastructure?.openShellWindow = { [weak self] hostID, name in self?.vmSessionWindows?.openShell(hostID: hostID, name: name) }
+        settingsPage.infrastructure?.openShellWindow = { [weak self] hostID, name, run in
+            self?.vmSessionWindows?.openShell(hostID: hostID, name: name, run: run)
+        }
         settingsPage.address = SymphonyAddressModel(api: infrastructureAPI)
         // A change of this Mac's network brings Symphony's address back at once.
         networkChanges = NetworkChangeNotifier { Task { _ = await infrastructureAPI.send(.networkChanged) } }

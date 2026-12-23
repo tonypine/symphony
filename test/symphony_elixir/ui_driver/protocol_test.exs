@@ -113,7 +113,9 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
     test "reads how a relayed adapter ended, as its host agent says" do
       line = ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 1","stderr":"Error: EACCES"}})
-      assert {:ok, {:ended, %{status: "exited with status 1", stderr: "Error: EACCES"}}} = Protocol.decode_frame(line)
+      assert {:ok, {:ended, %{status: "exited with status 1", stderr: "Error: EACCES", input_ended: nil}}} = Protocol.decode_frame(line)
+      newer = ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"","input_ended":true}})
+      assert {:ok, {:ended, %{status: "exited with status 0", stderr: "", input_ended: true}}} = Protocol.decode_frame(newer)
       assert {:error, "not a JSON-RPC response: " <> _} = Protocol.decode_frame(~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":1}}))
     end
 
@@ -208,7 +210,9 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
       refute web =~ "browser_"
 
-      named = ~r/`(ui_[a-z_]+)`/ |> Regex.scan(web, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
+      # A playbook names a tool by its marker, which the pass's prompt fills with the name its harness calls.
+      refute web =~ ~r/`ui_[a-z_]+`/
+      named = ~r/\{\{tool:(ui_[a-z_]+)\}\}/ |> Regex.scan(web, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
       assert "ui_start_app" in named
       assert named -- new_tools == []
     end

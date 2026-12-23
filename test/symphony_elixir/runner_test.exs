@@ -406,7 +406,9 @@ defmodule SymphonyElixir.RunnerTest do
     server = %Product{name: "Server", kind: :frontend, platform: :web, app: app}
 
     walk = fn _spec ->
-      {:ok, _environment} = AppEnvironment.start([server], workspace: workspace, log_directory: Path.join(context.root, "logs"), records_dir: records)
+      # No runtime the host added wraps the start: `$$` is then the group the test signals.
+      app_options = [workspace: workspace, log_directory: Path.join(context.root, "logs"), records_dir: records, added_runtimes: %{}]
+      {:ok, _environment} = AppEnvironment.start([server], app_options)
       send(test, :serving)
       Process.sleep(:infinity)
     end

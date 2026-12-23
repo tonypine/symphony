@@ -55,7 +55,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   @screen_rules_start "Servers the app talks to"
   @screen_rules_end "QA does three things"
   @release_pair_start "After an update: the signed release pair."
-  @release_pair_end "\n1. Start the app with `ui_start_app`, "
+  @release_pair_end "\n1. Start the app with `{{tool:ui_start_app}}`, "
 
   @doc "Symphony's prompt for step `id` of playbook `kind`'s list, or nil when it has none."
   @spec prompt(String.t(), String.t()) :: String.t() | nil

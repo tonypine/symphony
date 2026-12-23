@@ -210,6 +210,19 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       end
     end
 
+    # The Mac checks open the app's places a change reaches (scripts/ci/mac-app-places.sh), so the paths that turn them on
+    # (scripts/ci/mac-check-groups.sh) must hold every file the manifest makes a place of.
+    test "a change to any file of the Mac app's places turns their check on", %{manifest: manifest} do
+      app = manifest.products |> Enum.find(&(&1.name == "mac-app")) |> Product.get_on_platform(:macos)
+      files = Enum.uniq(app.ui.places_opened_by ++ Enum.flat_map(app.ui.places, fn {_name, place} -> place.files end))
+      assert files != []
+
+      for file <- files do
+        {groups, 0} = System.cmd("sh", ["-c", ~s(echo "$1" | sh scripts/ci/mac-check-groups.sh success), "sh", file])
+        assert "places=true" in String.split(groups, "\n"), file
+      end
+    end
+
     # The runner is built from the server's library (`reach: direct_calls`): a change to a file its
     # code calls directly, read from this tree's compiled code, reaches the host jobs; a file it
     # reaches only through another, or never, does not.

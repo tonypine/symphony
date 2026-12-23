@@ -6,7 +6,7 @@ vars: [lockfile]
 
 If you add, remove, or change packages/dependencies:
 
-- justify the dependency change in a `note` with `ticket_record`, including why that package is
+- justify the dependency change in a `note` with `{{ "ticket_record" | tool_name }}`, including why that package is
   appropriate and why the work should not be implemented inline,
 - verify the `{{ lockfile }}` diff includes only changes relevant to the current
   ticket,
@@ -14,4 +14,4 @@ If you add, remove, or change packages/dependencies:
   default branch, re-run only the required install command, and re-verify before
   pushing,
 - flag any transitive dependency upgrades that were not explicitly intended in
-  a `note` with `ticket_record` and in the PR body.
+  a `note` with `{{ "ticket_record" | tool_name }}` and in the PR body.

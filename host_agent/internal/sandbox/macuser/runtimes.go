@@ -113,6 +113,9 @@ func (d *Driver) runtimeCache() *runtimecache.Cache {
 
 // fillRuntimes installs into the cache every runtime of runtimes (name -> version) not filled yet.
 func (d *Driver) fillRuntimes(ctx context.Context, runtimes map[string]string) error {
+	if d.oneAccount != nil {
+		return d.oneAccount.FillRuntimes(ctx, runtimes)
+	}
 	if len(runtimes) == 0 {
 		return nil
 	}

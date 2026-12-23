@@ -152,7 +152,7 @@ func TestAnAdapterThatDiesAtItsStartSendsItsExitStatusAndStderrBeforeTheStreamCl
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 1","stderr":"Error: EACCES: permission denied, mkdir '/evidence/adapter-logs'"}}` + "\n"
+	want := "\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 1","stderr":"Error: EACCES: permission denied, mkdir '/evidence/adapter-logs'","input_ended":false}}` + "\n"
 	if string(rest) != want {
 		t.Fatalf("rest = %q\nwant %q", rest, want)
 	}
@@ -179,7 +179,7 @@ func TestAnAdapterWhoseChildHoldsItsStdoutStillSendsHowItEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "last\n\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"bye"}}` + "\n"
+	want := "last\n\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"bye","input_ended":false}}` + "\n"
 	if string(rest) != want {
 		t.Fatalf("rest = %q\nwant %q", rest, want)
 	}
@@ -206,5 +206,46 @@ func TestASessionTheRunnerClosesSendsNoEndedLineAndLogsHowTheAdapterEnded(t *tes
 	server.Wait()
 	if !strings.Contains(logged.String(), "the runner closed the session; it was killed by signal 9 (killed); stderr: starting") {
 		t.Fatalf("log: %s", logged.String())
+	}
+}
+
+// An adapter whose stdin ended on its side (closed while the runner still writes) ends the session:
+// the runner is told how it ended, and that its input had ended first.
+func TestAnAdapterWhoseInputEndedFirstSaysSoInHowItEnded(t *testing.T) {
+	var logged bytes.Buffer
+	launcher := childLauncher{script: `exec 0<&-; echo "input closed" >&2; echo ready; exec sleep 30`}
+	server := &Server{Fetcher: &fakeFetcher{}, Launcher: launcher, Log: log.New(&logged, "", 0)}
+	socket := listen(t, server)
+
+	connection, reader, _ := open(t, socket, `{"adapter":"web-playwright","tree":"`+tree+`","pass_id":"qa-1"}`)
+	defer connection.Close()
+	skipHeaders(t, reader)
+	if line, err := reader.ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("%q %v", line, err)
+	}
+	if _, err := io.WriteString(connection, `{"jsonrpc":"2.0","id":2,"method":"status"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"was killed by signal 9 (killed)","stderr":"input closed","input_ended":true}}` + "\n"
+	if string(rest) != want {
+		t.Fatalf("rest = %q\nwant %q", rest, want)
+	}
+	server.Wait()
+	if !strings.Contains(logged.String(), "the adapter ended the session") || !strings.Contains(logged.String(), "writing to the adapter's stdin") {
+		t.Fatalf("log: %s", logged.String())
+	}
+}
+
+func TestAnEndedLineWithoutInputEndedIsAnOlderAgentsAndReadsAsUnknown(t *testing.T) {
+	var ended Ended
+	if err := json.Unmarshal([]byte(`{"status":"exited with status 0","stderr":""}`), &ended); err != nil || ended.InputEnded != nil {
+		t.Fatalf("%+v %v", ended, err)
+	}
+	if line := string(endedLine(Ended{Status: "exited with status 0"})); strings.Contains(line, "input_ended") {
+		t.Fatalf("an unset InputEnded is written: %q", line)
 	}
 }

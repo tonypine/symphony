@@ -41,6 +41,15 @@ const (
 	commandQuestionEnded = "question.ended"
 )
 
+// isRunCommand is whether Runs carries out a command of this type.
+func isRunCommand(kind string) bool {
+	switch kind {
+	case commandRunStart, commandRunStop, commandRunRemove, commandAnswer, commandRunSteer, commandQuestionEnded:
+		return true
+	}
+	return false
+}
+
 // runTokenVariable is the variable the runner reads its run token from.
 const runTokenVariable = "SYMPHONY_RUN_TOKEN"
 
@@ -58,7 +67,10 @@ type RunSecretSource func(ctx context.Context, runID, name string) (string, erro
 // sandbox key, started/<run id> marks a run whose runner was started (it is never started twice),
 // tickets/<key> the sandbox's latest run, specs/<key> that run's spec (which holds no secret). The
 // folder keeps its first name, "tickets", so an agent updated in place reads what it knew. A
-// sandbox in tickets/ holds a slot. A sandbox runs one runner at a time.
+// sandbox runs one runner at a time.
+//
+// A place is held by a run that is going (one the host reports as starting, or with its runner not gone), never by a
+// sandbox's folder: a sandbox kept after its run ended or was stopped holds none (SandboxesWithGoingRun).
 //
 // Once a runner starts, the host keeps only what its sandboxes' latest runs use: the runner cache
 // drops every other tree, and a driver that pulls images (sandbox.ImagePruner) every other run image.
@@ -101,10 +113,21 @@ type Runs struct {
 	// startingMu guards starting apart from mu, which a run.start holds while it works, so Reported
 	// reads it without waiting.
 	startingMu sync.Mutex
-	// starting are the runs whose run.start is being carried out. It is held in memory only: a
-	// run.start the agent's restart cut short was not acked, and Symphony sends it again to the
+	// starting are the runs whose run.start is being carried out, each with its sandbox's key. It is held in memory
+	// only: a run.start the agent's restart cut short was not acked, and Symphony sends it again to the
 	// agent's next start.
-	starting map[string]bool
+	starting map[string]string
+	// going are the sandboxes whose latest run is going, each with that run, guarded by startingMu: put when a run's
+	// runner starts, taken out when the agent stops the run or removes its sandbox, and by each report's reading of the
+	// runners (Reported), which is how a runner that ended by itself leaves it. goingRead says a report's reading filled
+	// it since the agent started; goingChanges counts the puts and takes of commands, so a reading taken before one
+	// does not undo it.
+	going        map[string]string
+	goingRead    bool
+	goingChanges int
+	// stopped are the runs this agent stopped, guarded by startingMu: their runner is read at once, whatever the
+	// start's grace.
+	stopped map[string]bool
 	// setups are the setup steps of the runs whose start began on this agent (setupsteps.go),
 	// guarded by startingMu.
 	setups map[string]*runSetup
@@ -192,7 +215,7 @@ func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
 		r.endSetup(command.RunID, err == nil)
 		return answer
 	case commandRunStop:
-		return r.onLatestRun(ctx, command, r.Sandboxes.Stop)
+		return r.onLatestRun(ctx, command, func(ctx context.Context, box sandbox.Sandbox) error { return r.stop(ctx, box, command.RunID) })
 	case commandRunRemove:
 		return r.onLatestRun(ctx, command, r.remove)
 	case commandAnswer:
@@ -271,11 +294,11 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if fields.VMLimits != nil {
 		r.SetLimits(fields.VMLimits)
 	}
-	if full := r.full(key); full != nil {
+	if full := r.full(ctx, key); full != nil {
 		return full
 	}
-	r.markStarting(spec.RunID, true)
-	defer r.markStarting(spec.RunID, false)
+	r.markStarting(spec.RunID, key)
+	defer r.endStarting(spec.RunID)
 	if latest := r.latestRun(key); latest != "" {
 		if latest != spec.RunID {
 			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key})
@@ -331,6 +354,8 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.record(spec.RunID, box.Key, fields.Spec); err != nil {
 		return err
 	}
+	// The sandbox's run before this one was seen not running above: it is going no more.
+	r.markNotGoing(box.Key)
 	// The step ends when Symphony hears the runner: the agent reports it begun, and Symphony ends it.
 	_ = sandbox.BeginStep(ctx, sandbox.StepStartRunner)
 	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree, ClaudeCodeVersion: spec.ClaudeCodeVersion, Ended: r.Changed}); err != nil {
@@ -339,6 +364,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.markStarted(spec.RunID); err != nil {
 		return err
 	}
+	r.markGoing(box.Key, spec.RunID)
 	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Key)
 	r.prune(ctx)
 	return nil
@@ -498,11 +524,39 @@ func (r *Runs) onLatestRun(ctx context.Context, command commands.Command, action
 	return nil
 }
 
+// stop stops the runner of run runID in box and keeps the sandbox: the run is going no more, so its place is free at
+// once, and the host reports it.
+func (r *Runs) stop(ctx context.Context, box sandbox.Sandbox, runID string) error {
+	if err := r.Sandboxes.Stop(ctx, box); err != nil {
+		return err
+	}
+	r.startingMu.Lock()
+	if r.stopped == nil {
+		r.stopped = map[string]bool{}
+	}
+	r.stopped[runID] = true
+	r.startingMu.Unlock()
+	r.markNotGoing(box.Key)
+	r.tellChanged()
+	return nil
+}
+
+// remove deletes box, whether a run is going in it or not, and whatever places the host has left: the host reports at
+// once that it is gone.
 func (r *Runs) remove(ctx context.Context, box sandbox.Sandbox) error {
 	if err := r.Sandboxes.Remove(ctx, box); err != nil {
 		return err
 	}
-	return r.forget(box.Key)
+	r.markNotGoing(box.Key)
+	err := r.forget(box.Key)
+	r.tellChanged()
+	return err
+}
+
+func (r *Runs) tellChanged() {
+	if r.Changed != nil {
+		r.Changed()
+	}
 }
 
 // answer delivers an answer to its run's runner once. An answer no runner will ever take (a run the
@@ -765,48 +819,122 @@ func (r *Runs) FreeMemoryFloorMB() int {
 	return 0
 }
 
-// Held are the names of the sandboxes on this host, each of which holds a place. It reads Dir without waiting for
-// a command being carried out (a sandbox's image may take minutes to pull).
-func (r *Runs) Held() []string {
-	held := []string{}
+// SandboxKeys are the keys of the sandboxes on this host, with a run going in them or not: what the host's disk holds
+// of its tickets. None of them holds a place by being there. It reads Dir without waiting for a command being carried
+// out (a sandbox's image may take minutes to pull).
+func (r *Runs) SandboxKeys() []string {
+	keys := []string{}
 	entries, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
 	for _, entry := range entries {
-		held = append(held, entry.Name())
+		keys = append(keys, entry.Name())
 	}
-	return held
+	return keys
 }
 
-// full declines a start in sandbox key when the host's limits leave no place for it; one whose sandbox is here has its
-// place. Symphony counts the same before it sends a run: this holds where its count was of an older report.
-func (r *Runs) full(key string) error {
-	limits, held := r.limits.Load(), r.Held()
-	if limits == nil || slices.Contains(held, key) || len(held) < limits.TicketPlaces() {
+// SandboxesWithGoingRun are the keys of the sandboxes that hold a place, sorted: those whose run.start is being carried
+// out, and those whose latest run's runner was started and is not known gone. It is what the last report's reading of
+// the runners found (Reported), with the runs started, stopped and removed since: no runner is asked.
+func (r *Runs) SandboxesWithGoingRun() []string {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	return r.goingKeys()
+}
+
+// goingKeys is SandboxesWithGoingRun with startingMu held.
+func (r *Runs) goingKeys() []string {
+	keys := []string{}
+	for key := range r.going {
+		keys = append(keys, key)
+	}
+	for _, key := range r.starting {
+		if _, listed := r.going[key]; !listed {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// full declines a start in sandbox key when the other sandboxes with a going run take every place the host's limits
+// give tickets: the sandbox being started is never counted against itself, and a sandbox no run is going in counts for
+// nothing. Symphony counts the same before it sends a run: this holds where its count was of an older report. An agent
+// that has not read its runners since it started reads them here, once.
+func (r *Runs) full(ctx context.Context, key string) error {
+	limits := r.limits.Load()
+	if limits == nil {
 		return nil
 	}
-	return &commands.Declined{Code: commands.DeclinedFull, Reason: fmt.Sprintf("the host has no place left: it holds %d of the %d tickets it takes", len(held), limits.TicketPlaces())}
+	r.startingMu.Lock()
+	read := r.goingRead
+	r.startingMu.Unlock()
+	if !read {
+		r.Reported(ctx, r.now())
+	}
+	others := slices.DeleteFunc(r.SandboxesWithGoingRun(), func(going string) bool { return going == key })
+	if len(others) < limits.TicketPlaces() {
+		return nil
+	}
+	reason := fmt.Sprintf("the host has no place left: a run is going for %d other tickets, of the %d it takes", len(others), limits.TicketPlaces())
+	return &commands.Declined{Code: commands.DeclinedFull, Reason: reason}
+}
+
+func (r *Runs) markGoing(key, runID string) {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	if r.going == nil {
+		r.going = map[string]string{}
+	}
+	r.going[key] = runID
+	r.goingChanges++
+}
+
+func (r *Runs) markNotGoing(key string) {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	delete(r.going, key)
+	r.goingChanges++
 }
 
 // Reported is what the host reports of its runs at now: the runs whose run.start is being carried
 // out (starting), then each sandbox's latest run that was started, and whether its runner is gone:
 // the driver saw it end (sandbox.RunnerEnds: reported at once, with how it ended), or the sandbox's
-// health is not running, past the start's grace (RunnerStartGrace). A health the
+// health is not running, past the start's grace (RunnerStartGrace) or once this agent stopped the run. A health the
 // driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
-// command being carried out, as Held does.
+// command being carried out, as SandboxKeys does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
+	reported, _ := r.ReportedWithPlaces(ctx, now)
+	return reported
+}
+
+// ReportedWithPlaces is Reported with the number of places those runs hold: the sandboxes with a run that is going,
+// one the list says is starting or whose runner is not gone. What it read is what SandboxesWithGoingRun answers until
+// the next reading.
+func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifest.Run, int) {
 	reported := []manifest.Run{}
 	if r.Sandboxes == nil {
-		return reported
+		return reported, 0
 	}
-	listed := map[string]bool{}
-	for _, runID := range r.startingRuns() {
-		listed[runID] = true
+	r.startingMu.Lock()
+	changes := r.goingChanges
+	starting := map[string]string{}
+	for runID, key := range r.starting {
+		starting[runID] = key
+	}
+	r.startingMu.Unlock()
+	// going are the runs this reading found going by their sandbox, gone the ones it found gone.
+	going, gone := map[string]string{}, map[string]string{}
+	for runID, key := range starting {
+		going[key] = runID
 		reported = append(reported, manifest.Run{RunID: runID, Starting: true, SetupSteps: r.setupSteps(runID)})
 	}
 	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
 	for _, key := range keys {
 		runID := r.latestRun(key.Name())
 		started, err := os.Stat(filepath.Join(r.Dir, "started", runID))
-		if runID == "" || err != nil || listed[runID] {
+		if _, listed := starting[runID]; listed {
+			continue
+		}
+		if runID == "" || err != nil {
 			continue
 		}
 		box := sandbox.Sandbox{Key: key.Name()}
@@ -817,24 +945,69 @@ func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 				run.RunnerGone, run.RunnerEnd = true, &manifest.RunnerEnd{Status: end.Status, Output: end.Output}
 			}
 		}
-		if !run.RunnerGone && now.Sub(started.ModTime()) >= RunnerStartGrace {
+		if !run.RunnerGone && (now.Sub(started.ModTime()) >= RunnerStartGrace || r.wasStopped(runID)) {
 			state, err := r.Sandboxes.Health(ctx, box)
 			run.RunnerGone = err == nil && state != sandbox.StateRunning
 			if kills, ok := r.Sandboxes.(sandbox.MemoryKills); ok && run.RunnerGone {
 				run.OutOfMemoryMB = kills.MemoryKilledAt(ctx, box)
 			}
 		}
+		if run.RunnerGone {
+			gone[box.Key] = runID
+		} else {
+			going[box.Key] = runID
+		}
 		reported = append(reported, run)
 	}
-	return reported
+	r.keepRead(going, gone, starting, changes)
+	return reported, len(going)
+}
+
+// keepRead keeps what a report's reading found as what SandboxesWithGoingRun answers. A run it found gone is going no
+// more: a runner never starts twice, so that holds whatever came since. The runs it found going are kept only when no
+// command put or took one since the reading began (changes is goingChanges as it began): a reading taken before a
+// run.stop must not give the stopped run its place back, and the next reading settles it.
+func (r *Runs) keepRead(going, gone, starting map[string]string, changes int) {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	for key, runID := range gone {
+		if r.going[key] == runID {
+			delete(r.going, key)
+		}
+	}
+	if changes != r.goingChanges {
+		return
+	}
+	if r.going == nil {
+		r.going = map[string]string{}
+	}
+	for key, runID := range going {
+		if _, starts := starting[runID]; !starts {
+			r.going[key] = runID
+		}
+	}
+	r.goingRead = true
+}
+
+func (r *Runs) wasStopped(runID string) bool {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	return r.stopped[runID]
 }
 
 // Restore sets up again the sandboxes the agent holds, from their latest specs, as
-// the agent starts: their egress lives in the agent's process, and a host's restart stops them.
+// the agent starts: their egress lives in the agent's process, and a host's restart stops them. A driver that takes its
+// runners on itself (sandbox.Recovering) does that instead: a sandbox with no run going in it stays off.
 func (r *Runs) Restore(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.Sandboxes == nil {
+		return
+	}
+	if recovering, ok := r.Sandboxes.(sandbox.Recovering); ok {
+		if err := recovering.Recover(ctx, r.tellChanged); err != nil {
+			r.Log.Printf("the runs an earlier agent left could not be taken on: %v", err)
+		}
 		return
 	}
 	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
@@ -887,6 +1060,9 @@ func (r *Runs) forget(key string) error {
 
 // forgetRun deletes what the agent knew of one run.
 func (r *Runs) forgetRun(runID string) error {
+	r.startingMu.Lock()
+	delete(r.stopped, runID)
+	r.startingMu.Unlock()
 	for _, dir := range []string{"runs", "started"} {
 		if err := os.Remove(filepath.Join(r.Dir, dir, runID)); err != nil && !os.IsNotExist(err) {
 			return err
@@ -895,17 +1071,20 @@ func (r *Runs) forgetRun(runID string) error {
 	return nil
 }
 
-func (r *Runs) markStarting(runID string, starting bool) {
+// markStarting says run runID's run.start is being carried out, in sandbox key; endStarting that it ended.
+func (r *Runs) markStarting(runID, key string) {
 	r.startingMu.Lock()
 	defer r.startingMu.Unlock()
 	if r.starting == nil {
-		r.starting = map[string]bool{}
+		r.starting = map[string]string{}
 	}
-	if starting {
-		r.starting[runID] = true
-	} else {
-		delete(r.starting, runID)
-	}
+	r.starting[runID] = key
+}
+
+func (r *Runs) endStarting(runID string) {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	delete(r.starting, runID)
 }
 
 func (r *Runs) startingRuns() []string {

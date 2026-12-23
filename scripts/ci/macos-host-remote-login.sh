@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the macos-e2e job found of this Mac's Remote Login, kept so it can always be put back:
-# ci-macos persists between jobs, and a killed job runs no teardown. The record is root's and outlives
+# a job VM lives until no job waits, and a killed job runs no teardown. The record is root's and outlives
 # the job (RUNNER_TEMP does not).
 #
 #   scripts/ci/macos-host-remote-login.sh record    before Remote Login or com.apple.access_ssh changes

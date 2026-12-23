@@ -11,7 +11,7 @@
 # /var/db/symphony-desktop-grants.json is not one: it is the host's provisioning record of the grants
 # its desktop sessions hold (scripts/qa-vm/provision.sh), kept between jobs.
 #
-# The macos-e2e job runs it before it starts (ci-macos persists between jobs: what a killed job left is
+# The macos-e2e job runs it before it starts (a job VM lives until no job waits: what a killed job left is
 # removed and named, and what stays fails this one rather than hide in it) and after its teardown.
 #
 #   scripts/ci/macos-host-leftovers.sh

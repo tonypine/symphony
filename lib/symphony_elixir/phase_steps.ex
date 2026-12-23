@@ -111,7 +111,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
-  alias SymphonyElixir.{TestRunner, TicketEvents, Workspace}
+  alias SymphonyElixir.{TestRunner, TicketEvents, ToolNames, Workspace}
 
   @output_max_bytes 512 * 1024
   @kept_for_the_rest 64 * 1024
@@ -234,6 +234,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:host) => MachinePlatform.t(),
           optional(:last_failures) => [String.t()],
           optional(:heavy_steps) => (String.t(), (-> term()) -> term()),
+          optional(:harness_id) => ToolNames.harness(),
           optional(atom()) => term()
         }
 
@@ -811,7 +812,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp read_checks(context) do
     case searched(sink(context).unproved_checks(context), context) ++ failed_proofs(context) do
       [] -> {:ok, {"No check of the plan waits on the coding work.\n", 0}}
-      checks -> refused_checks(checks, context, TicketJourney.unproved_message(checks) <> "\n")
+      checks -> refused_checks(checks, context, TicketJourney.unproved_message(checks, Map.fetch!(context, :harness_id)) <> "\n")
     end
   end
 
@@ -1034,18 +1035,19 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The section a turn's prompt carries for the step it is on: the step and how it ends, and when a
   machine step failed before it, which one and its output (the last #{@prompt_output_bytes} bytes);
+  each tool named as `harness`'s agent calls it (`SymphonyElixir.ToolNames`);
   with `notes` (`t:turn_notes/0`), the reminder, the answer file, the Question it resumes from and
   the earlier steps' answers.
   """
-  @spec prompt_section(step(), carry(), turn_notes()) :: String.t()
-  def prompt_section(%_{} = step, carry, notes \\ %{}) do
+  @spec prompt_section(step(), carry(), turn_notes(), ToolNames.harness()) :: String.t()
+  def prompt_section(%_{} = step, carry, notes, harness) do
     [
       "Step runner:",
       "",
       "- This turn is the `#{step.id}` step (#{step.title}) of the run's step list. Symphony runs the list's machine steps (a build, checks, tests) itself " <>
         "between turns, with this session closed, and a machine step that fails brings the run back to the step it names, with its output."
     ]
-    |> Kernel.++(how_it_ends(step, notes))
+    |> Kernel.++(how_it_ends(step, notes, harness))
     |> Kernel.++(reminder(step, notes))
     |> Kernel.++(resumed(Map.get(notes, :resume)))
     |> Kernel.++(restarted(Map.get(notes, :restarted)))
@@ -1055,15 +1057,15 @@ defmodule SymphonyElixir.PhaseSteps do
     |> Enum.join("\n")
   end
 
-  defp how_it_ends(%_{mode: "delegated", id: id}, _notes) do
+  defp how_it_ends(%_{mode: "delegated", id: id}, _notes, harness) do
     [
-      ~s(- End this step by recording `step.completed` for it with `ticket_record` (payload `step_id: "#{id}"`, `mode: "delegated"`, its title and an ) <>
+      ~s(- End this step by recording `step.completed` for it with `#{ToolNames.call_name(harness, "ticket_record")}` (payload `step_id: "#{id}"`, `mode: "delegated"`, its title and an ) <>
         "`outcome`): `passed` when its work is done; `failed` with the step it `returns_to`; `skipped` with a `reason`. If only a person can settle " <>
         "what the step needs, ask them with the question tool and end the turn: the step pauses on the question and the answer resumes it here."
     ]
   end
 
-  defp how_it_ends(%_{mode: "orchestrated", answer: answer} = step, notes) when map_size(answer) > 0 do
+  defp how_it_ends(%_{mode: "orchestrated", answer: answer} = step, notes, _harness) when map_size(answer) > 0 do
     fields = answer |> Enum.sort() |> Enum.map_join(", ", fn {name, type} -> "`#{name}` (#{type})" end)
 
     [
@@ -1073,7 +1075,7 @@ defmodule SymphonyElixir.PhaseSteps do
     ]
   end
 
-  defp how_it_ends(_step, _notes), do: []
+  defp how_it_ends(_step, _notes, _harness), do: []
 
   defp reminder(%_{mode: "delegated", id: id}, %{reminder: true}) do
     ["- Reminder: the last turn ended without recording `step.completed` for the `#{id}` step. Record it now; a second turn without it fails the step."]

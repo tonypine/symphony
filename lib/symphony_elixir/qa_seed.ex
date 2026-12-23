@@ -106,6 +106,7 @@ defmodule SymphonyElixir.QaSeed do
 
   alias SymphonyElixir.Artifacts.Store
   alias SymphonyElixir.PrDecision.Facts
+  alias SymphonyElixir.RemoteRuns.SandboxRemoval
   alias SymphonyElixir.{TicketPullRequest, TicketSignals, Tracker}
 
   @director %{kind: :person, name: "Director"}
@@ -200,11 +201,18 @@ defmodule SymphonyElixir.QaSeed do
 
   # An issue first seen under Symphony's numbering has no record before the read that files it.
   defp phase(repo_key, issued, %{"id" => id, "identifier" => identifier, "state" => state}) do
-    if MapSet.member?(issued, identifier), do: :ok, else: TicketSignals.record_phase(repo_key, id, state)
+    if MapSet.member?(issued, identifier), do: :ok, else: seeded_phase(repo_key, id, state)
   end
 
   # A project or a team of the tracker's file, not an issue.
   defp phase(_repo_key, _issued, _entry), do: :ok
+
+  # The seed asks no tracker: the state is the ticket's once its record holds it, and one that ended leaves nothing on
+  # any host (`SymphonyElixir.RemoteRuns.SandboxRemoval`).
+  defp seeded_phase(repo_key, id, state) do
+    :ok = TicketSignals.record_phase(repo_key, id, state)
+    SandboxRemoval.after_phase_entered(repo_key, id, state)
+  end
 
   defp observe(repo_key, tracker, now, %{"identifier" => identifier, "state" => _state}) do
     with {:ok, issue} <- issue(tracker, identifier) do

@@ -12,13 +12,13 @@ public struct InfrastructureRunsActions {
     /// Watch on a run, by the run.
     public var watch: (InfrastructureRuns.Run) -> Void
     /// Shell on a VM, by its host's id.
-    public var shell: (String) -> Void
+    public var shell: (InfrastructureRuns.Run) -> Void
     /// Open Ticket or Open on GitHub.
     public var openOwner: (InfrastructureRuns.Run) -> Void
 
     public init(
         openRun: @escaping (String?) -> Void = { _ in }, watch: @escaping (InfrastructureRuns.Run) -> Void = { _ in },
-        shell: @escaping (String) -> Void = { _ in }, openOwner: @escaping (InfrastructureRuns.Run) -> Void = { _ in }
+        shell: @escaping (InfrastructureRuns.Run) -> Void = { _ in }, openOwner: @escaping (InfrastructureRuns.Run) -> Void = { _ in }
     ) {
         self.openRun = openRun
         self.watch = watch
@@ -156,7 +156,7 @@ public struct InfrastructureRunsView: View {
     }
 
     /// A QA pass shows a screen to watch.
-    static func watchable(_ run: InfrastructureRuns.Run) -> Bool { run.what == "QA" }
+    static func watchable(_ run: InfrastructureRuns.Run) -> Bool { run.what == "QA" && run.hasShell }
 
     private func isSlow(_ seconds: Int, usual: Int?) -> Bool { usual.map { Double(seconds) > Double($0) * 1.5 } ?? false }
 
@@ -220,9 +220,11 @@ struct InfrastructureRunPageView: View {
                     .directorButton(.secondary, size: .medium, glyph: "play.display").fixedSize()
                     .qaName("infrastructure-run-page-watch")
             }
-            Button(InfrastructureRuns.shellTitle) { actions.shell(run.hostId) }
-                .directorButton(.secondary, size: .medium, glyph: "terminal").fixedSize()
-                .qaName("infrastructure-run-page-shell")
+            if run.hasShell {
+                Button(InfrastructureRuns.shellTitle) { actions.shell(run) }
+                    .directorButton(.secondary, size: .medium, glyph: "terminal").fixedSize()
+                    .qaName("infrastructure-run-page-shell")
+            }
             Button(run.isGitHub ? InfrastructureRuns.openOnGitHubTitle : InfrastructureRuns.openTicketTitle) { actions.openOwner(run) }
                 .directorButton(.secondary, size: .medium, glyph: "arrow.up.forward.square").fixedSize()
         }

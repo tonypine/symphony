@@ -74,10 +74,8 @@ type Tools struct {
 	Stat        string
 	Pkill       string
 	// Lsof and Ps name the process holding a port, for a sandbox's runner (portholder.go).
-	Lsof string
-	Ps   string
-	// Top says what each process uses of the memory (githubjobs.go).
-	Top         string
+	Lsof        string
+	Ps          string
 	Launchctl   string
 	Taskpolicy  string
 	SandboxExec string
@@ -115,8 +113,6 @@ type Tools struct {
 	Kickstart string
 	Swiftc    string
 	Plutil    string
-	// Sysctl says whether the host is a VM (githubjobs.go).
-	Sysctl string
 }
 
 // SystemTools are macOS's own.
@@ -131,7 +127,6 @@ func SystemTools() Tools {
 		Pkill:         "/usr/bin/pkill",
 		Lsof:          "/usr/sbin/lsof",
 		Ps:            "/bin/ps",
-		Top:           "/usr/bin/top",
 		Launchctl:     "/bin/launchctl",
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",
@@ -165,7 +160,6 @@ func SystemTools() Tools {
 		Kickstart: "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
 		Swiftc:    "/usr/bin/swiftc",
 		Plutil:    "/usr/bin/plutil",
-		Sysctl:    "/usr/sbin/sysctl",
 	}
 }
 
@@ -209,9 +203,6 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
-	// DesktopStepRecord is where the record of a GitHub job's step at the desktop is kept (desktop.Sessions.StepRecordPath):
-	// root's alone, and kept through a restart, which a LaunchAgent the step left outlives.
-	DesktopStepRecord string
 	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
 	ProvisioningPaths DesktopProvisioningPaths
 	// OperatorPaths are the places the host's provisioning of the operator writes (ProvisionOperator).
@@ -262,6 +253,9 @@ type Driver struct {
 	desktopUser string
 	// existingDesktopUser: desktopUser is a user to use as it is (UseExistingDesktopUser).
 	existingDesktopUser bool
+
+	// oneAccount is set in a ticket's VM (UseOneAccount).
+	oneAccount *OneAccount
 
 	adaptersMu      sync.Mutex
 	androidMu       sync.Mutex
@@ -322,7 +316,6 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-ui-evidence",
 		GrantsFile:             "/var/db/symphony-desktop-grants.json",
-		DesktopStepRecord:      "/var/db/symphony-agent/desktop-step.json",
 		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		OperatorPaths:          DefaultOperatorPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
@@ -360,7 +353,6 @@ const (
 )
 
 func userName(ticket string) string             { return userPrefix + ticket }
-func (d *Driver) home(ticket string) string     { return filepath.Join(d.HomeRoot, userName(ticket)) }
 func (d *Driver) control(ticket string) string  { return filepath.Join(d.ControlRoot, ticket) }
 func (d *Driver) stateDir(ticket string) string { return filepath.Join(d.StateRoot, ticket) }
 
@@ -657,7 +649,7 @@ func (d *Driver) desktopOpen() string {
 	return "user:" + d.desktopUserName() + " allow " + folderRights
 }
 
-// openHome gives the desktop user owner's home, a sandbox's or a GitHub job's, for one desktop job, once the job holds the
+// openHome gives the desktop user owner's home, a sandbox's, for one desktop job, once the job holds the
 // desktop lock and the desktop user is still the one at the desktop, and answers how to take it
 // back, which the job does when it ends.
 func (d *Driver) openHome(owner, home string) func() (func(), error) {
@@ -668,6 +660,9 @@ func (d *Driver) openHome(owner, home string) func() (func(), error) {
 			return nil, err
 		} else if !found || console.name != d.desktopUserName() {
 			return nil, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
+		}
+		if owner == d.desktopUserName() {
+			return func() {}, nil
 		}
 		takeBack := func(ctx context.Context) error { return d.removeEntries(ctx, home, d.desktopOpen()) }
 		if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
@@ -742,7 +737,7 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		return
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) && !strings.HasPrefix(entry.Name(), githubPrefix) {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
@@ -1189,6 +1184,9 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		if name := d.desktopUserName(); console.name != name {
 			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, name, name)
 		}
+		if d.oneAccount != nil {
+			return d.oneAccountJob(ticket, home, cwd, console, command, request), nil
+		}
 		user, found, err := d.lookup(ctx, userName(ticket))
 		if err != nil {
 			return desktop.Job{}, err
@@ -1237,17 +1235,40 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
 			Argv: append(test, command.test...), Env: env(console),
-			Built: func(argv []string) ([]string, error) {
-				run, err := testRun(home, command.runs)
-				if err != nil {
-					return nil, err
-				}
-				return append(argv, "-xctestrun", run), nil
-			},
-			Dir: "/", Timeout: request.TimeoutDuration(),
+			Built: withTestRun(home, command.runs),
+			Dir:   "/", Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
 			Open:  d.openDesktop(userName(ticket), home),
 		}, nil
+	}
+}
+
+// withTestRun adds to a job's command the run file its build made.
+func withTestRun(home, runs string) func(argv []string) ([]string, error) {
+	return func(argv []string) ([]string, error) {
+		run, err := testRun(home, runs)
+		if err != nil {
+			return nil, err
+		}
+		return append(argv, "-xctestrun", run), nil
+	}
+}
+
+// oneAccountJob is an end-to-end test in a ticket's VM: built and run as the one user, in its own home, still built before
+// it waits for the desktop.
+func (d *Driver) oneAccountJob(ticket, home, cwd string, user account, command xcodebuildTestParts, request desktop.Request) desktop.Job {
+	asUser := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
+	asUser = append(asUser, asUserIn(user.uid, user.gid, cwd)...)
+	env := append([]string{"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "PATH=" + searchPath, "LANG=en_US.UTF-8"},
+		d.oneAccount.Environment...)
+	return desktop.Job{
+		Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
+		Build: append(slices.Clone(asUser), command.build...), BuildEnv: env,
+		Argv: append(slices.Clone(asUser), command.test...), Env: env,
+		Built: withTestRun(home, command.runs),
+		Dir:   "/", Timeout: request.TimeoutDuration(),
+		Sweep: d.sessions().SweepForJob,
+		Open:  d.openDesktop(user.name, home),
 	}
 }
 

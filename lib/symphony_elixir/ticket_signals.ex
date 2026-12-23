@@ -19,7 +19,12 @@ defmodule SymphonyElixir.TicketSignals do
   the ticket's repo at once (`SymphonyElixir.Orchestrator.request_refresh/2`), and writes the phase it
   entered on the ticket's record before its event (`record_phase/3`), the one place a move writes the
   record's phase. `SymphonyElixir.TransitionGuard` and `SymphonyElixir.DirectorMoves` call it before
-  Linear is asked, so the record holds a move before Linear's board shows it.
+  Linear is asked, so the record holds a move before Linear's board shows it. A phase written that way may be put back
+  (`restore_phase/3`), so writing it ends nothing: a mover that may put it back writes it with `record_phase_ahead/3`,
+  which marks the record as not settled in that phase in the same write, and drops the mark with the tracker's answer
+  (`settle_phase/2`, `restore_phase/3`). What follows a ticket's end (its sandboxes on hosts and its saved work,
+  `SymphonyElixir.RemoteRuns.SandboxRemoval`) is each mover's to call once its move was made, and no other trigger
+  takes a ticket not settled in a terminal state for ended.
 
   An event that ends what a question belonged to withdraws the questions nobody needs any more once
   it is written (`SymphonyElixir.Questions.withdraw_lapsed/3`): a `merge settled` move, a move into
@@ -109,6 +114,36 @@ defmodule SymphonyElixir.TicketSignals do
     do: write_phase(repo_key, issue_id, phase)
 
   def record_phase(_repo_key, _issue_id, _phase), do: :ok
+
+  @doc """
+  `record_phase/3` for a mover that writes its target before the tracker is asked and puts the phase back when the move
+  is not made (`SymphonyElixir.TransitionGuard`, `SymphonyElixir.AgentTools.Linear`): the same write marks the record
+  as not settled in that phase (`SymphonyElixir.TicketState.put_phase_ahead/3`), with the phase it held before. The
+  mover drops the mark with the tracker's answer: `settle_phase/2` when the phase stands, `restore_phase/3` when it is
+  put back. Until then nothing reads the ticket as ended for good (`SymphonyElixir.RemoteRuns.SandboxRemoval`). A
+  record that already holds `phase` is marked nothing: the ticket was there before the move.
+  """
+  @spec record_phase_ahead(String.t() | nil, String.t() | nil, String.t() | nil) :: :ok
+  def record_phase_ahead(repo_key, issue_id, phase) when is_binary(repo_key) and is_binary(issue_id) and is_binary(phase),
+    do: write_phase(repo_key, issue_id, phase, :ahead)
+
+  def record_phase_ahead(_repo_key, _issue_id, _phase), do: :ok
+
+  @doc """
+  Settles the record's phase: the tracker answered the move that wrote it ahead (`record_phase_ahead/3`) and the phase
+  stands, so the mark goes and the ticket is where its record says. A record that holds no mark is left as it is.
+  Best-effort like `record_phase/3`.
+  """
+  @spec settle_phase(String.t() | nil, String.t() | nil) :: :ok
+  def settle_phase(repo_key, issue_id) when is_binary(repo_key) and is_binary(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{phase_unsettled: %{}} -> issue_id |> RunStore.update_ticket_state(%{phase_unsettled: nil}) |> log_error("settle the record's phase on issue_id=#{issue_id}")
+      {:error, _reason} = error -> log_error(error, "settle the record's phase on issue_id=#{issue_id}")
+      _settled_or_no_record -> :ok
+    end
+  end
+
+  def settle_phase(_repo_key, _issue_id), do: :ok
 
   @doc """
   Tells the readers of the ticket `issue_id`'s parent that its sub-tickets changed: the parent's
@@ -355,14 +390,15 @@ defmodule SymphonyElixir.TicketSignals do
 
   @doc """
   Puts back the phase `recorded_phase/2` read before a move, for a move whose target the ticket's team
-  doesn't have: the ticket never entered it. A phase nobody could read (`:unknown`) is left as the
-  move wrote it. Best-effort like `record_phase/3`.
+  doesn't have: the ticket never entered it. The same write drops the mark of a phase written ahead
+  (`record_phase_ahead/3`). A phase nobody could read (`:unknown`) is left as the move wrote it, and settled
+  (`settle_phase/2`). Best-effort like `record_phase/3`.
   """
   @spec restore_phase(String.t() | nil, String.t() | nil, {:ok, String.t() | nil} | :unknown) :: :ok
   def restore_phase(repo_key, issue_id, {:ok, phase}) when is_binary(repo_key) and is_binary(issue_id),
     do: write_phase(repo_key, issue_id, phase)
 
-  def restore_phase(_repo_key, _issue_id, _previous), do: :ok
+  def restore_phase(repo_key, issue_id, _unknown), do: settle_phase(repo_key, issue_id)
 
   @doc """
   Marks a projection of the ticket's record to Linear as failed (`TicketState.mark_projection/4`):
@@ -690,14 +726,15 @@ defmodule SymphonyElixir.TicketSignals do
 
   defp normalize(_text), do: nil
 
-  defp write_phase(repo_key, issue_id, phase) do
+  # `answer` says how the phase stands with the tracker: `:settled`, or written `:ahead` of its answer.
+  defp write_phase(repo_key, issue_id, phase, answer \\ :settled) do
     moved =
       case RunStore.get_ticket_state(issue_id) do
         {:error, _reason} = error -> error
-        %{phase: ^phase, phase_owner: :symphony} -> :unchanged
+        %{phase: ^phase, phase_owner: :symphony} = record -> same_phase(record, issue_id, answer)
         %{phase: ^phase} -> own_phase(issue_id)
-        nil -> repo_key |> TicketState.new(issue_id) |> TicketState.put_phase(phase) |> RunStore.put_ticket_state()
-        record -> record |> TicketState.put_phase(phase) |> update_phase(issue_id)
+        nil -> repo_key |> TicketState.new(issue_id) |> put_phase(phase, answer) |> RunStore.put_ticket_state()
+        record -> record |> put_phase(phase, answer) |> update_phase(issue_id)
       end
 
     case moved do
@@ -715,9 +752,21 @@ defmodule SymphonyElixir.TicketSignals do
     end
   end
 
-  # Only the phase and when it changed are written, so nothing another writer put on the record is lost.
+  defp put_phase(record, phase, :settled), do: TicketState.put_phase(record, phase)
+  defp put_phase(record, phase, :ahead), do: TicketState.put_phase_ahead(record, phase)
+
+  # A record already in the phase: a settled write of it drops the mark of a move still waiting for the tracker, since
+  # the ticket is there whatever that move comes to; a write ahead changes nothing.
+  defp same_phase(%{phase_unsettled: %{}}, issue_id, :settled) do
+    with :ok <- RunStore.update_ticket_state(issue_id, %{phase_unsettled: nil}), do: :unchanged
+  end
+
+  defp same_phase(_record, _issue_id, _answer), do: :unchanged
+
+  # Only the phase, when it changed and whether it is settled are written, so nothing another writer put on the record
+  # is lost.
   defp update_phase(moved, issue_id),
-    do: RunStore.update_ticket_state(issue_id, Map.take(moved, [:phase, :phase_at, :phase_owner, :updated_at]))
+    do: RunStore.update_ticket_state(issue_id, Map.take(moved, [:phase, :phase_at, :phase_owner, :phase_unsettled, :updated_at]))
 
   # A move into the phase the record already holds (one an observation wrote) makes it Symphony's.
   defp own_phase(issue_id) do

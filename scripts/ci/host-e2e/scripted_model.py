@@ -36,6 +36,7 @@ import argparse
 import json
 import os
 import re
+import socketserver
 import ssl
 import sys
 import threading
@@ -290,10 +291,19 @@ def make_handler(script, log_path, signals=None, own_scripts=None):
     return Handler
 
 
+class ModelServer(ThreadingHTTPServer):
+    """Python's server without its look-up of its own address's name, which nothing reads: on a Mac it is a question to
+    the local network, and macOS puts "Allow Python to find devices on local networks?" over the screen."""
+
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve(script, log_path, port=0, host="127.0.0.1", signals=None, own_scripts=None):
-    server = ThreadingHTTPServer((host, port), make_handler(script, log_path, signals, own_scripts))
-    server.daemon_threads = True
-    return server
+    return ModelServer((host, port), make_handler(script, log_path, signals, own_scripts))
 
 
 def read_script(path):

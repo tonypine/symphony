@@ -60,6 +60,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostVm,
     HostVmReplace,
     HostVmReports,
+    JobVmSettings,
     OperatorKey,
     OperatorSession,
     Pairing,
@@ -78,7 +79,8 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.Orchestrator
-  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps, UnclosedPasses}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, Places, RunnerLoss, RunSpec, SandboxRemoval}
+  alias SymphonyElixir.RemoteRuns.{SetupSteps, UnclosedPasses}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -132,6 +134,7 @@ defmodule SymphonyElixir.Infrastructure do
     two_macos_vms: "macOS runs two VMs at once.",
     vm_being_made: "The host VM is being made again: wait for it to report.",
     not_a_machine: "That host isn't a machine.",
+    not_a_mac: "Only a Mac has a job VM.",
     invalid_report: "The host's report isn't valid.",
     invalid_command: "That command isn't valid.",
     invalid_key: "Symphony's key for its saved secrets isn't valid.",
@@ -448,7 +451,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
-  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who, or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who,
+  "Takes no work: " and what to do about it for a Mac's VM that keeps its Mac from making a job VM,
+  "Takes no macOS job: " and why for a Mac that can make no job VM, or nil (`SymphonyElixir.Infrastructure.HostVm.status/1`).
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host)
@@ -543,7 +548,9 @@ defmodule SymphonyElixir.Infrastructure do
   its run.start is still `starting`, and for each sandbox's latest started run whether its
   `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
   `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
-  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). It also
+  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). Each sandbox it lists
+  (`capacity.sandboxes`) is decided again: one of a ticket that ended, or whose removal was decided, is removed
+  (`SymphonyElixir.RemoteRuns.SandboxRemoval`). It also
   reports the QA passes it ended for a runner that is gone and whose app still runs, was not checked or is
   gone since (`unclosed_passes`), told on their tickets and in the host's status
   (`SymphonyElixir.RemoteRuns.UnclosedPasses`).
@@ -573,16 +580,19 @@ defmodule SymphonyElixir.Infrastructure do
     now = now()
 
     with {:ok, report} <- read_report(report, now),
+         before = Store.read(fn -> Store.get(Host, host_id) end),
          {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_entries, now)
       UnclosedPasses.tell(host)
       RunnerLoss.after_host_report(host, report.runs, now)
+      :ok = SandboxRemoval.after_host_report(host, now)
       :ok = notify_setup_steps(report.runs)
       :ok = GitHubRunners.after_report(host.id, report.github_runners)
       :ok = AgentUpdate.after_report(host.id, now)
       :ok = Deploys.after_report(host.id, report.deploys)
       :ok = EnvironmentMove.after_report(host.id)
       :ok = HostVmReplace.after_report(host, now)
+      if Places.freed?(before, host), do: Orchestrator.place_freed()
       {:ok, host}
     end
   end
@@ -807,6 +817,47 @@ defmodule SymphonyElixir.Infrastructure do
     {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_host_limits", host_id: host_id}, actor: {:person, "the Director"})
     HostVm.change_limits(host_id, limits, now(), [action])
+  end
+
+  @doc """
+  Changes what the Mac `host_id`'s job VM is made with to `settings` (`SymphonyElixir.Infrastructure.JobVmSettings`'s names; any
+  left out stays), with a `person.action` (`change_job_vm`) in the same transaction. `slots` holds at once; cores and memory hold
+  from the next job VM the Mac makes.
+  Refused: a host that is no Mac (`:not_a_mac`), and settings that do not fit (`{:invalid_settings, reasons}`).
+  """
+  @spec change_job_vm(String.t(), map()) :: {:ok, record()} | error()
+  def change_job_vm(host_id, settings) when is_binary(host_id) and is_map(settings) do
+    now = now()
+    with {:ok, host, _events} <- Store.write(fn -> record_job_vm(Store.get(Host, host_id), host_id, settings, now) end), do: {:ok, host}
+  end
+
+  defp record_job_vm(nil, host_id, _settings, _now), do: {:error, {:unknown_host, host_id}}
+
+  defp record_job_vm(%{kind: "machine", agent_arch: "darwin-" <> _processor} = host, _host_id, settings, now) do
+    case JobVmSettings.change(JobVmSettings.of(host), settings) do
+      {:ok, wanted} ->
+        fields = JobVmSettings.to_map(wanted)
+        {:ok, host} = Store.update(Host, host.id, %{job_vm: fields}, now)
+        {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+        {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_job_vm", host_id: host.id}, actor: {:person, "the Director"}, at: now)
+        payload = %{host_id: host.id, cpu: wanted.cpu, memory_mb: wanted.memory_mb, slots: wanted.slots}
+        {:ok, changed} = TicketEvents.build(repo_key, stream_id, "infrastructure.job_vm_changed", payload, at: now)
+        {:ok, host, [action, changed]}
+
+      {:error, reasons} ->
+        {:error, {:invalid_settings, reasons}}
+    end
+  end
+
+  defp record_job_vm(_no_mac, _host_id, _settings, _now), do: {:error, :not_a_mac}
+
+  @doc "What the Mac `host_id`'s job VM is made with (`SymphonyElixir.Infrastructure.JobVmSettings.of/1`); nil for a host that is no Mac."
+  @spec job_vm_settings(String.t()) :: %{String.t() => pos_integer()} | nil
+  def job_vm_settings(host_id) when is_binary(host_id) do
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      %{kind: "machine", agent_arch: "darwin-" <> _processor} = host -> host |> JobVmSettings.of() |> JobVmSettings.to_map()
+      _no_mac -> nil
+    end
   end
 
   @doc "The limits a person set on host `host_id`'s work (`SymphonyElixir.Infrastructure.VmLimits.read/1`); nil for none."
@@ -1978,6 +2029,7 @@ defmodule SymphonyElixir.Infrastructure do
          runs: runs(attr(report, :runs)),
          github_runner: Runners.read_readiness(attr(report, :github_runner)),
          github_runners: Runners.read_report(attr(report, :github_runners), attr(report, :github_runner)),
+         job_vm_fence: job_vm_fence(attr(report, :job_vm_fence)),
          vm_check: VmCheck.read_report(attr(report, :vm_check)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          desktop: DesktopTurns.read(attr(report, :desktop)),
@@ -1996,6 +2048,15 @@ defmodule SymphonyElixir.Infrastructure do
       {:error, :invalid_report}
     end
   end
+
+  # Where a Mac's network fence for its job VMs stands, as its agent says: a state the app knows, and its texts.
+  defp job_vm_fence(%{"state" => state} = fence) when state in ~w(installed ready_to_install fetching failed) do
+    for {key, value} <- Map.take(fence, ~w(state source version sha256 problem)), is_binary(value) and value != "", into: %{} do
+      {key, String.slice(value, 0, 1000)}
+    end
+  end
+
+  defp job_vm_fence(_none), do: nil
 
   # Kept only when the agent lists its VMs: that is how an agent that tells one from another is known.
   defp listed_vms(host_vms, entries) when is_list(host_vms), do: Enum.map(entries, & &1.vm)
@@ -2039,6 +2100,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("vm_sessions", report.vm_sessions)
           |> put_present("runs", report.runs)
           |> put_present("github_runner", report.github_runner)
+          |> put_present("job_vm_fence", report.job_vm_fence)
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("desktop", report.desktop)
           |> put_present("vm_check", report.vm_check)
@@ -2177,12 +2239,13 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp capacity(_capacity), do: nil
 
-  # What holds the host's places and the memory it has left (`SymphonyElixir.RemoteRuns.Places`), from an agent
-  # that says.
+  # The sandboxes on the host, whether its agent counts a place as held by a run that is going and never by a sandbox
+  # (`places_by_runs`), and the memory it has left (`SymphonyElixir.RemoteRuns.Places`), from an agent that says.
   defp place_facts(capacity) do
     sandboxes = attr(capacity, :sandboxes)
     available = attr(capacity, :memory_available_mb)
     facts = if is_list(sandboxes), do: %{"sandboxes" => Enum.filter(sandboxes, &is_binary/1)}, else: %{}
+    facts = if attr(capacity, :places_by_runs) == true, do: Map.put(facts, "places_by_runs", true), else: facts
     if is_integer(available) and available >= 0, do: Map.put(facts, "memory_available_mb", available), else: facts
   end
 

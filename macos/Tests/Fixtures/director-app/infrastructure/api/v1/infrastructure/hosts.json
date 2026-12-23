@@ -46,6 +46,7 @@
       "stopped_by": null,
       "stop": null,
       "vm_limits": null,
+      "job_vm": null,
       "new_vm": null,
       "sites": [],
       "desktop": null,
@@ -89,6 +90,7 @@
       "stopped_by": null,
       "stop": null,
       "vm_limits": null,
+      "job_vm": null,
       "new_vm": null,
       "sites": [],
       "desktop": null,
@@ -138,6 +140,7 @@
       "stopped_by": null,
       "stop": null,
       "vm_limits": null,
+      "job_vm": null,
       "new_vm": null,
       "sites": [],
       "desktop": null,
@@ -208,6 +211,7 @@
       "stopped_by": null,
       "stop": null,
       "vm_limits": null,
+      "job_vm": null,
       "new_vm": {
         "system": "linux",
         "limits": {
@@ -335,6 +339,7 @@
         "place_max_mb": 4096,
         "free_memory_floor_mb": 1024
       },
+      "job_vm": null,
       "new_vm": null,
       "sites": [],
       "desktop": null,

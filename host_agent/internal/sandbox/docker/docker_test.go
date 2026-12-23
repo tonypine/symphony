@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // fakeDocker is a `docker` on PATH that keeps every command line in $FAKE_DOCKER_STATE/argv and
@@ -25,7 +27,8 @@ import (
 // it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
 // A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
-// script), and the kill of its session is only recorded. An app service started with `run -d` is
+// script; with $FAKE_EXEC_LIKE_RUNC set, through the real setsid as runc and Docker run an exec), and the kill of its session is only recorded. The run image's Node (node-bin) is
+// /opt/mise/installs/node/24.11.1/bin, none while $FAKE_DOCKER_STATE/no-node exists. An app service started with `run -d` is
 // kept by name in services, which `ps` lists (with --format, as its service name and image) and
 // `rm` takes from, as a container whose status is
 // $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
@@ -164,8 +167,35 @@ exec)
     # $FAKE_ADAPTER_EXEC stands in for the adapter, else the adapter echoes its input.
     while [ "$1" != "setsid" ]; do shift; done
     [ -n "$FAKE_ADAPTER_EXEC" ] || exec cat
-    exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
-      sh -c "$4" adapter "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" ;;
+    shift; options=""
+    while case "$1" in -*) true ;; *) false ;; esac; do options="$options $1"; shift; done
+    if [ -z "$FAKE_EXEC_LIKE_RUNC" ]; then
+      exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+        sh -c "$3" adapter "$5" "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC"
+    fi
+    # As runc and Docker run an exec: the command starts as a session leader (runc's init calls
+    # setsid), and once it exits Docker closes the exec's streams after a grace, even while a
+    # process it left behind still holds them.
+    streams="$state/exec.$$"; mkdir "$streams"; mkfifo "$streams/in" "$streams/out"
+    exec 3<&0
+    setsid -w env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
+      sh -c 'exec "$@"' leader setsid $options sh -c "$3" adapter "$5" "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" \
+      < "$streams/in" > "$streams/out" &
+    main=$!
+    cat < "$streams/out" &
+    output=$!
+    cat <&3 > "$streams/in" &
+    input=$!
+    exec 3<&-
+    wait "$main"
+    status=$?
+    sleep 0.3
+    kill "$input" "$output" 2> /dev/null
+    exit "$status" ;;
+  *" node-bin "*)
+    # The run image's Node, looked for by path: none while $state/no-node exists.
+    [ -f "$state/no-node" ] && exit 1
+    echo /opt/mise/installs/node/24.11.1/bin; exit 0 ;;
   *" stop SYMPHONY_UI_SESSION="*)
     # The end of an adapter's processes prints those that still run.
     cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
@@ -266,6 +296,18 @@ func (f fixture) linesStarting(t *testing.T, prefix string) []string {
 		}
 	}
 	return lines
+}
+
+// sandboxScripts are the scripts run in the ticket's container as its user, but the look for the
+// run image's Node each adapter's launch makes first.
+func (f fixture) sandboxScripts(t *testing.T) []string {
+	t.Helper()
+	launched := strings.Join(f.linesStarting(t, "exec -i -u runner -w "), "\n")
+	return slices.DeleteFunc(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c "), func(line string) bool {
+		// The end of a session of the test before this one, which finds docker where this one put it.
+		_, mark, isEnd := strings.Cut(line, " stop "+uisession.SessionMark+"=")
+		return strings.Contains(line, " node-bin ") || (isEnd && !strings.Contains(launched, " "+mark+" "))
+	})
 }
 
 const specJSON = `{

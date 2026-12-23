@@ -5,7 +5,6 @@ package macuser
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -110,25 +109,11 @@ func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.Lau
 }
 
 // describedJob is label's job as `launchctl print <domain>/<label>` describes it: its top-level lines "path = ",
-// "program = " and "pid = ", and the blocks "arguments = {" and "environment = {", one entry a line. The environment the job
-// inherits from the session ("inherited environment") and launchd's defaults are not the job's own, and a login changes them.
+// "program = " and "pid = ". A block's lines ("arguments = {" and the like) are indented further, and are not read.
 func describedJob(label, described string) desktop.LaunchdJob {
 	job := desktop.LaunchdJob{Label: label}
-	var block *[]string
 	for _, line := range strings.Split(described, "\n") {
-		if block != nil {
-			if line == "\t}" {
-				block = nil
-			} else if entry, found := strings.CutPrefix(line, "\t\t"); found {
-				*block = append(*block, entry)
-			}
-			continue
-		}
 		switch {
-		case line == "\targuments = {":
-			block = &job.Arguments
-		case line == "\tenvironment = {":
-			block = &job.Environment
 		case strings.HasPrefix(line, "\tpath = "):
 			job.Path = strings.TrimPrefix(line, "\tpath = ")
 		case strings.HasPrefix(line, "\tprogram = "):
@@ -177,21 +162,4 @@ func (l desktopLaunchd) Unload(ctx context.Context, job desktop.LaunchdJob) erro
 		return nil
 	}
 	return removeBeneath(l.driver.HomeRoot, steps, filepath.Base(job.Path))
-}
-
-// Load bootstraps the job's plist into the desktop user's domain the job's label names.
-func (l desktopLaunchd) Load(ctx context.Context, job desktop.LaunchdJob) error {
-	uid, err := l.uid(ctx)
-	if err != nil {
-		return err
-	}
-	domain := "gui/" + uid
-	if strings.HasPrefix(job.Label, "user/") {
-		domain = "user/" + uid
-	}
-	said, err := l.driver.runSaying(ctx, l.driver.Tools.Launchctl, "bootstrap", domain, job.Path)
-	if err != nil {
-		return fmt.Errorf("launchctl bootstrap %s %s: %w: %s", domain, job.Path, err, said)
-	}
-	return nil
 }

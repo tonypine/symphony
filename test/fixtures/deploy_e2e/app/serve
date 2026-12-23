@@ -1,2 +1,7 @@
 #!/bin/sh
-exec nc -lk -p "$PORT" -e /app/answer
+# Serves until it is told to stop (TERM), then takes no new connection and ends once the requests it has taken are
+# answered, as a real server does within the grace it is given: a site Symphony stops drops no request it had taken.
+nc -lk -p "$PORT" -e /app/answer &
+listener=$!
+trap 'kill "$listener" 2> /dev/null; while pgrep -f /app/answer > /dev/null; do sleep 0.1; done; exit 0' TERM
+wait "$listener"

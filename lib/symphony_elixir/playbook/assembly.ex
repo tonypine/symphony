@@ -25,12 +25,19 @@ defmodule SymphonyElixir.Playbook.Assembly do
   (`lockfile`; without it that partial is left out). A body without the line is
   returned as it is.
 
+  An instruction file that names a tool Symphony does not have (`{{ "run_tsts" | tool_name }}`),
+  or gives a tool filter anything but a quoted name, is refused with the file and the name. One
+  that writes a tool's name in backticks with no filter loads, and the load logs where.
+
   The expansion reads no file itself: the caller passes the directory's files, read
   from disk next to the `WORKFLOW.md` or from the git ref the workflow comes from (see
   `SymphonyElixir.WorkflowSource`).
   """
 
+  require Logger
+
   alias SymphonyElixir.Playbook
+  alias SymphonyElixir.ToolNames
 
   @directive ~s({% render "playbook" %})
   @default_instructions_dir ".symphony/instructions"
@@ -40,6 +47,10 @@ defmodule SymphonyElixir.Playbook.Assembly do
   @ticket_marker "<!-- symphony:ticket -->"
   @ticket_vars ~w(issue attempt pr reviewer_comments ci_failure pr_conflict)
   @ticket_tag Regex.compile!("\\{[{%][^}]*\\b(" <> Enum.join(@ticket_vars, "|") <> ")\\b")
+
+  # The Liquid filters that name a tool, and the kind of marker each stands for (`SymphonyElixir.ToolNames`).
+  @tool_filters %{"tool_name" => "tool", "tool_family" => "tool_family"}
+  @backticked_word ~r/`([a-z0-9_]+)`/
 
   @type instruction_files :: [{String.t(), String.t()}]
   @type reader :: (String.t() -> {:ok, instruction_files()} | {:error, term()})
@@ -145,7 +156,8 @@ defmodule SymphonyElixir.Playbook.Assembly do
     dir = instructions_dir(settings)
 
     with {:ok, files} <- read_files(read_instructions, dir),
-         :ok <- reject_nested_directive(files, dir) do
+         :ok <- reject_nested_directive(files, dir),
+         :ok <- reject_unknown_tools(files, dir) do
       sections = partial_sections(settings, aggregate) ++ file_sections(files)
       {ticket, static} = sections |> Enum.sort() |> Enum.split_with(&ticket_section?/1)
 
@@ -178,6 +190,67 @@ defmodule SymphonyElixir.Playbook.Assembly do
       {name, _body} -> {:error, {:workflow_instructions_error, dir, {:playbook_line_in_instruction_file, name}}}
     end
   end
+
+  # A file names a tool of Symphony's with `{{ "run_tests" | tool_name }}`, or a family of them with
+  # `{{ "linear_" | tool_family }}` (`SymphonyElixir.ToolNames.liquid_filters/1`). Each file is
+  # read as the Liquid it is, so the load and the render judge the same tags. A filter given no
+  # tool of Symphony's, or anything but a quoted name (a variable, another filter's output), is
+  # refused here, where the file is known: the render would only know its line in the assembled
+  # prompt, and would fail every run of the repository. A file that is not Liquid is the render's
+  # to refuse.
+  defp reject_unknown_tools(files, dir) do
+    parsed = for {file, body} <- files, {:ok, template} <- [Solid.parse(body)], do: {file, nodes(template.parsed_template)}
+
+    problems =
+      for {file, nodes} <- parsed,
+          %{filters: filters, argument: argument} <- nodes,
+          {%Solid.Filter{function: filter}, place} <- Enum.with_index(filters),
+          is_map_key(@tool_filters, filter),
+          problem = tool_filter_problem(filter, if(place == 0, do: argument)),
+          do: {file, problem}
+
+    case problems do
+      [] -> warn_of_unfiltered_tools(parsed, dir)
+      [{file, problem} | _rest] -> {:error, {:workflow_instructions_error, dir, {:unknown_tool, file, "#{file} #{problem}"}}}
+    end
+  end
+
+  # A file written before the filters names a tool as Symphony defines it, in backticks
+  # (`run_tests`): the prompt prints it as written, and a harness that spells the tool another way
+  # gives its agent a name it cannot call. The tools are known, so each such name is a lookup:
+  # the load says where they are, and changes nothing.
+  defp warn_of_unfiltered_tools(parsed, dir) do
+    unfiltered =
+      for {file, nodes} <- parsed,
+          %Solid.Text{text: text, loc: %{line: first_line}} <- nodes,
+          {line, offset} <- text |> String.split("\n") |> Enum.with_index(),
+          [_quoted, name] <- Regex.scan(@backticked_word, line),
+          ToolNames.tool?(name),
+          do: "#{file}:#{first_line + offset} #{name}"
+
+    if unfiltered != [] do
+      Logger.warning(
+        "Workflow instructions name Symphony tools without the tool_name filter, so a run reads them as written whatever its harness calls them dir=#{dir} names=#{Enum.join(unfiltered, ", ")}"
+      )
+    end
+
+    :ok
+  end
+
+  # What a tool filter is given: the tag's own value when it is the first filter, nothing a load
+  # can read (nil) after another filter.
+  defp tool_filter_problem(filter, %Solid.Literal{value: name}) when is_binary(name),
+    do: if(ToolNames.marker_names_tool?(Map.fetch!(@tool_filters, filter), name), do: nil, else: "names `#{name}`, which is no tool of Symphony's")
+
+  defp tool_filter_problem(filter, _not_a_quoted_name), do: "gives `#{filter}` something other than a quoted name, so no load can tell the tool it names"
+
+  # Every node of a parsed template, at any depth: its texts, its objects (`{{ ... }}`) and its tags,
+  # with what each holds.
+  defp nodes(%_{} = node), do: [node | node |> Map.from_struct() |> Map.values() |> nodes()]
+  defp nodes(%{} = map), do: map |> Map.values() |> nodes()
+  defp nodes(list) when is_list(list), do: Enum.flat_map(list, &nodes/1)
+  defp nodes(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> nodes()
+  defp nodes(_leaf), do: []
 
   defp partial_sections(settings, aggregate) do
     lockfile = Map.get(settings, "lockfile")

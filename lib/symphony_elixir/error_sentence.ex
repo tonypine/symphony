@@ -179,6 +179,9 @@ defmodule SymphonyElixir.ErrorSentence do
       else: "The agent could not reach the model API."
   end
 
+  defp sentence({:resume_not_found, %{session_id: session_id}}, _context) when is_binary(session_id),
+    do: "The agent could not resume its saved session #{session_id}: Claude Code found no conversation with that id."
+
   defp sentence({:budget_exhausted, %{limit: limit}}, _context) when is_integer(limit),
     do: "The run spent its token budget of #{TokenBudget.compact(limit)} tokens."
 

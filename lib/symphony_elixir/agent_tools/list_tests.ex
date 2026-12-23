@@ -24,7 +24,7 @@ defmodule SymphonyElixir.AgentTools.ListTests do
       "name" => "list_tests",
       "description" =>
         "List the tests in the given test files: each test's name and line, the same for every language. " <>
-          "Use it when you need a test's name, to run that test alone with `run_tests` or to record the proof of a check; never work a name out yourself. " <>
+          "Use it when you need a test's name, to run that test alone with `{{tool:run_tests}}` or to record the proof of a check; never work a name out yourself. " <>
           "`left_out` says which tests of a file it cannot list; `whole_file` says a file has no tests by name, such as a shell script. It runs nothing.",
       "inputSchema" => %{
         "type" => "object",
@@ -59,9 +59,9 @@ defmodule SymphonyElixir.AgentTools.ListTests do
       listed = %{"tests" => Enum.map(tests, &Map.new(&1, fn {key, value} -> {Atom.to_string(key), value} end))}
       if read[:left_out], do: Map.put(listed, "left_out", read.left_out), else: listed
     else
-      :whole_file -> %{"whole_file" => "it has no tests by name: its runner runs the whole file, so give it to run_tests in `files`"}
+      :whole_file -> %{"whole_file" => "it has no tests by name: its runner runs the whole file, so give it to {{tool:run_tests}} in `files`"}
       :not_a_test_file -> %{"unknown" => "not a test file of any test runner in the repository's manifest"}
-      :unknown -> %{"unknown" => "Symphony could not read its tests: give the file to run_tests in `files`"}
+      :unknown -> %{"unknown" => "Symphony could not read its tests: give the file to {{tool:run_tests}} in `files`"}
       _unreadable -> %{"unknown" => "not a file in the workspace"}
     end
   end
@@ -74,13 +74,13 @@ defmodule SymphonyElixir.AgentTools.ListTests do
 
   defp workspace(context) do
     with {:error, _reason} <- CodeStep.local_workspace(context),
-         do: refusal("no_workspace", "list_tests reads only a workspace on the host Symphony runs the session on, and this session has none there.")
+         do: refusal("no_workspace", "{{tool:list_tests}} reads only a workspace on the host Symphony runs the session on, and this session has none there.")
   end
 
   defp toolchain(%RepoManifest{toolchains: [toolchain | _rest]}), do: {:ok, toolchain}
 
   defp toolchain(_manifest),
-    do: refusal("no_manifest", "This run started with no repository manifest with a toolchain (.symphony/manifest.yml), which names the test files. Call manifest_check to check it.")
+    do: refusal("no_manifest", "This run started with no repository manifest with a toolchain (.symphony/manifest.yml), which names the test files. Call {{tool:manifest_check}} to check it.")
 
   defp refusal(reason, message), do: {:error, {:list_tests, %{"reason" => reason, "message" => message}}}
 end

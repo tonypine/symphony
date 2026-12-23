@@ -159,7 +159,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert [%{"last_report" => %{"contents" => %{"projects" => [%{"name" => "by-hand"}, %{"containers" => 2, "volumes" => [_postgres, _redis]}]}}}] = hosts["hosts"]
 
       # What holds its places, and the memory it has left.
-      assert [%{"last_report" => %{"capacity" => %{"sandboxes" => ["mayor-profile-SY-1"], "memory_available_mb" => 5120}}}] = hosts["hosts"]
+      assert [%{"last_report" => %{"capacity" => %{"sandboxes" => ["mayor-profile-SY-1"], "memory_available_mb" => 5120, "places_by_runs" => true}}}] = hosts["hosts"]
 
       # The answer carries the limits a person set on the host, from then on.
       refute Map.has_key?(post_json("/agent/report", report, credential) |> json_response(200), "vm_limits")
@@ -437,6 +437,26 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       assert %{"error" => %{"code" => "not_a_machine"}} =
                build_conn() |> put_req_header("authorization", "Bearer " <> host_credential) |> put("/agent/vm_settings", %{}) |> json_response(422)
+    end
+
+    test "a Mac reads what its job VM is made with in each report's answer; any other machine reads none", %{machine_id: machine_id, credential: credential} do
+      report = %{status: "live", services: %{}, machine: %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}}
+
+      assert %{"host_id" => ^machine_id, "job_vm" => nil} = "/agent/report" |> post_json(Map.put(report, :agent_arch, "windows-amd64"), credential) |> json_response(200)
+      assert Infrastructure.job_vm_settings(machine_id) == nil
+
+      assert %{"job_vm" => %{"cpu" => 8, "memory_mb" => 6144, "slots" => 1}, "job_vm_keep" => []} =
+               "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(200)
+
+      # The answer names the repository whose job VM the Mac keeps: the one a runner of its is for.
+      :ok = Runners.start(machine_id, %{key: "web", github: "acme/web"}, ["self-hosted", "symphony-macos"], DateTime.utc_now())
+      assert %{"job_vm_keep" => ["web"]} = "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(200)
+
+      # A host's answer has no job VM, and Symphony reads none of a host or of one it does not know.
+      %{"host_id" => host_id, "agent_credential" => host_credential} = enrolled!()
+      refute "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), host_credential) |> json_response(200) |> Map.has_key?("job_vm")
+      assert Infrastructure.job_vm_settings(host_id) == nil
+      assert Infrastructure.job_vm_settings("hst_none") == nil
     end
 
     test "asks for its host VM's cloud-init, and reads the VM back with each report", %{machine_id: machine_id, credential: credential} do

@@ -26,7 +26,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
       took.
 
   A `run.start` the host's agent declines (`start_declined/4`: a spec it cannot read, a secret it
-  could not fetch, an image it could not pull, another runner still up in the ticket's sandbox) ends
+  could not fetch, an image it could not pull, another runner still up in the ticket's sandbox, no place left) ends
   its run lost with the agent's reason, so its ticket goes on rather than wait on a start that never
   comes. A start declined for good is marked so (`start_refused`): its ticket is held while the host
   refuses runs, not retried (`SymphonyElixir.RemoteRuns.HostRun`).
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, VmLimits}
-  alias SymphonyElixir.RemoteRuns.{Control, Placement, RefusedReports, Report}
+  alias SymphonyElixir.RemoteRuns.{Control, Placement, Places, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
@@ -100,14 +100,19 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   @doc """
   Ends run `run_id` lost because `host_id`'s agent declined its `run.start`, saying `why`
   (`SymphonyElixir.RemoteRuns.Control.decline/4`). `permanence` is the decline's: one declined for
-  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`; one declined by a `:full`
-  host, which made no sandbox for it, records that none is there (`run.removed`), so the ticket is placed afresh. A run
-  that is not on that host, or ended already, is left alone.
+  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`; one declined by a `:full` host ends
+  marked `host_full`. A full host that does not list the ticket's sandbox made none for the run, which is recorded
+  (`run.removed`), so the ticket is placed afresh. One that lists it keeps it, with the ticket's work: nothing is
+  recorded, the ticket stays placed there, and its next run waits for a place on that host or goes on elsewhere from
+  its saved work (`SymphonyElixir.RemoteRuns.Placement`). A run that is not on that host, or ended already, is left
+  alone.
   """
   @spec start_declined(String.t(), String.t(), String.t(), Control.permanence()) :: :ok
   def start_declined(host_id, run_id, why, :full) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
     with %{host_id: ^host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id) do
-      {:ok, _event} = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+      if not holds_sandbox?(host_id, Places.ticket_sandbox(repo_key, issue_id)),
+        do: {:ok, _event} = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+
       _ended_or_not = end_lost(run_id, host_id, "Host #{name_of(host_id)} did not start run #{run_id}: #{why}", ended_because: "host_full")
     end
 
@@ -269,6 +274,14 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   defp log_unended({:ok, _applied}, _run_id, _host), do: :ok
   defp log_unended({:error, error}, run_id, host), do: Logger.warning("Run #{run_id} on silent host #{host.id} was not ended as stopped: #{inspect(error)}")
+
+  # Whether the host's last report lists `sandbox`. While the hosts can't be read it may: the ticket stays placed there.
+  defp holds_sandbox?(host_id, sandbox) do
+    case Infrastructure.list_hosts() do
+      hosts when is_list(hosts) -> Enum.any?(hosts, &(&1.id == host_id and sandbox in (get_in(&1, [:last_report, "capacity", "sandboxes"]) || [])))
+      {:error, _unread} -> true
+    end
+  end
 
   # Every host; none when they cannot be read, so nothing is judged from them.
   defp hosts do

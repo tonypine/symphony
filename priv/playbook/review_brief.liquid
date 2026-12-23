@@ -7,10 +7,10 @@ vars: []
 At every handoff, leave one comment written for whoever judges the work next, headed
 `## Review brief`. The handoffs are: a PR handed off to `Code Review` (the reviewer
 agent reads it, and with manual review on so does the person confirming the merge),
-and a `linear_request_human_action` decision.
+and a `{{ "linear_request_human_action" | tool_name }}` decision.
 
-- One brief per ticket. Only the first handoff creates it, with `linear_add_comment`;
-  each later one edits it in place with `linear_update_comment`, never posting a
+- One brief per ticket. Only the first handoff creates it, with `{{ "linear_add_comment" | tool_name }}`;
+  each later one edits it in place with `{{ "linear_update_comment" | tool_name }}`, never posting a
   second brief.
 - Write it before the state move that hands the ticket over.
 - Write for a person who has not read the ticket's record, the PR or the logs: short, plain
@@ -22,7 +22,7 @@ and a `linear_request_human_action` decision.
 - A PR's brief links the PR and says what to check: the behaviour to try, the user
   journeys QA should walk, and the parts that carry the risk.
 - Next to the brief, update the summary block at the end of the issue description
-  with `linear_update_issue_summary`: the one-line `status` (where the ticket stands,
+  with `{{ "linear_update_issue_summary" | tool_name }}`: the one-line `status` (where the ticket stands,
   what waits on whom), `links` with the brief's comment URL as `review_brief` and
   the PR, documents, HTML screens and sub-tickets as `artifacts`, and one
   `changelog_entry` on what this run changed. Symphony dates the entry, keeps the
@@ -65,7 +65,7 @@ Write `None.` under `Decisions needed` when nothing is open. Fill in
     `In Progress` to address them on the same PR.
   - Reject: `Restart` from the Director app closes the PR and starts over.
 - **Decision** (a ticket on a `Needs Decision` hold from a
-  `linear_request_human_action` request):
+  `{{ "linear_request_human_action" | tool_name }}` request):
   - Approve: reply under the `## Decision needed:` comment with the option you pick;
     the hold clears and the ticket continues where it stopped.
   - Change: reply under the request with what to do instead of the options.

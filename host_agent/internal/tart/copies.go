@@ -26,12 +26,39 @@ const (
 	setUpNeedsGB = 45
 )
 
+// AnyCopy is, of the VMs named names, the set-up's copy a VM can be brought up to this build's set-up from: this build's own
+// (CopyName), else one of an earlier set-up or image, for the set-up's steps skip what is done; "" with none.
+func AnyCopy(names []string, image string) string {
+	any := ""
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if name == CopyName(image) {
+			return name
+		}
+		if strings.HasPrefix(name, copyPrefix) {
+			any = name
+		}
+	}
+	return any
+}
+
+// ShareImages is tart's option that gives a VM the Mac's images folder, to read, where the set-up looks for Xcode.
+func ShareImages(folder string) string { return "--dir=" + imagesShare + ":" + folder + ":ro" }
+
+// ImagesFolder is the images folder of the person whose home is home.
+func ImagesFolder(home string) string {
+	return filepath.Join(home, "Library", "Application Support", "Symphony", "images")
+}
+
 // imagesShare is the name the guest sees the Mac's images folder under: /Volumes/My Shared Files/images.
 const imagesShare = "images"
 
 // copyName is the copy of this image and this set-up.
-func (v *VM) copyName() string {
-	image := v.Image[strings.LastIndexAny(v.Image, ":@")+1:]
+func (v *VM) copyName() string { return CopyName(v.Image) }
+
+// CopyName is the name of the set-up's copy of image (a VM tart holds once a host VM was set up from it), for this build's
+// set-up: a copy of another set-up is not it. Job VMs are cloned from it too (package jobvm).
+func CopyName(image string) string {
+	image = image[strings.LastIndexAny(image, ":@")+1:]
 	return copyPrefix + image[:min(len(image), 12)] + "." + hostvm.SetUpVersion("darwin")
 }
 
@@ -83,7 +110,7 @@ func (v *VM) setUp(ctx context.Context, script string, settings hostvm.Settings)
 		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}
 	// Not kept alive: the guest shuts itself down at the end, and is copied as it is then.
-	command := []string{v.Tart, "run", "--no-graphics", "--dir=" + imagesShare + ":" + v.ImagesDir + ":ro", v.Name}
+	command := []string{v.Tart, "run", "--no-graphics", ShareImages(v.ImagesDir), v.Name}
 	if err := v.writeJobText(jobText(command, v.label(), v.runLog(), false)); err != nil {
 		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}

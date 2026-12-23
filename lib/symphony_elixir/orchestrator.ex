@@ -84,11 +84,13 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
+  alias SymphonyElixir.GitHubRunners
   alias SymphonyElixir.Infrastructure.HostVmReplace
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss, SetupSteps}
+  alias SymphonyElixir.RemoteRuns.SandboxRemoval
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -431,6 +433,10 @@ defmodule SymphonyElixir.Orchestrator do
     # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
     # A run taken back above hears that end through its task, as a run lost at any other time does.
     RunnerLoss.start_reconcile()
+    # Once per boot: a move the stop cut between the record's phase and the tracker's answer is settled, and the
+    # sandboxes and saved work nothing goes on from are removed (`SymphonyElixir.RemoteRuns.SandboxRemoval`).
+    TransitionGuard.start_settle_moves_in_flight()
+    SandboxRemoval.start_reconcile()
     # Once per boot: a host VM's replace goes on from the stage it was kept at (`HostVmReplace`).
     :ok = HostVmReplace.start_advance_all()
     tick_token = make_ref()
@@ -523,6 +529,9 @@ defmodule SymphonyElixir.Orchestrator do
       do: {:noreply, record_usage_limit_seen(state, info, identifier)},
       else: {:noreply, state}
   end
+
+  # A place of a host came free: the tickets that wait for one are decided again from the store, with no poll.
+  defp handle_cast_message(:place_freed, state), do: {:noreply, request_cycle(state)}
 
   defp handle_cast_message({:request_refresh, repo_key, :now}, state) do
     now_ms = System.monotonic_time(:millisecond)
@@ -1861,8 +1870,8 @@ defmodule SymphonyElixir.Orchestrator do
     read_at = DateTime.utc_now()
     repo_result = fetch_due_repo_if_needed(input.due_repo)
     TicketPullRequest.Lookup.start(input.due_repo, repo_result)
-    list_records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0)
-    read = tick_reader(input.held, list_records)
+    records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0).()
+    read = recorded_tick_reader(records, input.held)
     {running_ids, running_result} = read.(ids.running)
     {watching_ids, watching_result} = read.(ids.watching)
     {stopped_ids, stopped_result} = read.(ids.stopped)
@@ -1878,7 +1887,10 @@ defmodule SymphonyElixir.Orchestrator do
       stopped_ids: stopped_ids,
       stopped_result: stopped_result,
       repo_result: repo_result,
-      update_hold_cache: resolve_update_holds(repo_result, input.update_hold_cache),
+      update_hold_cache:
+        input.due_repo
+        |> holdable_issues(repo_result, records)
+        |> resolve_update_holds(input.due_repo, input.update_hold_cache),
       base_commits: read_base_commits(input.repos),
       symphony_url: Dispatcher.read_symphony_url()
     }
@@ -1907,8 +1919,6 @@ defmodule SymphonyElixir.Orchestrator do
     polled = for {_repo, entry} <- state.repo_poll_cache, %Issue{id: issue_id} = issue <- Map.get(entry, :issues, []), into: %{}, do: {issue_id, issue}
     Map.merge(running, polled)
   end
-
-  defp tick_reader(held, list_records), do: recorded_tick_reader(list_records.(), held)
 
   # Each ticket read from its record: one whose record is marked removed is left out, so its run
   # stops and its watch or stop ends. One with no observed record is not judged this tick, as a
@@ -1973,11 +1983,31 @@ defmodule SymphonyElixir.Orchestrator do
     {repo_name, PollLog.record(repo, Tracker.fetch_candidate_issues_for_repo(repo))}
   end
 
+  # The tickets of the due repo a hold may be on: those dispatch would take from the records, a ticket only Symphony has
+  # among them, and what the poll read that no record is for yet. A failed read of Linear leaves the records' own;
+  # records that can't be read, the poll's. `:unread` when neither was read, or no repo is due.
+  defp holdable_issues(nil, _repo_result, _records), do: :unread
+  defp holdable_issues(_repo, {_repo_name, {:ok, polled}}, records) when is_list(polled) and not is_list(records), do: polled
+  defp holdable_issues(_repo, _repo_result, records) when not is_list(records), do: :unread
+
+  defp holdable_issues(repo, {repo_name, result}, records) do
+    settings = Config.settings!()
+    records = records |> TicketState.drop_external_relations() |> Enum.map(&TicketState.normalize/1)
+    # A hold's own write makes a record of a ticket not filed yet: that one is still the poll's.
+    filed = for %{observed_at: %DateTime{}} = record <- records, id <- [record.issue_id, TicketState.linear_id(record)], into: MapSet.new(), do: id
+    of_repo = Enum.filter(records, &(&1.repo_key == repo_name))
+    opts = [sub_tickets: TicketState.sub_tickets_by_parent(records)] ++ route_opts(repo, settings)
+    unfiled = for {:ok, polled} <- [result], issue <- polled, not MapSet.member?(filed, issue.id), do: issue
+
+    Candidates.from_records(repo_name, of_repo, settings, opts).candidates ++ unfiled
+  end
+
   # Runs in the poll task: looks up the blockers of the polled repo's Todo tickets that
   # `UpdateHold.hold/4` needs and writes each ticket's wait for an app update on its pause, so the
   # gate and `put_blocked/2` only read it. Tickets of repos not polled this cycle were looked up and
   # written when they were.
-  defp resolve_update_holds({repo_name, {:ok, issues}}, cache) when is_list(issues) do
+  defp resolve_update_holds(issues, repo, cache) when is_list(issues) do
+    repo_name = repo_name(repo)
     terminal_states = Config.settings!().tracker.terminal_states
     {_changed, cache} = sweep_dependencies(repo_name, issues, terminal_states, cache)
     build = BuildInfo.current()
@@ -1993,7 +2023,7 @@ defmodule SymphonyElixir.Orchestrator do
     resolve_released_dependencies(build, cache)
   end
 
-  defp resolve_update_holds(_repo_result, cache), do: cache
+  defp resolve_update_holds(:unread, _repo, cache), do: cache
 
   # Whether the running build includes the merge of each Done ticket a stored `:released` dependency
   # names, looked up into the update hold's cache (`SymphonyElixir.Dispatch.DependsOn.resolve/4`), so
@@ -2072,9 +2102,21 @@ defmodule SymphonyElixir.Orchestrator do
       | linear_requests_last_poll: max(requests_total - state.linear_requests_mark, 0),
         linear_requests_mark: requests_total
     }
-    |> schedule_tick(max(next_cycle_delay_ms(state, now_ms), RateLimit.remaining_pause_ms()))
+    |> schedule_tick_unless_sooner(max(next_cycle_delay_ms(state, now_ms), RateLimit.remaining_pause_ms()))
     |> Map.merge(%{poll_check_in_progress: false, cycle_requested: false})
   end
+
+  # A cycle that ends never pushes back a tick already due sooner. Two cycles can overlap: one that
+  # found the gate's or the readiness check's task in flight ends at once and clears
+  # `poll_check_in_progress` while the cycle that started the task goes on. A cycle asked for in
+  # between (`request_cycle/1`, a deferred one when the task ends) is then a tick at 0, which the
+  # first cycle's end would otherwise replace with the repo's next poll, 30 seconds away.
+  defp schedule_tick_unless_sooner(%State{tick_timer_ref: ref, next_poll_due_at_ms: due_at_ms} = state, delay_ms)
+       when is_reference(ref) and is_integer(due_at_ms) do
+    if due_at_ms <= System.monotonic_time(:millisecond) + delay_ms, do: state, else: schedule_tick(state, delay_ms)
+  end
+
+  defp schedule_tick_unless_sooner(%State{} = state, delay_ms), do: schedule_tick(state, delay_ms)
 
   defp next_cycle_delay_ms(%State{cycle_requested: true}, _now_ms), do: 0
   defp next_cycle_delay_ms(%State{} = state, now_ms), do: next_repo_poll_delay_ms(state, now_ms)
@@ -4345,6 +4387,7 @@ defmodule SymphonyElixir.Orchestrator do
     |> used_usage_reads()
     |> note_passed_over(ordered, state)
     |> settle_dispatch_skipped(previous_skipped)
+    |> tell_waiting_for_mac(previous_skipped)
     |> recover_usage_limit_canaries()
     |> hold_stalled_runs(issues)
   end
@@ -4740,6 +4783,23 @@ defmodule SymphonyElixir.Orchestrator do
     end)
     |> list_pause_held_retries(pause_reason, pause_rule)
     |> settle_dispatch_skipped(state.dispatch_skipped || %{})
+    |> tell_waiting_for_mac(state.dispatch_skipped || %{}, [])
+  end
+
+  # The tickets that wait for one of a Mac's places, which GitHub's jobs take in the queue's order with them
+  # (`SymphonyElixir.RemoteRuns.MacQueue`). While nothing dispatches none waits: the jobs go on.
+  defp tell_waiting_for_mac(%State{dispatch_skipped: skipped} = state, previous),
+    do: tell_waiting_for_mac(state, previous, waiting_for_mac(skipped))
+
+  defp tell_waiting_for_mac(%State{} = state, previous, waiting) do
+    if waiting != [] or waiting_for_mac(previous) != [], do: GitHubRunners.tickets_wait_for_mac(waiting)
+    state
+  end
+
+  defp waiting_for_mac(skipped) do
+    for {issue_id, %{gate: gate, identifier: identifier}} <- skipped,
+        gate in HostHold.mac_place_gates(),
+        do: %{issue_id: issue_id, identifier: identifier}
   end
 
   # `rule` names the rule that stops the ticket being dispatched (`dispatch_gate_closed/4`); nil for a
@@ -6562,7 +6622,8 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
-  defp uncounted_exit?({:host_held, {:kept_for_github, _host}}), do: true
+  defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true
+  defp uncounted_exit?({:host_held, {held, _host}}) when held in [:kept_for_github, :mac_full, :mac_place_for_github], do: true
   defp uncounted_exit?({:host_held, {:low_memory, _host, _free, _needed}}), do: true
   defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true
@@ -9272,6 +9333,10 @@ defmodule SymphonyElixir.Orchestrator do
   defp record_signal(_issue, _name, _details), do: :ok
 
   defp record_signal(repo_key, issue_id, name, details), do: TicketSignals.record(repo_key, issue_id, name, details)
+
+  @doc "Tells that a host has a place free it had not (a run or a GitHub job ended there): a dispatch cycle runs at once."
+  @spec place_freed(GenServer.server()) :: :ok
+  def place_freed(server \\ __MODULE__), do: GenServer.cast(server, :place_freed)
 
   @spec request_refresh() :: map() | :unavailable
   def request_refresh do

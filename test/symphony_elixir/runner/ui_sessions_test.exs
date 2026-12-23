@@ -198,6 +198,53 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter closed its stream"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
+  test "a web adapter that ends says whether its input ended first and the last lines of its log", context do
+    start_agent(context.socket, relay_dying_adapter(%{"status" => "exited with status 0", "stderr" => "", "input_ended" => true}))
+    File.mkdir_p!(context.evidence)
+    lines = Enum.map_join(1..10, "", &"2026-12-23T04:00:0#{rem(&1, 10)}Z request status id=#{&1} ok 2ms\n")
+    File.write!(Path.join(context.evidence, "adapter.log"), lines <> "2026-12-23T04:00:10Z input ended\n")
+
+    assert {:error, {"adapter_fault", detail}} = UiSessions.open_session(web_app(), options(context))
+    assert detail =~ "the adapter exited with status 0, and wrote nothing on its stderr; its input had ended first; the last lines of its log: "
+    assert detail =~ "request status id=4 ok 2ms | "
+    assert String.ends_with?(detail, "request status id=10 ok 2ms | 2026-12-23T04:00:10Z input ended")
+    refute detail =~ "id=3 "
+
+    # A long end is cut to its last 800 characters.
+    File.write!(Path.join(context.evidence, "adapter.log"), String.duplicate("x", 900) <> "\nlast line\n")
+    assert {:error, {"adapter_fault", detail}} = UiSessions.open_session(web_app(), options(context))
+    assert String.ends_with?(detail, "; the last lines of its log: …" <> String.duplicate("x", 788) <> " | last line")
+
+    File.rm!(Path.join(context.evidence, "adapter.log"))
+    assert {:error, {"adapter_fault", detail}} = UiSessions.open_session(web_app(), options(context))
+    assert String.ends_with?(detail, "; its log could not be read: adapter.log is not in the evidence directory")
+
+    # A desktop adapter keeps no log: nothing is said of one.
+    assert {:error, {"adapter_fault", detail}} = UiSessions.open_session(desktop_app(), options(context))
+    assert detail == "the adapter ended before it answered hello: the adapter exited with status 0, and wrote nothing on its stderr; its input had ended first"
+  end
+
+  test "a pass keeps its web adapter's log on the ticket when it ends, and says when it cannot", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+    test = self()
+    manifest = %RepoManifest{version: 6, products: [web_app()]}
+    pass_options = options(context, manifest: manifest, workspace: context.root, keep_evidence: &send(test, {:kept, &1}), end_pass: fn -> :closed end)
+
+    {:ok, pass} = UiSessions.start(pass_options)
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+    log = "2026-12-23T04:00:00Z request start id=2 ok 5ms\n2026-12-23T04:00:01Z input ended\n"
+    File.write!(Path.join(context.evidence, "adapter.log"), log)
+    UiSessions.close(pass)
+    assert_received {:kept, [%{kind: :report, label: "adapter.log", bytes: ^log}]}
+
+    File.rm!(Path.join(context.evidence, "adapter.log"))
+    {:ok, pass} = UiSessions.start(pass_options)
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+    assert %{evidence: evidence} = UiSessions.close(pass)
+    assert_received {:kept, [%{kind: :note, label: "the web-playwright adapter's log could not be read back: adapter.log is not in the evidence directory"}]}
+    assert is_list(evidence)
+  end
+
   test "every adapter is the host's to run, a web one too, so the host ends what it leaves; a product with no ui sends no target", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
 
@@ -217,6 +264,18 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
     assert UiSessions.open_session(desktop_app(), options(context)) ==
              {:error, {:environment_fault, %{detail: "the host could not start the adapter (502): the host lacks the Accessibility grant"}}}
+  end
+
+  test "a Linux host whose run image lacks the adapter's Node is an environment fault naming that Node", context do
+    missing = "starting adapter web-playwright: the run image has no Node 24 for the adapter web-playwright (looked under /opt/mise/installs/node)"
+
+    start_agent(context.socket, fn connection ->
+      body = missing <> "\n"
+      :gen_tcp.send(connection, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}")
+    end)
+
+    assert UiSessions.open_session(web_app(nil), options(context)) ==
+             {:error, {:environment_fault, %{detail: "the host could not start the adapter (502): " <> missing}}}
   end
 
   test "an agent that ends its answer early or never answers is an environment fault", context do

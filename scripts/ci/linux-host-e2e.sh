@@ -45,7 +45,9 @@
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
 #      own tests cover them, and the scripted model has no reviewer's replies. Then two tickets at once on the host
-#      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time,
+#      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time;
+#      one of them stopped, a third starts on its place while the stopped one's sandbox is kept, and the stopped one moved
+#      to Done leaves no sandbox,
 #      and a GitHub job gets a runner there (scripts/ci/host-e2e/github_jobs.sh), which breaks; after the restart in 6 the job runs again;
 #   6. Symphony's address through Cloudflare, with Cloudflare's API, DNS and edge stood in
 #      (test/support/stubs/cloudflare.py, its edge on 443 under a certificate Symphony's authority
@@ -352,10 +354,11 @@ teardown() {
   if [ -f "$work/ticket" ] && [ -f "$work/state/control_token" ] && [ -n "$(sandboxes_left)" ]; then
     curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
       "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/ticket")\"}" >/dev/null 2>&1 || true
-    if [ -f "$work/second-ticket" ]; then
+    for other in "$work/second-ticket" "$work/third-ticket"; do
+      [ -f "$other" ] || continue
       curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
-        "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/second-ticket")\"}" >/dev/null 2>&1 || true
-    fi
+        "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$other")\"}" >/dev/null 2>&1 || true
+    done
     for _ in $(seq 60); do [ -z "$(sandboxes_left)" ] && break; sleep 2; done
   fi
   if [ -f "$work/agent.pid" ]; then sudo kill "$(cat "$work/agent.pid")" 2>/dev/null || true; fi
@@ -505,6 +508,7 @@ YAML
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
     --script-for "Run the greeting's tests and hold them=$repo/scripts/ci/host-e2e/linux-run-tests-slow.json" \
     --script-for "Run the greeting's tests beside them=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
+    --script-for "Run the greeting's tests on the place a stop gave back=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
     --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"

@@ -4,7 +4,9 @@
 //
 // On a Mac that runs Symphony it is the Mac's own machine (`-machine`): Symphony enrols it itself,
 // with no pairing, writes its identity and address under its state folder and runs it as a launchd
-// job of the person's session; it owns the Mac's host VM in tart (agent.RunMachine with tart.VM).
+// job of the person's session; it owns the Mac's host VM in tart (agent.RunMachine with tart.VM), and runs the Mac's GitHub
+// jobs in a job VM of their repository's (jobvm.Machine). In a job VM, the agent's program copied to jobvm.JobStarter is
+// the job starter each runner's launchd job runs (startJob).
 //
 // On a Windows machine it is the symphony-agent service that symphony-agent-installer makes (a
 // person downloads the installer from Symphony's /join page), with Symphony's address in
@@ -45,13 +47,16 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/agent"
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
-	"github.com/tonypine/symphony/host_agent/internal/desktopstep"
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommandcli"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/installer"
+	"github.com/tonypine/symphony/host_agent/internal/jobvm"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/ticketvm"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 	"github.com/tonypine/symphony/host_agent/internal/service"
 	"github.com/tonypine/symphony/host_agent/internal/setup"
@@ -66,10 +71,31 @@ import (
 var version = "dev"
 
 func main() {
+	if filepath.Base(os.Args[0]) == jobStarterName {
+		os.Exit(startJob(os.Args[1:], os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "as-user" {
 		err := execAsUser(os.Args[2:])
 		os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(126)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == ticketvm.ServeCommand || os.Args[1] == ticketvm.BridgeCommand) {
+		run := serveTicketVM
+		if os.Args[1] == ticketvm.BridgeCommand {
+			run = bridgeTicketVM
+		}
+		if err := run(os.Args[2:]); err != nil {
+			os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == jobvm.CapabilitiesCommand {
+		if err := printVMCapabilities(os.Stdout); err != nil {
+			os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "desktop-user" {
 		if err := ensureDesktopUser(os.Args[2:]); err != nil {
@@ -110,9 +136,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == hostcommand.BoundSubcommand {
 		os.Exit(hostcommand.Bound(os.Args[2:]))
 	}
-	if len(os.Args) > 1 && os.Args[1] == desktopstep.Subcommand {
-		os.Exit(desktopstep.Run(os.Args[2:], os.Stdout, os.Stderr))
-	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {
 			log.Fatal(err)
@@ -147,7 +170,7 @@ func main() {
 		if *asMachine {
 			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board, logger *log.Logger) (agent.VM, agent.Fleet) {
 				return machineVMs(*vmDir, *tartPath, *vmImage, board, logger)
-			})
+			}, machineJobVMs(runtime.GOOS, *vmDir, *tartPath, *vmImage))
 		}
 		logger := log.New(os.Stderr, "", 0)
 		executable, digest, onTrial := ownProgram(logger)
@@ -247,9 +270,32 @@ func machineVMs(vmDir, tartPath, image string, board *status.Board, logger *log.
 	return vm, hyperv.Fleet{First: vm, Fetch: hyperv.Download}
 }
 
-// runMachine is a machine's agent: it owns the host VMs makeVMs makes, logs to logPath and to its
-// status board, and serves the status and setup pages on the loopback only.
-func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVMs func(*status.Board, *log.Logger) (agent.VM, agent.Fleet)) error {
+// machineJobVMs are a Mac machine's job VMs (package jobvm), sized as Symphony last said (Agent.JobVMSettings); nil on
+// any other system, whose machine runs no GitHub jobs.
+func machineJobVMs(system, vmDir, tartPath, image string) func(func() *channel.JobVMSettings, *log.Logger) *jobvm.Machine {
+	if system != "darwin" {
+		return nil
+	}
+	return func(said func() *channel.JobVMSettings, logger *log.Logger) *jobvm.Machine {
+		jobs := jobvm.New(vmDir, tartPath, image, logger)
+		jobs.Settings = func() jobvm.Settings { return jobVMSettings(said()) }
+		return jobs
+	}
+}
+
+// jobVMSettings are what Symphony said of the job VM as package jobvm takes them: jobvm.DefaultSettings for what it
+// left out.
+func jobVMSettings(said *channel.JobVMSettings) jobvm.Settings {
+	if said == nil {
+		return jobvm.DefaultSettings
+	}
+	return jobvm.Settings{CPUs: said.CPU, MemoryMB: said.MemoryMB, Slots: said.Slots, CacheGB: said.CacheGB}
+}
+
+// runMachine is a machine's agent: it owns the host VMs makeVMs makes, and the job VMs makeJobs makes when it is not
+// nil, with tickets' VMs beside them (ticketVMs), logs to logPath and to its status board, and serves the status and setup pages on the loopback only.
+func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVMs func(*status.Board, *log.Logger) (agent.VM, agent.Fleet),
+	makeJobs func(func() *channel.JobVMSettings, *log.Logger) *jobvm.Machine) error {
 	board := status.NewBoard(version)
 	var output io.Writer = os.Stderr
 	if logPath != "" {
@@ -279,6 +325,19 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		Executable: executable,
 		Digest:     digest,
 		OnTrial:    onTrial,
+	}
+	if makeJobs != nil {
+		jobs := makeJobs(a.JobVMSettings, logger)
+		a.GitHubJobs = jobs
+		symphonyTrust, err := trust.Load(configDir)
+		if err != nil {
+			return err
+		}
+		proxy := egress.New(logger)
+		defer proxy.Close()
+		a.Trust, a.HostKind = symphonyTrust, capacity.HostKind("darwin")
+		a.Runners = &runnerrelease.Cache{Root: filepath.Join(stateDir, "runner-releases")}
+		a.Sandboxes = ticketVMs(jobs, proxy, a.Runners.Root, executable, caBundle(logger, symphonyTrust, configDir), logger)
 	}
 	if runtime.GOOS == "windows" && executable != "" {
 		a.SetupProgram = filepath.Join(filepath.Dir(executable), installer.SetupProgram)

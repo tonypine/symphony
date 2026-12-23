@@ -380,10 +380,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   kept because more than runs lives on it; "Restart failed" or "Recreate
   failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
   host" while a recovery step waits; "Desktop held: " and what holds it, while the app of a QA pass that
-  ended still runs on a host that reports; "Checking VM" or "Check failed: " and which, before a new VM takes work; nil otherwise (its heartbeat says the rest).
+  ended still runs on a host that reports; "Checking VM" or "Check failed: " and which, before a new VM takes work;
+  "Takes no macOS job: " and why (`no_macos_job_prefix/0`) for a Mac that reports and can make no job VM; nil otherwise (its heartbeat says the rest).
   """
   @spec status(map(), map() | nil, DateTime.t()) :: String.t() | nil
-  def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: nil, else: "Machine offline")
+  def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: no_macos_job_status(machine), else: "Machine offline")
 
   def status(%{stopped_by: %{"by" => by}} = host, _machine, _now), do: stop_status(Map.get(host, :recovery)) || "Stopped by #{by}"
 
@@ -438,12 +439,55 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp settings_status(_change, _host), do: nil
 
-  @doc "The status of `host` (`status/3`), its machine read from the store."
+  @doc """
+  The status of `host` (`status/3`), its machine read from the store. A Mac's VM with nothing else to say that takes no
+  work (`no_work_status/0`) says that.
+  """
   @spec status(map()) :: String.t() | nil
   def status(host) do
-    machine = Map.get(host, :machine_id) && Store.read(fn -> Store.get(Host, host.machine_id) end)
-    status(host, machine, DateTime.utc_now())
+    {machine, holds_a_job_vms_place?} =
+      if Map.get(host, :machine_id), do: Store.read(fn -> {Store.get(Host, host.machine_id), holds_a_job_vms_place?(host)} end), else: {nil, false}
+
+    status(host, machine, DateTime.utc_now()) || if(holds_a_job_vms_place?, do: no_work_status())
   end
+
+  @doc """
+  What the row of a Mac's VM says while its limits have it take no work (`places` 0: a person's choice, or what
+  `SymphonyElixir.Infrastructure.VmLimitsMigration` left a VM that took GitHub jobs alone), nothing is deployed to it, and
+  another VM of its Mac runs beside it: macOS runs two macOS VMs at once, so while both run the Mac can make no job VM for
+  GitHub's macOS jobs (`SymphonyElixir.Infrastructure.JobVmSettings`). The words before the colon are the status, the
+  rest what a person does about it: a stopped VM holds none of the two places.
+  """
+  @spec no_work_status() :: String.t()
+  def no_work_status, do: "Takes no work: Stop it so this Mac can make a job VM."
+
+  # Inside a transaction. A VM a person stopped holds none of the two places once its machine stopped it: while its row
+  # still says "Stopping host", or "Stop failed", it runs.
+  defp holds_a_job_vms_place?(host) do
+    match?(%VmLimits{places: 0}, VmLimits.read(host)) and system_of(host) == :macos and Store.where(Environment, :host_id, host.id) == [] and
+      Enum.any?(siblings(host), &(not stopped?(&1)))
+  end
+
+  defp stopped?(%{stopped_by: %{}} = host), do: stop_status(Map.get(host, :recovery)) == nil
+  defp stopped?(_running), do: false
+
+  @doc """
+  What the status of a Mac that takes none of GitHub's macOS jobs starts with; why follows, in the words of the Mac's own
+  agent in its last report (`github_runner.problem`): "This Mac already runs two macOS VMs.", for one. Only a Mac that
+  reports says it, and not while its network fence is the reason (`job_vm_fence` fetching, failed or waiting to be
+  installed), which the Mac's row says by itself.
+  """
+  @spec no_macos_job_prefix() :: String.t()
+  def no_macos_job_prefix, do: "Takes no macOS job: "
+
+  defp no_macos_job_status(%{agent_arch: @mac_arch, last_report: %{"github_runner" => %{"ready" => false, "problem" => problem}} = report}) do
+    if fence_says_why?(report["job_vm_fence"]), do: nil, else: no_macos_job_prefix() <> problem
+  end
+
+  defp no_macos_job_status(_ready_or_no_mac), do: nil
+
+  defp fence_says_why?(%{"state" => state}), do: state in ~w(fetching failed ready_to_install)
+  defp fence_says_why?(_installed_or_none), do: false
 
   @doc """
   What machine `machine_id` reads of its first host VM: its id and name, when it last reported, its status,

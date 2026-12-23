@@ -11,7 +11,8 @@ failures=0
 # A home of the test's own: prune reads ~/runner*/.runner and must never touch the machine's. No
 # free-space floor, so the machine's own disk never sets prune off; the room checks set their own.
 export HOME="$tmp/home"; mkdir -p "$HOME"
-unset RUNNER_WORKSPACE
+# In a job VM the job itself has a slot, a work area and a cache: the test's runners are its own.
+unset RUNNER_WORKSPACE SYMPHONY_RUNNER_SLOT SYMPHONY_CI_WORK SYMPHONY_CI_CACHE
 export SYMPHONY_CI_MIN_FREE_GB=0
 check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok [$1]"; return; fi
@@ -316,6 +317,13 @@ age "$base/active/sandbox.ref" 90000
 # Xcode 1.0's folder was used an hour ago (a branch that moves .xcode-version), 0.9's over a day ago.
 age "$own/Xcode-1.0-Build-old" 3600; age "$own/Xcode-0.9-Build-older" 90000
 listing() { echo "$(ls "$base/refs" | tr '\n' ' ')| $(ls "$base/active" | tr '\n' ' ')| $(ls -A "$base/old" | wc -l | tr -d ' ')"; }
+# In a job VM a slot owns its work area: two jobs of the slot, each with a runner of another name, both use it, and
+# another slot's job in it stops.
+slot_area="$tmp/slot-area"
+slot() { local n=$1 runner=$2; shift 2; HOME="$tmp/no-runners" SYMPHONY_RUNNER_SLOT="$n" SYMPHONY_CI_WORK="$slot_area" RUNNER_NAME="$runner" $store "$@"; }
+slot 1 rnr_first work pr-a release > /dev/null 2>&1
+check "a slot's next job, its runner of another name, uses the slot's work area" "ok slot-1" "$(slot 1 rnr_second work pr-a release > /dev/null 2>&1 && echo ok) $(cat "$slot_area/.owner")"
+check "another slot's job in it stops" "exit 3" "$(slot 2 rnr_third work pr-a release > /dev/null 2>&1; echo "exit $?")"
 # Another runner's job in it (its SYMPHONY_CI_WORK lost, say) stops at once, naming both runners.
 shared=$(SYMPHONY_CI_WORK="$own" as ci-b room 2>&1; echo "exit $?")
 check "a job of another runner in a claimed work area fails at once" "exit 3" "$(echo "$shared" | tail -1)"
@@ -341,15 +349,6 @@ check "with a note naming the old owner" yes "$(grep -q "belonged to runner ci-o
 echo ci-a > "$renamed/.owner"
 check "while a live other runner's area still fails the job" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
 check "and so it does when no runner's file says which runners there are" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" RUNNERS_HOME="$tmp/no-runners" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
-
-# On a VM whose jobs run in accounts of their own, every job has a runner of a new name, and the account is what stays.
-accounts="$tmp/accounts"; mkdir -p "$accounts/bin" "$accounts/home"
-printf '#!/bin/sh\n' > "$accounts/bin/symphony-desktop-step"; chmod +x "$accounts/bin/symphony-desktop-step"
-in_account() { (unset SYMPHONY_CI_CACHE; HOME="$accounts/home" PATH="$accounts/bin:$PATH" RUNNER_NAME="$1" $store "${@:2}"); }
-kept="$accounts/home/Library/Caches/symphony-ci"
-check "a job in an account of its own caches in its home" yes "$(in_account one-job-1 work main release --fresh 2>/dev/null | grep -q "^$kept/work/" && echo yes || echo no)"
-check "claiming the area in the account's name" "$(id -un)" "$(cat "$kept/work/.owner")"
-check "so the next job, its runner of another name, uses it" 0 "$(in_account one-job-2 work main release > /dev/null 2>&1; echo $?)"
 
 # A drop stopped half-way (here: a file it can't delete) never leaves a half-deleted folder in
 # place: the .ref goes first and the folder leaves its place before it is deleted.
@@ -495,26 +494,27 @@ check "an unknown command is refused" 2 "$($store nonsense >/dev/null 2>&1; echo
 
 # The groups of checks a pull request needs.
 groups() { gate=$1; shift; printf '%s\n' "$@" | sh "$here/mac-check-groups.sh" "$gate" | grep '=true' | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//'; }
-check "a UI source file" "any build unit e2e" "$(groups success macos/Sources/SymphonyBarUI/Row.swift)"
-check "a Core source file" "any build unit e2e" "$(groups success macos/Sources/SymphonyBarCore/Model.swift)"
+check "a UI source file" "any build unit e2e places" "$(groups success macos/Sources/SymphonyBarUI/Row.swift)"
+check "a Core source file" "any build unit e2e places" "$(groups success macos/Sources/SymphonyBarCore/Model.swift)"
 check "a Swift test only" "any unit" "$(groups success macos/Tests/SymphonyBarUITests/RowTests.swift)"
 check "server code only" "" "$(groups success lib/symphony_elixir/orchestrator.ex test/symphony_elixir/x_test.exs README.md)"
 check "the gallery's stories" "any build" "$(groups success macos/Gallery/ButtonStories.swift)"
 check "an end-to-end test" "any e2e" "$(groups success macos/UITests/SymphonyE2ETests/HomeTests.swift)"
-check "the manifest, which names the end-to-end tests" "any e2e" "$(groups success .symphony/manifest.yml)"
+check "the manifest, which names the end-to-end tests and the app's places" "any e2e places" "$(groups success .symphony/manifest.yml)"
+check "what opens the app's places" "any places" "$(groups success lib/symphony_elixir/ui_driver/place_opening.ex)"
 check "the fixtures the end-to-end tests show" "any unit e2e" "$(groups success macos/Tests/Fixtures/director-app/home-queue/home.json)"
-check "the updater's sources" "any build unit update e2e" "$(groups success macos/Sources/SymphonyBarCore/AutoUpdate.swift)"
+check "the updater's sources" "any build unit update e2e places" "$(groups success macos/Sources/SymphonyBarCore/AutoUpdate.swift)"
 check "the update test's XCUITests" "any update e2e" "$(groups success macos/UITests/SymphonyE2ETests/UpdateRestartTests.swift)"
-check "QA mode's notification report, which the update test reads" "any build unit update e2e" "$(groups success macos/Sources/SymphonyBarCore/QANotificationReport.swift)"
+check "QA mode's notification report, which the update test reads" "any build unit update e2e places" "$(groups success macos/Sources/SymphonyBarCore/QANotificationReport.swift)"
 check "the release's packaging" "any update smoke" "$(groups success mix.lock)"
 check "the design notes alone need no Mac check" "" "$(groups success docs/design/director-ticket-page.md)"
 check "the catalog meets the unit tests that read it" "any unit" "$(groups success docs/design/catalog/stories.js)"
 check "so does its counterpart table" "any unit" "$(groups success docs/design/catalog-counterparts.md)"
 check "the install script" "any installer" "$(groups success scripts/install-macos.sh)"
-check "a red gate on main turns every group on" "any build unit sandbox helpers update smoke installer e2e" "$(groups failure README.md)"
-check "so does a change to the checks themselves" "any build unit sandbox helpers update smoke installer e2e" "$(groups success .github/workflows/macos-checks.yml)"
-check "and to the desktop lock" "any build unit sandbox helpers update smoke installer e2e" "$(groups success scripts/ci/desktop-lock.sh)"
-check "and to what runs a step at the desktop" "any build unit sandbox helpers update smoke installer e2e" "$(groups success scripts/ci/desktop-step.sh)"
+check "a red gate on main turns every group on" "any build unit sandbox helpers update smoke installer e2e places" "$(groups failure README.md)"
+check "so does a change to the checks themselves" "any build unit sandbox helpers update smoke installer e2e places" "$(groups success .github/workflows/macos-checks.yml)"
+check "and to the desktop lock" "any build unit sandbox helpers update smoke installer e2e places" "$(groups success scripts/ci/desktop-lock.sh)"
+check "and to what runs a step at the desktop" "any build unit sandbox helpers update smoke installer e2e places" "$(groups success scripts/ci/desktop-step.sh)"
 check "but not to its test alone" "any helpers" "$(groups success scripts/ci/desktop-lock-test.sh)"
 
 # Whether backend-ci's jobs have anything to check.

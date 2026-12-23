@@ -1,5 +1,5 @@
 #!/bin/sh
-# The macos-e2e job (.github/workflows/macos-e2e.yml), inside ci-macos:
+# The macos-e2e job (.github/workflows/macos-e2e.yml), inside the repository's job VM:
 #
 #   scripts/ci/macos-e2e.sh <work dir>             the run
 #   scripts/ci/macos-e2e.sh --teardown <work dir>  stops and removes what the run installed
@@ -74,7 +74,7 @@ teardown() {
   work="$1"
   mkdir -p "$work/logs"
   # The agent first: stopping it while a sandbox lives leaves the sandbox for the next start, so
-  # every ticket is removed before (the run's own cancel), and here only the daemon goes.
+  # every ticket is removed before (its end removes its sandbox), and here only the daemon goes.
   if [ -f "$agent_plist" ]; then
     sudo launchctl bootout system "$agent_plist" 2>/dev/null || true
     sudo rm -f "$agent_plist"
@@ -116,15 +116,21 @@ control() {
     -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@"
 }
 
-# The agent says it removed the sandbox of a run of this ticket, all of it: its user goes in the middle of that.
-# The agent's log outlives a job and a sandbox's name comes again, so a removal counts by its run.
-sandbox_removed() {
+# The agent says it carried out command $1 (run.stop, run.remove) on the sandbox of a run of this ticket.
+# The agent's log outlives a job and a sandbox's name comes again, so a command counts by its run.
+agent_did() {
   runs="$(python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" 2>/dev/null | jq -r '[.events[].run_id // empty] | unique[]')"
   for run in $runs; do
-    ! sudo grep -qF "run.remove for run $run done in sandbox ${sandbox_user#symphony-run-}" /var/log/symphony-agent.log || return 0
+    ! sudo grep -qF "$1 for run $run done in sandbox ${sandbox_user#symphony-run-}" /var/log/symphony-agent.log || return 0
   done
   return 1
 }
+
+# The agent says it removed the sandbox of a run of this ticket, all of it: its user goes in the middle of that.
+sandbox_removed() { agent_did run.remove; }
+
+# The agent says it stopped a run of this ticket, whose sandbox it keeps.
+run_stopped() { agent_did run.stop; }
 
 # Fails naming what is missing, with the ticket, its events and the agent's log.
 fail() {
@@ -454,7 +460,8 @@ BUILD
   left="$(pgrep -U "$desktop_user" -lf "$pass_own" || true)"
   [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
   log "stage passed: the UI session's pass left nothing"
-  [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \
+  # -a: the runner this job runs under counts, which pgrep leaves out as its own ancestor.
+  [ "$(id -un)" != "$desktop_user" ] || pgrep -a -U "$desktop_user" -f Runner.Listener >/dev/null \
     || fail "the desktop user's GitHub runner (Runner.Listener) did not outlive the UI session's pass"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {
@@ -501,13 +508,36 @@ BUILD
   stage "the next turn opened with the changed answer" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"question.answer_corrected\" and e[\"payload\"].get(\"delivery_id\")==\"$question_id:1\" for e in json.load(sys.stdin)[\"events\"]))'"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop suite"
 
-  # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
-  # ends and the agent removes the sandbox, which teardown then finds gone.
-  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
-  log "stage: the sandbox is removed"
+  # The run is stopped before its push (the walk's later steps are the Linux job's), as a person stops it: its
+  # sandbox is kept, with nothing running in it.
+  log "stage: a stopped run's sandbox is kept"
+  control POST stop -d "{\"issue_identifier\":\"$ticket\"}" | jq -e '.stopped == true' >/dev/null || fail "the ticket had no run to stop"
+  for _ in $(seq "$stage_timeout"); do run_stopped && break; sleep 1; done
+  run_stopped || fail "the host stopped the run (not reached in ${stage_timeout}s)"
+  # The stop is over once the stopped run's end is on the ticket: what is there then is what the stop left, and a
+  # removal a stop wrongly caused would be on the ticket by then too.
+  stage "the stopped run's end is on the ticket" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"run.finished\" and e[\"payload\"].get(\"outcome\")==\"stopped\" for e in json.load(sys.stdin)[\"events\"]))'"
+  # That end has Symphony tell the host the run is over, and the host reports at once: the first report decided with
+  # the run's spec gone, which is when a removal a stop wrongly caused would be sent. So the checks wait for a report
+  # of the run's host later than the run's end (whole seconds, the report's own being the later one).
+  stage "the run's host reported since the stopped run's end" "python3 -I $events | jq -e --argjson hosts \"\$(curl -fsS $engine/api/v1/infrastructure/hosts)\" 'def seconds: sub(\"\\\\.[0-9]+\"; \"\") | fromdateiso8601; ([.events[] | select(.type == \"run.finished\" and .payload.outcome == \"stopped\")] | last | .at | seconds) as \$ended | ([.events[] | select(.type == \"run.dispatched\")] | last | .payload.host_id) as \$host | [\$hosts.hosts[] | select(.id == \$host) | .last_reported_at | seconds] | any(. > \$ended)'"
+  dscl . -read "/Users/$sandbox_user" >/dev/null 2>&1 || fail "the stop removed the sandbox's user, which it must keep"
+  ! sandbox_removed || fail "the stop removed the sandbox it must keep"
+  sh -c "python3 -I $events | python3 -c 'import json,sys; sys.exit(any(e[\"type\"]==\"run.removed\" for e in json.load(sys.stdin)[\"events\"]))'" \
+    || fail "the stop recorded the removal of the sandbox it must keep"
+  log "stage passed: a stopped run's sandbox is kept"
+
+  # The ticket is moved to Done while it is stopped, which is not a cancel: the agent removes the sandbox all the
+  # same, which teardown then finds gone.
+  log "stage: the sandbox of a ticket moved to Done while stopped is removed"
+  control POST move -d "{\"issue_identifier\":\"$ticket\",\"to\":\"Done\"}" | jq -e '.moved == true' >/dev/null || fail "the stopped ticket did not move to Done"
   for _ in $(seq "$stage_timeout"); do sandbox_removed && break; sleep 1; done
   sandbox_removed || fail "the sandbox is removed (not reached in ${stage_timeout}s)"
-  log "stage passed: the sandbox is removed"
+  ! dscl . -read "/Users/$sandbox_user" >/dev/null 2>&1 || fail "the sandbox's user is left after the removal"
+  # The move is what removed it: the ticket held no removal once the stop was over, and holds one now.
+  sh -c "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"run.removed\" for e in json.load(sys.stdin)[\"events\"]))'" \
+    || fail "the sandbox's removal is not recorded on the ticket moved to Done"
+  log "stage passed: the sandbox of a ticket moved to Done while stopped is removed"
 }
 
 [ $# -ge 1 ] || usage

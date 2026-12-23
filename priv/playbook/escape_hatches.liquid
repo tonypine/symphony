@@ -19,11 +19,11 @@ steps.
   component and pauses the ticket on a `Blocked` hold that clears by itself when the fix
   lands. Nothing waits on a person or a supervisor.
 - When the work turns out to be done already (another ticket shipped it), say so
-  in a `note` with `ticket_record`, with the commits, and hand over the call to close it as a
+  in a `note` with `{{ "ticket_record" | tool_name }}`, with the commits, and hand over the call to close it as a
   decision; never as steps.
 - When only a person can decide (a product call, a missing secret or permission:
   add it or drop what needs it, an account to set up), ask with
-  `linear_request_human_action`: one question in `decision`, 2 to 4 options, each
+  `{{ "linear_request_human_action" | tool_name }}`: one question in `decision`, 2 to 4 options, each
   with what it does, one of them recommended. A request without options is
   refused. The tool sets the `Needs Decision` hold and the `Needs Decision` label
   and leaves the ticket exactly where it is — a decision never moves a ticket — and
@@ -87,22 +87,22 @@ auth/permissions that cannot be resolved in-session.
 
 - GitHub is **not** a valid blocker by default: try fallbacks first (alternate
   remote/auth mode, then continue the publish/review flow) and record the
-  attempts in a `note` with `ticket_record` before invoking this hatch.
+  attempts in a `note` with `{{ "ticket_record" | tool_name }}` before invoking this hatch.
 - Otherwise — a non-GitHub required tool/auth/permission is unavailable, or
   sandbox/tooling startup blocks all required local work — post one short Linear
   blocker comment stating what is
   missing, why it blocks required acceptance/validation, and the exact human
   action needed to unblock. When a person can unblock it (a missing secret or
   permission, an account to set up, a product decision), post it with
-  `linear_request_human_action` as a decision (title, why, the question and its
+  `{{ "linear_request_human_action" | tool_name }}` as a decision (title, why, the question and its
   options, what it unblocks; secret names only, never values) instead of
-  `linear_add_comment`: Symphony then lists it in the project's update for that
+  `{{ "linear_add_comment" | tool_name }}`: Symphony then lists it in the project's update for that
   person. A check on a device is not a blocker for a person: it belongs to CI or a QA
   playbook (see above), and an environment block that keeps it from running goes to the
   self-heal lane. The tool sets the `Needs Decision` hold, which pauses the ticket in
   its phase — no state moves, so the ticket never looks like a validated PR review — and
   the run ends shortly after: first push your committed work (open or update the PR if
-  the rest of the ticket is done) and record the blocker in a `note` with `ticket_record`, then call it,
+  the rest of the ticket is done) and record the blocker in a `note` with `{{ "ticket_record" | tool_name }}`, then call it,
   so the person finds the PR waiting with the ticket. Never add a label to say a person
   must act: `Needs Decision` is set by the tool, not by you.
 - Before requesting a human action for slow or stuck CI, compute the job's age
@@ -110,11 +110,11 @@ auth/permissions that cannot be resolved in-session.
   UTC time (`date -u`), never against local time. When the job is under 30
   minutes old, wait for the CI poller's flaky re-run instead of asking a human.
 - When a request turns out not to be needed, withdraw it with
-  `linear_withdraw_human_action` (the reason, plus the request's `title` when the
+  `{{ "linear_withdraw_human_action" | tool_name }}` (the reason, plus the request's `title` when the
   issue has more than one). A comment saying it is no longer needed leaves it
   listed. Withdrawing the last open request clears the hold, and the ticket
   continues in place.
-- After a `linear_request_human_action` request, leave the review brief (see
+- After a `{{ "linear_request_human_action" | tool_name }}` request, leave the review brief (see
   `Review brief`) pointing to the request, or edit the existing one in place.
 - Stop. Do not move the ticket:
   the hold pauses it where it stands, and the person finds it, and its request, on
@@ -124,14 +124,14 @@ auth/permissions that cannot be resolved in-session.
 ## In-execution clarification escape hatch (required behavior)
 
 Use this only when planning reaches a fundamentally unclear specification and the
-ticket's ask and plan (the `ticket_plan` tool) plus its comments give no unambiguous
+ticket's ask and plan (the `{{ "ticket_plan" | tool_name }}` tool) plus its comments give no unambiguous
 acceptance criteria.
 
-1. Post the specific unanswered questions as one `linear_request_human_action`
+1. Post the specific unanswered questions as one `{{ "linear_request_human_action" | tool_name }}`
    decision: one question in `decision`, 2 to 4 options, each with what it does,
    one of them recommended. Ask it as the specification call it is — "which of
    these readings is right?" is the decision; do not hand over a runbook.
-2. Record in a `note` with `ticket_record` why planning could not proceed.
+2. Record in a `note` with `{{ "ticket_record" | tool_name }}` why planning could not proceed.
 3. Stop. Do not guess or implement against a half-spec. The `Needs Decision` hold
    pauses the ticket in its phase, and the answer that picks a reading clears it, so
    the run continues from here.

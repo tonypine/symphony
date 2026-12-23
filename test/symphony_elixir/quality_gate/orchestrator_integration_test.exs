@@ -237,6 +237,9 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert_receive {:memory_tracker_comment, "issue-reply-1", body}, 5_000
     assert body =~ "clarification requested"
 
+    # The gate comments first, then records its question: a reply before that answers nothing.
+    wait_for_awaiting_clarification(pid, "issue-reply-1")
+
     {:ok, _message} = Messages.send_message(Config.repo_key!(), "issue-reply-1", "Acceptance criteria are clear and the target module is listed.")
 
     force_repo_poll_due(pid)

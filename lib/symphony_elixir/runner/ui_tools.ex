@@ -58,7 +58,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   why, before anything starts: `app.services` the host could not start (`services_fault`, the
   words `SymphonyElixir.Runner.AppServices.start/3` answered), or `app.secrets` on a desktop app
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
-  each at its name.
+  each at its name, and every command of a product's app gets their connection variables
+  (`service_env`: `DATABASE_URL`, `REDIS_URL`, ...).
 
   The pass keeps what its host could not give it (`faults/1`), every kind a product met, each
   `kind` saying whose it is: `app` (the product's own app did not build or start, its log in the
@@ -77,6 +78,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
   alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Capabilities, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -99,7 +101,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
   @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
                   "`x` or `y` or both, in px; `to`, top or bottom. Or `reveal` alone, a handle to bring into view. " <>
-                  ~s|For example ui_scroll {"target":{"test_id":"items"},"lines":5}, or ui_scroll {"target":{"test_id":"items"},"to":"bottom"}.|
+                  ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"target":{"test_id":"items"},"to":"bottom"}.|
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
@@ -231,8 +233,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
-  `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
+  default), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
+  `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
+  started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
+  `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none) and `subjects` (the products the change
   reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
   has). The evidence directory is made here, before any adapter writes to it.
@@ -244,8 +248,16 @@ defmodule SymphonyElixir.Runner.UiTools do
     File.mkdir_p!(evidence_directory)
 
     app_options =
-      [workspace: workspace, log_directory: QaEvidence.log_folder(evidence_directory), secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
+      [
+        workspace: workspace,
+        log_directory: QaEvidence.log_folder(evidence_directory),
+        secrets: Keyword.get(options, :secrets, fn _name -> nil end),
+        toolchain: Keyword.get(options, :toolchain),
+        service_env: Keyword.get(options, :service_env, %{})
+      ] ++
         Keyword.get(options, :app_options, [])
+
+    head_tree = Keyword.get(options, :head_tree, &read_head_tree/1)
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
@@ -256,7 +268,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
       services_fault: Keyword.get(options, :services_fault),
-      head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
+      head_tree: head_tree,
+      built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
       wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
@@ -266,6 +279,16 @@ defmodule SymphonyElixir.Runner.UiTools do
         place_ms: Keyword.get(options, :place_shown_ms, @place_shown_ms)
       }
     }
+  end
+
+  # A tree that can't be read has nothing made from it: the build says so when it is asked for.
+  defp already_built([], _head_tree, _workspace), do: MapSet.new()
+
+  defp already_built(lines, head_tree, workspace) do
+    case head_tree.(workspace) do
+      {:ok, tree} -> MapSet.new(lines, &{&1, tree})
+      {:error, _detail} -> MapSet.new()
+    end
   end
 
   @doc """
@@ -295,7 +318,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     {body, state} =
       if name in @tool_names,
         do: run_guarded(name, arguments || %{}, state),
-        else: {{:error, "not_found", "#{name} is not a QA tool"}, state}
+        else: {{:error, "not_found", "#{ToolNames.marker_or_given(name)} is not a QA tool"}, state}
 
     {tool_result(body), state}
   end
@@ -351,9 +374,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run_guarded(name, arguments, state) do
     run(name, arguments, state)
   rescue
-    exception -> {{:error, "tool_failed", "#{name} failed: #{Exception.message(exception)}"}, state}
+    exception -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.message(exception)}"}, state}
   catch
-    :exit, reason -> {{:error, "tool_failed", "#{name} failed: #{Exception.format_exit(reason)}"}, state}
+    :exit, reason -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.format_exit(reason)}"}, state}
   end
 
   @doc "The gaps the pass met so far, in the order it met them."
@@ -560,7 +583,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", %{"place" => _name} = arguments, state) do
     case {Map.keys(arguments) -- ~w(place params), state.sessions[state.primary]} do
       {[_ | _] = others, _entry} ->
-        {{:error, "invalid_params", "ui_open takes `place` with `params` alone, not #{Enum.map_join(others, ", ", &"`#{&1}`")}. Nothing was opened."}, state}
+        {{:error, "invalid_params", "{{tool:ui_open}} takes `place` with `params` alone, not #{Enum.map_join(others, ", ", &"`#{&1}`")}. Nothing was opened."}, state}
 
       {[], nil} ->
         no_session(state)
@@ -612,7 +635,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_open", arguments, state) when (is_map_key(arguments, "route") or is_map_key(arguments, "back")) and (is_map_key(arguments, "window") or is_map_key(arguments, "appearance")) do
-    {{:error, "invalid_params", "ui_open takes `window` and `appearance` for a catalog entry alone: a route or `back` keeps the ones the app is open in. Nothing was opened."}, state}
+    {{:error, "invalid_params", "{{tool:ui_open}} takes `window` and `appearance` for a catalog entry alone: a route or `back` keeps the ones the app is open in. Nothing was opened."}, state}
   end
 
   defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
@@ -633,7 +656,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     on_current(state, "ui_open", ["ui_open.back"], fn entry, state -> request(state, entry, "open", %{"back" => true}) end)
   end
 
-  defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a place, a route, a component and a state, or back"}, state}
+  defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "{{tool:ui_open}} takes a place, a route, a component and a state, or back"}, state}
 
   defp run("ui_look", arguments, state) do
     case UiPictureTarget.read("ui_look", "target", arguments) do
@@ -643,7 +666,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_keep_file", %{"path" => path}, state) when is_binary(path), do: keep_agent_file(state, path)
-  defp run("ui_keep_file", _arguments, state), do: {{:error, "invalid_params", "ui_keep_file takes a path"}, state}
+  defp run("ui_keep_file", _arguments, state), do: {{:error, "invalid_params", "{{tool:ui_keep_file}} takes a path"}, state}
 
   defp run("ui_logs", _arguments, state) do
     on_current(state, "ui_logs", [], fn entry, state ->
@@ -691,7 +714,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     on_current(state, "ui_measure", [], fn entry, state -> measure(state, entry, handles, []) end)
   end
 
-  defp run("ui_measure", _arguments, state), do: {{:error, "invalid_params", "ui_measure takes handles: one or more element handles"}, state}
+  defp run("ui_measure", _arguments, state), do: {{:error, "invalid_params", "{{tool:ui_measure}} takes handles: one or more element handles"}, state}
 
   defp run("ui_write_workspace_file", arguments, state), do: write_workspace_file(state, arguments)
 
@@ -710,7 +733,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_upload", _arguments, state),
-    do: {{:error, "invalid_params", "ui_upload takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
+    do: {{:error, "invalid_params", "{{tool:ui_upload}} takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
 
   # What the agent drives, and with what: told once, as the app starts.
   defp driven(%{product: product, adapter: adapter}) do
@@ -742,8 +765,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     problem =
       cond do
-        unknown != [] -> "#{tool} takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
-        named == [] -> "#{tool} was not told which element."
+        unknown != [] -> "#{ToolNames.marker_or_given(tool)} takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
+        named == [] -> "#{ToolNames.marker_or_given(tool)} was not told which element."
         arguments["state"] not in [nil | @element_states] -> "`state` is #{Jason.encode!(arguments["state"])}, not one of #{Enum.join(@element_states, ", ")}."
         true -> nil
       end
@@ -758,16 +781,16 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     problem =
       case {Map.keys(arguments) -- ["target" | List.flatten(@scroll_ways)], ways} do
-        {[_ | _] = unknown, _ways} -> "ui_scroll takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
-        {[], []} -> "ui_scroll was not told how far to scroll."
-        {[], [_one, _other | _more]} -> "ui_scroll takes one way to scroll a call, and was given #{length(ways)}."
+        {[_ | _] = unknown, _ways} -> "{{tool:ui_scroll}} takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
+        {[], []} -> "{{tool:ui_scroll}} was not told how far to scroll."
+        {[], [_one, _other | _more]} -> "{{tool:ui_scroll}} takes one way to scroll a call, and was given #{length(ways)}."
         {[], [way]} -> scroll_way_problem(way, arguments)
       end
 
     if problem, do: "#{problem} #{@scroll_usage}"
   end
 
-  defp scroll_way_problem(["reveal"], %{"target" => _target}), do: "ui_scroll takes no `target` with `reveal`: the element is the handle to show."
+  defp scroll_way_problem(["reveal"], %{"target" => _target}), do: "{{tool:ui_scroll}} takes no `target` with `reveal`: the element is the handle to show."
   defp scroll_way_problem(["reveal"], _arguments), do: nil
   defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
   defp scroll_way_problem(_way, %{"target" => _target}), do: nil
@@ -795,7 +818,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     # A build installed over it has its own words (`start_session/4`).
     if change == nil or state.sessions[name] == nil or name in state.installed,
       do: :ok,
-      else: {:error, "app_running", "#{name} is running with #{change} since its launch: stop it with ui_stop_app, then start it"}
+      else: {:error, "app_running", "#{name} is running with #{change} since its launch: stop it with {{tool:ui_stop_app}}, then start it"}
   end
 
   defp altered(state, name, change), do: %{state | altered: Map.put(state.altered, name, change)}
@@ -839,7 +862,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp refused_opening(product, arguments, problems) do
     sizes = if WindowSizes.window?(product) and problems != [@appearance_missing], do: [WindowSizes.choices(product)], else: []
     settings = if @appearance_missing in problems, do: ["Its launch settings: #{product |> LaunchSettings.describe() |> Enum.join("; ")}."], else: []
-    Enum.join(problems ++ ["Nothing was started."] ++ sizes ++ settings ++ ["For example ui_start_app #{Jason.encode!(opening_example(product, arguments))}."], " ")
+    Enum.join(problems ++ ["Nothing was started."] ++ sizes ++ settings ++ ["For example {{tool:ui_start_app}} #{Jason.encode!(opening_example(product, arguments))}."], " ")
   end
 
   # The call as it was made, with what it lacked or had wrong.
@@ -925,7 +948,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp sized_unless_stopped(failed, _entry), do: failed
 
   defp crashed_after_install(build, entry, status) do
-    "#{build} is installed, and #{entry.product.name} is not running: #{status["detail"]}. ui_app_status gives its crash reports, ui_relaunch starts it."
+    "#{build} is installed, and #{entry.product.name} is not running: #{status["detail"]}. {{tool:ui_app_status}} gives its crash reports, {{tool:ui_relaunch}} starts it."
   end
 
   defp after_install({{:error, code, detail}, state}, build), do: {{:error, code, "#{build} is installed, and then: #{detail}"}, state}
@@ -1063,7 +1086,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with :ok <-
            if(product.name in state.installed,
-             do: {:error, "app_running", "#{product.name} runs a build installed over the one it starts from, and #{why}: stop it with ui_stop_app, then start it"},
+             do: {:error, "app_running", "#{product.name} runs a build installed over the one it starts from, and #{why}: stop it with {{tool:ui_stop_app}}, then start it"},
              else: :ok
            ),
          {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace),
@@ -1200,16 +1223,16 @@ defmodule SymphonyElixir.Runner.UiTools do
     do: {{:error, "adapter_fault", "the picture of #{entry.product.name}'s window could not be read: #{inspect(reason)}"}, state}
 
   defp locator_usage(tool) do
-    "#{tool} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
+    "#{ToolNames.marker_or_given(tool)} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
       ", and `within`, a handle, to search inside one element" <> usage_of(tool)
   end
 
-  defp usage_of("ui_find"), do: ~s|. For example ui_find {"test_id":"save"}, or ui_find {"role":"button","name":"Save"}.|
+  defp usage_of("ui_find"), do: ~s|. For example {{tool:ui_find}} {"test_id":"save"}, or {{tool:ui_find}} {"role":"button","name":"Save"}.|
 
   defp usage_of("ui_wait_for") do
     "; with it, `state` (#{Enum.join(@element_states, ", ")}; visible by default) or `absent`: true for an element to be gone, and `timeout_ms`, at most #{@wait_max_ms}. " <>
       "It waits for an element, never for a time to pass. " <>
-      ~s|For example ui_wait_for {"test_id":"save","state":"enabled"}, or ui_wait_for {"text":"Loading","absent":true,"timeout_ms":20000}.|
+      ~s|For example {{tool:ui_wait_for}} {"test_id":"save","state":"enabled"}, or {{tool:ui_wait_for}} {"text":"Loading","absent":true,"timeout_ms":20000}.|
   end
 
   defp wait_for_element(arguments, state) do
@@ -1298,7 +1321,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp no_session(state), do: {{:error, "no_session", "No app is started in this pass: call ui_start_app first."}, state}
+  defp no_session(state), do: {{:error, "no_session", "No app is started in this pass: call {{tool:ui_start_app}} first."}, state}
 
   # A product with a fault answers it; a declared gap is answered without calling the adapter.
   defp on_session(state, entry, tool, variants, action) do
@@ -1402,7 +1425,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A catalog is never a pass's subject: its components open through the app that shows them.
   defp subject(%{kind: :catalog, name: name}),
-    do: {:error, "invalid_params", "#{name} is a catalog, never a QA pass's subject: start the app, then open its components with ui_open {component, state}."}
+    do: {:error, "invalid_params", "#{name} is a catalog, never a QA pass's subject: start the app, then open its components with {{tool:ui_open}} {component, state}."}
 
   defp subject(product), do: {:ok, product}
 
@@ -1441,10 +1464,10 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     cond do
       entry && product.name in state.installed ->
-        {:halt, {:error, "app_running", "#{product.name} is running a build installed over the one it starts from: stop it with ui_stop_app, then start it"}, state}
+        {:halt, {:error, "app_running", "#{product.name} is running a build installed over the one it starts from: stop it with {{tool:ui_stop_app}}, then start it"}, state}
 
       entry && launched? && state.launched[product.name] != launched_as(state, product, picks) ->
-        {:halt, {:error, "app_running", "#{product.name} is running in other launch settings, or from another build: stop it with ui_stop_app, then start it in these"}, state}
+        {:halt, {:error, "app_running", "#{product.name} is running in other launch settings, or from another build: stop it with {{tool:ui_stop_app}}, then start it in these"}, state}
 
       entry && launched? ->
         state |> request(entry, "status", %{}) |> reused() |> continue_with(entry)
@@ -1906,7 +1929,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     example = if size, do: Map.put(example, elem(size, 0), elem(size, 1)), else: example
     sizes = if size, do: [WindowSizes.choices(product)], else: []
     nothing = if tool == "ui_open", do: "Nothing was opened.", else: "Nothing was drawn."
-    Enum.join(problems ++ [nothing] ++ sizes ++ ["For example #{tool} #{Jason.encode!(example)}."], " ")
+    Enum.join(problems ++ [nothing] ++ sizes ++ ["For example #{ToolNames.marker_or_given(tool)} #{Jason.encode!(example)}."], " ")
   end
 
   defp catalog_not_chosen(state, primary, tool, :none), do: add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{primary.product.name} declares no catalog"})
@@ -2334,7 +2357,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, %{bytes: bytes}} <- read_from(state, from, roots), do: {:ok, bytes}
   end
 
-  defp workspace_file_contents(_state, _arguments), do: {:error, "invalid_params", "ui_write_workspace_file takes content, or from: a file in the workspace"}
+  defp workspace_file_contents(_state, _arguments), do: {:error, "invalid_params", "{{tool:ui_write_workspace_file}} takes content, or from: a file in the workspace"}
 
   # Each read through `WorkspaceFile`'s checks, in the root that holds it.
   defp read_from(state, from, roots) do
@@ -2380,17 +2403,17 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   ## Tool specs
 
-  @handle %{"type" => "string", "description" => "An element handle from ui_find, ui_look or ui_read."}
+  @handle %{"type" => "string", "description" => "An element handle from {{tool:ui_find}}, {{tool:ui_look}} or {{tool:ui_read}}."}
   @point %{"type" => "object", "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}}, "required" => ["x", "y"]}
   @look_after %{
     "type" => "string",
     "enum" => UiPictureTarget.targets(),
-    "description" => "Answer the view the action left too (view: a ui_look's picture and shallow tree), and what its picture shows. " <> UiPictureTarget.guide()
+    "description" => "Answer the view the action left too (view: a {{tool:ui_look}}'s picture and shallow tree), and what its picture shows. " <> UiPictureTarget.guide()
   }
   @target %{
     "type" => "object",
     "description" =>
-      "{handle}, {point: {x, y}} in px, as elements' frames are, or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+      "{handle}, {point: {x, y}} in px, as elements' frames are, or a locator as {{tool:ui_find}} takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
@@ -2431,7 +2454,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
           "window is the size the app opens at, set before this answers; the answer's window is the size it has. There is no default: choose one the app declares, or a size. " <>
           "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
-          "an app already running takes another window or appearance as it runs; in other settings it is stopped first with ui_stop_app.",
+          "an app already running takes another window or appearance as it runs; in other settings it is stopped first with {{tool:ui_stop_app}}.",
         %{
           "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."},
           "window" => %{
@@ -2459,7 +2482,7 @@ defmodule SymphonyElixir.Runner.UiTools do
           "else with what was expected and what shows. Use it for every place the app declares; click your way only when the navigation is what you judge. " <>
           "Or open a route, URL or deep link no place covers, or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
         %{
-          "place" => %{"type" => "string", "description" => "A place's name, as the pass's prompt and ui_places list them."},
+          "place" => %{"type" => "string", "description" => "A place's name, as the pass's prompt and {{tool:ui_places}} list them."},
           "params" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}, "description" => "The place's params by name. Only with place."},
           "route" => %{"type" => "string"},
           "component" => %{"type" => "string"},
@@ -2477,7 +2500,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       )
 
   defp tool_spec("ui_places"),
-    do: spec("ui_places", "The app's named places, each with its params, and `showing`, the one open now. `ui_open` opens one by name.", %{})
+    do: spec("ui_places", "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name.", %{})
 
   defp tool_spec("ui_look"),
     do:
@@ -2488,7 +2511,7 @@ defmodule SymphonyElixir.Runner.UiTools do
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
-          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within. With the target window, the window that holds it."},
+          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as {{tool:ui_find}}'s within. With the target window, the window that holds it."},
           "crop" => @frame,
           "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
           "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
@@ -2633,7 +2656,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_install",
-        "Install one of the product's builds (app.builds), built in the sandbox once per tree. feed: another build, an update feed, served to the installed app's own updater from then on (see ui_update_feed).",
+        "Install one of the product's builds (app.builds), built in the sandbox once per tree. feed: another build, an update feed, served to the installed app's own updater from then on (see {{tool:ui_update_feed}}).",
         %{"build" => %{"type" => "string"}, "feed" => %{"type" => "string"}},
         ["build"]
       )
@@ -2642,7 +2665,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_update_feed",
-        "The update feed ui_install serves: its mode (publish: the update is the latest release; none: the installed release is, so the app is up to date; forbidden: the latest release answers 403, a rate limit), switched when mode is given, its URL and the last 200 requests it answered.",
+        "The update feed {{tool:ui_install}} serves: its mode (publish: the update is the latest release; none: the installed release is, so the app is up to date; forbidden: the latest release answers 403, a rate limit), switched when mode is given, its URL and the last 200 requests it answered.",
         %{"mode" => %{"type" => "string", "enum" => ["publish", "none", "forbidden"]}}
       )
 
@@ -2703,7 +2726,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_device"),
     do:
-      spec("ui_device", "Rotation and font scale on a mobile device; light or dark is ui_appearance.", %{
+      spec("ui_device", "Rotation and font scale on a mobile device; light or dark is {{tool:ui_appearance}}.", %{
         "rotation" => %{"type" => "string", "enum" => ["portrait", "landscape"]},
         "font_scale" => %{"type" => "number", "minimum" => 0.5, "maximum" => 3}
       })

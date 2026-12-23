@@ -94,7 +94,7 @@ search of the checkout for the check's `search` text, `qa_step` and `design_matc
 run's steps come in a fixed order: `code`, the machine checks, `plan_checks`, then `handoff`,
 which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
 `removed` check is proved or waived, so those are proved in the run's own work, before the pull
-request exists. A proof by a test counts on what Symphony saw: its own test steps or `run_tests`
+request exists. A proof by a test counts on what Symphony saw: its own test steps or the run's test tool
 ran the test's file with no test skipped. One whose proof does not hold is open again, and its
 `reopened` says why (`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `found_again`).
 `check_notes` holds the newest notes the runs wrote, which is where a run says that a check
@@ -150,7 +150,7 @@ new QA check names the client it drives (`part`) and its `platform`, or Symphony
 The services (`services`). When the plan's checks need a service to be proved (a database, a
 cache, a queue), attach it: `services` is the whole list this ticket's runs start with, each a name
 from the repository's manifest, a known name (`redis`, `postgres`) or a Docker Hub image. Every
-later run starts with them running. Your `services` tool reads them: what the manifest declares,
+later run starts with them running. Your `{{tool:services}}` tool reads them: what the manifest declares,
 what is attached, what is running. After a run that lacked a service, attach it and send the ticket
 back (`route`).
 

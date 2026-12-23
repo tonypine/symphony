@@ -15,7 +15,9 @@ defmodule SymphonyElixir.Runner.Walk do
     * An agent step is a turn of the harness (Claude Code, `SymphonyElixir.ClaudeCode.AppServer`) in
       a session whose tools the runner serves (`SymphonyElixir.Runner.Mcp`). The session id is
       reported as an `agent.event` of kind `session`, so a later run of the ticket resumes it
-      (`spec.session.resume_id`); each turn resumes the run's last session.
+      (`spec.session.resume_id`); each turn resumes the run's last session. A session Claude Code cannot
+      find to resume (`{:resume_not_found, info}`: saved work restored on another host) gives way, once,
+      to a new session on the same workspace, reported as an `agent.event` of kind `session_not_resumed`.
     * The agent's shell refuses the repository's test commands, which its `run_tests` runs
       (`SymphonyElixir.Runner.TestCommandWrappers`); each refusal is reported as an `agent.event` of
       kind `test_command_refused` whose text is the command.
@@ -78,6 +80,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
+  alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UsageLimit
   alias SymphonyElixir.Workspace
 
@@ -444,6 +447,8 @@ defmodule SymphonyElixir.Runner.Walk do
       manifest: nil,
       host: MachinePlatform.current(),
       sink: RemoteSink,
+      # The id of the agent's harness, which spells Symphony's tools in what a machine step tells it to do next.
+      harness_id: Mcp.agent_harness(spec),
       ticket_context: TicketContext.decode(spec["context"]),
       command_runner: &run_command.(&1, workspace, &2, &3),
       answer_dir: ReportBuffer.directory(report_buffer),
@@ -505,14 +510,18 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp prompt(%{"kind" => "qa", "prompt" => prompt}, evidence_folder) when is_binary(prompt), do: QaEvidence.fill_prompt(prompt, evidence_folder)
+  # A QA pass's prompt names its evidence folder and its tools by markers: the folder, and each tool
+  # as the run's harness calls it.
+  defp prompt(%{"kind" => "qa", "prompt" => prompt} = spec, evidence_folder) when is_binary(prompt),
+    do: prompt |> QaEvidence.fill_prompt(evidence_folder) |> ToolNames.fill_markers(Mcp.agent_harness(spec))
+
   defp prompt(spec, _evidence_folder), do: spec["prompt"] || ""
 
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. The walker is
   # told of them, and closes them, every app they started stopped, before the walk reports its end
   # (`close_passes/1`).
-  defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, walker: walker} = context) do
+  defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, service_env: service_env, walker: walker} = context) do
     context = Map.put(context, :heavy_asker, heavy_asker(context, hold_turn_clock(self(), context.run_id)))
 
     {:ok, ui_sessions} =
@@ -530,6 +539,7 @@ defmodule SymphonyElixir.Runner.Walk do
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
             services_fault: services_fault,
+            service_env: service_env,
             heavy_asker: context.heavy_asker
           ] ++ pass_end(context)
       )
@@ -542,14 +552,17 @@ defmodule SymphonyElixir.Runner.Walk do
   # The services of the products a QA run's passes drive and of what they connect to (all of the
   # manifest's when the spec names no pass), and the ones attached to the ticket's runs, are started before
   # the walk; a code run with none attached starts with none. Either way the run's list of
-  # services is its own, never an earlier run's.
+  # services is its own, never an earlier run's. The connection variables of the ones that started
+  # (none on a fault) go to a QA run's UI sessions, so every command of a product's app gets them.
   defp start_services(context) do
     declared = if context.kind == "qa", do: AppServices.needed(context.manifest, QaSteps.subjects(QaSteps.passes(context.spec))), else: []
     attached = Enum.reject(RunServices.attached(context.spec), fn service -> Enum.any?(declared, &(&1.name == service.name)) end)
     started = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
     fault = start_app_services(context, Enum.map(started, & &1.service))
-    RunServices.provisioned(if(fault, do: [], else: started), context.run_services)
-    Map.put(context, :services_fault, fault)
+    running = if(fault, do: [], else: started)
+    RunServices.provisioned(running, context.run_services)
+    service_env = Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
+    Map.merge(context, %{services_fault: fault, service_env: service_env})
   end
 
   # Tells the walker a service was asked of the host, so the run's end removes what started.
@@ -953,32 +966,57 @@ defmodule SymphonyElixir.Runner.Walk do
 
     prompt =
       PromptBuilder.open_message(
-        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes),
+        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes, agent_harness(context)),
         steered(context) <> correction_section(step, corrections)
       )
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       context = took_corrections(context, corrections, from_spec)
-      on_message = &on_message(&1, owner, context)
-      # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
-      turn_options = [
-        on_message: on_message,
-        resume_session_id: context.session_id,
-        run_id: context.run_id,
-        settings: session_options[:settings]
-      ]
 
-      issue = %{id: context.issue_id, identifier: context.identifier}
+      case turn_in(session, prompt, session_options, corrections, context) do
+        {:error, {:resume_not_found, info}} when is_binary(context.session_id) ->
+          report_agent_event("session_not_resumed", not_resumed_text(context.session_id, info), context)
+          new_session_turn(prompt, session_options, corrections, %{context | session_id: nil})
 
-      try do
-        # A turn told an answer was taken back pauses its step on that question, as on one it asked.
-        with {:ok, _turn} <- harness.run_turn(session, prompt, issue, turn_options),
-             do: {:ok, %{context | session_id: last_session_id(context.session_id)}, Enum.uniq(asked_questions([]) ++ PhaseSteps.taken_back_questions(corrections))}
-      after
-        harness.stop_session(session)
-        record_refused_test_commands(context)
+        result ->
+          result
       end
     end
+  end
+
+  # The session to resume is not on this host (saved work restored on another one): the turn runs
+  # once more in a new session on the same workspace, with the same prompt. Its failure is the turn's.
+  defp new_session_turn(prompt, session_options, corrections, context) do
+    with {:ok, session} <- context.harness.start_session(context.workspace, session_options),
+         do: turn_in(session, prompt, session_options, corrections, context)
+  end
+
+  defp turn_in(session, prompt, session_options, corrections, context) do
+    owner = self()
+    on_message = &on_message(&1, owner, context)
+    # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
+    turn_options = [
+      on_message: on_message,
+      resume_session_id: context.session_id,
+      run_id: context.run_id,
+      settings: session_options[:settings]
+    ]
+
+    issue = %{id: context.issue_id, identifier: context.identifier}
+
+    try do
+      # A turn told an answer was taken back pauses its step on that question, as on one it asked.
+      with {:ok, _turn} <- context.harness.run_turn(session, prompt, issue, turn_options),
+           do: {:ok, %{context | session_id: last_session_id(context.session_id)}, Enum.uniq(asked_questions([]) ++ PhaseSteps.taken_back_questions(corrections))}
+    after
+      context.harness.stop_session(session)
+      record_refused_test_commands(context)
+    end
+  end
+
+  defp not_resumed_text(session_id, info) do
+    message = if is_map(info) and is_binary(info[:message]), do: " (#{info.message})", else: ""
+    "Started a new session: saved session #{session_id} could not be resumed#{message}."
   end
 
   # An agent that has `run_tests` runs no test in its shell: the repository's test commands are
@@ -986,7 +1024,7 @@ defmodule SymphonyElixir.Runner.Walk do
   defp with_test_command_wrappers(session_options, context) do
     commands = if session_options[:tool_scope] == nil, do: test_commands(context.manifest), else: []
 
-    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands, context.workspace) do
+    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands, context.workspace, agent_harness(context)) do
       env = TestCommandWrappers.session_env(test_command_wrappers(context), System.get_env("PATH", ""))
       Keyword.update(session_options, :extra_env, env, &Map.merge(&1, env))
     else
@@ -1057,7 +1095,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # The protected paths a person's decision lets this ticket change (`SymphonyElixir.PathUnlock`), as
   # a run on the Mac's prompt names them.
   defp unlocked_words(context) do
-    case PathUnlock.prompt_section(context.path_unlocks) do
+    case PathUnlock.prompt_section(context.path_unlocks, agent_harness(context)) do
       nil -> ""
       section -> "\n\n" <> section
     end
@@ -1075,7 +1113,16 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # What Symphony already knows of the workspace, so the agent never probes for it.
   defp known_facts(context),
-    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request], context.ticket_context[:pull_request_owed] == true)
+    do:
+      KnownFacts.section(
+        context.spec,
+        Prepare.toolchain(context.spec["manifest"]),
+        context.ticket_context[:pull_request],
+        context.ticket_context[:pull_request_owed] == true,
+        agent_harness(context)
+      )
+
+  defp agent_harness(context), do: context.harness_id
 
   # The steers that came since the last agent turn open this one's prompt.
   defp steered(context) do

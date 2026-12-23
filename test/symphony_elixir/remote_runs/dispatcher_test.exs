@@ -293,6 +293,43 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("") == nil
     end
 
+    test "a run that saves a sandbox's work takes a place like any run: with none free it is held, and nothing is sent or recorded" do
+      # Three idle sandboxes on a VM that takes two runs at once, and counts its places by the runs that are going.
+      host_id = host!("linux", 2, 0, %{}, sandboxes: ["web-issue-2", "web-issue-3", "web-issue-4"], places_by_runs: true)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ticket = fn n -> %{@ticket | issue_id: "issue-#{n}", identifier: "SY-#{n}"} end
+
+      # The host takes two at once: the first two saves go, each in its ticket's own sandbox.
+      assert Dispatcher.save_work(ticket.(2), host_id, run_id: "issue-2-save-1") == {:ok, "issue-2-save-1"}
+      assert Dispatcher.save_work(ticket.(3), host_id, run_id: "issue-3-save-1") == {:ok, "issue-3-save-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "issue-2-save-1"}}
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "issue-3-save-1"}}
+
+      assert Dispatcher.save_work(ticket.(4), host_id, run_id: "issue-4-save-1") == {:held, :no_free_slot}
+      assert RunStore.get_run_spec("issue-4-save-1") == nil
+      assert TicketEvents.query("issue-4", types: ["work.save_asked"]) == []
+      refute_received {CommandStream, :command, _command}
+
+      # One of them ended: its place is free for the third.
+      :ok = Dispatcher.finish("issue-2-save-1")
+      assert Dispatcher.save_work(ticket.(4), host_id, run_id: "issue-4-save-1") == {:ok, "issue-4-save-1"}
+
+      # A host Symphony can't read, or does not have, has no place to give.
+      unread = fn -> Dispatcher.save_work(ticket.(2), host_id, run_id: "issue-2-save-2") end
+      assert run_store_table_unreadable(:symphony_infrastructure_hosts, unread) == {:held, :no_free_slot}
+      assert Dispatcher.save_work(ticket.(2), "hst_gone", run_id: "issue-2-save-2") == {:held, :no_free_slot}
+
+      # What else leaves a host no place holds it too, by the host's name: places kept for GitHub jobs, and low memory.
+      kept = host!("linux", 2, 0, %{}, sandboxes: ["web-issue-2", "web-issue-3"], places_by_runs: true)
+      {:ok, %{name: name}} = Infrastructure.change_host_limits(kept, %{"places" => 2, "tickets" => 2, "github_jobs" => 1, "kept_for_github" => 1})
+      assert Dispatcher.save_work(ticket.(2), kept, run_id: "issue-2-save-3") == {:ok, "issue-2-save-3"}
+      assert Dispatcher.save_work(ticket.(3), kept, run_id: "issue-3-save-3") == {:held, {:kept_for_github, name}}
+
+      low = host!("linux", 2, 0, %{}, sandboxes: ["web-issue-2"], places_by_runs: true, memory_available_mb: 1000)
+      {:ok, %{name: name}} = Infrastructure.change_host_limits(low, %{"places" => 2, "tickets" => 2, "heavy_steps" => 1, "place_reserve_mb" => 2048, "free_memory_floor_mb" => 0})
+      assert Dispatcher.save_work(ticket.(2), low, run_id: "issue-2-save-4") == {:held, {:low_memory, name, 1000, 2048}}
+    end
+
     test "starts the run from its base branch as origin has it now: the dispatch fetches it first", %{root: root, clone: clone} do
       seed = Path.join(root, "seed")
       File.write!(Path.join(seed, "README.md"), "moved\n")
@@ -1016,7 +1053,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert rev_parse!(clone, "refs/heads/auto/SY-1") == updated
     end
 
-    test "a ticket's branch the clone holds apart from GitHub's, or that a person's worktree has checked out, stays as it is",
+    test "a ticket's branch Symphony's own clone holds apart from GitHub's moves to GitHub's; one a person's worktree has checked out stays, recorded",
          %{root: root, clone: clone} do
       host_id = host!("linux", 3, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
@@ -1026,9 +1063,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       git!(clone, ["update-ref", "-d", "refs/heads/auto/SY-1"])
       apart = ticket_branch!(root, clone, "auto/SY-1", &File.write!(Path.join(&1, "more.txt"), "more\n"))
 
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert rev_parse!(clone, "refs/heads/auto/SY-1") == apart
       refute apart == on_github
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == on_github
+      assert [%{run_id: "run-1", payload: %{text: moved}}] = TicketEvents.query(@issue_id, types: ["note"], limit: :all)
+      assert moved =~ "from #{apart} to GitHub's head #{on_github}"
 
       # A person's worktree outside the workspace root has the branch, which GitHub moved on.
       git!(clone, ["update-ref", "refs/heads/auto/SY-1", on_github])
@@ -1039,6 +1078,9 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
       assert rev_parse!(clone, "refs/heads/auto/SY-1") == on_github
       assert git_output!(persons, ["branch", "--show-current"]) == "auto/SY-1"
+      assert [_moved, %{run_id: "run-2", payload: %{text: kept}}] = TicketEvents.query(@issue_id, types: ["note"], limit: :all)
+      # Git names the folder by its real path (macOS's temp folder is a link).
+      assert kept =~ "a person's worktree has it checked out (#{git_output!(persons, ["rev-parse", "--show-toplevel"])})"
     end
 
     test "no address a host can reach Symphony at is an error" do
@@ -1048,7 +1090,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
   end
 
-  describe "stop, cancel and finish" do
+  describe "stop, removal and finish" do
     setup do
       host_id = host!("linux", 1, 0)
       {:ok, "run-1"} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
@@ -1064,14 +1106,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert is_binary(RunStore.get_run_token_digest("run-1"))
     end
 
-    test "cancel sends stop then remove, revokes the token, frees the slot and serves no more secrets", %{host_id: host_id} do
+    test "a run's sandbox removal sends stop then remove, revokes the token, frees the slot and serves no more secrets", %{host_id: host_id} do
       other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
       {:ok, _secret_id} = Infrastructure.put_secret("application_secret", "web/DATABASE_URL", "test-database-url")
       :ok = RunStore.put_run_reports("run-1", %{applied_through: 1, repo_key: "web", issue_id: @issue_id})
       assert Placement.pick(other, :linux) == {:error, :no_free_slot}
       assert {:ok, "test-database-url"} = Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL")
 
-      assert Dispatcher.cancel("run-1") == :ok
+      run = %{run_id: "run-1", host_id: host_id}
+      assert Dispatcher.remove_run_sandbox(%{repo_key: "web", issue_id: @issue_id}, run, reason: :start_over) == :ok
 
       assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1", id: stop_id}}
       assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1", id: remove_id}}
@@ -1081,7 +1124,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_reports("run-1") == nil
       assert Placement.pick(other, :linux) == {:ok, host_id}
       assert Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL") == {:error, :not_found}
-      assert [%{payload: %{run_id: "run-1", host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id, reason: "start_over"}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
       assert Placement.sandbox(@issue_id) == nil
     end
 
@@ -1154,7 +1197,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
       {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
 
-      assert {:error, _reason} = Dispatcher.cancel("run-1")
+      run = %{run_id: "run-1", host_id: host_id}
+      assert {:error, _reason} = Dispatcher.remove_run_sandbox(%{repo_key: "web", issue_id: @issue_id}, run)
 
       {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
       assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
@@ -1184,7 +1228,6 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       :ok = Dispatcher.finish("run-1")
 
       assert Dispatcher.stop("run-1") == {:error, :unknown_run}
-      assert Dispatcher.cancel("run-1") == {:error, :unknown_run}
     end
   end
 
@@ -1512,13 +1555,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       unprovable = %{unselected: [], dev_server_ruled_out: nil}
       qa = %{head: base_commit, pr_url: "https://github.com/acme/web/pull/1", playbooks: ["web"], environments: nil, checks: [], unprovable: unprovable}
-      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: "Verify it.\n") == {:ok, "run-qa"}
+      prompt = "Verify it with `{{tool:ui_look}}`, keeping {{evidence_folder}}.\n"
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: prompt) == {:ok, "run-qa"}
 
       spec = RunStore.get_run_spec("run-qa")
       assert %{host_id: ^host_id, kind: "qa", qa: ^qa, image: "ghcr.io/tonypine/symphony-run:" <> _tree} = spec
       assert [%{name: "web-playwright"}] = spec.adapters
-      assert "Verify it.\n\n## The products this pass drives" <> products = spec.prompt
+      # The pass's prompt leaves with each tool named as the run's agent calls it (the runner's harness,
+      # when the run names none); only the evidence folder stays a marker, which the runner fills.
+      assert "Verify it with `mcp__symphony__ui_look`, keeping {{evidence_folder}}.\n\n## The products this pass drives" <> products = spec.prompt
       assert products =~ "driven by `web-playwright`"
+      refute spec.prompt =~ "{{tool"
+
+      for_codex = [run_id: "run-qa-codex", qa: qa, branch: "qa/SY-1", prompt: prompt, agent: %{harness: "codex"}]
+      assert Dispatcher.dispatch(@ticket, :qa, for_codex) == {:ok, "run-qa-codex"}
+      assert "Verify it with `ui_look`, keeping {{evidence_folder}}." <> _products = RunStore.get_run_spec("run-qa-codex").prompt
       assert [%{id: "qa_pass", mode: "delegated"}] = spec.steps
       assert rev_parse!(clone, "refs/heads/qa/SY-1") == base_commit
     end
@@ -1665,6 +1716,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     }
 
     capacity = if sandboxes = Keyword.get(facts, :sandboxes), do: Map.put(capacity, :sandboxes, sandboxes), else: capacity
+    capacity = if Keyword.get(facts, :places_by_runs), do: Map.put(capacity, :places_by_runs, true), else: capacity
+    capacity = if available = Keyword.get(facts, :memory_available_mb), do: Map.put(capacity, :memory_available_mb, available), else: capacity
 
     report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: Keyword.get(facts, :agent_started_at)}
     # What is on the VM besides sandboxes, which its replace reads.

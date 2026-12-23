@@ -12,7 +12,8 @@ defmodule SymphonyElixir.Harnesses.EventStream do
       model message (`:message_id`) counts once per message, as Claude repeats a message's usage
       on the line of each of its content blocks;
     * `{:turn_completed, result}` and `{:turn_failed, reason}`, which end the turn, as do
-      `{:usage_limited, info}`, `{:api_unreachable, info}` and `{:rate_limited, info, reason}`;
+      `{:usage_limited, info}`, `{:api_unreachable, info}`, `{:rate_limited, info, reason}` and
+      `{:resume_not_found, info}` (the session the turn was to resume is not on this host);
     * `{:usage_window, message, window}` and `{:rate_limit_info, info}`, each also sent on as a
       `{:usage_reading, reading}` when it is a reading of a usage window
       (`SymphonyElixir.UsageReadings`);
@@ -95,6 +96,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
       issue: Keyword.get(opts, :issue),
       usage_limited: nil,
       api_unreachable: nil,
+      resume_not_found: nil,
       provider: Keyword.get(opts, :provider, "anthropic"),
       usage_windows: %{},
       label: Keyword.get(opts, :label, "Agent")
@@ -287,7 +289,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   defp note_continuation(loop_state, _event), do: loop_state
 
-  @terminal_events [:turn_completed, :turn_failed, :usage_limited, :api_unreachable, :rate_limited]
+  @terminal_events [:turn_completed, :turn_failed, :usage_limited, :api_unreachable, :rate_limited, :resume_not_found]
 
   defp terminal_event?({:multi, events}) when is_list(events), do: Enum.any?(events, &terminal_event?/1)
   defp terminal_event?(event), do: is_tuple(event) and tuple_size(event) > 0 and elem(event, 0) in @terminal_events
@@ -454,6 +456,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   defp finalize_read_result(%{usage_limited: %{} = info}), do: {:error, {:usage_limited, info}}
   defp finalize_read_result(%{api_unreachable: %{} = info}), do: {:error, {:model_api_unreachable, info}}
+  defp finalize_read_result(%{resume_not_found: %{} = info}), do: {:error, {:resume_not_found, info}}
 
   defp finalize_read_result(%{turn_failed: reason}) when is_binary(reason) do
     {:error, {:turn_failed, reason}}
@@ -474,6 +477,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
      |> Map.delete(:issue)
      |> Map.delete(:usage_limited)
      |> Map.delete(:api_unreachable)
+     |> Map.delete(:resume_not_found)
      |> Map.delete(:provider)
      |> Map.delete(:usage_windows)
      |> Map.delete(:label)
@@ -532,6 +536,9 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     do: {0, nil}
 
   defp apply_command_tracking_event({:api_unreachable, _info}, _active_tool_uses, _command_deadline, _timeout_ms, _now),
+    do: {0, nil}
+
+  defp apply_command_tracking_event({:resume_not_found, _info}, _active_tool_uses, _command_deadline, _timeout_ms, _now),
     do: {0, nil}
 
   defp apply_command_tracking_event(
@@ -625,6 +632,12 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     reason = if Map.get(info, :cause) == :sign_in, do: "the agent could not sign in (#{info.error})", else: "model API unreachable (#{info.error})"
     on_message.({:turn_failed, reason})
     %{acc | api_unreachable: info, turn_failed: reason}
+  end
+
+  defp apply_event({:resume_not_found, info}, on_message, acc) do
+    reason = "the session to resume was not found (#{info.message})"
+    on_message.({:turn_failed, reason})
+    %{acc | resume_not_found: info, turn_failed: reason}
   end
 
   # Each window the run reports is also one usage reading for the history

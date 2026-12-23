@@ -183,7 +183,7 @@ defmodule SymphonyElixir.CheckProof do
     do:
       {"skipped",
        "skipped: #{run.by} that ran `#{file}` skipped #{run.skipped} test(s), and a skipped test proves nothing. " <>
-         "Give the tests what they need, or run `#{file}` alone with `run_tests` when the skipped tests are another file's."}
+         "Give the tests what they need, or run `#{file}` alone with your tool that runs tests when the skipped tests are another file's."}
 
   # Whether the test a proof names (`<file>: <name>`, `<file>:<line>`) is one a run left out: that
   # test, or any of a file it left out whole.
@@ -198,16 +198,17 @@ defmodule SymphonyElixir.CheckProof do
   end
 
   defp no_result(file, run),
-    do: "never ran: #{run.by}, the last to take `#{file}`, got no result for it (its command timed out, did not start, or ended before it is known to have reached it). Run it with `run_tests`."
+    do:
+      "never ran: #{run.by}, the last to take `#{file}`, got no result for it (its command timed out, did not start, or ended before it is known to have reached it). Run it with your tool that runs tests."
 
-  defp never_ran(file, nil), do: "never ran: no test step of Symphony and no `run_tests` call ran `#{file}`. Run it with `run_tests`."
+  defp never_ran(file, nil), do: "never ran: no test step of Symphony and no test run of an agent's ran `#{file}`. Run it with your tool that runs tests."
   defp never_ran(file, reason), do: "never ran: #{reason}, so Symphony ran no test of `#{file}`."
 
   # A test run Symphony saw: the files it was given, the ones that failed and how many tests it
   # skipped. A machine step's is only Symphony's to record; `tests.ran` is the `run_tests` tool's.
   defp test_run(%{type: "tests.ran", payload: payload}) do
     case field(payload, :files) do
-      [_ | _] = files -> [run("the `run_tests` call", files, payload, :skipped)]
+      [_ | _] = files -> [run("the agent's test run", files, payload, :skipped)]
       _none -> []
     end
   end

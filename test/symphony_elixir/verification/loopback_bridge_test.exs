@@ -66,6 +66,17 @@ defmodule SymphonyElixir.Verification.LoopbackBridgeTest do
     assert {:error, :eaddrinuse} = LoopbackBridge.start_link(port: port, socket: socket, listen: listen)
   end
 
+  test "keeps a burst of connections waiting until it can accept them", %{socket: socket, port: port} do
+    accept = fn _listen -> Process.sleep(:infinity) end
+    {:ok, pid} = LoopbackBridge.start_link(port: port, socket: socket, accept: accept)
+
+    for _connection <- 1..64 do
+      assert {:ok, _client} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 1_000)
+    end
+
+    LoopbackBridge.stop(pid)
+  end
+
   test "goes down when it can't accept, so its dev server stops", %{socket: socket, port: port} do
     Process.flag(:trap_exit, true)
 

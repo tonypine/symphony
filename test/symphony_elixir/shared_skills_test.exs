@@ -35,6 +35,21 @@ defmodule SymphonyElixir.SharedSkillsTest do
     assert pull =~ "`github_sync_base` tool"
   end
 
+  test "a skill names a tool as the harness its tree is for calls it" do
+    pull? = &String.ends_with?(elem(&1, 0), "/pull/SKILL.md")
+    {_path, for_codex} = "/tmp/codex-home" |> SharedSkills.codex_home_files() |> Enum.find(pull?)
+    {_path, for_claude} = "/tmp/plugin" |> SharedSkills.claude_plugin_files() |> Enum.find(pull?)
+
+    assert for_claude =~ "sync with the `mcp__symphony__github_sync_base` tool"
+    assert for_codex =~ "sync with the `github_sync_base` tool"
+    refute for_codex =~ "mcp__"
+
+    # No marker is left for an agent to read, in any skill of either tree.
+    for {_path, contents} <- SharedSkills.codex_home_files("/tmp/codex-home") ++ SharedSkills.claude_plugin_files("/tmp/plugin") do
+      refute contents =~ "{{tool"
+    end
+  end
+
   test "the linear guide stays in the repository and reaches no agent session" do
     root = Path.expand("../..", __DIR__)
 

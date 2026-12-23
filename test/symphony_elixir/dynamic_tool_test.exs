@@ -92,7 +92,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message, "valid_shape" => shape}} = Jason.decode!(response["output"])
 
       assert message ==
-               "Symphony could not read the verdict, and recorded none of it: `verdict` must be one of approve, request_changes or block. Fix it and call review_verdict again."
+               "Symphony could not read the verdict, and recorded none of it: `verdict` must be one of approve, request_changes or block. Fix it and call {{tool:review_verdict}} again."
 
       assert shape == Jason.decode!(Jason.encode!(SymphonyElixir.ReviewAgent.Verdict.tool_spec()["inputSchema"]))
       refute_received {:review_verdict, _result}
@@ -161,7 +161,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         response = DynamicTool.execute("qa_verdict", %{"verdict" => "pass"}, opts)
 
         assert %{"error" => %{"code" => "tool_scope_rejected", "tool" => "qa_verdict", "message" => message}} = Jason.decode!(response["output"])
-        assert message == "qa_verdict records the QA agent's verdict; only a QA session may call it."
+        assert message == "{{tool:qa_verdict}} records the QA agent's verdict; only a QA session may call it."
       end
 
       refute_received {:qa_verdict, _result}
@@ -181,7 +181,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       refute response["success"]
       assert %{"error" => %{"code" => "invalid_qa_verdict", "message" => message, "valid_shape" => shape}} = Jason.decode!(response["output"])
-      assert message == "Symphony could not read the verdict, and recorded none of it: a fail needs at least one finding or failing step. Fix it and call qa_verdict again."
+      assert message == "Symphony could not read the verdict, and recorded none of it: a fail needs at least one finding or failing step. Fix it and call {{tool:qa_verdict}} again."
       assert shape == Jason.decode!(Jason.encode!(SymphonyElixir.QaAgent.Verdict.tool_spec()["inputSchema"]))
       refute_received {:qa_verdict, _result}
 
@@ -773,7 +773,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         )
 
       assert %{"error" => %{"code" => "tool_scope_rejected", "scope" => "qa", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "Report findings in your qa_verdict call instead."
+      assert message =~ "Report findings in your {{tool:qa_verdict}} call instead."
     end
 
     # The ticket's record would tell the reviewer of a plan's draft about the rounds before.
@@ -795,7 +795,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("ticket_events", %{}, issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace)
       assert %{"error" => %{"scope" => "plan_trace", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "ticket_events is not available to it"
+      assert message =~ "{{tool:ticket_events}} is not available to it"
     end
 
     test "no scope lists a qa driver tool: QA runs on a host, through the ui_* tools" do
@@ -952,7 +952,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       :ok = RunStore.add_dependency("issue-3", "issue-current", :done)
 
       for {args, code, words} <- [
-            {%{"blocked_by" => []}, "invalid_add_blocked_by", "linear_add_blocked_by requires"},
+            {%{"blocked_by" => []}, "invalid_add_blocked_by", "{{tool:linear_add_blocked_by}} requires"},
             {%{"blocked_by" => ["TP-404"]}, "blocked_by_not_found", "could not find TP-404 among the tickets Symphony tracks"},
             {%{"blocked_by" => ["TP-1"]}, "blocked_by_self", "cannot mark TP-1, the current issue, as its own blocker"},
             {%{"blocked_by" => ["TP-3"]}, "add_blocked_by_failed", "Could not store that the current issue depends on TP-3"}
@@ -1232,7 +1232,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       args = %{"proofs" => [%{"step" => 1, "test" => "ci › test/x_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
 
-      assert %{"error" => %{"code" => "invalid_walkthrough_proof", "message" => "linear_record_walkthrough_proofs: step 1: name the test only, never a check" <> _rest}} =
+      assert %{"error" => %{"code" => "invalid_walkthrough_proof", "message" => "{{tool:linear_record_walkthrough_proofs}}: step 1: name the test only, never a check" <> _rest}} =
                Jason.decode!(response["output"])
     end
   end
@@ -1495,7 +1495,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("linear_create_document", args, Keyword.put(opts, :linear_client, client.(document, {:error, :linear_down})))
       assert %{"error" => %{"code" => "document_attach_failed", "document" => ^document, "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "record its id and URL in a `note` with `ticket_record`, where later runs find it"
+      assert message =~ "record its id and URL in a `note` with `{{tool:ticket_record}}`, where later runs find it"
 
       response = DynamicTool.execute("linear_create_document", args, Keyword.put(opts, :linear_client, client.(nil, nil)))
       assert %{"error" => %{"code" => "document_not_returned"}} = Jason.decode!(response["output"])
@@ -1582,7 +1582,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("linear_request_human_action", put_in(@request, ["decision", "options"], []), opts)
 
-      assert %{"error" => %{"code" => "invalid_human_action", "message" => "linear_request_human_action: `decision.options` must list 2 to 4 options" <> _rest}} =
+      assert %{"error" => %{"code" => "invalid_human_action", "message" => "{{tool:linear_request_human_action}}: `decision.options` must list 2 to 4 options" <> _rest}} =
                Jason.decode!(response["output"])
 
       # The old runbook shape is refused outright.
@@ -1719,7 +1719,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("linear_withdraw_human_action", %{"reason" => " "}, opts)
 
-      assert %{"error" => %{"code" => "invalid_human_action_withdrawal", "message" => "linear_withdraw_human_action: `reason`" <> _rest}} =
+      assert %{"error" => %{"code" => "invalid_human_action_withdrawal", "message" => "{{tool:linear_withdraw_human_action}}: `reason`" <> _rest}} =
                Jason.decode!(response["output"])
     end
   end
@@ -2521,7 +2521,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert problem =~ "\"required\":[\"facts_hash\",\"products\",\"toolchain\"]"
       assert message =~ "changes .symphony/manifest.yml into one Symphony does not take"
       assert message =~ problem
-      assert message =~ "check the file with manifest_check"
+      assert message =~ "check the file with {{tool:manifest_check}}"
     after
       File.rm_rf(workspace)
     end
@@ -2825,7 +2825,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
              }
            } = Jason.decode!(response["output"])
 
-    assert message =~ "github_push_branch is not supported for SSH worker sessions"
+    assert message =~ "{{tool:github_push_branch}} is not supported for SSH worker sessions"
   end
 
   test "github_sync_base reports the merge result and names what it refuses" do
@@ -2867,7 +2867,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                sync.(:protected)
 
       assert message =~ "changes write-protected files itself: .agents/skills/push/SKILL.md"
-      assert message =~ "linear_request_human_action, an option whose `unlocks` names them"
+      assert message =~ "{{tool:linear_request_human_action}}, an option whose `unlocks` names them"
 
       assert {false, %{"error" => %{"code" => "git_merge_failed", "status" => 2, "output" => "local changes would be overwritten", "message" => message}}} =
                sync.(:refused)
@@ -2890,7 +2890,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert response["success"] == false
 
     assert %{"error" => %{"code" => "unsupported_for_ssh_worker", "message" => message}} = Jason.decode!(response["output"])
-    assert message =~ "github_sync_base is not supported for SSH worker sessions"
+    assert message =~ "{{tool:github_sync_base}} is not supported for SSH worker sessions"
   end
 
   test "github.fetch_origin returns a clear unsupported error for ssh workers" do
@@ -2919,7 +2919,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
              }
            } = Jason.decode!(response["output"])
 
-    assert message =~ "github_fetch_origin is not supported for SSH worker sessions"
+    assert message =~ "{{tool:github_fetch_origin}} is not supported for SSH worker sessions"
   end
 
   test "github.update_pull_request_body resolves the current branch PR server-side" do

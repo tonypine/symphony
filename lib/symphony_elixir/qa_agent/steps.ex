@@ -163,6 +163,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.QaPreCheck
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places}
   alias SymphonyElixir.Runner.{QaEvidence, SecretRedaction}
+  alias SymphonyElixir.ToolNames
   alias SymphonyElixir.Walkthrough
 
   @plan "plan"
@@ -195,7 +196,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @gallery_key {__MODULE__, :gallery}
   # What a session is told of an app no check names an appearance for.
   @no_appearance_named " No check names an appearance, so the app is in the one it opens in by itself: when it declares several, " <>
-                         "judge what you judge in each of them, naming it in `ui_start_app`."
+                         "judge what you judge in each of them, naming it in `{{tool:ui_start_app}}`."
   @nothing_changed "no Component Gallery picture changed and the plan names none of the app's screens to judge"
   @screen_rules_lead "The playbook's rules for screens and fixtures (pass on what applies in each brief):"
   @no_catalog "the app has no Component Gallery to draw"
@@ -228,7 +229,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @around_texts Map.new(
                   [
                     launched:
-                      "The app: Symphony started it for this session with `ui_start_app` (start {{pid}}), running now, {{where}} " <>
+                      "The app: Symphony started it for this session with `{{tool:ui_start_app}}` (start {{pid}}), running now, {{where}} " <>
                         "{{health}}{{relaunch}}",
                     reused:
                       "The app: it stayed open from the step before (start {{pid}}), running now, {{where}} Its page, its selection, its open sheets and " <>
@@ -238,8 +239,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
                       "The app: Symphony put it on the place your step starts from (start {{pid}}), running now, {{where}} " <>
                         "{{used}}{{health}}{{relaunch}}",
                     used: "It stayed open from the step before: what that step saved, sent or deleted stays so. ",
-                    driven: "You drive {{product}} on {{platform}}, through the `ui_*` tools, which its {{adapter}} adapter answers.",
-                    places: "Its places, which `ui_open` opens by name:\n{{places}}",
+                    driven: "You drive {{product}} on {{platform}}, through the `{{tool_family:ui_}}` tools, which its {{adapter}} adapter answers.",
+                    places: "Its places, which `{{tool:ui_open}}` opens by name:\n{{places}}",
                     fresh_again:
                       "This is the step's second run. The first drove an app that stayed open from the step before it and did not pass, so Symphony " <>
                         "launched the app anew for this one. Judge it from the start, and end the name of " <>
@@ -250,20 +251,20 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "every file you write under `{{evidence_folder}}/` with `-fresh`, so the first run's files are kept.",
                     launch_failed:
                       "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
-                        "Start it with `ui_start_app` at the step's window size (`window`) and in its launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
-                    not_launched: "The app: Symphony has not started it for this step; start it with `ui_start_app` when the step needs it.",
+                        "Start it with `{{tool:ui_start_app}}` at the step's window size (`window`) and in its launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
+                    not_launched: "The app: Symphony has not started it for this step; start it with `{{tool:ui_start_app}}` when the step needs it.",
                     relaunch_by_brief:
                       "When your brief's `launch` (in the design check, the briefs' fixtures) names another state " <>
-                        "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
-                        "`ui_start_app` with those launch settings, the window size (`window`) and the appearance named: the brief's, or the QA target's. " <>
+                        "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `{{tool:ui_stop_app}}` and call " <>
+                        "`{{tool:ui_start_app}}` with those launch settings, the window size (`window`) and the appearance named: the brief's, or the QA target's. " <>
                         "Otherwise use it as it is and open the page the step needs.",
                     relaunch_in_setting:
                       "Use it as it is: do not stop and restart it to reach this setting. Restart it only for what the setting does not state " <>
-                        "(another launch setting in `also`), with `ui_stop_app` and then `ui_start_app` with the step's launch settings, its `window` and its `appearance`. " <>
-                        "Another appearance or size in `also` needs no restart: `ui_appearance` and `ui_resize` change them as it runs.",
-                    unhealthy: "`ui_app_status` found it unhealthy at start: {{health}}. ",
-                    review_answer: "Write a recheck, or the verdict when `qa_verdict` is not available, to `{{path}}`.",
-                    no_verdict: "no verdict was recorded with `qa_verdict`, and {{why}}"
+                        "(another launch setting in `also`), with `{{tool:ui_stop_app}}` and then `{{tool:ui_start_app}}` with the step's launch settings, its `window` and its `appearance`. " <>
+                        "Another appearance or size in `also` needs no restart: `{{tool:ui_appearance}}` and `{{tool:ui_resize}}` change them as it runs.",
+                    unhealthy: "`{{tool:ui_app_status}}` found it unhealthy at start: {{health}}. ",
+                    review_answer: "Write a recheck, or the verdict when `{{tool:qa_verdict}}` is not available, to `{{path}}`.",
+                    no_verdict: "no verdict was recorded with the verdict tool, and {{why}}"
                   ],
                   fn {key, text} ->
                     {key,
@@ -349,9 +350,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
     facts = pass_facts(job, worktree, opts)
     {targets, marked} = job |> walked_steps() |> PlanCheck.settings(facts)
     {expanded, checks} = expand(steps, targets, &{:alone, &1.number})
+    # The harness of the pass's sessions, which spells Symphony's tools to them: the one the caller
+    # names (a host's runner starts its own), else the run profile's, else the settings'.
+    harness = Keyword.get(opts, :qa_harness) || Map.get(Map.get(job, :run_profile) || %{}, :harness) || qa_settings.execution.harness
 
     context =
       %{
+        harness_id: harness,
         repo_key: Map.get(job, :repo_key) || Map.get(job.issue, :repo_key) || "default",
         issue_id: job.issue.id,
         identifier: job.issue.identifier,
@@ -373,6 +378,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       evidence_folder: Keyword.fetch!(opts, :qa_evidence_folder),
       opts: opts,
       settings: AgentTmpDir.allow_write(qa_settings, tmp_dir),
+      harness: harness,
       tmp_dir: tmp_dir,
       steps: expanded,
       listed: steps,
@@ -1713,7 +1719,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     {:ok, tracker} = Agent.start_link(fn -> %{tokens: QaAgent.empty_tokens(), session_id: nil} end)
 
     session_opts = session_opts(state, step, profile)
-    prompt = QaEvidence.fill_prompt(prompt, state.evidence_folder)
+    # The folder and each tool the prompt names, as this session's harness calls it.
+    prompt = prompt |> QaEvidence.fill_prompt(state.evidence_folder) |> ToolNames.fill_markers(state.harness)
 
     try do
       result =
@@ -1886,7 +1893,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:intro]),
       general_rules(),
       if(String.ends_with?(step.id, "_fresh"), do: around_text(state, fresh_text(state), [])),
-      PhaseSteps.prompt_section(surface_step(state, step), nil, notes),
+      PhaseSteps.prompt_section(surface_step(state, step), nil, notes, state.harness),
       context_for(state, step)
     ]
     |> Enum.reject(&(&1 in [nil, ""]))
@@ -2236,7 +2243,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp plan_places(%{app: %{places: places}}) when places != %{} do
-    "- The app's places, which a brief's `where` names as `ui_open` opens them:\n" <> Enum.map_join(Places.describe_all(places), "\n", &"  - #{&1}")
+    "- The app's places, which a brief's `where` names as `{{tool:ui_open}}` opens them:\n" <> Enum.map_join(Places.describe_all(places), "\n", &"  - #{&1}")
   end
 
   defp plan_places(_job), do: ""

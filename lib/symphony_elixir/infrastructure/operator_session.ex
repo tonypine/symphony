@@ -133,21 +133,24 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   Records that `person` opens a live session of `kind` (`shell` or `watch`, `SymphonyElixir.Infrastructure.VmSession`)
   on the VM named `wanted`, and answers its id, the VM's id and its name. Only a VM whose agent is connected and
   carries live sessions takes one, and only a Mac's VM a watch: a Linux VM's QA pass shows its evidence pictures.
+  A Mac that gives each ticket a VM of its own takes one in the VM of a run that is on it: `run_host_id` is the host
+  of the run the session is opened from, nil when it is opened from none.
   """
-  @spec start_vm_session(String.t(), String.t(), String.t(), DateTime.t()) ::
+  @spec start_vm_session(String.t(), String.t(), String.t(), String.t() | nil, DateTime.t()) ::
           {:ok, %{session_id: String.t(), host_id: String.t(), name: String.t()}} | {:error, term()}
-  def start_vm_session(wanted, kind, person, %DateTime{} = now) when is_binary(wanted) do
+  def start_vm_session(wanted, kind, person, run_host_id, %DateTime{} = now) when is_binary(wanted) do
     with :ok <- recordable("person", person, @person_max),
-         {:ok, opened, _events} <- Store.write(fn -> record_vm_session(wanted, kind, person, now) end) do
+         {:ok, opened, _events} <- Store.write(fn -> record_vm_session(wanted, kind, person, run_host_id, now) end) do
       {:ok, opened}
     end
   end
 
-  defp record_vm_session(wanted, kind, person, now) do
+  defp record_vm_session(wanted, kind, person, run_host_id, now) do
     hosts = Store.all(Host)
 
     with {:ok, host} <- find(hosts, wanted),
          name = full_name(host, hosts),
+         :ok <- in_a_vm(host, name, run_host_id),
          :ok <- takes_vm_sessions(host, name, kind) do
       session_id = Entity.new_id("vms", now)
       payload = %{host_id: host.id, session_id: session_id, person: person, command: kind, kind: kind}
@@ -155,15 +158,24 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
     end
   end
 
+  defp in_a_vm(%{kind: "machine", id: id}, _name, id), do: :ok
+
+  defp in_a_vm(%{kind: "machine"} = machine, name, _run_host_id) do
+    if carries_vm_sessions?(machine),
+      do: refuse("#{name} gives each ticket a VM of its own: open the session with the ticket's name, while a run of it goes on."),
+      else: refuse("#{name} is a machine: a session opens on one of its VMs.")
+  end
+
+  defp in_a_vm(_host, _name, _run_host_id), do: :ok
+
+  defp carries_vm_sessions?(host), do: get_in(Map.get(host, :last_report) || %{}, ["vm_sessions"]) == true
+
   defp takes_vm_sessions(host, name, kind) do
     cond do
-      Map.get(host, :kind) == "machine" ->
-        refuse("#{name} is a machine: a session opens on one of its VMs.")
-
       kind == "watch" and Map.get(host, :agent_arch) != "darwin-arm64" ->
         refuse("#{name} is not a Mac's VM: its desktop is not watched live. A Linux VM's QA pass shows its latest pictures.")
 
-      get_in(Map.get(host, :last_report) || %{}, ["vm_sessions"]) != true ->
+      not carries_vm_sessions?(host) ->
         refuse("#{name}'s agent is older than live sessions: update the agent. It updates itself once the VM has no run going.")
 
       not CommandStream.connected?(host.id) ->

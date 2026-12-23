@@ -28,11 +28,11 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "## The products this pass drives"
     refute section =~ "**symphony-gallery**", "a catalog is never a pass's subject"
     assert section =~ "- **symphony-app**, driven by `macos-appium`:"
-    assert section =~ "  - Gap: `ui_device` unsupported: a Mac has no rotation or font scale"
-    assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
-    assert section =~ "  - Gap: `ui_requests` limited: only the requests the app itself logs"
-    assert section =~ "  - Gap: `ui_look.app_report` limited: only for an app that writes its own element report"
-    assert section =~ "  - Catalog: a gallery, drawn by symphony-gallery. List its components and states with `ui_catalog_list`"
+    assert section =~ "  - Gap: `{{tool:ui_device}}` unsupported: a Mac has no rotation or font scale"
+    assert section =~ "  - Gap: `{{tool:ui_logs}}` unsupported: a desktop app's logs are not collected yet"
+    assert section =~ "  - Gap: `{{tool:ui_requests}}` limited: only the requests the app itself logs"
+    assert section =~ "  - Gap: `{{tool:ui_look}}.app_report` limited: only for an app that writes its own element report"
+    assert section =~ "  - Catalog: a gallery, drawn by symphony-gallery. List its components and states with `{{tool:ui_catalog_list}}`"
 
     assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) ==
              ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_logs ui_look.app_report ui_open.back ui_open.request ui_requests ui_select ui_tabs ui_upload ui_upload.downloads)
@@ -66,12 +66,12 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
 
     [mac, reportless, web] = manifest |> QaProducts.prompt_section() |> String.split(~r/^- \*\*/m, trim: true) |> Enum.drop(1)
 
-    refute mac =~ "`ui_look.app_report`"
-    refute mac =~ "`ui_requests`"
-    assert mac =~ "  - Gap: `ui_logs` unsupported:", "the gaps of the parts it does not name stay"
-    assert reportless =~ "  - Gap: `ui_look.app_report` limited:"
-    refute reportless =~ "`ui_requests`"
-    assert web =~ "  - Gap: `ui_look.app_report` unsupported:", "a tool the adapter does not offer stays a gap"
+    refute mac =~ "`{{tool:ui_look}}.app_report`"
+    refute mac =~ "`{{tool:ui_requests}}`"
+    assert mac =~ "  - Gap: `{{tool:ui_logs}}` unsupported:", "the gaps of the parts it does not name stay"
+    assert reportless =~ "  - Gap: `{{tool:ui_look}}.app_report` limited:"
+    refute reportless =~ "`{{tool:ui_requests}}`"
+    assert web =~ "  - Gap: `{{tool:ui_look}}.app_report` unsupported:", "a tool the adapter does not offer stays a gap"
   end
 
   test "a product with no adapter, a catalog of its own and a product with no app environment" do

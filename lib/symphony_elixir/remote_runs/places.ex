@@ -4,28 +4,46 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   limits it works by (`SymphonyElixir.Infrastructure.VmLimits`), and no more than the memory promised to the sites on it
   leaves (`SymphonyElixir.Infrastructure.HostMemory`).
 
-  It stores nothing. A place is held by anything in the union, by what holds it (a ticket's sandbox, a GitHub job), of:
+  It stores nothing. A place is held by work that is going, or by a ticket state that keeps it, never by a sandbox folder.
+  For a host whose agent counts places by runs (`capacity.places_by_runs` in its last report) it is anything in the union,
+  by what holds it (a ticket's sandbox, a GitHub job), of:
 
-  - the run specs Symphony keeps (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished;
+  - the run specs Symphony keeps (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished, so a
+    run paused on a person's answer, whose runner waits in its sandbox, keeps its place;
   - the GitHub runners Symphony started that have not ended (`SymphonyElixir.GitHubRunners.Runners.list_unended/0`), whatever
     GitHub says of their jobs: a place is free once the host's agent said that its runner is gone;
   - the dispatches on their way, which reserve their place until the spec is kept (`reserve/4`). A reservation goes
     with the process that made it;
-  - the sandboxes the host's agent reports (`capacity.sandboxes`), whether or not a run is in them: a ticket that waits
-    for an answer keeps its sandbox, and so its place.
+  - the runs the host's agent reports as going (`runs`: one it is starting, or one whose runner is not gone), by the
+    ticket of each.
 
-  The same ticket in two of them holds one place, and two tickets hold two, though only one of them is in each. An agent
-  from before it listed its sandboxes says how many it holds (`slots_used`); the larger of that and what Symphony knows
-  of is taken then, which counts too few when they are not the same tickets.
+  A sandbox the agent lists (`capacity.sandboxes`) with no run going in it holds nothing: it is a folder, which
+  `SymphonyElixir.RemoteRuns.SandboxRemoval` removes once nothing goes on from it.
+
+  An agent that does not say it counts places by runs counts a sandbox as a place held, and declines a start when its
+  sandboxes fill its places. For such a host the sandboxes it lists hold a place too, whether or not a run is in them, so
+  Symphony never places what that agent would decline; and an agent from before it listed its sandboxes says how many it
+  holds (`slots_used`): the larger of that and what Symphony knows of is taken then, which counts too few when they are
+  not the same tickets.
+
+  The same ticket in two of them holds one place, and two tickets hold two, though only one of them is in each.
+
+  A Mac's places (its own agent's report, a machine of kind `machine`) are for macOS VMs, as macOS runs two at once: a
+  ticket's VM holds one, and so does the job VM of a repository, however many of its GitHub jobs run in it
+  (`count_free_vms/2`).
 
   A host whose limits a person set also takes nothing while its memory is low: the memory its agent reports available,
-  less a place's reserve for each place held that the report did not know yet (a sandbox it did not list, a runner it
-  did not say runs), has to hold one more reserve and the memory to be kept free.
+  less a place's reserve for each place held whose memory the report does not count yet, has to hold one more reserve and
+  the memory to be kept free. The report counts the memory of a runner that is up: a run it lists as no longer starting
+  with its runner not gone, and a GitHub runner it said runs. A sandbox it lists with no such run is a folder that uses none, so a run
+  just sent into it (a dispatch on its way, a spec kept, a run the host is still starting) is charged its reserve. An
+  agent that does not count places by runs says nothing of which sandbox a runner is up in: every sandbox it lists is
+  taken as counted.
   """
 
   require Logger
 
-  alias SymphonyElixir.GitHubRunners.Runners
+  alias SymphonyElixir.GitHubRunners.{Jobs, Runners}
   alias SymphonyElixir.Infrastructure.{HostMemory, Store, VmLimits}
   alias SymphonyElixir.RunStore
 
@@ -43,9 +61,18 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   several hosts. A host whose agent reported no capacity takes none.
   """
   @spec free(map(), kind(), holders()) :: {non_neg_integer(), reason() | nil}
-  def free(host, kind, held \\ list_holders()) when kind in [:ticket, :github_job] do
+  def free(host, kind, held \\ list_holders()) when kind in [:ticket, :github_job], do: free_but_for(host, kind, held, nil)
+
+  @doc """
+  How many more tickets `host` takes now when the ticket whose sandbox is `sandbox` asks: as `free/3`, but the place that
+  ticket itself holds there is not counted against it (its sandbox on a host whose agent counts folders, a run of it).
+  """
+  @spec free_for(map(), String.t() | nil, holders()) :: {non_neg_integer(), reason() | nil}
+  def free_for(host, sandbox, held), do: free_but_for(host, :ticket, held, sandbox)
+
+  defp free_but_for(host, kind, held, own) do
     with %VmLimits{} = limits <- limits(host),
-         {:room, places} <- room(limits, kind, taken(host, held)),
+         {:room, places} <- room(limits, kind, taken(host, held, own)),
          nil <- low_memory(host, held) do
       {places, nil}
     else
@@ -55,6 +82,18 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   end
 
   # The host's limits, its places no more than the memory promised to the sites on it leaves.
+  @doc """
+  How many more macOS VMs the Mac `mac` runs now, whether a ticket's or a repository's job VM; nil for one whose agent takes
+  no ticket, which says nothing of its places.
+  """
+  @spec count_free_vms(map(), holders()) :: non_neg_integer() | nil
+  def count_free_vms(mac, held) do
+    with %VmLimits{places: places} <- limits(mac) do
+      %{ticket: tickets, github_job: job_vms} = taken(mac, held, nil)
+      max(places - tickets - job_vms, 0)
+    end
+  end
+
   defp limits(host) do
     with %VmLimits{} = limits <- VmLimits.of(host) do
       case Store.read(fn -> HostMemory.promises(host.id) end) do
@@ -78,17 +117,57 @@ defmodule SymphonyElixir.RemoteRuns.Places do
     end
   end
 
-  # How many tickets and GitHub jobs hold a place of the host.
-  defp taken(host, held) do
-    known = Map.get(held, host.id, MapSet.new())
+  # How many tickets and GitHub jobs hold a place of the host, the ticket that asks (`own`, its sandbox) aside.
+  defp taken(host, held, own) do
+    known = held |> Map.get(host.id, MapSet.new()) |> MapSet.delete({:ticket, own})
 
     case capacity(host) do
-      %{"sandboxes" => _listed} ->
-        all = MapSet.union(known, sandboxes(host))
+      %{"places_by_runs" => true} ->
+        all = known |> MapSet.union(going_runs(host, known)) |> MapSet.delete({:ticket, own})
         %{ticket: count(all, :ticket), github_job: count(all, :github_job)}
 
+      %{"sandboxes" => _listed} ->
+        all = known |> MapSet.union(sandboxes(host)) |> MapSet.delete({:ticket, own})
+        %{ticket: count(all, :ticket), github_job: count(all, :github_job)}
+
+      # An agent that only says how many it holds counts the asking ticket's sandbox among them.
       capacity ->
-        %{ticket: max(capacity["slots_used"] || 0, count(known, :ticket)), github_job: count(known, :github_job)}
+        used = (capacity["slots_used"] || 0) - if(own, do: 1, else: 0)
+        %{ticket: max(used, count(known, :ticket)), github_job: count(known, :github_job)}
+    end
+  end
+
+  # The runs the host's agent reports as going, each by its ticket's sandbox: the one the report lists for it, else
+  # the one Symphony knows it by, else the run's own.
+  defp going_runs(host, known), do: reported_runs(host, known, &going?/1)
+
+  defp reported_runs(host, known, counted?) do
+    names = (capacity(host)["sandboxes"] || []) ++ for({:ticket, name} when is_binary(name) <- known, do: name)
+
+    for %{"run_id" => run_id} = run <- get_in(host, [:last_report, "runs"]) || [], counted?.(run), into: MapSet.new() do
+      {:ticket, sandbox_of_run(run_id, names)}
+    end
+  end
+
+  defp going?(run), do: run["starting"] == true or runner_up?(run)
+  # A run the host is still starting has no runner up yet, whatever it says of one: its memory is not in the report.
+  defp runner_up?(run), do: run["runner_gone"] == false and run["starting"] != true
+
+  defp sandbox_of_run(run_id, names) do
+    own = own_sandbox(run_id)
+    issue_id = issue_of_run(run_id)
+    Enum.find(names, run_id, &(&1 == own or (issue_id != nil and String.ends_with?(&1, "-" <> issue_id))))
+  end
+
+  @doc """
+  The ticket of run `run_id`, which a run id starts with (`<issue id>-<digits>-<digits>`, or `<issue id>-save-<digits>`
+  for a run that only saves the ticket's work); nil for an id that is not one.
+  """
+  @spec issue_of_run(String.t()) :: String.t() | nil
+  def issue_of_run(run_id) when is_binary(run_id) do
+    case Regex.run(~r/\A(.+)-(?:\d+-\d+|save-\d+)\z/, run_id) do
+      [_run_id, issue_id] -> issue_id
+      nil -> nil
     end
   end
 
@@ -103,13 +182,23 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   def low_memory(host, held \\ list_holders()) do
     with %VmLimits{} = limits <- VmLimits.read(host),
          available when is_integer(available) <- capacity(host)["memory_available_mb"] do
-      reported = MapSet.union(sandboxes(host), list_running_runners(host))
-      unreported = held |> Map.get(host.id, MapSet.new()) |> MapSet.difference(reported) |> MapSet.size()
+      known = Map.get(held, host.id, MapSet.new())
+      reported = MapSet.union(with_runner_up(host, known), list_running_runners(host))
+      unreported = known |> MapSet.difference(reported) |> MapSet.size()
       free = available - unreported * limits.place_reserve_mb
       needed = limits.place_reserve_mb + limits.free_memory_floor_mb
       if free < needed, do: {:low_memory, free, needed}
     else
       _not_set_or_known -> nil
+    end
+  end
+
+  # The sandboxes whose memory the report counts: the ones a runner is up in, for an agent that says which; every one
+  # it lists, for an agent that does not.
+  defp with_runner_up(host, known) do
+    case capacity(host) do
+      %{"places_by_runs" => true} -> reported_runs(host, known, &runner_up?/1)
+      _counts_folders -> sandboxes(host)
     end
   end
 
@@ -134,12 +223,16 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   defp build_holders(runners) do
     reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
-    runners = for %{id: id, host_id: host_id} <- runners, do: {host_id, {:github_job, id}}
+    runners = for %{host_id: host_id} = runner <- runners, do: {host_id, {:github_job, github_job_holder(runner)}}
 
     for {host_id, holder} <- reserved ++ held_by_specs() ++ runners, reduce: %{} do
       held -> Map.update(held, host_id, MapSet.new([holder]), &MapSet.put(&1, holder))
     end
   end
+
+  # A Linux host makes a place for each job; a Mac one VM for all of a repository's.
+  defp github_job_holder(%{id: id, repository_id: repository_id, labels: labels}),
+    do: if(Jobs.host_kind(labels) == :macos, do: {:job_vm, repository_id}, else: id)
 
   # A run store that can't be read counts no spec: what each host reports still holds.
   defp held_by_specs do
@@ -165,6 +258,16 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   @doc "The name a host's agent gives the sandbox made for run `run_id` alone, a pull request's."
   @spec own_sandbox(String.t()) :: String.t()
   def own_sandbox(run_id), do: "run-#{run_id}"
+
+  @doc "Whether `host`'s report freed a place that `before`, the host as its last report left it, held: a run no longer goes, or it takes more."
+  @spec freed?(map() | nil, map()) :: boolean()
+  def freed?(nil, _host), do: true
+
+  def freed?(before, host) do
+    going = fn host -> for run <- get_in(host, [:last_report, "runs"]) || [], going?(run), into: MapSet.new(), do: run["run_id"] end
+    total = &(capacity(&1)["slots_total"] || 0)
+    not MapSet.subset?(going.(before), going.(host)) or total.(host) > total.(before)
+  end
 
   @doc """
   Reserves a place of host `host_id` for `holder` (the kind of work, and which), under `id`, by the calling process:

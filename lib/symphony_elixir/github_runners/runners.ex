@@ -32,7 +32,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   # How long GitHub is asked which job a runner took, or whether its job is over, before only the usual reads are left.
   @settling_seconds 300
 
-  alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
+  alias SymphonyElixir.GitHubRunners.{Demand, Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.Event
@@ -64,7 +64,13 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @doc "Whether a host can run GitHub jobs, as its agent says: `ready`, or its `problem` in words; nil from one that says neither."
   @spec read_readiness(term()) :: %{String.t() => term()} | nil
   def read_readiness(%{"ready" => true}), do: %{"ready" => true}
-  def read_readiness(%{"problem" => problem}) when is_binary(problem) and problem != "", do: %{"ready" => false, "problem" => String.slice(problem, 0, 300)}
+
+  def read_readiness(%{"problem" => problem} = said) when is_binary(problem) and problem != "" do
+    # `full`: all it lacks is a free place, which Symphony counts itself (`SymphonyElixir.RemoteRuns.Places`).
+    full = if said["full"] == true, do: %{"full" => true}, else: %{}
+    Map.merge(%{"ready" => false, "problem" => String.slice(problem, 0, 300)}, full)
+  end
+
   def read_readiness(_none), do: nil
 
   @doc """
@@ -123,6 +129,29 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     end
   end
 
+  @doc """
+  The repositories whose job VM the Mac `host_id` keeps: those of its runners that have not ended, else the one of its runner
+  that ended last, while a macOS job of that repository's own code waits or runs. Its agent hears it in the answer to each
+  report, and removes an idle job VM of any other repository. A Mac holds one job VM, so this is one repository at most.
+  """
+  @spec list_kept_job_vms(String.t()) :: [String.t()]
+  def list_kept_job_vms(host_id) do
+    on_mac = Enum.filter(list(), &(&1.host_id == host_id))
+
+    case Enum.reject(on_mac, &(&1.state == "ended")) do
+      [] -> on_mac |> Enum.max_by(& &1.state_at, fn -> nil end) |> list_kept_for_jobs()
+      unended -> unended |> Enum.map(& &1.repository_id) |> Enum.uniq()
+    end
+  end
+
+  defp list_kept_for_jobs(nil), do: []
+
+  defp list_kept_for_jobs(%{repository_id: repository_id, github: github}) do
+    own? = &(&1.head_repository != nil and not Demand.runs_outside_code?(&1, %{repository_id => github}))
+    going? = &(&1.repository_id == repository_id and &1.state in ["queued", "in_progress"] and Jobs.host_kind(&1.labels) == :macos)
+    if Enum.any?(Jobs.list(), &(going?.(&1) and own?.(&1))), do: [repository_id], else: []
+  end
+
   @doc "Starts a runner on `host_id` for a job of `repository` with `labels`: its row, then the command to the host."
   @spec start(String.t(), %{key: String.t(), github: String.t()}, [String.t()], DateTime.t()) :: :ok | {:error, term()}
   def start(host_id, repository, labels, now) do
@@ -149,8 +178,11 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     :ok
   end
 
-  defp send_stop(host_id, runner_id) do
-    {:ok, _id} = CommandStream.send(host_id, %{type: "github_runner.stop", host_id: host_id, runner_id: runner_id})
+  # `untrusted: true` in `more` says the runner ran code that is not its repository's own: a Mac then gives its job VM
+  # no new runner and deletes it once none of its runners is left (`stop_outside_job/3`). A VM's agent, which has no job
+  # VM, stops the runner all the same.
+  defp send_stop(host_id, runner_id, more \\ %{}) do
+    {:ok, _id} = CommandStream.send(host_id, Map.merge(%{type: "github_runner.stop", host_id: host_id, runner_id: runner_id}, more))
     :ok
   end
 
@@ -387,24 +419,47 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc """
   Stops the runner GitHub gave `job`, whose code is another repository's (`head_repository`), a fork's: its registration goes once
-  GitHub lets it, and the job is marked so that it is not run again (`rerun` `outside_code`). The stop is sent at each look
-  until the runner ended. Nothing for a job no runner of Symphony's has.
+  GitHub lets it, and the job is marked so that it is not run again (`rerun` `outside_code`). The stop says the runner is
+  `untrusted`: a Mac's agent then gives that job VM no new runner, stops its runners that took no job, and deletes it with the
+  repository's cache disk, which that job could write to, once none of its runners is left. The stop is sent at each look until
+  the runner ended.
+
+  At the look that first finds the job, before that stop, the repository's runners on the same host that have no job yet are
+  taken away from GitHub as `withdraw_free_runners/5` does, so that GitHub hands none of them a job in that job VM: one whose
+  registration GitHub does not let go keeps it, and is the Mac's own agent's to stop. A job of the repository that already runs
+  beside the fork's goes on to its end in that job VM.
+
+  Nothing for a job no runner of Symphony's has, or whose runner had ended before Symphony read whose code it ran: that
+  runner's job VM and cache disk stay in use. Such a job ran because a person approved it on GitHub: no runner starts for a
+  repository whose outside contributors' workflows run without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`).
   """
-  @spec stop_outside_job(map(), keyword()) :: :ok
-  def stop_outside_job(%{runner_name: name} = job, opts) do
-    for %{id: ^name} = runner <- list_unended() do
-      if job.rerun != "outside_code", do: mark_outside(job, runner)
+  @spec stop_outside_job(map(), DateTime.t(), keyword()) :: :ok
+  def stop_outside_job(%{runner_name: name} = job, now, opts) do
+    unended = list_unended()
+
+    for %{id: ^name} = runner <- unended do
+      if job.rerun != "outside_code" do
+        withdraw_beside(runner, unended, "A runner beside it ran the code of #{job.head_repository}, not of this repository.", now, opts)
+        mark_outside(job, runner, now)
+      end
+
       # Sent at each look until its VM says it ended: a restart of Symphony loses a command not taken.
       _deleted_or_busy = delete_registration(runner, opts)
-      send_stop(runner.host_id, runner.id)
+      send_stop(runner.host_id, runner.id, %{untrusted: true})
     end
 
     :ok
   end
 
-  defp mark_outside(job, runner) do
+  # Once, when the job is first found: a runner started after it waits for the Mac's next job VM, and stays.
+  defp withdraw_beside(%{id: id, host_id: host_id, repository_id: repository_id}, unended, why, now, opts) do
+    for %{host_id: ^host_id, repository_id: ^repository_id, state: state} = free <- unended, free.id != id, state in ["starting", "waiting"] do
+      withdraw_registered(free, why, now, opts)
+    end
+  end
+
+  defp mark_outside(job, runner, now) do
     Logger.warning("Stopped a GitHub runner that runs another repository's code runner_id=#{runner.id} github_job_id=#{job.github_job_id} head=#{job.head_repository}")
-    now = DateTime.utc_now()
     {:ok, _job} = Store.write_with_notices(fn -> with({:ok, updated} <- Store.update(GitHubJob, job.id, %{rerun: "outside_code"}, now), do: {:ok, updated, Jobs.notices(job, updated, now)}) end)
   end
 

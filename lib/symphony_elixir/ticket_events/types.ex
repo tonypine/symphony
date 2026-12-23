@@ -379,7 +379,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
   @host_vm_steps ~w(create restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits change_job_vm)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -742,12 +742,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: {:fields, [:run_id]}
     },
     # A ticket's sandbox removed from its host (`SymphonyElixir.RemoteRuns.Dispatcher`): the ticket
-    # ended or started over, so its next run is placed afresh rather than back on that host.
+    # ended or started over, so its next run is placed afresh rather than back on that host. `reason`
+    # says which (`SymphonyElixir.RemoteRuns.SandboxRemoval`); an event from before it was kept has none.
     "run.removed" => %{
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, host_id: :string],
-      optional: @signal,
+      optional: [reason: {:enum, ~w(ticket_ended start_over run_ended)}] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     "run.prepared" => %{
@@ -1720,6 +1721,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # A host acked the removal of a sandbox and still lists it with the same run: its fault, told once.
+    "infrastructure.sandbox_not_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, sandbox: {:string, 300}, run_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:host_id, :run_id]}
+    },
     "infrastructure.github_job_not_rerun" => %{
       writers: [:machine],
       run_kinds: [],
@@ -1804,6 +1813,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
         free_memory_floor_mb: :non_neg_integer
       ],
       optional: [reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.job_vm_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer, slots: :non_neg_integer],
+      optional: @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_applied" => %{

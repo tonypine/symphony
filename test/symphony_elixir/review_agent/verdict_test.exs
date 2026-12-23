@@ -280,7 +280,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
 
     for {reason, text} <- [
           {:empty_response, "the reply was empty."},
-          {:no_json_object, "the reply had no review_verdict call and no JSON object."},
+          {:no_json_object, "the reply had no {{tool:review_verdict}} call and no JSON object."},
           {:not_a_json_object, "the verdict must be a JSON object."},
           {:invalid_verdict, "`verdict` must be one of approve, request_changes or block."},
           {:invalid_comments, "`comments` must be a list of strings."},

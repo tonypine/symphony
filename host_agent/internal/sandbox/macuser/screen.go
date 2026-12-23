@@ -25,16 +25,21 @@ import (
 //go:embed screen.swift
 var screenScript string
 
-// coveredExit is the screen script's exit when something covers the desktop, and tooSmallExit when its
-// screen is too small (screen.swift).
+// coveredExit is the screen script's exit when something covers the desktop, tooSmallExit when its
+// screen is too small, and askedExit when macOS asks a question over it (screen.swift).
 const (
 	coveredExit  = 3
 	tooSmallExit = 4
+	askedExit    = 5
 )
 
 // errDesktopCovered refuses a job on a desktop the lock screen, Setup Assistant or a system dialog
 // covers: a test finds nothing of the app under it.
 var errDesktopCovered = errors.New("the desktop is covered")
+
+// errDesktopAsked is a question macOS asks over the desktop: whether a program may find devices on the
+// local network, say, or that one quit unexpectedly.
+var errDesktopAsked = errors.New("the desktop is covered by a question")
 
 // errScreenTooSmall refuses a job on a screen smaller than the VM's.
 var errScreenTooSmall = errors.New("the desktop's screen is too small")
@@ -65,10 +70,34 @@ func (d *Driver) openDesktop(owner, home string) func() (func(), error) {
 	}
 }
 
-// checkDesktop runs the screen script in the desktop user's session, as that user: what covers the
+// questionsProgram shows, as the desktop user, the questions macOS asks in dialogs of its own.
+const questionsProgram = "UserNotificationCenter"
+
+// checkDesktop reads the desktop (readDesktop). A question macOS asks over it was left by what had the
+// desktop before, or by a program without a window: the one that calls holds the desktop lock, and nobody
+// is there to answer. So the question is taken down unanswered, which is said, and the desktop is read
+// again: one still asked refuses the job.
+func (d *Driver) checkDesktop(ctx context.Context) error {
+	err := d.readDesktop(ctx)
+	if !errors.Is(err, errDesktopAsked) {
+		return err
+	}
+	console, _, consoleErr := d.consoleUser(ctx)
+	if consoleErr != nil {
+		return consoleErr
+	}
+	// pkill answers 1 when nothing matched.
+	if _, err := d.run(ctx, d.Tools.Pkill, "-x", "-U", console.uid, questionsProgram); err != nil && exitCode(err) != 1 {
+		return fmt.Errorf("taking down the question macOS asks over the desktop: %w", err)
+	}
+	d.Log.Printf("a question macOS asked over the desktop was taken down, unanswered, before a job or a session")
+	return d.readDesktop(ctx)
+}
+
+// readDesktop runs the screen script in the desktop user's session, as that user: what covers the
 // desktop, then its size. The screen of a desktop user the agent was told to use as it is
 // (UseExistingDesktopUser), a person's or a CI VM's, has the size it has: only what covers it is checked.
-func (d *Driver) checkDesktop(ctx context.Context) error {
+func (d *Driver) readDesktop(ctx context.Context) error {
 	console, found, err := d.consoleUser(ctx)
 	if err != nil || !found || console.name != d.desktopUserName() {
 		return err
@@ -91,6 +120,8 @@ func (d *Driver) checkDesktop(ctx context.Context) error {
 		switch {
 		case errors.As(err, &exit) && exit.ExitCode() == coveredExit:
 			return fmt.Errorf("%w: %s", errDesktopCovered, said)
+		case errors.As(err, &exit) && exit.ExitCode() == askedExit:
+			return fmt.Errorf("%w: %s", errDesktopAsked, said)
 		case errors.As(err, &exit) && exit.ExitCode() == tooSmallExit:
 			return fmt.Errorf("%w: %s", errScreenTooSmall, said)
 		}

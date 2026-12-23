@@ -180,16 +180,23 @@ and builds nothing itself. It signs, smoke-tests the signed app, packages and pu
 
 ## Which Macs the jobs run on
 
-Every Mac job takes its runner's labels from a repository variable, a JSON list: `MACOS_RUNNER`, and `MACOS_HOST_RUNNER`
-for the macOS end-to-end test, which installs a host agent of its own with `sudo` and so needs a Mac where nothing else
-runs. With the variable unset, and in a pull request from a fork, which gets no variables, the labels are
-`["self-hosted","macOS","tahoe"]`. `MACOS_RUNNER` set to `["self-hosted","symphony-macos"]` sends the others to the Mac VMs whose
-GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in an account of its own.
+Every Mac job, the macOS end-to-end test among them, asks for `["self-hosted","symphony-macos"]`: a Mac whose GitHub jobs
+Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), in a slot of the repository's job VM.
+The repository variable `MACOS_RUNNER`, a JSON list of labels, sends them to other runners while it is set: the way to release
+a fix when the Symphony that is installed can't run its own jobs. A pull request from a fork gets no variables. The jobs of one repository are not kept apart there: they run as one administrator user, so a release job,
+which holds the signing secrets, would run in the same job VM as the repository's other jobs, and they can read what it has.
+A fork's code is kept off those Macs by GitHub's approval for outside contributors: Symphony starts no runner for a repository
+whose settings let their workflows run without a person's approval, and a job a person approved on GitHub runs as the
+repository's own, in the same job VM and on the same cache disk as the release job. Approve a fork's run only after reading
+it. On top of that, a queued job whose code is not known to be the repository's own gets no runner, and a fork's job that
+Symphony finds still running on a runner has that runner stopped, and its job VM and the repository's cache disk deleted once
+none of the job VM's runners is left. A fork's job that ended before Symphony read whose code it ran gets no such stop: its job
+VM and cache disk stay in use.
 
 A step that needs the screen, or changes the login session, runs through
-[`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. On Symphony's VMs the command runs as the desktop's
-user with the variables it names by `--env` alone, so each such step names all of its `env:`
-(`scripts/ci/desktop-steps-test.py` checks it). A step marked `--no-screen` (the signing) runs in the job's own account.
+[`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. In a job VM the job runs as the desktop's user, logged in
+at the VM's desktop, and the jobs of its other slots share that session, so the step runs under
+[`desktop-lock.sh`](../scripts/ci/desktop-lock.sh) with its whole environment, one such step at a time.
 
 ## The macOS end-to-end test
 

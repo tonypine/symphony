@@ -414,6 +414,31 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       refute Enum.any?(Map.values(state.dispatch_skipped), &(&1[:gate] == :host_run_awaiting))
     end
 
+    test "a ticket that waits for a Mac's place is told to the GitHub runners, which share the Mac's places, until it waits no more" do
+      SymphonyElixir.HostDispatchDouble.install()
+      on_exit(fn -> RunStore.clear() end)
+      waiting = issue("mac", "MT-MAC", "In Progress")
+      record!(waiting)
+      Process.register(self(), SymphonyElixir.GitHubRunners)
+
+      SymphonyElixir.HostDispatchDouble.hold_for({:mac_full, "tony-mac"})
+      state = Orchestrator.dispatch_chosen_issues_for_test([waiting], orchestrator_state())
+      assert %{reason: "tony-mac runs as many macOS VMs as macOS allows at once", gate: :mac_full} = state.dispatch_skipped["mac"]
+      assert_receive {:"$gen_cast", {:tickets_wait_for_mac, [%{issue_id: "mac", identifier: "MT-MAC"}]}}
+
+      # Held for something else, it leaves the Mac's place to the jobs; the passes after say nothing more.
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_free_slot)
+      state = Orchestrator.dispatch_chosen_issues_for_test([waiting], state)
+      assert_receive {:"$gen_cast", {:tickets_wait_for_mac, []}}
+      _state = Orchestrator.dispatch_chosen_issues_for_test([waiting], state)
+      refute_receive {:"$gen_cast", {:tickets_wait_for_mac, _tickets}}, 50
+    end
+
+    test "a place that came free on a host has a dispatch cycle run at once" do
+      busy = %{orchestrator_state() | poll_check_in_progress: true}
+      assert {:noreply, %{cycle_requested: true}} = Orchestrator.handle_cast(:place_freed, busy)
+    end
+
     test "MOT-70: an epic held for its sub-tickets waits on them, never for a slot" do
       subs = [%{id: "s1", identifier: "MT-71", state: "Done"}, %{id: "s2", identifier: "MT-72", state: "In Progress"}]
       parent = epic("epic", "MT-70", subs)

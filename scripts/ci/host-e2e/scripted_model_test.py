@@ -46,6 +46,13 @@ class ScriptedModelTest(unittest.TestCase):
         with open(self.log, encoding="utf-8") as log:
             return [json.loads(line) for line in log]
 
+    def test_the_server_asks_the_network_for_no_name(self):
+        # On a Mac the question would put a prompt over the screen.
+        with unittest.mock.patch("socket.getfqdn", side_effect=AssertionError("asked for a name")):
+            server = scripted_model.serve(SCRIPT, self.log)
+        self.addCleanup(server.server_close)
+        self.assertEqual((server.server_name, server.server_port), server.server_address)
+
     def test_a_first_turn_gets_the_first_reply_with_a_tool_use(self):
         _type, body = self.post({"model": "m", "tools": TOOLS, "messages": [{"role": "user", "content": "go"}]})
         answer = json.loads(body)

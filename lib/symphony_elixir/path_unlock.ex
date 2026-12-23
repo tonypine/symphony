@@ -46,7 +46,7 @@ defmodule SymphonyElixir.PathUnlock do
 
   require Logger
 
-  alias SymphonyElixir.{AgentSandboxConfig, Decisions, PromptSafety, RunStore, TicketState}
+  alias SymphonyElixir.{AgentSandboxConfig, Decisions, PromptSafety, RunStore, TicketState, ToolNames}
   alias SymphonyElixir.HumanActions.Request
 
   @grant_pattern ~r/\bunlock\s+(\S+)\s+for\s+([a-z][a-z0-9]*-\d+)\b/iu
@@ -352,12 +352,13 @@ defmodule SymphonyElixir.PathUnlock do
 
   @doc """
   The prompt section telling the run which protected paths it may edit and why, or `nil` when it
-  has none.
+  has none. `harness`, the run's, spells the tools it names (`SymphonyElixir.ToolNames`).
   """
-  @spec prompt_section([grant()]) :: String.t() | nil
-  def prompt_section([]), do: nil
 
-  def prompt_section(grants) when is_list(grants) do
+  @spec prompt_section([grant()], ToolNames.harness()) :: String.t() | nil
+  def prompt_section([], _harness), do: nil
+
+  def prompt_section(grants, harness) when is_list(grants) do
     paths = Enum.map(grants, &"- `#{&1.path}`#{also_named(&1.path)}, by #{decision_name(&1.decision)}")
     answers = grants |> Enum.map(& &1.answer) |> Enum.uniq() |> Enum.join("\n")
 
@@ -365,7 +366,7 @@ defmodule SymphonyElixir.PathUnlock do
       [
         "Protected paths unlocked for this run:",
         "",
-        "A person's decision on this ticket unlocks these agent-protected paths for this ticket's runs. You may edit them for what the decision asks, and `github_sync_base` and `github_push_branch` accept this branch's change to them. Commit and push the change.",
+        "A person's decision on this ticket unlocks these agent-protected paths for this ticket's runs. You may edit them for what the decision asks, and `#{ToolNames.call_name(harness, "github_sync_base")}` and `#{ToolNames.call_name(harness, "github_push_branch")}` accept this branch's change to them. Commit and push the change.",
         ""
       ] ++ paths ++ ["", "What the decision says:", PromptSafety.linear_block(answers, "linear_issue_decisions", @prompt_limit)],
       "\n"

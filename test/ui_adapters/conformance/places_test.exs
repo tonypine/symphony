@@ -5,7 +5,7 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Places, Product}
-  alias SymphonyElixir.Runner.UiSessions
+  alias SymphonyElixir.Runner.{AppEnvironment, UiSessions}
   alias SymphonyElixir.UiAdapterConformance
   alias SymphonyElixir.UiDriver.Session
   alias SymphonyElixir.UiToolsExercise
@@ -30,7 +30,10 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
         manifest: %{manifest | products: [product]},
         workspace: File.cwd!(),
         evidence_directory: adapter.evidence_directory,
-        open_session: open_session
+        open_session: open_session,
+        built: if(System.get_env("UI_BUILT") == "true", do: target_builds(product), else: []),
+        # A check killed before its end (a cancelled job) leaves the app's server on its port: the next stops it.
+        app_options: [records_dir: AppEnvironment.default_records_dir()]
       )
 
     names =
@@ -55,6 +58,8 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
     IO.puts("#{length(checked)} places in #{System.monotonic_time(:millisecond) - started} ms")
     assert [] == for(%{"place" => place, "problem" => problem} <- checked, do: "#{place}: #{problem}")
   end
+
+  defp target_builds(product), do: for(%{name: name, run: run} <- product.app.builds, name == product.ui.target[:build], do: run)
 
   defp manifest("fixture"), do: UiToolsExercise.fixture_manifest()
   defp manifest("android-fixture"), do: UiToolsExercise.android_fixture_manifest()

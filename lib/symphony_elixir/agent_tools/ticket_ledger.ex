@@ -125,7 +125,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
             "a delegated step's `step.started` and `step.completed` (`outcome` `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, or `skipped` with a `reason`; Symphony records machine and orchestrated steps), " <>
             "`evidence` (with an optional `proof`: the walkthrough `step` number and the `test` that proves it; its measured values as `measures`, each a `measure`; " <>
             "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), " <>
-            "`tests.ran` (`run_tests` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
+            "`tests.ran` (`{{tool:run_tests}}` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
             "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, or, in a QA run, `qa` or `design`) and `note` " <>
             "(with an optional `tag`: `discovery` for something found that is not this ticket's to solve, `base_fault` for a fault of the base branch); " <>
             "a QA run also records `finding.recorded`, and an implementation, rework or review-feedback run `brief.written` " <>
@@ -159,7 +159,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "name" => "ticket_items",
         "description" =>
           "Read the items this run must answer: the points the Conductor recorded on the ticket for this kind of run, each with its `id`, `text`, `state` (`open` or `answered`) and, once answered, the `answered` answer. " <>
-            "Answer each open item with `ticket_record` type `item.answered` (`item_id`, `answer`, and the `evidence` that proves it: a file and line, a test or a command). " <>
+            "Answer each open item with `{{tool:ticket_record}}` type `item.answered` (`item_id`, `answer`, and the `evidence` that proves it: a file and line, a test or a command). " <>
             "A review or QA verdict is refused while one of this run's items is open. It takes no argument.",
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
       },
@@ -441,7 +441,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   # A tool argument given inside the payload, where it would be lost, is named as the argument it is.
   defp argument_hint(fields) do
     if Enum.any?(["artifacts", "parent"], &(&1 in fields)),
-      do: " `artifacts` and `parent` are arguments of ticket_record beside `type` and `payload`, never payload fields: files go in `artifacts`.",
+      do: " `artifacts` and `parent` are arguments of {{tool:ticket_record}} beside `type` and `payload`, never payload fields: files go in `artifacts`.",
       else: ""
   end
 
@@ -492,7 +492,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp proved_as_planned(_id, type, %{by: by}, run_kind) when run_kind in ["qa", "epic_review"] and type in ["qa_step", "design_match"] and by in ["qa", "design"], do: :ok
 
   defp proved_as_planned(id, type, _payload, _run_kind) do
-    refusal("proved_another_way", "Check #{id} is proved by #{Map.fetch!(@proved_by, type)} in the ticket's plan as it stands. Read it with ticket_plan.", "check.proved")
+    refusal("proved_another_way", "Check #{id} is proved by #{Map.fetch!(@proved_by, type)} in the ticket's plan as it stands. Read it with {{tool:ticket_plan}}.", "check.proved")
   end
 
   # An answer names an open item of the run's own kind (`SymphonyElixir.TicketItems.answerable/3`).
@@ -502,10 +502,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         :ok
 
       {:error, :unknown_item} ->
-        refusal("unknown_item", "#{inspect(id)} is not an item of this ticket. Read this run's items with ticket_items.", type)
+        refusal("unknown_item", "#{inspect(id)} is not an item of this ticket. Read this run's items with {{tool:ticket_items}}.", type)
 
       {:error, {:not_for_run_kind, kind}} ->
-        refusal("not_allowed", "#{inspect(id)} is for a #{kind} run, not this #{run_kind} run. Read this run's items with ticket_items.", type)
+        refusal("not_allowed", "#{inspect(id)} is for a #{kind} run, not this #{run_kind} run. Read this run's items with {{tool:ticket_items}}.", type)
 
       {:error, {:already_answered, event_id}} ->
         refusal("already_answered", "#{inspect(id)} is already answered by #{event_id}.", type)
@@ -557,7 +557,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
       open ->
         refusal(
           "items_open",
-          "This run's items #{Enum.join(open, ", ")} are still open. Read them with ticket_items, answer each with ticket_record `item.answered`, then end the step again.",
+          "This run's items #{Enum.join(open, ", ")} are still open. Read them with {{tool:ticket_items}}, answer each with {{tool:ticket_record}} `item.answered`, then end the step again.",
           type,
           nil,
           %{"open" => open}
@@ -591,7 +591,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp hold_for_pull_request({:ok, :owed}, type, _ticket) do
     refusal(
       "no_pull_request",
-      "The ticket's branch has no open pull request, and Symphony does not open it for you. Open it with github_create_pull_request, then end the step again.",
+      "The ticket's branch has no open pull request, and Symphony does not open it for you. Open it with {{tool:github_create_pull_request}}, then end the step again.",
       type
     )
   end
@@ -617,7 +617,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
     refusal(
       "unknown_question",
-      "#{inspect(id)} #{why}. Ask the question first with linear_request_human_action, then end the step `paused` with the `question_id` it returned.",
+      "#{inspect(id)} #{why}. Ask the question first with {{tool:linear_request_human_action}}, then end the step `paused` with the `question_id` it returned.",
       type
     )
   end
