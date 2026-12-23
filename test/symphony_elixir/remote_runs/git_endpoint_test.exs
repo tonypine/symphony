@@ -726,13 +726,39 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     end
 
     test "git http-backend that ends before its headers is a bad gateway", %{conn: conn, root: root} do
-      fake = Path.join(root, "fake-git")
-      File.write!(fake, "#!/bin/sh\nexit 3\n")
-      File.chmod!(fake, 0o755)
-      Application.put_env(:symphony_elixir, :remote_runs_git_executable, fake)
+      fake_git!(root, "exit 3")
 
       log = capture_log(fn -> assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(502) end)
-      assert log =~ "exit_status=3"
+      assert log =~ "git http-backend failed issue_id="
+      assert log =~ "run_id=run-1 service=git-upload-pack status=none exit_status=3 reason=git gave no reason"
+    end
+
+    test "SY-73: git's own reason for a 5xx, or for ending with an error, is logged with the run and the ticket, with no credential", %{conn: conn, root: root} do
+      said = "printf 'warning: slow\\nfatal: could not read https://user:hunter2@github.com/acme/web: EMFILE\\n' >&2"
+      fake_git!(root, "printf 'Status: 500 Internal Server Error\\r\\n\\r\\n'; #{said}")
+
+      log = capture_log(fn -> assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(500) end)
+      assert log =~ ~r/git http-backend failed issue_id=\S+ issue_identifier=\S+ repo_key=web run_id=run-1 service=git-upload-pack status=500 exit_status=0/
+      assert log =~ "reason=warning: slow; fatal: could not read https://github.com/acme/web: EMFILE"
+      refute log =~ "hunter2"
+
+      # A push whose git ends with an error after its headers.
+      fake_git!(root, "printf 'Content-Type: application/x-git-receive-pack-result\\r\\n\\r\\n'; #{said}; exit 1")
+      conn = put_req_header(conn, "content-type", "application/x-git-receive-pack-request")
+      log = capture_log(fn -> assert post(conn, "/run-api/run-1/git/git-receive-pack", "0000") |> response(200) end)
+      assert log =~ "service=git-receive-pack status=200 exit_status=1 reason=warning: slow; fatal: could not read"
+    end
+
+    test "git http-backend that ends well logs nothing", %{conn: conn} do
+      log = capture_log(fn -> assert get(conn, "/run-api/run-1/git/info/refs?service=git-upload-pack") |> response(200) end)
+      refute log =~ "git http-backend"
+    end
+
+    defp fake_git!(root, script) do
+      fake = Path.join(root, "fake-git")
+      File.write!(fake, "#!/bin/sh\n#{script}\n")
+      File.chmod!(fake, 0o755)
+      Application.put_env(:symphony_elixir, :remote_runs_git_executable, fake)
     end
   end
 
