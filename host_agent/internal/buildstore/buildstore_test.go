@@ -424,6 +424,29 @@ func TestPruneDropsTheUnusedAndUnderTheFloorTheLeastRecent(t *testing.T) {
 	}
 }
 
+func TestAFolderOfSourcesOrOneOutsideIsNeverCleared(t *testing.T) {
+	c := newCheckout(t)
+	c.write("src/main.txt", "uncommitted work")
+	outside := filepath.Join(filepath.Dir(c.root), "outside")
+	os.MkdirAll(filepath.Join(outside, "data"), 0o755)
+	if err := os.Symlink(outside, filepath.Join(c.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for index, wrong := range []Build{{Artifacts: []string{"src"}}, {Artifacts: []string{"dist"}, Kept: []string{"src"}, Clean: true}, {Artifacts: []string{"link/data"}}} {
+		wrong.Dir, wrong.Command = c.root, []string{"sh", "-c", `echo ran >> "$RUNS"`}
+		c.expect(wrong, index+1)
+		if c.read("src/main.txt") != "uncommitted work" {
+			t.Fatal("the uncommitted work is gone")
+		}
+		if _, err := os.Stat(filepath.Join(outside, "data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if said := c.said.String(); strings.Count(said, "src holds files the repository tracks") != 2 || !strings.Contains(said, "outside the repository") {
+		t.Fatalf("why is not said: %s", said)
+	}
+}
+
 func TestAFullDiskGetsRoomBeforeTheBuildAndIsNamedWhenNoneIsLeft(t *testing.T) {
 	c := newCheckout(t)
 	c.expect(c.build(), 1)
