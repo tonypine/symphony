@@ -175,35 +175,130 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
     if persons == [], do: :ok, else: {:checked_out, persons}
   end
 
-  @doc """
-  Moves `clone`'s `branch` to GitHub's when GitHub's is ahead of it, or the clone has none: origin's
-  branch is fetched first. A branch the clone holds ahead of or apart from GitHub's stays, as does one
-  a person's own worktree has checked out (`detach_workspaces/2`) or one GitHub does not hold. Before a
-  ticket's run starts, and at each fetch of its runner (`SymphonyElixir.RemoteRuns.GitEndpoint`), since
-  GitHub's Update branch or a person may move the branch while the run works.
+  @typedoc """
+  Why `catch_up_branch/3` left the clone's branch where it was: it holds commits GitHub's lacks in a
+  person's checkout, none of them from a push GitHub refused (`:apart`, with both heads and those
+  commits); a person's own worktree has it checked out; or GitHub's branch could not be fetched.
   """
-  @spec catch_up_branch(Path.t(), String.t()) :: :ok
-  def catch_up_branch(clone, branch) when is_binary(clone) and is_binary(branch) do
+  @type kept ::
+          {:apart, %{from: String.t(), to: String.t(), commits: [String.t()]}}
+          | {:checked_out, [Path.t()]}
+          | {:fetch_failed, String.t()}
+
+  @typedoc """
+  What `catch_up_branch/3` did: `:ok` when the branch was at GitHub's head already, caught up to it
+  (a fast-forward), or GitHub holds no such branch; `{:moved, from, to, dropped}` when it moved the
+  branch to GitHub's head past commits GitHub lacks (`dropped`, newest first, whose objects stay in
+  the clone); `{:kept, why}` when it left it (`t:kept/0`).
+  """
+  @type catch_up :: :ok | {:moved, String.t(), String.t(), [String.t()]} | {:kept, kept()}
+
+  # The most commits a kept or moved branch names.
+  @commits_named 20
+
+  @doc """
+  Brings `clone`'s `branch` to GitHub's head, which the runner reads as its origin's: origin's branch
+  is fetched first, and the branch moves (a compare-and-swap `update-ref`) by one rule.
+
+    * Behind GitHub's head, or missing: it moves to GitHub's head.
+    * Ahead of or apart from it, in Symphony's own clone (`managed?/1` of `opts[:repo_key]`): it
+      moves to GitHub's head. The commits GitHub lacks are returned for the caller to log and
+      record, and their objects stay.
+    * Ahead or apart in a person's checkout: it moves only when its head is one of the ticket's
+      refused heads (`opts[:refused_heads]`, the heads of the pushes GitHub refused, from its
+      `git.push_failed` events) or an ancestor of one: then every commit GitHub lacks came from a
+      run's refused push, never a person's work. A refused head the clone no longer holds counts for
+      nothing. Otherwise it stays: `{:kept, {:apart, ...}}`.
+    * A person's own worktree has it checked out (`detach_workspaces/2`): it stays.
+    * The fetch fails: it stays.
+    * GitHub does not hold the branch: it stays, `:ok`.
+
+  GitHub's branch is never forced: only Symphony's copy moves. It runs under the branch's lock
+  (`with_branch_lock/3`), which a push through the git endpoint holds from git moving the branch to
+  GitHub taking it, so a catch-up never resets a branch a push set before GitHub has it. Before a
+  ticket's run starts, and at each fetch of its runner (`SymphonyElixir.RemoteRuns.GitEndpoint`),
+  since GitHub's Update branch or a person may move the branch while the run works.
+  """
+  @spec catch_up_branch(Path.t(), String.t(), keyword()) :: catch_up()
+  def catch_up_branch(clone, branch, opts) when is_binary(clone) and is_binary(branch) and is_list(opts) do
+    with_branch_lock(clone, branch, fn -> catch_up_locked(clone, branch, opts) end)
+  end
+
+  defp catch_up_locked(clone, branch, opts) do
     tracking = "refs/remotes/origin/#{branch}"
     fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+refs/heads/#{branch}:#{tracking}"]) end
 
-    with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
-         github_head when is_binary(github_head) <- commit_of(clone, tracking),
-         local_head = commit_of(clone, "refs/heads/#{branch}"),
-         true <- behind?(clone, local_head, github_head),
-         :ok <- detach_workspaces(clone, "refs/heads/#{branch}") do
-      {_output, 0} = Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", github_head])
-      Logger.info("remote_runs.ticket_branch_caught_up branch=#{branch} from=#{local_head || "none"} to=#{github_head}")
+    case Fetcher.fetch(clone, fetch) do
+      {_fetched, 0} -> clone |> commit_of(tracking) |> catch_up_to(clone, branch, opts)
+      # A branch GitHub does not hold (a ticket's first run) has nothing to catch up to.
+      {output, _status} -> if String.contains?(output, "couldn't find remote ref"), do: :ok, else: {:kept, {:fetch_failed, git_error(output)}}
     end
-
-    :ok
   end
 
-  defp behind?(_clone, head, head), do: false
-  defp behind?(_clone, nil, _github_head), do: true
+  defp catch_up_to(github_head, clone, branch, opts) do
+    local_head = commit_of(clone, "refs/heads/#{branch}")
 
-  defp behind?(clone, local_head, github_head),
-    do: match?({_output, 0}, Workspace.safe_git(["-C", clone, "merge-base", "--is-ancestor", local_head, github_head]))
+    cond do
+      local_head == github_head ->
+        :ok
+
+      behind?(clone, local_head, github_head) ->
+        move(clone, branch, local_head, github_head, :ok)
+
+      managed?(Keyword.get(opts, :repo_key, "")) or refused?(clone, local_head, Keyword.get(opts, :refused_heads, [])) ->
+        dropped = lacked(clone, local_head, github_head)
+        move(clone, branch, local_head, github_head, {:moved, local_head, github_head, dropped})
+
+      true ->
+        {:kept, {:apart, %{from: local_head, to: github_head, commits: lacked(clone, local_head, github_head)}}}
+    end
+  end
+
+  defp move(clone, branch, local_head, github_head, result) do
+    ref = "refs/heads/#{branch}"
+
+    case detach_workspaces(clone, ref) do
+      :ok ->
+        # The old value makes it a compare-and-swap: under the branch lock nothing of Symphony moves it.
+        {_output, 0} = Workspace.safe_git(["-C", clone, "update-ref", ref, github_head, local_head || ""])
+        log_move(branch, local_head, github_head, result)
+        result
+
+      {:checked_out, worktrees} ->
+        {:kept, {:checked_out, worktrees}}
+    end
+  end
+
+  defp log_move(branch, local_head, github_head, :ok),
+    do: Logger.info("remote_runs.ticket_branch_caught_up branch=#{branch} from=#{local_head || "none"} to=#{github_head}")
+
+  defp log_move(branch, local_head, github_head, {:moved, _from, _to, dropped}),
+    do: Logger.warning("remote_runs.ticket_branch_reset branch=#{branch} from=#{local_head} to=#{github_head} dropped=#{Enum.join(dropped, ",")}")
+
+  defp refused?(clone, local_head, refused_heads),
+    do: Enum.any?(refused_heads, &(is_binary(&1) and (&1 == local_head or ancestor?(clone, local_head, &1))))
+
+  defp lacked(clone, local_head, github_head) do
+    {output, _status} = Workspace.safe_git(["-C", clone, "rev-list", "--max-count=#{@commits_named}", local_head, "^" <> github_head])
+    String.split(output, "\n", trim: true)
+  end
+
+  @doc """
+  Runs `fun` while no other caller holds `clone`'s `branch`: a catch-up's move (`catch_up_branch/3`),
+  and a push through the git endpoint from git moving the branch to GitHub taking it, or the move
+  undone. Returns what `fun` returns. The lock is this node's (`:global.trans/4`) and is held by the
+  calling process.
+  """
+  @spec with_branch_lock(Path.t(), String.t(), (-> result)) :: result when result: term()
+  def with_branch_lock(clone, branch, fun) when is_binary(clone) and is_binary(branch) and is_function(fun, 0) do
+    :global.trans({{__MODULE__, Path.expand(clone), branch}, self()}, fun, [node()], :infinity)
+  end
+
+  defp behind?(_clone, nil, _github_head), do: true
+  defp behind?(clone, local_head, github_head), do: ancestor?(clone, local_head, github_head)
+
+  defp ancestor?(clone, commit, descendant),
+    do: match?({_output, 0}, Workspace.safe_git(["-C", clone, "merge-base", "--is-ancestor", commit, descendant]))
 
   defp commit_of(clone, ref) do
     case Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do

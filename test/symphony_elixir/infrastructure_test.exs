@@ -732,6 +732,7 @@ defmodule SymphonyElixir.InfrastructureTest do
     test "the Claude token is Symphony's own secret, expiring a year after it is put, never read back" do
       assert Infrastructure.claude_connection() == %{connected: false, expired: false, set_at: nil, expires_at: nil}
       assert Infrastructure.claude_credential_name() == "CLAUDE_CODE_OAUTH_TOKEN"
+      assert Infrastructure.claude_token() == :error
 
       assert {:ok, connection} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
       assert %{connected: true, expired: false, set_at: set_at, expires_at: expires_at} = connection
@@ -746,6 +747,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake-2")
       assert [%{id: ^id}] = read(fn -> Store.all(Secret) end)
       assert {:ok, "sk-ant-oat01-fake-2"} = Vault.fetch(id)
+      assert Infrastructure.claude_token() == {:ok, "sk-ant-oat01-fake-2"}
       assert Enum.count(event_types(), &(&1 == "infrastructure.secret_put")) == 2
       refute inspect(Infrastructure.events()) =~ "sk-ant-oat01"
 

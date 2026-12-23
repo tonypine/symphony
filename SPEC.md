@@ -5534,6 +5534,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   connection expired". Neither hold is an error or counts toward the dispatch loop guard; a
   connection runs a dispatch cycle at once. Disconnect deletes the token. The value is never
   logged, put in an event or answer, or shown.
+- A Claude run on Anthropic's own provider on Symphony's machine gets the same stored token as
+  `CLAUDE_CODE_OAUTH_TOKEN`: every run signs in with the connection Symphony holds, never with a
+  Claude Code login of the machine. Storing a token (Connect Claude, `SYMPHONY_CLAUDE_TOKEN`) ends
+  every hold on Anthropic for a refused sign-in at once, with its pause reason and question, and
+  the runs it held dispatch: no probe run is waited for.
 - While a ticket's run has a live spec on a host, or its run's end waits on an outside event
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run

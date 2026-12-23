@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stubs import cloudflare as stand_in  # noqa: E402
 from stubs.cloudflare import (ADDRESSES, BUSY, CONNECTOR_LABEL, FIRST_BYTE_LIMIT, FORWARD_PORT, HERE, HOST_LABEL,  # noqa: E402
-                               LISTED, REFRESH_EVERY, SILENT, CloudflareStub, Connectors, dns_answer, edge_connection,
+                               LISTED, REFRESH_EVERY, SILENT, Cloudflare, CloudflareStub, Connectors, dns_answer, edge_connection,
                                keep_refreshed, serve_edge, serve_tunnel_edge, takes_connections)
 
 MOVE_STAGE = Path(__file__).resolve().parents[3] / "scripts/ci/host-e2e/move.sh"
@@ -28,6 +28,14 @@ def free_port(kind=socket.SOCK_STREAM):
     with socket.socket(socket.AF_INET, kind) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def edge_certificate(directory):
+    cert, key = Path(directory, "edge.pem"), Path(directory, "edge-key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-subj", "/CN=e2e.test", "-addext", "subjectAltName=DNS:*.e2e.test", "-days", "1",
+                    "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+    return str(cert), str(key)
 
 
 def query(name, qtype=1):
@@ -703,7 +711,7 @@ class CloudflareStubTest(unittest.TestCase):
         with unittest.mock.patch.multiple(
                 stand_in, Connectors=Listed, keep_refreshed=beside, serve_dns=dns,
                 serve_tunnel_edge=lambda cloudflare, host, port: started.update(tunnel_edge=(cloudflare, host, port)),
-                serve_edge=lambda cloudflare, port, cert, key: started.update(edge=(cloudflare, port, cert, key)),
+                serve_edge=lambda cloudflare, address, port, cert, key: started.update(edge=(cloudflare, address, port, cert, key)),
                 serve_cli=lambda server, banner: started.update(api=server)):
             self.addCleanup(stopped.set)
             self.assertEqual(stand_in.main(["--zone", "e2e.test", "--address", "127.0.0.1", "--dns-port", "15353", "--edge-port", "8443",
@@ -720,7 +728,7 @@ class CloudflareStubTest(unittest.TestCase):
         self.assertIn("RuntimeError: Docker said something no listing expects", logged[0]["why"])
         self.assertTrue(dns_served.wait(10))
         self.assertEqual((started["dns"], started["tunnel_edge"], started["edge"]),
-                         ((cloudflare, 15353), (cloudflare, "127.0.0.1", 7844), (cloudflare, 8443, "edge.pem", "edge-key.pem")))
+                         ((cloudflare, 15353), (cloudflare, "127.0.0.1", 7844), (cloudflare, "127.0.0.1", 8443, "edge.pem", "edge-key.pem")))
 
     def test_docker_is_asked_once_for_a_connector_not_at_each_request_and_again_when_it_is_replaced(self):
         _tunnel, token = self.site("shop.e2e.test")
@@ -843,7 +851,7 @@ class CloudflareStubTest(unittest.TestCase):
 
         cert, key = self.edge_certificate()
         port = free_port()
-        serve_edge(self.cloudflare, port, str(cert), str(key))
+        serve_edge(self.cloudflare, "127.0.0.1", port, str(cert), str(key))
         context = ssl.create_default_context(cafile=str(cert))
 
         def get(host, path):
@@ -870,6 +878,62 @@ class CloudflareStubTest(unittest.TestCase):
         self.assertIn(" 404 ", get("two.e2e.test", "/api/v1/health"))
         # Only what was passed on is logged as the edge's.
         self.assertEqual([e for e in self.stub.requests if "edge" in e], [{"edge": "one.e2e.test", "path": "/api/v1/health"}])
+
+
+STUB = Path(__file__).resolve().parents[1] / "stubs" / "cloudflare.py"
+
+
+class CloudflareEdgeStartTest(unittest.TestCase):
+    """The edge listens before the stand-in says it is up, only at --address, and the stand-in ends with it."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cert, self.key = edge_certificate(directory.name)
+
+    def test_started_with_its_edge_port_taken_it_exits_naming_the_port_and_never_says_it_is_up(self):
+        taken = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(taken.close)
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        edge_port = taken.getsockname()[1]
+        api_port = free_port()
+
+        result = subprocess.run(
+            [sys.executable, "-B", str(STUB), "--zone", "e2e.test", "--address", "127.0.0.1", "--port", str(api_port),
+             "--dns-port", str(free_port(socket.SOCK_DGRAM)), "--edge-port", str(edge_port), "--edge-cert", self.cert,
+             "--edge-key", self.key, "--tunnel-edge", f"127.0.0.1:{free_port()}"],
+            capture_output=True, text=True, timeout=30)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"the edge cannot listen on 127.0.0.1:{edge_port}", result.stderr)
+        self.assertNotIn("cloudflare stub on", result.stdout)
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", api_port), timeout=5).close()
+
+    def test_the_edge_listens_only_at_the_address_it_is_given(self):
+        ended = []
+        server = serve_edge(Cloudflare("e2e.test", "127.0.0.1"), "127.0.0.1", 0, self.cert, self.key, on_end=ended.append)
+        self.addCleanup(lambda: server.get_loop().call_soon_threadsafe(server.close))
+        self.assertEqual([sock.getsockname()[0] for sock in server.sockets], ["127.0.0.1"])
+
+    def test_an_edge_that_stops_after_it_started_takes_the_stand_in_down_with_the_reason(self):
+        script = (
+            "import sys, threading\n"
+            f"sys.path.insert(0, {str(STUB.parents[1])!r})\n"
+            "from stubs.cloudflare import Cloudflare, serve_edge\n"
+            f"server = serve_edge(Cloudflare('e2e.test', '127.0.0.1'), '127.0.0.1', 0, {self.cert!r}, {self.key!r})\n"
+            "print('edge up', flush=True)\n"
+            "server.get_loop().call_soon_threadsafe(server.close)\n"
+            "threading.Event().wait(30)\n"
+            "print('still serving', flush=True)\n"
+        )
+        result = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, timeout=30)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("edge up", result.stdout)
+        self.assertNotIn("still serving", result.stdout)
+        self.assertRegex(result.stderr, r"the edge on 127\.0\.0\.1:\d+ stopped: its server was closed")
 
 
 if __name__ == "__main__":
