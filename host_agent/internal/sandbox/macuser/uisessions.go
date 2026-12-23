@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
@@ -355,14 +356,20 @@ func (d *Driver) Capabilities() map[string]string {
 	return offered
 }
 
+// vmCapabilitiesTimeout bounds VMCapabilities: the first time Xcode runs after a boot it takes half a minute to answer.
+const vmCapabilitiesTimeout = 5 * time.Minute
+
 // VMCapabilities are what each ticket's VM cloned from this one offers a run: what is installed here, and the desktop,
 // whose user is logged in at each boot. A VM in a VM can't be: no Android emulator.
-func (d *Driver) VMCapabilities() map[string]string {
-	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+func (d *Driver) VMCapabilities() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), vmCapabilitiesTimeout)
 	defer cancel()
 	offered := d.installed(ctx)
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("Xcode did not say its version within %s", vmCapabilitiesTimeout)
+	}
 	offered[CapabilityDesktop] = d.desktopUserName()
-	return offered
+	return offered, nil
 }
 
 // installed are the capabilities that come with what is installed: Xcode, Node and the grants of the screen.

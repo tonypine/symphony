@@ -95,7 +95,11 @@ func serveTicketVM(args []string) error {
 // of them offers a run, as JSON.
 func printVMCapabilities(out io.Writer) error {
 	screen := macuser.New(nil, &desktop.Jobs{Lock: &desktop.Lock{Path: desktop.DefaultLockPath, Holder: "symphony-agent"}}, "", log.New(os.Stderr, "", 0))
-	return json.NewEncoder(out).Encode(screen.VMCapabilities())
+	offered, err := screen.VMCapabilities()
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(offered)
 }
 
 // bridgeTicketVM is `symphony-agent bridge-ticket-vm <socket>`: one connection to the VM's server, on its standard input
