@@ -167,14 +167,26 @@ const startedFunction = `started() {
 }
 `
 
-// launchScript is run as root in the VM: it ends what an earlier job left in slot $5, writes runner $4's folder, its
+// questionsFunction takes down what macOS asks over the desktop of user $3 (a program's first look on the local network, a
+// permission), which nobody is there to answer and which would cover the next job's windows, by ending the program that
+// shows it ($2 is pkill): macOS takes it for no answer. With another runner's job there ($1 is launchctl) it is left, for
+// that job may be the one to answer it.
+const questionsFunction = `questions() {
+  if ! "$1" print "gui/$3" | /usr/bin/awk '$1 > 0 && index($3, "` + jobLabel + `") == 1 { found = 1 } END { exit !found }'; then
+    "$2" -x -U "$3" UserNotificationCenter || true
+  fi
+}
+`
+
+// launchScript is run as root in the VM: it ends what an earlier job left in slot $5 and on the screen, writes runner $4's folder, its
 // configuration from standard input (the user's alone), its slot, its launchd job $6 and its job script $7, and loads
 // the job in the desktop session of user $1 (uid $2), whose symphony-jobs folder is $3. It ends once launchd has started
 // the job (startedFunction), so a runner whose launch ended and that does not run has ended; a job launchd does not start is taken back.
-const launchScript = sweepFunction + startedFunction + `set -eu
+const launchScript = sweepFunction + questionsFunction + startedFunction + `set -eu
 user=$1 uid=$2 jobs=$3 id=$4 slot=$5
 runner="$jobs/runners/$id"
 sweep "$user" "SYMPHONY_RUNNER_SLOT=$slot"
+questions /bin/launchctl /usr/bin/pkill "$uid"
 umask 077
 mkdir -p "$jobs/runners" "$jobs/slot-$slot"
 rm -rf "$runner"

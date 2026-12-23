@@ -788,6 +788,8 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   starter's SHA-256 among it, so a new agent build or a change of any of them makes another, and the older ones are deleted.
   Its making counts a running job VM toward macOS's two VMs. While it is made, or its making failed, a start into the job VM
   that is there goes on.
+  A job that starts while no other runs there finds nothing an earlier one left: neither its processes nor a question macOS
+  still asks over the screen (`launchScript`).
 - A job VM runs behind softnet's fence: it reaches the internet and the Mac's DNS and DHCP, and not the Mac, so no port the Mac
   serves, Symphony's and the host VMs' among them. At every start, before any runner, the agent checks it from inside: the jobs'
   user reaches github.com on port 443, neither that user nor root reaches the Mac at the VM's gateway, and that user reaches it

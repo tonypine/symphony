@@ -76,10 +76,16 @@ class DesktopStep(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        # Never the real one: these tests also run at a person's desk.
+        self.ended = self.folder / "ended"
+        (self.folder / "bin").mkdir()
+        pkill = self.folder / "bin/pkill"
+        pkill.write_text(f'#!/bin/sh\necho "$*" >> "{self.ended}"\nexit 1\n')
+        pkill.chmod(0o755)
+        self.env = {"HOME": str(self.folder), "PATH": f"{pkill.parent}:/usr/bin:/bin", "DESKTOP_LOCK_DIR": str(self.folder / "locks")}
 
     def run_step(self, *args, **variables):
-        env = {"HOME": str(self.folder), "PATH": "/usr/bin:/bin", "DESKTOP_LOCK_DIR": str(self.folder / "locks"), **variables}
-        return subprocess.run(["bash", str(STEP), *args], env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(["bash", str(STEP), *args], env={**self.env, **variables}, capture_output=True, text=True, check=False)
 
     def test_it_takes_the_desktop_lock_with_the_whole_environment(self):
         done = self.run_step("--wait", "1", "--env", "A", "--limit", "1", "--", "sh", "-c", 'echo "$A $B"; exit 5', A="a", B="b")
@@ -94,7 +100,7 @@ class DesktopStep(unittest.TestCase):
 
     def test_it_waits_for_the_lock_another_slot_holds_and_gives_up_after_wait(self):
         holder = subprocess.Popen(["bash", str(STEP), "--limit", "1", "--", "sh", "-c", "echo held; sleep 30"],
-                                  env={"HOME": str(self.folder), "PATH": "/usr/bin:/bin", "DESKTOP_LOCK_DIR": str(self.folder / "locks")},
+                                  env=self.env,
                                   stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.stdout.close)
         self.addCleanup(holder.wait)
@@ -102,6 +108,13 @@ class DesktopStep(unittest.TestCase):
         self.assertEqual(holder.stdout.readline(), "held\n")
         done = self.run_step("--wait", "0.02", "--", "sh", "-c", "echo ran")
         self.assertEqual((done.returncode, done.stdout), (75, ""), done.stderr)
+        self.assertEqual(self.ended.read_text().count("\n"), 1, "the step that never had the screen changed what is on it")
+
+    def test_a_step_at_the_screen_takes_down_what_macos_still_asks_there(self):
+        self.assertEqual(self.run_step("--limit", "1", "--", "cat", str(self.ended)).stdout, f"-x -U {os.getuid()} UserNotificationCenter\n")
+        self.ended.unlink()
+        self.run_step("--no-screen", "--limit", "1", "--", "true")
+        self.assertFalse(self.ended.exists(), "a step without a screen changed what is on it")
 
     def test_it_says_what_it_does_not_understand(self):
         for args in (["--what", "--", "true"], ["--env"], ["--"], []):
