@@ -726,17 +726,17 @@ defmodule SymphonyElixir.Runner.Walk do
   # base as GitHub holds it now goes into the branch, and the checks run again before the agent is asked to fix
   # anything. Only a base that moved is taken, so the same failure on the same base goes to the agent. A base that
   # conflicts is left out, and the agent is told with the failure.
-  defp after_machine_steps(steps, next_step, %{step: %{id: id, title: title}, output: output} = carry, context) when id in @reruns_on_new_base do
+  defp after_machine_steps(steps, next_step, %{step: %{id: id} = failed} = carry, context) when id in @reruns_on_new_base do
     case fetch_and_take(context, context.base_branch) do
       :taken ->
-        text = "#{title} failed, and #{context.base_branch} had moved since this run took it in: Symphony merged it into #{context.branch} and runs the checks again."
+        text = "#{failed.title} failed, and #{context.base_branch} had moved since this run took it in: Symphony merged it into #{context.branch} and runs the checks again."
         RemoteSink.record_event(context, "note", %{text: text}, [])
         # Its own failure is on the ticket, as the step it is reported as; the checks then say what is missing.
         _installed_or_told = Prepare.install_dependencies(context.spec, context.workspace, context.prepare_options)
         walk(steps, first_check_step(steps) || next_step, nil, %{}, context)
 
       {:conflict, [_ | _] = files} ->
-        walk(steps, next_step, %{carry | output: output <> "\n\n" <> conflict_words(context.base_branch, files)}, %{}, context)
+        walk(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, %{}, context)
 
       _current_or_not_taken ->
         walk(steps, next_step, carry, %{}, context)
