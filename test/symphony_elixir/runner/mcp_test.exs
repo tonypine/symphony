@@ -281,7 +281,8 @@ defmodule SymphonyElixir.Runner.McpTest do
     }
 
     spec = %{@spec_map | "manifest" => document} |> put_in(["ticket", "repo_key"], "symphony")
-    options = Mcp.session_options(spec, "code", report_buffer: context.buffer, workspace: context.workspace, run_command: run_command)
+    # The host's own added runtimes (an agent run's go or python) are not this test's.
+    options = Mcp.session_options(spec, "code", report_buffer: context.buffer, workspace: context.workspace, run_command: run_command, added_runtimes: fn -> %{} end)
 
     assert options[:test_command_runner] == options[:checks_command_runner]
     {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
