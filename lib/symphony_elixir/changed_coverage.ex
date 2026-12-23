@@ -149,7 +149,7 @@ defmodule SymphonyElixir.ChangedCoverage do
       parts = tests |> parts(deps.weights.(), part_opts(opts)) |> Enum.with_index(1) |> Enum.map(fn {files, index} -> {"part-#{index}", files} end)
       coverage = if modules == [], do: "no coverage", else: "coverage of #{length(modules)} module(s)"
       deps.info.(running(tests, length(parts), coverage, all?(opts)))
-      parts |> deps.run_parts.(modules) |> with_files(parts) |> ran(modules, deps)
+      parts |> run_parts(modules, deps) |> with_files(parts) |> ran(modules, deps)
     end
   end
 
@@ -202,6 +202,18 @@ defmodule SymphonyElixir.ChangedCoverage do
   defp counted(1, word), do: "1 #{word}"
   defp counted(number, word), do: "#{number} #{word}s"
 
+  # Each part's output as text: under a locale that is not UTF-8 `mix test` writes a character such as
+  # `é` as its one Latin-1 byte, which can't be printed.
+  defp run_parts(parts, modules, deps), do: parts |> deps.run_parts.(modules) |> Enum.map(&%{&1 | output: readable(&1.output)})
+
+  # `output` with each byte that is not UTF-8 read as the Latin-1 character it is.
+  defp readable(output) do
+    case :unicode.characters_to_binary(output) do
+      text when is_binary(text) -> text
+      {_invalid, text, <<byte, rest::binary>>} -> text <> <<byte::utf8>> <> readable(rest)
+    end
+  end
+
   # The tests of this run that failed last time go first, alone: a fix is checked in seconds.
   defp failed_first(tests, deps) do
     case Enum.filter(deps.failed_tests.(), &(file_of_spec(&1) in tests)) do
@@ -210,7 +222,7 @@ defmodule SymphonyElixir.ChangedCoverage do
 
       specs ->
         deps.info.("running the #{length(specs)} test(s) that failed last time first")
-        [result] = deps.run_parts.([{"failed-first", specs}], [])
+        [result] = run_parts([{"failed-first", specs}], [], deps)
 
         if result.status == 0 do
           deps.save_failed.([])
@@ -242,7 +254,7 @@ defmodule SymphonyElixir.ChangedCoverage do
     specs = failed |> Enum.flat_map(&failures(&1.output)) |> Enum.uniq() |> Enum.sort()
 
     if Enum.all?(failed, &only_named_failures?(&1.output)) and length(specs) <= @max_failed_alone do
-      [retry] = deps.run_parts.([{"retry", specs}], modules)
+      [retry] = run_parts([{"retry", specs}], modules, deps)
 
       if retry.status == 0 do
         deps.save_failed.([])
