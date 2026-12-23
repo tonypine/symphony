@@ -24,7 +24,7 @@ The folder holds:
 
 | File | What it is |
 |---|---|
-| `bin/adapter` | The executable Symphony starts. It speaks the protocol on stdin and stdout: JSON-RPC 2.0, one object per line. Pictures and reports are files it writes under `$UI_EVIDENCE_DIR`, named by a path relative to it. Its stderr is not read. |
+| `bin/adapter` | The executable Symphony starts. It speaks the protocol on stdin and stdout: JSON-RPC 2.0, one object per line. Pictures and reports are files it writes under `$UI_EVIDENCE_DIR`, named by a path relative to it. The host agent keeps the end of its stderr, which says how it ended ("How a relayed adapter ended"). |
 | `bin/end-app` | For an adapter that leaves something its processes' end does not: an app in an emulator, which stays, or a setting it changed (the Mac's appearance). Once the session has ended, however it did, the host agent runs it with the session's target as its one argument and the environment `bin/adapter` had: it ends the app or puts the setting back, asks the platform whether that is so, and prints `{"closed": true}` or `{"closed": false, "detail": "<what still runs, or is not as it was>"}`. A platform that does not answer is a non-zero exit with why on stderr, never `closed`. A macOS host runs it at its agent's start too, for a pass whose agent died. |
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
@@ -259,12 +259,31 @@ provisioning run that can't read the database keeps it.
 ## How a relayed adapter ended
 
 The host agent keeps the last 8 KiB of a relayed adapter's stderr. When the adapter ends the session
-itself (it exits, or closes its stdout), the agent writes one more line after its last: the
-`$/ended` notification (`priv/ui_driver/protocol.schema.json`, `ended`), params `{status, stderr}`,
-how its process ended and that stderr. The runner's session answers the calls the stream's end
-fails with both, so an adapter that dies at its start is "the adapter ended before it answered
-hello: the adapter exited with status 1: Error: EACCES: ...", never a bare "the adapter closed its
-stream". The agent logs every session's end with the same, and each relay direction's copy error.
+itself (it exits, closes its stdout, or its stdin refuses a request), the agent writes one more line
+after its last: the `$/ended` notification (`priv/ui_driver/protocol.schema.json`, `ended`), params
+`{status, stderr, input_ended}`: how its process ended, that stderr, and whether its input had ended
+before it did (an agent older than `input_ended` leaves it out). The runner's session answers the
+calls the stream's end fails with them, so an adapter that dies at its start is "the adapter ended
+before it answered hello: the adapter exited with status 1: Error: EACCES: ...; its input was still
+open", never a bare "the adapter closed its stream". The agent logs every session's end with the
+same, and each relay direction's copy error.
+
+Every adapter says on its stderr when its input ends (the shared `lib/protocol.mjs`), so one that
+exits after that says why. An adapter serves until its input ends: one whose input was still open
+when it ended was ended by something else.
+
+`web-playwright` also keeps a log, `adapter.log` in `$UI_EVIDENCE_DIR`: one line per request (its
+method, id, outcome or error code and duration, never its params, typed text, URLs or what a page
+holds) and its lifecycle (started, browser launched and exited, input ended, exiting with its status).
+The runner adds its last lines to the `adapter_gone` detail (`SymphonyElixir.Runner.UiSessions`,
+read from the sandbox, or back from the host for an adapter run outside it), and keeps it on the
+ticket as a file of the QA pass when the pass ends, with the run's secrets taken out, so it stays
+after the sandbox is gone; a log that cannot be read back leaves a note saying why.
+
+On a Linux host the agent runs the adapter in the ticket's container with `docker exec -i ...
+setsid -w`: runc starts an exec's process as a session leader, so `setsid` forks, and without `-w`
+its parent ended the exec at once; Docker then closed the exec's streams, and the adapter's stdin,
+two seconds later.
 
 ## An emulator adapter on a host
 
