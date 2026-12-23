@@ -603,7 +603,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp remember_log(log), do: Process.put({__MODULE__, :adapter_logs}, Map.put(Process.get({__MODULE__, :adapter_logs}, %{}), log.path, log))
 
   @typedoc "Where an adapter's log is read from: its path in the sandbox, else back from the host (`fetch`)."
-  @type adapter_log :: %{required(:path) => Path.t(), required(:fetch) => (String.t() -> {:ok, binary()} | {:error, term()}) | nil, optional(:adapter) => String.t()}
+  @type adapter_log :: %{
+          required(:path) => Path.t(),
+          required(:fetch) => (String.t() -> {:ok, binary()} | {:error, term()}) | nil,
+          optional(:adapter) => String.t()
+        }
 
   @doc """
   The adapter's log as the ticket may keep it: read from the sandbox's evidence directory, else back
