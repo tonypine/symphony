@@ -30,7 +30,6 @@ jobs:
     permissions:
       contents: read
     with:
-      ref: main
       clean: true
       build: true
       unit: true

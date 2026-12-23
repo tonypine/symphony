@@ -124,8 +124,6 @@ func jobEnvironment(id string, slot int) map[string]string {
 		jobMark: id, "HOME": "/Users/" + DesktopUser, "USER": DesktopUser, "LOGNAME": DesktopUser, "SHELL": "/bin/zsh", "LANG": "en_US.UTF-8",
 		"PATH":                 "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		"SYMPHONY_RUNNER_SLOT": strconv.Itoa(slot),
-		"SYMPHONY_CI_CACHE":    CacheVolume + "/ci-cache",
-		"SYMPHONY_CI_WORK":     ofSlot("work"),
 		"RUNNER_TOOL_CACHE":    ofSlot("tools"), "AGENT_TOOLSDIRECTORY": ofSlot("tools"),
 		"MISE_DATA_DIR": ofSlot("mise"),
 		// Builds are the repository's; a compiler's folders hold its checkout's path, so they are a slot's.
@@ -213,7 +211,7 @@ finish() { echo "$1" > "$runner/status.new" && mv "$runner/status.new" "$runner/
 umask 077
 configuration=$(cat "$runner/configuration") || { echo "The runner's configuration could not be read."; finish 125; }
 rm -f "$runner/configuration"
-cd "$place" && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; } && mkdir -p runner .tmp "$SYMPHONY_CI_WORK" &&
+cd "$place" && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; } && mkdir -p runner .tmp &&
   cp -cR ../program/. runner && cd runner || { echo "Slot $SYMPHONY_RUNNER_SLOT could not be readied for the job."; finish 125; }
 export TMPDIR="$place/.tmp/"
 export ACTIONS_RUNNER_INPUT_JITCONFIG="$configuration"

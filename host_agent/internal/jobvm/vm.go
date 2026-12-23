@@ -282,12 +282,11 @@ func (m *Machine) desktopUID(ctx context.Context, name string) (string, error) {
 	return strconv.Itoa(uid), nil
 }
 
-// cacheScript gives the cache disk's root to the user ($1, the disk at $2) and makes its shared cache: each slot's work
-// folder the runner's job makes beside it.
+// cacheScript gives the cache disk's root to the user ($1, the disk at $2) and makes the tools' folder on it.
 const cacheScript = `set -eu
 chown "$1" "$2"
-mkdir -p "$2/ci-cache" "$2/tools"
-chown "$1" "$2/ci-cache" "$2/tools"`
+mkdir -p "$2/tools"
+chown "$1" "$2/tools"`
 
 // writeJob writes the launchd job that runs VM name: tart behind the fence, with disk when it is not "", its PATH
 // starting at FenceFolder, and tart's other options. It is not kept alive, and in no folder launchd loads at login: a VM that stopped is deleted.
