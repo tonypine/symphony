@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +61,9 @@ func TestInATicketsVMTheOneUserBuildsAndRunsAnEndToEndTest(t *testing.T) {
 
 // What the ticket's runner started runs as the same user as what a UI session left: only the latter is ended at a pass's end.
 func TestInATicketsVMWhatTheRunnerStartedIsNoLeftoverOfAPass(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's own ps")
+	}
 	f := newFixture(t)
 	if err := os.WriteFile(filepath.Join(f.state, "users", DesktopUser), []byte(strconv.Itoa(os.Getuid())+"\n"), 0o644); err != nil {
 		t.Fatal(err)
