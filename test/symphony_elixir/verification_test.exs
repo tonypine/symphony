@@ -390,7 +390,7 @@ defmodule SymphonyElixir.VerificationTest do
       config = %DevServerConfig{
         start_cmd: "env > dev-server-env.txt; exec #{python3()} #{@dev_server}",
         health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/",
-        # Two Pythons start in the real sandbox, on a machine that may run other jobs: only a server that never comes takes it all.
+        # Two Pythons start in the real sandbox, on a machine that may run other jobs.
         health_timeout_ms: 30_000,
         stop_signal: "TERM",
         stop_timeout_ms: 1_000
