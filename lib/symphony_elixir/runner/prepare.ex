@@ -75,10 +75,22 @@ defmodule SymphonyElixir.Runner.Prepare do
 
     with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone({git, merging}, spec, workspace, download) end),
          :ok <- setup_step(buffer, "Install the runtimes", runtimes?(toolchain), fn -> install_runtimes(toolchain, workspace, options) end),
-         :ok <- setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end) do
+         :ok <- install_dependencies(spec, workspace, options) do
       _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: buffer)
       :ok
     end
+  end
+
+  @doc """
+  Runs the manifest's `install` and `prepare` commands in `workspace`, reported as the setup step
+  "Install dependencies": as a run is prepared, and once the run took the base branch in, which may
+  have changed what they read (`SymphonyElixir.Runner.Walk`).
+  """
+  @spec install_dependencies(map(), Path.t(), keyword()) :: :ok | failure()
+  def install_dependencies(spec, workspace, options) do
+    toolchain = toolchain(spec["manifest"])
+    buffer = Keyword.get(options, :report_buffer, ReportBuffer)
+    setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end)
   end
 
   defp clone({git, merging}, spec, workspace, download) do

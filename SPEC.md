@@ -5881,6 +5881,11 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `GET path_unlocks`: the ticket's grants of protected paths now, read by the runner as each agent
   turn starts, so a grant any decision made since the run started reaches the next turn's session
   and prompt; Symphony unreachable leaves the grants the run has.
+- When `tests_last_failures`, `tests_related`, `tests_wider` or `e2e_tests` fails and the base branch
+  moved on GitHub since the run took it in, the runner MUST merge the base into the branch, install the
+  dependencies again and go through the check steps again before the agent is asked to fix anything,
+  with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
+  failure. A failure on a base that did not move goes to the agent.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
