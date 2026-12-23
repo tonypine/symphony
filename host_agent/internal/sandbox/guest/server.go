@@ -16,6 +16,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // The calls of the link: each is a POST with a JSON body and a JSON answer.
@@ -29,6 +30,7 @@ const (
 	endPath     = "/sandbox/await-runner-end"
 	hasPath     = "/release/has"
 	putPath     = "/release/put"
+	sessionPath = "/session"
 )
 
 // requestLimit bounds one call's body: a run spec and its environment are far under it.
@@ -87,6 +89,8 @@ type hasAnswer struct {
 type Server struct {
 	Driver   Driver
 	Releases string
+	// Sessions opens a person's sessions in the VM: its account's shell and its desktop.
+	Sessions *vmsession.Sessions
 
 	mu sync.Mutex
 	// ended holds, for each sandbox a runner was started in, the channel closed at that runner's end.
@@ -99,8 +103,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a call of the link is a POST", http.StatusMethodNotAllowed)
 		return
 	}
-	if r.URL.Path == putPath {
+	switch r.URL.Path {
+	case putPath:
 		s.putRelease(w, r)
+		return
+	case sessionPath:
+		s.serveSession(w, r)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, requestLimit)

@@ -18,7 +18,7 @@ import (
 // What the Mac puts in a ticket's VM: this agent's program, run there as root by launchd (its serve-ticket-vm), and the
 // roots its runner trusts. The program is this agent's own at every boot, whatever the copy the VM was cloned from holds.
 const (
-	guestProgram = "/opt/symphony/ticket-agent"
+	guestProgram = jobvm.TicketAgent
 	guestRoots   = "/etc/symphony-roots.pem"
 	guestJob     = "/opt/symphony/ticket-agent.plist"
 	guestLog     = "/var/log/symphony-ticket-agent.log"

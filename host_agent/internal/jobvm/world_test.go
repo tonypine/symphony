@@ -330,7 +330,7 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 	switch what {
 	case "cache":
 		return "", nil
-	case "home", "administrator", "grants":
+	case "home", "administrator", "grants", "approval":
 		vm.recipe = append(vm.recipe, what)
 		return "", nil
 	case "network":

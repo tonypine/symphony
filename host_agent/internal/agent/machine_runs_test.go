@@ -2,12 +2,15 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // ticketVMs are the sandboxes of a Mac's machine: a VM each, of which as many run as places says.
@@ -19,6 +22,9 @@ type ticketVMs struct {
 	recovering func()
 }
 
+func (v *ticketVMs) OpenSession(_ context.Context, box sandbox.Sandbox, opening vmsession.Opening) (vmsession.Carried, error) {
+	return nil, errors.Join(v.record("session "+box.Key+" "+opening.Kind), errors.New("its shell is broken"))
+}
 func (v *ticketVMs) Places(context.Context) (int, error) { return v.places, nil }
 func (v *ticketVMs) Capabilities() map[string]string     { return map[string]string{"xcode": "27.1"} }
 func (v *ticketVMs) Recover(_ context.Context, ended func()) error {
@@ -73,9 +79,8 @@ func TestAMacTakesARunFromItsStartToItsEnd(t *testing.T) {
 	if len(report.Runs) != 1 || report.Runs[0].RunID != "run-1" || report.Runs[0].RunnerGone || report.Capacity.SlotsUsed != 1 || len(report.Capacity.Sandboxes) != 1 {
 		t.Fatalf("runs %+v, capacity %+v", report.Runs, report.Capacity)
 	}
-	// The Mac's own shell and screen are no session of Symphony's.
-	if report.VMSessions {
-		t.Fatal("offers a session on the Mac")
+	if !report.VMSessions {
+		t.Fatal("offers no session in its runs' VMs")
 	}
 	if err := a.HandleVM(ctx, command(t, map[string]any{"id": 3, "type": "run.remove", "run_id": "run-1"})); err != nil {
 		t.Fatal(err)
@@ -83,6 +88,34 @@ func TestAMacTakesARunFromItsStartToItsEnd(t *testing.T) {
 	a.MachinePass(ctx)
 	if report := fake.lastReport(); len(report.Runs) != 0 || len(report.Capacity.Sandboxes) != 0 || vms.count("remove ") != 1 {
 		t.Fatalf("runs %+v, %v", report.Runs, vms.calls)
+	}
+}
+
+// The Mac's own shell and screen are no session of Symphony's: one opens in the VM of a run that is on it, or nowhere.
+func TestAPersonsSessionOnAMacOpensInItsRunsVMOnly(t *testing.T) {
+	sessions := sessionSymphony{ended: make(chan channel.SessionOutput, 1)}
+	a, vms := macAgent(t, &symphony{})
+	a.vmSessions.Symphony = sessions
+	ctx := context.Background()
+	if err := a.HandleVM(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	open := func(run string) error {
+		return a.HandleVM(ctx, command(t, map[string]any{"id": 4, "type": "session.open", "session_id": "s1", "kind": "shell", "cols": 80, "rows": 24, "run_id": run}))
+	}
+	if err := open(""); !declined(err) {
+		t.Fatalf("a session of no run: %v", err)
+	}
+	for run, why := range map[string]string{"run-1": "its shell is broken", "run-9": "the run is not on this Mac"} {
+		if err := open(run); err != nil {
+			t.Fatal(err)
+		}
+		if end := <-sessions.ended; *end.Exit != vmsession.StatusLost || !strings.Contains(end.Cause, why) {
+			t.Fatalf("%s ended with %q", run, end.Cause)
+		}
+	}
+	if vms.count("session ") != 1 {
+		t.Fatalf("%v", vms.calls)
 	}
 }
 
@@ -102,6 +135,9 @@ func TestARunHoldsTheMacsUpdateUntilItEnds(t *testing.T) {
 	}
 	if err := a.HandleVM(ctx, start(t, "run-2", runSpec)); err == nil {
 		t.Fatal("a run started while the update holds the Mac")
+	}
+	if err := a.HandleVM(ctx, command(t, map[string]any{"id": 5, "type": "session.open", "session_id": "s2", "kind": "shell", "cols": 80, "rows": 24, "run_id": "run-1"})); err == nil {
+		t.Fatal("a session opened while the update holds the Mac")
 	}
 	a.releaseMachine()
 	// Held by a GitHub job instead: the runs are not left held.

@@ -62,8 +62,8 @@ func recipeVersion(starter string) string {
 func recipeParts(starter string) string {
 	var parts strings.Builder
 	for _, part := range []string{starter, githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
-		JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
-		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript, CapabilitiesCommand} {
+		JobStarter, TicketAgent, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
+		administratorScript, networkScript, starterScript, grantsScript, approvalScript, programScript, homeScript, guestAgentScript, internetScript, CapabilitiesCommand} {
 		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
 	}
 	return parts.String()
@@ -284,6 +284,12 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) 
 	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", JobStarter, tccDatabase); err != nil {
 		return fmt.Errorf("the job starter could not be granted the screen: %w", err)
 	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", TicketAgent, tccDatabase); err != nil {
+		return fmt.Errorf("the agent of a ticket's VM could not be granted the screen: %w", err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, approvalScript, "approval", TicketAgent, DesktopUser); err != nil {
+		return fmt.Errorf("macOS would ask, over the desktop, whether the agent of a ticket's VM may picture it: %w", err)
+	}
 	tarball, writer := io.Pipe()
 	go func() { writer.CloseWithError(runnerrelease.Pack(writer, program)) }()
 	_, err := m.asRoot(ctx, copyMakingName, tarball, programScript, "program", DesktopUser, jobsFolder)
@@ -392,7 +398,20 @@ for service in kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServicePost
   /usr/bin/sqlite3 "$2" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$1', 1, 2, 4, 1, NULL, 0, CAST(strftime('%s', 'now') AS INTEGER))"
 done
 granted=$(/usr/bin/sqlite3 "$2" "SELECT count(*) FROM access WHERE client = '$1' AND client_type = 1 AND auth_value = 2")
-[ "$granted" = 3 ] || { echo "the TCC database holds $granted of the job starter's 3 grants"; exit 1; }`
+[ "$granted" = 3 ] || { echo "the TCC database holds $granted of the 3 grants of $1"; exit 1; }`
+
+// approvalScript records, in the home of the desktop user $2, that macOS asked whether the program at $1 may picture the
+// screen without its window picker, and is not to ask again before 2100: its question would stay over the desktop. macOS
+// (replayd) reads the record once a session, so it holds from the next boot, a clone's first.
+const approvalScript = `set -eu
+folder="/Users/$2/Library/Group Containers/group.com.apple.replayd"
+file="$folder/ScreenCaptureApprovals.plist"
+[ -e "$folder" ] || /usr/bin/install -d -o "$2" -g staff -m 700 "$folder"
+[ -e "$file" ] || /usr/bin/plutil -create xml1 "$file"
+never='<date>2100-01-01T00:00:00Z</date>'
+/usr/bin/plutil -replace "$1" -xml "<dict><key>kScreenCaptureApprovalLastAlerted</key>$never<key>kScreenCaptureApprovalLastUsed</key>$never<key>kScreenCapturePrivacyHintDate</key>$never<key>kScreenCapturePrivacyHintPolicy</key><integer>2592000</integer></dict>" "$file"
+/usr/sbin/chown "$2:staff" "$file"
+/usr/bin/plutil -extract "$1.kScreenCaptureApprovalLastAlerted" raw "$file" | grep -q '^2100-' || { echo "$file does not hold the approval of $1"; exit 1; }`
 
 // programScript unpacks the tarball on its standard input as user $1's program in $2, whole or not at all.
 const programScript = `set -eu

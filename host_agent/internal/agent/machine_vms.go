@@ -248,7 +248,7 @@ func (a *Agent) holdMachineForUpdate(ctx context.Context, waiting []string) erro
 			return commands.Decline(vm.label("a change of the host VM is going"))
 		}
 	}
-	return nil
+	return a.vmSessions.HoldForUpdate()
 }
 
 // releaseMachine gives back what holdMachineForUpdate took.
@@ -260,6 +260,7 @@ func (a *Agent) releaseHeld(vms []*machineVM) {
 		a.githubRunners.ReleaseUpdateHold()
 	}
 	a.runs.ReleaseUpdateHold()
+	a.vmSessions.ReleaseUpdateHold()
 }
 
 func (a *Agent) release(held []*machineVM) {

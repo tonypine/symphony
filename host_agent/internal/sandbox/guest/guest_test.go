@@ -80,6 +80,11 @@ func (d *recordingDriver) RunnerEnd(sandbox.Sandbox) (sandbox.RunnerEnd, bool) {
 // link serves driver on a socket and answers a client that reaches it as the Mac reaches a VM: through a program.
 func link(t *testing.T, driver Driver) (connect func() *Client) {
 	t.Helper()
+	return linkTo(t, &Server{Driver: driver})
+}
+
+func linkTo(t *testing.T, served *Server) (connect func() *Client) {
+	t.Helper()
 	folder, err := os.MkdirTemp("/tmp", "guest")
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +95,8 @@ func link(t *testing.T, driver Driver) (connect func() *Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: &Server{Driver: driver, Releases: filepath.Join(folder, "releases")}}
+	served.Releases = filepath.Join(folder, "releases")
+	server := &http.Server{Handler: served}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Close() })
 	t.Setenv("GUEST_TEST_BRIDGE", socket)

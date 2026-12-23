@@ -116,6 +116,8 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + networkScript + " network " + desktopPfRules + " " + desktopPfDaemon + " " +
 			desktopPfLabel + " " + desktopPfAnchor,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + grantsScript + " grants " + JobStarter + " " + tccDatabase,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + grantsScript + " grants " + TicketAgent + " " + tccDatabase,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + approvalScript + " approval " + TicketAgent + " " + DesktopUser,
 		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + programScript + " program " + DesktopUser + " " + jobsFolder,
 		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + guestAgentScript + " guest-agent " + guestAgentProgram + " " + GuestAgentVersion,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + internetScript + " internet " + DesktopUser,
@@ -136,7 +138,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		t.Fatalf("the making's launchd job is left: %v", err)
 	}
 	copied := w.vm(name)
-	if copied == nil || strings.Join(copied.recipe, " ") != "starter set-up desktop-user provision-desktop home administrator network grants program guest-agent internet vm-capabilities" ||
+	if copied == nil || strings.Join(copied.recipe, " ") != "starter set-up desktop-user provision-desktop home administrator network grants grants approval program guest-agent internet vm-capabilities" ||
 		copied.starter != "this agent's program" || copied.guestAgent != "tart-guest-agent "+GuestAgentVersion || copied.offline {
 		t.Fatalf("the job copy: %+v", copied)
 	}
@@ -219,7 +221,7 @@ func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
 		t.Fatalf("Ready said %q", said)
 	}
-	if copied := w.vm(name); copied == nil || len(copied.recipe) != 12 {
+	if copied := w.vm(name); copied == nil || len(copied.recipe) != 14 {
 		t.Fatalf("%+v", copied)
 	}
 }

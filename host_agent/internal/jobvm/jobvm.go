@@ -66,6 +66,9 @@ const (
 	// JobStarter is the program each runner's launchd job runs, which the job copy has (the agent's own program): the
 	// screen grants are its, and it stays the responsible process of all a job starts.
 	JobStarter = "/opt/symphony/job-starter"
+	// TicketAgent is where a ticket's VM, a clone of the job copy too, has the agent's program that serves in it: the job
+	// copy has its screen grants, and macOS's record that it asked about them, before the program is there.
+	TicketAgent = "/opt/symphony/ticket-agent"
 	// agentProgram is where a set-up's copy has its host agent, which sets the VM up: the job copy's is this agent's own
 	// program too. Under JobStarter's name the program starts jobs and does nothing else.
 	agentProgram = "/opt/symphony/symphony-agent"

@@ -108,28 +108,14 @@ func (c *Client) post(ctx context.Context, path string, body io.Reader, answer a
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := c.http.Do(request)
+	response, err := c.send(request)
 	if err != nil {
-		return fmt.Errorf("the ticket's VM does not answer: %w", err)
+		return err
 	}
 	defer response.Body.Close()
-	said, err := io.ReadAll(io.LimitReader(response.Body, answerLimit+1))
+	said, err := readAnswer(response.Body)
 	if err != nil {
-		return fmt.Errorf("the ticket's VM stopped answering: %w", err)
-	}
-	if len(said) > answerLimit {
-		return fmt.Errorf("the ticket's VM answered more than %d bytes", answerLimit)
-	}
-	if response.StatusCode != http.StatusOK {
-		var why failure
-		if json.Unmarshal(said, &why) != nil || why.Reason == "" {
-			return fmt.Errorf("the ticket's VM answered %s", response.Status)
-		}
-		if why.Runtime {
-			return &sandbox.RuntimeError{Reason: why.Reason}
-		}
-		return errors.New(why.Reason)
+		return err
 	}
 	if answer == nil {
 		return nil
@@ -138,4 +124,40 @@ func (c *Client) post(ctx context.Context, path string, body io.Reader, answer a
 		return fmt.Errorf("the ticket's VM answered no JSON: %w", err)
 	}
 	return nil
+}
+
+// send makes request; an answer that is not a success is why the VM refused.
+func (c *Client) send(request *http.Request) (*http.Response, error) {
+	request.Header.Set("Content-Type", "application/json")
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("the ticket's VM does not answer: %w", err)
+	}
+	if response.StatusCode == http.StatusOK {
+		return response, nil
+	}
+	defer response.Body.Close()
+	said, err := readAnswer(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	var why failure
+	if json.Unmarshal(said, &why) != nil || why.Reason == "" {
+		return nil, fmt.Errorf("the ticket's VM answered %s", response.Status)
+	}
+	if why.Runtime {
+		return nil, &sandbox.RuntimeError{Reason: why.Reason}
+	}
+	return nil, errors.New(why.Reason)
+}
+
+func readAnswer(body io.Reader) ([]byte, error) {
+	said, err := io.ReadAll(io.LimitReader(body, answerLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("the ticket's VM stopped answering: %w", err)
+	}
+	if len(said) > answerLimit {
+		return nil, fmt.Errorf("the ticket's VM answered more than %d bytes", answerLimit)
+	}
+	return said, nil
 }

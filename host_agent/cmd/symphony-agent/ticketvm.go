@@ -23,6 +23,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/vmuser"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // serveTicketVM is `symphony-agent serve-ticket-vm -socket <path> -proxy <http://address:port> -roots <file>`, run as root
@@ -88,7 +89,8 @@ func serveTicketVM(args []string) error {
 	if err := os.Chmod(*socket, 0o600); err != nil {
 		return err
 	}
-	return http.Serve(listener, &guest.Server{Driver: driver, Releases: releases})
+	sessions := &vmsession.Sessions{Shell: vmsession.LoginShell(account.Username), Desktop: screen.WatchedDesktop(), Log: logger}
+	return http.Serve(listener, &guest.Server{Driver: driver, Releases: releases, Sessions: sessions})
 }
 
 // printVMCapabilities is `symphony-agent vm-capabilities`, run as root in the VM the tickets' VMs are cloned from: what each

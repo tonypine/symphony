@@ -28,6 +28,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 const (
@@ -45,6 +46,7 @@ type Guest interface {
 	sandbox.Driver
 	AwaitRunnerEnd(ctx context.Context, box sandbox.Sandbox) (end sandbox.RunnerEnd, known bool, err error)
 	SendRelease(ctx context.Context, name, folder string) error
+	OpenSession(ctx context.Context, opening vmsession.Opening) (vmsession.Carried, error)
 	Close()
 }
 
@@ -461,6 +463,15 @@ func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandb
 		return errNotRunning
 	}
 	return guest.Deliver(ctx, box, message)
+}
+
+// OpenSession opens a person's session in box's VM, which must run: its account's shell, or its desktop.
+func (d *Driver) OpenSession(ctx context.Context, box sandbox.Sandbox, opening vmsession.Opening) (vmsession.Carried, error) {
+	guest := d.ticket(box.Key).connection()
+	if guest == nil {
+		return nil, errNotRunning
+	}
+	return guest.OpenSession(ctx, opening)
 }
 
 // Stop stops the run; the VM shuts down once its runner ended. A VM that does not run has none to stop.

@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // runner is a runner release of a few lines: it says who and where it is and what it reaches, leaves work behind, and waits
@@ -30,7 +32,7 @@ echo "refused $(code https://example.org)"
 echo "around the proxy $(code --noproxy '*' https://1.1.1.1)"
 echo "the Mac $(code --noproxy '*' "http://$MAC:$OTHER_PORT")"
 echo "node $(MISE_NODE_VERSION=22.12.0 mise exec node@22.12.0 -- node --version 2>&1 | tail -1)"
-[ -z "$WAITS" ] || for i in $(seq 600); do [ -e ~/go-on ] && break; [ "$i" = 40 ] && touch ~/go-on; sleep 0.5; done
+[ -z "$WAITS" ] || for i in $(seq 600); do [ -e ~/go-on ] && break; [ "$i" = 160 ] && touch ~/go-on; sleep 0.5; done
 [ -z "$SCREEN" ] || "$(dirname "$0")/screen.sh" "$(dirname "$5")/desktop.sock"
 echo done; exit 4
 `
@@ -172,6 +174,45 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 			return err == nil && state == sandbox.StateStopped
 		})
 	}
+	// A person watches the VM's desktop, takes it and gives it back, and types in a shell there.
+	open := func(kind string, did ...channel.SessionInput) (printed string, pictures int, held bool, exit int) {
+		session, err := d.OpenSession(ctx, box, vmsession.Opening{Kind: kind, Cols: 100, Rows: 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		for {
+			frames, err := session.Next()
+			if err != nil {
+				t.Fatalf("the %s broke off: %v", kind, err)
+			}
+			for _, frame := range frames {
+				printed += string(frame.Output)
+				if frame.Picture != nil {
+					pictures++
+					t.Logf("%s: a picture of %d bytes", kind, len(frame.Picture))
+				}
+				if frame.Desktop != nil {
+					held = held || frame.Desktop.Controlled
+					if said := frame.Desktop.Refusal + frame.Desktop.Notice; said != "" {
+						t.Errorf("%s: %s", kind, said)
+					}
+				}
+				if frame.Exit != nil {
+					return printed, pictures, held, *frame.Exit
+				}
+			}
+			for _, frame := range did {
+				if err := session.Send(frame); err != nil {
+					t.Fatal(err)
+				}
+			}
+			did = nil
+			if kind == "watch" && pictures == 3 {
+				_ = session.Send(channel.SessionInput{End: true})
+			}
+		}
+	}
 	within := func(ended chan struct{}) {
 		select {
 		case <-ended:
@@ -184,6 +225,12 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 
 	// The second run goes on while the agent is replaced: the next one is told its end.
 	start("second", "yes")
+	if _, pictures, held, exit := open("watch", channel.SessionInput{Control: "take"}, channel.SessionInput{Event: []byte(`{"type":"move","x":0.5,"y":0.5}`)}); !held || exit != 0 {
+		t.Errorf("watched with %d pictures, held %v, exit %d", pictures, held, exit)
+	}
+	if printed, _, _, exit := open("shell", channel.SessionInput{Input: []byte("whoami; touch ~/go-on; exit 7\n")}); exit != 7 || !strings.Contains(printed, jobvm.DesktopUser) {
+		t.Errorf("the shell printed %q, exit %d", printed, exit)
+	}
 	d.Proxy.Close()
 	d = newAgent()
 	told := make(chan struct{})

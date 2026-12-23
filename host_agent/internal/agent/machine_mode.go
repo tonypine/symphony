@@ -20,6 +20,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // VM is one host VM of a machine, and Fleet those beside its first: in Hyper-V on a Windows machine, in tart on a Mac.
@@ -116,6 +117,7 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}()
 	// The command stream stops first (deferred last): it may hand the work a command until then.
 	defer a.machine.work.Wait()
+	defer a.vmSessions.Wait()
 	defer stream.Wait()
 	// The start prepares the VMs, beside the passes: a creation takes many minutes, and the machine
 	// reports all the while.
@@ -475,6 +477,11 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		return a.githubRunners.Handle(ctx, command)
 	case commandJobVMKeep:
 		return a.keepJobVMs(command)
+	case vmsession.Type:
+		if !a.takesVMSessions() {
+			return commands.Decline("no session opens on this machine: it takes no runs")
+		}
+		return a.vmSessions.Start(ctx, command)
 	}
 	if a.Sandboxes != nil && isRunCommand(command.Type) {
 		return a.runs.Handle(ctx, command)

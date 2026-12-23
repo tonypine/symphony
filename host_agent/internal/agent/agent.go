@@ -694,6 +694,11 @@ type desktopWatching interface {
 	WatchedDesktop() vmsession.Desktop
 }
 
+// sessionsInRuns is a sandbox driver whose sandboxes are VMs a person opens a session in.
+type sessionsInRuns interface {
+	OpenSession(ctx context.Context, box sandbox.Sandbox, opening vmsession.Opening) (vmsession.Carried, error)
+}
+
 // sessionAccount is whose login shell a session opens: root on a Linux VM, the operator's user on a Mac's, as
 // `symphony host ssh` is.
 func sessionAccount() string {
@@ -703,10 +708,20 @@ func sessionAccount() string {
 	return "root"
 }
 
-// setUpVMSessions readies the VM's live sessions: only a host that takes runs (a VM) opens one.
+// setUpVMSessions readies the live sessions: on a VM that takes runs, its own; on a machine, those in the VMs of its runs.
 func (a *Agent) setUpVMSessions() {
 	a.vmSessions.Symphony, a.vmSessions.Log = vmsession.Channel{Client: a.client}, a.Log
 	if !a.takesVMSessions() {
+		return
+	}
+	if runs, ok := a.Sandboxes.(sessionsInRuns); ok && a.VM != nil {
+		a.vmSessions.InRun = func(ctx context.Context, run string, opening vmsession.Opening) (vmsession.Carried, error) {
+			key, known := a.runs.sandboxOf(run)
+			if !known || a.runs.latestRun(key) != run {
+				return nil, errors.New("the run is not on this Mac")
+			}
+			return runs.OpenSession(ctx, sandbox.Sandbox{Key: key}, opening)
+		}
 		return
 	}
 	a.vmSessions.Shell = vmsession.LoginShell(sessionAccount())
@@ -715,9 +730,11 @@ func (a *Agent) setUpVMSessions() {
 	}
 }
 
-// takesVMSessions is whether this agent opens a person's live sessions: a VM's that takes runs, never a machine's own.
+// takesVMSessions is whether this agent opens a person's live sessions: on the VM it runs on, or in the VMs of a machine's
+// runs, never on the machine itself.
 func (a *Agent) takesVMSessions() bool {
-	return vmsession.Supported && a.Sandboxes != nil && a.VM == nil
+	_, inRuns := a.Sandboxes.(sessionsInRuns)
+	return vmsession.Supported && a.Sandboxes != nil && (a.VM == nil || inRuns)
 }
 
 func readText(path string) (string, error) {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // mac is tart and launchctl on a Mac and the VMs they run, held in memory, with the server in each VM.
@@ -146,7 +147,10 @@ func (s *vmServer) Deliver(_ context.Context, _ sandbox.Sandbox, message sandbox
 }
 func (s *vmServer) Stop(context.Context, sandbox.Sandbox) error   { s.endRunner(); return nil }
 func (s *vmServer) Remove(context.Context, sandbox.Sandbox) error { return nil }
-func (s *vmServer) Close()                                        {}
+func (s *vmServer) OpenSession(_ context.Context, opening vmsession.Opening) (vmsession.Carried, error) {
+	return nil, errors.New("the VM was asked for a " + opening.Kind)
+}
+func (s *vmServer) Close() {}
 func (s *vmServer) SendRelease(_ context.Context, name, folder string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -273,6 +277,10 @@ func TestATicketsVMIsMadeOnceOnOnlyWhileARunGoesOnAndGoneWithTheTicket(t *testin
 		if _, ended := d.RunnerEnd(box); ended {
 			t.Fatal("a runner that runs is said to have ended")
 		}
+		watch := vmsession.Opening{Kind: "watch", Cols: 1, Rows: 1}
+		if _, err := d.OpenSession(ctx, box, watch); err == nil || err.Error() != "the VM was asked for a watch" {
+			t.Fatalf("a session in the VM that runs: %v", err)
+		}
 		m.server(greet1).endRunner()
 		<-ends
 		if end, ended := d.RunnerEnd(box); !ended || end.Status != "exit status 0" {
@@ -280,6 +288,9 @@ func TestATicketsVMIsMadeOnceOnOnlyWhileARunGoesOnAndGoneWithTheTicket(t *testin
 		}
 		eventually(t, "the VM is off", func() bool { return m.state(greet1) == "stopped" })
 		eventually(t, "it reads stopped", func() bool { state, _ := d.Health(ctx, box); return state == sandbox.StateStopped })
+		if _, err := d.OpenSession(ctx, box, watch); !errors.Is(err, errNotRunning) {
+			t.Fatalf("a session in a VM that is off: %v", err)
+		}
 	}
 	if clones := m.ran("tart clone copy " + greet1); clones != 1 {
 		t.Fatalf("cloned %d times", clones)

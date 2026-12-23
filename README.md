@@ -420,6 +420,7 @@ the desktop waits meanwhile. A macOS VM made before this needs a recreate for Co
 
 ```bash
 "$symphony" vm shell symphony-host            # a login shell, as root on Linux, the operator on macOS
+"$symphony" vm shell SY-97                    # the same, in the VM the ticket's run is in
 "$symphony" vm run symphony-host -- uptime    # one command
 ```
 
