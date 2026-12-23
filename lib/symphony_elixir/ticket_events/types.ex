@@ -742,12 +742,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: {:fields, [:run_id]}
     },
     # A ticket's sandbox removed from its host (`SymphonyElixir.RemoteRuns.Dispatcher`): the ticket
-    # ended or started over, so its next run is placed afresh rather than back on that host.
+    # ended or started over, so its next run is placed afresh rather than back on that host. `reason`
+    # says which (`SymphonyElixir.RemoteRuns.SandboxRemoval`); an event from before it was kept has none.
     "run.removed" => %{
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, host_id: :string],
-      optional: @signal,
+      optional: [reason: {:enum, ~w(ticket_ended start_over run_ended)}] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     "run.prepared" => %{
@@ -1719,6 +1720,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [host_id: :string, machine_id: :string, reason: :string],
       optional: @signal,
       idempotency: :writer
+    },
+    # A host acked the removal of a sandbox and still lists it with the same run: its fault, told once.
+    "infrastructure.sandbox_not_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, sandbox: {:string, 300}, run_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:host_id, :run_id]}
     },
     "infrastructure.github_job_not_rerun" => %{
       writers: [:machine],

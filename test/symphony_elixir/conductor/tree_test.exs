@@ -655,6 +655,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
     test "done moves the ticket to Done through its own edge, with a note", ctx do
       :ok = RunStore.put_merged_wait(ctx.issue_id)
+      held = sandbox_and_saved_work!("default", ctx.issue_id)
       test = self()
 
       turn = fn _plan, _issue, _run_id, prompt ->
@@ -675,6 +676,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert_received {:memory_tracker_state_update, parent_id, "Done"}
       assert parent_id == ctx.issue_id
       assert %{phase: "Done", phase_owner: :symphony} = RunStore.get_ticket_state(ctx.issue_id)
+      # The ticket ended: its sandbox on its host and its saved work go with the move.
+      assert sandbox_and_saved_work(held) == :removed
       refute RunStore.merged_wait?(ctx.issue_id)
       assert [note] = status_notes(ctx.issue_id)
       assert note =~ "The final check passed"
@@ -1043,11 +1046,14 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert log =~ "junction=final_check"
     end
 
-    test "a pass that could not move the ticket asks the person", ctx do
+    test "a pass that could not move the ticket asks the person, and takes nothing of the ticket's", ctx do
+      held = sandbox_and_saved_work!("default", ctx.issue_id)
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_not_found}])
       log = capture_log(fn -> assert final(ctx, answered(%{"done" => true})) == :ok end)
       assert log =~ "The final check passed, but the ticket could not be moved to Done"
       assert %{phase: @waiting} = RunStore.get_ticket_state(ctx.issue_id)
+      # The ticket is open: the move was not made, so its sandbox and its saved work stay.
+      assert sandbox_and_saved_work(held) == :kept
       assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
       assert question =~ "it passed, but the ticket could not be moved to Done"
       assert [_asked] = status_notes(ctx.issue_id)

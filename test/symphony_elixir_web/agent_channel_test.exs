@@ -159,7 +159,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert [%{"last_report" => %{"contents" => %{"projects" => [%{"name" => "by-hand"}, %{"containers" => 2, "volumes" => [_postgres, _redis]}]}}}] = hosts["hosts"]
 
       # What holds its places, and the memory it has left.
-      assert [%{"last_report" => %{"capacity" => %{"sandboxes" => ["mayor-profile-SY-1"], "memory_available_mb" => 5120}}}] = hosts["hosts"]
+      assert [%{"last_report" => %{"capacity" => %{"sandboxes" => ["mayor-profile-SY-1"], "memory_available_mb" => 5120, "places_by_runs" => true}}}] = hosts["hosts"]
 
       # The answer carries the limits a person set on the host, from then on.
       refute Map.has_key?(post_json("/agent/report", report, credential) |> json_response(200), "vm_limits")

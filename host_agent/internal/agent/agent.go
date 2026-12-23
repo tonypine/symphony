@@ -565,16 +565,16 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
 	// A host without a sandbox driver takes no run.
-	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
+	report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = a.slots(figures)
-		report.Capacity.Sandboxes = a.runs.Held()
-		report.Capacity.SlotsUsed = len(report.Capacity.Sandboxes)
+		// Every sandbox on the disk is listed; a place is used only by one with a run that is going.
+		report.Capacity.Sandboxes = a.runs.SandboxKeys()
+		report.Runs, report.Capacity.SlotsUsed = a.runs.ReportedWithPlaces(ctx, time.Now())
 		if figures.RAMAvailableMB > 0 {
 			available := int(figures.RAMAvailableMB)
 			report.Capacity.MemoryAvailableMB = &available
 		}
-		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
 		}

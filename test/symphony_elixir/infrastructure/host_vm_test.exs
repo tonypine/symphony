@@ -830,12 +830,14 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                  {"control.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"run.steer\", run_id: run_id, steer_id: steer_id, text: steer.text})"},
                  {"deploys.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
                  {"environment_removal.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
-                 # run.start, run.stop and run.remove: a ticket's or pull request's sandbox, removed once its ticket is done
-                 # or its work saved, never the VM or a site.
+                 # run.start, run.stop and run.remove: a ticket's or pull request's sandbox, removed once its ticket ended
+                 # or its run was a pull request's (SandboxRemoval decides), never the VM or a site.
                  {"dispatcher.ex", "with {:ok, _stop} <- CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id}),"},
                  {"dispatcher.ex", "{:ok, _command_id} <- CommandStream.send(host_id, Map.put(start, :run_token, token)) do"},
                  {"dispatcher.ex", "{:ok, _command_id} <- CommandStream.send(place.host_id, start) do"},
                  {"dispatcher.ex", "{:ok, _command_id} = CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id})"},
+                 # A run's end told to its host, which keeps its sandbox.
+                 {"dispatcher.ex", "case CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id}) do"},
                  {"dispatcher.ex", "{:ok, _remove} <- CommandStream.send(host_id, %{type: \"run.remove\", run_id: run_id}) do"},
                  {"host_command.ex", "CommandStream.send(host_id, command)"},
                  # host.read_projects and host.read_passwords, which change nothing.

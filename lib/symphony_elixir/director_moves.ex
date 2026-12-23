@@ -1499,7 +1499,8 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   # The record takes the move before Linear's first write, the comment: Linear is its projection, so
-  # a write Linear refuses leaves the record moved, is logged and is marked for the reconciler.
+  # a write Linear refuses leaves the record moved, is logged and is marked for the reconciler. Its
+  # targets (Restart's In Progress, Backlog) end no ticket; a move that does goes through the guard.
   defp comment_then_move(move, issue, comment, to_state, opts) do
     :ok = TicketSignals.record_phase(issue.repo_key, issue.id, to_state)
 

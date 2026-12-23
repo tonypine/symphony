@@ -106,7 +106,7 @@ func TestAPullsProgressIsReportedAtMostOnceASecondAndItsEndAtOnce(t *testing.T) 
 	clock := &fakeClock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
 	runs.Now = clock.Now
 	steps := runSteps{runs: runs, runID: "run-1"}
-	runs.markStarting("run-1", true)
+	runs.markStarting("run-1", "formbricks-SY-1")
 	changed := 0
 	runs.Changed = func() { changed++ }
 
@@ -171,7 +171,7 @@ func TestAFetchThatFailsBeforeDownloadingFailsItsStep(t *testing.T) {
 	runs, _, _, _ := newRuns(t, t.TempDir())
 	steps := runSteps{runs: runs, runID: "run-1"}
 	ctx := sandbox.WithSetupSteps(context.Background(), steps)
-	runs.markStarting("run-1", true)
+	runs.markStarting("run-1", "formbricks-SY-1")
 	err := fetchStep(ctx, sandbox.StepDownloadRunner, nil, func(runnerrelease.Download) error { return errors.New("bad tree") })
 	if err == nil {
 		t.Fatal("no error")

@@ -617,6 +617,22 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert audit_records() == []
     end
 
+    test "a cancel the team has no state for takes nothing of the ticket's; a cancel made takes its sandbox and its saved work", %{opts: opts} do
+      RunStore.delete_ticket_state("pr")
+      :ok = TicketSignals.record_phase("default", "pr", "QA")
+      put_issues([%{pr("QA") | repo_key: "default"}])
+      held = sandbox_and_saved_work!("default", "pr")
+      not_found = [{:error, :state_not_found}, {:error, :state_not_found}]
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, not_found)
+
+      assert {:error, {:conflict, "MOT-40's team has no Canceled state, so it can't be cancelled"}} = DirectorMoves.move(:cancel, "MOT-40", %{}, opts)
+      assert %{phase: "QA"} = RunStore.get_ticket_state("pr")
+      assert sandbox_and_saved_work(held) == :kept
+
+      assert {:ok, %{to_state: "Canceled"}} = DirectorMoves.move(:cancel, "MOT-40", %{}, opts)
+      assert sandbox_and_saved_work(held) == :removed
+    end
+
     test "a move Linear refuses stands on the record, and the rest of the cancel goes on", %{opts: opts} do
       put_issues([cancel_issue("Merging")])
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :linear_down}])
@@ -3090,6 +3106,19 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert log =~ "Moved MOT-40 to Todo on its record; Linear refused the move, projected again by the reconciler: :linear_down"
       assert %{phase: "Todo"} = RunStore.get_ticket_state("pr")
       assert [_event] = RunStore.list_ticket_events("pr", types: ["ticket.moved"])
+    end
+
+    test "a move to Done the team has no state for takes nothing of the ticket's; one made takes its sandbox and its saved work", %{opts: opts} do
+      owned("default", "QA")
+      held = sandbox_and_saved_work!("default", "pr")
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_not_found}])
+
+      assert {:error, {:conflict, "MOT-40's team has no Done state, so it can't move there"}} = DirectorMoves.move(:move, "MOT-40", %{to: "Done"}, opts)
+      assert %{phase: "QA"} = RunStore.get_ticket_state("pr")
+      assert sandbox_and_saved_work(held) == :kept
+
+      assert {:ok, %{to_state: "Done"}} = DirectorMoves.move(:move, "MOT-40", %{to: "Done"}, opts)
+      assert sandbox_and_saved_work(held) == :removed
     end
 
     test "phases/1 lists every phase the workflow names, once each, in board order" do
