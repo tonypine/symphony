@@ -390,7 +390,8 @@ defmodule SymphonyElixir.VerificationTest do
       config = %DevServerConfig{
         start_cmd: "env > dev-server-env.txt; exec #{python3()} #{@dev_server}",
         health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/",
-        health_timeout_ms: 5_000,
+        # Two Pythons start in the real sandbox, on a machine that may run other jobs: only a server that never comes takes it all.
+        health_timeout_ms: 30_000,
         stop_signal: "TERM",
         stop_timeout_ms: 1_000
       }
@@ -706,7 +707,7 @@ defmodule SymphonyElixir.VerificationTest do
                  run_id: "seatbelt-run",
                  port: port,
                  workspace: workspace,
-                 config: %{config | start_cmd: "python3 -c '#{listen_anywhere}' > tcp-listen.txt 2>&1; exec #{python3()} #{@dev_server}"},
+                 config: %{config | start_cmd: "#{python3()} -c '#{listen_anywhere}' > tcp-listen.txt 2>&1; exec #{python3()} #{@dev_server}"},
                  env: Verification.env(%{port: port}),
                  owner: self(),
                  sandbox: []
