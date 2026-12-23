@@ -97,6 +97,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @prepare_step "prepare"
   @handoff_step "handoff"
   @push_refusals_max 2
+  # The most of a failed install's output the agent is given.
+  @install_output_max 4_000
   # The steps that run tests the change did not write.
   @reruns_on_new_base ~w(tests_last_failures tests_related tests_wider e2e_tests)
   # The most uncommitted files a refusal names.
@@ -164,7 +166,7 @@ defmodule SymphonyElixir.Runner.Walk do
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
-             :ok <- prepared(prepare.(spec, options)),
+             {:ok, context} <- prepared(prepare.(spec, options), context),
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
@@ -426,8 +428,22 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp prepared(:ok), do: :ok
-  defp prepared({:error, step, output}), do: {:failed, step, output}
+  defp prepared(:ok, context), do: {:ok, context}
+
+  # The dependencies that don't install may be the ticket's own to fix (a lockfile its branch left behind),
+  # which only the agent can: a coding run goes on and tells it. A QA run changes nothing, so it ends.
+  defp prepared({:error, step, output}, %{kind: kind} = context) when kind != "qa" and step in ["install", "prepare"] do
+    _seq = ReportBuffer.append("run.prepared", %{run_id: context.run_id}, nil, server: context.report_buffer)
+    {:ok, %{context | prompt: context.prompt <> install_failed_words(output)}}
+  end
+
+  defp prepared({:error, step, output}, _context), do: {:failed, step, output}
+
+  defp install_failed_words(output),
+    do:
+      "\n\nInstalling the repository's dependencies failed before this run's first step, so they may be missing. When the branch is " <>
+        "what is wrong (a lockfile that does not match its manifest, say), fix it; then run the repository's own install command " <>
+        "until it passes, and commit what it changes. The end of its output:\n#{SecretRedaction.last_characters(output, @install_output_max)}"
 
   defp context(spec, options) do
     workspace = Keyword.get(options, :workspace) || Prepare.default_workspace()

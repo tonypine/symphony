@@ -1077,6 +1077,32 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
   end
 
+  test "dependencies that don't install are the agent's to fix in a coding run; a QA run ends", context do
+    toolchain = %{"host" => "linux", "install" => [%{"run" => "test -e lockfile || { echo the lockfile is out of date; exit 1; }", "source" => "test"}]}
+    context = put_in(context.spec["manifest"]["toolchain"], toolchain)
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "lockfile"), "")
+        commit!(session.workspace, "lockfile")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert {:failed, "install", "the lockfile is out of date" <> _rest} = run_walk(put_in(context.spec["kind"], "qa"), script)
+    refute_received {:turn, _step, _session, _prompt}
+
+    assert run_walk(context, script) == {:done, :handed_off}
+    assert_received {:turn, "code", _session, prompt}
+    assert prompt =~ "Installing the repository's dependencies failed before this run's first step"
+    assert prompt =~ "The end of its output:\nthe lockfile is out of date"
+    journal = ReportBuffer.journal(context.names.buffer)
+    assert %{"error" => "the lockfile is out of date" <> _rest} = Enum.find_value(journal, &(&1["payload"]["state"] == "failed" && &1["payload"]))
+    assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
+  end
+
   test "a push GitHub refuses at the handoff goes back to the code step with the refusal, twice; the third refusal fails the run", context do
     marker = Path.join(context.root, "refuse-push")
     File.write!(marker, "")

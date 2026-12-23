@@ -1988,7 +1988,7 @@ defmodule SymphonyElixir.Config.Schema do
     (`junctions`: `grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `after_run_failed`,
     `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message`; every one by
     default) and how long one turn may take before the next run starts without it (`timeout_ms`,
-    three minutes by default; `grooming_timeout_ms`, ten minutes, for the Grooming turn, which may
+    ten minutes by default; `grooming_timeout_ms`, ten minutes too, for the Grooming turn, which may
     read the code), how many rounds of sub-tickets a parent's final check may add before it asks
     the person (`final_check_rounds`, 3), and whether it watches running runs to steer them (`watch`,
     `SymphonyElixir.Conductor.Watch`, off by default), whether its answer may file a linked ticket
@@ -2045,7 +2045,7 @@ defmodule SymphonyElixir.Config.Schema do
     embedded_schema do
       field(:enabled, :boolean, default: false)
       field(:junctions, {:array, :string}, default: @junctions)
-      field(:timeout_ms, :integer, default: 180_000)
+      field(:timeout_ms, :integer, default: 600_000)
       field(:grooming_timeout_ms, :integer, default: 600_000)
       field(:final_check_rounds, :integer, default: 3)
       field(:file_tickets, :boolean, default: true)

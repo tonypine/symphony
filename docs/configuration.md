@@ -3029,7 +3029,7 @@ setting has a control in the Mac app's Settings, under Conductor.
 conductor:
   enabled: false
   junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, after_run_failed, before_merge, message, sub_ticket_ended, final_check, child_message]
-  timeout_ms: 180000
+  timeout_ms: 600000
   grooming_timeout_ms: 600000
   final_check_rounds: 3
   file_tickets: true
@@ -3085,12 +3085,12 @@ conductor:
   by the next turn (`earlier_tries`). Its `instructions` are optional: null when the next run needs
   none. A `symphony.yml` that lists its junctions gets `after_qa_blocked`, `grooming` and the other
   new ones only when it adds them: a file that names no `junctions` runs every one.
-- `timeout_ms` (default `180000`): how long one turn may take. A turn that runs over, fails, answers
+- `timeout_ms` (default `600000`): how long one turn may take, long enough to write a plan again, which any turn may do. A turn that runs over, fails, answers
   outside its schema or whose provider is held with no free fallback is logged, records nothing for
   the person, and the next run starts as if the Conductor were off (but after a failed run and at
   Grooming, where the next run waits).
-- `grooming_timeout_ms` (default `600000`): how long the Grooming turn may take. It is longer than
-  `timeout_ms` because that turn may read the code.
+- `grooming_timeout_ms` (default `600000`): how long the Grooming turn may take, which may read
+  the code.
 - `final_check_rounds` (default `3`): how many rounds of sub-tickets a parent's final check may add
   before the person is asked (**The tree**, below).
 - `file_tickets` (default `true`): whether the Conductor's answer may file a linked ticket for a

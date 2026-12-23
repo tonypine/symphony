@@ -369,7 +369,7 @@ defmodule SymphonyElixir.ConductorTest do
     test "plans the junction's turn with the run kind's profile", ctx do
       ran!(ctx.issue_id, "implementation")
 
-      assert %{junction: "after_coding", issue_id: issue_id, repo_key: "default", timeout_ms: 180_000, run_profile: %{kind: :conductor}} =
+      assert %{junction: "after_coding", issue_id: issue_id, repo_key: "default", timeout_ms: 600_000, run_profile: %{kind: :conductor}} =
                Conductor.plan(ctx.issue, :code_review, "default", settings: @on)
 
       assert issue_id == ctx.issue_id
@@ -1069,7 +1069,7 @@ defmodule SymphonyElixir.ConductorTest do
       refute off =~ "Advice from the Conductor"
 
       append_symphony_yml!("conductor:\n  enabled: true\n")
-      assert %Schema.Conductor{enabled: true, timeout_ms: 180_000} = Config.conductor_settings()
+      assert %Schema.Conductor{enabled: true, timeout_ms: 600_000} = Config.conductor_settings()
       assert PromptBuilder.build_prompt(ctx.issue) == off <> section
     end
 
