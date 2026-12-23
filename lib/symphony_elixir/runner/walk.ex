@@ -30,6 +30,8 @@ defmodule SymphonyElixir.Runner.Walk do
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
+    * Each commit's builds are made in the background from the next step on (`SymphonyElixir.Runner.CommitBuilds`), so
+      the QA pass after the run finds them made.
     * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
       GitHub's side of the branch, go back to the agent; GitHub's commits that merge cleanly are taken
       in; and a head this run's check steps did not pass at goes through them again. It then waits until
@@ -74,7 +76,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, TicketContext}
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
+  alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
   alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
   alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
@@ -116,7 +118,8 @@ defmodule SymphonyElixir.Runner.Walk do
   which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
   `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
   default), `ui_sessions_options` (more options for a QA run's `UiSessions`, ahead of the
-  walk's own: a test's `open_session` or `app_options`), `run_services` (options for `SymphonyElixir.Runner.RunServices`, the sandbox user's
+  walk's own: a test's `open_session` or `app_options`), `commit_builds_options` (more options for
+  `SymphonyElixir.Runner.CommitBuilds`, a test's), `run_services` (options for `SymphonyElixir.Runner.RunServices`, the sandbox user's
   `home` among them), `run_command`, `added_runtimes` and `install_runtime` (how a machine step's
   command runs and installs a missing runtime, `SymphonyElixir.Runner.MissingRuntimes.workspace_runner/2`),
   and the runner's processes:
@@ -159,7 +162,10 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
-          context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions() |> tell_conflict()
+
+          context =
+            context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions() |> start_commit_builds() |> tell_conflict()
+
           walk_run(context, steps)
         end
       end)
@@ -468,6 +474,7 @@ defmodule SymphonyElixir.Runner.Walk do
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
       agent_socket: Keyword.get(options, :agent_socket),
       ui_sessions_options: Keyword.get(options, :ui_sessions_options, []),
+      commit_builds_options: Keyword.get(options, :commit_builds_options, []),
       app_services: Keyword.get(options, :app_services, AppServices),
       run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
       save_upload: Keyword.get(options, :save_upload),
@@ -548,6 +555,26 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp start_ui_sessions(context), do: context
+
+  # A run that writes code has each commit's builds made while it goes on, for the QA pass after it. They end with the walk.
+  defp start_commit_builds(%{kind: "qa"} = context), do: context
+
+  defp start_commit_builds(context) do
+    options = [
+      workspace: context.workspace,
+      base_branch: context.base_branch,
+      manifest: context.manifest,
+      host: context.host,
+      log_directory: QaEvidence.log_folder(context.evidence_folder),
+      app_options: [secrets: Mcp.secret_reader(context.spec), toolchain: Prepare.toolchain(context.spec["manifest"])],
+      in_turn: &context.heavy_steps.("build of a commit", &1)
+    ]
+
+    case CommitBuilds.start_link(options ++ context.commit_builds_options) do
+      {:ok, commit_builds} -> Map.put(context, :commit_builds, commit_builds)
+      :ignore -> context
+    end
+  end
 
   # The services of the products a QA run's passes drive and of what they connect to (all of the
   # manifest's when the spec names no pass), and the ones attached to the ticket's runs, are started before
@@ -1327,5 +1354,8 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp at_step(%{walker: walker}, step_id), do: send(walker, {__MODULE__, :at_step, step_id})
+  defp at_step(%{walker: walker} = context, step_id) do
+    CommitBuilds.step_started(context[:commit_builds])
+    send(walker, {__MODULE__, :at_step, step_id})
+  end
 end

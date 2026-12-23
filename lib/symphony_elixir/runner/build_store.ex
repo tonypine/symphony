@@ -37,6 +37,14 @@ defmodule SymphonyElixir.Runner.BuildStore do
     end
   end
 
+  @doc "Whether this sandbox has the store's program."
+  @spec available?() :: boolean()
+  def available?, do: System.find_executable(@program) != nil
+
+  @doc "Whether `step` names what it leaves, so the store keeps it."
+  @spec build?(map()) :: boolean()
+  def build?(step), do: artifacts(step) != []
+
   defp artifacts(%{"artifacts" => artifacts}) when is_list(artifacts), do: artifacts
   defp artifacts(%{"artifact" => artifact}) when is_binary(artifact), do: [artifact]
   defp artifacts(_step), do: []
