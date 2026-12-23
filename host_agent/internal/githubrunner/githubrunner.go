@@ -10,6 +10,7 @@ package githubrunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -70,6 +71,14 @@ type Machine interface {
 	Remove(ctx context.Context, id string) error
 }
 
+// Distrusting is a Machine whose runners share what outlives each of them: a Mac's job VM and its repository's cache
+// disk (package jobvm). Distrust tells it that runner id's job ran code that is not its repository's (Symphony's stop
+// says so: "untrusted"), before the runner is removed, so that nothing the job left meets a later job. A Linux host's
+// machine is none: a runner's container and its Docker are its own, and go with it.
+type Distrusting interface {
+	Distrust(ctx context.Context, id string) error
+}
+
 // Runners starts and ends the host's runners as Symphony asks.
 type Runners struct {
 	Machine Machine
@@ -113,15 +122,18 @@ var repositoryForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 // Handle carries out a command of Symphony's. A start is accepted at once and goes on beside the command stream, as its image may take minutes.
 func (r *Runners) Handle(ctx context.Context, command commands.Command) error {
+	// Untrusted is a stop's alone: the runner's job ran code that is not its repository's (a fork's), which GitHub gave
+	// it before Symphony stopped it. A Symphony that says nothing of it says false.
 	var asked struct {
 		RunnerID   string `json:"runner_id"`
 		Repository string `json:"repository"`
+		Untrusted  bool   `json:"untrusted"`
 	}
 	if err := json.Unmarshal(command.Data, &asked); err != nil || !idForm.MatchString(asked.RunnerID) {
 		return commands.Decline("the command names no GitHub runner")
 	}
 	if command.Type == StopType {
-		return r.stop(ctx, asked.RunnerID)
+		return r.stop(ctx, asked.RunnerID, asked.Untrusted)
 	}
 	if !repositoryForm.MatchString(asked.Repository) {
 		return commands.Decline("the command names no repository")
@@ -263,7 +275,17 @@ func (r *Runners) removeStopped(ctx context.Context, id string) error {
 	return nil
 }
 
-func (r *Runners) stop(ctx context.Context, id string) error {
+// stop ends runner id as Symphony asked. untrusted: its job ran code that is not its repository's; a machine whose
+// runners share what outlives them is told first (Distrusting), whatever becomes of the removal, and a telling that
+// failed fails the stop, with why, beside the removal's own failure.
+func (r *Runners) stop(ctx context.Context, id string, untrusted bool) error {
+	var distrust error
+	if machine, shares := r.Machine.(Distrusting); untrusted && shares {
+		if distrust = machine.Distrust(ctx, id); distrust != nil {
+			distrust = fmt.Errorf("GitHub runner %s ran code that is not its repository's, and its machine could not be told: %w", id, distrust)
+			r.Log.Printf("%v", distrust)
+		}
+	}
 	r.mu.Lock()
 	set(&r.stopped, id, true)
 	if r.starting[id] {
@@ -271,11 +293,14 @@ func (r *Runners) stop(ctx context.Context, id string) error {
 		r.cancels[id]()
 		r.mu.Unlock()
 		r.changed()
-		return nil
+		return distrust
 	}
 	r.mu.Unlock()
 	err := r.remove(ctx, id)
 	r.changed()
+	if distrust != nil {
+		return errors.Join(distrust, err)
+	}
 	return err
 }
 

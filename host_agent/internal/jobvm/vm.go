@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +32,15 @@ func (m *Machine) jobPath(name string) string {
 func (m *Machine) runLog(name string) string { return filepath.Join(m.vmFolder(), name+".log") }
 func (m *Machine) domain() string            { return "gui/" + strconv.Itoa(m.UID) }
 
-// ensureVM is repository's job VM, made when there is none. Another repository's VM refuses it: the engine places so
-// that this does not happen, and a Mac runs one job VM at a time. A spent VM of the repository (a removal left a process
-// in it) is waited for while a runner of it is left, deleted then, and a new one made.
+// ensureVM is repository's job VM, made when there is none. One no runner starts in any more (spent, or cloned from a job
+// copy that is no longer this agent's) is waited for while a runner of it is left, deleted then, and a new one made.
+//
+// The job VM of another repository: a start for repository is Symphony's word that repository holds this Mac now, as
+// Symphony counts the Mac free the moment the other's last runner ended. With no runner of the other left in it and none
+// starting, it is deleted here and repository's is made; while those left in it all ended or are being removed, the
+// start waits for their removal; while one runs or starts, the start is refused: a Mac runs one job VM at a time. One
+// that a runner could still start in goes only for a VM that can be made (makeable, without it): when repository's
+// cannot, the start says why and the other's stays.
 func (m *Machine) ensureVM(ctx context.Context, repository string) (*jobVM, error) {
 	for {
 		if !m.lifecycle.TryLock() {
@@ -42,32 +49,75 @@ func (m *Machine) ensureVM(ctx context.Context, repository string) (*jobVM, erro
 			}
 			m.lifecycle.Lock()
 		}
+		m.retryDeletions(ctx)
 		m.mu.Lock()
 		vm, changed := m.vm, m.changes()
-		emptied := vm != nil && m.goes(vm) != ""
+		var holders []string
+		starting, unusable := false, ""
+		if vm != nil {
+			unusable = vm.unusable()
+			for id, kept := range m.runners {
+				if kept.in(vm) {
+					holders = append(holders, id)
+				}
+				starting = starting || kept.Repository == vm.repository && kept.Slot == 0 && kept.Lost == ""
+			}
+		}
+		left := m.leftSentence()
 		m.mu.Unlock()
+		why := ""
 		switch {
-		case vm != nil && vm.repository != repository:
+		case vm == nil:
+		case vm.repository != repository && len(holders) == 0 && !starting:
+			why = "Symphony started a runner of " + repository + " on this Mac, and none of " + vm.repository + "'s is left"
+		case vm.repository != repository:
 			m.lifecycle.Unlock()
-			return nil, fmt.Errorf("%s's jobs hold this Mac's job VM.", vm.repository)
-		case vm != nil && !vm.spent:
-			m.lifecycle.Unlock()
-			return vm, nil
-		case vm != nil && !emptied:
-			m.lifecycle.Unlock()
-			if err := m.waitFor(ctx, "the end of the job VM a removal left a process in", changed); err != nil {
+			held := fmt.Errorf("%s's jobs hold this Mac's job VM.", vm.repository)
+			if starting {
+				return nil, held
+			}
+			ended, err := m.awaitingRemoval(ctx, vm, holders)
+			if err != nil || ended < len(holders) {
+				return nil, held
+			}
+			if err := m.waitFor(ctx, "the removal of "+vm.repository+"'s ended runners from this Mac's job VM", changed); err != nil {
 				return nil, err
 			}
 			continue
-		case vm != nil:
+		case unusable == "":
+			m.lifecycle.Unlock()
+			return vm, nil
+		case len(holders) > 0:
+			m.lifecycle.Unlock()
+			if err := m.waitFor(ctx, "the end of the job VM that takes no new runner ("+unusable+")", changed); err != nil {
+				return nil, err
+			}
+			continue
+		default:
+			why = unusable + ", and none of its runners is left"
+		}
+		// No VM is made beside one whose deletion failed.
+		if left != nil {
+			m.lifecycle.Unlock()
+			return nil, left
+		}
+		if vm != nil && vm.repository != repository && unusable == "" {
+			if err := m.makeableWithout(ctx, vm.name); err != nil {
+				m.lifecycle.Unlock()
+				return nil, err
+			}
+		}
+		if vm != nil {
 			m.mu.Lock()
 			m.vm = nil
 			m.notify()
 			m.mu.Unlock()
-			if err := m.destroy(context.WithoutCancel(ctx), vm.name); err != nil {
+			m.forgetListed()
+			if err := m.discard(context.WithoutCancel(ctx), vm.name, why); err != nil {
 				m.lifecycle.Unlock()
-				return nil, fmt.Errorf("The job VM %s, which a removal left a process in, could not be deleted: %w", vm.name, err)
+				return nil, fmt.Errorf("The job VM %s (%s) could not be deleted, so no other is made; it is tried again at the next look: %w", vm.name, why, err)
 			}
+			m.logf("deleted the job VM %s: %s", vm.name, why)
 		}
 		vm, err := m.makeVM(ctx, repository)
 		if err == nil {
@@ -78,6 +128,32 @@ func (m *Machine) ensureVM(ctx context.Context, repository string) (*jobVM, erro
 		m.lifecycle.Unlock()
 		return vm, err
 	}
+}
+
+// makeable is nil when a job VM can be made now among vms, this Mac's VMs: one more macOS VM can start, the job VM named
+// except left out of the count ("" for none: the job VM that goes for the one to make), the job copy is there, and the
+// job VM's settings fit this Mac. Each refusal is the sentence Ready says of it.
+func (m *Machine) makeable(ctx context.Context, vms map[string]string, except string) error {
+	full, err := m.twoMacOSRunning(ctx, vms, except)
+	if err != nil {
+		return fmt.Errorf("This Mac's VMs could not be read: %w", err)
+	}
+	if full {
+		return errTwoMacOSVMs
+	}
+	if err := m.jobCopyReady(vms); err != nil {
+		return err
+	}
+	return m.fits(m.settings())
+}
+
+// makeableWithout is makeable once the job VM named leaving is deleted.
+func (m *Machine) makeableWithout(ctx context.Context, leaving string) error {
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		return fmt.Errorf("This Mac's VMs could not be read: %w", err)
+	}
+	return m.makeable(ctx, vms, leaving)
 }
 
 // fits is nil when settings are within what this Mac has: its cores, and its memory less what it keeps for itself.
@@ -98,35 +174,44 @@ func (m *Machine) fits(settings Settings) error {
 
 // makeVM clones the job copy (jobcopy.go) into repository's job VM, sizes it, runs it behind the fence with the
 // repository's cache disk and waits until it is ready (readyVM). Everything else a job VM has, the job copy has: nothing
-// is set in it at its start. One that fails after the clone is deleted.
+// is set in it at its start. The Mac's record says making before the clone and ready only once the checks passed; one
+// that fails is deleted. A VM of its name that is left is deleted first: none is cloned over it.
 func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err error) {
 	name := NamePrefix + repository
 	vms, err := m.localVMs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("This Mac's VMs could not be read: %w", err)
 	}
-	if err := m.jobCopyReady(vms); err != nil {
+	if _, left := vms[name]; left {
+		why := "it was left when " + repository + "'s job VM was to be made"
+		if err := m.discard(context.WithoutCancel(ctx), name, why); err != nil {
+			return nil, fmt.Errorf("A job VM %s is left on this Mac and could not be deleted, so none is made over it: %w", name, err)
+		}
+		m.logf("deleted the job VM %s: %s", name, why)
+		if vms, err = m.localVMs(ctx); err != nil {
+			return nil, fmt.Errorf("This Mac's VMs could not be read: %w", err)
+		}
+	}
+	if err := m.makeable(ctx, vms, ""); err != nil {
 		return nil, err
 	}
 	settings := m.settings()
-	if err := m.fits(settings); err != nil {
-		return nil, err
-	}
 	disk, err := m.ensureCacheDisk(ctx, repository, settings.CacheGB)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := m.Run.Run(ctx, nil, m.Tart, "clone", m.jobCopyName(), name); err != nil {
-		return nil, fmt.Errorf("The job VM could not be cloned from the job copy: %w", err)
+	vm = &jobVM{name: name, repository: repository, copy: m.jobCopyName()}
+	// Not ready until it passed its checks: an agent started again meanwhile deletes it.
+	if err := m.writeVMRecord(name, vmRecord{Repository: repository, State: stateMaking, Copy: vm.copy}); err != nil {
+		return nil, err
 	}
 	defer func() {
 		if err != nil {
-			err = m.deleteFailed(context.WithoutCancel(ctx), name, err)
+			vm, err = nil, m.deleteFailed(context.WithoutCancel(ctx), name, err)
 		}
 	}()
-	// Not ready until it passed its checks: an agent started again meanwhile deletes it.
-	if err := m.writeVMRecord(name, vmRecord{Repository: repository}); err != nil {
-		return nil, err
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "clone", vm.copy, name); err != nil {
+		return nil, fmt.Errorf("The job VM could not be cloned from the job copy: %w", err)
 	}
 	if _, err := m.Run.Run(ctx, nil, m.Tart, "set", name, "--cpu", strconv.Itoa(settings.CPUs), "--memory", strconv.Itoa(settings.MemoryMB)); err != nil {
 		return nil, fmt.Errorf("The job VM's size could not be set: %w", err)
@@ -139,11 +224,10 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 	if _, err := m.Run.Run(ctx, nil, m.Launchctl, "bootstrap", m.domain(), m.jobPath(name)); err != nil {
 		return nil, fmt.Errorf("The job VM could not be started: %w", err)
 	}
-	vm = &jobVM{name: name, repository: repository}
 	if err := m.readyVM(ctx, vm); err != nil {
 		return nil, err
 	}
-	if err := m.writeVMRecord(name, vmRecord{Repository: repository, Ready: true}); err != nil {
+	if err := m.writeVMRecord(name, vm.record()); err != nil {
 		return nil, err
 	}
 	return vm, nil
@@ -151,8 +235,8 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 
 // deleteFailed deletes job VM name, which failure left unready; failure is kept, and says so.
 func (m *Machine) deleteFailed(ctx context.Context, name string, failure error) error {
-	if err := m.destroy(ctx, name); err != nil {
-		return fmt.Errorf("%w (and the job VM could not be deleted: %w)", failure, err)
+	if err := m.discard(ctx, name, "its making failed: "+tail(failure.Error(), 300)); err != nil {
+		return fmt.Errorf("%w (and the job VM could not be deleted; it is tried again at the next look: %w)", failure, err)
 	}
 	return fmt.Errorf("%w (the job VM was deleted)", failure)
 }
@@ -235,8 +319,12 @@ func (m *Machine) stop(ctx context.Context, name string) {
 	_, _ = m.Run.Run(ctx, nil, m.Tart, "stop", name)
 }
 
-// destroy stops and deletes job VM name, its launchd job and the Mac's record of it.
+// destroy stops and deletes VM name, its launchd job and the Mac's record of it, the record last: until all of it is
+// gone, the record says what is left to do. The cache disk of a job VM in which a job ran code that was not its
+// repository's goes with it: that job could write to it, and the next job VM would run what it left there. The runners
+// of any other are remembered as past runners of the repository's (pastPath): Symphony may say so of one of them later.
 func (m *Machine) destroy(ctx context.Context, name string) error {
+	kept, _ := m.readVMRecord(name)
 	m.stop(ctx, name)
 	vms, err := m.localVMs(ctx)
 	if err != nil {
@@ -247,8 +335,21 @@ func (m *Machine) destroy(ctx context.Context, name string) error {
 			return err
 		}
 	}
+	if kept.Untrusted && repositoryForm.MatchString(kept.Repository) {
+		if err := removeIfThere(m.cacheDisk(kept.Repository)); err != nil {
+			return fmt.Errorf("the cache disk of %s, which a job whose code was not its repository's could write to: %w", kept.Repository, err)
+		}
+		if err := m.forgetPast(kept.Repository); err != nil {
+			return err
+		}
+	}
 	if err := os.Remove(m.jobPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if !kept.Untrusted && len(kept.Runners) > 0 && repositoryForm.MatchString(kept.Repository) {
+		if err := m.remember(kept.Repository, kept.Runners...); err != nil {
+			return err
+		}
 	}
 	return removeIfThere(m.vmRecordPath(name))
 }
@@ -341,13 +442,13 @@ func (m *Machine) checkFence(ctx context.Context, name string) error {
 
 // awaitGuest waits until job VM name's guest runs a command, at most wait.
 func (m *Machine) awaitGuest(ctx context.Context, name string, wait time.Duration) error {
-	deadline := time.Now().Add(wait)
+	deadline := m.now().Add(wait)
 	for {
 		_, err := m.inGuest(ctx, name, "/usr/bin/true")
 		if err == nil {
 			return nil
 		}
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
+		if !m.now().Before(deadline) || ctx.Err() != nil {
 			return fmt.Errorf("The job VM's guest did not answer within %s: %w%s", wait, err, m.runSaid(name))
 		}
 		m.Sleep(m.Poll)
@@ -356,26 +457,52 @@ func (m *Machine) awaitGuest(ctx context.Context, name string, wait time.Duratio
 
 // awaitInGuest waits until command succeeds in job VM name, at most GuestWait; what names what it waits for.
 func (m *Machine) awaitInGuest(ctx context.Context, name, what string, command ...string) error {
-	deadline := time.Now().Add(m.GuestWait)
+	deadline := m.now().Add(m.GuestWait)
 	for {
 		_, err := m.inGuest(ctx, name, command...)
 		if err == nil {
 			return nil
 		}
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
+		if !m.now().Before(deadline) || ctx.Err() != nil {
 			return fmt.Errorf("The job VM did not have %s within %s: %w", what, m.GuestWait, err)
 		}
 		m.Sleep(m.Poll)
 	}
 }
 
-// runSaid is the end of what tart said as it ran job VM name, for an error.
+// runSaidBytes is how much of the end of tart's run log is read: the log grows for the VM's life.
+const runSaidBytes = 4096
+
+// runSaid is the end of what tart said as it ran job VM name, for an error: the end of its log is read, never the whole.
 func (m *Machine) runSaid(name string) string {
-	data, err := os.ReadFile(m.runLog(name))
-	if err != nil || strings.TrimSpace(string(data)) == "" {
+	said := strings.TrimSpace(endOfFile(m.runLog(name), runSaidBytes))
+	if said == "" {
 		return ""
 	}
-	return "; tart run said: " + tail(string(data), 1500)
+	return "; tart run said: " + tail(said, 1500)
+}
+
+// endOfFile is the last size bytes of the file at path, all of it when it is shorter and "" when it can't be read.
+func endOfFile(path string, size int64) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
+	if info.Size() > size {
+		if _, err := file.Seek(-size, io.SeekEnd); err != nil {
+			return ""
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(file, size))
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 // inGuest runs a short command in job VM name, at most AnswerWithin, as the user `tart exec` runs as.
@@ -385,7 +512,9 @@ func (m *Machine) inGuest(ctx context.Context, name string, command ...string) (
 	return m.Run.Run(ctx, nil, m.Tart, append([]string{"exec", name}, command...)...)
 }
 
-// asRoot runs script as root in job VM name, called what, with args, and stdin on its standard input when not nil.
+// asRoot runs script as root in job VM name, called what, with args, and stdin on its standard input when not nil. One
+// with no standard input has AnswerWithin to end; one with it lasts as long as what it is sent takes, and its caller
+// bounds it: a runner's launch by LaunchWithin (Start), the job copy's making by the agent's life.
 func (m *Machine) asRoot(ctx context.Context, name string, stdin io.Reader, script, what string, args ...string) (string, error) {
 	argv := append([]string{"exec"}, name)
 	if stdin != nil {
@@ -401,20 +530,37 @@ func (m *Machine) asRoot(ctx context.Context, name string, stdin io.Reader, scri
 	return m.Run.Run(ctx, stdin, m.Tart, argv...)
 }
 
-// recover finds, once, the job VMs and runners an earlier agent left: a job VM the Mac's own record says passed its checks
-// and whose guest answers within RecoverWait is taken on, with the runners the Mac recorded in it; any other is deleted,
-// and its runners reported ended, with why.
-func (m *Machine) recover(ctx context.Context) {
-	m.recovery.Do(func() {
-		m.lifecycle.Lock()
-		defer m.lifecycle.Unlock()
-		if err := m.recoverLeftovers(ctx); err != nil {
-			m.logf("what an earlier agent left of the job VMs could not be read: %v", err)
-		}
-		if err := m.removeHalfMadeCopy(ctx); err != nil {
-			m.logf("the job copy an earlier agent left half made could not be removed: %v", err)
-		}
-	})
+// recover finds the job VMs and runners an earlier agent left, by the Mac's own records of them: a job VM whose record
+// says ready or spent and whose guest answers within RecoverWait is taken on as that, with the runners the Mac recorded
+// in it; any other is deleted, and its runners reported ended, with why. It is done once it succeeded: one that failed
+// is tried again by whoever asks next (Ready, Start, List, Remove, Distrust), which fails meanwhile, saying why, as
+// nothing is known of the Mac's job VMs until then.
+func (m *Machine) recover(ctx context.Context) error {
+	m.mu.Lock()
+	done := m.recovered
+	m.mu.Unlock()
+	if done {
+		return nil
+	}
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.mu.Lock()
+	done = m.recovered
+	m.mu.Unlock()
+	if done {
+		return nil
+	}
+	if err := m.recoverLeftovers(ctx); err != nil {
+		return fmt.Errorf("What an earlier agent left of this Mac's job VMs could not be read, and nothing is done with them until it is; it is read again at the next look: %w", err)
+	}
+	m.mu.Lock()
+	m.recovered = true
+	m.mu.Unlock()
+	// The job copy's making removes what a making left by itself too (MakeJobCopy).
+	if err := m.removeHalfMadeCopy(ctx); err != nil {
+		m.logf("the job copy an earlier agent left half made could not be removed: %v", err)
+	}
+	return nil
 }
 
 // Recover finds what an earlier agent left (recover), at the machine agent's start and before its first report: each job
@@ -423,7 +569,9 @@ func (m *Machine) Recover(ctx context.Context) {
 	m.copying.mu.Lock()
 	m.background = ctx
 	m.copying.mu.Unlock()
-	m.recover(ctx)
+	if err := m.recover(ctx); err != nil {
+		m.logf("%v", err)
+	}
 }
 
 func (m *Machine) recoverLeftovers(ctx context.Context) error {
@@ -433,57 +581,85 @@ func (m *Machine) recoverLeftovers(ctx context.Context) error {
 	}
 	vms, err := m.localVMs(ctx)
 	if err != nil {
+		return fmt.Errorf("this Mac's VMs: %w", err)
+	}
+	names, err := m.recordedVMs()
+	if err != nil {
 		return err
 	}
+	for name := range vms {
+		if strings.HasPrefix(name, NamePrefix) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	current := m.jobCopyName()
 	lost := map[string]string{}
 	var taken *jobVM
-	for name, state := range vms {
-		repository, isJobVM := strings.CutPrefix(name, NamePrefix)
-		if !isJobVM {
-			continue
-		}
+	for _, name := range names {
+		repository := strings.TrimPrefix(name, NamePrefix)
+		state, there := vms[name]
+		kept, found := m.readVMRecord(name)
 		why := ""
-		if kept, found := m.readVMRecord(name); !found || !kept.Ready || kept.Repository != repository {
+		switch {
+		case !there:
+			why = "Its job VM was gone when the agent started again."
+		case !found || kept.Repository != repository || kept.State != stateReady && kept.State != stateSpent && kept.State != stateDeleting:
 			why = "Its job VM had not passed its checks when the agent started again; it was deleted."
-		} else if taken != nil {
+		case kept.State == stateDeleting:
+			why = "Its job VM was being deleted when the agent started again (" + kept.Why + "); it was deleted."
+		case taken != nil:
 			why = "Another job VM was there when the agent started again; it was deleted."
-		} else if state != "running" {
+		case state != "running":
 			why = "Its job VM had stopped when the agent started again; it was deleted."
-		} else if err := m.awaitGuest(ctx, name, m.RecoverWait); err != nil {
-			why = "Its job VM did not answer when the agent started again; it was deleted: " + err.Error()
-		} else {
-			vm := &jobVM{name: name, repository: repository}
+		default:
+			if err := m.awaitGuest(ctx, name, m.RecoverWait); err != nil {
+				why = "Its job VM did not answer when the agent started again; it was deleted: " + err.Error()
+				break
+			}
+			vm := &jobVM{name: name, repository: repository, copy: kept.Copy, stale: kept.Copy != current, untrusted: kept.Untrusted, had: kept.Runners}
+			if kept.State == stateSpent {
+				if vm.spent = kept.Why; vm.spent == "" {
+					vm.spent = "the Mac's record says it is spent"
+				}
+			}
 			if err := m.takeOn(ctx, vm, records); err != nil {
 				why = "Its job VM could not be read when the agent started again; it was deleted: " + err.Error()
-			} else {
-				taken = vm
-				continue
+				break
 			}
+			taken = vm
+			continue
 		}
-		for id, kept := range records {
-			if kept.Repository == repository {
+		for id, runner := range records {
+			if runner.Repository == repository && runner.Lost == "" {
 				lost[id] = why
 			}
 		}
-		if err := m.destroy(ctx, name); err != nil {
-			m.logf("the job VM %s an earlier agent left could not be deleted: %v", name, err)
-		} else {
+		if err := m.discard(ctx, name, why); err != nil {
+			m.logf("the job VM %s an earlier agent left could not be deleted; it is tried again at the next look: %v", name, err)
+		} else if there {
 			m.logf("deleted the job VM %s an earlier agent left: %s", name, why)
 		}
 	}
-	for id, kept := range records {
-		if _, said := lost[id]; !said && (taken == nil || kept.Repository != taken.repository) {
+	for id, runner := range records {
+		if _, said := lost[id]; !said && runner.Lost == "" && (taken == nil || runner.Repository != taken.repository) {
 			lost[id] = "Its job VM was gone when the agent started again."
 		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.vm, m.lost = taken, lost
-	for id, kept := range records {
+	m.vm = taken
+	for id, runner := range records {
 		if m.runners == nil {
 			m.runners = map[string]record{}
 		}
-		m.runners[id] = kept
+		m.runners[id] = runner
+		if why, is := lost[id]; is {
+			runner.Lost = why
+			if err := m.keep(id, runner); err != nil {
+				m.logf("%v", err)
+			}
+		}
 	}
 	return nil
 }
@@ -499,10 +675,11 @@ func (m *Machine) takeOn(ctx context.Context, vm *jobVM, records map[string]reco
 	vm.uid = uid
 	ids := []string{}
 	for id, kept := range records {
-		if kept.Repository == vm.repository && kept.Slot > 0 {
+		if kept.in(vm) {
 			ids = append(ids, id)
 		}
 	}
+	slices.Sort(ids)
 	if _, err := m.asRoot(ctx, vm.name, nil, unrecordedScript, "unrecorded", append([]string{vm.jobs()}, ids...)...); err != nil {
 		return fmt.Errorf("the runners the Mac never recorded could not be removed: %w", err)
 	}

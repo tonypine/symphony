@@ -48,10 +48,12 @@ public struct InfrastructurePage: Equatable {
         public let dot: DesignTokens.Status
     }
 
-    /// Each VM that takes work, with what runs on it now.
+    /// Each VM that takes work, with what runs on it now: one the engine says takes none (`takesNoWorkPrefix`) is on the
+    /// Machines tab alone.
     public var runsVMs: [RunsVM] {
         let running = runs?.running ?? []
-        return hosts.hosts.filter { !$0.isMachine && ($0.machineID != nil || $0.system != nil) }.map { host in
+        let takesWork = { (host: InfrastructureHost) in host.status?.hasPrefix(Self.takesNoWorkPrefix) != true }
+        return hosts.hosts.filter { !$0.isMachine && ($0.machineID != nil || $0.system != nil) && takesWork($0) }.map { host in
             let symphony = running.filter { $0.hostId == host.id && !$0.isGitHub }.count
             let github = running.filter { $0.hostId == host.id && $0.isGitHub }.count
             let takes = host.workLimits
@@ -174,13 +176,16 @@ public struct InfrastructurePage: Equatable {
         /// Stop asks first, unless nothing goes offline.
         public var stopAsks: Bool { stop.map { $0.holds != "nothing" } ?? false }
 
-        /// A problem while its machine is offline or a step failed, idle once a person stopped it, working while the engine
+        /// A problem while its machine is offline or a step failed, idle once a person stopped it or while it takes no work
+        /// (it runs, and nothing is wrong with it), working while the engine
         /// restarts, stops, recreates or applies settings to it, done while it reports, else idle. A Mac whose fence waits to
-        /// be installed is itself fine: its dot is its heartbeat's.
+        /// be installed, or that takes no macOS job, is itself fine: its dot is its heartbeat's.
         public var dot: DesignTokens.Status {
             switch status {
             case InfrastructurePage.fenceNotInstalled?: reporting ? .done : .idle
+            case let status? where status.hasPrefix(InfrastructurePage.takesNoMacOSJobPrefix): reporting ? .done : .idle
             case let status? where status.hasPrefix(InfrastructurePage.stoppedByPrefix): .idle
+            case let status? where status.hasPrefix(InfrastructurePage.takesNoWorkPrefix): .idle
             case let status? where InfrastructurePage.isProblem(status): .problem
             case .some: .working
             case nil: reporting ? .done : .idle
@@ -219,6 +224,14 @@ public struct InfrastructurePage: Equatable {
     public static let fenceNotInstalled = "Fence not installed"
     /// What the engine's status of a VM a person stopped starts with, their name after it.
     static let stoppedByPrefix = "Stopped by "
+    /// What the engine's status of a Mac's VM that takes no work starts with (`HostVm.no_work_status/0`), what a person does
+    /// about it after it: while it runs beside the Mac's other VM, the Mac can make no job VM for GitHub's macOS jobs.
+    static let takesNoWorkPrefix = takesNoWork + ": "
+    public static let takesNoWork = "Takes no work"
+    /// What the engine's status of a Mac that can make no job VM starts with (`HostVm.no_macos_job_prefix/0`), why after
+    /// it, in the words of the Mac's own agent: "This Mac already runs two macOS VMs.", for one.
+    static let takesNoMacOSJobPrefix = takesNoMacOSJob + ": "
+    public static let takesNoMacOSJob = "Takes no macOS job"
     /// The engine kept a silent host VM that holds more than sandboxes: a person acts.
     public static let silentAfterRestart = "Silent after restart"
     /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
@@ -496,15 +509,21 @@ public struct InfrastructurePage: Equatable {
     /// The engine's statuses of a step its machine's agent could not carry out.
     private static let failedSteps: Set<String> = [restartFailed, recreateFailed, stopFailed, startFailed, makingFailed]
 
-    /// The engine's status as the row reads it: of a check that failed, that it did.
+    /// The engine's status as the row reads it: of a check that failed, that it did; of a VM that takes no work, or a Mac
+    /// that takes no macOS job, that.
     static func shortStatus(_ host: InfrastructureHost) -> String? {
         if host.status?.hasPrefix(replaceStoppedPrefix) == true { return replaceStopped }
+        if host.status?.hasPrefix(takesNoWorkPrefix) == true { return takesNoWork }
+        if host.status?.hasPrefix(takesNoMacOSJobPrefix) == true { return takesNoMacOSJob }
         return host.status?.hasPrefix(checkFailedPrefix) == true ? checkFailed : host.status
     }
 
-    /// Why the host's status says failed: what its machine's agent answered, or the check that did not pass.
+    /// Why the host's status says failed: what its machine's agent answered, or the check that did not pass. Of a VM that
+    /// takes no work, what a person does about it; of a Mac that takes no macOS job, why.
     static func failure(of host: InfrastructureHost) -> String? {
         guard let status = host.status else { return nil }
+        if status.hasPrefix(takesNoWorkPrefix) { return String(status.dropFirst(takesNoWorkPrefix.count)) }
+        if status.hasPrefix(takesNoMacOSJobPrefix) { return String(status.dropFirst(takesNoMacOSJobPrefix.count)) }
         if status.hasPrefix(checkFailedPrefix) { return String(status.dropFirst(checkFailedPrefix.count)) }
         if status.hasPrefix(replaceStoppedPrefix) { return String(status.dropFirst(replaceStoppedPrefix.count)) }
         if status == settingsFailed { return host.vmSettingsFailed }
@@ -880,8 +899,8 @@ public struct InfrastructureNewVMDraft: Equatable {
 }
 
 /// What a Mac's job VM is made with, as Job VM… edits it: how many GitHub jobs it runs at once, its cores and its memory,
-/// within what the Mac has, and whether the change is on its way or was refused. It holds from the next job VM the Mac
-/// makes.
+/// within what the Mac has, and whether the change is on its way or was refused. Jobs at once holds at once; cores and
+/// memory hold from the next job VM the Mac makes.
 public struct InfrastructureJobVMDraft: Equatable {
     public enum Phase: Equatable {
         case editing
@@ -894,7 +913,8 @@ public struct InfrastructureJobVMDraft: Equatable {
     /// What the job VM is made with now: what a person set, else the engine's defaults.
     public let current: InfrastructureJobVMSettings
     public var chosen: InfrastructureJobVMSettings
-    /// What cores and memory (GB) may be: up to what the Mac has, when it said.
+    /// What cores and memory (GB) may be, when the Mac said what it has: up to its cores, and up to its memory less what
+    /// it keeps for itself (`macKeepsGB`), as the Mac refuses to make a larger job VM.
     public let cpuRange: ClosedRange<Int>
     public let memoryGBRange: ClosedRange<Int>
     public var phase: Phase = .editing
@@ -907,6 +927,8 @@ public struct InfrastructureJobVMDraft: Equatable {
     /// What each may be when the Mac has not said what it has.
     static let mostCores = 64
     static let mostMemoryGB = 256
+    /// The memory (GB) a Mac keeps for itself beside its job VM: its agent refuses a job VM with more than the rest.
+    static let macKeepsGB = 4
 
     public init(machine: InfrastructureHost) {
         hostID = machine.id
@@ -914,7 +936,7 @@ public struct InfrastructureJobVMDraft: Equatable {
         current = machine.jobVM ?? .defaults
         chosen = current
         let cores = machine.machine.map(\.vcpu) ?? Self.mostCores
-        let memory = machine.machine.map { Int($0.ramGB) } ?? Self.mostMemoryGB
+        let memory = machine.machine.map { Int($0.ramGB) - Self.macKeepsGB } ?? Self.mostMemoryGB
         cpuRange = 1...max(cores, 1)
         memoryGBRange = InfrastructureJobVMSettings.leastMemoryGB...max(memory, InfrastructureJobVMSettings.leastMemoryGB)
     }
@@ -1384,8 +1406,8 @@ public final class InfrastructureSettings: ObservableObject {
         sheet = .jobVM(draft)
     }
 
-    /// Save: the engine keeps the settings for the next job VM the Mac makes, and the sheet closes. A refusal shows its
-    /// reason and the sheet stays.
+    /// Save: the engine keeps the settings (jobs at once holds at once, cores and memory from the next job VM the Mac
+    /// makes), and the sheet closes. A refusal shows its reason and the sheet stays.
     public func submitJobVM() async {
         guard case var .jobVM(draft) = sheet, draft.canSubmit else { return }
         draft.phase = .saving

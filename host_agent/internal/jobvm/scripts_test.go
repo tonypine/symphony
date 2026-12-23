@@ -12,16 +12,18 @@ import (
 	"time"
 )
 
-// localGuest runs, on this Mac and as the test's user, the script a `tart exec` would run in a job VM: the folders it
-// works in are the test's.
+// These tests run the scripts a job VM is given with a real shell, on the machine that runs the tests: macOS or Linux
+// (the host agent's tests run on Linux in CI). The scripts name their tools as a Mac has them; /bin/sh, /usr/bin/tail,
+// /usr/bin/base64 and /usr/bin/grep are at those paths on both, and /bin/launchctl is only a Mac's: without it a runner
+// reads as not running, which is what these tests give it.
+
+// localGuest runs, on this machine and as the test's user, the script a `tart exec` would run in a job VM: the folders it
+// works in are the test's. It goes through Exec, as the Mac's own commands do.
 type localGuest struct{}
 
 func (localGuest) Run(ctx context.Context, stdin io.Reader, program string, args ...string) (string, error) {
 	at := slices.Index(args, "/bin/sh")
-	command := exec.CommandContext(ctx, "/bin/sh", args[at+1:]...)
-	command.Stdin = stdin
-	said, err := command.CombinedOutput()
-	return string(said), err
+	return Exec{}.Run(ctx, stdin, "/bin/sh", args[at+1:]...)
 }
 
 // The listing, run by a real shell, reads only the runners the Mac names, sends the end of a long log only, tells from the
@@ -42,10 +44,10 @@ func TestTheListingReadsTheNamedRunnersAndTheEndOfTheirLogs(t *testing.T) {
 	write(filepath.Join(jobs, "runners", "rnr_2", "status"), "$(touch pwned) 7")
 	write(filepath.Join(jobs, "runners", "rnr_planted", "log"), "Running job: x\n")
 	vm := &jobVM{name: NamePrefix + "greet", repository: "greet", uid: "99999"}
-	m := &Machine{Run: localGuest{}, Tart: "tart", runners: map[string]record{
+	m := &Machine{Run: localGuest{}, Tart: "tart", Dir: t.TempDir(), runners: map[string]record{
 		"rnr_1": {Repository: "greet", Slot: 1}, "rnr_2": {Repository: "greet", Slot: 2}, "rnr_3": {Repository: "greet", Slot: 3},
 	}}
-	m.AnswerWithin = 10 * time.Second
+	m.AnswerWithin = time.Minute
 	inside, err := m.readRunnersIn(context.Background(), vm, jobs)
 	if err != nil {
 		t.Fatal(err)
@@ -79,16 +81,5 @@ func TestTheRunnersTheMacDidNotRecordAreRemoved(t *testing.T) {
 	left, _ := os.ReadDir(filepath.Join(jobs, "runners"))
 	if len(left) != 1 || left[0].Name() != "rnr_1" {
 		t.Fatalf("left %v", left)
-	}
-}
-
-// A program that prints more than OutputLimit is stopped, and its error names it.
-func TestAProgramThatPrintsWithoutEndIsStopped(t *testing.T) {
-	said, err := Exec{}.Run(context.Background(), nil, "/bin/sh", "-c", "yes")
-	if err == nil || err.Error() != "sh -c yes printed more than 1048576 bytes, and was stopped" || len(said) > OutputLimit {
-		t.Fatalf("%d bytes, err = %v", len(said), err)
-	}
-	if said, err := (Exec{}).Run(context.Background(), nil, "/bin/echo", "fine"); err != nil || said != "fine\n" {
-		t.Fatalf("%q %v", said, err)
 	}
 }

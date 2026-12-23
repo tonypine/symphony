@@ -240,7 +240,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var kind: String
     /// The machine a host VM runs on; nil for any other host.
     public var machineID: String?
-    /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline"; nil when none.
+    /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline", "Takes no work: "
+    /// and what to do about it, "Takes no macOS job: " and why; nil when none.
     public var status: String?
     /// A machine's first host VM as Hyper-V or tart showed it in the machine's last report ("Running", "Off", "Missing").
     public var hostVMState: String?
@@ -850,7 +851,8 @@ public enum InfrastructureControl: Equatable {
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Changes how much work a host takes at once (`PUT`), the limits in `changes` alone: it holds at once.
     case changeWorkLimits(hostID: String, changes: [String: Int])
-    /// Changes what a Mac's job VM is made with from the next one on (`PUT`), the settings in `changes` alone.
+    /// Changes what a Mac's job VM is made with (`PUT`), the settings in `changes` alone: how many jobs it runs at once
+    /// holds at once, its cores and memory from the next one on.
     case changeJobVM(hostID: String, changes: [String: Int])
     /// Adds a VM to a machine, which makes it: its name, its size and how much work it takes.
     case createVM(machineID: String, name: String, size: InfrastructureVMSettings, limits: InfrastructureWorkLimits)

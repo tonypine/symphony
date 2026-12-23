@@ -318,28 +318,31 @@ func TestAStartWaitingForASpentJobVMStopsWithItsContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.waiting = func(string) { cancel() }
-	if err := m.Start(ctx, start("rnr_3", "greet")); err == nil || !strings.Contains(err.Error(), "waited for the end of the job VM a removal left a process in") {
+	if err := m.Start(ctx, start("rnr_3", "greet")); err == nil || !strings.Contains(err.Error(), "waited for the end of the job VM that takes no new runner (a removal left a process in it)") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 // At the agent's start, a job VM an earlier agent left that does not answer within RecoverWait is deleted, its runners
-// ended with why, and the wait is bounded.
+// ended with why, and the wait is bounded: with a look every 10 seconds and 30 seconds to answer, it is asked four times.
 func TestAtTheStartASilentJobVMIsGivenItsWaitThenDeleted(t *testing.T) {
 	w := newWorld(t)
 	earlier, _ := w.machine(oneSlot)
 	if err := earlier.Start(context.Background(), start("rnr_1", "greet")); err != nil {
 		t.Fatal(err)
 	}
+	probe := "tart exec " + NamePrefix + "greet /usr/bin/true"
 	w.mu.Lock()
-	w.fail = []string{"tart exec " + NamePrefix + "greet /usr/bin/true"}
+	w.fail = []string{probe}
 	w.mu.Unlock()
 	m, _ := w.machine(oneSlot)
-	m.Dir, m.RecoverWait = earlier.Dir, 50*time.Millisecond
-	began := time.Now()
+	c := newClock(m)
+	m.Dir, m.RecoverWait, m.Poll = earlier.Dir, 30*time.Second, 10*time.Second
+	m.Sleep = c.pass
+	asked := w.count(probe)
 	m.Recover(context.Background())
-	if time.Since(began) > 2*time.Second || w.vm(NamePrefix+"greet") != nil {
-		t.Fatalf("took %s\n%s", time.Since(began), w.seen())
+	if w.count(probe)-asked != 4 || w.vm(NamePrefix+"greet") != nil {
+		t.Fatalf("asked %d times\n%s", w.count(probe)-asked, w.seen())
 	}
 	found, _ := listed(t, m, "rnr_1")
 	if found.Running || !strings.HasPrefix(found.Why, "Its job VM did not answer when the agent started again; it was deleted") {

@@ -449,7 +449,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
-  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who, or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who,
+  "Takes no work: " and what to do about it for a Mac's VM that keeps its Mac from making a job VM,
+  "Takes no macOS job: " and why for a Mac that can make no job VM, or nil (`SymphonyElixir.Infrastructure.HostVm.status/1`).
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host)
@@ -812,7 +814,8 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Changes what the Mac `host_id`'s job VM is made with to `settings` (`SymphonyElixir.Infrastructure.JobVmSettings`'s names; any
-  left out stays), with a `person.action` (`change_job_vm`) in the same transaction. It holds from the next job VM the Mac makes.
+  left out stays), with a `person.action` (`change_job_vm`) in the same transaction. `slots` holds at once; cores and memory hold
+  from the next job VM the Mac makes.
   Refused: a host that is no Mac (`:not_a_mac`), and settings that do not fit (`{:invalid_settings, reasons}`).
   """
   @spec change_job_vm(String.t(), map()) :: {:ok, record()} | error()

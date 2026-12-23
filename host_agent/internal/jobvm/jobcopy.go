@@ -106,7 +106,7 @@ func (m *Machine) jobCopyReady(vms map[string]string) error {
 	if m.copying.making {
 		return errors.New(makingCopy)
 	}
-	if _, held := vms[m.jobCopyName()]; held && !m.copyMaking().Unfinished() {
+	if m.jobCopyThere(vms) {
 		return nil
 	}
 	if m.copying.failure != nil && m.now().Sub(m.copying.failedAt) < m.CopyRetry {
@@ -117,18 +117,32 @@ func (m *Machine) jobCopyReady(vms map[string]string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	go func() {
-		err := m.MakeJobCopy(ctx)
-		m.copying.mu.Lock()
-		defer m.copying.mu.Unlock()
-		m.copying.making, m.copying.failure, m.copying.failedAt = false, err, m.now()
-		if err != nil {
-			m.logf("the job VM's copy could not be made: %v", err)
-		} else {
-			m.logf("made the job VM's copy %s", m.jobCopyName())
-		}
-	}()
+	go func() { m.madeJobCopy(m.MakeJobCopy(ctx)) }()
 	return errors.New(makingCopy)
+}
+
+// jobCopyThere is whether the job copy is among vms, the Mac's VMs, whole.
+func (m *Machine) jobCopyThere(vms map[string]string) bool {
+	_, held := vms[m.jobCopyName()]
+	return held && !m.copyMaking().Unfinished()
+}
+
+// madeJobCopy keeps how a making ended, err. One that found two macOS VMs running is no failed making: nothing of it is
+// kept, and the next look asks again at once, not CopyRetry later.
+func (m *Machine) madeJobCopy(err error) {
+	m.copying.mu.Lock()
+	defer m.copying.mu.Unlock()
+	m.copying.making = false
+	switch {
+	case errors.Is(err, errTwoMacOSVMs):
+		m.logf("the job VM's copy waits: %v", err)
+	case err != nil:
+		m.copying.failure, m.copying.failedAt = err, m.now()
+		m.logf("the job VM's copy could not be made: %v", err)
+	default:
+		m.copying.failure = nil
+		m.logf("made the job VM's copy %s", m.jobCopyName())
+	}
 }
 
 func (m *Machine) now() time.Time {
@@ -157,9 +171,13 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if _, held := vms[setUp]; !held {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
-	// The job VM is counted in: the making's VM would be one more.
-	if full, err := m.twoMacOSRunning(ctx, vms, true); err != nil || full {
-		return errors.Join(err, errorIf(full, twoMacOSVMs))
+	// A job VM is counted in, as Ready counts it: the making's VM would be one more.
+	full, err := m.twoMacOSRunning(ctx, vms, "")
+	if err != nil {
+		return err
+	}
+	if full {
+		return errTwoMacOSVMs
 	}
 	program, err := m.Program(ctx)
 	if err != nil {
@@ -218,13 +236,6 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	return nil
 }
 
-func errorIf(condition bool, sentence string) error {
-	if condition {
-		return errors.New(sentence)
-	}
-	return nil
-}
-
 // setUpJobCopy gives the job copy's VM, as root, what every job VM has.
 func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) error {
 	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "desktop-user"); err != nil {
@@ -239,21 +250,15 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) 
 	if _, err := m.asRoot(ctx, copyMakingName, nil, networkScript, "network", desktopPfRules, desktopPfDaemon, desktopPfLabel, desktopPfAnchor); err != nil {
 		return fmt.Errorf("the desktop user's packet filter could not be taken away: %w", err)
 	}
-	starter, err := os.Open(m.AgentProgram)
-	if err != nil {
-		return fmt.Errorf("this agent's own program, the job starter: %w", err)
-	}
-	_, err = m.asRoot(ctx, copyMakingName, starter, starterScript, "starter", JobStarter)
-	starter.Close()
-	if err != nil {
-		return fmt.Errorf("the job starter could not be put in place: %w", err)
+	if err := m.pushStarter(ctx); err != nil {
+		return err
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", JobStarter, tccDatabase); err != nil {
 		return fmt.Errorf("the job starter could not be granted the screen: %w", err)
 	}
 	tarball, writer := io.Pipe()
 	go func() { writer.CloseWithError(writeTarball(writer, program)) }()
-	_, err = m.asRoot(ctx, copyMakingName, tarball, programScript, "program", DesktopUser, jobsFolder)
+	_, err := m.asRoot(ctx, copyMakingName, tarball, programScript, "program", DesktopUser, jobsFolder)
 	tarball.Close()
 	if err != nil {
 		return fmt.Errorf("GitHub's runner program could not be put in place: %w", err)
@@ -269,6 +274,29 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) 
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, internetScript, "internet", DesktopUser); err != nil {
 		return fmt.Errorf("as %s, the job copy's VM could not reach github.com on port 443, as every job must: %w", DesktopUser, err)
+	}
+	return nil
+}
+
+// pushStarter puts this agent's program in the job copy's VM as the job starter, and checks that what went there is what
+// the job copy is named for: the program is opened once and hashed as it is sent. An update installs the next build at
+// the same path before this agent ends, and a copy named for this build must not hold that one.
+func (m *Machine) pushStarter(ctx context.Context) error {
+	named, err := m.starterDigest()
+	if err != nil {
+		return err
+	}
+	starter, err := os.Open(m.AgentProgram)
+	if err != nil {
+		return fmt.Errorf("this agent's own program, the job starter: %w", err)
+	}
+	defer starter.Close()
+	sent := sha256.New()
+	if _, err := m.asRoot(ctx, copyMakingName, io.TeeReader(starter, sent), starterScript, "starter", JobStarter); err != nil {
+		return fmt.Errorf("the job starter could not be put in place: %w", err)
+	}
+	if sum := hex.EncodeToString(sent.Sum(nil)); sum != named {
+		return fmt.Errorf("the job starter put in the job copy is not the program the copy is named for: this agent's program at %s changed since it started (an update was installed), its SHA-256 is now %s, not %s; the next agent makes its own copy", m.AgentProgram, sum, named)
 	}
 	return nil
 }
@@ -356,14 +384,14 @@ func (m *Machine) shutDown(ctx context.Context, name string) error {
 	}
 	// The guest may end the command's connection as it goes down.
 	_, _ = m.inGuest(ctx, name, "/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
-	deadline := time.Now().Add(m.GuestWait)
+	deadline := m.now().Add(m.GuestWait)
 	for {
 		vms, err := m.localVMs(ctx)
 		if err == nil && vms[name] != "running" {
 			m.stop(ctx, name)
 			return nil
 		}
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
+		if !m.now().Before(deadline) || ctx.Err() != nil {
 			return fmt.Errorf("the job copy's VM did not shut down within %s%s", m.GuestWait, m.runSaid(name))
 		}
 		m.Sleep(m.Poll)

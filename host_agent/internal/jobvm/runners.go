@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ import (
 // ended or is being removed, it waits for that removal. The configuration goes to the VM on `tart exec`'s standard input,
 // into a file of the desktop user's alone that the job reads and deletes: on no command line, in no log. A start for a
 // runner the Mac holds already, for the same repository, does nothing: Symphony sends a start again while it waits.
+// The launch in the VM has LaunchWithin to end: a guest that does not end it is one that does not answer, and its VM
+// takes no other runner from then on. A runner whose VM was found, while it was launched, to have run code that is not
+// its repository's (Distrust) is stopped before it takes a job, and its start fails saying so.
 func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 	if !repositoryForm.MatchString(start.Repository) {
 		return fmt.Errorf("%q is no repository's key", start.Repository)
@@ -36,7 +40,9 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 	if !idForm.MatchString(start.ID) {
 		return fmt.Errorf("%q is no runner's id", start.ID)
 	}
-	m.recover(ctx)
+	if err := m.recover(ctx); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	kept, held := m.runners[start.ID]
 	var err error
@@ -54,6 +60,12 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 	if err != nil {
 		return err
 	}
+	// From its slot until its launch ended, the runner is starting, whatever its VM says of it (takeSlot).
+	defer func() {
+		m.mu.Lock()
+		delete(m.launching, start.ID)
+		m.mu.Unlock()
+	}()
 	var vm *jobVM
 	slot := 0
 	for slot == 0 {
@@ -66,12 +78,41 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 	}
 	runner := vm.jobs() + "/runners/" + start.ID
 	job := launchdJob(jobLabel+start.ID, []string{JobStarter, "/bin/sh", runner + "/job.sh"}, jobEnvironment(start.ID, slot), runner+"/log", "Aqua")
-	if _, err := m.asRoot(ctx, vm.name, strings.NewReader(start.Configuration), launchScript, "launch",
-		DesktopUser, vm.uid, vm.jobs(), start.ID, strconv.Itoa(slot), job, jobScript); err != nil {
-		return fmt.Errorf("The runner could not be started in the job VM: %w", err)
+	within := m.LaunchWithin
+	if within == 0 {
+		within = defaultLaunchWithin
 	}
+	launching, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	_, err = m.asRoot(launching, vm.name, strings.NewReader(start.Configuration), launchScript, "launch",
+		DesktopUser, vm.uid, vm.jobs(), start.ID, strconv.Itoa(slot), job, jobScript)
 	m.forgetListed()
-	return nil
+	switch {
+	case err == nil:
+		// In one look: Distrust leaves a runner that is launching to its start, and stops one that no longer is.
+		m.mu.Lock()
+		delete(m.launching, start.ID)
+		distrusted := vm.untrusted
+		m.mu.Unlock()
+		if !distrusted {
+			return nil
+		}
+		if err := m.Remove(context.WithoutCancel(ctx), start.ID); err != nil {
+			m.logf("%v", err)
+		}
+		return fmt.Errorf("%s's job VM ran a job whose code is not its repository's while the runner started, so the runner was stopped before it took a job; the job VM is deleted once those in it ended.", vm.repository)
+	case ctx.Err() == nil && errors.Is(launching.Err(), context.DeadlineExceeded):
+		// A guest that does not end a launch is a guest that does not answer (lostVM); while it is not lost by that, no
+		// other runner starts in it and it goes once those in it ended.
+		why := fmt.Sprintf("its guest did not end the launch of GitHub runner %s within %s", start.ID, within)
+		if _, gone := m.lostVM(ctx, vm, err); !gone {
+			if _, failure := m.spend(vm, why, false); failure != nil {
+				m.logf("%v", failure)
+			}
+		}
+		return fmt.Errorf("The runner's launch in the job VM did not end within %s, so the job VM takes no other runner and is deleted once those in it ended: %w", within, err)
+	}
+	return fmt.Errorf("The runner could not be started in the job VM: %w", err)
 }
 
 // jobMark is the variable a runner's job and all it starts carry, its id the value: its end finds them by it (sweep), in
@@ -151,54 +192,97 @@ unset configuration
 finish $?
 `
 
-// takeSlot gives runner id the lowest slot of vm no other runner of it holds; 0 when vm is no longer the job VM, or is
-// spent, for the start to look again. While none is free, it waits for a runner's removal that goes on, or that comes
-// for a runner that ended (Symphony takes its end, then removes it); with neither, the start asks for more than the VM
-// runs.
+// takeSlot gives runner id the lowest slot of vm no other runner of it holds; 0 when vm is no longer the job VM, or takes
+// no new runner, for the start to look again. While none is free, it waits for a runner's removal that goes on, or that
+// comes for a runner that ended (Symphony takes its end, then removes it); with neither, the start asks for more than
+// the VM runs. The Mac's record of the VM names the runner before the runner's own record has the slot.
 func (m *Machine) takeSlot(ctx context.Context, id string, vm *jobVM) (int, error) {
-	slots := m.settings().Slots
 	for {
+		slots := m.settings().Slots
 		m.mu.Lock()
-		if m.vm != vm || vm.spent {
+		if m.vm != vm || vm.unusable() != "" {
 			m.mu.Unlock()
 			return 0, nil
 		}
 		taken := map[int]bool{}
 		var holders []string
-		removing := false
 		for other, kept := range m.runners {
-			if other != id && kept.Repository == vm.repository && kept.Slot > 0 {
+			if other != id && kept.in(vm) {
 				taken[kept.Slot] = true
 				holders = append(holders, other)
-				removing = removing || m.removing[other]
 			}
 		}
 		for slot := 1; slot <= slots; slot++ {
-			if !taken[slot] {
-				err := m.keep(id, record{Repository: vm.repository, Slot: slot})
-				m.mu.Unlock()
-				m.forgetListed()
-				return slot, err
+			if taken[slot] {
+				continue
 			}
+			err := error(nil)
+			if !slices.Contains(vm.had, id) {
+				vm.had = append(slices.Clone(vm.had), id)
+				err = m.writeVMRecord(vm.name, vm.record())
+			}
+			if err == nil {
+				err = m.keep(id, record{Repository: vm.repository, Slot: slot})
+			}
+			if err == nil {
+				if m.launching == nil {
+					m.launching = map[string]bool{}
+				}
+				m.launching[id] = true
+			}
+			m.mu.Unlock()
+			m.forgetListed()
+			return slot, err
 		}
 		changed := m.changes()
 		m.mu.Unlock()
-		if !removing {
-			inside, err := m.readRunners(ctx, vm)
-			if err != nil {
-				return 0, fmt.Errorf("%s's job VM has no free slot, and its runners could not be read: %w", vm.repository, err)
-			}
-			for _, holder := range holders {
-				removing = removing || !inside[holder].running
-			}
+		ended, err := m.awaitingRemoval(ctx, vm, holders)
+		if err != nil {
+			return 0, fmt.Errorf("%s's job VM has no free slot, and its runners could not be read: %w", vm.repository, err)
 		}
-		if !removing {
+		if ended == 0 {
 			return 0, fmt.Errorf("%s's job VM has no free slot: it runs %d jobs at once.", vm.repository, slots)
 		}
 		if err := m.waitFor(ctx, "a slot of "+vm.repository+"'s job VM, once its ended runner is removed", changed); err != nil {
 			return 0, err
 		}
 	}
+}
+
+// awaitingRemoval is how many of holders, runners with a slot in vm, only await their removal: one whose removal goes
+// on, or one the VM showed to have ended. A runner has ended once its VM no longer says it runs and said it ran before
+// or gave it a status, or once its launch is over and the VM holds nothing of it (its start was cut short). One whose
+// launch has not ended, or that its VM has not shown running yet, is starting: it awaits nothing.
+func (m *Machine) awaitingRemoval(ctx context.Context, vm *jobVM, holders []string) (int, error) {
+	m.mu.Lock()
+	removing := 0
+	for _, holder := range holders {
+		if m.removing[holder] {
+			removing++
+		}
+	}
+	m.mu.Unlock()
+	if removing == len(holders) {
+		return removing, nil
+	}
+	inside, err := m.readRunners(ctx, vm)
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ended := 0
+	for _, holder := range holders {
+		state, there := inside[holder]
+		switch {
+		case m.removing[holder]:
+			ended++
+		case m.launching[holder]:
+		case !there, !state.running && (state.hasStatus || m.runners[holder].Ran):
+			ended++
+		}
+	}
+	return ended, nil
 }
 
 // writeTarball writes folder to out as a gzipped tarball: its files, folders and links, with their modes.
@@ -305,12 +389,13 @@ func (m *Machine) readRunnersIn(ctx context.Context, vm *jobVM, jobs string) (ma
 	asked := map[string]bool{}
 	ids := []string{}
 	for id, kept := range m.runners {
-		if kept.Repository == vm.repository && kept.Slot > 0 {
+		if kept.in(vm) {
 			asked[id] = true
 			ids = append(ids, id)
 		}
 	}
 	m.mu.Unlock()
+	slices.Sort(ids)
 	said, err := m.asRoot(ctx, vm.name, nil, listScript, "list", append([]string{vm.uid, jobs}, ids...)...)
 	if err != nil {
 		return nil, err
@@ -327,17 +412,37 @@ func (m *Machine) readRunnersIn(ctx context.Context, vm *jobVM, jobs string) (ma
 			runner.hasStatus, runner.status = true, status
 		}
 		if fields[5] != "-" {
-			printed, err := base64.StdEncoding.DecodeString(fields[5])
-			if err == nil && len(printed) > printedBytes {
-				err = fmt.Errorf("the VM sent %d bytes of it, more than the %d asked for", len(printed), printedBytes)
-				printed = printed[len(printed)-printedBytes:]
-			}
-			runner.printed, runner.printedErr = string(printed), err
+			runner.printed, runner.printedErr = decodePrinted(fields[5])
 		}
 		found[fields[1]] = runner
 	}
+	// A runner its VM said runs is known to have run, from now on and after an agent's start (awaitingRemoval).
+	m.mu.Lock()
+	for id, runner := range found {
+		if kept, held := m.runners[id]; held && runner.running && !kept.Ran && kept.in(vm) {
+			kept.Ran = true
+			if err := m.keep(id, kept); err != nil {
+				m.logf("%v", err)
+			}
+		}
+	}
+	m.mu.Unlock()
 	m.listed.vm, m.listed.at, m.listed.runners = vm, time.Now(), found
 	return found, nil
+}
+
+// decodePrinted is the end of a runner's log as its VM sent it, in base64: printedBytes at most are kept, whatever the VM
+// sent. A field longer than printedBytes of base64 is refused before it is decoded, and so is what does not decode:
+// nothing of either is kept.
+func decodePrinted(field string) (string, error) {
+	if most := base64.StdEncoding.EncodedLen(printedBytes); len(field) > most {
+		return "", fmt.Errorf("the VM sent %d bytes of base64 for it, more than the %d that %d bytes of log take", len(field), most, printedBytes)
+	}
+	printed, err := base64.StdEncoding.DecodeString(field)
+	if err != nil {
+		return "", fmt.Errorf("the VM sent what is no base64 for it: %w", err)
+	}
+	return string(printed), nil
 }
 
 // heard notes that vm's guest answered: it is no longer silent.
@@ -358,14 +463,16 @@ func (m *Machine) forgetListed() {
 // that stopped, or whose guest has not answered for GuestWait, is lost (lostVM): its runners are listed as ended, with
 // why, and it is deleted.
 func (m *Machine) List(ctx context.Context) ([]githubrunner.Found, error) {
-	m.recover(ctx)
+	if err := m.recover(ctx); err != nil {
+		return nil, err
+	}
 	m.settle(ctx)
 	for look := 0; ; look++ {
 		m.mu.Lock()
-		vm, records, lost := m.vm, maps.Clone(m.runners), maps.Clone(m.lost)
+		vm, records := m.vm, maps.Clone(m.runners)
 		m.mu.Unlock()
 		var inside map[string]inVM
-		if vm != nil && holdsRunnerIn(records, vm.repository) {
+		if vm != nil && holdsRunnerIn(records, vm) {
 			var err error
 			if inside, err = m.readRunners(ctx, vm); err != nil {
 				if _, gone := m.lostVM(ctx, vm, err); !gone || look > 0 {
@@ -375,20 +482,20 @@ func (m *Machine) List(ctx context.Context) ([]githubrunner.Found, error) {
 				continue
 			}
 		}
-		return standing(vm, records, lost, inside), nil
+		return standing(vm, records, inside), nil
 	}
 }
 
 // standing is how each runner of records stands: lost with why, cut short when vm, the job VM, is not its own or holds no
 // such runner, else as inside, the VM's listing, says.
-func standing(vm *jobVM, records map[string]record, lost map[string]string, inside map[string]inVM) []githubrunner.Found {
+func standing(vm *jobVM, records map[string]record, inside map[string]inVM) []githubrunner.Found {
 	found := []githubrunner.Found{}
 	for id, kept := range records {
 		runner := githubrunner.Found{ID: id, Status: 137}
 		state, there := inside[id]
 		switch {
-		case lost[id] != "":
-			runner.Why = lost[id]
+		case kept.Lost != "":
+			runner.Why = kept.Lost
 		case vm == nil || vm.repository != kept.Repository || !there:
 			runner.Why = "Its start was cut short before its job ran."
 		default:
@@ -419,10 +526,10 @@ func standing(vm *jobVM, records map[string]record, lost map[string]string, insi
 	return found
 }
 
-// holdsRunnerIn is whether records hold a runner that has a slot in repository's job VM.
-func holdsRunnerIn(records map[string]record, repository string) bool {
+// holdsRunnerIn is whether records hold a runner that has a slot in job VM vm.
+func holdsRunnerIn(records map[string]record, vm *jobVM) bool {
 	for _, kept := range records {
-		if kept.Repository == repository && kept.Slot > 0 {
+		if kept.in(vm) {
 			return true
 		}
 	}
@@ -430,9 +537,10 @@ func holdsRunnerIn(records map[string]record, repository string) bool {
 }
 
 // lostVM is, when failure is how a command in vm failed, whether vm is lost: it stopped, or its guest has not answered
-// for GuestWait, counted from the first failure since it last answered. A lost VM is deleted and its runners are kept as
-// ended, with why; gone is false while it is not lost. Once the job VM is another VM than vm, vm went already, and
-// nothing is done.
+// for GuestWait, counted from the first failure since it last answered. A lost VM is deleted and the runners that had a
+// slot in it are kept as ended, with why, their records saying so before it is deleted; a start that has no slot yet was
+// never in it, and goes on into the next VM. gone is false while it is not lost. Once the job VM is another VM than vm,
+// vm went already, and nothing is done.
 func (m *Machine) lostVM(ctx context.Context, vm *jobVM, failure error) (why string, gone bool) {
 	now := m.now()
 	m.mu.Lock()
@@ -446,36 +554,57 @@ func (m *Machine) lostVM(ctx context.Context, vm *jobVM, failure error) (why str
 	if !stopped && silentFor < m.GuestWait {
 		return "", false
 	}
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
 	if stopped {
 		why = "Its job VM stopped while it ran: " + failure.Error() + m.runSaid(vm.name)
 	} else {
 		why = fmt.Sprintf("Its job VM stopped answering for %s: %s", silentFor.Round(time.Second), failure.Error())
 	}
+	m.lose(ctx, vm, why)
+	return why, true
+}
+
+// lose deletes job VM vm as lost, why saying why: the runners that had a slot in it are kept as ended, with why, their
+// records saying so before it is deleted. Once the job VM is another VM than vm, vm went already, and nothing is done.
+func (m *Machine) lose(ctx context.Context, vm *jobVM, why string) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
 	m.mu.Lock()
 	if m.vm != vm {
 		m.mu.Unlock()
-		return why, true
+		return
 	}
 	m.vm = nil
 	for id, kept := range m.runners {
-		if kept.Repository == vm.repository {
-			if m.lost == nil {
-				m.lost = map[string]string{}
+		if kept.in(vm) {
+			kept.Lost = why
+			if err := m.keep(id, kept); err != nil {
+				m.logf("%v", err)
 			}
-			m.lost[id] = why
 		}
 	}
 	m.notify()
 	m.mu.Unlock()
 	m.forgetListed()
-	if err := m.destroy(context.WithoutCancel(ctx), vm.name); err != nil {
-		m.logf("the job VM %s is lost (%s), and could not be deleted: %v", vm.name, why, err)
+	if err := m.discard(context.WithoutCancel(ctx), vm.name, why); err != nil {
+		m.logf("the job VM %s is lost (%s), and could not be deleted; it is tried again at the next look: %v", vm.name, why, err)
 	} else {
 		m.logf("deleted the job VM %s: %s", vm.name, why)
 	}
-	return why, true
+}
+
+// unjudgedFor is, for a removal of runner id that failed in a guest that answered nothing after it and is not lost by
+// that, how long ago the first such removal of the runner failed: none of them judged its VM.
+func (m *Machine) unjudgedFor(id string) time.Duration {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unjudged == nil {
+		m.unjudged = map[string]time.Time{}
+	}
+	if _, failed := m.unjudged[id]; !failed {
+		m.unjudged[id] = now
+	}
+	return now.Sub(m.unjudged[id])
 }
 
 // AwaitEnd is githubrunner.Machine: it looks every Poll until runner id no longer runs.
@@ -521,15 +650,21 @@ if [ "$slot" -gt 0 ]; then
   rm -rf "$jobs/slot-$slot/runner" "$jobs/slot-$slot/.tmp"
 fi`
 
-// Remove is githubrunner.Machine: it ends runner id's job and removes its folders in the VM, and its record. A removal that
-// leaves a process of the job spends the VM: the runner is forgotten all the same, no runner starts in the VM any more,
-// and it goes once none of its runners is left. A VM that stopped, or stopped answering, is lost (lostVM). Whether the VM
-// goes then is Symphony's to say (Keep, settle).
+// Remove is githubrunner.Machine: it ends runner id's job and removes its folders in the VM, and its record. A removal
+// that fails, in whatever way, while the guest answers spends the VM, as one that leaves a process of the job does: the
+// runner is forgotten all the same, no runner starts in the VM any more, and it goes once none of its runners is left;
+// what the removal could not clean goes with it. Only a guest that does not answer keeps the runner's record: its VM is
+// then lost once it stopped, or stayed silent for GuestWait (lostVM). A guest that answers the listing between two
+// removals is never silent that long, and a job, an administrator in it, can make one that does: so a VM whose guest
+// ended no removal of the runner for GuestWait, counted from the first that failed so, is lost as well, whatever else
+// it answered. Whether a VM that is neither goes is Symphony's to say (Keep, settle). A runner removed whole is no
+// longer named by its VM's record: it is remembered as a past runner of its repository's (left).
 func (m *Machine) Remove(ctx context.Context, id string) error {
-	m.recover(ctx)
+	if err := m.recover(ctx); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	kept, held := m.runners[id]
-	_, lost := m.lost[id]
 	vm := m.vm
 	if held {
 		if m.removing == nil {
@@ -547,27 +682,50 @@ func (m *Machine) Remove(ctx context.Context, id string) error {
 		m.notify()
 		m.mu.Unlock()
 	}()
-	if !lost && vm != nil && vm.repository == kept.Repository && kept.Slot > 0 && vm.uid != "" {
+	whole := false
+	if vm != nil && kept.in(vm) && vm.uid != "" {
 		_, err := m.asRoot(ctx, vm.name, nil, removeScript, "remove", vm.uid, vm.jobs(), id, strconv.Itoa(kept.Slot))
 		switch {
 		case err == nil:
 			m.heard(vm)
-		case strings.Contains(err.Error(), "exit status 3"):
-			m.heard(vm)
-			m.mu.Lock()
-			vm.spent = true
-			m.mu.Unlock()
-			m.logf("GitHub runner %s left a process in the job VM %s, which goes once none of its runners is left: %v", id, vm.name, err)
+			whole = true
+		case ctx.Err() != nil:
+			return fmt.Errorf("GitHub runner %s's removal from its job VM was cut short: %w", id, err)
+		case m.answers(ctx, vm):
+			why := "a removal failed in it"
+			if strings.Contains(err.Error(), "exit status 3") {
+				why = "a removal left a process in it"
+			}
+			if _, failure := m.spend(vm, why, false); failure != nil {
+				return fmt.Errorf("GitHub runner %s could not be removed from its job VM (%w), and the VM could not be recorded as spent: %w", id, err, failure)
+			}
+			m.logf("GitHub runner %s could not be removed from the job VM %s (%s), which goes once none of its runners is left: %v", id, vm.name, why, err)
 		default:
 			if _, gone := m.lostVM(ctx, vm, err); !gone {
-				return fmt.Errorf("GitHub runner %s could not be removed from its job VM: %w", id, err)
+				failing := m.unjudgedFor(id)
+				if failing < m.GuestWait {
+					return fmt.Errorf("GitHub runner %s could not be removed from its job VM, whose guest does not answer: %w", id, err)
+				}
+				m.lose(ctx, vm, fmt.Sprintf("Its job VM ended no removal of GitHub runner %s for %s, whatever else its guest answered: %s", id, failing.Round(time.Second), err.Error()))
 			}
 		}
 	}
 	m.forgetListed()
 	m.mu.Lock()
+	if whole {
+		m.left(vm, id)
+	}
 	err := m.forget(id)
 	m.mu.Unlock()
 	m.settle(ctx)
 	return err
+}
+
+// answers is whether vm's guest runs a command now: a removal that failed in a guest that answers failed by itself.
+func (m *Machine) answers(ctx context.Context, vm *jobVM) bool {
+	if _, err := m.inGuest(ctx, vm.name, "/usr/bin/true"); err != nil {
+		return false
+	}
+	m.heard(vm)
+	return true
 }

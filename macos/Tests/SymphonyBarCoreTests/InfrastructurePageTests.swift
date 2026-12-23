@@ -853,6 +853,39 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(try row(read("null", "Checking VM")).dot, .working)
     }
 
+    func testAMacVMThatTakesNoWorkSaysSoOnItsRowAndIsNoVMThatTakesWork() throws {
+        let words = "Takes no work: Stop it so this Mac can make a job VM."
+        let limits = { (places: Int) in #"{"places":\#(places),"tickets":\#(places),"github_jobs":0,"kept_for_github":0,"heavy_steps":2,"place_reserve_mb":2048,"place_max_mb":4096,"free_memory_floor_mb":1024}"# }
+        let vm = { (id: String, status: String, places: Int) in
+            #"{"id":"\#(id)","name":"\#(id)","provider_account_id":"pac_owned","kind":"host","machine_id":"m","last_reported_at":"2026-12-03T06:14:00Z","#
+                + #""status":\#(status),"vm_limits":\#(limits(places))}"#
+        }
+        let json = #"{"hosts":[{"id":"m","name":"tony-mac","provider_account_id":"pac_owned","kind":"machine"},"#
+            + vm("mac-1", "null", 2) + "," + vm("mac-2", "\"\(words)\"", 0) + "]}"
+        let hosts = try XCTUnwrap(InfrastructureHosts.decode(Data(json.utf8)))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z"))
+        let page = InfrastructurePage(providers: try self.page("infrastructure").providers, hosts: hosts, now: now)
+        let rows = try XCTUnwrap(page.detail("pac_owned")?.hosts)
+        let row = try XCTUnwrap(rows.first { $0.id == "mac-2" })
+
+        // The status reads short on the row, what to do about it under it; the VM runs and nothing failed, so its dot is idle.
+        XCTAssertEqual(row.status, words)
+        XCTAssertEqual(row.trail, "Takes no work · 1 min ago")
+        XCTAssertEqual(row.failure, "Stop it so this Mac can make a job VM.")
+        XCTAssertEqual(row.dot, .idle)
+        XCTAssertFalse(InfrastructurePage.isProblem(words))
+        XCTAssertNil(row.spec, "it takes none at once")
+        XCTAssertEqual(InfrastructurePage.takesNoWork, "Takes no work")
+
+        // The Runs tab lists each VM that takes work: this one is on the Machines tab alone.
+        XCTAssertEqual(page.runsVMs.map(\.id), ["mac-1"])
+        XCTAssertEqual(rows.map(\.id), ["m", "mac-1", "mac-2"])
+        let other = try XCTUnwrap(rows.first { $0.id == "mac-1" })
+        XCTAssertEqual(other.trail, "1 min ago")
+        XCTAssertEqual(other.spec, "2 at once")
+        XCTAssertNil(other.failure)
+    }
+
     func testTheDesktopSaysWhoseTurnItIsAndWhatComesNext() throws {
         func line(_ desktop: String) throws -> String? {
             let host = #"{"id": "hst_2", "name": "mac", "provider_account_id": "pac_owned", "machine_id": "hst_1", "desktop": \#(desktop)}"#

@@ -172,8 +172,11 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     :ok
   end
 
-  defp send_stop(host_id, runner_id) do
-    {:ok, _id} = CommandStream.send(host_id, %{type: "github_runner.stop", host_id: host_id, runner_id: runner_id})
+  # `untrusted: true` in `more` says the runner ran code that is not its repository's own: a Mac then gives its job VM
+  # no new runner and deletes it once none of its runners is left (`stop_outside_job/3`). A VM's agent, which has no job
+  # VM, stops the runner all the same.
+  defp send_stop(host_id, runner_id, more \\ %{}) do
+    {:ok, _id} = CommandStream.send(host_id, Map.merge(%{type: "github_runner.stop", host_id: host_id, runner_id: runner_id}, more))
     :ok
   end
 
@@ -410,24 +413,47 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc """
   Stops the runner GitHub gave `job`, whose code is another repository's (`head_repository`), a fork's: its registration goes once
-  GitHub lets it, and the job is marked so that it is not run again (`rerun` `outside_code`). The stop is sent at each look
-  until the runner ended. Nothing for a job no runner of Symphony's has.
+  GitHub lets it, and the job is marked so that it is not run again (`rerun` `outside_code`). The stop says the runner is
+  `untrusted`: a Mac's agent then gives that job VM no new runner, stops its runners that took no job, and deletes it with the
+  repository's cache disk, which that job could write to, once none of its runners is left. The stop is sent at each look until
+  the runner ended.
+
+  At the look that first finds the job, before that stop, the repository's runners on the same host that have no job yet are
+  taken away from GitHub as `withdraw_free_runners/5` does, so that GitHub hands none of them a job in that job VM: one whose
+  registration GitHub does not let go keeps it, and is the Mac's own agent's to stop. A job of the repository that already runs
+  beside the fork's goes on to its end in that job VM.
+
+  Nothing for a job no runner of Symphony's has, or whose runner had ended before Symphony read whose code it ran: that
+  runner's job VM and cache disk stay in use. Such a job ran because a person approved it on GitHub: no runner starts for a
+  repository whose outside contributors' workflows run without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`).
   """
-  @spec stop_outside_job(map(), keyword()) :: :ok
-  def stop_outside_job(%{runner_name: name} = job, opts) do
-    for %{id: ^name} = runner <- list_unended() do
-      if job.rerun != "outside_code", do: mark_outside(job, runner)
+  @spec stop_outside_job(map(), DateTime.t(), keyword()) :: :ok
+  def stop_outside_job(%{runner_name: name} = job, now, opts) do
+    unended = list_unended()
+
+    for %{id: ^name} = runner <- unended do
+      if job.rerun != "outside_code" do
+        withdraw_beside(runner, unended, "A runner beside it ran the code of #{job.head_repository}, not of this repository.", now, opts)
+        mark_outside(job, runner, now)
+      end
+
       # Sent at each look until its VM says it ended: a restart of Symphony loses a command not taken.
       _deleted_or_busy = delete_registration(runner, opts)
-      send_stop(runner.host_id, runner.id)
+      send_stop(runner.host_id, runner.id, %{untrusted: true})
     end
 
     :ok
   end
 
-  defp mark_outside(job, runner) do
+  # Once, when the job is first found: a runner started after it waits for the Mac's next job VM, and stays.
+  defp withdraw_beside(%{id: id, host_id: host_id, repository_id: repository_id}, unended, why, now, opts) do
+    for %{host_id: ^host_id, repository_id: ^repository_id, state: state} = free <- unended, free.id != id, state in ["starting", "waiting"] do
+      withdraw_registered(free, why, now, opts)
+    end
+  end
+
+  defp mark_outside(job, runner, now) do
     Logger.warning("Stopped a GitHub runner that runs another repository's code runner_id=#{runner.id} github_job_id=#{job.github_job_id} head=#{job.head_repository}")
-    now = DateTime.utc_now()
     {:ok, _job} = Store.write_with_notices(fn -> with({:ok, updated} <- Store.update(GitHubJob, job.id, %{rerun: "outside_code"}, now), do: {:ok, updated, Jobs.notices(job, updated, now)}) end)
   end
 

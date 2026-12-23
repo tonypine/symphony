@@ -249,7 +249,7 @@ defmodule SymphonyElixir.GitHubRunners do
     # A job that asks for no runner of Symphony's waits for none here, though it holds the runners it fits.
     held = for job <- jobs, Jobs.host_kind(job.labels), why = Demand.find_hold_reason(job, jobs, githubs), into: %{}, do: {job.id, why}
 
-    for job <- Jobs.list("in_progress"), Demand.runs_outside_code?(job, githubs), do: Runners.stop_outside_job(job, state.gh_opts)
+    for job <- Jobs.list("in_progress"), Demand.runs_outside_code?(job, githubs), do: Runners.stop_outside_job(job, now, state.gh_opts)
 
     for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs) do
       repository = %{key: repository_id, github: githubs[repository_id]}

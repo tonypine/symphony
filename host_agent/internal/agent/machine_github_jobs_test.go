@@ -259,3 +259,103 @@ func TestAMacHearsWhichJobVMsToKeepOnItsStream(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// distrustingJobs are a Mac's GitHub jobs, which are told of a runner whose job ran code that is not its repository's
+// (jobvm.Machine.Distrust).
+type distrustingJobs struct {
+	jobs
+	distrusted []string
+}
+
+func (d *distrustingJobs) Distrust(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.distrusted = append(d.distrusted, id)
+	return nil
+}
+
+// Symphony's github_runner.stop that says "untrusted" reaches the Mac's job VMs through the machine's command stream:
+// they are told of the runner, and it is removed. A stop that does not say it tells them nothing.
+func TestAMachinesStopThatSaysUntrustedReachesItsJobVMs(t *testing.T) {
+	fake := &symphony{}
+	a := machineAgent(t, fake, &fakeVM{exists: true, owner: madeForThisMachine, state: "Running", platform: "macos"})
+	machine := &distrustingJobs{}
+	a.GitHubJobs = machine
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	machine.put(githubrunner.Found{ID: "rnr_1", Running: true})
+	machine.put(githubrunner.Found{ID: "rnr_2", Running: true})
+	if err := a.HandleVM(ctx, command(t, map[string]any{"id": 51, "type": githubrunner.StopType, "runner_id": "rnr_1", "untrusted": true})); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.HandleVM(ctx, command(t, map[string]any{"id": 52, "type": githubrunner.StopType, "runner_id": "rnr_2"})); err != nil {
+		t.Fatal(err)
+	}
+	machine.mu.Lock()
+	distrusted := slices.Clone(machine.distrusted)
+	machine.mu.Unlock()
+	if !slices.Equal(distrusted, []string{"rnr_1"}) {
+		t.Fatalf("told of %q", distrusted)
+	}
+	if found, _ := machine.List(ctx); len(found) != 0 {
+		t.Fatalf("not removed: %+v", found)
+	}
+}
+
+// resizedJobs are a Mac's GitHub jobs, which are told when Symphony says other settings of the job VM
+// (jobvm.Machine.SettingsChanged): slots are what the agent's settings said each time they were told.
+type resizedJobs struct {
+	jobs
+	settings func() *channel.JobVMSettings
+	slots    []int
+}
+
+func (r *resizedJobs) SettingsChanged() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slots = append(r.slots, r.settings().Slots)
+}
+
+// The job VM's settings that come with a report's answer reach the Mac's job VMs the moment they are other than the
+// last: a start that waits for a slot looks again then. They are kept before the job VMs are told, and an answer that
+// says the same, or nothing, tells them nothing.
+func TestAMacsJobVMsAreToldWhenSymphonySaysOtherSettings(t *testing.T) {
+	fake := &symphony{jobVM: `{"cpu":4,"memory_mb":8192,"slots":1}`}
+	a := machineAgent(t, fake, &fakeVM{exists: true, owner: madeForThisMachine, state: "Running", platform: "macos"})
+	machine := &resizedJobs{settings: a.JobVMSettings}
+	a.GitHubJobs = machine
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	told := func() []int {
+		machine.mu.Lock()
+		defer machine.mu.Unlock()
+		return slices.Clone(machine.slots)
+	}
+	for _, pass := range []struct {
+		answer string
+		told   []int
+	}{
+		{"", []int{1}},
+		{"", []int{1}},
+		{`{"cpu":4,"memory_mb":8192,"slots":2}`, []int{1, 2}},
+		{"-", []int{1, 2}},
+	} {
+		fake.mu.Lock()
+		switch pass.answer {
+		case "":
+		case "-":
+			fake.jobVM = ""
+		default:
+			fake.jobVM = pass.answer
+		}
+		fake.mu.Unlock()
+		a.MachinePass(ctx)
+		if got := told(); !slices.Equal(got, pass.told) {
+			t.Fatalf("after the answer %q, told with slots %v, not %v", pass.answer, got, pass.told)
+		}
+	}
+}

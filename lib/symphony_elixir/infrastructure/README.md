@@ -712,9 +712,13 @@ check of free memory, no reservation. The first change of any number stores them
 A macOS VM takes tickets only: the Mac runs GitHub's macOS jobs in a job VM of their own (see GitHub jobs below), as macOS
 can't keep a job's network apart from a ticket's app under test on the VM's loopback. `VmLimits.check/3` refuses GitHub jobs
 on a Mac VM in one sentence, and every Mac VM starts with tickets only (`VmLimits.default/2`). `VmLimitsMigration` runs at
-every start: a Mac VM whose saved limits take GitHub jobs and tickets keeps its tickets, and its `github_jobs` and
-`kept_for_github` go to 0, with the reason on `infrastructure.host_limits_changed`. One that took GitHub jobs alone takes no
-work at all (`places` 0), and its reason says to remove it, so the Mac can make a job VM. A Linux VM takes both.
+every start: a Mac VM whose saved limits take GitHub jobs keeps the tickets it really took, the fewer of its `tickets` and
+the places `kept_for_github` left them: `places` and `tickets` become that number, and `github_jobs` and `kept_for_github`
+go to 0, with the reason on `infrastructure.host_limits_changed`. One that took GitHub jobs alone (no ticket had a place on
+it) takes no work at all (`places` 0). A Mac's VM whose limits have `places` 0 says so on its row, from its limits and not
+from that event (`HostVm.status/1`, the host's `status`): "Takes no work: Stop it so this Mac can make a job VM.", while
+nothing is deployed to it, another VM of its Mac is not stopped, and it has no other status. The app leaves it out of the
+Runs tab's VMs that take work. A Linux VM takes both.
 
 On a Linux VM with limits a run's container reserves `place_reserve_mb` and may use `place_max_mb`, with no swap. A process
 killed for memory is told on the ticket (`out_of_memory`).
@@ -753,10 +757,12 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   Known limit: the tickets' sandboxes and their images have no disk limit, and neither the caps nor the watch holds them. A VM without Sysbox, made before this, says so and takes none.
 - On macOS (`host_agent/internal/jobvm`) a job runs in the job VM of its repository, a tart VM (`symphony-job-<repository>`)
   that the Mac's own machine agent makes when a runner of the repository starts and there is none. No Mac VM takes one.
-  Placement (`Placement.place_github_job/2`) takes a Mac whose agent reports `github_runner`, whose job VM is the repository's
-  already or which holds none, while a slot is free, and tries first the Mac that holds the repository's job VM. A Mac holds one
-  job VM at a time (macOS runs two macOS VMs, and the tickets' VM is one), so another repository's jobs wait, and the job says
-  why.
+  Placement (`Placement.place_github_job/2`) takes a Mac whose agent reports `github_runner` and in whose job VM no runner of
+  another repository goes on, while a slot is free. It tries first the Mac that has the repository's job VM, with a runner in
+  it or kept idle for a job that waits (`Runners.list_kept_job_vms/1`), and last a Mac that keeps another repository's idle
+  job VM. A Mac holds one job VM at a time (macOS runs two macOS VMs, and the tickets' VM is one), so another repository's
+  jobs wait while a runner of the first goes on, and the job says why. Once the last one ended, the Mac takes another
+  repository's start: it waits for the ended runner's removal, deletes the idle job VM and makes the new one.
 - Symphony's state decides when a job VM goes. It names the repositories whose job VM a Mac keeps
   (`Runners.list_kept_job_vms/1`): those of its runners that have not ended, else the repository of its runner that ended
   last while a macOS job of that repository's own code waits or runs. The Mac is told the moment that changes: `job_vm.keep`
@@ -766,8 +772,11 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   list that does not name its repository, never before it was told once since the agent's start, and after ten minutes of
   hearing nothing.
 - A job VM that can't be trusted or cleaned is deleted. One whose guest stays silent for the whole wait (10 minutes), or that
-  stopped, is lost: its runners are reported ended, with why, and it is deleted. A removal that leaves a process spends it: it
-  takes no new runner, is deleted once none of its runners is left, and the next start clones a fresh one. After an agent
+  stopped, is lost: its runners are reported ended, with why, and it is deleted. A runner's removal that failed, or that found
+  a process of its job it could not end, spends it, and so does a stop that says the runner ran a fork's code (`untrusted`,
+  below, which takes the repository's cache disk with the VM): it takes no new runner, is deleted once none of its runners is left, and the next start clones a fresh one. What a
+  removal cannot see spends nothing and is not ended: a process that runs as root, and one that dropped the job's mark and
+  left its process group. That is inside the trust model below. After an agent
   restart only a job VM the Mac recorded as having passed its checks is taken on, when its guest answers within 30 seconds, and
   in it only the runners the Mac recorded; any other is deleted, and its runners reported ended, with why.
 - A job VM is cloned from the job copy and nothing is set in it at its start. The job copy (`jobcopy.go`) is made in the
@@ -785,7 +794,9 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   agent can't put there: it fetches the pinned version, checks its SHA-256 and reports it (`job_vm_fence` in the machine's
   `last_report`: `state` `installed`, `ready_to_install` with its `source`, `fetching` or `failed` with its `problem`, and the
   `version` and `sha256`). Install the network fence… on this Mac's machine in the app copies it there in one administrator
-  prompt (`InfrastructureFenceInstall.swift`), checks the copy against the digest and only then sets the bit. Until then the
+  prompt (`InfrastructureFenceInstall.swift`): it refuses, before it copies anything, a folder on the way that is a link or
+  no folder and a program in place that is a link or no file, makes the folders root's without following a link, checks the
+  copy against the digest and only then sets the bit. Until then the
   machine's `github_runner` says why it takes no job, and its row reads "Fence not installed".
 - In the VM the desktop user runs up to `slots` runners at once, each a launchd job of its desktop session that the job starter
   runs, in the lowest free slot. A start waits for a removal of the same VM that goes on, or for that of a runner that ended,
@@ -793,13 +804,17 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   `SYMPHONY_CI_CACHE` and `SYMPHONY_CI_WORK` (its slot's work area), on the repository's cache disk: a raw image on the Mac
   (`job-caches/<repository>.img`, 80 GB, formatted on the Mac), mounted at `/Volumes/SymphonyCache` and kept when the VM goes,
   with GitHub's tool cache. `scripts/ci/build-store.sh` keeps its work area by the slot there. A slot's copy of GitHub's
-  program is fresh for each job, and what the job before it in the slot left running is ended first. A runner's removal ends
-  the desktop user's processes that carry the job's mark (`SYMPHONY_JOB`) or are in its process group; one it can't end spends
-  the VM.
+  program is fresh for each job, and the desktop user's processes that still carry the slot's mark (`SYMPHONY_RUNNER_SLOT`)
+  are ended first. A runner's removal ends the desktop user's processes that carry the job's mark (`SYMPHONY_JOB`) or are in
+  its process group; one it can't end spends the VM. No other process is ended: not one that runs as root, nor one that
+  dropped both marks and left the group.
 - The job VM is the wall between repositories, and between a job and the Mac; the jobs of one repository trust each other. They
   run as one user, an administrator, in slots side by side and one after the other for as long as the VM lives, so a job can
-  read or change what another job of the repository has there: another slot's files and processes, and the tools in the VM. A
-  job whose code is another repository's (a fork's) gets no runner (below).
+  read or change what another job of the repository has there: another slot's files and processes, and the tools in the VM.
+  What a job leaves running that a removal can't see, and what it writes to the cache disk, outlive it: the process until
+  the VM goes, the cache disk past the VM. A fork's job is kept out by GitHub's approval, not by the job VM: no runner starts
+  for a repository whose outside contributors' workflows run without a person's approval on GitHub, and a job a person
+  approved on GitHub runs as the repository's own (below).
 - Nothing in a job VM talks to Symphony, and no credential of Symphony's goes into it: the one secret that enters is a runner's
   one-job configuration, on `tart exec`'s standard input, into a file of the desktop user's alone that the job reads and deletes.
   Nothing the VM says is trusted as more than it is: the Mac reads the end of each runner's log (64 KiB) and at most 1 MiB of a
@@ -809,7 +824,8 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   app): `cpu` (8 when nobody set it), `memory_mb` (6144; 4096 at least) and `slots` (1; 4 at most). A change records
   `infrastructure.job_vm_changed`, and the agent hears it in the answer to each report (`job_vm`). `slots` holds at once, for
   placement and for the agent's next start; cores and memory hold from the next job VM. A job VM larger than the Mac (more
-  cores than it has, or more memory than it has less 4 GB) is refused at its start, with a sentence that says so.
+  cores than it has, or more memory than it has less 4 GB) is refused at its start, with a sentence that says so; the app's
+  sheet offers no more than that.
 - On Linux what the tools fetched stays for the repository's next job in the same place; the work folder and the processes do not.
 - A running job holds an update of the agent, a stop, a recreate and a change of size.
 - The agent says whether a runner took a job, from what GitHub's program prints (`Running job: `), and reports a runner's end at
@@ -820,10 +836,24 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   asked: `infrastructure.github_job_not_rerun` records it, with the cause.
 - The third runner in a row that fails on a VM for the same reason with no job yet is recorded, once, as
   `infrastructure.github_runners_failing`, with the cause; no one is asked, and starts go on being tried.
-- An outside contributor's code never runs: a repository whose settings let it run without an approval gets no runner, and a job
-  of a fork gets none, nor do the jobs beside it whose runner would have all its labels. GitHub gives a job to any runner that has
-  each of its labels, so a fork's job that asks for fewer, `self-hosted` alone, is kept too, and the free runners it fits are
-  withdrawn. While Symphony can't read its runners, a report stops none of them, and the withdrawal goes by GitHub's own list.
+- An outside contributor's code reaches one of Symphony's runners only when a person approved its run on GitHub. That
+  approval is the protection: Symphony starts no runner for a repository whose settings on GitHub let outside contributors'
+  workflows run without one (`OutsideCode.approval/2`, read at Symphony's start and every five minutes; the job's wait names
+  the setting to change). A job a person approved on GitHub runs as the repository's own: on a Mac as the administrator
+  user of the repository's job VM, with its cache disk, beside and before the repository's other jobs.
+- Two more things are done on top of the approval, and neither is a wall. First, while a queued job's code is not known to
+  be the repository's own (a fork's, or not read yet), that job gets no runner, nor do the jobs beside it whose runner would
+  have all its labels, and the runners that have those labels and no job yet are taken away from GitHub. GitHub gives a job
+  to any runner that has each of its labels, so a fork's job that asks for fewer, `self-hosted` alone, holds them too. While
+  Symphony can't read its runners, a report stops none of them, and the withdrawal goes by GitHub's own list.
+- Second, GitHub may hand an approved fork's job to a runner that already waits, in the moment before Symphony hears of
+  the job: then the code runs. When a look finds such a job still running, with its code read and its runner not ended
+  (`Runners.stop_outside_job/3`), the job is marked so that it is not run again, the repository's runners on the same host
+  that have no job yet are taken away from GitHub, and the runner is stopped with `untrusted`. On a Mac that job VM then
+  gets no new runner, its runners that took no job are stopped, and it is deleted with the repository's cache disk once
+  none of its runners is left; the next job VM gets a new disk. A job of the repository that already runs in another slot
+  of that job VM runs to its end there. A fork's job that ended, or whose runner ended, before a look had read whose code
+  it ran gets no such stop: its job VM and cache disk stay in use for the repository's next jobs.
 
 ## The agent's own build
 

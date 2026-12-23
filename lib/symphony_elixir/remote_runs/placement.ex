@@ -226,7 +226,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   end
 
   # The Mac with a free slot for one more job of the repository: one whose job VM is the repository's already, else
-  # one that holds none. A Mac holds one job VM at a time (`SymphonyElixir.Infrastructure.JobVmSettings`).
+  # one in whose job VM no runner of another repository goes on. A Mac holds one job VM at a time
+  # (`SymphonyElixir.Infrastructure.JobVmSettings`).
   defp place_on_mac(repository_id, unended, opts) do
     architecture = Keyword.get(opts, :architecture)
     {open, refusing} = architecture |> reporting_macs(opts) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
@@ -241,9 +242,20 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
-  # The Mac that holds the repository's job VM already comes first: another would make a second VM for it.
-  defp holder_first(macs, repository_id, unended) do
-    Enum.sort_by(macs, fn mac -> not Enum.any?(unended, &(&1.host_id == mac.id and &1.repository_id == repository_id)) end)
+  # The Mac that has the repository's job VM already comes first, with a runner in it or kept idle for a job that waits
+  # (`Runners.list_kept_job_vms/1`): another would make a second VM for it. One that keeps another repository's idle job
+  # VM comes last: a start there has the Mac delete that VM, which its repository's next job would have to make again.
+  defp holder_first(macs, repository_id, unended), do: Enum.sort_by(macs, &job_vm_rank(&1, repository_id, unended))
+
+  defp job_vm_rank(mac, repository_id, unended) do
+    held = for %{host_id: host_id, repository_id: held} <- unended, host_id == mac.id, do: held
+    kept = held ++ Runners.list_kept_job_vms(mac.id)
+
+    cond do
+      repository_id in kept -> 0
+      kept == [] -> 1
+      true -> 2
+    end
   end
 
   # The Macs whose agents say whether they can make job VMs, report, are not drained and run on `architecture`.
@@ -254,6 +266,9 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     Enum.filter(Infrastructure.list_hosts(), &(takes?.(&1) and not Infrastructure.host_draining?(&1)))
   end
 
+  # A runner of another repository that has not ended holds the Mac's job VM: the Mac refuses a start beside it. Once
+  # the last one ended there is room for any repository, as the Mac then takes the start: it waits for the ended
+  # runner's removal, and deletes the idle job VM of the other repository to make this one's.
   defp mac_room(mac, repository_id, unended) do
     on_mac = Enum.filter(unended, &(&1.host_id == mac.id))
 

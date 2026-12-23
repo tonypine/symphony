@@ -374,14 +374,23 @@ func (a *Agent) JobVMSettings() *channel.JobVMSettings {
 	return a.machine.jobVM
 }
 
-// keepJobVMSettings keeps what a report's answer said of the job VM; an answer that says nothing leaves the last.
+// resized is a machine's GitHub jobs that are told when Symphony said other settings of the job VM
+// (jobvm.Machine.SettingsChanged): a start that waits for a slot takes one that was added then.
+type resized interface{ SettingsChanged() }
+
+// keepJobVMSettings keeps what a report's answer said of the job VM; an answer that says nothing leaves the last. The
+// machine's GitHub jobs are told of settings that are not the last ones, once they are kept.
 func (a *Agent) keepJobVMSettings(settings *channel.JobVMSettings) {
 	if settings == nil {
 		return
 	}
 	a.machine.mu.Lock()
-	defer a.machine.mu.Unlock()
+	last := a.machine.jobVM
 	a.machine.jobVM = settings
+	a.machine.mu.Unlock()
+	if jobs, ok := a.GitHubJobs.(resized); ok && (last == nil || *last != *settings) {
+		jobs.SettingsChanged()
+	}
 }
 
 // vmErrors is why VMs could not be prepared, or opened, each other than the first by its name.
@@ -432,7 +441,9 @@ func (a *Agent) hardwareID(ctx context.Context) string {
 // vm.recreate, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes, in the order they came,
 // one change of a VM at a time, with Symphony's reason on the status page; or agent.update (Update), declined while a
 // change of a VM is going or a GitHub job runs; or agent.address (MoveAddress); or github_runner.start and
-// github_runner.stop, for a Mac's job VMs (githubrunner.Runners.Handle), and job_vm.keep (keepJobVMs). Symphony sends named_vm.* for any VM but the
+// github_runner.stop, for a Mac's job VMs (githubrunner.Runners.Handle: a stop that says "untrusted", its job having run
+// code that is not its repository's, has the job VM spent and its cache disk deleted with it, jobvm.Machine.Distrust),
+// and job_vm.keep (keepJobVMs). Symphony sends named_vm.* for any VM but the
 // first: an agent that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when
 // taken; how it ended goes to Symphony with the next report. Any other command is refused: a machine takes no run.
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {

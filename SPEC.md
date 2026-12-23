@@ -1794,10 +1794,22 @@ Fields:
     `symphony-linux` gets a runner on a Linux VM that takes GitHub jobs, in a container of its own beside
     the VM's tickets. One that asks for `symphony-macos` gets a runner on a Mac, in the job VM of its
     repository that the Mac's own agent makes (`SymphonyElixir.Infrastructure.JobVmSettings`); a Mac
-    holds one job VM at a time, and placement tries first the Mac that holds the repository's. The job
+    holds one job VM at a time, and placement tries first the Mac that has the repository's, with a
+    runner in it or kept idle for a job that waits. The job
     VM is the wall between repositories and between a job and the Mac; the jobs of one repository
     trust each other, as they run as one administrator user in it, side by side and one after the
-    other while it lives. A macOS VM takes tickets only (`SymphonyElixir.Infrastructure.VmLimits`).
+    other while it lives: what one leaves running as root, or writes to the repository's cache
+    disk, stays for the next. A fork's code is kept off the runners by GitHub's approval: no
+    runner starts for a repository whose outside contributors' workflows run without a person's
+    approval on GitHub, and a job a person approved on GitHub runs as the repository's own. On
+    top of that, a queued job whose code is not known to be the repository's own gets no runner,
+    and the free runners with its labels are taken away from GitHub. A fork's job that a runner
+    took all the same, found still running with its runner not ended, has that runner stopped as
+    untrusted, after the repository's free runners on the same host were taken away from GitHub:
+    a Mac then gives that job VM no new runner, stops its runners that took no job, and deletes
+    it with the repository's cache disk once none of its runners is left. One that ended before
+    Symphony read whose code it ran gets no such stop, and its job VM and cache disk stay in use.
+    A macOS VM takes tickets only (`SymphonyElixir.Infrastructure.VmLimits`).
   - `fallback_poll_interval_ms` (integer, default `300000`): the PR and CI watcher's timed poll
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
@@ -5628,8 +5640,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   of a job or a report of a runner), and again in the answer to each report (`job_vm_keep`), for a Mac whose stream was down.
   The agent deletes a job VM with no runner left when it is told one that does not name its repository, never before it was
   told once since its start, and after ten minutes of hearing nothing. A job VM whose guest
-  stays silent is lost (its runners end, with why) and deleted, and one a runner's removal left a process in takes no new
-  runner and is deleted once its runners are gone.
+  stays silent is lost (its runners end, with why) and deleted. One in which a runner's removal failed or found a process of
+  its job it could not end, and one whose runner Symphony stopped because it ran a fork's code (`untrusted` on
+  `github_runner.stop`), takes no new runner and is deleted once its runners are gone. A removal ends the desktop user's
+  processes that carry its job's mark or are in its process group, and no other: a process that runs as root, or that
+  dropped the mark and left the group, is not ended and spends nothing.
 - A GitHub job's or runner's row that is added or changes, and a queued job whose wait changed, sends a notice on the live
   channel (issue id `infrastructure`): `infrastructure.github_job_changed` (`github_job_id`, `repository_id`, `state`) or
   `infrastructure.github_runner_changed` (`runner_id`, `host_id`, `repository_id`, `state`). The notice is kept on no stream;

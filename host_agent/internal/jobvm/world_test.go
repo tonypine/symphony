@@ -84,8 +84,10 @@ type guestRunner struct {
 	status        string
 	log           string
 	configuration string
-	// stubborn: a process of it outlives its job and every KILL.
-	stubborn bool
+	// stubborn: a process of it outlives its job and every KILL. undeletable: its folder holds what root's rm cannot
+	// delete, so its removal fails with status 1 while the guest answers.
+	stubborn    bool
+	undeletable bool
 }
 
 const (
@@ -169,7 +171,7 @@ func fetched(t *testing.T) func(context.Context) (string, error) {
 	}
 }
 
-func (w *world) Run(_ context.Context, stdin io.Reader, program string, args ...string) (string, error) {
+func (w *world) Run(ctx context.Context, stdin io.Reader, program string, args ...string) (string, error) {
 	var read []byte
 	if stdin != nil {
 		var err error
@@ -192,6 +194,10 @@ func (w *world) Run(_ context.Context, stdin io.Reader, program string, args ...
 	if holding != nil {
 		holding <- line
 		<-let
+	}
+	// A command whose time is over is killed before it did anything, as exec.CommandContext does.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", fmt.Errorf("signal: killed: %w", ctx.Err())
 	}
 	if deleting != nil && len(args) == 2 && args[0] == "delete" {
 		deleting <- args[1]
@@ -381,6 +387,10 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 		if runner := vm.runners[args[2]]; runner != nil && runner.stubborn {
 			said := "processes that carry SYMPHONY_JOB=" + args[2] + " still run: 812"
 			return said, errors.New("exit status 3: " + said)
+		}
+		if runner := vm.runners[args[2]]; runner != nil && runner.undeletable {
+			said := "rm: " + args[1] + "/runners/" + args[2] + "/kept: Operation not permitted"
+			return said, errors.New("exit status 1: " + said)
 		}
 		delete(vm.runners, args[2])
 		return "", nil

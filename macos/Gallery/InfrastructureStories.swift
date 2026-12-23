@@ -147,6 +147,17 @@ func infrastructureFencePage(_ fence: InfrastructureJobVMFence, thisMac: Bool = 
     return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
 }
 
+/// This Mac with its fence installed and no job VM it can make, as the engine says it in the words of the Mac's own agent
+/// (`HostVm.no_macos_job_prefix/0`): two macOS VMs run on it already.
+@MainActor
+func infrastructureNoMacOSJobPage() -> InfrastructurePage {
+    let page = infrastructureFencePage(InfrastructureJobVMFence(state: .installed, version: "0.26.0", sha256: galleryFenceDigest))
+    var hosts = page.hosts
+    let machine = hosts.hosts.firstIndex { $0.isMachine }!
+    hosts.hosts[machine].status = "Takes no macOS job: This Mac already runs two macOS VMs."
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now)
+}
+
 /// The fence's states as the fixture's Mac reports them.
 let galleryFenceSource = "/Users/tony/Library/Application Support/Symphony/machine-agent/vm/softnet/0.26.0/softnet"
 let galleryFenceDigest = "2ea5572268f814317bc3944d1352032f1f4dafe00bfe453eefc64e9dc32627a3"
@@ -228,6 +239,28 @@ private func infrastructureVMStatusPage(_ status: String, why: String? = nil) ->
     return InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
 }
 
+/// A Mac with its tickets VM and a second VM whose limits have it take no work, as the engine says it of one that took
+/// GitHub jobs alone before the Mac ran them in a job VM (`HostVm.no_work_status/0`): its row says what to do.
+@MainActor
+func infrastructureTakesNoWorkPage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts.hosts
+    let machine = hosts.firstIndex { $0.isMachine }!
+    let second = hosts.firstIndex { $0.name == "android" }!
+    hosts[machine].name = "tony-mac"
+    hosts[second].name = "mac-2"
+    hosts[second].status = "Takes no work: Stop it so this Mac can make a job VM."
+    hosts[second].workLimits?.places = 0
+    hosts[second].workLimits?.tickets = 0
+    hosts[second].workLimits?.githubJobs = 0
+    hosts[second].workLimits?.keptForGithub = 0
+    hosts.removeAll { $0.name == "web" }
+    // Nothing runs on a VM that takes no work.
+    let idle = hosts[second].id
+    let runs = page.runs.map { InfrastructureRuns(running: $0.running.filter { $0.hostId != idle }, waiting: $0.waiting) }
+    return InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now, runs: runs)
+}
+
 /// The add sheet for `kind`, on the provider `provider`, in `phase`, its credential fields filled.
 @MainActor
 func infrastructureAddSheet(_ kind: InfrastructureKind, provider: String, phase: InfrastructureAddDraft.Phase = .editing) -> some View {
@@ -265,6 +298,8 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-replacing", infrastructureVMStatusPage("Replacing: 2 runs or jobs left"), "pac_owned", nil),
     ("infrastructure-page-replacing-copy", infrastructureVMStatusPage("Replacing: copying"), "pac_owned", nil),
     ("infrastructure-page-replace-stopped", infrastructureVMStatusPage("Replace stopped: A site or its data is on it. Move it first."), "pac_owned", nil),
+    ("infrastructure-page-takes-no-work", infrastructureTakesNoWorkPage(), "pac_owned", nil),
+    ("infrastructure-page-no-macos-job", infrastructureNoMacOSJobPage(), "pac_owned", nil),
     ("infrastructure-page-fence-ready", infrastructureFencePage(galleryFenceReady), "pac_owned", nil),
     (
         "infrastructure-page-fence-fetching",
@@ -305,6 +340,7 @@ let infrastructureRunsStates: [(name: String, page: InfrastructurePage, tab: Inf
     ("infrastructure-runs-page", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, "SY-61-qa-1"),
     ("infrastructure-runs-page-coding", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, "SY-58-coding-2"),
     ("infrastructure-runs-machines", galleryInfrastructurePage("infrastructure-vms"), .machines, .all, nil),
+    ("infrastructure-runs-takes-no-work", infrastructureTakesNoWorkPage(), .runs, .all, nil),
     ("infrastructure-runs-job-vm", infrastructureJobVMRunsPage(), .runs, .github, nil),
     ("infrastructure-runs-page-job-vm", infrastructureJobVMRunsPage(), .runs, .all, "job-9002"),
 ]

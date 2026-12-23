@@ -319,45 +319,51 @@ func TestALateLossOfAnEarlierJobVMLeavesTheNewOneAlone(t *testing.T) {
 	}
 }
 
-// While the job copy is being made (here: a new agent build names another), or its making failed, a start into the job VM
-// that is there works: Ready is nil, and no new VM is needed.
+// While the job copy's making goes on, or once it failed, a start into the job VM that is there works: Ready is nil, and
+// no new VM is needed. Without a VM, Ready says how the making stands.
 func TestAJobVMThatIsThereTakesRunnersWhileItsCopyIsRemade(t *testing.T) {
 	w := newWorld(t)
-	m, _ := w.machine(Settings{Slots: 2})
+	m, _ := w.machine(Settings{Slots: 3})
+	c := newClock(m)
 	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
 		t.Fatal(err)
 	}
 	w.mu.Lock()
 	delete(w.vms, jobCopy())
-	w.fail = []string{"tart clone " + "symphony.set-up."}
 	w.mu.Unlock()
+	// A making goes on.
+	m.copying.mu.Lock()
+	m.copying.making = true
+	m.copying.mu.Unlock()
 	if err := m.Ready(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Start(context.Background(), start("rnr_2", "greet")); err != nil {
 		t.Fatal(err)
 	}
-	if runner := w.runner(NamePrefix+"greet", "rnr_2"); runner == nil || runner.slot != "2" {
+	// The making failed.
+	m.copying.mu.Lock()
+	m.copying.making, m.copying.failure, m.copying.failedAt = false, errors.New("the set-up's copy could not be cloned"), c.now
+	m.copying.mu.Unlock()
+	if err := m.Ready(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(context.Background(), start("rnr_3", "greet")); err != nil {
+		t.Fatal(err)
+	}
+	if second, third := w.runner(NamePrefix+"greet", "rnr_2"), w.runner(NamePrefix+"greet", "rnr_3"); second == nil || second.slot != "2" || third == nil || third.slot != "3" ||
+		w.count("tart clone") != 1 {
 		t.Fatalf("\n%s", w.seen())
 	}
-	// Without a VM, Ready says why none can start.
-	for _, id := range []string{"rnr_1", "rnr_2"} {
+	// Without a VM, Ready says how the making stands, and nothing is cloned before its wait is over.
+	for _, id := range []string{"rnr_1", "rnr_2", "rnr_3"} {
 		if err := m.Remove(context.Background(), id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The making it starts fails: Ready then says why.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		err := m.Ready(context.Background())
-		if err == nil {
-			t.Fatal("ready with no job VM and no job copy")
-		}
-		if strings.Contains(err.Error(), "could not make its job VM's copy") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("still %v", err)
-		}
+	if err := m.Ready(context.Background()); err == nil || err.Error() != "This Mac could not make its job VM's copy, and tries again at 14:10: the set-up's copy could not be cloned" ||
+		w.count("tart clone") != 1 {
+		t.Fatalf("err = %v\n%s", err, w.seen())
 	}
 }
 
@@ -373,7 +379,7 @@ func TestTheJobCopysMakingCountsARunningJobVM(t *testing.T) {
 	delete(w.vms, jobCopy())
 	w.mu.Unlock()
 	clones := w.count("tart clone")
-	if err := m.MakeJobCopy(context.Background()); err == nil || err.Error() != twoMacOSVMs || w.count("tart clone") != clones {
+	if err := m.MakeJobCopy(context.Background()); !errors.Is(err, errTwoMacOSVMs) || err.Error() != twoMacOSVMs || w.count("tart clone") != clones {
 		t.Fatalf("err = %v\n%s", err, w.seen())
 	}
 }

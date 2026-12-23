@@ -8,8 +8,9 @@ defmodule SymphonyElixir.Infrastructure.JobVmSettings do
   and removes it; nothing in the VM talks to Symphony. macOS runs two macOS VMs at once, and the Mac's tickets VM is one, so a
   Mac holds one job VM at a time: the jobs of a second repository wait until the first's is gone.
 
-  A Mac nobody set them on takes `default/0`. They hold from the next VM the Mac makes: its agent hears them in the answer to
-  each report.
+  A Mac nobody set them on takes `default/0`. Its agent hears them in the answer to each report: `slots` holds at once, for
+  placement and for the agent's next start of a runner, and `cpu` and `memory_mb` from the next job VM the Mac makes. The
+  Mac refuses to make one larger than itself (more cores than it has, or more memory than it has less 4 GB), and says so.
   """
 
   alias SymphonyElixir.Infrastructure.VmLimits

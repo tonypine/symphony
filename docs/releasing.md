@@ -187,6 +187,13 @@ runs. With the variable unset, and in a pull request from a fork, which gets no 
 GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in a slot of its
 repository's job VM. The jobs of one repository are not kept apart there: they run as one administrator user, so a release job,
 which holds the signing secrets, would run in the same job VM as the repository's other jobs, and they can read what it has.
+A fork's code is kept off those Macs by GitHub's approval for outside contributors: Symphony starts no runner for a repository
+whose settings let their workflows run without a person's approval, and a job a person approved on GitHub runs as the
+repository's own, in the same job VM and on the same cache disk as the release job. Approve a fork's run only after reading
+it. On top of that, a queued job whose code is not known to be the repository's own gets no runner, and a fork's job that
+Symphony finds still running on a runner has that runner stopped, and its job VM and the repository's cache disk deleted once
+none of the job VM's runners is left. A fork's job that ended before Symphony read whose code it ran gets no such stop: its job
+VM and cache disk stay in use.
 
 A step that needs the screen, or changes the login session, runs through
 [`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. In a job VM the job runs as the desktop's user, logged in

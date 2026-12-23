@@ -518,16 +518,18 @@ func TestAtTheStartOnlyTheRunnersTheMacRecordedAreTakenOn(t *testing.T) {
 }
 
 // At the agent's start, a job VM without the Mac's own record that it passed its checks (the fence's among them) is
-// deleted, as is one whose record says it never did: it may never have been checked. Its runners are ended with why.
+// deleted, as is one whose record says it never did, says nothing the agent knows, or is another repository's: it may
+// never have been checked. Its runners are ended with why.
 func TestAtTheStartAJobVMWithoutTheMacsReadyRecordIsDeleted(t *testing.T) {
-	for _, record := range []string{"", `{"repository":"greet","ready":false}`, `{"repository":"other","ready":true}`} {
+	for _, record := range []string{"", `{"repository":"greet","state":"making","copy":"` + jobCopy() + `"}`, `{"repository":"other","state":"ready","copy":"` + jobCopy() + `"}`,
+		`{"repository":"greet","ready":true}`, `{"repository":"greet","state":"rea`} {
 		w := newWorld(t)
 		earlier, _ := w.machine(oneSlot)
 		if err := earlier.Start(context.Background(), start("rnr_1", "greet")); err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(earlier.Dir, "job-vms", NamePrefix+"greet.json")
-		if kept, err := os.ReadFile(path); err != nil || string(kept) != `{"repository":"greet","ready":true}` {
+		if kept, err := os.ReadFile(path); err != nil || string(kept) != `{"repository":"greet","state":"ready","copy":"`+jobCopy()+`","runners":["rnr_1"]}` {
 			t.Fatalf("the Mac's record of its job VM: %s %v", kept, err)
 		}
 		if err := os.Remove(path); err != nil {
@@ -574,7 +576,7 @@ func TestReadySaysWhatTheMacLacks(t *testing.T) {
 	}
 	m.RootSetUID = func(fs.FileInfo) bool { return true }
 	m.Stat = func(string) (fs.FileInfo, error) { return os.Stat(os.Args[0]) }
-	// Two macOS VMs run beside: no VM can start. A Linux VM, and the job VM itself, do not count.
+	// Two macOS VMs run beside: no VM can start. A Linux VM does not count.
 	w.mu.Lock()
 	w.vms["symphony-host"] = &guest{state: "running", system: "darwin"}
 	w.vms["linux-host"] = &guest{state: "running", system: "linux"}
@@ -582,14 +584,24 @@ func TestReadySaysWhatTheMacLacks(t *testing.T) {
 	if err := m.Ready(context.Background()); err == nil || err.Error() != "This Mac already runs two macOS VMs." {
 		t.Fatalf("err = %v", err)
 	}
+	// With a job VM a runner can start in, a start needs no other VM: Ready is nil, whatever else runs.
 	w.mu.Lock()
 	w.vms["symphony-host"].state = "stopped"
-	w.vms[NamePrefix+"greet"] = &guest{state: "running", system: "darwin"}
 	w.mu.Unlock()
-	if err := m.Ready(context.Background()); err != nil {
-		t.Fatalf("the job VM counted: %v", err)
+	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
+		t.Fatal(err)
 	}
 	w.mu.Lock()
+	w.vms["symphony-host"].state = "running"
+	w.mu.Unlock()
+	if err := m.Ready(context.Background()); err != nil {
+		t.Fatalf("with its job VM there: %v", err)
+	}
+	if err := m.Remove(context.Background(), "rnr_1"); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.vms["symphony-host"].state = "stopped"
 	delete(w.vms, tart.CopyName(image))
 	w.mu.Unlock()
 	if err := m.Ready(context.Background()); err == nil || err.Error() != "This Mac has no set-up copy of a VM yet." {

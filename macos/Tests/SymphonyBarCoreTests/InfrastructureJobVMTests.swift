@@ -124,6 +124,37 @@ final class InfrastructureJobVMTests: XCTestCase {
         XCTAssertFalse(try row(Self.hostsJSON(fence: nil)).jobVMEditable, "a machine that runs no job VMs has no Job VM…")
     }
 
+    func testAMacThatCanMakeNoJobVMSaysWhyOnItsOwnRowInTheEnginesWords() throws {
+        let words = "Takes no macOS job: This Mac already runs two macOS VMs."
+        var machine = try mac(Self.hostsJSON(fence: Self.fence("installed")))
+        machine.status = words
+        let providers = try page(Self.hostsJSON(fence: nil)).providers
+        let rowOf = { (host: InfrastructureHost) in
+            try XCTUnwrap(InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: [host]), now: self.now).detail("pac_owned")?.hosts.first)
+        }
+        let said = try rowOf(machine)
+
+        // The status reads short on the row, as the fence's does, with why under it; the Mac itself is fine, so its dot is
+        // its heartbeat's.
+        XCTAssertEqual(said.status, words)
+        XCTAssertEqual(said.trailRest, "Takes no macOS job · 30 s ago")
+        XCTAssertEqual(said.failure, "This Mac already runs two macOS VMs.")
+        XCTAssertEqual(said.dot, .done)
+        XCTAssertFalse(InfrastructurePage.isProblem(words))
+        XCTAssertEqual(InfrastructurePage.takesNoMacOSJob, "Takes no macOS job")
+        XCTAssertTrue(said.jobVMEditable, "Job VM… stays in its More")
+        machine.lastReportedAt = nil
+        XCTAssertEqual(try rowOf(machine).dot, .idle)
+
+        // While the fence is the reason the engine says nothing, and the row says the fence's own status.
+        var fenced = try mac(Self.hostsJSON(fence: Self.ready))
+        XCTAssertNil(fenced.status)
+        XCTAssertEqual(try rowOf(fenced).status, InfrastructurePage.fenceNotInstalled)
+        // The engine's words, were it to say them, come first.
+        fenced.status = words
+        XCTAssertEqual(try rowOf(fenced).status, words)
+    }
+
     // MARK: - Job VM…
 
     func testTheJobVMDraftStartsFromWhatIsSetOrTheDefaultsWithinWhatTheMacHas() throws {
@@ -132,8 +163,14 @@ final class InfrastructureJobVMTests: XCTestCase {
         XCTAssertEqual(draft.current, InfrastructureJobVMSettings(cpu: 8, memoryMb: 6_144, slots: 1))
         XCTAssertEqual(draft.chosen.memoryGB, 6)
         XCTAssertEqual(draft.cpuRange, 1...12)
-        XCTAssertEqual(draft.memoryGBRange, 4...32)
+        // Of the Mac's 32 GB, 4 stay the Mac's: its agent refuses to make a job VM with more than the rest.
+        XCTAssertEqual(draft.memoryGBRange, 4...28)
         XCTAssertEqual(draft.waitReason, "Nothing changed")
+        draft.chosen = draft.chosen.setting(memoryGB: 29)
+        XCTAssertEqual(draft.waitReason, "Outside what this machine allows")
+        draft.chosen = draft.chosen.setting(memoryGB: 28)
+        XCTAssertNil(draft.waitReason)
+        draft.chosen = draft.current
 
         draft.chosen.slots = 5
         XCTAssertEqual(draft.waitReason, "Outside what this machine allows")
@@ -280,16 +317,176 @@ final class InfrastructureJobVMTests: XCTestCase {
         let script = try InfrastructureFenceInstall.shellScript(source: Self.source, sha256: Self.digest)
         let lines = script.components(separatedBy: "\n")
         XCTAssertEqual(lines.first, "set -eu")
-        XCTAssertTrue(lines.contains("/bin/mkdir -p '/Library/Application Support/Symphony/bin'"))
-        XCTAssertTrue(lines.contains("/usr/sbin/chown root:wheel '/Library/Application Support/Symphony' '/Library/Application Support/Symphony/bin'"))
-        XCTAssertTrue(lines.contains("/bin/chmod 755 '/Library/Application Support/Symphony' '/Library/Application Support/Symphony/bin'"))
+        XCTAssertTrue(lines.contains("[ -d '/Library/Application Support/Symphony/bin' ] || /bin/mkdir '/Library/Application Support/Symphony/bin' || { echo 'The folder /Library/Application Support/Symphony/bin could not be made.' >&2; exit 1; }"))
         XCTAssertTrue(lines.contains("/bin/cp '\(Self.source)' '/Library/Application Support/Symphony/bin/.softnet.installing'"))
         let check = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("if [ \"$sum\" != '\(Self.digest)' ]; then /bin/rm -f") })
-        let owner = try XCTUnwrap(lines.firstIndex { $0 == "/usr/sbin/chown root:wheel '/Library/Application Support/Symphony/bin/.softnet.installing'" })
+        let owner = try XCTUnwrap(lines.firstIndex { $0 == "/usr/sbin/chown -h root:wheel '/Library/Application Support/Symphony/bin/.softnet.installing'" })
         let bit = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("/bin/chmod 4755 ") })
         let move = try XCTUnwrap(lines.firstIndex { $0 == "/bin/mv -f '/Library/Application Support/Symphony/bin/.softnet.installing' '/Library/Application Support/Symphony/bin/softnet'" })
         XCTAssertTrue(owner < check && check < bit && bit < move, "root's, then checked, then the bit, then in place")
         XCTAssertTrue(lines[check].contains("exit 1"))
+    }
+
+    func testTheInstallScriptRefusesALinkedFolderOrProgramBeforeItCopiesAnything() throws {
+        let parent = "/Library/Application Support/Symphony"
+        let lines = try InfrastructureFenceInstall.shellScript(source: Self.source, sha256: Self.digest).components(separatedBy: "\n")
+        func index(_ line: String) throws -> Int { try XCTUnwrap(lines.firstIndex(of: line), line) }
+
+        // In this order, for the parent and then for `bin` (which nobody but root can change by then): a link at its name
+        // refused, only then the folder made, checked and made root's; then the program's place and the copy's name; only
+        // after them the first copy and the first bit.
+        let order = [
+            try index("set -eu"),
+            try index(InfrastructureFenceInstall.refusalUnlessFolderOrAbsent(parent)),
+            try index(InfrastructureFenceInstall.makingFolder(parent)),
+            try index(InfrastructureFenceInstall.refusalUnlessFolder(parent)),
+            try index("/usr/sbin/chown -h root:wheel '\(parent)'"),
+            try index("/bin/chmod -h 755 '\(parent)'"),
+            try index(InfrastructureFenceInstall.refusalUnlessFolderOrAbsent(parent + "/bin")),
+            try index(InfrastructureFenceInstall.makingFolder(parent + "/bin")),
+            try index(InfrastructureFenceInstall.refusalUnlessFolder(parent + "/bin")),
+            try index("/usr/sbin/chown -h root:wheel '\(parent)/bin'"),
+            try index("/bin/chmod -h 755 '\(parent)/bin'"),
+            try index(InfrastructureFenceInstall.refusalUnlessFileOrAbsent(parent + "/bin/softnet")),
+            try index(InfrastructureFenceInstall.refusalIfFolder(parent + "/bin/.softnet.installing")),
+            try index("/bin/rm -f '\(parent)/bin/.softnet.installing'"),
+            try XCTUnwrap(lines.firstIndex { $0.hasPrefix("/bin/cp ") }),
+            try XCTUnwrap(lines.firstIndex { $0.hasPrefix("/bin/chmod 4755 ") }),
+            try XCTUnwrap(lines.firstIndex { $0.hasPrefix("/bin/mv -f ") }),
+        ]
+        XCTAssertEqual(order.first, 0)
+        // Nothing is made anywhere else, and no folder is made through its parents (`mkdir -p` follows a linked one).
+        XCTAssertEqual(lines.filter { $0.contains("mkdir") }, [parent, parent + "/bin"].map(InfrastructureFenceInstall.makingFolder))
+        XCTAssertFalse(lines.contains { $0.contains("mkdir -p") })
+        XCTAssertEqual(order, order.sorted(), lines.joined(separator: "\n"))
+        XCTAssertEqual(Set(order).count, order.count)
+        // No owner is ever changed through a link.
+        XCTAssertFalse(lines.contains { $0.hasPrefix("/usr/sbin/chown ") && !$0.hasPrefix("/usr/sbin/chown -h ") })
+    }
+
+    /// Runs `step` with `sh` as the install script does (`set -eu`), followed by a line that says it went on: its exit
+    /// status and what it wrote to standard error and output.
+    private func run(_ step: String) throws -> (status: Int32, error: String, wentOn: Bool) {
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "set -eu\n\(step)\necho went-on"]
+        let (output, error) = (Pipe(), Pipe())
+        shell.standardOutput = output
+        shell.standardError = error
+        try shell.run()
+        shell.waitUntilExit()
+        let said = { (pipe: Pipe) in String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return (shell.terminationStatus, said(error), said(output) == "went-on")
+    }
+
+    func testAFolderIsMadeOnlyWhereNoLinkIsAndNothingIsLeftInALinksTarget() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("fence folders \(UUID().uuidString)").path
+        defer { try? files.removeItem(atPath: root) }
+        try files.createDirectory(atPath: root + "/someone elses", withIntermediateDirectories: true)
+        try files.createSymbolicLink(atPath: root + "/Symphony", withDestinationPath: root + "/someone elses")
+        // The steps of a folder that need no root, in the script's own order: the refusal, the making, the check.
+        func steps(_ path: String) -> String { InfrastructureFenceInstall.rootsFolder(path).prefix(3).joined(separator: "\n") }
+        XCTAssertEqual(InfrastructureFenceInstall.rootsFolder("/a").prefix(3), [
+            InfrastructureFenceInstall.refusalUnlessFolderOrAbsent("/a"), InfrastructureFenceInstall.makingFolder("/a"),
+            InfrastructureFenceInstall.refusalUnlessFolder("/a"),
+        ])
+
+        // The parent is a link to a folder of someone else's: the install ends at it, and nothing is made in that folder.
+        let linked = try run(steps(root + "/Symphony") + "\n" + steps(root + "/Symphony/bin"))
+        XCTAssertEqual(linked.status, 1)
+        XCTAssertEqual(linked.error, "\(root)/Symphony is a link or not a folder, so the network fence is not installed into it: remove it and install again.")
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root + "/someone elses"), [])
+
+        // `bin` is the link: the same, with the parent made.
+        try files.removeItem(atPath: root + "/Symphony")
+        try files.createDirectory(atPath: root + "/Symphony", withIntermediateDirectories: false)
+        try files.createSymbolicLink(atPath: root + "/Symphony/bin", withDestinationPath: root + "/someone elses")
+        let linkedBin = try run(steps(root + "/Symphony") + "\n" + steps(root + "/Symphony/bin"))
+        XCTAssertEqual(linkedBin.status, 1)
+        XCTAssertEqual(linkedBin.error, "\(root)/Symphony/bin is a link or not a folder, so the network fence is not installed into it: remove it and install again.")
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root + "/someone elses"), [])
+
+        // Neither is there: both are made, and a second install finds them.
+        try files.removeItem(atPath: root + "/Symphony")
+        for _ in 1...2 {
+            let made = try run(steps(root + "/Symphony") + "\n" + steps(root + "/Symphony/bin"))
+            XCTAssertEqual(made.status, 0)
+            XCTAssertTrue(made.wentOn)
+            XCTAssertEqual(made.error, "")
+        }
+        var isFolder: ObjCBool = false
+        XCTAssertTrue(files.fileExists(atPath: root + "/Symphony/bin", isDirectory: &isFolder) && isFolder.boolValue)
+
+        // A folder that can't be made ends the install with a sentence.
+        let unmade = try run(InfrastructureFenceInstall.makingFolder(root + "/absent/bin"))
+        XCTAssertEqual(unmade.status, 1)
+        XCTAssertFalse(unmade.wentOn)
+        XCTAssertTrue(unmade.error.hasSuffix("The folder \(root)/absent/bin could not be made."), unmade.error)
+    }
+
+    func testEachRefusalOfTheInstallScriptEndsItWithItsSentence() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("fence install \(UUID().uuidString)").path
+        defer { try? files.removeItem(atPath: root) }
+        try files.createDirectory(atPath: root + "/folder", withIntermediateDirectories: true)
+        XCTAssertTrue(files.createFile(atPath: root + "/file", contents: Data("softnet".utf8)))
+        try files.createSymbolicLink(atPath: root + "/link to folder", withDestinationPath: root + "/folder")
+        try files.createSymbolicLink(atPath: root + "/link to file", withDestinationPath: root + "/file")
+        try files.createSymbolicLink(atPath: root + "/link to nothing", withDestinationPath: root + "/nothing")
+
+        // A folder goes on; a link to one, a file, a link that leads nowhere and nothing at all end the install.
+        let folder = try run(InfrastructureFenceInstall.refusalUnlessFolder(root + "/folder"))
+        XCTAssertEqual(folder.status, 0)
+        XCTAssertTrue(folder.wentOn)
+        XCTAssertEqual(folder.error, "")
+        for name in ["link to folder", "file", "link to file", "link to nothing", "nothing"] {
+            let refused = try run(InfrastructureFenceInstall.refusalUnlessFolder(root + "/" + name))
+            XCTAssertEqual(refused.status, 1, name)
+            XCTAssertFalse(refused.wentOn, name)
+            XCTAssertEqual(refused.error, "\(root)/\(name) is a link or not a folder, so the network fence is not installed into it: remove it and install again.", name)
+        }
+
+        // Before a folder is made: a folder or nothing goes on; a link, to a folder too, and a file end the install.
+        for name in ["folder", "nothing"] {
+            let went = try run(InfrastructureFenceInstall.refusalUnlessFolderOrAbsent(root + "/" + name))
+            XCTAssertEqual(went.status, 0, name)
+            XCTAssertTrue(went.wentOn, name)
+            XCTAssertEqual(went.error, "", name)
+        }
+        for name in ["link to folder", "file", "link to file", "link to nothing"] {
+            let refused = try run(InfrastructureFenceInstall.refusalUnlessFolderOrAbsent(root + "/" + name))
+            XCTAssertEqual(refused.status, 1, name)
+            XCTAssertFalse(refused.wentOn, name)
+            XCTAssertEqual(refused.error, "\(root)/\(name) is a link or not a folder, so the network fence is not installed into it: remove it and install again.", name)
+        }
+
+        // The name the copy takes: a folder there ends the install with a sentence, where `rm -f` would end it with its
+        // own error; a file or a link is `rm -f`'s to remove.
+        let held = try run(InfrastructureFenceInstall.refusalIfFolder(root + "/folder"))
+        XCTAssertEqual(held.status, 1)
+        XCTAssertFalse(held.wentOn)
+        XCTAssertEqual(held.error, "\(root)/folder is a folder, so the network fence is not installed: remove it and install again.")
+        for name in ["file", "nothing", "link to folder", "link to file", "link to nothing"] {
+            let went = try run(InfrastructureFenceInstall.refusalIfFolder(root + "/" + name))
+            XCTAssertEqual(went.status, 0, name)
+            XCTAssertTrue(went.wentOn, name)
+            XCTAssertEqual(went.error, "", name)
+        }
+
+        // The program's place: a file (the fence installed before) or nothing goes on; a link or a folder ends it.
+        for name in ["file", "nothing"] {
+            let went = try run(InfrastructureFenceInstall.refusalUnlessFileOrAbsent(root + "/" + name))
+            XCTAssertEqual(went.status, 0, name)
+            XCTAssertTrue(went.wentOn, name)
+            XCTAssertEqual(went.error, "", name)
+        }
+        for name in ["link to file", "link to folder", "link to nothing", "folder"] {
+            let refused = try run(InfrastructureFenceInstall.refusalUnlessFileOrAbsent(root + "/" + name))
+            XCTAssertEqual(refused.status, 1, name)
+            XCTAssertFalse(refused.wentOn, name)
+            XCTAssertEqual(refused.error, "\(root)/\(name) is a link or not a file, so the network fence is not installed over it: remove it and install again.", name)
+        }
     }
 
     func testTheInstallScriptRefusesAPathOrDigestItCannotTrust() {
@@ -320,7 +517,7 @@ final class InfrastructureJobVMTests: XCTestCase {
 
     func testTheAppleScriptIsOnePromptWithTheShellScriptEscaped() throws {
         let apple = try InfrastructureFenceInstall.appleScript(source: Self.source, sha256: Self.digest)
-        XCTAssertTrue(apple.hasPrefix("do shell script \"set -eu\\n/bin/mkdir"))
+        XCTAssertTrue(apple.hasPrefix("do shell script \"set -eu\\nif [ -L '/Library/Application Support/Symphony' ]"))
         XCTAssertTrue(apple.hasSuffix("with prompt \"Symphony wants to install the network fence for its job VMs.\" with administrator privileges"))
         XCTAssertFalse(apple.contains("\n"), "line ends are escaped inside the string")
         XCTAssertTrue(apple.contains(#"if [ \"$sum\" != "#), "the shell's quotes are escaped for AppleScript")
