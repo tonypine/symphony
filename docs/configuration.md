@@ -2547,8 +2547,9 @@ used more than `stray_process_cpu_minutes` of CPU time, and no agent run or QA p
 its workspace or temp folder. Examples are a process a remote worker run or an interactive Claude session left
 behind, or one that escaped the cleanup at the end of a run. The dashboard shows each one with
 its pid, command, working folder and CPU time, and the log records it once. The warning clears on
-the first tick after the process is gone. Symphony never signals these processes. Set
-`stray_process_cpu_minutes: null` to turn the check off. `enabled: false` only stops the
+the first tick after the process is gone. Symphony never signals these processes. While the
+settings can't be read, the check keeps the interval it read last and the log says why it did not
+check. Set `stray_process_cpu_minutes: null` to turn the check off. `enabled: false` only stops the
 watchdog from restarting stuck runs.
 
 ### `dependency_audit`
