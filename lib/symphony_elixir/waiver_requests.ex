@@ -10,7 +10,7 @@ defmodule SymphonyElixir.WaiverRequests do
     * `:waiting` for the Conductor, whose watch (`SymphonyElixir.Conductor.Watch`) looks at it at once;
     * `:refused`, with what the run should do instead (`check.waiver_refused`);
     * `:unanswered`, when no Conductor can answer it (`check.waiver_unanswered`): its watch is off, or
-      two of its turns on the request ended without an answer. The step then asks the person
+      two of its turns on the request ended without an answer (a turn its provider did not take is none). The step then asks the person
       (`SymphonyElixir.ChecksHold.question/4`).
 
   It is gone from the list once it holds nothing any more: the check is waived, proved or not on the

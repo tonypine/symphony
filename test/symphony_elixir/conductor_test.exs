@@ -1651,6 +1651,26 @@ defmodule SymphonyElixir.ConductorTest do
       assert {_log, [%{state: :unanswered, failed_turns: 2}]} = watch!(ctx, [:crash])
     end
 
+    test "a turn no provider took is not counted, and none runs while every provider is at its limit", ctx do
+      ask_waivers!(ctx, ["c2"])
+      seen = fn _info, _identifier -> :ok end
+      limited = {:error, {:usage_limited, %{provider: "anthropic"}}, 0}
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited], usage_limit_seen: seen)
+      assert_received {:prompt, _asked}
+
+      on_exit(fn -> RunStore.put_usage_limits(%{}) end)
+      resume_at = DateTime.add(DateTime.utc_now(), 3600)
+
+      held =
+        for %{provider: provider} <- Config.runs(Config.settings!(), :conductor), into: %{}, do: {{provider, :all}, SymphonyElixir.UsageLimit.put(nil, %{provider: provider, resume_at: resume_at})}
+
+      :ok = RunStore.put_usage_limits(held)
+
+      assert {log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited])
+      refute_received {:prompt, _none}
+      assert log =~ "Conductor watch waits"
+    end
+
     test "a turn that could not be planned counts too", ctx do
       ask_waivers!(ctx, ["c2"])
       assert_raise ArgumentError, fn -> Conductor.watch(%{ctx.run | repo_key: "no-such-repo"}, "waiver_requested", settings: @on) end

@@ -250,6 +250,8 @@ defmodule SymphonyElixir.Conductor do
   @reads_code [@grooming, @plan_trace]
   # How a turn ends that `SymphonyElixir.ConductorGate` did not let start.
   @closed "closed"
+  # How a turn fails when its provider takes no work now.
+  @provider_held [:usage_limited, :model_api_unreachable]
   @final_check "final_check"
   @sub_ticket_ended "sub_ticket_ended"
   @tree_junctions [@sub_ticket_ended, @final_check]
@@ -1288,15 +1290,17 @@ defmodule SymphonyElixir.Conductor do
   # The turn, recorded: whether it asked the person (`:held`) or moved the ticket (`:moved`), and the
   # route Symphony takes from its answer, nil when none.
   defp conduct(plan, issue, opts) do
-    {exit, held, route} = turn(plan, issue, opts)
-    # A turn the gate refused is taken again after the restart.
-    if exit != @closed, do: leave_unanswered(plan)
+    {_exit, held, route} = turn(plan, issue, opts)
     {held, route}
   end
 
   # The run's requests to waive a check that a watch turn was given and did not answer: counted, so
   # the person is asked once the Conductor cannot answer (`SymphonyElixir.WaiverRequests`). One the
-  # Conductor asked the person about waits for their answer.
+  # Conductor asked the person about waits for their answer. A turn no provider took, or that the gate
+  # refused before a restart, is not counted: the watch takes the requests up again.
+  defp leave_unanswered({:error, {held, %{}}, _tokens}, _plan) when held in @provider_held, do: :ok
+  defp leave_unanswered(_outcome, plan), do: leave_unanswered(plan)
+
   defp leave_unanswered(%{waiver_requests: requests, issue_id: issue_id, watch: %{run: %{run_id: run_id}}}),
     do: WaiverRequests.record_unanswered(issue_id, run_id, Enum.reject(requests, &asked_person_since?(issue_id, &1)), "turn_failed")
 
@@ -1361,6 +1365,7 @@ defmodule SymphonyElixir.Conductor do
     tokens = elem(outcome, 2)
     seen_usage_limit(outcome, issue, opts)
     {exit, held, route} = record_outcome(outcome, plan, %{issue | state: phase}, run_id, {facts, record, opts})
+    leave_unanswered(outcome, plan)
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase})
     held = rerouted(route, held, plan, issue, run_id, opts)
     # The move goes last, once the turn is recorded: a move into Backlog or a closed stage stops the
@@ -1394,7 +1399,7 @@ defmodule SymphonyElixir.Conductor do
   # next Conductor turn takes a fallback of `runs.conductor` or waits for the reset, never the same
   # provider again at once (TP-1617). So does one whose model API could not be reached: the hold is
   # the backoff between its tries. `opts[:usage_limit_seen]` replaces the orchestrator's record.
-  defp seen_usage_limit({:error, {held, %{} = info}, _tokens}, issue, opts) when held in [:usage_limited, :model_api_unreachable],
+  defp seen_usage_limit({:error, {held, %{} = info}, _tokens}, issue, opts) when held in @provider_held,
     do: Keyword.get(opts, :usage_limit_seen, &Orchestrator.usage_limit_seen/2).(info, issue.identifier)
 
   defp seen_usage_limit(_outcome, _issue, _opts), do: :ok
@@ -2288,17 +2293,33 @@ defmodule SymphonyElixir.Conductor do
   the turn answered (`run/3`), which may steer or stop the run. The checks the run asked to waive
   (`SymphonyElixir.WaiverRequests`) are under `waiver_requests`, and the turn answers each: it waives
   it, or refuses with what the run should do instead. Always `:ok`. It runs on
-  `runs.conductor`'s own choice: the watch sees no provider's hold.
+  the first of `runs.conductor` whose provider takes work now; with none, no turn runs and nothing is
+  recorded, and the watch looks again at its timer.
   """
   @spec watch(map(), String.t(), keyword()) :: :ok
   def watch(%{issue_id: issue_id, run_id: run_id} = run, trigger, opts) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
     record = record(issue_id, opts)
     repo_key = Map.get(run, :repo_key) || record.repo_key
+
+    case profile(repo_key, &is_nil(UsageLimit.persisted_holding(&1)), []) do
+      {:ok, run_profile} ->
+        watch_turn(run, trigger, {settings, record, repo_key, run_profile}, opts)
+
+      {:held, why} ->
+        Logger.info("Conductor watch waits issue_id=#{issue_id} run_id=#{run_id} trigger=#{trigger}: #{why}")
+    end
+  rescue
+    error ->
+      # What `run/3` rescues it counts itself; this is a turn that could not be planned.
+      requests = issue_id |> Facts.events() |> WaiverRequests.waiting(run_id)
+      WaiverRequests.record_unanswered(issue_id, run_id, requests, "turn_failed")
+      reraise error, __STACKTRACE__
+  end
+
+  defp watch_turn(%{issue_id: issue_id, run_id: run_id} = run, trigger, {settings, record, repo_key, run_profile}, opts) do
     events = Facts.events(issue_id)
     requests = WaiverRequests.waiting(events, run_id)
-
-    {:ok, run_profile} = profile(repo_key, fn _profile -> true end, [])
     live = Watch.live(run, Enum.filter(events, &(&1.run_id == run_id)))
     facts = record |> Facts.build("during_run", Keyword.put(opts, :events, events)) |> Map.put(:live, live) |> with_waiver_requests(requests)
     watch = %{run: run, trigger: trigger, allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_running/1)}
@@ -2308,12 +2329,6 @@ defmodule SymphonyElixir.Conductor do
     issue = %Issue{id: issue_id, identifier: Map.get(run, :identifier) || record.issue_identifier, title: record.title, state: record.phase}
     _ran = run(plan, issue, Keyword.put(opts, :facts, facts))
     :ok
-  rescue
-    error ->
-      # What `run/3` rescues it counts itself; this is a turn that could not be planned.
-      requests = issue_id |> Facts.events() |> WaiverRequests.waiting(run_id)
-      WaiverRequests.record_unanswered(issue_id, run_id, requests, "turn_failed")
-      reraise error, __STACKTRACE__
   end
 
   # What the watched run asked to be waived and waits on, which the turn answers.

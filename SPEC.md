@@ -2677,7 +2677,7 @@ The QA agent:
   answer: it does not fail, return to the code or ask the person. The Conductor MUST look at a
   request at once, whatever its watch's limits, and answer each check: waived, or refused with what
   the run should do instead, on which the step fails with those words. The person is asked only when
-  the Conductor or its watch is off, or its turn on the request ended without an answer twice. A
+  the Conductor or its watch is off, or its turn on the request ended without an answer twice (a turn its provider did not take is none). A
   request still waiting after a restart is looked at then. When the run names the tests it left out
   (`tests_not_run`), one of them, or any test of a file it left out whole, proves nothing; when it
   does not, a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
