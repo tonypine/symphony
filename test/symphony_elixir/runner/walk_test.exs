@@ -622,13 +622,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert {"handoff", ["Handing off."]} in kept
   end
 
-  test "a steer that comes down the socket mid-turn opens the next agent turn's prompt, once", context do
+  test "a steer that comes down the socket in the run's only code turn is taken by another one, once, before the work is handed off", context do
     script = fn
-      "code", _prompt, session, _turn_options ->
-        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+      "code", prompt, session, _turn_options ->
+        guided? = prompt =~ "Guidance from the Conductor"
+        File.write!(Path.join(session.workspace, "README.md"), if(guided?, do: "one line\n", else: "changed\n"))
         commit!(session.workspace, "change")
-        send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
-        wait_for_steer(context.names.steers)
+
+        unless guided? do
+          send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
+          wait_for_steer(context.names.steers)
+        end
+
         record_step(session, "code", %{outcome: "passed"})
 
       step, _prompt, session, _turn_options ->
@@ -639,8 +644,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_receive {:turn, "code", nil, code_prompt}, 5_000
     refute code_prompt =~ "Guidance from the Conductor"
 
-    assert_receive {:turn, next_step, _session, steered_prompt}, 10_000
-    assert next_step != "code"
+    assert_receive {:turn, "code", _session, steered_prompt}, 10_000
     # A resumed session keeps its first turn's system prompt, so the steer has to open the message.
     assert {"Rules every ticket shares.", message} = PromptBuilder.split(steered_prompt)
     assert message =~ ~r/\AGuidance from the Conductor/
@@ -648,7 +652,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert message =~ "Change the README."
 
     assert Task.await(task, 20_000) == {:done, :handed_off}
+    assert git!(context.origin, ["show", "tp-1-change:README.md"]) == "one line\n"
     {:messages, messages} = Process.info(self(), :messages)
+    assert ["handoff"] = for({:turn, step, _session, _prompt} <- messages, do: step)
     for {:turn, _later_step, _session, prompt} <- messages, do: refute(prompt =~ "Guidance from the Conductor")
   end
 

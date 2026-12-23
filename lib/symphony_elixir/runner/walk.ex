@@ -26,7 +26,8 @@ defmodule SymphonyElixir.Runner.Walk do
       resumes as the answer says.
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
-      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
+      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`). Work whose code turn ended with one still
+      waiting goes back to that step before it is checked or handed off.
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
@@ -699,9 +700,25 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk(steps, step, carry, notes, context) do
     at_step(context, step.id)
 
-    if PhaseSteps.machine?(step),
-      do: walk_machine(steps, step, context),
-      else: walk_agent(steps, step, carry, notes, context)
+    cond do
+      code_step = step_guidance_waits_for(steps, step, context) -> walk(steps, code_step, carry, %{}, context)
+      PhaseSteps.machine?(step) -> walk_machine(steps, step, context)
+      true -> walk_agent(steps, step, carry, notes, context)
+    end
+  end
+
+  # Guidance that came while the code was written, or while the checks ran, may change what is asked: the
+  # step that writes the code takes it before its work is checked or handed off, where no turn that could
+  # follow it is left.
+  defp step_guidance_waits_for(steps, %{id: id} = step, context) do
+    settles? = id == @handoff_step or match?(%{id: ^id}, first_check_step(steps))
+
+    with true <- settles? and Steers.waiting?(context.steers),
+         {:ok, %{mode: mode} = code_step} when mode != "machine" <- PhaseSteps.next(steps, step, :failed) do
+      code_step
+    else
+      _none -> nil
+    end
   end
 
   defp walk_machine(steps, step, context) do
