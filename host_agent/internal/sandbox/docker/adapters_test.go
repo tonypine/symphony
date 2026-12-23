@@ -78,7 +78,7 @@ func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing
 		t.Fatalf("relayed %q %v", line, err)
 	}
 	folder := "/opt/symphony/adapters/web-playwright-" + adapterTree
-	launch := f.linesStarting(t, "exec -i -u runner -w "+folder+" symphony-sbx-formbricks-SY-1 setsid ")
+	launch := f.linesStarting(t, "exec -i -u runner -w "+folder+" symphony-sbx-formbricks-SY-1 setsid -w ")
 	if len(launch) != 1 || !strings.HasSuffix(launch[0], " /tmp/symphony-ui-evidence "+folder+"/bin/adapter") {
 		t.Fatalf("launch %v", f.commandLines(t))
 	}
@@ -443,6 +443,51 @@ func TestTheAdapterGetsOnlyTheAllowListedEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "UI_EVIDENCE_DIR="+evidence+"\n") {
 		t.Fatalf("environment %s", data)
+	}
+}
+
+// An adapter serves a session's requests until the session ends, however long apart they come: run as
+// runc runs an exec (a session leader, whose streams Docker closes once it exits), the adapter's
+// setsid waits for it, so the exec does not end, and its stdin stay open, after the first requests.
+func TestASessionsRequestsReachOneAdapterWhoseInputStaysOpen(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the real setsid is Linux's")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("no setsid on PATH")
+	}
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	t.Setenv("FAKE_EXEC_LIKE_RUNC", "1")
+	executable := filepath.Join(t.TempDir(), "adapter")
+	script := "#!/bin/sh\nwhile read -r line; do echo \"$$ $line\"; done\necho \"input ended\" >&2\n"
+	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ADAPTER_EXEC", executable)
+	box, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+
+	connection, reader := openSession(t, filepath.Join(f.control, box.Key, "agent.sock"), `{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{}}`)
+	defer connection.Close()
+	answers := map[string]bool{}
+	for _, request := range []string{"hello", "start", "open", "status", "look", "stop"} {
+		fmt.Fprintln(connection, request)
+		_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+		line, err := reader.ReadString('\n')
+		pid, answered, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if err != nil || answered != request {
+			t.Fatalf("%s answered %q %v: the adapter's session ended", request, line, err)
+		}
+		answers[pid] = true
+		// Past the grace Docker gives an ended exec's streams.
+		time.Sleep(500 * time.Millisecond)
+	}
+	if len(answers) != 1 {
+		t.Fatalf("the requests reached the adapters %v", answers)
 	}
 }
 

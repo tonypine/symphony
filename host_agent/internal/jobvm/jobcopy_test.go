@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,25 @@ func TestANewAgentBuildNamesANewJobCopy(t *testing.T) {
 	}
 }
 
+// A release that changes the set-up finds the Mac with an earlier one's copy: the job copy is made from it all the same,
+// brought up by this agent's own set-up, with the Mac's images folder there for an Xcode it may need.
+func TestTheJobCopyIsMadeFromAnEarlierSetUpsCopy(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	m, _ := w.machine(oneSlot)
+	const earlier = "symphony.set-up.0123456789ab.0123456789ab"
+	w.mu.Lock()
+	w.vms[earlier] = w.vms[tart.CopyName(image)]
+	delete(w.vms, tart.CopyName(image))
+	w.mu.Unlock()
+	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
+		t.Fatalf("Ready said %q", said)
+	}
+	seen := w.seen()
+	if copied := w.vm(jobCopy()); copied == nil || !slices.Contains(copied.recipe, "set-up") || !strings.Contains(seen, "tart clone "+earlier+" "+copyMakingName) {
+		t.Fatalf("%+v from\n%s", copied, seen)
+	}
+}
+
 // The job copy is made once, beside, from the set-up's copy: Ready says so meanwhile, and a VM of it is set up as root
 // through tart exec, run behind the fence with no cache disk, shut down and kept. Every job VM is cloned from it.
 func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *testing.T) {
@@ -87,13 +107,14 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		"tart clone " + setUp + " " + copyMakingName,
 		"launchctl bootstrap gui/501 " + filepath.Join(m.Dir, "job-vms", copyMakingName+".plist"),
 		"tart exec " + copyMakingName + " /usr/bin/true",
+		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + starterScript + " starter " + JobStarter + " " + agentProgram,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " set-up",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " desktop-user",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " provision-desktop",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + homeScript + " home " + DesktopUser + " /Users/" + DesktopUser,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + administratorScript + " administrator " + DesktopUser,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + networkScript + " network " + desktopPfRules + " " + desktopPfDaemon + " " +
 			desktopPfLabel + " " + desktopPfAnchor,
-		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + starterScript + " starter " + JobStarter,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + grantsScript + " grants " + JobStarter + " " + tccDatabase,
 		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + programScript + " program " + DesktopUser + " " + jobsFolder,
 		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + guestAgentScript + " guest-agent " + guestAgentProgram + " " + GuestAgentVersion,
@@ -115,7 +136,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		t.Fatalf("the making's launchd job is left: %v", err)
 	}
 	copied := w.vm(name)
-	if copied == nil || strings.Join(copied.recipe, " ") != "desktop-user provision-desktop home administrator network starter grants program guest-agent internet" ||
+	if copied == nil || strings.Join(copied.recipe, " ") != "starter set-up desktop-user provision-desktop home administrator network grants program guest-agent internet" ||
 		copied.starter != "this agent's program" || copied.guestAgent != "tart-guest-agent "+GuestAgentVersion || copied.offline {
 		t.Fatalf("the job copy: %+v", copied)
 	}
@@ -198,7 +219,7 @@ func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
 		t.Fatalf("Ready said %q", said)
 	}
-	if copied := w.vm(name); copied == nil || len(copied.recipe) != 10 {
+	if copied := w.vm(name); copied == nil || len(copied.recipe) != 11 {
 		t.Fatalf("%+v", copied)
 	}
 }

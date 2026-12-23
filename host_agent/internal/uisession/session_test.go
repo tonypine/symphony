@@ -246,7 +246,7 @@ func TestAnAdapterThatEndsClosesItsConnection(t *testing.T) {
 	fmt.Fprint(connection, "last words\n")
 
 	rest, err := io.ReadAll(reader)
-	ended := "\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":""}}` + "\n"
+	ended := "\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"","input_ended":false}}` + "\n"
 	if err != nil || string(rest) != "echo: last words\n"+ended {
 		t.Fatalf("rest = %q, %v", rest, err)
 	}
