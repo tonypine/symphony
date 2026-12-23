@@ -307,7 +307,8 @@ func (m *Machine) writeJob(name, disk string, options ...string) error {
 	if m.Path != "" {
 		path += ":" + m.Path
 	}
-	if err := os.WriteFile(m.jobPath(name), []byte(LaunchdJob(m.label(name), command, map[string]string{"PATH": path}, m.runLog(name), "")), 0o600); err != nil {
+	job := LaunchdJob{Label: m.label(name), Command: command, Environment: map[string]string{"PATH": path}, Log: m.runLog(name)}
+	if err := os.WriteFile(m.jobPath(name), []byte(job.Plist()), 0o600); err != nil {
 		return fmt.Errorf("the job VM's launchd job: %w", err)
 	}
 	return nil

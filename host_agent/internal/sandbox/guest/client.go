@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -86,7 +88,23 @@ func (c *Client) call(ctx context.Context, path string, asked, answer any) error
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://vm"+path, bytes.NewReader(body))
+	return c.post(ctx, path, bytes.NewReader(body), answer)
+}
+
+// SendRelease puts folder, a release of the Mac's cache, in the VM as name, unless the VM has it.
+func (c *Client) SendRelease(ctx context.Context, name, folder string) error {
+	var there hasAnswer
+	if err := c.call(ctx, hasPath, releaseRequest{Name: name}, &there); err != nil || there.Has {
+		return err
+	}
+	tarball, writer := io.Pipe()
+	defer tarball.Close()
+	go func() { writer.CloseWithError(runnerrelease.Pack(writer, folder)) }()
+	return c.post(ctx, putPath+"?name="+url.QueryEscape(name), tarball, nil)
+}
+
+func (c *Client) post(ctx context.Context, path string, body io.Reader, answer any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://vm"+path, body)
 	if err != nil {
 		return err
 	}

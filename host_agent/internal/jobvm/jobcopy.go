@@ -16,6 +16,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/tart"
 )
 
@@ -283,7 +284,7 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) 
 		return fmt.Errorf("the job starter could not be granted the screen: %w", err)
 	}
 	tarball, writer := io.Pipe()
-	go func() { writer.CloseWithError(writeTarball(writer, program)) }()
+	go func() { writer.CloseWithError(runnerrelease.Pack(writer, program)) }()
 	_, err := m.asRoot(ctx, copyMakingName, tarball, programScript, "program", DesktopUser, jobsFolder)
 	tarball.Close()
 	if err != nil {

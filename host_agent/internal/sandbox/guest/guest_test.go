@@ -90,7 +90,7 @@ func link(t *testing.T, driver Driver) (connect func() *Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: &Server{Driver: driver}}
+	server := &http.Server{Handler: &Server{Driver: driver, Releases: filepath.Join(folder, "releases")}}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Close() })
 	t.Setenv("GUEST_TEST_BRIDGE", socket)
@@ -181,6 +181,33 @@ func TestAFailureInTheVMIsToldWithItsReason(t *testing.T) {
 	}
 	if _, known, err := client.AwaitRunnerEnd(context.Background(), box); err != nil || known {
 		t.Fatalf("known %t, %v", known, err)
+	}
+}
+
+// A release goes into the VM whole, once.
+func TestAReleaseIsSentToTheVMOnce(t *testing.T) {
+	client := link(t, &recordingDriver{})()
+	folder := t.TempDir()
+	if err := errors.Join(os.Mkdir(filepath.Join(folder, "bin"), 0o755),
+		os.WriteFile(filepath.Join(folder, "bin", "runner"), []byte(strings.Repeat("run", 1<<20)), 0o755),
+		os.Symlink("runner", filepath.Join(folder, "bin", "link"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SendRelease(context.Background(), "tree", folder); err != nil {
+		t.Fatal(err)
+	}
+	unpacked := filepath.Join(filepath.Dir(os.Getenv("GUEST_TEST_BRIDGE")), "releases", "tree", "bin", "link")
+	if sent, err := os.ReadFile(unpacked); err != nil || len(sent) != 3<<20 {
+		t.Fatalf("sent %d bytes, %v", len(sent), err)
+	}
+	if err := client.SendRelease(context.Background(), "tree", "/no/such/folder"); err != nil {
+		t.Fatalf("sent again: %v", err)
+	}
+	if err := client.SendRelease(context.Background(), "other", "/no/such/folder"); err == nil {
+		t.Fatal("a release that is not there was sent")
+	}
+	if err := client.SendRelease(context.Background(), "..", folder); err == nil {
+		t.Fatal("a release was sent outside the folder")
 	}
 }
 

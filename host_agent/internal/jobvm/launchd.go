@@ -3,44 +3,55 @@ package jobvm
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// LaunchdJob is a launchd job called label that runs command once, at load, with environment, its output going to log.
-// sessionType, when not "", is the only kind of session it loads in.
-func LaunchdJob(label string, command []string, environment map[string]string, log, sessionType string) string {
+// LaunchdJob is a job of launchd's that runs Command once, at load, with Environment, its output going to Log. SessionType,
+// when not "", is the only kind of session it loads in; KeepAlive has launchd start it again whenever it ends.
+type LaunchdJob struct {
+	Label       string
+	Command     []string
+	Environment map[string]string
+	Log         string
+	SessionType string
+	KeepAlive   bool
+}
+
+// Plist is the job as launchd reads it.
+func (job LaunchdJob) Plist() string {
 	var text strings.Builder
 	text.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>` + escape(label) + `</string>
+	<string>` + escape(job.Label) + `</string>
 	<key>ProgramArguments</key>
 	<array>
 `)
-	for _, value := range command {
+	for _, value := range job.Command {
 		text.WriteString("\t\t<string>" + escape(value) + "</string>\n")
 	}
 	text.WriteString("\t</array>\n")
-	if len(environment) > 0 {
+	if len(job.Environment) > 0 {
 		text.WriteString("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
-		for _, name := range slices.Sorted(maps.Keys(environment)) {
-			text.WriteString("\t\t<key>" + escape(name) + "</key>\n\t\t<string>" + escape(environment[name]) + "</string>\n")
+		for _, name := range slices.Sorted(maps.Keys(job.Environment)) {
+			text.WriteString("\t\t<key>" + escape(name) + "</key>\n\t\t<string>" + escape(job.Environment[name]) + "</string>\n")
 		}
 		text.WriteString("\t</dict>\n")
 	}
-	if sessionType != "" {
-		text.WriteString("\t<key>LimitLoadToSessionType</key>\n\t<string>" + escape(sessionType) + "</string>\n")
+	if job.SessionType != "" {
+		text.WriteString("\t<key>LimitLoadToSessionType</key>\n\t<string>" + escape(job.SessionType) + "</string>\n")
 	}
 	text.WriteString(`	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<false/>
+	<` + strconv.FormatBool(job.KeepAlive) + `/>
 	<key>StandardOutPath</key>
-	<string>` + escape(log) + `</string>
+	<string>` + escape(job.Log) + `</string>
 	<key>StandardErrorPath</key>
-	<string>` + escape(log) + `</string>
+	<string>` + escape(job.Log) + `</string>
 </dict>
 </plist>
 `)

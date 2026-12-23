@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,9 @@ type mac struct {
 	taken  int
 	free   float64
 	logged *syncBuffer
+	// put is what was written into the VMs, by path; serving says their server runs already.
+	put     map[string]string
+	serving bool
 }
 
 type syncBuffer struct {
@@ -47,10 +51,10 @@ func (b *syncBuffer) Write(data []byte) (int, error) {
 }
 
 func newMac(t *testing.T) *mac {
-	return &mac{t: t, vms: map[string]string{"copy": "stopped", "someone-elses": "running"}, guests: map[string]*vmServer{}, places: 2, free: 100, logged: &syncBuffer{}}
+	return &mac{t: t, vms: map[string]string{"copy": "stopped", "someone-elses": "running"}, guests: map[string]*vmServer{}, places: 2, free: 100, logged: &syncBuffer{}, put: map[string]string{}}
 }
 
-func (m *mac) Run(_ context.Context, _ io.Reader, program string, args ...string) (string, error) {
+func (m *mac) Run(_ context.Context, stdin io.Reader, program string, args ...string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	line := filepath.Base(program) + " " + strings.Join(args, " ")
@@ -59,6 +63,12 @@ func (m *mac) Run(_ context.Context, _ io.Reader, program string, args ...string
 		return "", errors.New(m.fail + " failed")
 	}
 	switch {
+	case stdin != nil:
+		data, err := io.ReadAll(stdin)
+		m.put[args[len(args)-2]] = string(data)
+		return "", err
+	case m.serving && strings.Contains(line, stateScript):
+		return "serving\n", nil
 	case strings.HasPrefix(line, "tart list"):
 		var listed []map[string]string
 		for name, state := range m.vms {
@@ -132,6 +142,12 @@ func (s *vmServer) Deliver(_ context.Context, _ sandbox.Sandbox, message sandbox
 func (s *vmServer) Stop(context.Context, sandbox.Sandbox) error   { s.endRunner(); return nil }
 func (s *vmServer) Remove(context.Context, sandbox.Sandbox) error { return nil }
 func (s *vmServer) Close()                                        {}
+func (s *vmServer) SendRelease(_ context.Context, name, folder string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.said = append(s.said, name+" from "+folder)
+	return nil
+}
 func (s *vmServer) Health(context.Context, sandbox.Sandbox) (sandbox.State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -178,6 +194,14 @@ func (m *mac) server(vm string) *vmServer {
 func (m *mac) agent(dir string) *Driver {
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	m.t.Cleanup(proxy.Close)
+	files := m.t.TempDir()
+	file := func(name string) string {
+		path := filepath.Join(files, name)
+		if err := os.WriteFile(path, []byte("the "+name), 0o600); err != nil {
+			m.t.Fatal(err)
+		}
+		return path
+	}
 	return &Driver{
 		Tart: "/opt/homebrew/bin/tart", Launchctl: "/bin/launchctl", Dir: dir, UID: 501, Run: m, Proxy: proxy,
 		Copy: func(context.Context) (string, error) { return "copy", nil },
@@ -192,8 +216,8 @@ func (m *mac) agent(dir string) *Driver {
 		},
 		Size:       func() Size { return Size{CPUs: 6, MemoryMB: 8192} },
 		FreeDiskGB: func() (float64, error) { return m.free, nil }, DiskFloorGB: 20,
-		Gateway:     func(string) (string, error) { return "127.0.0.1", nil },
-		Serve:       func(context.Context, string) error { return nil },
+		Gateway:      func(string) (string, error) { return "127.0.0.1", nil },
+		AgentProgram: file("agent"), CABundle: file("roots"), Releases: "/runners",
 		Connect:     func(vm string) Guest { return m.server(vm) },
 		StartWithin: time.Second, StopWithin: time.Second, UnusedFor: time.Hour, Poll: time.Millisecond, Log: log.New(m.logged, "", 0),
 	}
@@ -201,6 +225,12 @@ func (m *mac) agent(dir string) *Driver {
 
 func specOf(issue, host string) sandbox.Spec {
 	return sandbox.Spec{RunID: "run-" + issue, Ticket: sandbox.Ticket{RepoKey: "greet", IssueID: issue}, Egress: []string{host}}
+}
+
+const tree = "0123456789abcdef0123456789abcdef01234567"
+
+func started(ended func()) sandbox.RunStart {
+	return sandbox.RunStart{RunnerTree: tree, ClaudeCodeVersion: "2.1.0", Ended: ended}
 }
 
 func eventually(t *testing.T, what string, is func() bool) {
@@ -229,7 +259,7 @@ func TestATicketsVMIsMadeOnceOnOnlyWhileARunGoesOnAndGoneWithTheTicket(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.StartRunner(ctx, box, sandbox.RunStart{Ended: func() { ends <- struct{}{} }}); err != nil {
+		if err := d.StartRunner(ctx, box, started(func() { ends <- struct{}{} })); err != nil {
 			t.Fatal(err)
 		}
 		if state, err := d.Health(ctx, box); err != nil || state != sandbox.StateRunning {
@@ -288,15 +318,16 @@ func TestATicketsVMReachesItsRunsAllowlistThroughTheProxyAndNothingElse(t *testi
 	if _, err := d.Create(ctx, specOf("1", "two.example.com")); err != nil || allows("one.example.com") || !allows("two.example.com") {
 		t.Fatalf("not the next run's allowlist: %v", err)
 	}
-	if err := d.StartRunner(ctx, box, sandbox.RunStart{}); err != nil {
+	if err := d.StartRunner(ctx, box, started(nil)); err != nil {
 		t.Fatal(err)
 	}
 	m.server(greet1).endRunner()
 	eventually(t, "nothing is let through", func() bool { return !allows("two.example.com") })
 }
 
-// The next run is asked for the moment the last one's end is told, before its VM is off: it keeps the VM.
-func TestARunAskedForAtTheEndOfTheLastKeepsItsVM(t *testing.T) {
+// The next run is asked for the moment the last one's end is told, before its VM is off: the VM boots again for it, with
+// nothing of the last run left running, and the last run's end does not shut it down.
+func TestARunAskedForAtTheEndOfTheLastGetsTheVMBootedAnew(t *testing.T) {
 	m := newMac(t)
 	d := m.agent(t.TempDir())
 	box, err := d.Create(ctx, specOf("1", "example.com"))
@@ -304,22 +335,54 @@ func TestARunAskedForAtTheEndOfTheLastKeepsItsVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := make(chan error, 1)
-	if err := d.StartRunner(ctx, box, sandbox.RunStart{Ended: func() {
+	if err := d.StartRunner(ctx, box, started(func() {
 		_, err := d.Create(ctx, specOf("1", "example.com"))
 		next <- err
-	}}); err != nil {
+	})); err != nil {
 		t.Fatal(err)
 	}
 	m.server(greet1).endRunner()
 	if err := <-next; err != nil {
 		t.Fatal(err)
 	}
-	if err := d.StartRunner(ctx, box, sandbox.RunStart{}); err != nil {
+	if err := d.StartRunner(ctx, box, started(nil)); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
-	if state, err := d.Health(ctx, box); err != nil || state != sandbox.StateRunning || m.ran("launchctl bootstrap") != 1 {
-		t.Fatalf("health %q, %v, started %d times", state, err, m.ran("launchctl bootstrap"))
+	if state, err := d.Health(ctx, box); err != nil || state != sandbox.StateRunning || m.ran("launchctl bootstrap") != 2 {
+		t.Fatalf("health %q, %v, booted %d times", state, err, m.ran("launchctl bootstrap"))
+	}
+}
+
+// The VM runs this agent's own program, told the way out, and has the run's releases before its runner starts; a server
+// that runs already, with its run, is left alone.
+func TestTheAgentsProgramAndTheRunsReleasesArePutInTheVM(t *testing.T) {
+	m := newMac(t)
+	d := m.agent(t.TempDir())
+	box, err := d.Create(ctx, specOf("1", "example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartRunner(ctx, box, started(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if put := m.put[guestProgram]; put != "the agent" {
+		t.Fatalf("the program is %q", put)
+	}
+	if put := m.put[guestRoots]; put != "the roots" {
+		t.Fatalf("the roots are %q", put)
+	}
+	if job := m.put[guestJob]; !strings.Contains(job, fmt.Sprintf("<string>http://127.0.0.1:%d</string>", d.ProxyPort)) || !strings.Contains(job, "<true/>\n\t<key>StandardOutPath") {
+		t.Fatalf("the job is %s", job)
+	}
+	want := []string{tree + " from /runners/" + tree, "claude-code-2.1.0 from /runners/claude-code-2.1.0"}
+	if said := m.server(greet1).said; !slices.Equal(said, want) {
+		t.Fatalf("sent %q", said)
+	}
+
+	m.serving, m.put = true, map[string]string{}
+	if err := m.agent(d.Dir).Recover(ctx, nil); err != nil || len(m.put) != 0 {
+		t.Fatalf("put %v, %v", m.put, err)
 	}
 }
 
@@ -344,7 +407,7 @@ func TestAnAgentStartedAgainTakesTheRunningTicketsOn(t *testing.T) {
 		}
 	}
 	// Started behind the first agent's back, as it is gone before the end.
-	if err := m.server(greet1).StartRunner(ctx, sandbox.Sandbox{}, sandbox.RunStart{}); err != nil {
+	if err := m.server(greet1).StartRunner(ctx, sandbox.Sandbox{}, started(nil)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -377,7 +440,7 @@ func TestAVMThatStopsUnderItsRunnerEndsTheRunner(t *testing.T) {
 	gone := &goneGuest{Guest: m.server(greet1)}
 	d.ticket(box.Key).guest = gone
 	ended := make(chan struct{})
-	if err := d.StartRunner(ctx, box, sandbox.RunStart{Ended: func() { close(ended) }}); err != nil {
+	if err := d.StartRunner(ctx, box, started(func() { close(ended) })); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Run(ctx, nil, "tart", "stop", greet1); err != nil {

@@ -56,6 +56,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/ticketvm"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 	"github.com/tonypine/symphony/host_agent/internal/service"
 	"github.com/tonypine/symphony/host_agent/internal/setup"
@@ -77,6 +78,17 @@ func main() {
 		err := execAsUser(os.Args[2:])
 		os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(126)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == ticketvm.ServeCommand || os.Args[1] == ticketvm.BridgeCommand) {
+		run := serveTicketVM
+		if os.Args[1] == ticketvm.BridgeCommand {
+			run = bridgeTicketVM
+		}
+		if err := run(os.Args[2:]); err != nil {
+			os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "desktop-user" {
 		if err := ensureDesktopUser(os.Args[2:]); err != nil {
