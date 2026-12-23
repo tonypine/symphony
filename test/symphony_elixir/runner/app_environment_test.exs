@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     workspace = Path.join(root, "workspace")
     File.mkdir_p!(workspace)
     on_exit(fn -> File.rm_rf(root) end)
-    %{workspace: workspace, logs: Path.join(root, "evidence"), options: [workspace: workspace, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000]}
+    %{workspace: workspace, logs: Path.join(root, "evidence"), options: [workspace: workspace, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000, added_runtimes: %{}]}
   end
 
   defp product(name, app, platform \\ :web), do: %Product{name: name, kind: :frontend, platform: platform, app: app}
@@ -447,9 +447,19 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     test "signal names why kill refused" do
       assert AppEnvironment.signal("-0", dead_os_pid()) == {:error, :esrch}
-      assert AppEnvironment.signal("-0", "1") == {:error, :eperm}
+      # A sandbox in its own pid namespace may own every process it sees, pid 1 included.
+      if pid = another_users_pid(), do: assert(AppEnvironment.signal("-0", pid) == {:error, :eperm})
       assert {:error, said} = AppEnvironment.signal("-0", "not-a-pid")
       assert is_binary(said)
+    end
+
+    defp another_users_pid do
+      {own, 0} = System.cmd("id", ["-u"])
+      {listing, 0} = System.cmd("ps", ["-eo", "pid=,uid="])
+
+      Enum.find_value(String.split(listing, "\n", trim: true), fn line ->
+        with [pid, uid] <- String.split(line), true <- uid != String.trim(own), do: pid, else: (_mine -> nil)
+      end)
     end
 
     test "the records are kept in the configured folder, else in the home's" do

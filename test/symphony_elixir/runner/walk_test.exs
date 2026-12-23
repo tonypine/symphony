@@ -1151,7 +1151,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
         {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
       end
 
-      Keyword.put(walk_options(context, script), :ui_sessions_options, open_session: open_session, app_options: [records_dir: Path.join(context.root, "records")])
+      Keyword.put(walk_options(context, script), :ui_sessions_options,
+        open_session: open_session,
+        # No runtime the host added wraps the start: `$$` is then the group the test signals.
+        app_options: [records_dir: Path.join(context.root, "records"), added_runtimes: %{}]
+      )
     end
 
     defp server_alive?(context) do
