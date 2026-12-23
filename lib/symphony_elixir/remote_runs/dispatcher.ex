@@ -35,7 +35,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
   are all full, a host whose agent declined a start permanently and no other with room
   (`{:start_refused, host_name, reason}`, until its agent restarts or Symphony runs another build:
-  `SymphonyElixir.Infrastructure.run_start_refusal/1`), a host that reports no platform (`:no_platform`), a runner tarball Symphony does
+  `SymphonyElixir.Infrastructure.run_start_refusal/1`), a host that would take it but updates its agent, or runs
+  another build than the one Symphony serves, and no other with room (`{:host_updating, host_name}`, until it reports the
+  served build: `SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`), a host that reports no platform (`:no_platform`), a runner tarball Symphony does
   not hold for the host's platform (`{:no_runner, platform, build}`, with where Symphony's own build
   of it stands, `SymphonyElixir.Infrastructure.RunnerBuild.request/3`, which starts it), a host that does not yet hold
   the pinned Claude Code (`{:no_claude_code, status}`: the host fetches it ahead of its runs and
@@ -77,7 +79,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball, VmLimits}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, AgentUrl, CommandStream}
+  alias SymphonyElixir.Infrastructure.{RunnerBuild, RunnerTarball, VmLimits}
   alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, Places, QaProducts}
   alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SandboxRemoval, SavedWork}
   alias SymphonyElixir.RemoteRuns.TicketContext
@@ -108,6 +111,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | Placement.full()
           | {:start_refused, String.t(), String.t()}
           | {:host_stopped, String.t(), String.t()}
+          | {:host_updating, String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -127,6 +131,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | Placement.full()
           | {:start_refused, String.t(), String.t()}
           | {:host_stopped, String.t(), String.t()}
+          | {:host_updating, String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -302,6 +307,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     start = Map.merge(%{type: "run.start", run_id: run_id, run_token: token}, start_fields)
 
     with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
+         :ok <- record_old_agent(repo_key, issue_id, run_id, place.host_id),
          {:ok, _command_id} <- CommandStream.send(place.host_id, start) do
       # An answer given while the spec was built and before it was kept found no run to go to.
       :ok = Control.send_owed(run_id)
@@ -311,6 +317,19 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       error ->
         :ok = finish(run_id)
         error
+    end
+  end
+
+  # A host waiting out the backoff after a failed or refused update of its agent takes runs on its old build: the
+  # ticket's history says its run went there so.
+  defp record_old_agent(repo_key, issue_id, run_id, host_id) do
+    with %{} = host <- Enum.find(Infrastructure.list_hosts(), &(&1.id == host_id)),
+         %{error: error, retry_at: retry_at} <- AgentUpdate.on_old_build(host) do
+      payload = %{run_id: run_id, host_id: host_id, host_name: host.name, error: error, retry_at: retry_at} |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+      with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.placed_on_old_agent", payload, run_id: run_id), do: :ok
+    else
+      _on_the_served_build -> :ok
     end
   end
 
@@ -998,6 +1017,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}
       {:error, {:refused, host_name, reason}} -> {:held, {:start_refused, host_name, reason}}
       {:error, {:stopped, host_name, who}} -> {:held, {:host_stopped, host_name, who}}
+      {:error, {:updating, host_name}} -> {:held, {:host_updating, host_name}}
       {:error, full} -> {:held, full}
     end
   end

@@ -8198,9 +8198,11 @@ Minimum endpoints:
     beside it, and after it, the stop sets a `Blocked` hold of type `operator_stop`, so the ticket
     carries the `Blocked` label and the Inbox lists it as "Stopped by you".
   - Each poll reads the stopped tickets from their records. One that is gone, terminal or no longer
-    in an active state, or whose state was written after the stop (a move through Symphony), loses
-    the reason and its hold. One still active stays skipped until a person acts: `unblock` runs it again in place and
-    `restart` starts it over, each clearing the reason and the hold.
+    in an active state, or whose state was taken from the board after the stop (a person's move there), loses
+    the reason and its hold. A state Symphony or its Conductor writes (a merge, a red CI) is no person's move and
+    leaves it stopped. One still active stays skipped until a person acts: `unblock` runs it again in place,
+    `restart` starts it over, and the Director's `move`, or a decision that directs one, has it go on from there, each
+    clearing the reason and the hold.
 
 - `POST /api/v1/control/message`, and its alias `POST /api/v1/control/note` (OPTIONAL)
   - Writes the Director's message to a ticket: `repo_key`, `issue_identifier` and `text`. The ticket

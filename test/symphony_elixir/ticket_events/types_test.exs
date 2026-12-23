@@ -15,7 +15,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.reopened
     item.recorded item.answered
     design.stored
-    run.dispatched run.removed run.prepared run.setup_step runtime.added runtime.not_added service.started work.save_asked desktop.control_taken desktop.control_released work.saved work.save_failed work.restored heavy_step.waiting heavy_step.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
+    run.dispatched run.placed_on_old_agent run.removed run.prepared run.setup_step runtime.added runtime.not_added service.started work.save_asked desktop.control_taken desktop.control_released work.saved work.save_failed work.restored heavy_step.waiting heavy_step.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
     infrastructure.provider_account_checked infrastructure.domain_provider_account_checked

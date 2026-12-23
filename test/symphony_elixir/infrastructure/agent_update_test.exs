@@ -289,6 +289,74 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id}}
   end
 
+  test "a host behind the served build is held from the moment it is behind, before any update is sent", %{served: served} do
+    host = host!()
+    :ok = RunStore.put_run_spec("run-busy", %{run_id: "run-busy", host_id: host.id})
+    report!(host)
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+
+    assert get(host).agent_update == nil
+    assert AgentUpdate.behind?(get(host))
+    assert AgentUpdate.updating?(get(host))
+    assert Infrastructure.host_draining?(get(host))
+    assert AgentUpdate.on_old_build(get(host)) == nil
+    assert AgentUpdate.status(get(host)) == nil
+
+    # On the served build, or saying nothing of its build, it is neither.
+    report!(host, %{"agent_digest" => served})
+    refute AgentUpdate.behind?(get(host))
+    refute AgentUpdate.updating?(get(host))
+    report!(host, %{"agent_digest" => nil})
+    refute AgentUpdate.behind?(get(host))
+    refute AgentUpdate.updating?(get(host))
+  end
+
+  test "a host Symphony does not update, or one served no binary, is never behind", %{tmp_dir: tmp_dir} do
+    mac = host!()
+    report!(mac, %{"agent_arch" => "darwin-arm64"})
+    refute AgentUpdate.behind?(get(mac))
+    refute AgentUpdate.updating?(get(mac))
+
+    File.rm!(Path.join(tmp_dir, "symphony-agent-linux-amd64"))
+    host = host!()
+    report!(host)
+    refute AgentUpdate.behind?(get(host))
+    refute AgentUpdate.updating?(get(host))
+  end
+
+  test "a refused update leaves the host to runs on its old build until the backoff ends, then holds it again" do
+    host = host!()
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update", id: id}}
+    assert AgentUpdate.updating?(get(host))
+
+    {:ok, _command} = Control.decline(host.id, id, "a runner is running in sandbox sy-1")
+    refute AgentUpdate.updating?(get(host))
+    assert %{error: "a runner is running in sandbox sy-1", retry_at: retry_at} = AgentUpdate.on_old_build(get(host))
+    assert AgentUpdate.status(get(host)) =~ ~r/^Agent update failed: a runner is running in sandbox sy-1\. Takes runs on its old build until the next try at \d\d:\d\d\.$/
+    assert Infrastructure.host_status(get(host)) == AgentUpdate.status(get(host))
+
+    {:ok, retry_at, 0} = DateTime.from_iso8601(retry_at)
+    after_it = DateTime.add(retry_at, 1)
+    assert AgentUpdate.updating?(get(host), after_it)
+    assert AgentUpdate.on_old_build(get(host), after_it) == nil
+    assert AgentUpdate.status(get(host), after_it) == nil
+  end
+
+  test "a failure that says nothing of why still says the update failed" do
+    host = host!()
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update"}}
+
+    {:ok, _host, []} =
+      Store.write(fn ->
+        with {:ok, held} <- Store.update(Host, host.id, %{agent_update: %{get(host).agent_update | "sent_at" => nil} |> Map.merge(%{"retry_at" => DateTime.to_iso8601(later(60))})}, DateTime.utc_now()),
+             do: {:ok, held, []}
+      end)
+
+    assert AgentUpdate.status(get(host)) =~ ~r/^Agent update failed: no reason given\. Takes runs on its old build/
+  end
+
   test "an unknown host decides nothing" do
     host = host!()
     report!(host)
