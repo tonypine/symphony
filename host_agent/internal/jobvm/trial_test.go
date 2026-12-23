@@ -39,7 +39,7 @@ func TestTrialRunsAJobVM(t *testing.T) {
 	if err := os.MkdirAll(program, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runScript := "#!/bin/sh\necho \"slot $SYMPHONY_RUNNER_SLOT, cache $SYMPHONY_CI_CACHE\"\n" +
+	runScript := "#!/bin/sh\necho \"slot $SYMPHONY_RUNNER_SLOT, cache $SYMPHONY_BUILD_STORE\"\n" +
 		"[ -n \"$ACTIONS_RUNNER_INPUT_JITCONFIG\" ] || { echo 'no configuration'; exit 3; }\n" +
 		"echo \"$(date -u '+%Y-%m-%d %H:%M:%SZ'): Running job: trial\"\nsleep 20\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(program, "run.sh"), []byte(runScript), 0o755); err != nil {

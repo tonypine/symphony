@@ -404,6 +404,7 @@ parts:
         - name: gallery app
           run: make -C macos gallery-app
           artifact: macos/build/SymphonyGallery.app
+          inputs: [macos/Gallery, macos/Sources, macos/Package.swift, macos/Package.resolved, macos/Makefile, .xcode-version, macos/Tests/Fixtures, test/fixtures/api]
           source: "macos/Makefile gallery-app"
     ui:
       macos:
@@ -680,13 +681,12 @@ toolchain:
       when: ["scripts/ci/mac-app-places.sh"]
       tool: shell
       source: ".github/workflows/macos-checks.yml scripts Test the choice of the app's places"
-    - name: build store test
-      test_files: ["scripts/ci/build-store-test.sh"]
-      run: bash scripts/ci/build-store-test.sh
-      when: ["scripts/ci/build-store.sh"]
-      hosts: [macos]
+    - name: build script test
+      test_files: ["scripts/ci/build-test.sh"]
+      run: bash scripts/ci/build-test.sh
+      when: ["scripts/ci/build.sh"]
       tool: shell
-      source: ".github/workflows/macos-checks.yml app Test the build store"
+      source: ".github/workflows/macos-checks.yml scripts Test the build script"
     - name: desktop lock test
       test_files: ["scripts/ci/desktop-lock-test.sh"]
       run: bash scripts/ci/desktop-lock-test.sh

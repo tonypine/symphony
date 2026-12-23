@@ -163,7 +163,7 @@ func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
 		}
 	}
 	command := exec.Command("/bin/sh", filepath.Join(runner, "job.sh"))
-	command.Env = append(os.Environ(), "SYMPHONY_RUNNER_SLOT=1", "SYMPHONY_CI_WORK="+filepath.Join(jobs, "work"))
+	command.Env = append(os.Environ(), "SYMPHONY_RUNNER_SLOT=1")
 	if said, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, said)
 	}
@@ -190,7 +190,7 @@ func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
 // cache disk for the slot's next job, in the job VM after this one too.
 func TestEachSlotInstallsItsToolsInItsOwnFolderOfTheCacheDisk(t *testing.T) {
 	one, two, later := jobEnvironment("rnr_1", 1), jobEnvironment("rnr_2", 2), jobEnvironment("rnr_3", 1)
-	for _, tools := range []string{"MISE_DATA_DIR", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY", "SYMPHONY_CI_WORK", "SYMPHONY_BUILD_KEPT"} {
+	for _, tools := range []string{"MISE_DATA_DIR", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY", "SYMPHONY_BUILD_KEPT"} {
 		if !strings.HasPrefix(one[tools], CacheVolume+"/") || one[tools] == two[tools] || one[tools] != later[tools] {
 			t.Fatalf("%s: slot 1 %q, then %q; slot 2 %q", tools, one[tools], later[tools], two[tools])
 		}

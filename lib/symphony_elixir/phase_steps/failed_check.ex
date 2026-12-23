@@ -70,7 +70,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     {"coverage", "Test the apt install retry"} => "sh scripts/ci/apt-install-test.sh",
     {"macos checks", "Test the Xcode selection script"} => "sh scripts/ci/xcode-developer-dir-test.sh",
     {"macos checks", "Test the shared test helpers"} => "make support-test",
-    {"macos checks", "Test the build store"} => "bash scripts/ci/build-store-test.sh",
+    {"macos checks", "Test the build script"} => "bash scripts/ci/build-test.sh",
     {"macos checks", "Build app"} => "cd macos && make app",
     {"macos checks", "Run tests"} => "cd macos && swift test",
     {"macos checks", "Build the gallery"} => "cd macos && make gallery-app"
