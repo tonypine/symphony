@@ -160,9 +160,10 @@ move_site() {
   printf '%s' "$reading" | jq -e '.move.blocked == []' >/dev/null || move_failed "the plan of the move after one was stopped: $reading"
   watch_start
   # One row after another, each written down only once the old database said it took it.
+  # Its end is a mark of its own: watch_stop takes the watch's away as soon as the watch has seen it.
   : >"$work/visits"
   (visit=0
-  while [ ! -e "$work/move-watched" ]; do
+  while [ ! -e "$work/visits-over" ]; do
     visit=$((visit + 1))
     sudo docker exec "$old_database" psql -q -U app -d app -c "insert into visits values ($visit)" >/dev/null 2>&1 && echo "$visit" >>"$work/visits"
     sleep 0.1
@@ -173,9 +174,10 @@ move_site() {
   shop_stage "the site is on the second host" ".host_id == \"$second\" and .status == \"live\" and .move.state == \"done\"" '.move.state == "failed"'
   shop_says "$expected"
   sleep 3
-  watch_stop
+  touch "$work/visits-over"
   wait "$(cat "$work/visits.pid")" || true
-  rm -f "$work/visits.pid"
+  rm -f "$work/visits.pid" "$work/visits-over"
+  watch_stop
   [ -s "$work/logs/move-maintenance" ] || move_failed "the address never gave the maintenance page while the site moved"
 
   # Symphony's own records say the same: the data is asked only at the end of it.
