@@ -86,7 +86,8 @@ final class StepAnswerViewTests: XCTestCase {
     }
 
     func testAStepThatDidNotFailDrawsItsLongReasonInTheSecondaryColour() {
-        XCTAssertEqual(StepAnswerView.reasonColor(failed: false), DesignTokens.TextColor.secondary.color)
+        // The row header's one-line reason is drawn with `.foregroundStyle(.secondary)`: the same hierarchical style.
+        XCTAssertEqual(StepAnswerView.reasonColor(failed: false), Color.secondary)
         XCTAssertNotEqual(StepAnswerView.reasonColor(failed: false), DesignTokens.Status.problem.text)
     }
 

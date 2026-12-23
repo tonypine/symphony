@@ -24,10 +24,11 @@ struct StepAnswerView: View {
     /// Whether a step in this state gives a failure's reason: only a failed one does.
     static func reasonIsFailure(_ state: RunStep.State) -> Bool { state == .failed }
 
-    /// The reason's colour: the problem colour for a failed step's, the secondary colour (as the row's one-line reason)
-    /// for any other step's, so a finished step's long summary does not read as an error.
+    /// The reason's colour: the problem colour for a failed step's, and for any other step's the hierarchical secondary
+    /// style the row's one-line reason is drawn in, so the full summary and the one-line summary are the same grey and a
+    /// finished step's long summary does not read as an error.
     static func reasonColor(failed: Bool) -> Color {
-        failed ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color
+        failed ? DesignTokens.Status.problem.text : Color.secondary
     }
 
     var body: some View {
