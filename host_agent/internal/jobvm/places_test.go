@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const ticketVM = "symphony-ticket-greet-1"
@@ -132,19 +133,25 @@ func TestATicketsVMIsClonedFromAnOlderCopyWhileTheNewOneIsMade(t *testing.T) {
 	w.mu.Lock()
 	w.vms["another"].state = "stopped"
 	w.mu.Unlock()
-	if err := m.MakeJobCopy(ctx); err != nil {
-		t.Fatal(err)
-	}
-	name, done, err = m.UseCopy(ctx)
-	if err != nil || name != jobCopy() || m.Offered(ctx)["xcode"] != "27.1" || w.vms[older] != nil || m.offered(older) != nil {
-		t.Fatalf("%q %v", name, err)
+	// The first look above started its making, and a look starts it again when that found no place.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if name, done, err = m.UseCopy(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if name == jobCopy() || time.Now().After(deadline) {
+			break
+		}
+		done()
 	}
 	done()
+	if name != jobCopy() || m.Offered(ctx)["xcode"] != "27.1" {
+		t.Fatalf("%q offers %v", name, m.Offered(ctx))
+	}
 }
 
 func TestACopyThatDoesNotSayWhatItOffersIsNotKept(t *testing.T) {
 	w := newWorld(t).withoutJobCopy()
-	w.fail = []string{"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " " + capabilitiesStep}
+	w.fail = []string{"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " " + CapabilitiesCommand}
 	m, _ := w.machine(DefaultSettings)
 	err := m.MakeJobCopy(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "what the job copy offers") || w.vms[jobCopy()] != nil {
@@ -152,5 +159,19 @@ func TestACopyThatDoesNotSayWhatItOffersIsNotKept(t *testing.T) {
 	}
 	if errors.Is(err, errTwoMacOSVMs) {
 		t.Fatal("told as full")
+	}
+}
+
+func TestAVMDeletedWhileTheMacIsReadRunsNoMore(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(DefaultSettings)
+	running, err := m.macOSRunning(context.Background(), map[string]string{"ci-macos": "running", "deleted": "running"})
+	if err != nil || len(running) != 1 || !running["ci-macos"] {
+		t.Fatalf("%v %v", running, err)
+	}
+	// One that still runs and can't be read is no answer.
+	w.fail = []string{"tart get ci-macos"}
+	if _, err := m.macOSRunning(context.Background(), map[string]string{"ci-macos": "running"}); err == nil {
+		t.Fatal("a VM that can't be read was left out")
 	}
 }

@@ -98,7 +98,16 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	a.Board.Record("Agent started", "")
 	go a.watchTrial(ctx)
 	a.recoverGitHubJobs(ctx)
+	// Before the first report too: a run whose VM this agent does not know yet would be said to be gone.
+	a.runs.Restore(ctx)
 	a.openKnownVMs()
+	if a.keepsClaudeCode() {
+		a.machine.work.Add(1)
+		go func() {
+			defer a.machine.work.Done()
+			a.claudeCode.Run(ctx)
+		}()
+	}
 	var stream sync.WaitGroup
 	stream.Add(1)
 	go func() {
@@ -317,16 +326,21 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		seen[i], foreign[i] = vm.look(ctx)
 	}
 	seen = append(seen, a.unopenedVMs()...)
+	figures := a.Machine.Read()
 	report := manifest.Report{
 		Status:         manifest.StatusLive,
 		Services:       map[string]string{},
-		Machine:        manifest.Machine(a.Machine.Read()),
+		Machine:        manifest.Machine(figures),
 		AgentVersion:   a.Version,
 		AgentStartedAt: a.StartedAt.UTC().Format(time.RFC3339),
 		HostVM:         &seen[0],
 		HostVMs:        seen,
 		HardwareID:     a.hardwareID(ctx),
 		Error:          a.vmErrors(vms),
+	}
+	if a.Sandboxes != nil {
+		report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
+		a.putRuns(ctx, &report, figures)
 	}
 	if a.githubRunners != nil {
 		report.GitHubRunner = a.githubRunners.Readiness(ctx)
@@ -345,6 +359,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		return
 	}
 	a.reportTaken()
+	a.runsReported(answer)
 	// Before the ended runners are removed: whether their job VM stays is the answer's to say.
 	if jobs, ok := a.GitHubJobs.(keeping); ok {
 		jobs.Keep(answer.JobVMKeep, time.Now())
@@ -445,7 +460,8 @@ func (a *Agent) hardwareID(ctx context.Context) string {
 // code that is not its repository's, has the job VM spent and its cache disk deleted with it, jobvm.Machine.Distrust),
 // and job_vm.keep (keepJobVMs). Symphony sends named_vm.* for any VM but the
 // first: an agent that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when
-// taken; how it ended goes to Symphony with the next report. Any other command is refused: a machine takes no run.
+// taken; how it ended goes to Symphony with the next report. A run's commands go to its runs (Runs.Handle) on a Mac, whose
+// tickets' VMs are its sandboxes; any other machine refuses them, as every machine does any other command.
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	switch command.Type {
 	case commandAgentUpdate:
@@ -459,6 +475,9 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		return a.githubRunners.Handle(ctx, command)
 	case commandJobVMKeep:
 		return a.keepJobVMs(command)
+	}
+	if a.Sandboxes != nil && isRunCommand(command.Type) {
+		return a.runs.Handle(ctx, command)
 	}
 	step, isNamed := strings.CutPrefix(command.Type, "named_")
 	switch step {

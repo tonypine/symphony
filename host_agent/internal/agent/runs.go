@@ -41,6 +41,15 @@ const (
 	commandQuestionEnded = "question.ended"
 )
 
+// isRunCommand is whether Runs carries out a command of this type.
+func isRunCommand(kind string) bool {
+	switch kind {
+	case commandRunStart, commandRunStop, commandRunRemove, commandAnswer, commandRunSteer, commandQuestionEnded:
+		return true
+	}
+	return false
+}
+
 // runTokenVariable is the variable the runner reads its run token from.
 const runTokenVariable = "SYMPHONY_RUN_TOKEN"
 
@@ -987,11 +996,18 @@ func (r *Runs) wasStopped(runID string) bool {
 }
 
 // Restore sets up again the sandboxes the agent holds, from their latest specs, as
-// the agent starts: their egress lives in the agent's process, and a host's restart stops them.
+// the agent starts: their egress lives in the agent's process, and a host's restart stops them. A driver that takes its
+// runners on itself (sandbox.Recovering) does that instead: a sandbox with no run going in it stays off.
 func (r *Runs) Restore(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.Sandboxes == nil {
+		return
+	}
+	if recovering, ok := r.Sandboxes.(sandbox.Recovering); ok {
+		if err := recovering.Recover(ctx, r.tellChanged); err != nil {
+			r.Log.Printf("the runs an earlier agent left could not be taken on: %v", err)
+		}
 		return
 	}
 	keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))

@@ -111,7 +111,7 @@ func (m *Machine) TicketPlaces(ctx context.Context, ticketPrefix string) (int, e
 	return max(left, 0), nil
 }
 
-// macOSRunning are the names of the macOS VMs that run among vms.
+// macOSRunning are the names of the macOS VMs that run among vms, the Mac's VMs as they were read just before.
 func (m *Machine) macOSRunning(ctx context.Context, vms map[string]string) (map[string]bool, error) {
 	running := map[string]bool{}
 	for name, state := range vms {
@@ -120,7 +120,12 @@ func (m *Machine) macOSRunning(ctx context.Context, vms map[string]string) (map[
 		}
 		system, err := m.vmSystem(ctx, name)
 		if err != nil {
-			return nil, err
+			// VMs come and go beside: one that is gone, or stopped, since vms was read runs no more.
+			now, listErr := m.localVMs(ctx)
+			if listErr != nil || now[name] == "running" {
+				return nil, err
+			}
+			continue
 		}
 		if system == "darwin" {
 			running[name] = true
@@ -187,17 +192,19 @@ func (m *Machine) offered(copied string) map[string]string {
 	return offered
 }
 
-// capabilitiesStep is the command of this agent's program that prints, in the job copy's VM, what its clones offer a run.
-const capabilitiesStep = "vm-capabilities"
+// CapabilitiesCommand is the command of this agent's program that prints, in the job copy's VM, what its clones offer a run.
+const CapabilitiesCommand = "vm-capabilities"
 
 // readOffered keeps what the job copy's VM says its clones offer a run.
 func (m *Machine) readOffered(ctx context.Context) error {
-	said, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, capabilitiesStep)
+	said, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, CapabilitiesCommand)
 	if err != nil {
 		return fmt.Errorf("what the job copy offers a ticket's run could not be read: %w", err)
 	}
 	var offered map[string]string
-	if err := json.Unmarshal([]byte(strings.TrimSpace(said)), &offered); err != nil || len(offered) == 0 {
+	// Its last line: what the program logs comes before.
+	lines := strings.Split(strings.TrimSpace(said), "\n")
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &offered); err != nil || len(offered) == 0 {
 		return fmt.Errorf("what the job copy offers a ticket's run could not be read: it said %.200q", said)
 	}
 	data, err := json.Marshal(offered)

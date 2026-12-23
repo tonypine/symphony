@@ -337,12 +337,7 @@ const (
 func (d *Driver) Capabilities() map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
-	offered := map[string]string{}
-	if output, err := d.run(ctx, d.Tools.Xcodebuild, "-version"); err == nil {
-		if version, found := strings.CutPrefix(strings.SplitN(string(output), "\n", 2)[0], "Xcode "); found {
-			offered[CapabilityXcode] = strings.TrimSpace(version)
-		}
-	}
+	offered := d.installed(ctx)
 	// The desktop is offered while the desktop user is at it, past the lock screen: a desktop job or
 	// session is refused with anyone else there, no one, or the lock screen up. Nor while something a pass
 	// left holds it: every one would be refused until it is gone.
@@ -353,15 +348,36 @@ func (d *Driver) Capabilities() map[string]string {
 			offered[CapabilityDesktop] = d.desktopUserName()
 		}
 	}
+	// One Android session at a time (emulator.go): none offered while a session holds the emulator.
+	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {
+		offered[capacity.CapabilityAndroidEmulator] = emulator
+	}
+	return offered
+}
+
+// VMCapabilities are what each ticket's VM cloned from this one offers a run: what is installed here, and the desktop,
+// whose user is logged in at each boot. A VM in a VM can't be: no Android emulator.
+func (d *Driver) VMCapabilities() map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
+	offered := d.installed(ctx)
+	offered[CapabilityDesktop] = d.desktopUserName()
+	return offered
+}
+
+// installed are the capabilities that come with what is installed: Xcode, Node and the grants of the screen.
+func (d *Driver) installed(ctx context.Context) map[string]string {
+	offered := map[string]string{}
+	if output, err := d.run(ctx, d.Tools.Xcodebuild, "-version"); err == nil {
+		if version, found := strings.CutPrefix(strings.SplitN(string(output), "\n", 2)[0], "Xcode "); found {
+			offered[CapabilityXcode] = strings.TrimSpace(version)
+		}
+	}
 	if _, major := d.nodeBin(); major > 0 {
 		offered[CapabilityNode] = strconv.Itoa(major)
 	}
 	for _, grant := range d.grants() {
 		offered[grant+grantSuffix] = "true"
-	}
-	// One Android session at a time (emulator.go): none offered while a session holds the emulator.
-	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {
-		offered[capacity.CapabilityAndroidEmulator] = emulator
 	}
 	return offered
 }

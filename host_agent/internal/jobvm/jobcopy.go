@@ -63,7 +63,7 @@ func recipeParts(starter string) string {
 	var parts strings.Builder
 	for _, part := range []string{starter, githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
 		JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
-		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript, capabilitiesStep} {
+		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript, CapabilitiesCommand} {
 		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
 	}
 	return parts.String()

@@ -209,8 +209,8 @@ func (m *mac) agent(dir string) *Driver {
 	}
 	return &Driver{
 		Tart: "/opt/homebrew/bin/tart", Launchctl: "/bin/launchctl", Dir: dir, UID: 501, Run: m, Proxy: proxy,
-		Copy: func(context.Context) (string, error) { return "copy", nil },
-		Place: func(context.Context) (func(), error) {
+		Copy: func(context.Context) (string, func(), error) { return "copy", func() {}, nil },
+		Place: func(context.Context, string) (func(), error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if m.places == 0 {
@@ -502,7 +502,7 @@ func TestAStartThatFailsSaysWhyAndLeavesNoVMRunning(t *testing.T) {
 		"no place":    {func(m *mac, _ *Driver) { m.places = 0 }, "two macOS VMs run on this Mac"},
 		"a full disk": {func(m *mac, _ *Driver) { m.free = 7 }, "this Mac has 7 GB of free disk"},
 		"no copy yet": {func(_ *mac, d *Driver) {
-			d.Copy = func(context.Context) (string, error) { return "", errors.New("the copy is being made") }
+			d.Copy = func(context.Context) (string, func(), error) { return "", nil, errors.New("the copy is being made") }
 		}, "the copy is being made"},
 		"a silent guest":  {func(m *mac, d *Driver) { m.fail, d.StartWithin = "tart exec", 5*time.Millisecond }, "did not answer within"},
 		"no address":      {func(m *mac, _ *Driver) { m.fail = "tart ip" }, "has no address"},
@@ -520,5 +520,17 @@ func TestAStartThatFailsSaysWhyAndLeavesNoVMRunning(t *testing.T) {
 				t.Fatal("the VM runs")
 			}
 		})
+	}
+}
+
+func TestTheMacTakesTicketsOnceThereIsACopyToCloneAVMFrom(t *testing.T) {
+	ctx, offered := context.Background(), map[string]string(nil)
+	d := &Driver{Offered: func(context.Context) map[string]string { return offered }, PlacesHere: func(context.Context) (int, error) { return 2, nil }}
+	if places, err := d.Places(ctx); err != nil || places != 0 || d.Capabilities() != nil {
+		t.Fatalf("%d %v with no copy", places, err)
+	}
+	offered = map[string]string{"xcode": "27.1"}
+	if places, err := d.Places(ctx); err != nil || places != 2 || d.Capabilities()["xcode"] != "27.1" {
+		t.Fatalf("%d %v", places, err)
 	}
 }

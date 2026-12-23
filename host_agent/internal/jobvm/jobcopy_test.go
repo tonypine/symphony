@@ -136,7 +136,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		t.Fatalf("the making's launchd job is left: %v", err)
 	}
 	copied := w.vm(name)
-	if copied == nil || strings.Join(copied.recipe, " ") != "starter set-up desktop-user provision-desktop home administrator network grants program guest-agent internet" ||
+	if copied == nil || strings.Join(copied.recipe, " ") != "starter set-up desktop-user provision-desktop home administrator network grants program guest-agent internet vm-capabilities" ||
 		copied.starter != "this agent's program" || copied.guestAgent != "tart-guest-agent "+GuestAgentVersion || copied.offline {
 		t.Fatalf("the job copy: %+v", copied)
 	}
@@ -219,7 +219,7 @@ func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
 		t.Fatalf("Ready said %q", said)
 	}
-	if copied := w.vm(name); copied == nil || len(copied.recipe) != 11 {
+	if copied := w.vm(name); copied == nil || len(copied.recipe) != 12 {
 		t.Fatalf("%+v", copied)
 	}
 }

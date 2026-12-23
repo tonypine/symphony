@@ -3,9 +3,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -87,6 +89,13 @@ func serveTicketVM(args []string) error {
 		return err
 	}
 	return http.Serve(listener, &guest.Server{Driver: driver, Releases: releases})
+}
+
+// printVMCapabilities is `symphony-agent vm-capabilities`, run as root in the VM the tickets' VMs are cloned from: what each
+// of them offers a run, as JSON.
+func printVMCapabilities(out io.Writer) error {
+	screen := macuser.New(nil, &desktop.Jobs{Lock: &desktop.Lock{Path: desktop.DefaultLockPath, Holder: "symphony-agent"}}, "", log.New(os.Stderr, "", 0))
+	return json.NewEncoder(out).Encode(screen.VMCapabilities())
 }
 
 // bridgeTicketVM is `symphony-agent bridge-ticket-vm <socket>`: one connection to the VM's server, on its standard input

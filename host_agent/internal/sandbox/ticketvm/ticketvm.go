@@ -61,11 +61,15 @@ type Driver struct {
 	// Proxy is the only way out of the VMs; it listens on ProxyPort of each VM's gateway.
 	Proxy     *egress.Proxy
 	ProxyPort int
-	// Copy is the VM a ticket's is cloned from, or why there is none yet.
-	Copy func(ctx context.Context) (string, error)
-	// Place takes one of the Mac's places for a macOS VM that starts, or says why there is none. The place is held for the
+	// Copy is the VM a ticket's is cloned from, which stays until done is called, or why there is none yet; Offered is what
+	// its clones offer a run, nil while there is none.
+	Copy    func(ctx context.Context) (name string, done func(), err error)
+	Offered func(ctx context.Context) map[string]string
+	// PlacesHere is how many of the Mac's places for macOS VMs tickets may have.
+	PlacesHere func(ctx context.Context) (int, error)
+	// Place takes one of the Mac's places for the macOS VM vm that starts, or says why there is none. The place is held for the
 	// VM until started is called, once the VM runs and counts by itself, or its start failed.
-	Place func(ctx context.Context) (started func(), err error)
+	Place func(ctx context.Context, vm string) (started func(), err error)
 	Size  func() Size
 	// FreeDiskGB is the Mac's free disk; a VM is made or started only above DiskFloorGB.
 	FreeDiskGB  func() (float64, error)
@@ -187,6 +191,17 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	return box, nil
 }
 
+// Capabilities are what a ticket's VM offers a run: known with no VM running.
+func (d *Driver) Capabilities() map[string]string { return d.Offered(context.Background()) }
+
+// Places is how many tickets' VMs may run at once: none while there is no copy to clone one from.
+func (d *Driver) Places(ctx context.Context) (int, error) {
+	if d.Offered(ctx) == nil {
+		return 0, nil
+	}
+	return d.PlacesHere(ctx)
+}
+
 // hasEndedRunner says a runner ran in the VM since it booted, and ended.
 func (t *ticket) hasEndedRunner() bool {
 	t.mu.Lock()
@@ -238,7 +253,7 @@ func (d *Driver) start(ctx context.Context, name string, isNew bool) error {
 	if free < d.DiskFloorGB {
 		return fmt.Errorf("this Mac has %.0f GB of free disk, and a ticket's VM starts with %.0f GB or more", free, d.DiskFloorGB)
 	}
-	started, err := d.Place(ctx)
+	started, err := d.Place(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -271,10 +286,11 @@ func (d *Driver) start(ctx context.Context, name string, isNew bool) error {
 }
 
 func (d *Driver) clone(ctx context.Context, name string) error {
-	from, err := d.Copy(ctx)
+	from, done, err := d.Copy(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	if _, err := d.Run.Run(ctx, nil, d.Tart, "clone", from, name); err != nil {
 		return fmt.Errorf("the ticket's VM could not be cloned: %w", err)
 	}

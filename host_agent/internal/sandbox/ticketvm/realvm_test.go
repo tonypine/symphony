@@ -111,8 +111,8 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 		proxy := egress.New(log.New(os.Stderr, "", log.Ltime))
 		return &Driver{
 			Tart: tart, Launchctl: "/bin/launchctl", Dir: dir, UID: os.Getuid(), Path: os.Getenv("PATH"), Run: jobvm.Exec{},
-			Proxy: proxy, ProxyPort: 43128, Copy: func(context.Context) (string, error) { return copied, nil },
-			Place: func(context.Context) (func(), error) { return func() {}, nil }, Size: func() Size { return Size{CPUs: 6, MemoryMB: 8192} },
+			Proxy: proxy, ProxyPort: 43128, Copy: func(context.Context) (string, func(), error) { return copied, func() {}, nil },
+			Place: func(context.Context, string) (func(), error) { return func() {}, nil }, Size: func() Size { return Size{CPUs: 6, MemoryMB: 8192} },
 			FreeDiskGB: func() (float64, error) { return 100, nil }, DiskFloorGB: 20, Gateway: MacGateway,
 			Releases: releases, AgentProgram: agent, CABundle: "/etc/ssl/cert.pem",
 			StartWithin: 3 * time.Minute, StopWithin: time.Minute, UnusedFor: time.Hour, Poll: time.Second, Log: log.New(os.Stderr, "", log.Ltime),
