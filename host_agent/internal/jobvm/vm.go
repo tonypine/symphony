@@ -307,7 +307,7 @@ func (m *Machine) writeJob(name, disk string, options ...string) error {
 	if m.Path != "" {
 		path += ":" + m.Path
 	}
-	if err := os.WriteFile(m.jobPath(name), []byte(launchdJob(m.label(name), command, map[string]string{"PATH": path}, m.runLog(name), "")), 0o600); err != nil {
+	if err := os.WriteFile(m.jobPath(name), []byte(LaunchdJob(m.label(name), command, map[string]string{"PATH": path}, m.runLog(name), "")), 0o600); err != nil {
 		return fmt.Errorf("the job VM's launchd job: %w", err)
 	}
 	return nil
@@ -475,15 +475,15 @@ const runSaidBytes = 4096
 
 // runSaid is the end of what tart said as it ran job VM name, for an error: the end of its log is read, never the whole.
 func (m *Machine) runSaid(name string) string {
-	said := strings.TrimSpace(endOfFile(m.runLog(name), runSaidBytes))
+	said := strings.TrimSpace(EndOfFile(m.runLog(name), runSaidBytes))
 	if said == "" {
 		return ""
 	}
 	return "; tart run said: " + tail(said, 1500)
 }
 
-// endOfFile is the last size bytes of the file at path, all of it when it is shorter and "" when it can't be read.
-func endOfFile(path string, size int64) string {
+// EndOfFile is the last size bytes of the file at path, all of it when it is shorter and "" when it can't be read.
+func EndOfFile(path string, size int64) string {
 	file, err := os.Open(path)
 	if err != nil {
 		return ""

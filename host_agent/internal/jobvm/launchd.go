@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// launchdJob is a launchd job called label that runs command once, at load, with environment, its output going to log.
+// LaunchdJob is a launchd job called label that runs command once, at load, with environment, its output going to log.
 // sessionType, when not "", is the only kind of session it loads in.
-func launchdJob(label string, command []string, environment map[string]string, log, sessionType string) string {
+func LaunchdJob(label string, command []string, environment map[string]string, log, sessionType string) string {
 	var text strings.Builder
 	text.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

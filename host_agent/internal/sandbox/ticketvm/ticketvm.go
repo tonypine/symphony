@@ -1,0 +1,621 @@
+// Package ticketvm is a Mac's sandbox driver: a ticket's sandbox is a macOS VM of its own (tart), as it is a container on
+// Linux. The rules it holds:
+//
+//   - the VM is cloned from the copy Copy names, once, and is the ticket's until Remove: its disk holds the workspace;
+//   - it runs only while a run of the ticket goes on: Create starts it, and it is shut down once its runner ended. A VM shut
+//     down holds disk and no place;
+//   - it reaches one thing: this agent's egress proxy on the Mac, which lets it through to the run's allowlist (fenceFlags).
+//     The wall is outside the VM, so an administrator in it can't pass it;
+//   - no credential of Symphony's goes into it. A run's own variables go in with the runner's start, on the link's stream;
+//   - nothing it says is trusted beyond what it is (package guest).
+package ticketvm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/jobvm"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+const (
+	// NamePrefix starts the name of every ticket's VM, and of no other VM.
+	NamePrefix = "symphony-ticket-"
+	// vmLabel starts the label of the launchd job that runs a ticket's VM on the Mac.
+	vmLabel = "com.tonypine.symphony.ticket-vm."
+)
+
+// Size is what a ticket's VM has of the Mac.
+type Size struct{ CPUs, MemoryMB int }
+
+// Guest is the driver served in a ticket's VM (guest.Client).
+type Guest interface {
+	sandbox.Driver
+	AwaitRunnerEnd(ctx context.Context, box sandbox.Sandbox) (end sandbox.RunnerEnd, known bool, err error)
+	Close()
+}
+
+// Driver makes and runs the tickets' VMs of a Mac.
+type Driver struct {
+	Tart, Launchctl string
+	// Dir holds the VMs' launchd jobs, tart's logs and the Mac's record of each VM.
+	Dir string
+	// UID is the person's user id: a VM runs in their session (gui/<uid>), as tart's VMs are the person's.
+	UID int
+	// Path is the PATH a VM's tart runs with, after the fence's folder (jobvm.FenceFolder).
+	Path string
+	Run  jobvm.Runner
+	// Proxy is the only way out of the VMs; it listens on ProxyPort of each VM's gateway.
+	Proxy     *egress.Proxy
+	ProxyPort int
+	// Copy is the VM a ticket's is cloned from, or why there is none yet.
+	Copy func(ctx context.Context) (string, error)
+	// Place takes one of the Mac's places for a macOS VM that starts, or says why there is none. The place is held for the
+	// VM until started is called, once the VM runs and counts by itself, or its start failed.
+	Place func(ctx context.Context) (started func(), err error)
+	Size  func() Size
+	// FreeDiskGB is the Mac's free disk; a VM is made or started only above DiskFloorGB.
+	FreeDiskGB  func() (float64, error)
+	DiskFloorGB float64
+	// Gateway is the Mac's own address on the network of the VM at address (MacGateway).
+	Gateway func(address string) (string, error)
+	// Serve has the VM's server run, and Connect is its client.
+	Serve   func(ctx context.Context, vm string) error
+	Connect func(vm string) Guest
+	// StartWithin bounds a VM's start until its guest answers, StopWithin its shutting down before it is turned off.
+	// UnusedFor is how long a VM a run was made in waits for its runner.
+	StartWithin, StopWithin, UnusedFor, Poll time.Duration
+	Log                                      *log.Logger
+
+	mu      sync.Mutex
+	tickets map[string]*ticket
+}
+
+// ticket is what this agent knows of a ticket's VM.
+type ticket struct {
+	// life is held by what starts, stops or deletes the VM.
+	life sync.Mutex
+	// mu guards the rest.
+	mu      sync.Mutex
+	guest   Guest
+	address string
+	// use counts the VM's uses, a run's Create and its runner's start each one: the end of an earlier one stops no VM that a
+	// later one has.
+	use int
+	end *sandbox.RunnerEnd
+}
+
+// record is what the Mac keeps of a ticket's VM, for the agent that starts next. It holds no secret.
+type record struct {
+	Allowlist []string `json:"allowlist"`
+}
+
+func vmName(key string) string { return NamePrefix + key }
+
+func (d *Driver) ticket(key string) *ticket {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.tickets == nil {
+		d.tickets = map[string]*ticket{}
+	}
+	known := d.tickets[key]
+	if known == nil {
+		known = &ticket{}
+		d.tickets[key] = known
+	}
+	return known
+}
+
+// Create makes the ticket's VM or finds it, starts it when it does not run, lets it reach spec's allowlist and has its
+// server make the sandbox in it.
+func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
+	box := sandbox.Sandbox{Key: spec.SandboxKey()}
+	if err := sandbox.CheckName(box.Key); err != nil {
+		return sandbox.Sandbox{}, err
+	}
+	known, name := d.ticket(box.Key), vmName(box.Key)
+	known.life.Lock()
+	defer known.life.Unlock()
+	use := known.nextUse()
+	state, err := d.vmState(ctx, name)
+	if err != nil {
+		return box, err
+	}
+	if err := d.keep(name, record{Allowlist: spec.Allowlist()}); err != nil {
+		return box, err
+	}
+	if state != sandbox.StateRunning {
+		if err := d.start(ctx, name, state == sandbox.StateMissing); err != nil {
+			return box, err
+		}
+	}
+	err = d.open(ctx, known, name, spec.Allowlist())
+	if err == nil {
+		_, err = known.connection().Create(ctx, spec)
+	}
+	if err != nil {
+		// A VM that ran already may hold the runner of a run that goes on: its own end shuts it down.
+		if state != sandbox.StateRunning {
+			d.turnOff(context.WithoutCancel(ctx), known, name)
+		}
+		return box, err
+	}
+	time.AfterFunc(d.UnusedFor, func() { d.turnOffUnused(known, box, use) })
+	return box, nil
+}
+
+func (t *ticket) nextUse() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.use++
+	return t.use
+}
+
+func (t *ticket) isUse(use int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.use == use
+}
+
+// turnOffUnused shuts down the VM that use left with no runner, unless it was used since or a runner runs in it.
+func (d *Driver) turnOffUnused(known *ticket, box sandbox.Sandbox, use int) {
+	known.life.Lock()
+	defer known.life.Unlock()
+	guest := known.connection()
+	if guest == nil || !known.isUse(use) {
+		return
+	}
+	ctx := context.Background()
+	if state, err := guest.Health(ctx, box); err == nil && state == sandbox.StateRunning {
+		return
+	}
+	d.Log.Printf("ticket VM %s is shut down: no runner started in it", vmName(box.Key))
+	d.turnOff(ctx, known, vmName(box.Key))
+}
+
+// start clones the VM when it is new, and has tart run it behind the fence.
+func (d *Driver) start(ctx context.Context, name string, isNew bool) error {
+	free, err := d.FreeDiskGB()
+	if err != nil {
+		return fmt.Errorf("this Mac's free disk could not be read: %w", err)
+	}
+	if free < d.DiskFloorGB {
+		return fmt.Errorf("this Mac has %.0f GB of free disk, and a ticket's VM starts with %.0f GB or more", free, d.DiskFloorGB)
+	}
+	started, err := d.Place(ctx)
+	if err != nil {
+		return err
+	}
+	defer started()
+	if isNew {
+		if err := d.clone(ctx, name); err != nil {
+			return err
+		}
+	}
+	size := d.Size()
+	if _, err := d.Run.Run(ctx, nil, d.Tart, "set", name, "--cpu", strconv.Itoa(size.CPUs), "--memory", strconv.Itoa(size.MemoryMB)); err != nil {
+		return fmt.Errorf("the ticket's VM could not be sized: %w", err)
+	}
+	if err := d.writeJob(name); err != nil {
+		return err
+	}
+	// The job of an earlier start is loaded still, its VM ended.
+	_, _ = d.Run.Run(ctx, nil, d.Launchctl, "bootout", d.domain()+"/"+vmLabel+name)
+	if _, err := d.Run.Run(ctx, nil, d.Launchctl, "bootstrap", d.domain(), d.jobPath(name)); err != nil {
+		return fmt.Errorf("the ticket's VM could not be started: %w", err)
+	}
+	if err := d.await(ctx, d.StartWithin, func() error {
+		_, err := d.Run.Run(ctx, nil, d.Tart, "exec", name, "/usr/bin/true")
+		return err
+	}); err != nil {
+		d.stopNow(context.WithoutCancel(ctx), name)
+		return fmt.Errorf("the ticket's VM did not answer within %s: %w; tart run said: %s", d.StartWithin, err, d.runSaid(name))
+	}
+	return nil
+}
+
+func (d *Driver) clone(ctx context.Context, name string) error {
+	from, err := d.Copy(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := d.Run.Run(ctx, nil, d.Tart, "clone", from, name); err != nil {
+		return fmt.Errorf("the ticket's VM could not be cloned: %w", err)
+	}
+	return nil
+}
+
+// open lets the running VM name out to allowlist through the proxy, and connects to its server.
+func (d *Driver) open(ctx context.Context, known *ticket, name string, allowlist []string) error {
+	address, err := d.addressOf(ctx, name)
+	if err != nil {
+		return err
+	}
+	gateway, err := d.Gateway(address)
+	if err != nil {
+		return err
+	}
+	if _, err := d.Proxy.Listen(net.JoinHostPort(gateway, strconv.Itoa(d.ProxyPort))); err != nil {
+		return fmt.Errorf("the ticket's way out could not be opened: %w", err)
+	}
+	known.mu.Lock()
+	before := known.address
+	known.address = address
+	if known.guest == nil {
+		known.guest = d.Connect(name)
+	}
+	known.mu.Unlock()
+	if before != "" && before != address {
+		d.Proxy.Forget(before)
+	}
+	d.Proxy.Allow(address, allowlist)
+	if err := d.Serve(ctx, name); err != nil {
+		return fmt.Errorf("the ticket's VM could not be readied: %w", err)
+	}
+	return nil
+}
+
+// addressOf is the address the Mac gave VM name, from the Mac's own leases: the fence lets the VM send from no other.
+func (d *Driver) addressOf(ctx context.Context, name string) (string, error) {
+	said, err := d.Run.Run(ctx, nil, d.Tart, "ip", name, "--wait", "30")
+	if err != nil {
+		return "", fmt.Errorf("the ticket's VM has no address: %w", err)
+	}
+	address := net.ParseIP(strings.TrimSpace(said)).To4()
+	if address == nil {
+		return "", fmt.Errorf("the ticket's VM has no address: tart said %.60q", said)
+	}
+	return address.String(), nil
+}
+
+// MacGateway is the Mac's own address on the network that holds address: a VM's gateway.
+func MacGateway(address string) (string, error) {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return "", err
+	}
+	vm := net.ParseIP(address)
+	for _, own := range addresses {
+		if network, ok := own.(*net.IPNet); ok && network.IP.To4() != nil && !network.IP.IsLoopback() && network.Contains(vm) {
+			return network.IP.String(), nil
+		}
+	}
+	return "", fmt.Errorf("this Mac has no address on the network of the VM at %s", address)
+}
+
+func (t *ticket) connection() Guest {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.guest
+}
+
+var errNotRunning = errors.New("the ticket's VM does not run")
+
+// StartRunner starts the runner in the ticket's VM, which is shut down once the runner ended.
+func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
+	known := d.ticket(box.Key)
+	known.life.Lock()
+	defer known.life.Unlock()
+	guest := known.connection()
+	if guest == nil {
+		return errNotRunning
+	}
+	if err := guest.StartRunner(ctx, box, start); err != nil {
+		return err
+	}
+	d.watch(known, box, guest, start.Ended)
+	return nil
+}
+
+// watch waits, beside, for the end of the runner that runs in box now, tells it and shuts the VM down.
+func (d *Driver) watch(known *ticket, box sandbox.Sandbox, guest Guest, ended func()) {
+	use := known.nextUse()
+	known.mu.Lock()
+	known.end = nil
+	known.mu.Unlock()
+	go func() {
+		end := d.awaitEnd(box, guest)
+		known.mu.Lock()
+		known.end = &end
+		known.mu.Unlock()
+		d.Log.Printf("ticket VM %s: the runner ended (%s)", vmName(box.Key), end.Status)
+		if ended != nil {
+			ended()
+		}
+		known.life.Lock()
+		defer known.life.Unlock()
+		if known.isUse(use) {
+			d.turnOff(context.Background(), known, vmName(box.Key))
+		}
+	}()
+}
+
+// awaitEnd is how the runner in box ended. A VM that no longer runs ended it; one that runs and does not answer is asked
+// again.
+func (d *Driver) awaitEnd(box sandbox.Sandbox, guest Guest) sandbox.RunnerEnd {
+	ctx := context.Background()
+	for {
+		end, known, err := guest.AwaitRunnerEnd(ctx, box)
+		if err == nil && known {
+			return end
+		}
+		state, stateErr := d.vmState(ctx, vmName(box.Key))
+		if stateErr == nil && state != sandbox.StateRunning {
+			return sandbox.RunnerEnd{Status: "its VM stopped", Output: d.runSaid(vmName(box.Key))}
+		}
+		if err == nil {
+			// The VM's server started again under a live runner and can't know its end: the runner's own socket says it.
+			if state, err := guest.Health(ctx, box); err == nil && state != sandbox.StateRunning {
+				return sandbox.RunnerEnd{Status: "unknown: the VM's server started again while it ran"}
+			}
+		}
+		time.Sleep(d.Poll)
+	}
+}
+
+// RunnerEnd is how box's last runner ended, false while it runs.
+func (d *Driver) RunnerEnd(box sandbox.Sandbox) (sandbox.RunnerEnd, bool) {
+	known := d.ticket(box.Key)
+	known.mu.Lock()
+	defer known.mu.Unlock()
+	if known.end == nil {
+		return sandbox.RunnerEnd{}, false
+	}
+	return *known.end, true
+}
+
+// Deliver writes message to the runner's control socket.
+func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
+	guest := d.ticket(box.Key).connection()
+	if guest == nil {
+		return errNotRunning
+	}
+	return guest.Deliver(ctx, box, message)
+}
+
+// Stop stops the run; the VM shuts down once its runner ended. A VM that does not run has none to stop.
+func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
+	guest := d.ticket(box.Key).connection()
+	if guest == nil {
+		return nil
+	}
+	return guest.Stop(ctx, box)
+}
+
+// Health is missing with no VM, stopped with one that does not run, else what the VM's server says.
+func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State, error) {
+	if err := sandbox.CheckName(box.Key); err != nil {
+		return "", err
+	}
+	state, err := d.vmState(ctx, vmName(box.Key))
+	if err != nil || state != sandbox.StateRunning {
+		return state, err
+	}
+	guest := d.ticket(box.Key).connection()
+	if guest == nil {
+		return sandbox.StateIdle, nil
+	}
+	return guest.Health(ctx, box)
+}
+
+// Remove deletes the ticket's VM with all it holds, and what the Mac keeps of it, the record last: until the VM is gone,
+// the record says it is there.
+func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
+	if err := sandbox.CheckName(box.Key); err != nil {
+		return err
+	}
+	known, name := d.ticket(box.Key), vmName(box.Key)
+	if guest := known.connection(); guest != nil {
+		_ = guest.Deliver(ctx, box, sandbox.ControlMessage{Type: sandbox.ControlCancel})
+	}
+	known.life.Lock()
+	defer known.life.Unlock()
+	d.close(known)
+	d.stopNow(ctx, name)
+	state, err := d.vmState(ctx, name)
+	if err != nil {
+		return err
+	}
+	if state != sandbox.StateMissing {
+		if _, err := d.Run.Run(ctx, nil, d.Tart, "delete", name); err != nil {
+			return fmt.Errorf("the ticket's VM could not be deleted: %w", err)
+		}
+	}
+	for _, path := range []string{d.jobPath(name), d.logPath(name), d.recordPath(name)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// close takes the VM's way out away and forgets its server.
+func (d *Driver) close(known *ticket) {
+	known.mu.Lock()
+	guest, address := known.guest, known.address
+	known.guest, known.address = nil, ""
+	known.mu.Unlock()
+	if guest != nil {
+		guest.Close()
+	}
+	if address != "" {
+		d.Proxy.Forget(address)
+	}
+}
+
+// turnOff shuts the VM down, so its disk is whole for the next run; one that does not within StopWithin is stopped.
+func (d *Driver) turnOff(ctx context.Context, known *ticket, name string) {
+	d.close(known)
+	// The guest goes away under the command: its error says nothing.
+	_, _ = d.Run.Run(ctx, nil, d.Tart, "exec", name, "/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
+	if err := d.await(ctx, d.StopWithin, func() error {
+		state, err := d.vmState(ctx, name)
+		if err == nil && state == sandbox.StateRunning {
+			err = errors.New("it still runs")
+		}
+		return err
+	}); err != nil {
+		d.Log.Printf("ticket VM %s did not shut down within %s and is stopped: %v", name, d.StopWithin, err)
+	}
+	d.stopNow(ctx, name)
+}
+
+func (d *Driver) stopNow(ctx context.Context, name string) {
+	_, _ = d.Run.Run(ctx, nil, d.Tart, "stop", name)
+	_, _ = d.Run.Run(ctx, nil, d.Launchctl, "bootout", d.domain()+"/"+vmLabel+name)
+}
+
+// Recover takes on the tickets' VMs the agent before this one left running: each gets its way out again, as the proxy went
+// with that agent, and is watched while its runner runs. ended is told a runner's end. One with no runner, or that can't
+// be reached, is shut down.
+func (d *Driver) Recover(ctx context.Context, ended func()) error {
+	vms, err := d.vms(ctx)
+	if err != nil {
+		return err
+	}
+	for name, state := range vms {
+		key, ours := strings.CutPrefix(name, NamePrefix)
+		if !ours || state != "running" {
+			continue
+		}
+		box, known := sandbox.Sandbox{Key: key}, d.ticket(key)
+		if err := d.takeOn(ctx, known, box, ended); err != nil {
+			d.Log.Printf("ticket VM %s is shut down: %v", name, err)
+			known.life.Lock()
+			d.turnOff(ctx, known, name)
+			known.life.Unlock()
+		}
+	}
+	return nil
+}
+
+func (d *Driver) takeOn(ctx context.Context, known *ticket, box sandbox.Sandbox, ended func()) error {
+	known.life.Lock()
+	defer known.life.Unlock()
+	name := vmName(box.Key)
+	kept, err := d.kept(name)
+	if err != nil {
+		return fmt.Errorf("what it may reach is not known: %w", err)
+	}
+	if err := d.open(ctx, known, name, kept.Allowlist); err != nil {
+		return err
+	}
+	guest := known.connection()
+	state, err := guest.Health(ctx, box)
+	if err != nil {
+		return err
+	}
+	if state != sandbox.StateRunning {
+		return errors.New("no runner runs in it")
+	}
+	d.watch(known, box, guest, ended)
+	return nil
+}
+
+func (d *Driver) await(ctx context.Context, within time.Duration, done func() error) error {
+	deadline := time.Now().Add(within)
+	for {
+		err := done()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(d.Poll)
+	}
+}
+
+// vmState is missing, stopped or running.
+func (d *Driver) vmState(ctx context.Context, name string) (sandbox.State, error) {
+	vms, err := d.vms(ctx)
+	if err != nil {
+		return "", err
+	}
+	switch state, there := vms[name]; {
+	case !there:
+		return sandbox.StateMissing, nil
+	case state == "running":
+		return sandbox.StateRunning, nil
+	}
+	return sandbox.StateStopped, nil
+}
+
+func (d *Driver) vms(ctx context.Context) (map[string]string, error) {
+	said, err := d.Run.Run(ctx, nil, d.Tart, "list", "--source", "local", "--format", "json")
+	if err != nil {
+		return nil, fmt.Errorf("this Mac's VMs could not be read: %w", err)
+	}
+	var listed []struct{ Name, State string }
+	if err := json.Unmarshal([]byte(strings.TrimSpace(said)), &listed); err != nil {
+		return nil, fmt.Errorf("this Mac's VMs could not be read: tart list answered %.200q: %w", said, err)
+	}
+	vms := make(map[string]string, len(listed))
+	for _, vm := range listed {
+		vms[vm.Name] = vm.State
+	}
+	return vms, nil
+}
+
+func (d *Driver) domain() string                { return "gui/" + strconv.Itoa(d.UID) }
+func (d *Driver) jobPath(name string) string    { return filepath.Join(d.Dir, name+".plist") }
+func (d *Driver) logPath(name string) string    { return filepath.Join(d.Dir, name+".log") }
+func (d *Driver) recordPath(name string) string { return filepath.Join(d.Dir, name+".json") }
+
+// fenceFlags have tart run the VM on softnet's network with everything blocked but the proxy's port on the Mac and the
+// Mac's DHCP: the VM resolves no name, as the proxy does it.
+func (d *Driver) fenceFlags() []string {
+	return []string{"--net-softnet", "--net-softnet-block=out 0.0.0.0/0",
+		"--net-softnet-allow=out proto tcp @host port " + strconv.Itoa(d.ProxyPort) + ",out proto udp @host port 67"}
+}
+
+func (d *Driver) writeJob(name string) error {
+	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Remove(d.logPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	command := append(append([]string{d.Tart, "run", "--no-graphics"}, d.fenceFlags()...), name)
+	path := jobvm.FenceFolder
+	if d.Path != "" {
+		path += ":" + d.Path
+	}
+	return os.WriteFile(d.jobPath(name), []byte(jobvm.LaunchdJob(vmLabel+name, command, map[string]string{"PATH": path}, d.logPath(name), "")), 0o600)
+}
+
+// runSaid is the end of what tart said as it ran VM name.
+func (d *Driver) runSaid(name string) string {
+	return strings.TrimSpace(jobvm.EndOfFile(d.logPath(name), 1500))
+}
+
+func (d *Driver) keep(name string, kept record) error {
+	data, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(d.recordPath(name), data, 0o600)
+}
+
+func (d *Driver) kept(name string) (record, error) {
+	var kept record
+	data, err := os.ReadFile(d.recordPath(name))
+	if err != nil {
+		return kept, err
+	}
+	return kept, json.Unmarshal(data, &kept)
+}

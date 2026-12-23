@@ -77,7 +77,7 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 		}
 	}
 	runner := vm.jobs() + "/runners/" + start.ID
-	job := launchdJob(jobLabel+start.ID, []string{JobStarter, "/bin/sh", runner + "/job.sh"}, jobEnvironment(start.ID, slot), runner+"/log", "Aqua")
+	job := LaunchdJob(jobLabel+start.ID, []string{JobStarter, "/bin/sh", runner + "/job.sh"}, jobEnvironment(start.ID, slot), runner+"/log", "Aqua")
 	within := m.LaunchWithin
 	if within == 0 {
 		within = defaultLaunchWithin
