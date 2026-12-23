@@ -676,6 +676,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
         assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", pr_url: nil) == :awaiting
         assert_received {:"$gen_cast", {:request_refresh, "default", :now}}
+
+        # SY-83: nor does one whose push was refused or failed wait for GitHub.
+        left = [start_head: "sha-old", head: "sha-new", pushed_head: "sha-old", unpushed_commits: 1, pr_url: nil]
+        assert finish_remote_run!("In Progress", left) == :awaiting
+        assert_received {:"$gen_cast", {:request_refresh, "default", :now}}
       end
     end
 
@@ -867,14 +872,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue where it is" <> _note}
     end
 
-    test "a head with commits no remote has is not waited on as CI's" do
+    test "SY-83: a head with commits no remote has waits for nothing on GitHub: the ticket's next run goes at once" do
       :ok = put_pending_ci_failure(approved: false)
       pr_head("sha-merged")
 
       facts = [start_head: "sha-start", head: "sha-merged", took_base: true, unpushed_commits: 1, pushed_head: "sha-start"]
       capture_log(fn -> assert finish_remote_run!("CI Fix", [repos: designed_repos()] ++ facts) == :awaiting end)
 
-      assert {"run.awaiting", %{reason: "The run's head has commits that are not on GitHub"}} = remote_decision()
+      reason = "The run left commits that are not on GitHub, which only the ticket's next run can push"
+      assert {"run.awaiting", %{reason: ^reason, ends_on: "next_run"}} = remote_decision()
+      assert HostRunHold.reason("issue-progress") == nil
     end
   end
 

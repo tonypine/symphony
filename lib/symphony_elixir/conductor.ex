@@ -2245,7 +2245,7 @@ defmodule SymphonyElixir.Conductor do
     context = %{
       record: record,
       events: events,
-      budget: Map.get(facts, :budget) || %{tokens_used: 0, tokens_cap: nil},
+      budget: Map.get(facts, :budget) || %{ticket_tokens: 0},
       default_run_id: default_run_id(plan, facts),
       now: DateTime.utc_now()
     }

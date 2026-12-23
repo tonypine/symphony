@@ -33,7 +33,7 @@ defmodule SymphonyElixir.Conductor.BlocksTest do
     base = %{
       record: TicketState.normalize(ctx.record),
       events: Facts.events(ctx.issue_id),
-      budget: %{tokens_used: 1_750, tokens_cap: 5_000},
+      budget: %{ticket_tokens: 1_750, tokens_limit_per_run: 5_000},
       default_run_id: "run-1",
       now: DateTime.utc_now()
     }
@@ -128,13 +128,13 @@ defmodule SymphonyElixir.Conductor.BlocksTest do
     capture_log(fn -> assert resolve(ctx, [%{type: "compare", expected: %{ref: "missing"}, actual: %{text: "A"}}]) == [] end)
   end
 
-  test "budget: tokens by kind of run, largest first, with the cap when there is one", ctx do
+  test "budget: tokens by kind of run, largest first, and never one run's limit beside the ticket's total (SY-89)", ctx do
     for {id, kind, tokens} <- [{"r1", "implementation", 1_000}, {"r2", "qa", %{total_tokens: 500}}, {"r3", "qa", 250}, {"r4", nil, 0}] do
       payload = %{run_id: id, exit: "normal", tokens: tokens} |> then(&if(kind, do: Map.put(&1, :run_kind, kind), else: &1))
       record!(ctx, "run.ended", payload, run_id: id)
     end
 
-    assert [%{type: "budget", tokens_used: 1_750, tokens_cap: 5_000, parts: parts}] = resolve(ctx, [%{type: "budget"}])
+    assert [%{type: "budget", tokens_used: 1_750, parts: parts} = block] = resolve(ctx, [%{type: "budget"}])
 
     assert parts == [
              %{kind: "implementation", runs: 1, tokens: 1_000},
@@ -142,8 +142,7 @@ defmodule SymphonyElixir.Conductor.BlocksTest do
              %{kind: "other", runs: 1, tokens: 0}
            ]
 
-    assert [block] = resolve(ctx, [%{type: "budget"}], %{budget: %{tokens_used: 1_750, tokens_cap: nil}})
-    refute Map.has_key?(block, :tokens_cap)
+    assert Enum.sort(Map.keys(block)) == [:parts, :tokens_used, :type]
   end
 
   test "budget is dropped when no run has ended", ctx do

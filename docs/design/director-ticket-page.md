@@ -157,7 +157,8 @@ they live (the paused line's rows, the blockers, the checks): **Waiting on you**
 it) · **Retrying** (something broke) · **Blocked by a ticket** · **Paused by a rule** · **Waiting for
 CI** · **Waiting for a build** · **Waiting for a slot** · **Working on step X** · **Done** ·
 **Cancelled**. A ticket paused for several reasons names the first by this order and says "and *n*
-more", which the paused line lists.
+more", which the paused line lists. A ticket that ended reads **Done** or **Cancelled**, whatever it
+still waited on, unless a run works on it.
 
 The forced flag is not a situation: a forced ticket shows its situation and a Forced chip beside it.
 The phase (In Progress, Code Review…) is not the situation either: it is where the ticket is in its

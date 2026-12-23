@@ -119,6 +119,31 @@ defmodule SymphonyElixir.Dispatch.DependsOnTest do
       assert {:error, :dependency_cycle} = RunStore.add_dependency("a", "c", :released)
       assert record("a").depends_on == []
     end
+
+    test "SY-20: a sub-ticket's dependency on a ticket it is under, at any level, is refused; its parent may depend on it" do
+      put!("top", "MT-T", "Todo")
+      put!("epic", "MT-E", "In Progress", "MT-T")
+      put!("leaf", "MT-L", "Todo", "MT-E")
+
+      assert {:error, {:ancestor_dependency, "epic"}} = RunStore.add_dependency("leaf", "epic", :done)
+      assert {:error, {:ancestor_dependency, "top"}} = RunStore.add_dependency("leaf", "top", :released)
+      assert record("leaf").depends_on == []
+      assert :ok = RunStore.add_dependency("epic", "leaf", :done)
+    end
+
+    test "SY-20: a write that puts a ticket under one it depends on removes that dependency and keeps the others" do
+      put!("top", "MT-T", "Todo")
+      put!("epic", "MT-E", "In Progress", "MT-T")
+      put!("other", "MT-O", "Todo")
+      put!("leaf", "MT-L", "Todo")
+      for on <- ["top", "other", "epic", "ghost"], do: :ok = RunStore.add_dependency("leaf", on, :done)
+
+      log = capture_log(fn -> :ok = RunStore.update_ticket_state("leaf", %{parent: %{identifier: "MT-E", title: nil}}) end)
+
+      assert Enum.map(record("leaf").depends_on, & &1.issue_id) == ["other", "ghost"]
+      assert log =~ "issue_id=leaf issue_identifier=MT-L on=MT-T"
+      assert log =~ "issue_id=leaf issue_identifier=MT-L on=MT-E"
+    end
   end
 
   describe "a dependency points upward in the queue" do
@@ -152,10 +177,7 @@ defmodule SymphonyElixir.Dispatch.DependsOnTest do
       assert walk() == ["x", "epic", "s2", "s1", "y"]
 
       before = places()
-      # On its own parent, or a parent on its sub-ticket: a parent always sits above its sub-tickets.
-      assert :ok = RunStore.add_dependency("s2", "epic", :done)
-      # (s1 already depends on s2: keeping s2 on the epic would close a cycle.)
-      assert :ok = RunStore.remove_dependency("s2", "epic")
+      # A parent on its sub-ticket: a parent always sits above its sub-tickets.
       assert :ok = RunStore.add_dependency("epic", "s1", :done)
       # On a ticket out of the queue, or one Symphony holds no record of.
       assert :ok = RunStore.add_dependency("y", "done", :done)

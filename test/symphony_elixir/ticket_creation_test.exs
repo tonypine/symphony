@@ -301,7 +301,10 @@ defmodule SymphonyElixir.TicketCreationTest do
         {Map.put(base, :after, "TP-31"), "TP-31 is not queued among the top-level tickets, where the new ticket goes"},
         {Map.merge(base, %{parent: "TP-30", after: "TP-30"}), "TP-30 is not queued among the sub-tickets of TP-30, where the new ticket goes"},
         {Map.put(base, :before, "TP-32"), "TP-32 is not queued among the top-level tickets, where the new ticket goes"},
-        {Map.merge(base, %{depends_on: ["TP-30"], position: "top"}), "the new ticket depends on TP-30 and must stay below it"}
+        {Map.merge(base, %{depends_on: ["TP-30"], position: "top"}), "the new ticket depends on TP-30 and must stay below it"},
+        # SY-20: a ticket it is under, at any level.
+        {Map.merge(base, %{parent: "TP-31", depends_on: ["TP-30"]}),
+         "the new ticket can't depend on TP-30, which it is a sub-ticket of: TP-30 waits for its sub-tickets to end, so neither could ever end"}
       ]
 
       for {body, message} <- conflicts do

@@ -4216,7 +4216,9 @@ Rules:
   decision also lifts a `handoff_missing` hold on the same ticket, so the ticket resumes with no
   other hold to clear.
 - **Dispatch-loop guard.** Every run dispatched for a ticket is recorded in its ticket-state record
-  with its run kind and the state and PR head it started on. Before the next dispatch, the runs of
+  with its run kind and the state and PR head it started on: the head the branch is on, which is the
+  ticket's last recorded push until the watcher reads a commit that reached the branch after it, and
+  never a head read before that push. The guard reads the next run's head the same way. Before the next dispatch, the runs of
   the same kind since the ticket's last progress are counted against `watchdog.dispatch_loop_runs`
   within `watchdog.dispatch_loop_window_ms` and `watchdog.dispatch_loop_long_runs` within
   `watchdog.dispatch_loop_long_window_ms`. Progress is a state move or a new PR head (a run started on
@@ -4721,8 +4723,12 @@ or with a running build that has no sha, it is released at `Done`).
 
 1. Only the engine's add and remove operations write the field; no read of the tracker, and no other
    write of the record, fills, changes or clears it. Adding the same pair again replaces its kind; a
-   dependency of an issue on itself, or one that closes a cycle, is refused; removing one not
-   stored is fine.
+   dependency of an issue on itself, one that closes a cycle, or one of a sub-issue on an issue it is
+   under (its parent, or any above it) is refused, with the reason: a parent waits for its sub-issues
+   to end, so neither could ever end. The one dependency on a parent there is belongs to a sub-issue
+   the Conductor filed to do after its parent, stored as it is created: the parent's own pull request
+   merging ends it, so it is refused when the parent's plan is a split, which has none. A write that
+   puts an issue under one it depends on removes that dependency. Removing one not stored is fine.
 2. A dependency points upward in the queue: added on an issue that sits lower, it moves the
    depending issue to just below it, where their scopes meet (the depending issue's ancestor and
    the other's that share a parent, or are both top-level), in the same transaction. On an issue
@@ -4736,7 +4742,9 @@ or with a running build that has no sha, it is released at `Done`).
    block report's dependency does:
    "Blocked by MT-1", `waits_on: {ticket: "MT-1"}`, naming the first dependency whose issue is not
    `Done`, else the first `released` one, whose cause says it waits for a Symphony update that
-   includes it.
+   includes it. Its situation says so only while it is true: once every issue it depends on is `Done`
+   (and none is a `released` one) it reads what holds it now, a slot say, before any pass goes by it
+   again; an issue that ended reads its end, whatever it depended on.
 4. Symphony writes its own order as stored dependencies (`done`), never as a tracker blocker link:
    a split's sub-issue that waits `after` siblings depends on each (it is created in `Todo` with
    those dependencies stored in the same transaction as its record); a sub-issue a run files to do
@@ -5563,7 +5571,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
-  comments to answer, no pull request opened) holds nothing: the ticket's phase dispatches that run
+  comments to answer, no pull request opened, commits of the run whose push was refused or failed) holds nothing: the ticket's phase dispatches that run
   at once. A move, restart or
   cancel of the ticket by a person or the Conductor, out of the run's phase while it works or any since, and any phase the
   ticket enters or run a person starts while the run's end waits, MUST end that wait: it neither holds
@@ -6279,7 +6287,8 @@ Scoped Linear tool extension contract:
   non-empty `blocked_by` list of issue identifiers and stores one `done` dependency of the current
   issue on each; it writes no tracker link. Every identifier MUST be looked up among the issues
   Symphony tracks before any dependency is stored; an unknown identifier or the current issue itself
-  MUST fail with an explicit error and store nothing. A final
+  MUST fail with an explicit error and store nothing, and an issue the current one is a sub-issue of
+  MUST be refused with the reason. A final
   verification uses it to wait on its gaps in `Todo`. The read-only reviewer scope MUST NOT
   advertise or execute it.
 - `linear_create_project_update` MUST only post to the current issue's project, resolved

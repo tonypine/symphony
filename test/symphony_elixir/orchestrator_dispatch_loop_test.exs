@@ -140,6 +140,27 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end)
   end
 
+  test "SY-77: a run dispatched before the CI watcher read the last push starts on that push, and the guard counts from it" do
+    :ok = RunStore.clear()
+    # Four runs went by on the old head, the last of which pushed; the watcher still holds the old head.
+    put_observed_head!("sha-old")
+
+    for n <- 1..4 do
+      :ok = put_dispatch(@repo_key, @issue_id, %{kind: :implementation, run_id: "run-#{n}", state: "In Progress", head: "sha-old"})
+    end
+
+    {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "git.pushed", %{run_id: "run-4", branch: "auto/TP-1", head: "sha-new"})
+
+    capture_log(fn ->
+      pid = start_retry(:LoopPushed)
+      state = wait_for_state(pid, &Map.has_key?(&1.running, @issue_id))
+      run_id = state.running[@issue_id].run_id
+
+      assert [%{run_id: ^run_id, head: "sha-new"} | _older] = ticket_dispatches(@issue_id)
+      refute Pauses.paused?({:ticket, @repo_key, @issue_id})
+    end)
+  end
+
   test "a run's start records the model and effort its profile resolved" do
     workflow = Workflow.workflow_file_path()
 

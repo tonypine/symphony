@@ -31,6 +31,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   client is told its push was refused and why: nothing reports a push that did not reach GitHub.
   Each outcome logs one `remote_runs.git_push` line.
 
+  A `git http-backend` that answers 5xx, exits with an error or ends before its answer logs one
+  `git http-backend failed` line with the run, the ticket and what git printed on its standard error
+  (with no credential of a URL): the client is only told the status.
+
   The push check (`push_check` in the repo's WORKFLOW.md) is proved from what Symphony recorded,
   never from a file in the clone: the run's `fast_checks` step, and its `types` step when the spec
   has one, passed (`step.completed`) at the head being pushed.
@@ -83,6 +87,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   @keep_alive "0005\x01"
   @error_max 2_000
   @github_words_max 400
+  # The most of git's standard error one log line holds.
+  @stderr_words_max 2_000
   @backend_config [
     {"http.uploadpack", "true"},
     {"http.receivepack", "true"},
@@ -347,8 +353,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   # `git http-backend` with the request as CGI, reading the body from `stdin` (a file), in an
-  # environment of its own: nothing of Symphony's is passed on.
+  # environment of its own: nothing of Symphony's is passed on. What git prints on its standard error
+  # is kept in a file until it ends, for `log_failure/3`.
   defp run_backend(conn, run, request, answer) do
+    stderr = Path.join(System.tmp_dir!(), "symphony-run-git-stderr-#{System.unique_integer([:positive])}")
+
+    try do
+      run_backend(conn, run, request, answer, stderr)
+    after
+      File.rm(stderr)
+    end
+  end
+
+  defp run_backend(conn, run, request, answer, stderr) do
     environment = backend_environment(conn, run, request)
 
     inherited =
@@ -358,13 +375,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        args: ["-c", ~s(exec "$0" http-backend < "$1"), git_executable(), request.stdin],
+        args: ["-c", ~s(exec "$0" http-backend 2> "$2" < "$1"), git_executable(), request.stdin, stderr],
         env: inherited ++ Enum.map(environment, fn {name, value} -> {to_charlist(name), to_charlist(value)} end)
       ])
 
+    backend = %{port: port, run: run, service: request.service, stderr: stderr}
+
     case read_head(port, "") do
-      {:ok, head} -> answer.(conn, {port, head})
-      {:error, exit_status} -> backend_failed(conn, exit_status)
+      {:ok, {{status, _headers}, _body} = head} ->
+        answer.(conn, {Map.put(backend, :status, status), head})
+
+      {:error, exit_status} ->
+        log_failure(backend, "none", exit_status)
+        send_resp(conn, 502, "git http-backend failed")
     end
   end
 
@@ -424,37 +447,54 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     {status, headers}
   end
 
-  defp stream_response(conn, {port, {{status, headers}, body}}) do
+  defp stream_response(conn, {backend, {{status, headers}, body}}) do
     {:ok, conn} = conn |> put_headers(headers) |> send_chunked(status) |> chunk(body)
-    stream_body(conn, port)
+    stream_body(conn, backend)
   end
 
-  defp stream_body(conn, port) do
+  defp stream_body(conn, %{port: port} = backend) do
     receive do
       {^port, {:data, data}} ->
         {:ok, conn} = chunk(conn, data)
-        stream_body(conn, port)
+        stream_body(conn, backend)
 
-      {^port, {:exit_status, _status}} ->
+      {^port, {:exit_status, exit_status}} ->
+        backend_ended(backend, exit_status)
         conn
     end
   end
 
-  defp collect_body(port, body, keep_alive) do
+  defp collect_body(%{port: port} = backend, body, keep_alive) do
     receive do
-      {^port, {:data, data}} -> collect_body(port, [body, data], keep_alive)
-      {^port, {:exit_status, _status}} -> IO.iodata_to_binary(body)
+      {^port, {:data, data}} ->
+        collect_body(backend, [body, data], keep_alive)
+
+      {^port, {:exit_status, exit_status}} ->
+        backend_ended(backend, exit_status)
+        IO.iodata_to_binary(body)
     after
       TransferLimits.keep_alive_ms() ->
         keep_alive.()
-        collect_body(port, body, keep_alive)
+        collect_body(backend, body, keep_alive)
     end
   end
 
-  defp backend_failed(conn, exit_status) do
-    Logger.error("git http-backend ended before its answer exit_status=#{exit_status}")
-    send_resp(conn, 502, "git http-backend failed")
+  defp backend_ended(%{status: status}, 0) when status < 500, do: :ok
+  defp backend_ended(%{status: status} = backend, exit_status), do: log_failure(backend, status, exit_status)
+
+  # The client is told no more than the status, so git's own words are kept here or nowhere.
+  defp log_failure(%{run: %{run_id: run_id, spec: %{ticket: ticket}}} = backend, status, exit_status) do
+    {:ok, stderr} = with {:error, _unread} <- File.read(backend.stderr), do: {:ok, ""}
+    said = stderr |> String.replace_invalid() |> String.split("\n", trim: true) |> Enum.join("; ")
+    reason = if said == "", do: "git gave no reason", else: said |> without_credentials() |> String.slice(0, @stderr_words_max)
+
+    Logger.error(
+      "git http-backend failed issue_id=#{ticket.issue_id} issue_identifier=#{Map.get(ticket, :identifier)} repo_key=#{ticket.repo_key} " <>
+        "run_id=#{run_id} service=#{backend.service} status=#{status} exit_status=#{exit_status} reason=#{reason}"
+    )
   end
+
+  defp without_credentials(words), do: String.replace(words, ~r{//[^/\s]+@}, "//")
 
   defp put_headers(conn, headers), do: Enum.reduce(headers, conn, fn {name, value}, conn -> put_resp_header(conn, name, value) end)
 
@@ -462,16 +502,16 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # client reading a side band (every git asks for one) gets the answer's head at once and an empty
   # packet every `TransferLimits.keep_alive_ms/0` until the outcome, so the wait never reaches
   # Cloudflare's 100 s; another gets the whole answer at the end.
-  defp finish_push(conn, {port, {{status, headers}, body}}, run, {updates, capabilities}) do
+  defp finish_push(conn, {backend, {{status, headers}, body}}, run, {updates, capabilities}) do
     if side_band?(capabilities) do
       conn = conn |> put_headers(headers) |> send_chunked(status)
       keep_alive = fn -> {:ok, _conn} = chunk(conn, @keep_alive) end
-      response = collect_body(port, body, keep_alive)
+      response = collect_body(backend, body, keep_alive)
       outcome = kept_alive(Task.async(fn -> settle(run, response, updates) end), keep_alive)
       {:ok, conn} = chunk(conn, answer_body(outcome, updates, capabilities))
       conn
     else
-      response = collect_body(port, body, fn -> :ok end)
+      response = collect_body(backend, body, fn -> :ok end)
       run |> settle(response, updates) |> answer_whole(conn, {status, headers}, {updates, capabilities})
     end
   end
@@ -547,7 +587,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # failed, on one line that fits a side band, with no credential of a URL.
   defp github_words(output) do
     said = for line <- String.split(output, "\n"), [_line, words] <- [Regex.run(~r/^(?:remote:| ! \[(?:remote )?rejected\])\s*(\S.*)$/, line)], do: String.trim(words)
-    words = if said == [], do: RepoClone.git_error(output), else: said |> Enum.join("; ") |> String.replace(~r{//[^/\s]+@}, "//")
+    words = if said == [], do: RepoClone.git_error(output), else: said |> Enum.join("; ") |> without_credentials()
     String.slice(words, 0, @github_words_max)
   end
 

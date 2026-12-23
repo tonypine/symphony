@@ -545,8 +545,8 @@ defmodule SymphonyElixir.SelfHeal do
   the ticket belongs to), the `title`, the `description`, the `relation` (`blocks` or `follow_up`)
   and, optionally, the open ticket that already covers it (`existing`, an identifier), the `labels`
   to set, the id of the ticket it is filed under as a sub-ticket (`parent_id`), the dependencies
-  stored with its record (`depends_on`, `{issue_id, kind}` pairs: a sub-ticket to do after its parent
-  waits on it this way, from the start), how its ask is recorded (`ask_opts`) and its
+  stored with its record (`depends_on`, `{issue_id, kind}` pairs), whether it is a sub-ticket to do
+  after its parent, which it then depends on from the start (`after_parent`), how its ask is recorded (`ask_opts`) and its
   `ticket.filed_from` (`filed_from`, `{payload, opts}`).
 
   With `existing`, nothing is created; otherwise the ticket is created in Todo, at `opts[:priority]`
@@ -582,7 +582,7 @@ defmodule SymphonyElixir.SelfHeal do
     attrs =
       Map.merge(
         %{scope: ticket.scope, issue: issue, repo_key: repo_key, title: ticket.title, description: ticket.description, team: :scope},
-        Map.take(ticket, [:labels, :parent_id, :depends_on, :ask_opts, :filed_from])
+        Map.take(ticket, [:labels, :parent_id, :depends_on, :after_parent, :ask_opts, :filed_from])
       )
 
     case fixer(opts).create(attrs, opts) do

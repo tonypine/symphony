@@ -965,6 +965,27 @@ defmodule SymphonyElixir.TicketStateTest do
     end
   end
 
+  describe "branch_head_in/2" do
+    test "the last push holds until the watcher reads a commit the events up to it don't name" do
+      events = [
+        event("run.started", %{run_id: "run-1", head: "h0"}, at: at(1)),
+        event("git.pushed", %{run_id: "run-1", branch: "b", head: "h1"}, at: at(2)),
+        event("run.started", %{run_id: "run-2", head: "h1"}, at: at(3)),
+        event("attempt.pushed", %{head: "h2"}, at: at(4)),
+        event("run.ended", %{run_id: "run-2", exit: "ended normally"}, at: at(5))
+      ]
+
+      # The watcher has not read the last push yet: nothing, the push before it, or the head a run started on.
+      for stale <- [nil, "h0", "h1", "h2"], do: assert(TicketState.branch_head_in(events, stale) == "h2")
+      # A commit pushed by someone else since.
+      assert TicketState.branch_head_in(events, "h3") == "h3"
+      # No push of Symphony's: what the watcher read.
+      assert TicketState.branch_head_in(Enum.take(events, 1), "h0") == "h0"
+      assert TicketState.branch_head_in([], nil) == nil
+      assert Enum.sort(TicketState.branch_head_events()) == ["attempt.pushed", "git.pushed", "run.ended", "run.started"]
+    end
+  end
+
   describe "fix_runs_in/1" do
     test "TP-1518: lists the CI Fix runs oldest first, with whether each ended and whether its end counts" do
       fix = fn run_id, minute, head ->
