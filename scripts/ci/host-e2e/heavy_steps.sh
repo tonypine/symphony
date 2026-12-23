@@ -88,12 +88,13 @@ kept_sandbox_holds_no_place() {
   log "stage passed: a stopped run's sandbox is kept"
 
   # A third ticket: the host takes two, one is still running, and the other place is free, though its sandbox is there.
+  # Its tests wait for no turn (a heavy step that did not wait records no event), so what says it runs is their result.
   third="$(file_ticket "Run the greeting's tests on the place a stop gave back.")"
   printf '%s' "$third" >"$work/third-ticket"
   ticket="$third"
   stage "a third ticket starts on the host beside the kept sandbox" \
     "([.. | objects | select(.type? == \"run.dispatched\" and .payload.host_id? == \"$host\")] | length >= 1)
-      and ([.. | objects | select(.type? == \"heavy_step.started\" and .payload.name? == \"tests\")] | length >= 1)"
+      and ([.. | objects | select(.type? == \"tests.ran\" and .payload.passed? == 1)] | length >= 1)"
   sandbox_on_disk "$kept" && host_lists_sandbox "$kept" \
     || heavy_steps_failed "the kept sandbox was gone when the third ticket started: its place was not shown free with the sandbox there"
   started="$(sandbox_of "$third")"
