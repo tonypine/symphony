@@ -76,7 +76,8 @@ defmodule SymphonyElixirWeb.ProvidersStateTest do
 
   test "with no run having reported, the state lists the windows last read, and asking for it starts no read" do
     test = self()
-    Application.put_env(:symphony_elixir, :provider_usage_reader, fn provider -> send(test, {:read, provider}) && {:error, :timeout} end)
+    failing = fn provider -> send(test, {:read, provider}) && {:error, :timeout} end
+    Application.put_env(:symphony_elixir, :provider_usage_reader, failing)
     on_exit(fn -> Application.delete_env(:symphony_elixir, :provider_usage_reader) end)
     last_read(%{"anthropic" => %{"seven_day" => %{status: "allowed", utilization: 0.61, resets_at: ~U[2026-12-07 16:00:00Z]}}})
 
