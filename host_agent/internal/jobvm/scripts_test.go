@@ -185,3 +185,14 @@ func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
 		t.Errorf("the configuration is still there: %v", err)
 	}
 }
+
+// Two jobs of one VM that install the same tool at the same time each have a folder of their own for it, kept on the
+// cache disk for the slot's next job, in the job VM after this one too.
+func TestEachSlotInstallsItsToolsInItsOwnFolderOfTheCacheDisk(t *testing.T) {
+	one, two, later := jobEnvironment("rnr_1", 1), jobEnvironment("rnr_2", 2), jobEnvironment("rnr_3", 1)
+	for _, tools := range []string{"MISE_DATA_DIR", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY", "SYMPHONY_CI_WORK"} {
+		if !strings.HasPrefix(one[tools], CacheVolume+"/") || one[tools] == two[tools] || one[tools] != later[tools] {
+			t.Fatalf("%s: slot 1 %q, then %q; slot 2 %q", tools, one[tools], later[tools], two[tools])
+		}
+	}
+}

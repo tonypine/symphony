@@ -121,15 +121,18 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 const jobMark = "SYMPHONY_JOB"
 
 // jobEnvironment is what runner id's job runs with in slot: the desktop user's, its marks, and its slot's places on the
-// cache disk.
+// cache disk. The tools a job installs, GitHub's set-up actions' and mise's, are a slot's own: two jobs that install one at
+// the same time in one folder find each other's half unpacked, which jobs on GitHub's runners never do.
 func jobEnvironment(id string, slot int) map[string]string {
+	ofSlot := func(folder string) string { return CacheVolume + "/" + folder + "-slot-" + strconv.Itoa(slot) }
 	return map[string]string{
 		jobMark: id, "HOME": "/Users/" + DesktopUser, "USER": DesktopUser, "LOGNAME": DesktopUser, "SHELL": "/bin/zsh", "LANG": "en_US.UTF-8",
 		"PATH":                 "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		"SYMPHONY_RUNNER_SLOT": strconv.Itoa(slot),
 		"SYMPHONY_CI_CACHE":    CacheVolume + "/ci-cache",
-		"SYMPHONY_CI_WORK":     CacheVolume + "/work-slot-" + strconv.Itoa(slot),
-		"RUNNER_TOOL_CACHE":    CacheVolume + "/tools", "AGENT_TOOLSDIRECTORY": CacheVolume + "/tools",
+		"SYMPHONY_CI_WORK":     ofSlot("work"),
+		"RUNNER_TOOL_CACHE":    ofSlot("tools"), "AGENT_TOOLSDIRECTORY": ofSlot("tools"),
+		"MISE_DATA_DIR": ofSlot("mise"),
 	}
 }
 
