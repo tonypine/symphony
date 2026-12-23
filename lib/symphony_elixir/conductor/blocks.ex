@@ -12,8 +12,8 @@ defmodule SymphonyElixir.Conductor.Blocks do
       `blocked` or `skipped`, the step's one word (`SymphonyElixir.TicketEvents.StepWord`: a QA check
       is drawn with what it judged), `duration_ms`, `returns_to`; the newest 8);
     * `evidence`: `items` (`event_id`, `artifact_id`, `caption`; 1 to 4);
-    * `budget`: `tokens_used`, `tokens_cap` (left out when no cap is set), `parts` (`kind`, `runs`,
-      `tokens` by run kind, largest first, at most 5);
+    * `budget`: `tokens_used` (all the ticket's runs'; the limit is one run's, so it is not here),
+      `parts` (`kind`, `runs`, `tokens` by run kind, largest first, at most 5);
     * `path`: `stops` (`phase`, `state` of `done`, `failed`, `current` or `upcoming`, `times`,
       `run_number`), `loops`, `elapsed_ms`. Each phase is one stop, in the order of its last visit,
       and its `state` is how that visit ended: a review's or QA's newest verdict since it opened
@@ -195,7 +195,7 @@ defmodule SymphonyElixir.Conductor.Blocks do
     if parts == [] do
       {:error, "no run has ended"}
     else
-      {:ok, put_present(%{type: "budget", tokens_used: budget.tokens_used, parts: parts}, :tokens_cap, budget.tokens_cap)}
+      {:ok, %{type: "budget", tokens_used: budget.ticket_tokens, parts: parts}}
     end
   end
 

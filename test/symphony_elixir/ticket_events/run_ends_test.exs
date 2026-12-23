@@ -90,7 +90,7 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
       events = TicketEvents.query(@issue_id, limit: :all)
       record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-1648"}
       facts_opts = [events: events, token_cap: 50_000_000, diff_stat: fn _record -> [] end]
-      assert %{budget: %{tokens_used: 24_300_040}} = Facts.build(record, nil, facts_opts)
+      assert %{budget: %{ticket_tokens: 24_300_040}} = Facts.build(record, nil, facts_opts)
 
       phase_names = %{code_review: "Code Review", qa: "QA", ci_fix: "CI Fix"}
       facts = %{now: minutes(30), terminal_states: ["Done"], token_cap: 50_000_000, phase_names: phase_names}

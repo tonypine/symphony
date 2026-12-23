@@ -1303,7 +1303,7 @@ At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is th
 | `failed_runs` | At `after_run_failed` only: the runs that failed in a row up to the last one (the newest 5), oldest first: `event_id`, `run_id`, `kind`, `ended_at`, `exit`, `duration_ms`, the `error` its host or runner gave, and `failed_setup_step` (`event_id`, `step`, `error`, `host_id`) when it failed before its agent started. |
 | `qa_passes` | At `after_qa_blocked` only: every QA verdict (the newest 10), oldest first: `event_id`, `run_id`, `outcome`, `head`, `reason`, `on_ci` (a block on CI), and `blocked_steps`, the steps of its pass that ended blocked (a stepped pass's `step_id`, `title` and `result`: `status`, `expected`, `actual`; the verdict's own `step` and `details`), at most 4. |
 | `conductor` | The Conductor's earlier updates, instructions and steers on the ticket (the newest 10): `type` (`update`, `instructions`, `steer`), `junction`, `at`, `text`, and an instruction's `route` (`rerun`, `rework`, `ticket`) or a steer's `when` and `trigger`. |
-| `budget` | `tokens_used` (every run's, the Conductor's among them), `tokens_cap` (`execution.limits.tokens_per_issue`), `qa_passes` and `rework_runs`. |
+| `budget` | `ticket_tokens` (the ticket's total: every run's, the Conductor's among them; nothing limits it), `last_run_tokens` (the last run's own, null when unknown) and `tokens_limit_per_run` (`execution.limits.tokens_per_issue`, which stops a run whose own tokens reach it; null without one), `qa_passes` and `rework_runs`. |
 | `filings` | The Conductor's `ticket` route on this ticket: `relations` (the relations it takes here: `before` and `after` on a groomed ticket, `blocks` and `follow_up` on any other), `open`, `closed` (why not, or null), `filed` (each ticket it filed or linked: `identifier`, `relation`, `repo`, `title`, `existing`, `event_id`), `left` (filings that remain) and `repos` (the repo keys a ticket may be filed in). |
 
 A watch turn (`during_run`) reads the same document plus `live`: the run's `run_id`, `kind`, `model`,
@@ -1319,7 +1319,7 @@ records, as `blocks` (absent when none), in this order, each a map with a `type`
 | --- | --- |
 | `steps` | `run_id`, `run_kind`, `steps`: `step_id`, `title`, `outcome` (`passed`, `failed`, `blocked`, `skipped`: the step's one word, so a QA check that judged `fail` or `blocked` reads `failed` or `blocked`), `duration_ms`, `returns_to` (the newest 8). |
 | `evidence` | `items`: `event_id`, `artifact_id` (the screenshot artifact of the event, as its timeline entry loads it), `caption` (1 to 4). |
-| `budget` | `tokens_used`, `tokens_cap` (absent without a cap), `parts`: `kind`, `runs`, `tokens` by run kind, largest first (5). |
+| `budget` | `tokens_used` (the ticket's total; an update recorded before 2026-12-23 may carry a `tokens_cap`), `parts`: `kind`, `runs`, `tokens` by run kind, largest first (5). |
 | `path` | `stops`: `phase`, `state` (`done`, `failed`, `current`, `upcoming`), `times`, `run_number`; `loops` (entries of Rework); `elapsed_ms`. |
 | `attempts` | `run_id`, `step_id`, `title`, `tries`: `at`, `outcome`, `duration_ms`, `line` (the newest 5); `same_line`. |
 | `compare` | `expected`, `actual`: `{text}` or `{event_id, artifact_id}`. |

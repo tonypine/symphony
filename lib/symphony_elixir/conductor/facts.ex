@@ -1312,14 +1312,17 @@ defmodule SymphonyElixir.Conductor.Facts do
     end)
   end
 
-  # Budget.
+  # Budget. The limit is one run's (`Orchestrator` stops a run when its own tokens reach it), so it
+  # stands beside the last run's tokens; the ticket has no limit, only a total.
 
   defp budget(record, events, opts) do
+    last_run = last_run(events)
     started = Enum.filter(events, &(&1.type == "run.started"))
 
     %{
-      tokens_used: events |> Enum.filter(&(&1.type == "run.ended")) |> Enum.map(&(&1 |> payload(:tokens) |> tokens() || 0)) |> Enum.sum(),
-      tokens_cap: Keyword.get_lazy(opts, :token_cap, fn -> token_cap(record.repo_key) end),
+      ticket_tokens: events |> Enum.filter(&(&1.type == "run.ended")) |> Enum.map(&(&1 |> payload(:tokens) |> tokens() || 0)) |> Enum.sum(),
+      last_run_tokens: last_run && tokens(payload(last_run, :tokens)),
+      tokens_limit_per_run: Keyword.get_lazy(opts, :token_cap, fn -> token_cap(record.repo_key) end),
       qa_passes: Enum.count(started, &(payload(&1, :run_kind) == "qa")),
       rework_runs: Enum.count(started, &(payload(&1, :run_kind) == "rework"))
     }

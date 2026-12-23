@@ -1130,7 +1130,7 @@ defmodule SymphonyElixir.ConductorTest do
 
     facts = Facts.build(ctx.record, "after_coding")
     assert facts.last_run.files_changed == [%{path: "b.txt", added: 1, removed: 0}]
-    assert facts.budget.tokens_cap == Config.settings_for_repo!("default").execution.max_tokens_per_issue
+    assert facts.budget.tokens_limit_per_run == Config.settings_for_repo!("default").execution.max_tokens_per_issue
   end
 
   test "plan_after_run/3 reads the Conductor's settings, off by default", ctx do
@@ -1854,7 +1854,7 @@ defmodule SymphonyElixir.ConductorTest do
       record!(ctx.issue_id, "run.started", %{run_id: "run-last", run_kind: "implementation"}, run_id: "run-last")
       record!(ctx.issue_id, "step.completed", %{step_id: "tests", title: "Tests", mode: "machine", outcome: "passed"}, run_id: "run-last")
       reply = {:ok, [answer(%{"update" => "Green.", "blocks" => [%{"type" => "steps"}]})], 5}
-      facts = %{last_run: %{run_id: "run-last"}, budget: %{tokens_used: 0, tokens_cap: nil}}
+      facts = %{last_run: %{run_id: "run-last"}, budget: %{ticket_tokens: 0}}
 
       assert Conductor.run(plan(ctx), ctx.issue, turn: turn(reply), facts: facts) == :ok
       assert [%{payload: %{blocks: [%{type: "steps", run_id: "run-last", run_kind: "implementation"}]}}] = events(ctx.issue_id, "conductor.update")
