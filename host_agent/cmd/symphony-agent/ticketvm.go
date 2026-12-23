@@ -13,9 +13,12 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/guest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/vmuser"
 )
@@ -56,6 +59,23 @@ func serveTicketVM(args []string) error {
 			Filling: filepath.Join(state, "filling"), Log: logger},
 		AsUser: vmuser.AsUserInSession(agent, uid, gid, account.HomeDir), Log: logger,
 	}
+	// What the program itself fetches (an adapter) leaves the VM as the user's programs do.
+	for _, variable := range driver.WayOut() {
+		name, value, _ := strings.Cut(variable, "=")
+		if err := os.Setenv(name, value); err != nil {
+			return err
+		}
+	}
+	screen := macuser.New(nil, &desktop.Jobs{Lock: &desktop.Lock{Path: desktop.DefaultLockPath, Holder: "symphony-agent"}}, agent, logger)
+	if err := screen.Desktop.Lock.Ensure(); err != nil {
+		return fmt.Errorf("the desktop lock file: %w", err)
+	}
+	screen.StateRoot = filepath.Join(state, "screen", "sandboxes")
+	if err := os.MkdirAll(screen.StateRoot, 0o700); err != nil {
+		return err
+	}
+	screen.UseOneAccount(macuser.OneAccount{Environment: driver.WayOut(), RunnerMark: vmuser.RunnerMark, FillRuntimes: driver.FillRuntimes})
+	driver.Desktop = screen.VMDesktopHandler
 	if err := os.Remove(*socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

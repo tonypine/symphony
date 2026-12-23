@@ -61,21 +61,12 @@ var registries = map[string][]string{
 	"go":     {"proxy.golang.org", "sum.golang.org"},
 }
 
-// downloads are the hosts a runtime itself is installed from beside Base's, by its name: each serves files, and takes none.
-var downloads = map[string][]string{
-	"node":   {"nodejs.org"},
-	"elixir": {"builds.hex.pm"},
-	"erlang": {"builds.hex.pm"},
-	"go":     {"go.dev", "dl.google.com"},
-}
-
-// RuntimeDownloads are the hosts runtimes are installed from beside Base's: mise's own version lists first.
-func RuntimeDownloads(runtimes []string) []string {
-	hosts := []string{"mise-versions.jdx.dev"}
-	for _, runtime := range runtimes {
-		hosts = append(hosts, downloads[strings.TrimPrefix(runtime, "core:")]...)
-	}
-	return hosts
+// VMDownloads are what a ticket's VM reaches beside its run's allowlist, as its own program installs there what a host's
+// agent installs outside a sandbox: mise's version lists, the sites the core runtimes come from beside Base's and the
+// registry of the UI adapters. Each serves files anyone may read.
+var VMDownloads = []string{
+	"mise-versions.jdx.dev", "nodejs.org", "builds.hex.pm", "go.dev", "dl.google.com",
+	"ghcr.io", "pkg-containers.githubusercontent.com",
 }
 
 // Allowlist is a run's allowlist: Base, the Symphony host the run reports to (apiURL's host and

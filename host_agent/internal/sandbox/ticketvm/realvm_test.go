@@ -31,11 +31,49 @@ echo "around the proxy $(code --noproxy '*' https://1.1.1.1)"
 echo "the Mac $(code --noproxy '*' "http://$MAC:$OTHER_PORT")"
 echo "node $(MISE_NODE_VERSION=22.12.0 mise exec node@22.12.0 -- node --version 2>&1 | tail -1)"
 [ -z "$WAITS" ] || for i in $(seq 600); do [ -e ~/go-on ] && break; [ "$i" = 40 ] && touch ~/go-on; sleep 0.5; done
+[ -z "$SCREEN" ] || "$(dirname "$0")/screen.sh" "$(dirname "$5")/desktop.sock"
 echo done; exit 4
 `
 
+// screen makes an app and its end-to-end test, has the test run on the desktop, drives the app in a QA session, and checks
+// that a server the run left going is still there once the pass ended.
+const screen = `#!/bin/bash
+set -e
+mkdir -p ~/greeter/App ~/greeter/Tests && cd ~/greeter
+cat > project.yml <<'YML'
+name: Greeter
+options: {bundleIdPrefix: test.symphony, deploymentTarget: {macOS: "15.0"}}
+settings: {CODE_SIGN_IDENTITY: "-", GENERATE_INFOPLIST_FILE: YES, SWIFT_VERSION: "5"}
+targets:
+  Greeter: {type: application, platform: macOS, sources: [App]}
+  GreeterTests: {type: bundle.ui-testing, platform: macOS, sources: [Tests], dependencies: [{target: Greeter}]}
+schemes:
+  Greeter: {build: {targets: {Greeter: all, GreeterTests: [test]}}, test: {targets: [GreeterTests]}}
+YML
+cat > App/App.swift <<'SWIFT'
+import SwiftUI
+@main struct Greeter: App { var body: some Scene { WindowGroup { Text("Good morning").frame(width: 600, height: 400) } } }
+SWIFT
+cat > Tests/Tests.swift <<'SWIFT'
+import XCTest
+final class GreeterTests: XCTestCase {
+  func testItGreets() { let app = XCUIApplication(); app.launch(); XCTAssertTrue(app.staticTexts["Good morning"].waitForExistence(timeout: 20)) }
+}
+SWIFT
+xcodegen generate >/dev/null
+cp /opt/homebrew/bin/jq ~/server; mkfifo ~/hold; (exec 3<>~/hold; exec ~/server . <&3 >/dev/null 2>&1) & server=$!
+curl -sS --unix-socket "$1" -H 'content-type: application/json' http://vm/run/desktop \
+  -d "{\"argv\":[\"xcodebuild\",\"test\",\"-project\",\"Greeter.xcodeproj\",\"-scheme\",\"Greeter\"],\"cwd\":\"$PWD\",\"timeout\":400}" > ~/result
+echo "end-to-end $(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r["output"][-1500:] if r["status"] else "")' ~/result)"
+app=$(ls -d ~/.symphony-desktop/DerivedData/Build/Products/Debug/Greeter.app)
+python3 -I "$(dirname "$0")/ui_session.py" --socket "$1" --tree "$ADAPTER_TREE" --bundle-id test.symphony.Greeter --app-path "$app" --pass qa-1 --picture ~/look.png 2>&1
+kill -0 $server && echo "the run's server still runs"
+kill $server
+`
+
 // TestATicketsRunsInARealVM walks a ticket through real VMs on this Mac: SYMPHONY_TICKET_VM_COPY names the VM to clone and
-// SYMPHONY_TICKET_VM_AGENT a build of the agent. CI has no Mac that can run a VM inside its own, so it is run by hand.
+// SYMPHONY_TICKET_VM_AGENT a build of the agent; SYMPHONY_TICKET_VM_ADAPTER, the tree of a published macOS adapter, has it walk
+// the screen too. CI has no Mac that can run a VM inside its own, so it is run by hand.
 func TestATicketsRunsInARealVM(t *testing.T) {
 	copied, agent := os.Getenv("SYMPHONY_TICKET_VM_COPY"), os.Getenv("SYMPHONY_TICKET_VM_AGENT")
 	if copied == "" || agent == "" {
@@ -45,8 +83,14 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	script, err := os.ReadFile("../../../../scripts/ci/host-e2e/ui_session.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, adapter := string(script), os.Getenv("SYMPHONY_TICKET_VM_ADAPTER")
 	dir, releases := t.TempDir(), t.TempDir()
-	for path, text := range map[string]string{tree + "/bin/symphony_runner": runner, "claude-code-2.1.0/bin/claude": "#!/bin/sh\n"} {
+	for path, text := range map[string]string{tree + "/bin/symphony_runner": runner, tree + "/bin/screen.sh": screen, tree + "/bin/ui_session.py": session,
+		"claude-code-2.1.0/bin/claude": "#!/bin/sh\n"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(releases, path)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +140,8 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 		}
 		ended := make(chan struct{})
 		if err := d.StartRunner(ctx, box, sandbox.RunStart{Spec: []byte("the-spec"), RunnerTree: tree, ClaudeCodeVersion: "2.1.0",
-			Env:   map[string]string{"RUN": run, "WAITS": waits, "MAC": gateway, "OTHER_PORT": otherPort, "TOKEN": "a-secret-token"},
+			Env: map[string]string{"RUN": run, "WAITS": waits, "MAC": gateway, "OTHER_PORT": otherPort, "SCREEN": screenOf(run, adapter), "ADAPTER_TREE": adapter,
+				"TOKEN": "a-secret-token"},
 			Ended: func() { close(ended) }}); err != nil {
 			t.Fatal(err)
 		}
@@ -111,6 +156,13 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 				t.Errorf("no %q", said)
 			}
 		}
+		if run == "first" && adapter != "" {
+			for _, said := range []string{"end-to-end 0", "picture: ", `end: {"checked": true, "closed": true}`, "the run's server still runs"} {
+				if !strings.Contains(end.Output, said) {
+					t.Errorf("no %q", said)
+				}
+			}
+		}
 		if end.Status != "exit status 4" {
 			t.Errorf("ended %q", end.Status)
 		}
@@ -123,7 +175,7 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 	within := func(ended chan struct{}) {
 		select {
 		case <-ended:
-		case <-time.After(2 * time.Minute):
+		case <-time.After(5 * time.Minute):
 			t.Fatal("the run's end was not told")
 		}
 	}
@@ -140,4 +192,12 @@ func TestATicketsRunsInARealVM(t *testing.T) {
 	}
 	within(told)
 	check("second", "of first")
+}
+
+// screenOf says whether run walks the screen too: the first, when the macOS adapter's tree is given.
+func screenOf(run, adapter string) string {
+	if run != "first" {
+		return ""
+	}
+	return adapter
 }

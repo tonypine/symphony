@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,18 +48,34 @@ func (d *Driver) adapterEnvironment(home, evidence string, tools ...string) []st
 }
 
 // nodeBin is the bin folder of the newest Node in mise's shared installs, and its major; "" when
-// the host has none.
+// the host has none. Versions are compared whole: a run's own Node may be an older one of the same major, which an
+// adapter may not start on, and a folder named for a major alone may lead to that one.
 func (d *Driver) nodeBin() (string, int) {
 	installs, _ := filepath.Glob(filepath.Join(d.MiseShared, "installs", "node", "*", "bin", "node"))
-	best, bestMajor := "", 0
+	best, newest := "", []int(nil)
 	for _, node := range installs {
-		version := filepath.Base(filepath.Dir(filepath.Dir(node)))
-		major, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(version, "v"), ".", 2)[0])
-		if err == nil && major > bestMajor {
-			best, bestMajor = filepath.Dir(node), major
+		version := nodeVersion(filepath.Base(filepath.Dir(filepath.Dir(node))))
+		if slices.Compare(version, newest) > 0 {
+			best, newest = filepath.Dir(node), version
 		}
 	}
-	return best, bestMajor
+	if best == "" {
+		return "", 0
+	}
+	return best, newest[0]
+}
+
+// nodeVersion is name's numbers ("22.12.0"), nil when it is no version.
+func nodeVersion(name string) []int {
+	var version []int
+	for _, part := range strings.Split(strings.TrimPrefix(name, "v"), ".") {
+		number, err := strconv.Atoi(part)
+		if err != nil {
+			return nil
+		}
+		version = append(version, number)
+	}
+	return version
 }
 
 // desktopLauncher runs one ticket's adapters as desktop sessions.
@@ -97,7 +114,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
 		Turn:    manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: l.ticket},
-		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket)))),
+		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(d.owner(l.ticket), resolve(d.home(l.ticket)))),
 		Stderr:  stderr,
 	})
 	if err != nil {
@@ -133,7 +150,7 @@ func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account
 // for a website or an Android app.
 func (d *Driver) evidenceUsers(ctx context.Context, ticket string) ([]int, error) {
 	var users []int
-	for _, name := range []string{d.desktopUserName(), userName(ticket)} {
+	for _, name := range []string{d.desktopUserName(), d.owner(ticket)} {
 		user, found, err := d.lookup(ctx, name)
 		if err != nil {
 			return nil, err

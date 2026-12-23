@@ -169,7 +169,9 @@ func TestARunnerThatDoesNotListenYetRunsAndIsStopped(t *testing.T) {
 
 func TestTheRunnerAsksForTheDesktopOnTheSocketBesideItsControlSocket(t *testing.T) {
 	d := newVM(t, "")
-	d.Desktop = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "asked "+r.URL.Path) })
+	d.Desktop = func(ticket string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, ticket+" asked "+r.URL.Path) })
+	}
 	for range 2 {
 		if _, err := d.Create(ctx, specOf()); err != nil {
 			t.Fatal(err)
@@ -183,7 +185,7 @@ func TestTheRunnerAsksForTheDesktopOnTheSocketBesideItsControlSocket(t *testing.
 		t.Fatal(err)
 	}
 	defer answer.Body.Close()
-	if said, _ := io.ReadAll(answer.Body); string(said) != "asked /run/desktop" {
+	if said, _ := io.ReadAll(answer.Body); string(said) != "greet-1 asked /run/desktop" {
 		t.Fatalf("said %q", said)
 	}
 }

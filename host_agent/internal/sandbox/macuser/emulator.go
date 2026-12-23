@@ -184,7 +184,7 @@ func (d *Driver) releaseAndroid(ticket string) error {
 func (d *Driver) stopEmulator(ticket string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
-	user, found, err := d.lookup(ctx, userName(ticket))
+	user, found, err := d.lookup(ctx, d.owner(ticket))
 	if err != nil {
 		return uisession.NotChecked{Why: err.Error()}
 	}
@@ -203,7 +203,7 @@ func (d *Driver) SweepAndroidMarks(ctx context.Context) {
 	for _, mark := range marks {
 		ticket := filepath.Base(filepath.Dir(mark))
 		if d.androidSessions[ticket] > 0 {
-			if _, found, err := d.lookup(ctx, userName(ticket)); err != nil || found {
+			if _, found, err := d.lookup(ctx, d.owner(ticket)); err != nil || found {
 				continue
 			}
 		}
@@ -219,7 +219,7 @@ func (l sessionLauncher) launchAsSandboxUser(ctx context.Context, folder string,
 	d := l.driver
 	lookupCtx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	user, found, err := d.lookup(lookupCtx, userName(l.ticket))
+	user, found, err := d.lookup(lookupCtx, d.owner(l.ticket))
 	if err != nil {
 		return nil, err
 	}

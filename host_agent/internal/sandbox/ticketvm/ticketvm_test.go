@@ -330,8 +330,8 @@ func TestATicketsVMReachesItsRunsAllowlistThroughTheProxyAndNothingElse(t *testi
 	eventually(t, "nothing is let through", func() bool { return !allows("two.example.com") })
 }
 
-// A new VM's runtimes come from anywhere, as nothing of the ticket's ran in it; once a runner did, only from the runtimes'
-// own hosts. A run never has either.
+// A new VM's runtimes come from anywhere, as nothing of the ticket's ran in it; once a runner did, only from the known
+// sites. A run never reaches anywhere.
 func TestAVMIsOpenToInstallRuntimesOnlyWhileNothingOfTheTicketsRanInIt(t *testing.T) {
 	m := newMac(t)
 	d := m.agent(t.TempDir())
@@ -348,7 +348,7 @@ func TestAVMIsOpenToInstallRuntimesOnlyWhileNothingOfTheTicketsRanInIt(t *testin
 		if anywhere != open || !node {
 			t.Fatalf("run %d is readied with any host %t, Node's %t", run, anywhere, node)
 		}
-		if allows("anywhere.example") || allows("nodejs.org") || !allows("example.com") {
+		if allows("anywhere.example") || !allows("example.com") {
 			t.Fatalf("run %d has more than its allowlist", run)
 		}
 		if err := d.StartRunner(ctx, box, started(nil)); err != nil {

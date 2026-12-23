@@ -31,6 +31,10 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 )
 
+// RunnerMark is in the environment of the runner and of all it starts, which tells them from what a UI session left on the
+// desktop of the same user.
+const RunnerMark = "SYMPHONY_RUNNER_PROCESS=1"
+
 const (
 	searchPath     = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 	controlTimeout = 10 * time.Second
@@ -57,8 +61,8 @@ type Driver struct {
 	Mise     string
 	// AsUser starts the command that follows as User in its desktop session.
 	AsUser []string
-	// Desktop answers what the runner asks of the desktop; nil answers nothing.
-	Desktop http.Handler
+	// Desktop is what the runner of a ticket asks of the desktop; nil answers nothing.
+	Desktop func(ticket string) http.Handler
 	Log     *log.Logger
 
 	mu      sync.Mutex
@@ -75,10 +79,8 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err := sandbox.CheckName(box.Key); err != nil {
 		return sandbox.Sandbox{}, err
 	}
-	if runtimes := spec.Manifest.Toolchain.Runtimes; len(runtimes) > 0 {
-		if err := d.Runtimes.Fill(ctx, installer{driver: d}, runtimes); err != nil {
-			return box, err
-		}
+	if err := d.FillRuntimes(ctx, spec.Manifest.Toolchain.Runtimes); err != nil {
+		return box, err
 	}
 	if err := os.MkdirAll(d.State, 0o700); err != nil {
 		return box, err
@@ -89,10 +91,25 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err := os.Lchown(d.Control, d.UID, d.GID); err != nil {
 		return box, err
 	}
-	return box, d.serveDesktop()
+	for _, folder := range []string{d.Home, filepath.Join(d.Home, ".tmp")} {
+		if err := os.Mkdir(folder, 0o700); err == nil {
+			err = os.Lchown(folder, d.UID, d.GID)
+		} else if !errors.Is(err, os.ErrExist) {
+			return box, err
+		}
+	}
+	return box, d.serveDesktop(box.Key)
 }
 
-func (d *Driver) serveDesktop() error {
+// FillRuntimes installs in the VM those of runtimes (tool -> version) it has not.
+func (d *Driver) FillRuntimes(ctx context.Context, runtimes map[string]string) error {
+	if len(runtimes) == 0 {
+		return nil
+	}
+	return d.Runtimes.Fill(ctx, installer{driver: d}, runtimes)
+}
+
+func (d *Driver) serveDesktop(ticket string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.Desktop == nil || d.agent != nil {
@@ -110,7 +127,7 @@ func (d *Driver) serveDesktop() error {
 		listener.Close()
 		return err
 	}
-	d.agent = &http.Server{Handler: d.Desktop, ReadHeaderTimeout: controlTimeout}
+	d.agent = &http.Server{Handler: d.Desktop(ticket), ReadHeaderTimeout: controlTimeout}
 	go func(server *http.Server) { _ = server.Serve(listener) }(d.agent)
 	return nil
 }
@@ -165,7 +182,7 @@ func (d *Driver) StartRunner(_ context.Context, _ sandbox.Sandbox, start sandbox
 		filepath.Join(runnerBin, "symphony_runner"), "start", "--spec", spec, "--control", filepath.Join(d.Control, controlSocket))
 	env := append(d.userEnv(runnerBin+":"+claudeBin+":"+searchPath),
 		// The version is Symphony's pin: Claude Code's own updater stays off.
-		"DISABLE_AUTOUPDATER=1")
+		"DISABLE_AUTOUPDATER=1", RunnerMark)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
 	}
@@ -199,8 +216,12 @@ func (d *Driver) StartRunner(_ context.Context, _ sandbox.Sandbox, start sandbox
 
 // userEnv is the environment of what runs as User: the proxy for what leaves the VM, the loopback straight.
 func (d *Driver) userEnv(path string) []string {
-	env := append([]string{"HOME=" + d.Home, "USER=" + d.User, "LOGNAME=" + d.User, "SHELL=/bin/sh", "PATH=" + path, "LANG=en_US.UTF-8"}, d.proxyEnv()...)
-	return append(env, "HEX_CACERTS_PATH="+d.CABundle, "SSL_CERT_FILE="+d.CABundle, "NODE_EXTRA_CA_CERTS="+d.CABundle, "GIT_SSL_CAINFO="+d.CABundle)
+	return append([]string{"HOME=" + d.Home, "USER=" + d.User, "LOGNAME=" + d.User, "SHELL=/bin/sh", "PATH=" + path, "LANG=en_US.UTF-8"}, d.WayOut()...)
+}
+
+// WayOut is the environment that leads a program out of the VM: the proxy and the roots.
+func (d *Driver) WayOut() []string {
+	return append(d.proxyEnv(), "HEX_CACERTS_PATH="+d.CABundle, "SSL_CERT_FILE="+d.CABundle, "NODE_EXTRA_CA_CERTS="+d.CABundle, "GIT_SSL_CAINFO="+d.CABundle)
 }
 
 func (d *Driver) proxyEnv() []string {

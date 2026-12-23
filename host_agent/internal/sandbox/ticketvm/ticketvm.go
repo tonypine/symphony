@@ -16,11 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,16 +110,8 @@ type record struct {
 	Used bool `json:"used"`
 }
 
-// readyingAllowlist is what the VM reaches while its server readies it for a run, its runtimes installed: any public host while
-// nothing of the ticket's ever ran in it, as an install may take from anywhere; later, spec's own allowlist and the hosts
-// its runtimes are downloaded from, so nothing a ticket left there finds the VM open.
-func readyingAllowlist(spec sandbox.Spec, used bool) []string {
-	allowed := spec.Allowlist()
-	if !used {
-		return append(allowed, egress.AnyHost)
-	}
-	return append(allowed, egress.RuntimeDownloads(slices.Collect(maps.Keys(spec.Manifest.Toolchain.Runtimes)))...)
-}
+// allowlist is what a run's VM reaches: the run's own, and what the VM's program installs from.
+func allowlist(spec sandbox.Spec) []string { return append(spec.Allowlist(), egress.VMDownloads...) }
 
 func vmName(key string) string { return NamePrefix + key }
 
@@ -160,7 +150,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		before, err := d.kept(name)
 		used = before.Used || err != nil
 	}
-	if err := d.keep(name, record{Allowlist: spec.Allowlist(), Used: used}); err != nil {
+	if err := d.keep(name, record{Allowlist: allowlist(spec), Used: used}); err != nil {
 		return box, err
 	}
 	if state == sandbox.StateRunning && known.hasEndedRunner() {
@@ -174,17 +164,17 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 			return box, err
 		}
 	}
-	// A runner that goes on keeps its own allowlist: only a VM with none is opened wider.
-	readying := readyingAllowlist(spec, used)
-	if state == sandbox.StateRunning {
-		readying = spec.Allowlist()
+	readying := allowlist(spec)
+	if !used {
+		// Nothing of the ticket's ever ran in the VM: its runtimes may come from any public host.
+		readying = append(readying, egress.AnyHost)
 	}
 	err = d.open(ctx, known, name, readying)
 	if err == nil {
 		_, err = known.connection().Create(ctx, spec)
 	}
 	if err == nil {
-		d.Proxy.Allow(known.at(), spec.Allowlist())
+		d.Proxy.Allow(known.at(), allowlist(spec))
 	}
 	if err != nil {
 		// A VM that ran already may hold the runner of a run that goes on: its own end shuts it down.
