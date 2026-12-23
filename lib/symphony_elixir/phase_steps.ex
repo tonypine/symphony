@@ -111,7 +111,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
-  alias SymphonyElixir.{TestRunner, TicketEvents, ToolNames, Workspace}
+  alias SymphonyElixir.{TestRunner, TicketEvents, ToolNames, WaiverRequests, Workspace}
 
   @output_max_bytes 512 * 1024
   @kept_for_the_rest 64 * 1024
@@ -423,7 +423,9 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The built-in command of the step that guards the handoff of a groomed ticket (`symphony:checks`):
   it fails, naming them, while a `test` or `removed` check of the plan is open
-  (`SymphonyElixir.TicketJourney.unproved/1`), and passes at once for a ticket with no plan.
+  (`SymphonyElixir.TicketJourney.unproved/1`), and passes at once for a ticket with no plan. When
+  the run asked the Conductor to waive every check still open, it waits for the answers instead
+  (`SymphonyElixir.WaiverRequests`).
   Symphony runs it itself, not in a shell.
   """
   @spec checks_command() :: String.t()
@@ -811,8 +813,50 @@ defmodule SymphonyElixir.PhaseSteps do
   # runs the check's search (`SymphonyElixir.CheckSearch`) and records the proof when the text is gone.
   defp read_checks(context) do
     case searched(sink(context).unproved_checks(context), context) ++ failed_proofs(context) do
-      [] -> {:ok, {"No check of the plan waits on the coding work.\n", 0}}
-      checks -> refused_checks(checks, context, TicketJourney.unproved_message(checks, Map.fetch!(context, :harness_id)) <> "\n")
+      [] ->
+        {:ok, {"No check of the plan waits on the coding work.\n", 0}}
+
+      checks ->
+        requests = Map.new(sink(context).waiver_requests(context), &{&1.check_id, &1})
+
+        case Enum.reject(checks, &is_map_key(requests, &1.id)) do
+          [] -> await_waivers(checks, context)
+          unasked -> unproved_checks(unasked, context, refusals(checks, Map.values(requests)))
+        end
+    end
+  end
+
+  defp unproved_checks(checks, context, refusals \\ ""),
+    do: refused_checks(checks, context, TicketJourney.unproved_message(checks, Map.fetch!(context, :harness_id)) <> "\n" <> refusals)
+
+  # What the Conductor said of the checks it did not waive, given back with the ones the run did not ask about.
+  defp refusals(checks, requests) do
+    case for %{check_id: id, refusal: refusal} <- requests, is_binary(refusal), do: %{check_id: id, reason: refusal} do
+      [] -> ""
+      refused -> WaiverRequests.refused_message(checks, refused) <> "\n"
+    end
+  end
+
+  # The run asked the Conductor to waive every check still open, so the step waits for its answers
+  # (`SymphonyElixir.WaiverRequests`): one it refused goes back to the code with its words, one no
+  # Conductor can answer is the person's, and with neither the checks are read again.
+  defp await_waivers(checks, context) do
+    case sink(context).await_waiver_answers(context, Enum.map(checks, & &1.id)) do
+      {:ok, %{refused: [_ | _] = refused}} ->
+        {:ok, {WaiverRequests.refused_message(checks, refused) <> "\n", 1}}
+
+      {:ok, %{unanswered: [_ | _] = unanswered}} ->
+        checks = Enum.filter(checks, &(&1.id in unanswered))
+        to = sink(context).handoff_state(context)
+        question = ChecksHold.question(ticket_name(context), checks, to, :no_waiver_answer)
+        {:ask, "The Conductor gave no answer on waiving #{Enum.join(unanswered, ", ")}, so Symphony asks the person.\n", question}
+
+      {:ok, _waived} ->
+        read_checks(context)
+
+      {:error, reason} ->
+        Logger.warning("The plan's checks step of #{ticket_name(context)} could not wait for the Conductor's answers: #{inspect(reason)}")
+        unproved_checks(checks, context)
     end
   end
 
@@ -1605,7 +1649,8 @@ defmodule SymphonyElixir.PhaseSteps do
   to the agent step it returns to on failure (`:words`). The End-to-end tests step's Questions
   (`EndToEndTests`) run it again, send the answer to that agent step (`:words`), or, only when its
   tests fail where the ticket branched too, go on past it. Every answer to the findings step's Question
-  (`Findings.question/2`) goes to that agent step (`:words`). It reads only the answer and the
+  (`Findings.question/2`) goes to that agent step (`:words`), and so does "Send it back for the
+  checks" at the plan's checks step (`SymphonyElixir.ChecksHold.question/4`). It reads only the answer and the
   options, so the runner, which holds no Question, passes those alone.
   """
   @spec machine_resume(Questions.question() | map()) :: :go_on | :again | :words
@@ -1613,7 +1658,7 @@ defmodule SymphonyElixir.PhaseSteps do
     case Enum.at(options, number - 1) do
       %{label: @go_on} -> :go_on
       %{label: @back_to_code} -> :words
-      _again -> if Findings.asked_here?(%{options: options}), do: :words, else: :again
+      _again -> if Enum.any?([Findings, ChecksHold], & &1.asked_here?(%{options: options})), do: :words, else: :again
     end
   end
 

@@ -21,7 +21,11 @@ defmodule SymphonyElixir.ChecksHold do
   @key "checks_unproved:"
   @coding_kinds ["implementation", "rework", "review_feedback"]
   @changes ["plan.written", "check.waived"]
-  @waived_by_person "The person waived it: two runs in a row could not prove it."
+  @waived_by %{
+    refused_twice: "The person waived it: two runs in a row could not prove it.",
+    no_waiver_answer: "The person waived it: the run could not prove it, and the Conductor gave no answer."
+  }
+  @send_back "Send it back for the checks"
   @waived_on_merge "The person waived it: the pull request merged before it was proved."
 
   @typedoc "What a refusal is recorded with: the run it was refused in, and that run's head when known."
@@ -86,28 +90,43 @@ defmodule SymphonyElixir.ChecksHold do
 
   @doc """
   The question to the person about the ticket `name`, held on the open `checks`: waive them and
-  move it to `to` (the state a handoff moves to), send it back for the checks, or cancel it.
+  move it to `to` (the state a handoff moves to), send it back for the checks, or cancel it. `why` is
+  what it is asked for: `:refused_twice` (`refused/4`), or `:no_waiver_answer` when the run asked
+  for the checks to be waived and no Conductor could answer (`SymphonyElixir.WaiverRequests`).
   """
-  @spec question(String.t(), [TicketChecks.check()], String.t()) :: map()
-  def question(name, checks, to) do
+  @spec question(String.t(), [TicketChecks.check()], String.t(), :refused_twice | :no_waiver_answer) :: map()
+  def question(name, checks, to, why \\ :refused_twice) do
     listed = Enum.map_join(checks, "; ", &"[#{&1.id}] #{one_line(&1.statement)} (#{CheckType.of(&1)})")
-    waivers = Enum.map(checks, &%{check_id: &1.id, reason: @waived_by_person})
+    waivers = Enum.map(checks, &%{check_id: &1.id, reason: @waived_by[why]})
+    {happened, history} = asked_for(why, name)
 
     %{
       title: String.slice("#{name}: checks of its plan are still not proved", 0, 120),
-      question: "Two runs in a row could not pass #{name} on to review, because these checks of its plan are still not proved: #{Facts.fit(listed, 1_500)}. What should happen?",
+      question: "#{happened}: #{Facts.fit(listed, 1_500)}. What should happen?",
       why:
         "A check that a test proves, or that Symphony's own search proves, must be proved or waived before #{name} goes to review. " <>
-          "The runs did not prove these, and nobody waived them.",
+          history,
       if_unanswered: "#{name} stays paused and nobody works on it.",
       recommendation_reason: "The checks are part of the plan. Waive them only when you know they cannot be proved this way.",
       options: [
-        %{label: "Send it back for the checks", effect: "A run tries once more to prove them.", recommended: true},
+        %{label: @send_back, effect: "A run tries once more to prove them.", recommended: true},
         %{label: "Waive them and pass it on", effect: "Symphony records each check as waived and moves #{name} to #{to}.", recommended: false, move: %{to: to, waive: waivers}},
         %{label: "Cancel the ticket", effect: "#{name} is cancelled.", recommended: false, move: %{to: "Canceled"}}
       ]
     }
   end
+
+  defp asked_for(:refused_twice, name),
+    do: {"Two runs in a row could not pass #{name} on to review, because these checks of its plan are still not proved", "The runs did not prove these, and nobody waived them."}
+
+  defp asked_for(:no_waiver_answer, name),
+    do:
+      {"The run on #{name} says nothing can prove these checks of its plan the way the plan says",
+       "The run asked the Conductor to waive these, and got no answer: the Conductor is off, or its turn failed twice."}
+
+  @doc "Whether `question/4` asked: its first option sends the run back to the code with the person's answer."
+  @spec asked_here?(map()) :: boolean()
+  def asked_here?(%{options: options}), do: Enum.any?(options, &(&1.label == @send_back))
 
   @doc """
   The question to the person about the ticket `name` whose pull request `pr` merged while the

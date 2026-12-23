@@ -772,6 +772,10 @@ waived only by the person's own decision, and a plan version may reword one only
 and remove one only after a new ask or when the Conductor writes it outside Grooming with a reason
 of its own, for an outcome nothing inside the ticket's life can prove: on a ticket with sub-tickets
 at any turn, and on one without at the turns that may waive a check),
+`check.waiver_requested` (a coding run's: it asks the Conductor to waive an open check its own work
+proves, and why), `check.waiver_refused` (machine only: the Conductor's refusal of the request
+`request_id`, its `reason` what the run should do instead) and `check.waiver_unanswered` (machine
+only: the Conductor gave the request no answer, its `cause` `turn_failed` or `watch_off`),
 `conductor.intervention` (machine only: what the Conductor of another ticket did to this one,
 `stopped`, `replanned`, `canceled`, `replaced` or `added`, and why),
 `design.stored` (machine only: the design files attached to the ticket in Linear, its HTML screens
@@ -2668,7 +2672,13 @@ The QA agent:
   not hold, is not found. A proof by
   an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
   holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
-  `check.reopened`, so the check reads open. When the run names the tests it left out
+  `check.reopened`, so the check reads open. While every check still open has a request of the run to
+  waive it (`check.waiver_requested`) without an answer, the step MUST wait for the Conductor's
+  answer: it does not fail, return to the code or ask the person. The Conductor MUST look at a
+  request at once, whatever its watch's limits, and answer each check: waived, or refused with what
+  the run should do instead, on which the step fails with those words. The person is asked only when
+  the Conductor or its watch is off, or its turn on the request ended without an answer twice. A
+  request still waiting after a restart is looked at then. When the run names the tests it left out
   (`tests_not_run`), one of them, or any test of a file it left out whole, proves nothing; when it
   does not, a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
   hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
@@ -5861,6 +5871,13 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
   nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
   applies the report.
+  It also names the checks the run asked to waive (`waiver_requests`: `check_id`, and `refusal`, the
+  Conductor's words, once refused).
+- `POST waiver_answers` (`check_ids`): waits for the Conductor's answers to the run's requests to
+  waive those checks, as a tool's call is waited for (`202` with a `call_id`, then
+  `GET tool_calls/<call_id>`): `refused`, each with the Conductor's words, and `unanswered`. The wait
+  ends as the answer is recorded, never by reading the ticket again on a timer; a runner whose call a
+  restart lost sends it again. `409` once the run ended.
 - `GET path_unlocks`: the ticket's grants of protected paths now, read by the runner as each agent
   turn starts, so a grant any decision made since the run started reaches the next turn's session
   and prompt; Symphony unreachable leaves the grants the run has.

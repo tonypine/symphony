@@ -80,6 +80,7 @@ defmodule SymphonyElixir.Situation do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.{SilentWait, StalledRun}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
+  alias SymphonyElixir.WaiverRequests
 
   @kinds ~w(waiting_on_you retrying blocked_by_ticket waiting_on_sub_tickets waiting_for_provider paused_by_rule waiting_for_ci waiting_for_build waiting_for_slot working done cancelled unknown)
   # The order a ticket's kind is picked in: a live run reads as working over any hold still on the
@@ -1450,8 +1451,29 @@ defmodule SymphonyElixir.Situation do
     word = working_word(running, step)
     run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
 
-    base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
+    working =
+      base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
+
+    working
+    |> Map.merge(waiting_for_waivers(waivers_waited_for(step, ctx.events, run.id), label))
     |> Map.merge(%{run: run, step: step && Map.take(step, [:id, :title])})
+  end
+
+  # The requests to waive a check the run's plan-checks step waits for the Conductor's answer to.
+  defp waivers_waited_for(%{id: "plan_checks"}, events, run_id), do: WaiverRequests.waiting(events, run_id)
+  defp waivers_waited_for(_step, _events, _run_id), do: []
+
+  defp waiting_for_waivers([], _label), do: %{}
+
+  defp waiting_for_waivers(requests, label) do
+    ids = Enum.map_join(requests, ", ", & &1.check_id)
+    {checks, them} = if match?([_one], requests), do: {"check", "it"}, else: {"checks", "them"}
+
+    %{
+      word: "Waiting on the Conductor to decide on a check",
+      cause: "#{label} says nothing can prove #{checks} #{ids} of the plan, and asked the Conductor to waive #{them}.",
+      next: "The run goes on once the Conductor answers."
+    }
   end
 
   # The dispatch takes a step of the loop the ticket's first plan goes through

@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Conductor.WatchTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Artifacts
+  alias SymphonyElixir.{Artifacts, Questions, TicketEvents, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer, Watch}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.TicketEvents.Event
@@ -184,6 +184,107 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       refute_receive {:turn, _run_id, _trigger, _watch}, 100, "two turns is the run's limit"
       send(pid, :unrelated)
       assert Process.alive?(pid)
+    end
+
+    defp ask_waiver!(%{issue_id: issue_id, run: run}, check_id \\ "c1") do
+      {:ok, event} = TicketEvents.record("default", issue_id, "check.waiver_requested", %{check_id: check_id, reason: "Only CI shows it."}, actor: {:agent, run.run_id, "implementation"})
+      event
+    end
+
+    defp planned!(issue_id) do
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+      checks = for id <- ["c1", "c2"], do: %{id: id, kind: "outcome", statement: "#{id} holds.", proof: "test"}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", issue_id, Map.put(plan, :checks, checks))
+    end
+
+    defp unanswered!(ctx, cause), do: WaiverRequests.record_unanswered(ctx.issue_id, ctx.run.run_id, WaiverRequests.waiting(Facts.events(ctx.issue_id), ctx.run.run_id), cause)
+
+    test "a request to waive a check is looked at past the run's limits, and one that came during a turn as it ends", %{run: run, issue_id: issue_id} = ctx do
+      watch_on!()
+      planned!(issue_id)
+      old = %{run | started_at: DateTime.add(DateTime.utc_now(), -31 * 60, :second)}
+      %{pid: pid} = start_watch!(running: fn -> [old] end, now_ms: fn -> 0 end)
+      asked = fn -> send(pid, {:ticket_event, %{type: "check.waiver_requested", issue_id: issue_id}}) end
+
+      # The run's two turns are spent.
+      for _turn <- 1..2 do
+        send(pid, :tick)
+        assert_receive {:turn, _run_id, "run_minutes", ^pid}
+        send(pid, {:watch_done, run.run_id})
+      end
+
+      # A failed step read by the turn on the request is no reason to look again.
+      {:ok, _failed} =
+        TicketEvents.record("default", issue_id, "step.completed", %{step_id: "plan_checks", title: "Checks", mode: "machine", outcome: "failed", returns_to: "code"}, run_id: run.run_id)
+
+      ask_waiver!(ctx)
+      asked.()
+      assert_receive {:turn, run_id, "waiver_requested", ^pid}
+      assert run_id == run.run_id
+      assert %{runs: %{^run_id => %{turns: 2, busy: true, seen: seen}}} = :sys.get_state(pid)
+      assert MapSet.size(seen) == 1
+
+      # One turn at a time: the second request waits for the first's turn to end.
+      ask_waiver!(ctx, "c2")
+      asked.()
+      refute_receive {:turn, _run_id, _trigger, _watch}, 50
+      send(pid, {:watch_done, run_id})
+      assert_receive {:turn, ^run_id, "waiver_requested", ^pid}
+
+      # A turn that left them as they were (the gate refused it) is taken again at the timer alone.
+      send(pid, {:watch_done, run_id})
+      asked.()
+      refute_receive {:turn, _run_id, _trigger, _watch}, 50
+      send(pid, :tick)
+      assert_receive {:turn, ^run_id, "waiver_requested", ^pid}
+
+      # One that failed is taken again as it ends, until the request gets no answer.
+      unanswered!(ctx, "turn_failed")
+      send(pid, {:watch_done, run_id})
+      assert_receive {:turn, ^run_id, "waiver_requested", ^pid}
+      unanswered!(ctx, "turn_failed")
+      send(pid, {:watch_done, run_id})
+      send(pid, :tick)
+      refute_receive {:turn, _run_id, _trigger, _watch}, 50
+    end
+
+    test "a request waits while the Conductor's question on the ticket is open, and is looked at once it is answered", %{run: run, issue_id: issue_id} = ctx do
+      watch_on!()
+      planned!(issue_id)
+      ask_waiver!(ctx)
+      ticket = {:ticket, "default", issue_id}
+
+      question = %{
+        title: "Waive the outcome?",
+        question: "Should c1 be waived?",
+        why: "Nothing can test it.",
+        if_unanswered: "The run waits.",
+        recommendation_reason: "It works in the app.",
+        options: [%{label: "Waive it", effect: "It is waived.", recommended: true}, %{label: "Keep it", effect: "The run tests it.", recommended: false}]
+      }
+
+      {:ok, %{id: question_id}} = Questions.ask(ticket, question, asked_by: %{kind: :run, name: "Conductor"})
+      %{pid: pid} = start_watch!(subscribe: true, running: fn -> [run] end)
+      send(pid, :tick)
+      refute_receive {:turn, _run_id, _trigger, _watch}, 50
+
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Keep it")
+      assert_receive {:turn, _run_id, "waiver_requested", ^pid}
+    end
+
+    test "found off, it leaves the requests that wait without an answer, once", %{run: run, issue_id: issue_id} = ctx do
+      planned!(issue_id)
+      ask_waiver!(ctx)
+      %{pid: pid} = start_watch!(running: fn -> [run, %{run_id: nil, issue_id: issue_id}] end)
+      send(pid, :tick)
+      refute :sys.get_state(pid).on
+      assert [%{payload: %{check_id: "c1", cause: "watch_off"}}] = issue_id |> Facts.events() |> Enum.filter(&(&1.type == "check.waiver_unanswered"))
+
+      ask_waiver!(ctx, "c2")
+      send(pid, :tick)
+      :sys.get_state(pid)
+      assert [%{check_id: "c2"}] = WaiverRequests.waiting(Facts.events(issue_id), run.run_id)
+      refute_received {:turn, _run_id, _trigger, _watch}
     end
 
     test "listens to the ticket events only while it is on" do

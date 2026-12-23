@@ -458,7 +458,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       refute message =~ "removed` check"
       assert message =~ "- [c1] The page shows the plan. (test)\n- [c3] The design was compared. (test)"
       assert message =~ "`linear_record_walkthrough_proofs` with the check's id as `step` and the test"
-      assert message =~ "is waived by the Conductor after coding, with its reason"
+      assert message =~ "ask the Conductor to waive it: record `check.waiver_requested`"
 
       # The run that reads it in its prompt reads each tool as its harness calls it.
       for_claude = TicketJourney.unproved_message(unproved, "claude")

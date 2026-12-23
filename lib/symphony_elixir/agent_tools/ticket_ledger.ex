@@ -28,7 +28,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   of the ticket (`unknown_finding`) or one already resolved (`already_resolved`, naming the
   resolution), or carrying no head that fixes it (`no_head`), a `check.proved` naming no check of the
   current plan (`unknown_check`, with the ids it `known`s) or proving it another way than the plan
-  says (`proved_another_way`), a `step.completed` `paused` on a
+  says (`proved_another_way`), a `check.waiver_requested` for no check of the plan (`unknown_check`),
+  one that is not open (`not_open`), one QA proves (`not_this_runs`) or one the run asked for and
+  waits on (`already_asked`: `SymphonyElixir.WaiverRequests`), a `step.completed` `paused` on a
   `question_id` that is not a question this run asked, open or answered (`unknown_question`), a
   `step.completed` of the step `code` `passed` while the run's own last `run_tests` of a file in
   the step's round failed or left a coverage gap (`tests_not_passed`,
@@ -64,6 +66,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     TicketItems,
     TicketPlan,
     TicketPullRequest,
+    WaiverRequests,
     WorkspaceHead
   }
 
@@ -126,7 +129,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
             "`evidence` (with an optional `proof`: the walkthrough `step` number and the `test` that proves it; its measured values as `measures`, each a `measure`; " <>
             "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), " <>
             "`tests.ran` (`{{tool:run_tests}}` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
-            "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, or, in a QA run, `qa` or `design`) and `note` " <>
+            "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, or, in a QA run, `qa` or `design`), " <>
+            "`check.waiver_requested` in a coding run (an open check nothing can prove the way the plan says, by its `check_id`, and why as `reason`: " <>
+            "the Conductor decides whether to waive it, and the plan's checks step waits for its answer) and `note` " <>
             "(with an optional `tag`: `discovery` for something found that is not this ticket's to solve, `base_fault` for a fault of the base branch); " <>
             "a QA run also records `finding.recorded`, and an implementation, rework or review-feedback run `brief.written` " <>
             "(the ticket's brief: `text`, what it does and why in a person's words, under 1,200 characters, and `walkthrough`, the steps a person takes, both with no backtick). " <>
@@ -333,6 +338,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          stored when is_list(stored) <- RunStore.list_ticket_events(ticket.issue_id, []),
          :ok <- finding(type, payload, stored, head),
          :ok <- check(type, payload, stored, run_kind),
+         :ok <- not_waiting(type, payload, stored, context),
          :ok <- item(type, payload, stored, run_kind),
          :ok <- paused_on(type, payload, ticket, context),
          :ok <- tests_hold_handoff(type, payload, ticket, context),
@@ -349,7 +355,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
              parent: parent,
              artifacts: artifact_ids
            ) do
-      {:ok, Map.merge(%{"event" => event_json(event)}, proof_note(type, payload, context))}
+      {:ok, Map.merge(%{"event" => event_json(event)}, recorded_note(type, payload, context))}
     end
   end
 
@@ -485,7 +491,34 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     end
   end
 
+  # A run asks to waive an open check of the plan that its own work proves, once until it is answered.
+  defp check("check.waiver_requested" = type, %{check_id: id}, stored, _run_kind) do
+    checks = TicketChecks.list(stored)
+
+    case Enum.find(checks, &(&1.id == id)) do
+      nil ->
+        known = Enum.map(checks, & &1.id)
+        refusal("unknown_check", "#{inspect(id)} is not a check of this ticket's plan. Read them with {{tool:ticket_plan}}.", type, nil, %{"known" => known})
+
+      %{state: state} when state != :open ->
+        refusal("not_open", "Check #{id} is #{state} already, so there is nothing to waive.", type)
+
+      check ->
+        if CheckType.of(check) in ["test", "removed"],
+          do: :ok,
+          else: refusal("not_this_runs", "Check #{id} is proved by #{@proved_by[CheckType.of(check)]}: this run does not have to prove it, and the handoff does not wait for it.", type)
+    end
+  end
+
   defp check(_type, _payload, _stored, _run_kind), do: :ok
+
+  defp not_waiting("check.waiver_requested" = type, %{check_id: id}, stored, context) do
+    if Enum.any?(WaiverRequests.waiting(stored, Map.get(context, :run_id)), &(&1.check_id == id)),
+      do: refusal("already_asked", "You asked the Conductor to waive check #{id} already, and it has not answered yet. End the turn: the plan's checks step waits for its answer.", type),
+      else: :ok
+  end
+
+  defp not_waiting(_type, _payload, _stored, _context), do: :ok
 
   defp proved_as_planned(_id, "test", %{by: "test"}, _run_kind), do: :ok
   # A local epic review records as `epic_review` what a host's records as `qa`.
@@ -654,8 +687,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     is_binary(workspace) and File.exists?(Path.join(workspace, ".git"))
   end
 
-  defp proof_note("check.proved", %{by: "test"}, context), do: test_name_note(context)
-  defp proof_note(_type, _payload, _context), do: %{}
+  defp recorded_note("check.proved", %{by: "test"}, context), do: test_name_note(context)
+  defp recorded_note("check.waiver_requested", _payload, _context), do: %{"note" => "The Conductor looks at it now. End the turn: the plan's checks step waits for its answer."}
+  defp recorded_note(_type, _payload, _context), do: %{}
 
   @doc """
   What the answer to a check's proof by a test says of the test's name, as a `note`: nothing when

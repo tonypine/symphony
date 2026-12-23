@@ -593,6 +593,13 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}
   defp summary("check.waived", payload, _event), do: {"Check waived", [text(payload, :check_id), text(payload, :reason)]}
+  defp summary("check.waiver_requested", payload, _event), do: {"Asked the Conductor to waive a check", [text(payload, :check_id), text(payload, :reason)]}
+  defp summary("check.waiver_refused", payload, _event), do: {"The Conductor did not waive a check", [text(payload, :check_id), text(payload, :reason)]}
+
+  defp summary("check.waiver_unanswered", payload, _event) do
+    why = if text(payload, :cause) == "watch_off", do: "The Conductor does not watch runs.", else: "The Conductor's turn ended without an answer."
+    {"No answer on waiving a check", [text(payload, :check_id), why]}
+  end
 
   defp summary("item.recorded", payload, _event),
     do: {"Item for #{String.replace(text(payload, :run_kind) || "a run", "_", " ")}", [text(payload, :item_id), text(payload, :text)]}

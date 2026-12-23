@@ -73,7 +73,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   as a Conductor turn's when a person picks its option to send the ticket to Rework,
   `SymphonyElixir.DecisionMove`, and as its own when the QA seed and fixtures on a head miss a QA
   check's walked-on state, `SymphonyElixir.QaState`); `finding.resolved`,
-  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run. Every other type is the
+  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run, and
+  `check.waiver_requested` in a coding run. Every other type is the
   machine's or a person's (a question is asked through the question tool), and a legacy type is
   never an agent's.
 
@@ -332,7 +333,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `nothing_attached`, `found_again`: `SymphonyElixir.CheckProof`) and its `text` (at most 600); the check is open
   again until a later proof names it. `check.waived` is
   machine-only: a check (`check_id`) nobody has to prove any more, and why (`reason`, at most
-  1,000). `conductor.intervention` is machine-only: what the Conductor of the ticket `by` did to
+  1,000). `check.waiver_requested` is an agent's, in a coding run: it asks the Conductor to waive an
+  open check, and why. The Conductor's answer is a `check.waived` or the machine-only
+  `check.waiver_refused` (the `request_id` and, as `reason`, what the run should do instead);
+  `check.waiver_unanswered`, machine-only, says it gave none and the `cause` (`turn_failed`,
+  `watch_off`: `SymphonyElixir.WaiverRequests`). `conductor.intervention` is machine-only: what the Conductor of the ticket `by` did to
   this one (`action`: `stopped`, `replanned`, `canceled`, `replaced`, `added`, `reordered` (put at
   another place among its siblings), `rewired` (what it waits on set again)), why (`reason`, at
   most 1,000) and the ticket it names (`target`). A `note` may carry a `tag` an agent writes:
@@ -553,7 +558,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # and its turns that are no setting's: `during_run`, `before_park` and `plan_trace` (the reviewer of a plan's draft).
   @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge message sub_ticket_ended final_check child_message during_run before_park plan_trace)
   # What made the Conductor's watch look at a running run (`SymphonyElixir.Conductor.Watch`).
-  @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens message)
+  @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens waiver_requested message)
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
   @check_proofs ~w(test qa design attached search)
@@ -2070,6 +2075,29 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [check_id: {:string, 20}, reason: {:string, 1_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # A coding run asks the Conductor to waive an open check nothing can prove the way the plan says,
+    # and the Conductor's refusal, or why it gave no answer (`SymphonyElixir.WaiverRequests`).
+    "check.waiver_requested" => %{
+      writers: [:agent],
+      run_kinds: ~w(implementation rework review_feedback),
+      required: [check_id: {:string, 20}, reason: {:string, 1_000}],
+      optional: [],
+      idempotency: :writer
+    },
+    "check.waiver_refused" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [check_id: {:string, 20}, request_id: {:string, 40}, reason: {:string, 1_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "check.waiver_unanswered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [check_id: {:string, 20}, request_id: {:string, 40}, cause: {:enum, ~w(watch_off turn_failed)}],
       optional: @signal,
       idempotency: :writer
     },

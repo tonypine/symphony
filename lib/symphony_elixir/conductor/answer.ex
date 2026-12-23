@@ -261,6 +261,7 @@ defmodule SymphonyElixir.Conductor.Answer do
           ask: boolean(),
           new_ticket: new_ticket() | nil,
           waive: [%{check_id: String.t(), reason: String.t()}],
+          refuse_waiver: [%{check_id: String.t(), reason: String.t()}],
           settle: [%{question_id: String.t(), reason: String.t()}],
           services: [String.t()] | nil,
           answers: [%{gap: String.t(), answer: String.t()}],
@@ -372,7 +373,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -430,7 +431,8 @@ defmodule SymphonyElixir.Conductor.Answer do
       done: tree? and Map.get(answer, "done") == true,
       tree: operations,
       dropped: dropped,
-      waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive")), else: []),
+      waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive"), "waive"), else: []),
+      refuse_waiver: if(Keyword.get(opts, :refuse_waiver, false), do: waivers(Map.get(answer, "refuse_waiver"), "refuse_waiver"), else: []),
       settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
       prove: if(Keyword.get(opts, :prove, false), do: proofs(Map.get(answer, "prove")), else: []),
       services: services(Map.get(answer, "services")),
@@ -531,16 +533,17 @@ defmodule SymphonyElixir.Conductor.Answer do
     {:ok, nil}
   end
 
-  # The waivers that are well formed, one per check; the rest are dropped one by one and logged.
-  defp waivers(waivers) when is_list(waivers) do
+  # The waivers, or refusals to waive, that are well formed, one per check; the rest are dropped one
+  # by one and logged.
+  defp waivers(waivers, field) when is_list(waivers) do
     waivers
     |> Enum.with_index(1)
-    |> Enum.flat_map(fn {waiver, place} -> waiver |> waiver("waive[#{place}]") |> kept("waive[#{place}]") end)
+    |> Enum.flat_map(fn {waiver, place} -> waiver |> waiver("#{field}[#{place}]") |> kept("#{field}[#{place}]") end)
     |> Enum.uniq_by(& &1.check_id)
     |> Enum.take(@waivers_max)
   end
 
-  defp waivers(_waivers), do: []
+  defp waivers(_waivers, _field), do: []
 
   defp waiver(%{} = waiver, where) do
     with check_id when is_binary(check_id) <- optional_text(waiver, "check_id", @id_max, where),
