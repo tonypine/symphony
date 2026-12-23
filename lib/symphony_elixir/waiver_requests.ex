@@ -154,19 +154,29 @@ defmodule SymphonyElixir.WaiverRequests do
 
   defp read_answers(issue_id, run_id, check_ids) do
     with {:ok, events} <- Facts.read_events(issue_id) do
-      requests = for request <- list(events, run_id), request.check_id in check_ids, do: request
+      read_answers(events, issue_id, run_id, check_ids)
+    end
+  end
 
-      cond do
-        Enum.any?(events, &(&1.type in ["run.ended", "run.finished"] and Map.get(&1.payload, :run_id) == run_id)) -> {:error, :run_ended}
-        Enum.any?(requests, &(&1.state == :waiting)) -> hear_event(issue_id) && read_answers(issue_id, run_id, check_ids)
-        true -> {:ok, answers(requests)}
-      end
+  defp read_answers(events, issue_id, run_id, check_ids) do
+    requests = for request <- list(events, run_id), request.check_id in check_ids, do: request
+
+    cond do
+      Enum.any?(events, &(&1.type in ["run.ended", "run.finished"] and Map.get(&1.payload, :run_id) == run_id)) ->
+        {:error, :run_ended}
+
+      Enum.any?(requests, &(&1.state == :waiting)) ->
+        :ok = hear_event(issue_id)
+        read_answers(issue_id, run_id, check_ids)
+
+      true ->
+        {:ok, answers(requests)}
     end
   end
 
   defp hear_event(issue_id) do
     receive do
-      {:ticket_event, %{issue_id: ^issue_id}} -> true
+      {:ticket_event, %{issue_id: ^issue_id}} -> :ok
       {:ticket_event, _another_ticket} -> hear_event(issue_id)
     end
   end
