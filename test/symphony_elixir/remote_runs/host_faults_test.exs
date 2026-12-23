@@ -18,6 +18,16 @@ defmodule SymphonyElixir.RemoteRuns.HostFaultsTest do
     assert cause == {:qa_host_fault, "port", "Symphony server", @held}
   end
 
+  test "an adapter whose Node the host lacks is Symphony's host fault naming that Node, never the change's build failure" do
+    detail = "the host could not start the adapter (502): starting adapter web-playwright: the run image has no Node 24 for the adapter web-playwright (looked under /opt/mise/installs/node)"
+    fault = %{"kind" => "adapter", "product" => "site", "detail" => detail}
+
+    assert %{cause: {:qa_host_fault, "adapter", "site", ^detail}, needs_person: false, reason: reason} = HostFaults.block([fault])
+    assert reason =~ "no Node 24"
+    refute reason =~ "adapter_fault"
+    assert HostFaults.build_failure([fault]) == nil
+  end
+
   test "a held port leads an adapter's fault and an app's, which it caused; a person's grant still comes first" do
     assert %{cause: {:qa_host_fault, "port", _product, _detail}} = HostFaults.block([adapter_fault(), app_fault(), port_fault()])
 
