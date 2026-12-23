@@ -50,18 +50,18 @@ class Workflows(unittest.TestCase):
         for file, name, shell in found:
             self.assertRegex(shell, r"^bash (\.\./)?scripts/ci/desktop-step\.sh .*-- bash -e \{0\}$", f"{file}: {name}")
 
-    def test_every_mac_job_takes_its_runner_from_a_variable_with_todays_labels_behind_it(self):
+    def test_every_mac_job_runs_in_a_job_vm_unless_the_variable_says_otherwise(self):
         # A pull request from a fork gets no variable of the repository's.
-        default = '\'["self-hosted","macOS","tahoe"]\''
+        default = '\'["self-hosted","symphony-macos"]\''
         found = 0
         for path in WORKFLOWS:
             for line in re.findall(r"^\s*runs-on: (.*)$", path.read_text(), re.M):
                 self.assertFalse(line.startswith("["), f"{path.name}: {line}")
                 if "vars." in line:
                     found += 1
-                    self.assertRegex(line, r"^\$\{\{ fromJSON\(vars\.(MACOS_RUNNER|MACOS_HOST_RUNNER) \|\| " + re.escape(default) + r"\) \}\}$")
+                    self.assertRegex(line, r"^\$\{\{ fromJSON\(vars\.MACOS_RUNNER \|\| " + re.escape(default) + r"\) \}\}$")
         self.assertGreaterEqual(found, 8)
-        self.assertEqual(json.loads(default.strip("'")), ["self-hosted", "macOS", "tahoe"])
+        self.assertEqual(json.loads(default.strip("'")), ["self-hosted", "symphony-macos"])
 
 
     def test_the_release_is_handed_the_sha256_of_the_build_the_gate_tested(self):

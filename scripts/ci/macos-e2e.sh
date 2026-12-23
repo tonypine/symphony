@@ -1,5 +1,5 @@
 #!/bin/sh
-# The macos-e2e job (.github/workflows/macos-e2e.yml), inside ci-macos:
+# The macos-e2e job (.github/workflows/macos-e2e.yml), inside the repository's job VM:
 #
 #   scripts/ci/macos-e2e.sh <work dir>             the run
 #   scripts/ci/macos-e2e.sh --teardown <work dir>  stops and removes what the run installed

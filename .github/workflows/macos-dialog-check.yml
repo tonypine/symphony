@@ -39,7 +39,7 @@ concurrency:
 jobs:
   macos-dialog-check:
     name: macos-dialog-check
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     timeout-minutes: 45
 
     steps:
