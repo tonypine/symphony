@@ -9602,7 +9602,16 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   @doc """
-  Stops the ticket's live run, as an operator stop (the ticket is paused until a person unblocks it),
+  Stops the live run of the Conductor's own ticket for the Conductor: no person stopped it, so nothing waits for
+  their Unblock. The ticket goes on in its place in the queue at the next cycle, unless something else holds it (the
+  question a watch turn asks with its stop).
+  """
+  @spec stop_for_conductor(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
+  def stop_for_conductor(issue_id_or_identifier), do: stop_running(__MODULE__, issue_id_or_identifier, by: :conductor)
+
+  @doc """
+  Stops the ticket's live run, as an operator stop (the ticket is paused until a person unblocks it; one the
+  Conductor makes, `by: :conductor`, pauses nothing: `stop_for_conductor/1`),
   and answers `stopped: false` when no run works on it. With `free_slot: true` it is a person's Stop
   (`POST /api/v1/control/stop`): the ticket's slot is free in this call (`slot` in the answer), a
   ticket that holds a slot with no live run is stopped and paused the same way, a stopped
@@ -10060,17 +10069,20 @@ defmodule SymphonyElixir.Orchestrator do
       {issue_id, running_entry} ->
         session_id = running_entry_session_id(running_entry)
         repo_key = running_repo_key(state, running_entry)
-        Logger.warning("Operator stopping running agent issue_id=#{issue_id} issue_identifier=#{running_entry.identifier} session_id=#{session_id}")
+        conductor? = Keyword.get(opts, :by) == :conductor
+        who = if conductor?, do: "The Conductor", else: "Operator"
+        Logger.warning("#{who} stopping running agent issue_id=#{issue_id} issue_identifier=#{running_entry.identifier} session_id=#{session_id}")
 
         # The ticket didn't end, so its workspace stays as it is, uncommitted changes included: the
         # next run continues in it (`SymphonyElixir.WorkspaceRemoval`).
         state =
           terminate_running_issue(state, issue_id,
             status: "stopped",
-            error: "You stopped the run.",
+            error: if(conductor?, do: "The Conductor stopped the run.", else: "You stopped the run."),
             track_completed_run: true
           )
-          |> mark_operator_stop(issue_id, running_entry, repo_key)
+
+        state = if conductor?, do: request_cycle(state), else: mark_operator_stop(state, issue_id, running_entry, repo_key)
 
         {state, slot} =
           if free_slot?, do: free_stopped_slot(state, issue_id, running_entry.identifier), else: {state, %{}}

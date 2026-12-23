@@ -2322,7 +2322,7 @@ defmodule SymphonyElixir.Conductor do
     requests = WaiverRequests.waiting(events, run_id)
     live = Watch.live(run, Enum.filter(events, &(&1.run_id == run_id)))
     facts = record |> Facts.build("during_run", Keyword.put(opts, :events, events)) |> Map.put(:live, live) |> with_waiver_requests(requests)
-    watch = %{run: run, trigger: trigger, allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_running/1)}
+    watch = %{run: run, trigger: trigger, allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_for_conductor/1)}
     plan = %{junction: "during_run", issue_id: issue_id, repo_key: repo_key, run_profile: run_profile, watch: watch}
     plan = Map.put(plan, :timeout_ms, settings.timeout_ms)
     plan = if requests == [], do: plan, else: Map.put(plan, :waiver_requests, requests)

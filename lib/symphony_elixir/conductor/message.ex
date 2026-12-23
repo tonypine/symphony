@@ -60,7 +60,7 @@ defmodule SymphonyElixir.Conductor.Message do
       steering is on (`SymphonyElixir.Conductor.Steer`); otherwise it is recorded as the
       Conductor's instructions, which the next run reads;
     * `stop`: the working run's work is wrong now, so it is stopped, and a
-      `conductor.intervention` says why;
+      `conductor.intervention` says why; the ticket's next run follows at once, with no Unblock to wait for;
     * `tree` and `waive`, as at the other junctions: on a ticket with sub-tickets the one form that
       adds, rewrites, cancels, stops, reorders and sets the dependencies of the open ones
       (`SymphonyElixir.Conductor.Tree.apply/3`); a `plan` that lists them anyway is read as the
@@ -644,7 +644,7 @@ defmodule SymphonyElixir.Conductor.Message do
   defp stop(%{reason: reason}, plan, issue, run_id, opts) do
     name = issue.identifier || plan.issue_id
 
-    case Keyword.get(opts, :stop, &Orchestrator.stop_running/1).(name) do
+    case Keyword.get(opts, :stop, &Orchestrator.stop_for_conductor/1).(name) do
       {:ok, %{stopped: true}} ->
         payload = %{action: "stopped", reason: Facts.fit(reason, 1_000), by: name, target: name}
         record(plan, "conductor.intervention", payload, run_id: run_id, idempotency: "conductor.intervention:#{run_id}:stopped")
