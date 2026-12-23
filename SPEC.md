@@ -5572,7 +5572,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
-  comments to answer, no pull request opened) holds nothing: the ticket's phase dispatches that run
+  comments to answer, no pull request opened, commits of the run whose push was refused or failed) holds nothing: the ticket's phase dispatches that run
   at once. A move, restart or
   cancel of the ticket by a person or the Conductor, out of the run's phase while it works or any since, and any phase the
   ticket enters or run a person starts while the run's end waits, MUST end that wait: it neither holds
