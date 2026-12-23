@@ -2,24 +2,24 @@
 
 Use the macOS app the way a user would and judge what is on screen, not what the code says. Do not
 run the project's test suite, `make all`, coverage or static analysis: CI already ran them. The
-runner drives the app in your sandbox through the `ui_*` tools: {{tools}}. `ui_start_app` builds the
+runner drives the app in your sandbox through the `{{tool_family:ui_}}` tools: {{tools}}. `{{tool:ui_start_app}}` builds the
 change once per tree, starts the app's environment (the products it needs, from the repository's
 manifest) and the app, in QA mode (private settings and secrets, never the real ones), with the
 window size (`window`) and the launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a folder of
 `macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and `ticket`.
-`ui_open` with a `place` (and its `params`) takes the running app to one of its named places and
-answers once it shows; `ui_places` lists them. `ui_look` takes a picture and the element tree (`app_report: true` merges the app's element report),
-`ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`, `ui_scroll`,
-`ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the app's health
-and crash reports, `ui_wait_for` waits for an element (a locator, with `state`, `absent` and
-`timeout_ms`), `ui_measure` gives element frames and gaps, `ui_resize` sets the window size (`width`
-and `height`, in px), `ui_requests` lists the requests the app sent to its API, `ui_menu_bar`
-its status-bar items, and `ui_stop_app` stops it all.
+`{{tool:ui_open}}` with a `place` (and its `params`) takes the running app to one of its named places and
+answers once it shows; `{{tool:ui_places}}` lists them. `{{tool:ui_look}}` takes a picture and the element tree (`app_report: true` merges the app's element report),
+`{{tool:ui_find}}` finds elements by role, name or test id, and `{{tool:ui_click}}`, `{{tool:ui_type}}`, `{{tool:ui_key}}`, `{{tool:ui_scroll}}`,
+`{{tool:ui_hover}}`, `{{tool:ui_context_menu}}` and `{{tool:ui_drag}}` act on them. `{{tool:ui_app_status}}` reports the app's health
+and crash reports, `{{tool:ui_wait_for}}` waits for an element (a locator, with `state`, `absent` and
+`timeout_ms`), `{{tool:ui_measure}}` gives element frames and gaps, `{{tool:ui_resize}}` sets the window size (`width`
+and `height`, in px), `{{tool:ui_requests}}` lists the requests the app sent to its API, `{{tool:ui_menu_bar}}`
+its status-bar items, and `{{tool:ui_stop_app}}` stops it all.
 
 A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a
 locator matches several elements.
 
-A picture says what it shows; there is no default. `ui_look` takes it in `target`, and an action
+A picture says what it shows; there is no default. `{{tool:ui_look}}` takes it in `target`, and an action
 that should answer the view it left takes it in `look`:
 - `window`: the app as a user sees it, with its open sheets, popovers and menus. The usual one, and
   the one for evidence. The answer's `not_shown` names what the app has open outside it.
@@ -39,7 +39,7 @@ eight minutes old on any day.
 Do not edit files in the worktree, gitignored ones included (such as build caches).
 
 QA names: the stable names the app gives the elements QA walks, also their accessibility
-identifiers. `ui_find` finds them by test id, and `ui_look` with `app_report` lists the ones on
+identifiers. `{{tool:ui_find}}` finds them by test id, and `{{tool:ui_look}}` with `app_report` lists the ones on
 screen; a plan names elements by them, never by a search of the code. `<ticket>` is a ticket
 identifier (`TP-12`), `<slot>` a slot's number from 1, `<n>` a place from 1, `<title>`,
 `<label>`, `<id>` and `<column>` a title, a label, an id or a column's id in lower case with
@@ -108,11 +108,11 @@ Work › Tickets, Initiatives, Providers and Settings:
 - `settings-group-<title>`: a group of settings by its title.
 - `settings-row-<label>`: one setting's row by its label; parts `label`, `line`, `control`.
 
-Servers the app talks to are products of the repository's manifest (`app.needs`); `ui_start_app`
+Servers the app talks to are products of the repository's manifest (`app.needs`); `{{tool:ui_start_app}}`
 starts them in order. Never write a stub of the project's own server or API.
 
 Fixtures or the live server. Every pass can show the app a state from fixtures (`api_fixtures`).
-When the pass is live, `ui_start_app` also starts the project's own server beside the app, over
+When the pass is live, `{{tool:ui_start_app}}` also starts the project's own server beside the app, over
 seeded data, and a start with `environment: "live"` reaches it. Each step runs in the setting its plan QA check gives (the fixture
 directory or the live server, the place or the page, the window size and the appearance), which the step's
 brief carries: launch it as given. Only a step whose check carries no setting is chosen here, by
@@ -140,7 +140,7 @@ what the step proves, and then on fixtures unless it needs the round trip:
   check sets it, and you use it as given. You choose by what the step proves only for a step
   whose check carries no setting.
 
-QA roots. In QA mode the app keeps its settings in a QA root, never the real ones. `ui_requests`
+QA roots. In QA mode the app keeps its settings in a QA root, never the real ones. `{{tool:ui_requests}}`
 reads one start's requests: pass `root` (the start's number, from 1) when you judge an app other
 than the last one you started.
 
@@ -173,7 +173,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   - TP-701 (Code Review, CI running): the first line reads "Waiting for CI on 9f8e7d6", then
     "CI acts next, until the checks finish · 4 min", "Updated 4 min ago · check" and the fact
     "Fix attempts: Checks 2 of 10 · conflict 1 of 3 · last: conflict with main". Press
-    **Check Now**: `ui_requests` lists a `POST /api/v1/issues/TP-701/watch/check`, and the
+    **Check Now**: `{{tool:ui_requests}}` lists a `POST /api/v1/issues/TP-701/watch/check`, and the
     Updated line reads "Updated 3 s ago · check".
   - Overview reads "1 thing needs attention." with the row "TP-702 in Rework: nothing is running
     and nothing says why." and its buttons **Check Now** (prominent) and **Open Ticket**; Open
@@ -333,7 +333,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   one-line field pinned under the page, "Add a note for the next run"; it stays on screen
   however far the page scrolls. The fixture's feed already holds the Director's note, "Note by
   you" ("Keep the run header visible when the pane is narrow."). Type a note and press Return:
-  the field clears, and `ui_requests` lists one `POST /api/v1/control/note` whose body has
+  the field clears, and `{{tool:ui_requests}}` lists one `POST /api/v1/control/note` whose body has
   `repo_key` `web-shop`, `issue_identifier` `SHOP-410` and the note's text (the fixture's feed
   is fixed, so the new note's row is proved by the app's tests, not shown here). Press Return on
   the empty field: no request is logged. Paste more than 4,000 characters and press Return: no
@@ -359,7 +359,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   Backlog checked and dimmed. Pick **In Progress**: a sheet asks "Move SHOP-430 to In Progress?"
   and says Symphony starts its run there at once. Type "resume with the work" in the note field
   and press **Move to In Progress**. The sheet closes, the banner above the note field says
-  "SHOP-430 Moved to In Progress" with **Undo**, and `ui_requests` lists one
+  "SHOP-430 Moved to In Progress" with **Undo**, and `{{tool:ui_requests}}` lists one
   `POST /api/v1/control/move` whose body has `issue_identifier` `SHOP-430`, `to` `In Progress`
   and `note` `resume with the work`. Press **Undo** within ten seconds: the banner says "Moved
   back", and the log gains one `POST /api/v1/control/undo` for SHOP-430. Without Undo, the banner
@@ -374,7 +374,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   Every slot is busy (three runs, `max_total` 3) and SHOP-320 waits in Todo on a slot. Open
   SHOP-320 from Tickets: the action bar has **Start Now** before Stop Run…, enabled, its tooltip
   "Start SHOP-320's run now, ahead of the queue; the other tickets keep their order". Press it:
-  `ui_requests` lists one `POST /api/v1/control/start` whose body has `issue_identifier`
+  `{{tool:ui_requests}}` lists one `POST /api/v1/control/start` whose body has `issue_identifier`
   `SHOP-320`, and no banner shows. Open SHOP-305 (running): Start Now is dimmed, its tooltip "A
   run is already working on the ticket". On Tickets, right-click SHOP-320's row: its menu has
   **Start Now**; on SHOP-305's row the entry is dimmed with that reason under it. Then pass
@@ -419,7 +419,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   cards follow the keys. Press Return: the same consequence sheet as the Inbox's Send Decision
   opens, titled `Send "Use the secondary text colour"?`. Confirm it: the sheet slides out, the banner "Sending
   your decision" with Undo shows under the page, and Answer…'s sheet offers Send off with
-  "Sending your answer…" while it waits. After 10 s `ui_requests` lists one
+  "Sending your answer…" while it waits. After 10 s `{{tool:ui_requests}}` lists one
   `POST /api/v1/control/decide` for TP-1245 with the pick "Use the secondary text colour"; the page reads again:
   the decisions line fades to "Nothing needs you", the situation reads "Starting a run", the
   timeline shows "You answered: Use the secondary text colour" and "Moving again" at its top, in the same
@@ -437,9 +437,9 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   request with your note as the closing comment, and moves TP-1244 from Rework to Canceled for
   good, withdrawing its questions and clearing its holds; under it what Undo gives back; then
   the note field ("Why it is cancelled (optional)") with the keyboard in it, **Keep It** and
-  **Cancel Ticket** in red. Keep It closes it and `ui_requests` lists nothing. Open it
+  **Cancel Ticket** in red. Keep It closes it and `{{tool:ui_requests}}` lists nothing. Open it
   again, type "  superseded by the secrets redesign  " and press Cancel Ticket: the sheet
-  closes, the banner "Cancelled, moved to Canceled" offers Undo, and `ui_requests` lists one
+  closes, the banner "Cancelled, moved to Canceled" offers Undo, and `{{tool:ui_requests}}` lists one
   `POST /api/v1/control/cancel` with `issue_identifier` TP-1244 and `note` "superseded by the
   secrets redesign" (trimmed); a blank note sends no `note`. Open TP-1246 (done) from Tickets:
   More has no Cancel Ticket…. Then pass
@@ -477,14 +477,14 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
 - **Setup (TP-910):** pass `macos/Tests/Fixtures/director-app/setup` as `api_fixtures`. Its
   state has one error, `Team TP has no "Needs Decision" label` (**Create Label…**), and one
   warning, `symphony.yml sets auto_review.enabled, which is deprecated` (**Remove…**). Before
-  Remove, copy the fixture's `config/symphony.yml` to `{{evidence_folder}}/`, `ui_write_workspace_file` it, and type
+  Remove, copy the fixture's `config/symphony.yml` to `{{evidence_folder}}/`, `{{tool:ui_write_workspace_file}}` it, and type
   the returned path into Settings' config field: Remove edits that file, and `symphony check`
   passes on it before and after.
   - Sidebar: **Setup** between Repos and Diagnostics with a red badge of 1; Overview's Needs
     attention has "Setup has 1 error." with **Open Setup**; the status-bar menu has
     "Setup: 1 error, 1 warning" (it opens the Setup page) and the icon's dot is red.
   - The fixtures answer in turn, so press each button once, in this order: **Create Label…** then
-    the sheet's **Create Label** (`ui_requests` lists `POST /api/v1/setup/fixes` with
+    the sheet's **Create Label** (`{{tool:ui_requests}}` lists `POST /api/v1/setup/fixes` with
     `fix.action` `create_label`, `team` `TP`, `name` `Needs Decision`): the error row leaves and
     the badge turns orange with 1. **Remove…** shows the two removed lines (`auto_review:`,
     `  enabled: true`); **Remove**: the row leaves and the banner names the
@@ -504,7 +504,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
 - **Add Repo's Check setup and the first launch (TP-911):**
   - First launch, before any other launch of the pass: every launch in a pass shares one QA root,
     and the first one that sees Symphony's setup checked records the app's first run, so only that
-    launch is a first launch. Make the pass's first `ui_start_app` the one with
+    launch is a first launch. Make the pass's first `{{tool:ui_start_app}}` the one with
     `macos/Tests/Fixtures/director-app/setup` as `api_fixtures` and `appearance: "dark"`: the
     Symphony window opens on its own on Setup with "Welcome to Symphony on this Mac…" above
     "Setup has 1 error and 1 warning." (walkthrough step 6). Judge the welcome by sight there
@@ -512,7 +512,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     launch, so judge the light welcome from the Component Gallery's `setup-first-launch` story in light
     alone until a launch can start from a fresh QA root (TP-1121). That a first launch without
     errors, or a later launch with errors, opens nothing is proved by `SetupOnStartTests`.
-  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `{{evidence_folder}}/`, `ui_write_workspace_file` it, and type
+  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `{{evidence_folder}}/`, `{{tool:ui_write_workspace_file}}` it, and type
     the returned path into Settings' config field. Add `acme/widgets` (GitHub URL, key `widgets`),
     pick `QA Project`, and on WORKFLOW.md pick **Don't create one now**.
   - Review's **Route** line reads "Project ID p1 · team QA"; after **Connect**, the file's
@@ -520,7 +520,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   - Check setup shows "Setup has 1 error for widgets." with `Team QA has no "Blocked" label`
     and **Create Label…** (not web-shop's `Needs Decision` error), **Done** disabled, and
     "Done is available once there are no errors." beside it. **Create Label…** then **Create
-    Label** (`ui_requests` lists `POST /api/v1/setup/refresh` before it and
+    Label** (`{{tool:ui_requests}}` lists `POST /api/v1/setup/refresh` before it and
     `POST /api/v1/setup/fixes` with `create_label`, `QA`, `Blocked`): "widgets is set up right.",
     Written to symphony.yml with Project `p1` and Team `QA`, and **Done** enabled.
   - Warning only: launch again with `macos/Tests/Fixtures/director-app/add-repo-setup-warning`
@@ -529,11 +529,11 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     it checks widgets when it starts." with **Start Symphony** and **Done** both enabled.
   - Look: judge the step in light and dark against the Component Gallery's `add-repo-check-*` stories.
 - **GitHub updates card (TP-953):** three fixtures stand for the QA harness API in each state.
-  Each launch's `ui_requests` starts empty.
+  Each launch's `{{tool:ui_requests}}` starts empty.
   - Off (walkthrough step 1): pass `macos/Tests/Fixtures/director-app/github-updates-off` as
     `api_fixtures`. In the Symphony window, **Setup** shows the **GitHub updates** card reading
     "Polling only" with **Turn On Instant Updates…**. That button opens the guided setup (TP-954,
-    below) on "Turn on instant updates"; **Cancel** closes it and `ui_requests`
+    below) on "Turn on instant updates"; **Cancel** closes it and `{{tool:ui_requests}}`
     lists nothing.
   - On (step 2): launch with `macos/Tests/Fixtures/director-app/github-updates`. The card reads
     "Instant": acme/web-shop "Last update 2 min ago", acme/api "Last update 19 min ago", and
@@ -546,7 +546,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     which stands for the relay stopped past the threshold. The card reads "Polling while the relay
     is down" with **Restart Relay**, and Overview's Needs attention has "Instant GitHub updates
     stopped: the relay is down." with **Restart Relay** and **Open Setup** (step 3). **Restart
-    Relay** on the card (`ui_requests` lists `POST /api/v1/setup/github_updates/restart_relay`):
+    Relay** on the card (`{{tool:ui_requests}}` lists `POST /api/v1/setup/github_updates/restart_relay`):
     the card reads "Instant" and the Overview row is gone (step 4). **Turn Off…** opens "Turn off
     instant GitHub updates?", which says Symphony goes on checking GitHub every 30 s; **Turn Off**
     (`POST /api/v1/setup/github_updates/turn_off`): the card reads "Polling only" (step 5).
@@ -559,7 +559,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
 - **Turn on instant updates, step by step, and Add Repo's last step (TP-954):** two fixtures stand
   for Symphony. Each answers a setup request in the order the walkthrough sends them
   (`run_step.1.json`, `run_step.2.json`…), so drive the steps in order and quote each request
-  from `ui_requests`. Nothing reaches GitHub: the fixture's answers stand for Symphony's `gh`.
+  from `{{tool:ui_requests}}`. Nothing reaches GitHub: the fixture's answers stand for Symphony's `gh`.
   - Start the app with `macos/Tests/Fixtures/director-app/github-updates-setup` as
     `api_fixtures`. Open **Setup**.
   - Step 1: **Turn On Instant Updates…** opens a 520 px sheet, "Step 1 of 5", "Turn on instant
@@ -591,7 +591,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     shows and nothing is sent. **Cancel** closes the sheet.
   - Step 7: start the app with `macos/Tests/Fixtures/director-app/github-updates-add-repo`
     (instant updates on). Copy its
-    `config/symphony.yml` to `{{evidence_folder}}/`, `ui_write_workspace_file` it, type the path into Settings' config
+    `config/symphony.yml` to `{{evidence_folder}}/`, `{{tool:ui_write_workspace_file}}` it, type the path into Settings' config
     field, then add `acme/widgets` as for Add Repo's Check setup above. The step indicator ends
     with "Instant updates" and stays on one line on every page: acme/widgets has no WORKFLOW.md, so
     the sheet has six steps, and the indicator shows the steps done by their tick alone and the
@@ -624,14 +624,14 @@ another appearance or size only when the ticket is about it: its ask or plan nam
 the other appearance), a small window or a specific size, or the change is to how the app adapts to
 its appearance or window size:
 
-- **The target:** `ui_start_app` with the target's `window` and `appearance` (plus the walkthrough's
-  `api_fixtures`). Open the windows the ticket changes. Let each settle (step 4 below) and take a `ui_look` of it (`target:
+- **The target:** `{{tool:ui_start_app}}` with the target's `window` and `appearance` (plus the walkthrough's
+  `api_fixtures`). Open the windows the ticket changes. Let each settle (step 4 below) and take a `{{tool:ui_look}}` of it (`target:
   "window"`).
 - **Status-bar menu:** when the ticket changes the status-bar menu, or a step reads it: open it
-  through `ui_menu_bar`, take a `ui_look` with `target: "screen"` (the menu hangs from the menu bar,
-  outside the window) or a `crop` of it, then `ui_key` with `key: "escape"` to close it. Judge
+  through `{{tool:ui_menu_bar}}`, take a `{{tool:ui_look}}` with `target: "screen"` (the menu hangs from the menu bar,
+  outside the window) or a `crop` of it, then `{{tool:ui_key}}` with `key: "escape"` to close it. Judge
   the menu from that picture, not only from its items.
-- **Another appearance or size, when the ticket is about it:** `ui_stop_app`, then start it again
+- **Another appearance or size, when the ticket is about it:** `{{tool:ui_stop_app}}`, then start it again
   with that `appearance` and that `window`, and give both in the step.
 - **Judge** each picture side by side with the deliverable's design: the ticket's or the parent's
   Screens (named under "Design" above), then `docs/design/design-system.md`. Compare layout,
@@ -644,12 +644,12 @@ its appearance or window size:
   app: the app's counterpart of the design catalog, built from the PR's head. A button is a
   button wherever it sits, so this is where its look is judged, and where a case the app rarely
   shows (a very long label, every size side by side) can be seen at all.
-  1. Call `ui_catalog_list`. It lists the entries (a component such as `button`, a screen such as
+  1. Call `{{tool:ui_catalog_list}}`. It lists the entries (a component such as `button`, a screen such as
      `ticket-page`), each with its states. Judge the entries whose files the PR's diff changes.
      Never make up an entry's or a state's name: use the ones it returned. (A stepped pass does
      not do this: Symphony draws the gallery of the change and of its base, and its design check
      judges only the pictures that changed.)
-  2. Call `ui_catalog_draw` with an entry's `component` and one `state` at a time, at each `width`
+  2. Call `{{tool:ui_catalog_draw}}` with an entry's `component` and one `state` at a time, at each `width`
      and `appearance` the change can show in, and read the pictures. Both are required, the width as
      a size the app declares, by name, or in px.
   3. Judge each picture as a designer would, by sight: the content is centred in its shape, with
@@ -658,9 +658,9 @@ its appearance or window size:
      states can be told apart; text keeps its contrast; a screen's columns hold together at both
      widths.
   4. For what a picture cannot show (hover, focus with Tab, a press), open the entry live with
-     `ui_open` (`component`, `state`, and the `window` and `appearance` to open it in, both
-     required) and drive it with `ui_hover`, `ui_key`, `ui_click` and
-     `ui_look` like the app.
+     `{{tool:ui_open}}` (`component`, `state`, and the `window` and `appearance` to open it in, both
+     required) and drive it with `{{tool:ui_hover}}`, `{{tool:ui_key}}`, `{{tool:ui_click}}` and
+     `{{tool:ui_look}}` like the app.
   A fault is a finding even when every structural check passes: report it as a
   `Design check: <entry>` step, with the state's name and what is wrong in plain words ("the
   label sits lower than the middle of the button"). A change that adds a component, a kind, a
@@ -677,64 +677,64 @@ its appearance or window size:
   the HTML again. When the ticket attaches none, judge against the Screens and the design system,
   as above.
 
-After an update: the signed release pair. The app `ui_start_app` starts has no update key, so it
+After an update: the signed release pair. The app `{{tool:ui_start_app}}` starts has no update key, so it
 never installs an update. When a step judges what the app shows once an update installed, or once
 a failed one was rolled back, use the signed release pair instead. Whether the install works is
 proved by the `macos-ci` check's update test, not by you: do not report the install itself as a
 step you proved, judge what the app shows.
 
-- **Install N:** `ui_install` with `build: "release pair"` and `feed: "update feed"` installs
+- **Install N:** `{{tool:ui_install}}` with `build: "release pair"` and `feed: "update feed"` installs
   release N and serves the feed that offers N+1 to its updater. When the walkthrough has Symphony
   report N+1, so the app checks at once instead of on its timer, start it with
   `macos/Tests/Fixtures/director-app/update-reported` as `api_fixtures`: its state reports N+1's
   tag.
-- **The feed:** `ui_update_feed` returns its `mode` and the requests the app sent it (the
+- **The feed:** `{{tool:ui_update_feed}}` returns its `mode` and the requests the app sent it (the
   `/releases/latest` checks, the zip's download). Pass `mode` to switch it: `none` offers nothing
   newer (the app is up to date), `forbidden` answers 403 (GitHub's rate limit), `publish` offers
   N+1 again.
 - **Install:** let N install N+1 the way the walkthrough says (its menu's Update item, or an
   automatic update mode). N quits to install.
-- **After:** call `ui_relaunch` with `follow_update: true`. It waits up to `wait_seconds` (60 by
+- **After:** call `{{tool:ui_relaunch}}` with `follow_update: true`. It waits up to `wait_seconds` (60 by
   default) for the update helper to ask for the app again, starts it and answers the `version`
   and `build` it runs: N+1 after an install, N after a rollback. Let the window settle as in
-  step 4 and take a `ui_look`. When nothing asks for the app, check it with `ui_app_status` and
-  the feed with `ui_update_feed`, then call it again once.
+  step 4 and take a `{{tool:ui_look}}`. When nothing asks for the app, check it with `{{tool:ui_app_status}}` and
+  the feed with `{{tool:ui_update_feed}}`, then call it again once.
 - A build or an install the host cannot make (a missing signing identity or tool) answers
   `environment_fault`: mark the steps that need the pair {{status:blocked}} with its message, finish the
   other steps, and answer {{status:blocked}} with that message.
 
-1. Start the app with `ui_start_app`, at the `window` and in the `appearance` its check names, else the QA target's. A change that should build and does not is a failing step;
+1. Start the app with `{{tool:ui_start_app}}`, at the `window` and in the `appearance` its check names, else the QA target's. A change that should build and does not is a failing step;
    quote the end of the output. When the walkthrough runs the app with
    `SYMPHONY_BAR_QA_API_FIXTURES` set to a fixtures directory, pass that directory's name as
    `api_fixtures`, never by setting the variable yourself: the app reads Symphony's API from those
    files instead of a running Symphony. When the walkthrough checks what the app sent or read
-   (`api-requests.jsonl`, `api-reads.jsonl`), call `ui_requests` after the action and judge them.
+   (`api-requests.jsonl`, `api-reads.jsonl`), call `{{tool:ui_requests}}` after the action and judge them.
 2. A step runs at the size its check names; a step whose check names none, and the design check, run at
    the QA target's, unless the ticket is about another:
    read the size the window has in the start's answer (`window`). Name
    that size in each step's `viewport`. On every page a step visits, once it settled, call
-   `ui_app_status`: a layout loop or a constraint crash in a large window shows there. A page
+   `{{tool:ui_app_status}}`: a layout loop or a constraint crash in a large window shows there. A page
    where the app is not healthy (it exited, it hung, or it wrote a new crash report) fails the
    step: quote its problems, name the page and the window size, and list each one in
-   `findings`. When the app exits, call `ui_app_status` again after `ui_logs`:
+   `findings`. When the app exits, call `{{tool:ui_app_status}}` again after `{{tool:ui_logs}}`:
    macOS writes the crash report a few seconds after the crash.
 3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items, buttons,
-   Settings), using `ui_find` or `ui_look` to find elements and `ui_click` to act:
-   - a table or list row: `ui_click` it, then `ui_look` again to check what the selection shows
+   Settings), using `{{tool:ui_find}}` or `{{tool:ui_look}}` to find elements and `{{tool:ui_click}}` to act:
+   - a table or list row: `{{tool:ui_click}}` it, then `{{tool:ui_look}}` again to check what the selection shows
      (an inspector, a detail pane);
    - a step that names a key or shortcut (Return opens the selected item, ⌘[ goes back, Escape
-     closes): press it with `ui_key` after selecting what it acts on;
+     closes): press it with `{{tool:ui_key}}` after selecting what it acts on;
    - a step that hovers over something (to show a button, a highlight) or right-clicks it: use
-     `ui_hover` or `ui_context_menu` on it, and take a `ui_look` of the state it shows;
+     `{{tool:ui_hover}}` or `{{tool:ui_context_menu}}` on it, and take a `{{tool:ui_look}}` of the state it shows;
    - a step that drags something (a row to another place, a card to another column, a divider):
-     `ui_drag` it from its element to the drop point, then `ui_look` again for the new order;
+     `{{tool:ui_drag}}` it from its element to the drop point, then `{{tool:ui_look}}` again for the new order;
    - a step that reads rows below the fold or scrolls a list to its end (to load older rows):
-     `ui_scroll` it to its end and `ui_look` again for the rows that appeared.
+     `{{tool:ui_scroll}}` it to its end and `{{tool:ui_look}}` again for the rows that appeared.
 4. Let every window settle before you judge it. A window can open at the right size and collapse
-   seconds later, so a check right after opening proves nothing: call `ui_wait_for` with an
+   seconds later, so a check right after opening proves nothing: call `{{tool:ui_wait_for}}` with an
    element the window must show once it opens, never sleep in your shell; change focus once (press a
-   different control, then come back to the window under test); then `ui_wait_for` it again and
-   `ui_look` at that window.
+   different control, then come back to the window under test); then `{{tool:ui_wait_for}}` it again and
+   `{{tool:ui_look}}` at that window.
 5. Judge the settled window from the tree, not from the window frame alone:
    - the controls the ticket describes are present (text fields, labels, buttons), with sensible
      titles and values;
@@ -742,11 +742,11 @@ step you proved, judge what the app shows.
      or whose tree has no controls under the window, is empty even when the window frame looks
      normal.
    The tree shows what is there; how it looks is judged by sight in the Design check (step 7).
-6. Exercise the change: fill fields with `ui_type`, press the buttons the walkthrough names, and
-   `ui_look` again to check the result. Use made-up values, never real credentials, and never
+6. Exercise the change: fill fields with `{{tool:ui_type}}`, press the buttons the walkthrough names, and
+   `{{tool:ui_look}}` again to check the result. Use made-up values, never real credentials, and never
    write what you typed into a secure field (an API key) in the report, a comment or a file name.
    For every file the app must open (a config path in Settings, a `WORKFLOW.md`), write it with
-   `ui_write_workspace_file` and type the path it answers into the field rather than browsing for it in a
+   `{{tool:ui_write_workspace_file}}` and type the path it answers into the field rather than browsing for it in a
    file picker.
    OpenRouter steps (Test connection, the Models list, the Effort note) run against the stub
    OpenRouter the app's environment starts: the app reaches it, and the Symphony the app runs
@@ -770,8 +770,8 @@ step you proved, judge what the app shows.
 8. **Nothing on screen to judge.** In an epic review that starts no app, because the epic changed
    none, there is no window to size. Outside an epic review, a change with nothing on screen to
    judge owes no target resize either: start the app, check it shows its first window with
-   `ui_look` (`target: "window"`), and answer {{status:pass}} with `"scope": "none"` and the reason.
-9. Call `ui_stop_app` when you are done. `ui_logs` returns what the app wrote to its output; quote
+   `{{tool:ui_look}}` (`target: "window"`), and answer {{status:pass}} with `"scope": "none"` and the reason.
+9. Call `{{tool:ui_stop_app}}` when you are done. `{{tool:ui_logs}}` returns what the app wrote to its output; quote
    the lines that bear on a step in that step's `details`.
 
 Verdicts for this playbook:
@@ -789,10 +789,10 @@ Verdicts for this playbook:
   `reason`. A tool that answers `gap` is one the adapter does not offer: it is reported with the
   pass and is never a finding.
 - A hang is diagnosed from its stack, never bisected blind. Whenever a tool times out while
-  `ui_app_status` says the app is healthy, or `ui_app_status` says it is hung, call `ui_sample` at
+  `{{tool:ui_app_status}}` says the app is healthy, or `{{tool:ui_app_status}}` says it is hung, call `{{tool:ui_sample}}` at
   once with `seconds: 5`, while the app is still stuck. In the failing step's `details` and the
   finding, quote the stack it returned (the frames from the app's own code down to where the main
   thread waits or spins) and the page, and name the report it saved.
 - The app hanging, crashing or exiting during the walkthrough or the design check is a failing
-  step naming the page and the window size; quote its last output (`ui_logs`) and the
-  `ui_app_status` problems.
+  step naming the page and the window size; quote its last output (`{{tool:ui_logs}}`) and the
+  `{{tool:ui_app_status}}` problems.

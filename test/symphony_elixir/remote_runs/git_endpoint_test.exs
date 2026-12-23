@@ -397,7 +397,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
         assert status != 0
         assert output =~ "Symphony does not take its .symphony/manifest.yml"
         assert output =~ "#/services: Type mismatch. Expected Array but got Object."
-        assert output =~ "check with manifest_check"
+        assert output =~ "check the file with your manifest check tool"
       end)
 
       refute_received {:github_push, _args, _cd}
@@ -574,6 +574,47 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
   end
 
   describe "what a run can fetch" do
+    test "a fetch takes GitHub's head past commits only the ticket's refused pushes made, and records a branch it keeps",
+         %{root: root, origin: origin, url: url} do
+      own = Path.join(root, "own")
+      :ok = put_spec("run-own", "own")
+      {token, _digest} = RunToken.mint("run-own")
+      url = String.replace(url, "run-1", "run-own")
+
+      # GitHub's branch moved on, and the person's checkout holds a commit GitHub never took.
+      main = rev!(own, "refs/heads/main")
+      github_head = own |> git!(["commit-tree", "main^{tree}", "-p", main, "-m", "merge of main on GitHub"]) |> String.trim()
+      git!(own, ["push", "-q", origin, "#{github_head}:refs/heads/#{@branch}"])
+      leftover = own |> git!(["commit-tree", "main^{tree}", "-p", main, "-m", "a refused push"]) |> String.trim()
+      git!(own, ["update-ref", "refs/heads/#{@branch}", leftover])
+
+      # Another branch's refusal does not count.
+      refuse!("sy-2", leftover)
+      assert GitEndpoint.refused_heads(@issue_id, @branch) == []
+      assert {_output, 0} = git(root, token, ["ls-remote", url])
+      assert rev!(own, "refs/heads/#{@branch}") == leftover
+      assert [kept] = notes()
+      assert kept =~ "kept its copy of #{@branch} at #{leftover}, apart from GitHub's head #{github_head}"
+      assert kept =~ String.slice(leftover, 0, 12)
+
+      # The same outcome is recorded once per run.
+      assert {_output, 0} = git(root, token, ["ls-remote", url])
+      assert length(notes()) == 1
+
+      refuse!(@branch, leftover)
+      assert GitEndpoint.refused_heads(@issue_id, @branch) == [leftover]
+      assert {output, 0} = git(root, token, ["ls-remote", url])
+      assert output =~ "#{github_head}\trefs/heads/#{@branch}"
+      assert rev!(own, "refs/heads/#{@branch}") == github_head
+      assert [_kept, moved] = notes()
+      assert moved =~ "moved its copy of #{@branch} from #{leftover} to GitHub's head #{github_head}"
+
+      git!(own, ["remote", "set-url", "origin", Path.join(root, "gone")])
+      assert {_output, 0} = git(root, token, ["ls-remote", url])
+      assert [_kept, _moved, failed] = notes()
+      assert failed =~ "could not fetch GitHub's #{@branch}"
+    end
+
     test "its own branch and the base branch, never another ticket's", %{root: root, url: url, token: token, clone: clone} do
       main = rev!(clone, "refs/heads/main")
       git!(clone, ["update-ref", "refs/heads/sy-2", main])
@@ -733,6 +774,13 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       steps: steps
     })
   end
+
+  defp refuse!(branch, head) do
+    payload = %{run_id: "run-0", branch: branch, head: head, error: "non-fast-forward"}
+    {:ok, _event} = TicketEvents.record("web", @issue_id, "git.push_failed", payload, run_id: "run-0")
+  end
+
+  defp notes, do: for(event <- TicketEvents.query(@issue_id, types: ["note"], limit: :all), do: event.payload.text)
 
   defp step_ends, do: TicketEvents.query(@issue_id, types: ["step.completed"], limit: :all)
 

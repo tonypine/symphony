@@ -10,8 +10,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
     2. `wait_for_jobs`: until no run or GitHub job holds a place on it (`SymphonyElixir.RemoteRuns.Places.fetch_holders/0`);
     3. `save`: until the work of every ticket whose sandbox is on it has a save newer than its last change
        (`SymphonyElixir.RemoteRuns.SavedWork`), which a run sent for it makes, whatever its last run was
-       (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`); a save that fails stops the replace with the ticket and
-       why. The ticket's next run goes on in another VM of the same system, or in the new one;
+       (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`). A save run takes a place of the VM like any run: as many
+       are sent as it has places free, and the rest as those end, at each report of the VM. A save that fails stops
+       the replace with the ticket and why; a run the VM declined for want of a place failed nothing and is asked
+       again. The ticket's next run goes on in another VM of the same system, or in the new one;
     4. `delete`: the VM's recreate (`SymphonyElixir.Infrastructure.HostVm.recover/7`), which deletes it, marked as the
        replace's (`replace_id`): the old VM's reports until then do not end it;
     5. `copy`: until the machine made the new VM from its saved copy; a recreate that ended before (an agent of the old
@@ -272,7 +274,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   end
 
   # Each ticket's work is saved by a run sent for it since the stage began (`Dispatcher.save_work/3`), whatever its
-  # last run was; a save that failed stops the replace with the ticket and why.
+  # last run was. A save run takes a place like any run, so as many go at once as the VM has places free, and the rest
+  # are asked as those end: each report of the VM advances the stage. A save that failed stops the replace with the
+  # ticket and why; a run the VM declined for want of a place failed nothing, and is asked again.
   defp save_each(tickets, host, %{"stage_at" => since}) do
     case Enum.find_value(tickets, &failed_save(&1, host, since)) do
       nil -> {:wait, saving(length(tickets))}
@@ -286,9 +290,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   defp failed_save(ticket, host, since) do
     case save_asked_since(ticket.issue_id, host.id, since) do
       nil -> ask_save(ticket, host)
-      run_id -> save_failure(ticket, run_id)
+      run_id -> save_failure(ticket, run_id) || unless(going?(run_id), do: ask_save(ticket, host))
     end
   end
+
+  # A save run Symphony keeps the spec of has not ended. While the specs can't be read it may not have.
+  defp going?(run_id), do: RunStore.get_run_spec(run_id) != nil
 
   defp save_asked_since(issue_id, host_id, since) do
     asked = issue_id |> TicketEvents.query(types: ["work.save_asked"], limit: :all) |> List.wrap()

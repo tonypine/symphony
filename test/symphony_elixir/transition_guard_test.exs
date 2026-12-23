@@ -5,6 +5,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.{Pauses, Questions, TicketChecks, TicketState, TransitionGuard}
   alias SymphonyElixir.Pauses.Dependencies
+  alias SymphonyElixir.RemoteRuns.SavedWork
 
   defmodule FakeTracker do
     def update_issue_state(issue_id, state) do
@@ -17,6 +18,16 @@ defmodule SymphonyElixir.TransitionGuardTest do
   defmodule RecordReadingTracker do
     def update_issue_state(issue_id, state) do
       send(self(), {:moved, issue_id, state, RunStore.get_ticket_state(issue_id)})
+      Process.get(:transition_guard_tracker_result, :ok)
+    end
+  end
+
+  # Asked for the move, fires every other trigger of the removal before it answers, and says what they left.
+  defmodule TriggeringTracker do
+    def update_issue_state(_issue_id, _state) do
+      ticket = Process.get(:transition_guard_ticket)
+      :ok = fire_removal_triggers(ticket)
+      send(self(), {:in_the_window, sandbox_and_saved_work(ticket), RunStore.get_ticket_state(ticket.issue_id)})
       Process.get(:transition_guard_tracker_result, :ok)
     end
   end
@@ -784,6 +795,152 @@ defmodule SymphonyElixir.TransitionGuardTest do
       {:ok, _waiver} = TicketChecks.waive("repo-guard", "guarded-1", "c1", "Merged by hand.", by: :person)
       assert :ok = TransitionGuard.perform("guarded-1", :director_move, Map.put(ctx, :target, "Done"), tracker: FakeTracker, on_moved: @quiet)
       assert_received {:moved, "guarded-1", "Done"}
+    end
+  end
+
+  describe "a move into a terminal state" do
+    setup do
+      :ok = RunStore.put_ticket_state(TicketState.new("default", "ending-1", %{phase: "Waiting on sub-tickets", issue_identifier: "TP-90"}))
+      %{ticket: sandbox_and_saved_work!("default", "ending-1"), opts: [tracker: RecordReadingTracker, on_moved: &__MODULE__.no_read/2]}
+    end
+
+    test "takes the ticket's sandboxes and its saved work once the tracker made it, never before", %{ticket: ticket, opts: opts} do
+      assert :ok = TransitionGuard.perform("ending-1", :final_check_pass, %{repo_key: "default"}, opts)
+
+      # The record held the target when the tracker was asked, and nothing was gone by then.
+      assert_received {:moved, "ending-1", "Done", %{phase: "Done"}}
+      assert sandbox_and_saved_work(ticket) == :removed
+    end
+
+    test "that the team does not have is put back, and takes nothing", %{ticket: ticket, opts: opts} do
+      Process.put(:transition_guard_tracker_result, {:error, :state_not_found})
+
+      assert {:error, :state_not_found} = TransitionGuard.perform("ending-1", :director_move, %{repo_key: "default", target: "Canceled"}, opts)
+
+      assert %{phase: "Waiting on sub-tickets"} = RunStore.get_ticket_state("ending-1")
+      assert sandbox_and_saved_work(ticket) == :kept
+    end
+
+    test "that Linear refuses stands on the record: the ticket ended, and they go", %{ticket: ticket, opts: opts} do
+      Process.put(:transition_guard_tracker_result, {:error, :unauthorized})
+
+      ctx = %{repo_key: "default", target: "Done"}
+      capture_log(fn -> assert {:error, :unauthorized} = TransitionGuard.perform("ending-1", :director_move, ctx, opts) end)
+
+      assert %{phase: "Done"} = RunStore.get_ticket_state("ending-1")
+      assert sandbox_and_saved_work(ticket) == :removed
+    end
+
+    test "is no end of the ticket for a host's report, a run's end or Symphony's start until the tracker answered; then they go, once", %{ticket: ticket} do
+      Process.put(:transition_guard_ticket, ticket)
+      opts = [tracker: TriggeringTracker, on_moved: &__MODULE__.no_read/2]
+
+      assert :ok = TransitionGuard.perform("ending-1", :final_check_pass, %{repo_key: "default"}, opts)
+
+      # In the window the record held Done, not settled: nothing was removed, nothing forgotten.
+      assert_received {:in_the_window, :kept, %{phase: "Done", phase_unsettled: %{before: "Waiting on sub-tickets"}}}
+      assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("ending-1")
+      assert sandbox_and_saved_work(ticket) == :removed
+
+      # Every trigger after it finds the removal made: nothing is sent or recorded twice.
+      :ok = fire_removal_triggers(ticket)
+      assert sandbox_and_saved_work(ticket) == :removed
+    end
+
+    test "that is refused in that window removed nothing and forgot nothing: the ticket stays open", %{ticket: ticket} do
+      Process.put(:transition_guard_ticket, ticket)
+      Process.put(:transition_guard_tracker_result, {:error, :state_not_found})
+      opts = [tracker: TriggeringTracker, on_moved: &__MODULE__.no_read/2]
+
+      assert {:error, :state_not_found} = TransitionGuard.perform("ending-1", :director_move, %{repo_key: "default", target: "Canceled"}, opts)
+
+      assert_received {:in_the_window, :kept, %{phase: "Canceled", phase_unsettled: %{before: "Waiting on sub-tickets"}}}
+      assert %{phase: "Waiting on sub-tickets", phase_unsettled: nil} = RunStore.get_ticket_state("ending-1")
+      :ok = fire_removal_triggers(ticket)
+      assert sandbox_and_saved_work(ticket) == :kept
+    end
+
+    test "whose removal raises is made all the same: the failure is logged with its cause", %{opts: opts} do
+      # The command stream is down: the removal's first command exits.
+      perform = fn -> TransitionGuard.perform("ending-1", :final_check_pass, %{repo_key: "default"}, opts) end
+      move = fn -> command_stream_down(perform) end
+
+      log = capture_log(fn -> assert move.() == :ok end)
+
+      assert log =~ "The sandboxes of ended ticket ending-1 were left as they are: the removal failed:"
+      assert log =~ "SymphonyElixir.Infrastructure.CommandStream"
+      assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("ending-1")
+      assert SavedWork.latest("default", "ending-1") != nil
+    end
+
+    test "a move into any other state takes nothing", %{ticket: ticket, opts: opts} do
+      assert :ok = TransitionGuard.perform("ending-1", :director_move, %{repo_key: "default", target: "Rework"}, opts)
+      assert sandbox_and_saved_work(ticket) == :kept
+    end
+  end
+
+  describe "a move Symphony's stop cut before the tracker answered" do
+    setup do
+      :ok = RunStore.put_ticket_state(TicketState.new("default", "cut-1", %{phase: "In Progress", issue_identifier: "TP-91"}))
+      ticket = sandbox_and_saved_work!("default", "cut-1")
+      # The mover wrote its target ahead and never came back.
+      :ok = SymphonyElixir.TicketSignals.record_phase_ahead("default", "cut-1", "Done")
+      %{ticket: ticket, opts: [tracker: FakeTracker, on_moved: &__MODULE__.no_read/2]}
+    end
+
+    test "leaves the ticket open to every trigger of the removal; the start asks the tracker again, and its answer ends it", %{ticket: ticket, opts: opts} do
+      :ok = fire_removal_triggers(ticket)
+      assert sandbox_and_saved_work(ticket) == :kept
+
+      assert capture_log([level: :info], fn -> assert TransitionGuard.settle_moves_in_flight(["default"], opts) == :ok end) =~
+               "Settling a move Symphony's stop cut issue_id=cut-1 issue_identifier=TP-91 to=Done from=In Progress"
+
+      assert_received {:moved, "cut-1", "Done"}
+      assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("cut-1")
+      assert sandbox_and_saved_work(ticket) == :removed
+
+      # Settled, it is asked nothing at the next start.
+      assert TransitionGuard.settle_moves_in_flight(["default"], opts) == :ok
+      refute_received {:moved, "cut-1", _state}
+    end
+
+    test "is put back when the team has no such state, and the ticket keeps everything", %{ticket: ticket, opts: opts} do
+      Process.put(:transition_guard_tracker_result, {:error, :state_not_found})
+
+      assert TransitionGuard.settle_moves_in_flight(["default"], opts) == :ok
+
+      assert %{phase: "In Progress", phase_unsettled: nil} = RunStore.get_ticket_state("cut-1")
+      :ok = fire_removal_triggers(ticket)
+      assert sandbox_and_saved_work(ticket) == :kept
+    end
+
+    test "stands when Linear refuses it, marked for the reconciler: the ticket ended", %{ticket: ticket, opts: opts} do
+      Process.put(:transition_guard_tracker_result, {:error, :timeout})
+
+      capture_log(fn -> assert TransitionGuard.settle_moves_in_flight(["default"], opts) == :ok end)
+
+      record = TicketState.normalize(RunStore.get_ticket_state("cut-1"))
+      assert %{phase: "Done", phase_unsettled: nil, pending_projection: [%{type: :phase}]} = record
+      assert sandbox_and_saved_work(ticket) == :removed
+    end
+
+    test "is settled in a task at Symphony's start, for every configured repository; unread records settle nothing", %{ticket: ticket} do
+      settle = fn -> TransitionGuard.settle_moves_in_flight(["default"], []) end
+      unread = fn -> run_store_table_unreadable(:symphony_run_store_ticket_index, settle) end
+      log = capture_log(fn -> assert unread.() == :ok end)
+      assert log =~ "The moves in flight of default were not settled: its records could not be read"
+      assert sandbox_and_saved_work(ticket) == :kept
+
+      before = Task.Supervisor.children(SymphonyElixir.TaskSupervisor)
+      assert TransitionGuard.start_settle_moves_in_flight() == :ok
+
+      for pid <- Task.Supervisor.children(SymphonyElixir.TaskSupervisor) -- before do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 30_000
+      end
+
+      assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("cut-1")
+      assert sandbox_and_saved_work(ticket) == :removed
     end
   end
 

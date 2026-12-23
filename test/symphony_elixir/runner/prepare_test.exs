@@ -549,10 +549,11 @@ defmodule SymphonyElixir.Runner.PrepareTest do
 
     toolchain = Prepare.toolchain(manifest(install: [], prepare: [], runtimes: %{"elixir" => "1.19", "erlang" => "28"}))
 
-    assert Prepare.command_runner(toolchain, run).("mix test 'a b'", "/workspace/app", %{"A" => "1"}, 10) == {:ok, {"", 0}}
+    # No runtime added during the run: the default reads the ones of the run this test itself runs in.
+    assert Prepare.command_runner(toolchain, run, fn -> %{} end).("mix test 'a b'", "/workspace/app", %{"A" => "1"}, 10) == {:ok, {"", 0}}
     assert_received {:ran, "mise exec elixir@1.19 erlang@28 -- sh -c 'mix test '\\''a b'\\'''", "/workspace/app", nil, %{"A" => "1"}, 10}
 
-    assert Prepare.command_runner(nil, run).("make", "/workspace", %{}, 10) == {:ok, {"", 0}}
+    assert Prepare.command_runner(nil, run, fn -> %{} end).("make", "/workspace", %{}, 10) == {:ok, {"", 0}}
     assert_received {:ran, "make", "/workspace", nil, %{}, 10}
   end
 

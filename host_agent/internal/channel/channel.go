@@ -550,6 +550,22 @@ type ReportAnswer struct {
 	// InstallerSHA256 is the digest of the installer Symphony serves, without the address after it, which a
 	// Windows machine keeps to uninstall with; empty for any other and from a Symphony that has none.
 	InstallerSHA256 string `json:"installer_sha256"`
+	// JobVM is what a Mac's machine gives its job VM (package jobvm); nil from a Symphony that says nothing of it, and to
+	// any other agent.
+	JobVM *JobVMSettings `json:"job_vm"`
+	// JobVMKeep are the repositories whose job VM a Mac's machine keeps while none of its runners is left (jobvm.Keep):
+	// those with a runner Symphony has not ended on it, or macOS jobs queued or running. nil from a Symphony that says
+	// nothing of it; an empty list keeps none.
+	JobVMKeep []string `json:"job_vm_keep"`
+}
+
+// JobVMSettings are a Mac's job VM's cores, memory, the runners it runs at once and its cache disk's size; zero for any
+// left out.
+type JobVMSettings struct {
+	CPU      int `json:"cpu"`
+	MemoryMB int `json:"memory_mb"`
+	Slots    int `json:"slots"`
+	CacheGB  int `json:"cache_gb"`
 }
 
 // ClaudeCodePin is a Claude Code version, the platform it is for and its binary's SHA-256.

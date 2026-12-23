@@ -33,15 +33,19 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   credential; one whose URL carries userinfo is dropped), the tools' homes the runner set
   (`SymphonyElixir.Runner.ToolHomes`: `MIX_HOME`, `GOPATH`, ...; without them mise points them into
   the host's read-only runtime cache), the product's `app.env`, the step's own `env`, and the secrets named
-  in `app.secrets`, read through the run's secret reader. Nothing else of the runner's environment
-  (its run token, the model's credentials) reaches the app. What leaves this module of the app's
+  in `app.secrets`, read through the run's secret reader, and the connection variables of the
+  services the run started (the `service_env` option: `DATABASE_URL`, `REDIS_URL`, ...,
+  `SymphonyElixir.Runner.AppServices.connection_env/1`), which `app.env` and the secrets override.
+  Nothing else of the runner's environment (its run token, the model's credentials, a
+  `DATABASE_URL` no started service gives) reaches the app. What leaves this module of the app's
   output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.
 
   What the commands print goes to one log file per product in `log_directory`
   (`app-<product>.log`), as they print it, secrets included, so the directory is none a pass's files
   are kept from (`SymphonyElixir.Runner.QaEvidence.log_folder/1`). `ui_logs` reads it redacted,
   and `ui_app_status` names a redacted copy as a crash report when a started app exits. `app.services` are the host's, started beside the sandbox
-  (`SymphonyElixir.Runner.AppServices`): this module starts none.
+  (`SymphonyElixir.Runner.AppServices`), started and ready before the first product's `prepare`:
+  this module starts none, and passes their connection variables on (`service_env`).
   """
 
   alias SymphonyElixir.AgentEnv
@@ -107,7 +111,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @doc """
   Starts `products` in order (see the moduledoc). Options: `workspace` (required), `log_directory`
   (required), `secrets` (the run's secret reader, `name -> value | nil`), `toolchain` (its
-  runtimes wrap each command), `ready_timeout_ms` and `command_timeout_ms`. On a failure the
+  runtimes wrap each command), `service_env` (the started services' connection variables), `ready_timeout_ms` and `command_timeout_ms`. On a failure the
   products already started are stopped and the answer says which step failed, with the end of
   what it printed; a `prepare` step that exited non-zero is `{:build_failed, product, build}`
   (`t:build_failed/0`), since it builds the change's own code; or, when the run holds no value for
@@ -149,7 +153,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     File.mkdir_p!(Path.dirname(log))
     File.write!(log, "")
 
-    with {:ok, environment, secret_values} <- environment(app, Keyword.get(options, :secrets, fn _name -> nil end)),
+    with {:ok, environment, secret_values} <- environment(app, options),
          started = %{
            product: name,
            log: log,
@@ -187,15 +191,17 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @spec log_path(Path.t(), String.t()) :: Path.t()
   def log_path(log_directory, name), do: Path.join(log_directory, "app-#{String.replace(name, ~r/[^A-Za-z0-9_.-]/, "_")}.log")
 
-  # The app's variables: the allow-listed ones of the runner, then app.env, then its secrets. A
-  # secret the reader does not hold stops the start, naming them (never a value). The secrets'
-  # values come back too, to redact what the app prints.
-  defp environment(%App{env: env, secrets: secrets}, read_secret) do
+  # The app's variables: the allow-listed ones of the runner, then the started services' connection
+  # variables (`service_env`), then app.env, then its secrets. A secret the reader does not hold
+  # stops the start, naming them (never a value). The secrets' values come back too, to redact
+  # what the app prints.
+  defp environment(%App{env: env, secrets: secrets}, options) do
+    read_secret = Keyword.get(options, :secrets, fn _name -> nil end)
     missing = Enum.reject(secrets, &read_secret.(&1))
 
     if missing == [] do
       secret_values = Map.new(secrets, &{&1, read_secret.(&1)})
-      values = Map.merge(env, secret_values)
+      values = options |> Keyword.get(:service_env, %{}) |> Map.merge(env) |> Map.merge(secret_values)
       variables = Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
       {:ok, unset_variables(Map.keys(values)) ++ variables, SecretRedaction.values(secrets, read_secret)}
     else
@@ -348,7 +354,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     log = log_path(Keyword.fetch!(options, :log_directory), name)
     File.mkdir_p!(Path.dirname(log))
 
-    with {:ok, environment, secret_values} <- environment(app || %App{}, Keyword.get(options, :secrets, fn _name -> nil end)),
+    with {:ok, environment, secret_values} <- environment(app || %App{}, options),
          started = %{log: log, environment: environment, secret_values: secret_values, directory: Keyword.fetch!(options, :workspace)},
          {:ok, status} when status != 0 <- run_command(step, started, options) do
       {:exited, status, redacted_tail(started)}
@@ -381,7 +387,13 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @spec records_dir(keyword()) :: Path.t()
   def records_dir(options), do: Keyword.get(options, :records_dir) || Application.get_env(:symphony_elixir, :app_environment_records_dir, default_records_dir())
 
-  defp default_records_dir, do: Path.join(System.user_home!(), ".symphony/app-environments")
+  @doc """
+  The records' folder of a machine whose starts follow one another (a sandbox, a CI runner): a start there stops what
+  one that was killed left. The unit tests' configuration names a folder of each test run's own instead, so a check
+  that starts real apps under `mix test` passes this one as `records_dir`.
+  """
+  @spec default_records_dir() :: Path.t()
+  def default_records_dir, do: Path.join(System.user_home!(), ".symphony/app-environments")
 
   @doc """
   Sends `signal` (`-TERM`, `-KILL`, `-0`) to `target` (a pid, or `-<pgid>` for a process group):

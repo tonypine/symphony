@@ -1,19 +1,20 @@
 name: macos-checks
 
-# Every check that needs a Mac, in two jobs on the self-hosted runners of the `ci-macos` VM (a VM
-# that keeps its disk, so builds are incremental: scripts/ci/build-store.sh), and the script tests
-# that need no Mac in a third, on Linux. The VM runs two runners (ci-macos, ci-macos-2), so the two
-# Mac jobs run at once, one on each:
+# Every check that needs a Mac, in two jobs in the repository's job VM on a Mac of Symphony's, which it makes
+# and deletes (lib/symphony_elixir/infrastructure/README.md, GitHub jobs) and whose cache disk stays, so
+# builds are incremental (scripts/ci/build-store.sh), and the script tests that need no Mac in a third, on
+# Linux. With two slots in the VM the two Mac jobs run at once, one in each:
 #   macos checks (app)    the app's release build and what runs on it: the release smoke test, the
-#                       update test, the install script, and the scripts' tests that need a Mac.
+#                       update test, the install script, the app's end-to-end tests and its places, and the
+#                       scripts' tests that need a Mac.
 #   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA
 #                       appearance library.
 #   macos checks (scripts) on ubuntu-latest: the Xcode selection script, the shared test helpers and the
 #                       macOS end-to-end test's scripts.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
 # keychain search list or the Symphony app runs through scripts/ci/desktop-step.sh (its
-# `shell:`), under the desktop lock there or at the agent's word on a VM whose jobs have accounts of their own: one such step at a time on the VM, while builds and tests run beside it. Its
-# timeout-minutes is the lock's wait plus its run limit, so a step waiting in line never reads as a
+# `shell:`), under the desktop lock: one such step at a time on the VM, while builds and tests run
+# beside it. Its timeout-minutes is the lock's wait plus its run limit, so a step waiting in line never reads as a
 # hang. A job runs only when one of its groups is on.
 #
 # Two workflows call it, and each says which groups of steps run:
@@ -74,6 +75,10 @@ on:
         description: The app's end-to-end tests, XCUITests that drive its window.
         type: boolean
         default: false
+      places:
+        description: The app's named places the change reaches, each opened and proved on the screen (scripts/ci/mac-app-places.sh says which).
+        type: boolean
+        default: false
 
     outputs:
       tested-build-sha256:
@@ -117,7 +122,7 @@ jobs:
         run: sh scripts/release/is-newest-build-test.sh
 
       # What the macOS end-to-end test (macos-e2e.yml) is run with: what decides whether a release
-      # needs it, what puts ci-macos back after a killed job, and the model it talks to, on scratch
+      # needs it, what puts the job VM back after a killed job, and the model it talks to, on scratch
       # folders and stand-in tools. The test itself never runs on a pull request.
       - name: Test the macOS end-to-end test's scripts
         if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
@@ -126,6 +131,10 @@ jobs:
           sh scripts/ci/macos-host-leftovers-test.sh
           sh scripts/ci/macos-host-remote-login-test.sh
           python3 -I scripts/ci/host-e2e/scripted_model_test.py
+
+      - name: Test the choice of the app's places
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: sh scripts/ci/mac-app-places-test.sh
 
       # scripts/ci/desktop-step.sh, and that each step that runs through it names the variables it reads.
       - name: Test the desktop steps
@@ -139,12 +148,12 @@ jobs:
   # The app's executable and everything that runs on it or on the Symphony release.
   app:
     name: macos checks (app)
-    if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.helpers }}
+    if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.places || inputs.helpers }}
     # The app targets macOS 26 (DD3): its tests run only on 26 or later, built with the Xcode pinned
     # in .xcode-version, which the runner has beside the image's own.
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     # Room for the desktop steps to wait for the other runner's.
-    timeout-minutes: 115
+    timeout-minutes: 150
     outputs:
       tested-build-sha256: ${{ steps.tested-build.outputs.sha256 }}
     env:
@@ -155,6 +164,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # What the change reaches is read from its base, or on main from the last published release (scripts/ci/mac-app-places.sh).
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
 
       - name: Select the pinned Xcode
@@ -167,7 +178,7 @@ jobs:
         run: |
           # Only the tools the job names: all of Homebrew's bin would put its Python ahead of Xcode's.
           tools="$RUNNER_TEMP/tools"; rm -rf "$tools"; mkdir -p "$tools"
-          for tool in mise minisign shellcheck jq socat; do ln -s "/opt/homebrew/bin/$tool" "$tools/$tool"; done
+          for tool in mise minisign shellcheck jq socat gh; do ln -s "/opt/homebrew/bin/$tool" "$tools/$tool"; done
           echo "$tools" >> "$GITHUB_PATH"
           export PATH="$tools:$PATH"
           mise trust -q && mise install -q
@@ -216,24 +227,21 @@ jobs:
         timeout-minutes: 20
         run: time sh scripts/qa/install-test-signing-identity-test.sh
 
-      # Builds in the branch's saved state, so a push compiles what it changed; main builds from
-      # nothing. The executable is filed in the store for the steps and jobs that need the app.
+      # The executable is built once per tree: on a miss it is built in the branch's saved state,
+      # so a push compiles what it changed (main builds from nothing), and filed in the store for
+      # the steps and jobs that need the app.
       - name: Build app
         id: build
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.build }}
         working-directory: macos
         run: |
+          # The executable is this tree's: taken from the store when a job already built it, else
+          # built and filed there. `make app` only puts the app around it.
           store="bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh"
-          fresh=""; mode=incremental
-          if [ "$CLEAN" = true ]; then fresh="--fresh"; mode=clean; fi
-          scratch="$($store work "$SYMPHONY_CI_REF" release $fresh)"
-          time make app ${scratch:+SWIFT_FLAGS="--scratch-path $scratch"}
-          if [ -n "$scratch" ]; then
-            $store save "$SYMPHONY_CI_REF" release
-            if key="$($store key app)"; then
-              $store put app "$key" "$(swift build -c release --show-bin-path --scratch-path "$scratch")/SymphonyBar" "$mode"
-            fi
-          fi
+          only=""; if [ "$CLEAN" = true ]; then only="--clean"; fi
+          executable="$RUNNER_TEMP/app-piece/SymphonyBar"; rm -rf "$RUNNER_TEMP/app-piece"
+          time $store app "$executable" $only
+          time make app PREBUILT_EXECUTABLE="$executable"
 
       # The release and the app around it, built as the `release` workflow builds them, and the
       # release smoke test on the app's launcher: the service-instance step (the release running
@@ -353,6 +361,71 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # The app's named places (.symphony/manifest.yml, `ui.macos.places`): the pages, tickets and sheets a QA pass is put
+      # on. Compiled here, as the check runs it, so the desktop is held for the check alone.
+      - name: Read the app's places the change reaches
+        id: places
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.places }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIX_ENV: test
+        run: |
+          mix local.hex --if-missing --force && mix local.rebar --if-missing --force && mix deps.get
+          time mix compile
+          places="$(sh scripts/ci/mac-app-places.sh)"
+          echo "places=$places" | tee -a "$GITHUB_OUTPUT"
+
+      # The app is driven through the macOS UI adapter, as QA drives it: packed as a host runs it. The app around the
+      # store's executable, which the build above filed.
+      - name: Prepare what opens the app's places
+        id: places-pieces
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && steps.places.outputs.places != '' }}
+        run: |
+          mise install -q node@22
+          export PATH="$(mise where node@22)/bin:$PATH"
+          echo "$(mise where node@22)/bin" >> "$GITHUB_PATH"
+          sh scripts/ci/mac-ui-adapter.sh check
+          sh scripts/ci/mac-ui-adapter.sh pack "$RUNNER_TEMP/adapters"
+          only=""; if [ "$CLEAN" = true ]; then only="--clean"; fi
+          executable="$RUNNER_TEMP/places-pieces/SymphonyBar"; rm -rf "$RUNNER_TEMP/places-pieces"
+          bash scripts/ci/build-store.sh app "$executable" $only
+          time make -C macos qa-app PREBUILT_EXECUTABLE="$executable"
+
+      # Each place opened from another one and proved on the screen, as a QA walk step's app is put on it. It names each
+      # that failed and why. The app is the step's above (--built), so the desktop is held for the places alone.
+      - name: Open the app's places
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && steps.places-pieces.outcome == 'success' }}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 20 --env TMPDIR --env PLACES --env CLEAN --env SYMPHONY_CI_REF -- bash -e {0}
+        timeout-minutes: 40
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PLACES: ${{ steps.places.outputs.places }}
+        run: |
+          [ "$PLACES" = all ] && set -- || set -- --places "$PLACES"
+          mix ui_places.check macos-appium --product mac-app --built --adapters-directory "$RUNNER_TEMP/adapters" "$@"
+
+      # What a failed or cancelled check left of the adapter's (one killed before its stop). Before the evidence upload,
+      # which keeps the records it is read from. The app's own server is stopped by the next start.
+      - name: Remove what opening the places left
+        if: ${{ always() && steps.places-pieces.outcome == 'success' }}
+        run: |
+          set -- "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+          if [ -d "$1" ]; then node "$RUNNER_TEMP/adapters/macos-appium/bin/leftovers.mjs" --remove "$@"; fi
+
+      - name: Upload the places' evidence
+        if: ${{ failure() && steps.places-pieces.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: places-evidence
+          path: ${{ runner.temp }}/ui-conformance-macos-appium-*/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Read-only as a host's, which the runner could not clean from its temp folder.
+      - name: Remove the packed adapter
+        if: ${{ always() && inputs.places }}
+        run: sh scripts/ci/mac-ui-adapter.sh remove "$RUNNER_TEMP/adapters"
+
       # The test runs the app, signs with a throwaway identity on the keychain search list and
       # trusts it, and its XCUITests click the app's menu and alerts, so it holds the desktop.
       - name: Test update, restart and rollback
@@ -454,7 +527,7 @@ jobs:
   tests:
     name: macos checks (tests)
     if: ${{ inputs.unit || inputs.build || inputs.sandbox }}
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 115
     env:
@@ -522,37 +595,31 @@ jobs:
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.build }}
         working-directory: macos
         run: |
-          store="bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh"
-          scratch="$($store work "$SYMPHONY_CI_REF" debug)"
-          time make gallery-app ${scratch:+SWIFT_FLAGS="--scratch-path $scratch"}
+          time bash "$GITHUB_WORKSPACE/scripts/ci/build-store.sh" gallery "$RUNNER_TEMP/gallery-piece/SymphonyGallery.app"
 
-      # An agent's sandbox can't write the per-user temp dir, where a sandboxed Foundation stages
-      # its atomic writes, so a plain `swift build` fails there. Symphony gives a local macOS
-      # Claude session the env that routes them elsewhere (`SymphonyElixir.AgentTmpDir.env/3`);
-      # this builds and tests with that env in a sandbox that also denies those writes. The build
-      # that must fail runs in an empty folder: in a built one it has nothing to write. The build
-      # with the env is incremental on main too, from main's last one, as an agent's is: the
-      # from-nothing builds of this commit are the tests' and the app's, and this step proves the
-      # env, not the sources.
+      # Claude Code's own sandbox, which Symphony turns on for every Claude session, can't write the
+      # per-user temp dir, where a sandboxed Foundation stages its atomic writes, so a plain
+      # `swift build` fails there. Symphony gives the session the env that routes them elsewhere
+      # (`SymphonyElixir.AgentTmpDir.env/3`); this builds and tests with that env in a sandbox that
+      # also denies those writes. It proves the env, not the app's sources, so it builds the small
+      # package of test/fixtures/swift_tests: the app's own build and tests are the steps above.
+      # The build that must fail proves the sandbox still stands in for an agent's.
       - name: Build and test in a sandbox like an agent's
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.sandbox }}
-        working-directory: macos
         run: |
-          store="bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh"
           profile='(version 1)(allow default)(deny file-write* (subpath "/private/var/folders"))'
+          package="$GITHUB_WORKSPACE/test/fixtures/swift_tests"
           scratch="$RUNNER_TEMP/agent-sandbox"
           rm -rf "$scratch"; mkdir -p "$scratch/tmp"
           export TMPDIR="$scratch/tmp" SWIFTPM_MODULECACHE_OVERRIDE="$scratch/tmp/swiftpm-module-cache"
-          if sandbox-exec -p "$profile" swift build --disable-sandbox --build-system native --scratch-path "$scratch/probe" > "$scratch/without-env.log" 2>&1; then
+          if sandbox-exec -p "$profile" swift build --package-path "$package" --disable-sandbox --build-system native --scratch-path "$scratch/probe" > "$scratch/without-env.log" 2>&1; then
             echo "swift build passed in the sandbox without DIRHELPER_USER_DIR_SUFFIX, so the sandbox no longer stands in for an agent's"
             exit 1
           fi
           tail -n 3 "$scratch/without-env.log"
-          build="$($store work "$SYMPHONY_CI_REF" sandbox)"; build="${build:-$scratch/build}"
           export DIRHELPER_USER_DIR_SUFFIX=symphony/none
-          time sandbox-exec -p "$profile" swift build --disable-sandbox --build-system native --scratch-path "$build"
-          time sandbox-exec -p "$profile" swift test --disable-sandbox --build-system native --scratch-path "$build"
-          $store save "$SYMPHONY_CI_REF" sandbox
+          time sandbox-exec -p "$profile" swift build --package-path "$package" --disable-sandbox --build-system native --scratch-path "$scratch/build"
+          time sandbox-exec -p "$profile" swift test --package-path "$package" --disable-sandbox --build-system native --scratch-path "$scratch/build"
 
       - name: Tidy the build cache
         if: ${{ always() }}

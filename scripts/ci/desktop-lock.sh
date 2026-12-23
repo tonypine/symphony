@@ -3,8 +3,8 @@
 #
 #   desktop-lock.sh [--wait <minutes>] [--limit <minutes>] -- <command...>
 #
-# The ci-macos VM runs more than one GitHub Actions runner, and they share one login session: one
-# screen, one keyboard, one home folder, one keychain search list. A step that puts a window on the
+# A Mac VM's GitHub Actions runners (a job VM's slots) are one user and share one login
+# session: one screen, one keyboard, one home folder, one keychain search list. A step that puts a window on the
 # screen, sends keys or clicks, launches the Symphony app or changes session-wide state (the keychain
 # search list, crash-dialog defaults) takes this lock, so only one such step runs on the VM at a time.
 # Builds and tests that use none of these run beside it.

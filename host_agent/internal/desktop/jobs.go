@@ -37,7 +37,9 @@ type Result struct {
 }
 
 // Job is a command as the host runs it: already wrapped to run as the desktop user
-// (sandbox/macuser), in Dir, with Env as its whole environment.
+// (sandbox/macuser), in Dir, with Env as its whole environment. Dir is entered by the agent, as root, before the command
+// becomes its user: a host that runs it as another user has the command enter its own folder once it is that user, and
+// gives Dir "/" (sandbox/macuser's as-user --dir), so no folder swapped for a link is entered as root.
 type Job struct {
 	// Turn says whose job it is (Lock.Turns).
 	Turn    manifest.DesktopTurn

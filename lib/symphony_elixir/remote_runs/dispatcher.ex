@@ -63,10 +63,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   and how far the run's reports were applied. A stopped run reports `run.finished` too (outcome
   `stopped`), so a stop ends the run's stay as well; its sandbox stays for the ticket's next run.
 
-  A person's Stop of a ticket reaches its runs on hosts (`stop_ticket/1`); the ticket's end or its
-  Start over removes its sandbox from the host of its last placement (`remove_sandbox/1`), as the
-  ticket's cancel does (`cancel/1`), and records `run.removed`, after which the ticket is placed
-  afresh.
+  A person's Stop of a ticket reaches its runs on hosts (`stop_ticket/1`). Which sandbox is removed
+  from which host, and when, is `SymphonyElixir.RemoteRuns.SandboxRemoval`'s to decide (the ticket's
+  end, a removal its host did not carry out; never an open ticket's); its Start over removes it from
+  every host (`remove_sandbox/1`). Each removal records `run.removed` (`remove_run_sandbox/3`), after
+  which the ticket is placed afresh.
   """
 
   require Logger
@@ -76,10 +77,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball, VmLimits}
   alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, Places, QaProducts}
-  alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SavedWork}
+  alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SandboxRemoval, SavedWork}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.Runner.Mcp, as: RunnerMcp
+  alias SymphonyElixir.ToolNames
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -200,7 +203,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   runner saves the work as a ticket's run does at its end and reports `work.saved` or `work.save_failed`
   (`SymphonyElixir.Runner.SavedWork`); its end is no end of the ticket's runs (`SymphonyElixir.RemoteRuns.Report`).
   `work.save_asked` on the ticket says it was sent. Options: `run_id` (required) and `symphony_url`, as `dispatch/3`'s.
-  `{:held, reason}` while the host can't start it, as a run is held.
+  `{:held, reason}` while the host can't start it, as a run is held: it takes a place like any run, so
+  `{:held, :no_free_slot}` (or what else leaves the host none, `t:SymphonyElixir.RemoteRuns.Placement.full/0`) while the
+  host has none free for it (`SymphonyElixir.RemoteRuns.Places.free_for/3`), and nothing is sent or recorded.
   """
   @spec save_work(ticket(), String.t(), keyword()) :: {:ok, String.t()} | {:held, held()} | {:error, term()}
   def save_work(%{repo_key: repo_key, issue_id: issue_id} = ticket, host_id, opts) when is_binary(host_id) do
@@ -208,7 +213,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     capacity = Infrastructure.host_capacity(host_id) || %{}
     image = if capacity["host_kind"] == "linux", do: image(:linux), else: image(:macos)
 
-    with {:ok, symphony_url} <- symphony_url(opts),
+    with :ok <- place_for_save(ticket, host_id),
+         {:ok, symphony_url} <- symphony_url(opts),
          {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          :ok <- image_pull(image) do
@@ -238,6 +244,23 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           :ok = finish(run_id)
           error
       end
+    end
+  end
+
+  # A run that saves a sandbox's work takes a place of its host while it goes, the one its ticket holds there aside.
+  # While the hosts or the GitHub runners, which hold places too, can't be read, none is free.
+  defp place_for_save(%{repo_key: repo_key, issue_id: issue_id}, host_id) do
+    with hosts when is_list(hosts) <- Infrastructure.list_hosts(),
+         %{} = host <- Enum.find(hosts, &(&1.id == host_id)),
+         {:ok, held} <- Places.fetch_holders() do
+      case Places.free_for(host, Places.ticket_sandbox(repo_key, issue_id), held) do
+        {0, {:low_memory, free, needed}} -> {:held, {:low_memory, host.name, free, needed}}
+        {0, :kept_for_github} -> {:held, {:kept_for_github, host.name}}
+        {0, :no_free_slot} -> {:held, :no_free_slot}
+        {_free, nil} -> :ok
+      end
+    else
+      _unread_or_gone -> {:held, :no_free_slot}
     end
   end
 
@@ -443,46 +466,36 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   @doc """
-  Stops run `run_id`, removes its sandbox and cleans up after it as `finish/1` does: the ticket was
-  cancelled, and no `run.finished` can come once its token is revoked.
-  """
-  @spec cancel(String.t()) :: :ok | {:error, term()}
-  def cancel(run_id) when is_binary(run_id) do
-    case RunStore.get_run_spec(run_id) do
-      %{host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} when is_binary(host_id) ->
-        remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id})
-
-      _none ->
-        {:error, :unknown_run}
-    end
-  end
-
-  @doc """
-  Removes the sandbox of `ticket` from the host of its last placement
-  (`SymphonyElixir.RemoteRuns.Placement.sandbox/1`): the ticket ended or starts over. Sends
-  `run.stop` then `run.remove` for the ticket's last run, records `run.removed` and cleans up after
-  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`. The ticket's saved work
-  (`SymphonyElixir.RemoteRuns.SavedWork`) is removed as well once the sandbox is: nothing goes on from it. A removal
-  that failed keeps it.
+  Removes the sandbox of `ticket` from every host it is on (`SymphonyElixir.RemoteRuns.SandboxRemoval.remove_from_every_host/1`:
+  the hosts its events or their last reports place it): the ticket starts over. A ticket with no sandbox on a host is
+  `:ok`. The ticket's saved work (`SymphonyElixir.RemoteRuns.SavedWork`) is removed as well, once every removal was
+  sent: nothing goes on from it. A removal that failed keeps it.
   """
   @spec remove_sandbox(%{repo_key: String.t(), issue_id: String.t()}) :: :ok | {:error, term()}
   def remove_sandbox(%{repo_key: repo_key, issue_id: issue_id} = ticket) when is_binary(repo_key) and is_binary(issue_id) do
-    removed =
-      case Placement.sandbox(issue_id) do
-        nil -> :ok
-        sandbox -> remove(ticket, sandbox)
-      end
-
     # A removal that failed is Start over that did not happen: the save stays until one succeeds.
-    if removed == :ok, do: SavedWork.forget(repo_key, issue_id), else: removed
+    with :ok <- SandboxRemoval.remove_from_every_host(ticket), do: SavedWork.forget(repo_key, issue_id)
   end
 
-  # Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the
-  # ledger takes `run.removed`: a token left valid or a slot left held would outlive the sandbox.
-  defp remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id}) do
+  @doc """
+  Removes the sandbox run `run_id` is the latest of from host `host_id`: sends `run.stop` then `run.remove` for it, records
+  `run.removed` on `ticket` and cleans up after that run as `finish/1` does. Which sandbox goes, and when, is
+  `SymphonyElixir.RemoteRuns.SandboxRemoval`'s to decide; this is how it goes. Option `reason` is why, kept on
+  `run.removed` (`:ticket_ended`, `:start_over`, `:run_ended`); `record: false` sends the commands again for a removal the
+  ticket already holds, and records nothing.
+
+  Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the ledger takes
+  `run.removed`: a token left valid or a slot left held would outlive the sandbox.
+  """
+  @spec remove_run_sandbox(SandboxRemoval.ticket(), %{run_id: String.t(), host_id: String.t()}, keyword()) :: :ok | {:error, term()}
+  def remove_run_sandbox(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id}, opts \\ []) do
     with {:ok, _stop} <- CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}),
          {:ok, _remove} <- CommandStream.send(host_id, %{type: "run.remove", run_id: run_id}) do
-      recorded = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+      recorded =
+        if Keyword.get(opts, :record, true),
+          do: TicketEvents.record(repo_key, issue_id, "run.removed", removed_payload(run_id, host_id, opts[:reason]), run_id: run_id),
+          else: {:ok, :recorded_before}
+
       :ok = finish(run_id)
 
       case recorded do
@@ -492,15 +505,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  defp removed_payload(run_id, host_id, nil), do: %{run_id: run_id, host_id: host_id}
+  defp removed_payload(run_id, host_id, reason), do: %{run_id: run_id, host_id: host_id, reason: Atom.to_string(reason)}
+
   @doc """
   Removes the sandbox of a pull request's run, from `spec` as Symphony kept it
   (`SymphonyElixir.RemoteRuns.RunSpec.encode/1`), once the run's end was applied: the sandbox was
   made for that run alone. Sends `run.stop` then `run.remove` to the run's host, records
-  `run.removed` and cleans up after the run as `finish/1` does. A spec that names no host is `:ok`.
+  `run.removed` and cleans up after the run as `finish/1` does. A spec that names no host is `:ok`. A removal the
+  command stream lost before the host acked it is sent again when the host next lists the sandbox
+  (`SymphonyElixir.RemoteRuns.SandboxRemoval`).
   """
   @spec remove_pull_request_sandbox(map()) :: :ok | {:error, term()}
-  def remove_pull_request_sandbox(%{run_id: run_id, host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(host_id),
-    do: remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id})
+  def remove_pull_request_sandbox(%{run_id: run_id, host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(host_id) do
+    ticket = %{repo_key: repo_key, issue_id: issue_id}
+    remove_run_sandbox(ticket, %{run_id: run_id, host_id: host_id}, reason: :run_ended)
+  end
 
   def remove_pull_request_sandbox(_spec_without_host), do: :ok
 
@@ -509,7 +529,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   parts of a push it left (`GitEndpoint.drop_parts/2`) from Symphony's clone, revokes its token, forgets its
   spec (its host's slot is free) and how far its reports were applied, records the steers its
   runner never took as undelivered (`Control.drop_pending_steers/2`), and tells Symphony's address
-  the run no longer holds an old address up (`SymphonyElixir.Infrastructure.Address.run_ended/2`). When it was the last run on a
+  the run no longer holds an old address up (`SymphonyElixir.Infrastructure.Address.run_ended/2`). A ticket that ended
+  while this run was kept loses its sandboxes and its saved work now (`SymphonyElixir.RemoteRuns.SandboxRemoval.after_ticket_ended/2`).
+  When it was the last run on a
   host VM whose machine waits to apply new settings, they are sent
   (`SymphonyElixir.Infrastructure.after_run_finished/1`); that is best effort, logged when it fails,
   so the run's end always goes on to its ticket.
@@ -525,8 +547,37 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     :ok = RunStore.delete_run_reports(run_id)
     :ok = Control.drop_pending_steers(run_id)
     :ok = Address.run_ended(run_id)
+    :ok = after_last_run(spec)
     if host_id, do: send_drained_settings(host_id), else: :ok
   end
+
+  # A ticket that ended while Symphony kept this run kept its sandboxes and its saved work for it: with the run over
+  # they go now, when Symphony knows, not at a host's next report. An open ticket's stay.
+  defp after_last_run(%{ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(repo_key) and is_binary(issue_id),
+    do: SandboxRemoval.after_ticket_ended(repo_key, issue_id)
+
+  defp after_last_run(_no_spec_or_ticket), do: :ok
+
+  @doc """
+  Tells the host of a run whose `run.finished` was applied that the run is over (`run.stop`), from `spec` as Symphony
+  kept it. A host's agent counts a run as going, and its place as held, until it reads the runner gone: at its next
+  report, or later for a runner that ended within the start's grace. Told, it gives the place back at once, reads the
+  runner and reports, so the place is free on the host when it is free for Symphony. The sandbox stays, and a runner
+  that ended has nothing to stop. A spec that names no host is `:ok`. Best effort: a command that could not be sent is
+  logged with why, the run's end goes on to its ticket, and the host frees the place at its next reading of the runner.
+  """
+  @spec run_ended_on_host(map() | nil) :: :ok
+  def run_ended_on_host(%{run_id: run_id, host_id: host_id}) when is_binary(run_id) and is_binary(host_id) do
+    case CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}) do
+      {:ok, _command_id} -> :ok
+      {:error, reason} -> Logger.warning("Host #{host_id} was not told that its run ended run_id=#{run_id}: #{inspect(reason)}")
+    end
+  catch
+    kind, reason ->
+      Logger.warning("Host #{host_id} was not told that its run ended run_id=#{run_id}: #{Exception.format(kind, reason, __STACKTRACE__)}")
+  end
+
+  def run_ended_on_host(_spec_without_host), do: :ok
 
   defp send_drained_settings(host_id) do
     Infrastructure.after_run_finished(host_id)
@@ -808,7 +859,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # (`workspace.source`), whatever it holds (a force-pushed pull request). It is never moved while a
   # person's worktree has it checked out (`{:pull_request_branch_checked_out, branch, worktrees}`;
   # Symphony's own workspaces of it are detached), nor, in a person's checkout, past commits GitHub's
-  # head does not hold (`{:pull_request_branch_apart, branch, local, head}`). A head GitHub no longer
+  # head does not hold (`{:pull_request_branch_apart, branch, local, head}`). It is the ticket
+  # branch's rule (`RepoClone.catch_up_branch/3`), but for a person's checkout's refused heads: a pull
+  # request's run fails rather than start from a head the person may not have meant. A head GitHub no longer
   # has, or one that moved since the dispatch read it, fails the dispatch: the run never starts from
   # the base in its place.
   defp fetch_pull_request_head(clone, ticket, {:pull_request, %{head_sha: head_sha}}, branch) when is_binary(branch) do
@@ -861,15 +914,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # clone is the runner's origin and its push's base, so a run that started from the clone's older
   # head would push a branch GitHub refuses as not a fast-forward, and see no way past it (the run
   # sees only the clone's branch). So before a ticket's run, origin's branch is fetched, and the
-  # clone's branch moves to it when it is behind it (or the clone has none). A branch the clone holds
-  # ahead of or apart from origin's stays: its push decides. A branch a person's own worktree has
-  # checked out is left as it is (`RepoClone.detach_workspaces/2`).
+  # clone's branch moves by one rule (`RepoClone.catch_up_branch/3`): to GitHub's head when it is
+  # behind it or missing; when ahead or apart, in Symphony's own clone always, and in a person's
+  # checkout only when every commit GitHub lacks came from a push GitHub refused (the ticket's
+  # `git.push_failed` heads, `GitEndpoint.refused_heads/2`). A branch a person's own worktree has
+  # checked out, one a person's checkout holds apart, or one whose fetch failed stays, and the ticket
+  # records why (`GitEndpoint.catch_up/4`); the run is dispatched all the same.
   defp catch_up_ticket_branch(_clone, _ticket, :qa, _opts), do: :ok
 
   defp catch_up_ticket_branch(clone, ticket, _kind, opts) do
     case Keyword.get(opts, :subject, {:ticket, ticket.issue_id}) do
-      {:ticket, _issue_id} -> RepoClone.catch_up_branch(clone, branch(ticket, opts))
-      _pull_request -> :ok
+      {:ticket, _issue_id} ->
+        _caught_up = GitEndpoint.catch_up(clone, ticket, branch(ticket, opts), opts[:run_id])
+        :ok
+
+      _pull_request ->
+        :ok
     end
   end
 
@@ -1033,7 +1093,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
-      prompt: kind |> prompt(opts[:prompt], place.manifest) |> behind_base_note(place),
+      prompt: kind |> prompt(opts[:prompt], place.manifest, Keyword.get(opts, :agent, %{})) |> behind_base_note(place),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
@@ -1063,11 +1123,18 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp image(:macos), do: nil
 
   # A QA run's prompt ends with the products it drives: their adapters, gaps and catalogs.
-  defp prompt(:qa, prompt, manifest) when is_binary(prompt) do
-    [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+  # A QA pass's prompt names each tool by its marker: it leaves for the host with the name the
+  # harness of the run's agent calls each by (the one the run names, else the runner's own), so the
+  # run's spec and whatever shows its prompt hold what the agent read. Its evidence folder stays a
+  # marker, which only the runner can fill.
+  defp prompt(:qa, prompt, manifest, agent) when is_binary(prompt) do
+    [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+    |> ToolNames.fill_markers(Map.get(agent, :harness) || RunnerMcp.runner_harness())
   end
 
-  defp prompt(_kind, prompt, _manifest), do: prompt
+  defp prompt(_kind, prompt, _manifest, _agent), do: prompt
 
   # A ticket's branch behind the base that git could not merge it with is run as it is: its agent
   # merges the base in and resolves the conflicts.

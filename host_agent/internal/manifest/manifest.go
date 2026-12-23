@@ -285,6 +285,8 @@ type Report struct {
 	// left out for gone, and null for a list the agent could not read.
 	GitHubRunner  *GitHubRunnerReadiness `json:"github_runner,omitempty"`
 	GitHubRunners []GitHubRunner         `json:"github_runners"`
+	// JobVMFence is where a Mac's network fence for its job VMs stands (package jobvm); only a Mac's machine sends it.
+	JobVMFence *JobVMFence `json:"job_vm_fence,omitempty"`
 	// Desktop is the turns on the host's one desktop; nil for a host that has none to give.
 	Desktop *Desktop `json:"desktop,omitempty"`
 	// VMCheck is how a host VM stands with the checks a new one passes before it takes work; a host with none to pass,
@@ -331,6 +333,29 @@ type GitHubRunnerReadiness struct {
 	Problem string `json:"problem,omitempty"`
 }
 
+// Where a Mac's network fence for its job VMs stands (JobVMFence.State).
+const (
+	// JobVMFenceInstalled: the root-owned copy is there, with its set-user-ID bit, and is the pinned version.
+	JobVMFenceInstalled = "installed"
+	// JobVMFenceReadyToInstall: the pinned version is fetched and checked, at Source, for a person to install.
+	JobVMFenceReadyToInstall = "ready_to_install"
+	// JobVMFenceFetching: the agent is fetching the pinned version.
+	JobVMFenceFetching = "fetching"
+	// JobVMFenceFailed: the last fetch failed, Problem says why.
+	JobVMFenceFailed = "failed"
+)
+
+// JobVMFence is where a Mac's network fence for its job VMs stands: its State, the absolute path of the fetched and
+// checked program while it is ready to install (Source), the pinned Version and the SHA-256 of the program file itself,
+// and why the last fetch failed.
+type JobVMFence struct {
+	State   string `json:"state"`
+	Source  string `json:"source,omitempty"`
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	Problem string `json:"problem,omitempty"`
+}
+
 // GitHubRunner is a runner on the host. One that ended says why when it did not end by itself (Broke), and the last it printed.
 // TookJob says that GitHub gave it a job, as its own program said, whether or not Symphony has heard of it from GitHub.
 type GitHubRunner struct {
@@ -352,16 +377,13 @@ type Desktop struct {
 const (
 	DesktopTurnQA           = "qa"
 	DesktopTurnEndToEndTest = "end_to_end_test"
-	DesktopTurnGitHubJob    = "github_job"
 )
 
-// DesktopTurn is work that has the desktop, or waits for it, since Since (RFC 3339): a ticket's, named by its Sandbox, or a
-// GitHub job's, named by its RunnerID.
+// DesktopTurn is a ticket's work that has the desktop, or waits for it, since Since (RFC 3339), named by its Sandbox.
 type DesktopTurn struct {
-	Kind     string `json:"kind"`
-	Sandbox  string `json:"sandbox,omitempty"`
-	RunnerID string `json:"runner_id,omitempty"`
-	Since    string `json:"since"`
+	Kind    string `json:"kind"`
+	Sandbox string `json:"sandbox,omitempty"`
+	Since   string `json:"since"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what
@@ -533,7 +555,7 @@ type Machine struct {
 	VMPlatform string `json:"vm_platform,omitempty"`
 }
 
-// Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
+// Capacity is how many tickets' runs the host takes at once, and how many are going, and the kind of
 // runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by; and what
 // its sandboxes offer a run beyond their kind (Capabilities: a runtime and its version, such as
 // node: "24", or a permission granted), which places the runs that require it. Platform is what
@@ -545,8 +567,15 @@ type Capacity struct {
 	HostKind   string `json:"host_kind"`
 	Platform   string `json:"platform,omitempty"`
 	SlotsTotal int    `json:"slots_total"`
-	SlotsUsed  int    `json:"slots_used"`
-	// Sandboxes are the names of the sandboxes the host holds, with a run in them or not, each of which holds a place.
+	// SlotsUsed are the places held: the sandboxes with a run that is going (PlacesByRuns).
+	SlotsUsed int `json:"slots_used"`
+	// PlacesByRuns says how this agent counts a place: held by a run that is going (one of the report's Runs that is
+	// Starting or whose runner is not gone), never by a sandbox's folder. It declines a run's start as full only when
+	// the other sandboxes with such a run take every place. An agent from before it does not say it, and counted
+	// every sandbox.
+	PlacesByRuns bool `json:"places_by_runs"`
+	// Sandboxes are the names of the sandboxes on the host's disk, with a run in them or not. None holds a place by
+	// being there: Symphony reads the list to find the ones to remove.
 	Sandboxes []string `json:"sandboxes"`
 	// MemoryAvailableMB is the memory the host has left; nil where it can't be read.
 	MemoryAvailableMB *int              `json:"memory_available_mb,omitempty"`

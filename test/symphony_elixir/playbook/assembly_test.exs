@@ -91,6 +91,69 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
              {:error, {:workflow_instructions_error, ".symphony/instructions", {:playbook_line_in_instruction_file, "001-loop.md"}}}
   end
 
+  test "an instruction file that names a tool Symphony does not have is an error naming the file and the name" do
+    named = files([{"010-rules.md", ~s(Run `{{ "run_tests" | tool_name }}` and any of `{{- "github_" | tool_family -}}`. Old files write `run_tsts` as it is.)}])
+    assert {:ok, [_expanded]} = Assembly.expand([Assembly.directive()], %{}, named)
+
+    typo = files([{"010-rules.md", "Fine."}, {"043-tests.md", ~s(Run `{{ "run_tsts" | tool_name }}`.)}])
+
+    assert Assembly.expand([Assembly.directive()], %{}, typo) ==
+             {:error, {:workflow_instructions_error, ".symphony/instructions", {:unknown_tool, "043-tests.md", "043-tests.md names `run_tsts`, which is no tool of Symphony's"}}}
+
+    family = files([{"043-tests.md", ~s(Any of `{{ "gitlab_" | tool_family }}`.)}])
+
+    assert Assembly.expand([Assembly.directive()], %{}, family) ==
+             {:error, {:workflow_instructions_error, ".symphony/instructions", {:unknown_tool, "043-tests.md", "043-tests.md names `gitlab_`, which is no tool of Symphony's"}}}
+  end
+
+  test "the load reads each file as the Liquid the render reads: either quote, any tag, and a filter given no quoted name is refused" do
+    refused = fn body ->
+      assert {:error, {:workflow_instructions_error, ".symphony/instructions", {:unknown_tool, "043-tests.md", problem}}} =
+               Assembly.expand([Assembly.directive()], %{}, files([{"010-rules.md", "Fine."}, {"043-tests.md", body}]))
+
+      problem
+    end
+
+    no_tool = &"043-tests.md names `#{&1}`, which is no tool of Symphony's"
+
+    # A name in single quotes, and one inside a block or a tag of its own, is read as the render reads it.
+    assert refused.(~s(Run `{{ 'run_tsts' | tool_name }}`.)) == no_tool.("run_tsts")
+    assert refused.(~s({% if issue %}{{ "run_tsts" | tool_name }}{% endif %})) == no_tool.("run_tsts")
+    assert refused.(~s({% for label in issue.labels %}{% case label %}{% when "a" %}{{ "run_tsts" | tool_name }}{% endcase %}{% endfor %})) == no_tool.("run_tsts")
+    assert refused.(~s({% assign tool = "run_tsts" | tool_name %})) == no_tool.("run_tsts")
+    # The family of every tool is none: the render refuses the empty start too.
+    assert refused.(~s({{ "" | tool_family }})) == no_tool.("")
+
+    # A variable, or another filter's output, is no name the load can read: the render would raise for every run.
+    not_quoted = &"043-tests.md gives `#{&1}` something other than a quoted name, so no load can tell the tool it names"
+    assert refused.(~s({{ issue.identifier | tool_name }})) == not_quoted.("tool_name")
+    assert refused.(~s({{ "github_" | upcase | tool_family }})) == not_quoted.("tool_family")
+
+    for body <- [~s(`{{ 'run_tests' | tool_name }}` and `{{- 'github_' | tool_family -}}`), ~s({% if issue %}{{ "run_tests" | tool_name | upcase }}{% endif %})] do
+      assert {:ok, [_expanded]} = Assembly.expand([Assembly.directive()], %{}, files([{"043-tests.md", body}]))
+    end
+
+    # A file that is not Liquid is the render's to refuse, with its line: the load checks no tool in it.
+    assert {:ok, [_expanded]} = Assembly.expand([Assembly.directive()], %{}, files([{"043-tests.md", ~s({% if %} `{{ "run_tsts" | tool_name }}`)}]))
+  end
+
+  test "a file that writes a tool's name in backticks with no filter loads, and the load says where" do
+    old = "Rules.\nRun `run_tests` on what you changed,\nthen `run_checks`, never `mix test` or `run_tsts`.\n{% if issue %}Read `ticket_plan` first.{% endif %}"
+    filtered = ~s(Run `{{ "run_tests" | tool_name }}` and read the `README`.)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, [_expanded]} = Assembly.expand([Assembly.directive()], %{}, files([{"010-rules.md", filtered}, {"043-tests.md", old}]))
+      end)
+
+    assert log =~
+             "Workflow instructions name Symphony tools without the tool_name filter, so a run reads them as written whatever its harness calls them " <>
+               "dir=.symphony/instructions names=043-tests.md:2 run_tests, 043-tests.md:3 run_checks, 043-tests.md:4 ticket_plan"
+
+    quiet = ExUnit.CaptureLog.capture_log(fn -> assert {:ok, [_expanded]} = Assembly.expand([Assembly.directive()], %{}, files([{"010-rules.md", filtered}])) end)
+    refute quiet =~ "without the tool_name filter"
+  end
+
   test "a partial added to the aggregate reaches the rendered prompt with no WORKFLOW.md change" do
     workflow_body = ~s(Intro\n\n{% render "playbook" %})
     # Drop every shipped partial but completion_bar and review_brief, to keep the prompt short.

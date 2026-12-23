@@ -67,7 +67,7 @@ defmodule SymphonyElixir.GitHub.CiRuns do
     asked = Enum.filter([Map.has_key?(args, "run_id"), Map.has_key?(args, "artifact_id"), Enum.any?(@list_arguments, &Map.has_key?(args, &1))], & &1)
 
     cond do
-      length(asked) > 1 -> refuse("ambiguous_ci_runs_target", "github_ci_runs takes run_id, artifact_id or the filters of a list, one of the three at a time.")
+      length(asked) > 1 -> refuse("ambiguous_ci_runs_target", "{{tool:github_ci_runs}} takes run_id, artifact_id or the filters of a list, one of the three at a time.")
       Map.has_key?(args, "file") and not Map.has_key?(args, "artifact_id") -> refuse("file_without_artifact", "`file` names a file of an artifact: pass its artifact_id too.")
       true -> :ok
     end
@@ -218,7 +218,7 @@ defmodule SymphonyElixir.GitHub.CiRuns do
   defp readable(%{"expired" => true, "name" => name}), do: refuse("artifact_expired", "GitHub no longer keeps the artifact #{name}.")
 
   defp readable(%{"size_in_bytes" => bytes}) when is_integer(bytes) and bytes > @max_zip_bytes,
-    do: refuse("artifact_too_large", "The artifact is #{bytes} bytes; github_ci_runs reads at most #{@max_zip_bytes}.")
+    do: refuse("artifact_too_large", "The artifact is #{bytes} bytes; {{tool:github_ci_runs}} reads at most #{@max_zip_bytes}.")
 
   defp readable(_artifact), do: :ok
 
@@ -230,7 +230,7 @@ defmodule SymphonyElixir.GitHub.CiRuns do
          {:ok, files} <- :zip.unzip(zip, [:memory]) do
       {:ok, files |> Enum.map(fn {name, contents} -> {to_string(name), contents} end) |> Enum.reject(&String.ends_with?(elem(&1, 0), "/")) |> Enum.sort()}
     else
-      {:fits, false} -> refuse("artifact_too_large", "The artifact unpacks to more than #{@max_unpacked_bytes} bytes, which github_ci_runs does not read.")
+      {:fits, false} -> refuse("artifact_too_large", "The artifact unpacks to more than #{@max_unpacked_bytes} bytes, which {{tool:github_ci_runs}} does not read.")
       {:error, _reason} -> refuse("artifact_unreadable", "GitHub's answer for the artifact is not a zip file that can be read.")
     end
   end

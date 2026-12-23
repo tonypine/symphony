@@ -32,6 +32,9 @@ public struct InfrastructurePageActions {
     public var addVM: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
+    /// Job VM… on a Mac's machine, and Install the network fence… on this Mac's, by the machine's id.
+    public var jobVM: (String) -> Void = { _ in }
+    public var installFence: (String) -> Void = { _ in }
     /// The tab picked, and the Runs tab's filter.
     public var selectTab: (InfrastructurePage.Tab) -> Void = { _ in }
     public var filterRuns: (InfrastructureRuns.Filter) -> Void = { _ in }
@@ -485,11 +488,25 @@ struct InfrastructureHostLine: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: DesignTokens.Space.s2)
-                Text(host.trail)
+                // When the row is narrow, the trail's start (when it enrolled) gives way first, then what the machine is; its
+                // status and heartbeat are always whole. The two halves read as one line: the rest sits right after the start.
+                if !host.trailLead.isEmpty {
+                    // Whole or not at all: a Text offered less than its "…" draws over its neighbours.
+                    ViewThatFits(in: .horizontal) {
+                        Text(host.trailLead)
+                            .textStyle(.secondary)
+                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            .lineLimit(1)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(-1)
+                }
+                Text(host.trailRest)
                     .textStyle(.secondary)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .lineLimit(1)
                     .fixedSize()
+                    .padding(.leading, host.trailLead.isEmpty ? 0 : -DesignTokens.Space.s3)
                 if let settings = host.vmSettings {
                     Text(settings)
                         .textStyle(.secondary)
@@ -505,6 +522,9 @@ struct InfrastructureHostLine: View {
                         .accessibilityLabel("VM settings of \(host.name)")
                         .qaPart("edit-vm-settings")
                 }
+                if host.fenceInstallable, acting, !host.hostVM, host.recreate == nil {
+                    InfrastructureWorkingMark()
+                }
                 // A machine with no room for another VM shows none: its trail says what its VMs take of it.
                 if let newVM = host.newVM, newVM.refusal == nil {
                     Button(InfrastructurePage.addVMTitle) { actions.addVM(host.id) }
@@ -515,6 +535,14 @@ struct InfrastructureHostLine: View {
                 }
                 if host.hostVM || host.recreate != nil, acting {
                     InfrastructureWorkingMark()
+                }
+                // A Mac's machine: Install the network fence… and Job VM… in its More, as Limits… is in a VM's.
+                if !host.hostVM, !machineItems.isEmpty {
+                    MenuButton(
+                        InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
+                        accessibilityLabel: "\(InfrastructurePage.moreTitle), \(host.name)"
+                    ) { machineItems }
+                        .qaPart("more")
                 }
                 if host.hostVM {
                     vmActions
@@ -536,7 +564,10 @@ struct InfrastructureHostLine: View {
         .modifier(VMConfirmation(erasure: host.replace, action: "Replace", isPresented: $confirmingReplace) {
             actions.replaceHost(host.id, $0.digest)
         })
-        .accessibilityElement(children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable ? .contain : .combine)
+        .accessibilityElement(
+            children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable || host.jobVMEditable || host.fenceInstallable
+                ? .contain : .combine
+        )
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
 
@@ -569,6 +600,14 @@ struct InfrastructureHostLine: View {
             .fixedSize()
             .accessibilityLabel("\(title) \(host.name)")
             .qaPart(part)
+    }
+
+    /// A Mac's machine's More: Install the network fence… while this Mac's fetched fence waits for it, and Job VM….
+    private var machineItems: [MenuItem] {
+        var items: [MenuItem] = []
+        if host.fenceInstallable { items.append(MenuItem(InfrastructureFenceInstall.title) { actions.installFence(host.id) }) }
+        if host.jobVMEditable { items.append(MenuItem(InfrastructurePage.jobVMTitle) { actions.jobVM(host.id) }) }
+        return items
     }
 
     private var moreItems: [MenuItem] {
@@ -919,6 +958,64 @@ public struct InfrastructureVMSettingsSheet: View {
     }
 }
 
+/// Job VM… on a Mac's machine: how many GitHub jobs its job VM runs at once, its cores and its memory, each a number field
+/// within what the Mac has, the engine's refusal, and Save.
+public struct InfrastructureJobVMSheet: View {
+    let draft: InfrastructureJobVMDraft
+    let edit: ((inout InfrastructureJobVMDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureJobVMDraft, edit: @escaping ((inout InfrastructureJobVMDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructureJobVMDraft.slotsLabel) {
+                    NumberField(value: binding(\.slots), in: InfrastructureJobVMSettings.slotsRange, size: .small)
+                        .controlLabel(InfrastructureJobVMDraft.slotsLabel)
+                }
+                SettingsRow(InfrastructureJobVMDraft.cpuLabel) {
+                    NumberField(value: binding(\.cpu), in: draft.cpuRange, unit: "cores", size: .small)
+                        .controlLabel("Cores")
+                }
+                SettingsRow(InfrastructureJobVMDraft.memoryLabel, error: draft.refusal) {
+                    NumberField(
+                        value: Binding(get: { draft.chosen.memoryGB }, set: { gigabytes in edit { $0.chosen = $0.chosen.setting(memoryGB: gigabytes) } }),
+                        in: draft.memoryGBRange, unit: "GB", size: .small
+                    )
+                    .controlLabel("Memory in GB")
+                }
+            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureJobVMDraft.savingTitle : InfrastructureJobVMDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-job-vm-save", save: submit, cancel: cancel
+            )
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-job-vm-sheet")
+    }
+
+    private func binding(_ setting: WritableKeyPath<InfrastructureJobVMSettings, Int>) -> Binding<Int> {
+        Binding(get: { draft.chosen[keyPath: setting] }, set: { value in edit { $0.chosen[keyPath: setting] = value } })
+    }
+}
+
 /// A host VM's cores, memory and disk, a row each, within what its machine allows; `refusal`, the engine's, under the last.
 struct InfrastructureVMSizeRows: View {
     @Binding var size: InfrastructureVMSettings
@@ -979,7 +1076,7 @@ public struct InfrastructureNewVMSheet: View {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
                     InfrastructureWorkLimitsGroups(
                         limits: Binding(get: { draft.work }, set: { work in edit { $0.work = work } }), showsMemory: draft.holdsMemoryPerPlace,
-                        vmMemoryGB: draft.size.memoryGB, ticketsBesideGitHubJobs: draft.ticketsBesideGitHubJobs, refusal: draft.refusal,
+                        vmMemoryGB: draft.size.memoryGB, refusal: draft.refusal,
                         refused: draft.refused
                     )
                 }
@@ -1023,7 +1120,7 @@ public struct InfrastructureWorkLimitsSheet: View {
                 .accessibilityAddTraits(.isHeader)
             InfrastructureWorkLimitsGroups(
                 limits: Binding(get: { draft.chosen }, set: { limits in edit { $0.chosen = limits } }), showsMemory: draft.holdsMemoryPerPlace,
-                vmMemoryGB: draft.vmMemoryGB, ticketsBesideGitHubJobs: draft.ticketsBesideGitHubJobs, refusal: draft.refusal,
+                vmMemoryGB: draft.vmMemoryGB, refusal: draft.refusal,
                 refused: InfrastructureWorkLimits.changedRow(draft.chosen, from: draft.current, memory: draft.holdsMemoryPerPlace)
             )
             SheetButtons(
@@ -1038,22 +1135,22 @@ public struct InfrastructureWorkLimitsSheet: View {
 }
 
 /// The limits of a host VM's work, a row each: what it takes at once and, on a VM that holds its runs to a memory of their
-/// own, the memory of each with what they need together of what the VM has. `ticketsBesideGitHubJobs`, on a Mac VM asked
-/// for both, goes under GitHub jobs; `refusal`, the engine's, goes under the row `refused`.
+/// own (a Linux VM), the memory of each with what they need together of what the VM has. Any other VM, a Mac's, takes
+/// tickets only. `refusal`, the engine's, goes under the row `refused`.
 struct InfrastructureWorkLimitsGroups: View {
     @Binding var limits: InfrastructureWorkLimits
     let showsMemory: Bool
     let vmMemoryGB: Int?
-    var ticketsBesideGitHubJobs: String?
     var refusal: String?
     var refused: InfrastructureWorkLimits.Row?
 
     var body: some View {
         SettingsGroup(InfrastructureWorkLimits.countsTitle) {
-            ForEach(InfrastructureWorkLimits.counts) { row in
+            ForEach(InfrastructureWorkLimits.counts(ticketsOnly: !showsMemory)) { row in
                 SettingsRow(row.label, error: error(row)) {
                     NumberField(
-                        value: Binding(get: { limits[keyPath: row.value] }, set: { limits = limits.setting(row.value, to: $0) }), in: row.range, size: .small
+                        value: Binding(get: { limits[keyPath: row.value] }, set: { limits = limits.setting(row.value, to: $0, ticketsOnly: !showsMemory) }),
+                        in: row.range, size: .small
                     )
                     .controlLabel(row.label)
                 }
@@ -1084,8 +1181,7 @@ struct InfrastructureWorkLimitsGroups: View {
     }
 
     private func error(_ row: InfrastructureWorkLimits.Row) -> String? {
-        if row.value == \.githubJobs, let ticketsBesideGitHubJobs { return ticketsBesideGitHubJobs }
-        return row.id == refused?.id ? refusal : nil
+        row.id == refused?.id ? refusal : nil
     }
 }
 

@@ -75,7 +75,13 @@ sqlite3)
   INSERT*) echo "$2" >> "$state/tcc-inserts" ;;
   esac ;;
 dscl) [ -f "$state/not-ours" ] || echo 'Comment: made by symphony-agent' ;;
-defaults) basename "$(dirname "$(dirname "$2")")" ;;
+defaults)
+  case "$*" in
+  "read com.apple.network.local-network "*) cat "$state/local-networks.$3" 2> /dev/null || exit 1 ;;
+  "write com.apple.network.local-network "*)
+    key=$3; shift 4; for network in "$@"; do printf '    "%s",\n' "$network"; done > "$state/local-networks.$key" ;;
+  *) basename "$(dirname "$(dirname "$2")")" ;;
+  esac ;;
 xcode-select) cat "$state/developer-dir" ;;
 id)
   [ -f "$state/no-user" ] && { echo "id: $2: no such user" >&2; exit 1; }
@@ -199,6 +205,8 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		"csreq -r- -b",
 		"pfctl -a com.apple/symphony.desktop -f " + f.driver.ProvisioningPaths.PfRulesFile,
 		"pfctl -E",
+		"defaults write com.apple.network.local-network AllowedEthernetLocalNetworkAddresses -array 10.0.0.0/8 ",
+		"defaults write com.apple.network.local-network AllowedWiFiLocalNetworkAddresses -array 10.0.0.0/8 ",
 	} {
 		if count(argv, want) == 0 {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -269,7 +277,7 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 			t.Fatalf("%q again:\n%s", again, strings.Join(argv, "\n"))
 		}
 	}
-	for _, skipped := range []string{"skipped: symphony-desktop network (pf), loopback only (in place)\n",
+	for _, skipped := range []string{"skipped: symphony-desktop network (pf), loopback only (in place)\n", "skipped: no prompt for local networks (set)\n",
 		"skipped: grants accessibility, screen-capture, automation-mode in " + f.driver.GrantsFile + " (recorded)\n"} {
 		if !strings.Contains(progress, skipped) {
 			t.Fatalf("no %q in\n%s", skipped, progress)
@@ -569,14 +577,14 @@ func TestWebDriverAgentIsBuiltFromTheMac2DriverTheAdapterPinsWhereTheAdapterRead
 
 // The grants file is one path for every reader and writer: the agent (New's GrantsFile, which it
 // writes in provision-desktop and offers from), the adapter (host.mjs's GRANTS_FILE, read in each
-// session), the CI VM's provisioning (provision.sh) and the adapter's CI job, which checks it.
+// session), the CI VM's provisioning (provision.sh) and the CI jobs that drive the adapter, which check it.
 func TestTheGrantsFileIsOnePathForTheAgentTheAdapterTheCIVMsProvisioningAndItsJob(t *testing.T) {
 	repository := filepath.Join("..", "..", "..", "..")
 	grantsFile := New(nil, nil, "", nil).GrantsFile
 	for _, pinned := range []struct{ file, text string }{
 		{"adapters/macos-appium/lib/host.mjs", `export const GRANTS_FILE = "` + grantsFile + `";`},
 		{"scripts/qa-vm/provision.sh", "grants_file=" + grantsFile + "\n"},
-		{".github/workflows/ui-adapters-ci.yml", `require('` + grantsFile + `')`},
+		{"scripts/ci/mac-ui-adapter.sh", `require('` + grantsFile + `')`},
 	} {
 		data, err := os.ReadFile(filepath.Join(repository, pinned.file))
 		if err != nil {

@@ -26,6 +26,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.ReviewAgent.Verdict
   alias SymphonyElixir.TicketItems
+  alias SymphonyElixir.ToolNames
 
   # The decision writing standard (`docs/standards/decision-writing.md`), as the tool states it.
   @decision_writing_standard "Write every field in the Director's words: they decide from the Inbox and do not read code. " <>
@@ -188,7 +189,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "description" =>
         "Create a Linear document for a long-lived artifact of the current issue (a domain brief, journeys, a Kano map, screens, an ADR draft) rather than a comment. " <>
           "It lands in the issue's project titled `<identifier> · <title>` and is attached to the issue, so later runs on the issue can read and edit it. " <>
-          "Edit an existing one with linear_update_document rather than creating a second. At most 10 per run; an issue outside a project is refused.",
+          "Edit an existing one with {{tool:linear_update_document}} rather than creating a second. At most 10 per run; an issue outside a project is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -202,14 +203,14 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_update_document",
       "description" =>
-        "Replace the content, and the title when given, of a document this issue's runs created with linear_create_document. " <>
+        "Replace the content, and the title when given, of a document this issue's runs created with {{tool:linear_create_document}}. " <>
           "Send the whole new content: it replaces the old. Any other document is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
         "required" => ["document_id", "content"],
         "properties" => %{
-          "document_id" => %{"type" => "string", "description" => "Id of the document, as linear_create_document or linear_get_document returned it."},
+          "document_id" => %{"type" => "string", "description" => "Id of the document, as {{tool:linear_create_document}} or {{tool:linear_get_document}} returned it."},
           "content" => %{"type" => "string", "description" => "The document's whole new markdown content."},
           "title" => %{"type" => "string", "maxLength" => 120, "description" => "New title without the issue identifier, which Symphony keeps."}
         }
@@ -218,7 +219,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_get_document",
       "description" =>
-        "Without arguments, list the documents this issue's runs created with linear_create_document (id, title, url). " <>
+        "Without arguments, list the documents this issue's runs created with {{tool:linear_create_document}} (id, title, url). " <>
           "Pass `document_id` to read one in full. Any other document is refused.",
       "inputSchema" => %{
         "type" => "object",
@@ -308,7 +309,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_request_human_action",
       "description" =>
-        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Record what a later run needs in a `note` with `ticket_record` first: the hold ends your run shortly after. A run may raise at most 5 requests. " <>
+        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Record what a later run needs in a `note` with `{{tool:ticket_record}}` first: the hold ends your run shortly after. A run may raise at most 5 requests. " <>
           @decision_writing_standard,
       "inputSchema" => %{
         "type" => "object",
@@ -542,7 +543,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "description" =>
         "Read the GitHub Actions workflow runs of this run's repository, on any branch, main included. It only reads. " <>
           "With no run_id or artifact_id it lists runs, newest first, each with its result and its earlier attempts; filter them by workflow, on_branch, commit and result. " <>
-          "With run_id it returns that run's attempts, the jobs of each (github_ci_log reads a job's log by its job_id) and its artifacts. " <>
+          "With run_id it returns that run's attempts, the jobs of each ({{tool:github_ci_log}} reads a job's log by its job_id) and its artifacts. " <>
           "With artifact_id it returns the artifact's text files, the last lines of each, and names the ones left out for size; pass `file` to read one alone.",
       "inputSchema" => %{
         "type" => "object",
@@ -1230,7 +1231,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "scope_argument_rejected",
         "message" =>
-          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Todo; team, project, parent, assignee, and state arguments are not accepted."
+          "{{tool:linear_create_subissue}} always creates a child of the current issue in its team and project, assigned to its assignee, in Todo; team, project, parent, assignee, and state arguments are not accepted."
       }
     }
   end
@@ -1249,7 +1250,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "review_verdict records the reviewer's verdict; only a reviewer session may call it.",
+        "message" => "{{tool:review_verdict}} records the reviewer's verdict; only a reviewer session may call it.",
         "tool" => "review_verdict"
       }
     }
@@ -1259,7 +1260,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "qa_verdict records the QA agent's verdict; only a QA session may call it.",
+        "message" => "{{tool:qa_verdict}} records the QA agent's verdict; only a QA session may call it.",
         "tool" => "qa_verdict"
       }
     }
@@ -1269,7 +1270,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "#{tool} is the Conductor's read of a ticket's services; a run on a host reads its own with its sandbox's `services` tool.",
+        "message" => "#{ToolNames.marker_or_given(tool)} is the Conductor's read of a ticket's services; a run on a host reads its own with its sandbox's `{{tool:services}}` tool.",
         "tool" => tool
       }
     }
@@ -1279,7 +1280,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "#{tool} is the Conductor's look at the code; a run reads its workspace with its own tools.",
+        "message" => "#{ToolNames.marker_or_given(tool)} is the Conductor's look at the code; a run reads its workspace with its own tools.",
         "tool" => tool
       }
     }
@@ -1289,7 +1290,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "The reviewer tool scope is read-only; #{tool} is not available in this phase.",
+        "message" => "The reviewer tool scope is read-only; #{ToolNames.marker_or_given(tool)} is not available in this phase.",
         "tool" => tool,
         "scope" => "read_only"
       }
@@ -1300,7 +1301,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "The QA tool scope reads the issue and PR and attaches evidence files; #{tool} is not available. Report findings in your qa_verdict call instead.",
+        "message" =>
+          "The QA tool scope reads the issue and PR and attaches evidence files; #{ToolNames.marker_or_given(tool)} is not available. Report findings in your {{tool:qa_verdict}} call instead.",
         "tool" => tool,
         "scope" => "qa"
       }
@@ -1311,7 +1313,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "A Conductor turn reads the ticket, its pull request and the code; #{tool} is not available to it.",
+        "message" => "A Conductor turn reads the ticket, its pull request and the code; #{ToolNames.marker_or_given(tool)} is not available to it.",
         "tool" => tool,
         "scope" => "conductor"
       }
@@ -1322,7 +1324,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "The trace of a plan reads the plan, the code and its CI; #{tool} is not available to it.",
+        "message" => "The trace of a plan reads the plan, the code and its CI; #{ToolNames.marker_or_given(tool)} is not available to it.",
         "tool" => tool,
         "scope" => "plan_trace"
       }
@@ -1333,7 +1335,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "#{tool} drives a macOS app for QA and is only available to the QA agent.",
+        "message" => "#{ToolNames.marker_or_given(tool)} drives a macOS app for QA and is only available to the QA agent.",
         "tool" => tool
       }
     }
@@ -1343,7 +1345,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_review_verdict",
-        "message" => "Symphony could not read the verdict, and recorded none of it: #{Verdict.describe_error(reason)} Fix it and call review_verdict again.",
+        "message" => "Symphony could not read the verdict, and recorded none of it: #{Verdict.describe_error(reason)} Fix it and call {{tool:review_verdict}} again.",
         "valid_shape" => Verdict.tool_spec()["inputSchema"]
       }
     }
@@ -1362,7 +1364,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_qa_verdict",
-        "message" => "Symphony could not read the verdict, and recorded none of it: #{QaVerdict.describe_error(reason)} Fix it and call qa_verdict again.",
+        "message" => "Symphony could not read the verdict, and recorded none of it: #{QaVerdict.describe_error(reason)} Fix it and call {{tool:qa_verdict}} again.",
         "valid_shape" => QaVerdict.tool_spec()["inputSchema"]
       }
     }
@@ -1457,7 +1459,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "split_link_failed",
         "message" =>
-          "Created #{identifier} in Todo, but could not store that #{current} depends on it, so #{current} would not wait for it. Call linear_add_blocked_by with #{identifier} to store it.",
+          "Created #{identifier} in Todo, but could not store that #{current} depends on it, so #{current} would not wait for it. Call {{tool:linear_add_blocked_by}} with #{identifier} to store it.",
         "identifier" => identifier,
         "blocked" => current,
         "reason" => inspect(reason)
@@ -1485,11 +1487,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload({:invalid_human_action, message}) do
-    %{"error" => %{"code" => "invalid_human_action", "message" => "linear_request_human_action: " <> message}}
+    %{"error" => %{"code" => "invalid_human_action", "message" => "{{tool:linear_request_human_action}}: " <> message}}
   end
 
   defp tool_error_payload({:invalid_human_action_withdrawal, message}) do
-    %{"error" => %{"code" => "invalid_human_action_withdrawal", "message" => "linear_withdraw_human_action: " <> message}}
+    %{"error" => %{"code" => "invalid_human_action_withdrawal", "message" => "{{tool:linear_withdraw_human_action}}: " <> message}}
   end
 
   defp tool_error_payload({:human_action_cap_reached, cap}) do
@@ -1517,11 +1519,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload(:invalid_project_update_body) do
-    %{"error" => %{"code" => "invalid_project_update_body", "message" => "linear_create_project_update requires a non-blank string `body`."}}
+    %{"error" => %{"code" => "invalid_project_update_body", "message" => "{{tool:linear_create_project_update}} requires a non-blank string `body`."}}
   end
 
   defp tool_error_payload(:invalid_project_update_health) do
-    %{"error" => %{"code" => "invalid_project_update_health", "message" => "linear_create_project_update `health` must be onTrack, atRisk, or offTrack."}}
+    %{"error" => %{"code" => "invalid_project_update_health", "message" => "{{tool:linear_create_project_update}} `health` must be onTrack, atRisk, or offTrack."}}
   end
 
   defp tool_error_payload(:invalid_document_title) do
@@ -1536,7 +1538,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_document_id",
-        "message" => "`document_id` must be the non-blank id of a document. Call linear_get_document without arguments to list the issue's documents."
+        "message" => "`document_id` must be the non-blank id of a document. Call {{tool:linear_get_document}} without arguments to list the issue's documents."
       }
     }
   end
@@ -1555,7 +1557,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "document_cap_reached",
-        "message" => "This run already created #{cap} documents, the per-run limit. Edit an existing one with linear_update_document instead.",
+        "message" => "This run already created #{cap} documents, the per-run limit. Edit an existing one with {{tool:linear_update_document}} instead.",
         "cap" => cap
       }
     }
@@ -1587,7 +1589,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "document_not_owned_by_issue",
         "message" =>
           "#{document_id} is not a document this issue's runs created, so it is not read or changed. " <>
-            "Call linear_get_document without arguments to list the ones that are.",
+            "Call {{tool:linear_get_document}} without arguments to list the ones that are.",
         "document_id" => document_id
       }
     }
@@ -1599,7 +1601,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "document_attach_failed",
         "message" =>
           "Created the document, but could not attach it to the issue, so later runs cannot find or edit it. " <>
-            "This run can still edit it; record its id and URL in a `note` with `ticket_record`, where later runs find it.",
+            "This run can still edit it; record its id and URL in a `note` with `{{tool:ticket_record}}`, where later runs find it.",
         "document" => document,
         "reason" => inspect(reason)
       }
@@ -1611,18 +1613,18 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload({:invalid_walkthrough_proof, message}) do
-    %{"error" => %{"code" => "invalid_walkthrough_proof", "message" => "linear_record_walkthrough_proofs: #{message}."}}
+    %{"error" => %{"code" => "invalid_walkthrough_proof", "message" => "{{tool:linear_record_walkthrough_proofs}}: #{message}."}}
   end
 
   defp tool_error_payload(:invalid_summary_status) do
-    %{"error" => %{"code" => "invalid_summary_status", "message" => "linear_update_issue_summary requires a non-blank one-line `status` of at most 300 characters."}}
+    %{"error" => %{"code" => "invalid_summary_status", "message" => "{{tool:linear_update_issue_summary}} requires a non-blank one-line `status` of at most 300 characters."}}
   end
 
   defp tool_error_payload(:invalid_summary_changelog_entry) do
     %{
       "error" => %{
         "code" => "invalid_summary_changelog_entry",
-        "message" => "linear_update_issue_summary requires a non-blank one-line `changelog_entry` of at most 300 characters."
+        "message" => "{{tool:linear_update_issue_summary}} requires a non-blank one-line `changelog_entry` of at most 300 characters."
       }
     }
   end
@@ -1650,7 +1652,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "summary_block_unterminated",
         "message" =>
           "The description has the summary's start marker but not its end marker, so Symphony can't tell its block from a person's text and changed nothing. " <>
-            "Record it in a `note` with `ticket_record` for a person to fix the description."
+            "Record it in a `note` with `{{tool:ticket_record}}` for a person to fix the description."
       }
     }
   end
@@ -1660,26 +1662,26 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload(:invalid_subissue_title) do
-    %{"error" => %{"code" => "invalid_subissue_title", "message" => "linear_create_subissue requires a non-blank string `title`."}}
+    %{"error" => %{"code" => "invalid_subissue_title", "message" => "{{tool:linear_create_subissue}} requires a non-blank string `title`."}}
   end
 
   defp tool_error_payload(:invalid_subissue_description) do
-    %{"error" => %{"code" => "invalid_subissue_description", "message" => "linear_create_subissue requires a string `description`."}}
+    %{"error" => %{"code" => "invalid_subissue_description", "message" => "{{tool:linear_create_subissue}} requires a string `description`."}}
   end
 
   defp tool_error_payload(:invalid_subissue_priority) do
-    %{"error" => %{"code" => "invalid_subissue_priority", "message" => "linear_create_subissue `priority` must be an integer from 0 to 4."}}
+    %{"error" => %{"code" => "invalid_subissue_priority", "message" => "{{tool:linear_create_subissue}} `priority` must be an integer from 0 to 4."}}
   end
 
   defp tool_error_payload(:invalid_subissue_blocked_by) do
-    %{"error" => %{"code" => "invalid_subissue_blocked_by", "message" => "linear_create_subissue `blocked_by` must be a list of issue identifiers."}}
+    %{"error" => %{"code" => "invalid_subissue_blocked_by", "message" => "{{tool:linear_create_subissue}} `blocked_by` must be a list of issue identifiers."}}
   end
 
   defp tool_error_payload({:blocked_by_not_sibling, unknown, siblings}) do
     %{
       "error" => %{
         "code" => "blocked_by_not_sibling",
-        "message" => "linear_create_subissue `blocked_by` only accepts sub-issues of the current issue. Not a sub-issue: #{Enum.join(unknown, ", ")}. Nothing was created.",
+        "message" => "{{tool:linear_create_subissue}} `blocked_by` only accepts sub-issues of the current issue. Not a sub-issue: #{Enum.join(unknown, ", ")}. Nothing was created.",
         "unknown" => unknown,
         "sub_issues" => siblings
       }
@@ -1687,25 +1689,25 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload(:invalid_comment_parent) do
-    %{"error" => %{"code" => "invalid_comment_parent", "message" => "linear_add_comment `parent_id` must be the non-blank id of a comment on the current issue."}}
+    %{"error" => %{"code" => "invalid_comment_parent", "message" => "{{tool:linear_add_comment}} `parent_id` must be the non-blank id of a comment on the current issue."}}
   end
 
   defp tool_error_payload(:invalid_add_blocked_by) do
-    %{"error" => %{"code" => "invalid_add_blocked_by", "message" => "linear_add_blocked_by requires `blocked_by`, a non-empty list of issue identifiers."}}
+    %{"error" => %{"code" => "invalid_add_blocked_by", "message" => "{{tool:linear_add_blocked_by}} requires `blocked_by`, a non-empty list of issue identifiers."}}
   end
 
   defp tool_error_payload({:blocked_by_not_found, unknown}) do
     %{
       "error" => %{
         "code" => "blocked_by_not_found",
-        "message" => "linear_add_blocked_by could not find #{Enum.join(unknown, ", ")} among the tickets Symphony tracks. Nothing was stored.",
+        "message" => "{{tool:linear_add_blocked_by}} could not find #{Enum.join(unknown, ", ")} among the tickets Symphony tracks. Nothing was stored.",
         "unknown" => unknown
       }
     }
   end
 
   defp tool_error_payload({:blocked_by_self, identifier}) do
-    %{"error" => %{"code" => "blocked_by_self", "message" => "linear_add_blocked_by cannot mark #{identifier}, the current issue, as its own blocker. Nothing was stored."}}
+    %{"error" => %{"code" => "blocked_by_self", "message" => "{{tool:linear_add_blocked_by}} cannot mark #{identifier}, the current issue, as its own blocker. Nothing was stored."}}
   end
 
   defp tool_error_payload({:add_blocked_by_failed, blocker, reason}) do
@@ -1713,7 +1715,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "add_blocked_by_failed",
         "message" =>
-          "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in a `note` with `ticket_record`: a person adds a blocker from the ticket page in the Director.",
+          "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in a `note` with `{{tool:ticket_record}}`: a person adds a blocker from the ticket page in the Director.",
         "blocker" => blocker,
         "reason" => inspect(reason)
       }
@@ -1817,7 +1819,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "unsupported_for_ssh_worker",
-        "message" => "github_push_branch is not supported for SSH worker sessions. Symphony brokers GitHub PR API operations only; git push must use a separate secure push path."
+        "message" => "{{tool:github_push_branch}} is not supported for SSH worker sessions. Symphony brokers GitHub PR API operations only; git push must use a separate secure push path."
       }
     }
   end
@@ -1826,7 +1828,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "unsupported_for_ssh_worker",
-        "message" => "github_fetch_origin is not supported for SSH worker sessions. Symphony only brokers local workspace fetches through this tool."
+        "message" => "{{tool:github_fetch_origin}} is not supported for SSH worker sessions. Symphony only brokers local workspace fetches through this tool."
       }
     }
   end
@@ -1835,7 +1837,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "unsupported_for_ssh_worker",
-        "message" => "github_sync_base is not supported for SSH worker sessions. Symphony only merges in local workspaces through this tool."
+        "message" => "{{tool:github_sync_base}} is not supported for SSH worker sessions. Symphony only merges in local workspaces through this tool."
       }
     }
   end
@@ -1866,7 +1868,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "Refused: this branch changes write-protected files itself: #{Enum.join(files, ", ")}. An agent must not change its own " <>
             "instructions or workflow files without a person's leave. Drop those changes from the branch, or, when the ticket needs them, ask the person with " <>
-            "linear_request_human_action, an option whose `unlocks` names them: their pick lets this branch change them.",
+            "{{tool:linear_request_human_action}}, an option whose `unlocks` names them: their pick lets this branch change them.",
         "files" => files
       }
     }
@@ -1878,8 +1880,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "manifest_invalid",
         "message" =>
           "Push refused: this branch changes .symphony/manifest.yml into one Symphony does not take, and it would start no run of the " <>
-            "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with manifest_check, " <>
-            "commit, then call github_push_branch again.",
+            "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with {{tool:manifest_check}}, " <>
+            "commit, then call {{tool:github_push_branch}} again.",
         "problems" => problems
       }
     }
@@ -1921,7 +1923,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "Push refused: this push changes files the repository's push check covers, and the check has not passed for " <>
             "#{short_sha(head)}. #{found} Commit your work, run `#{command}` in your shell (it runs the checks in your " <>
-            "sandbox and records the result), fix anything it reports, then call github_push_branch again.",
+            "sandbox and records the result), fix anything it reports, then call {{tool:github_push_branch}} again.",
         "command" => command,
         "result_file" => result_file,
         "head" => head
@@ -1936,7 +1938,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "Push refused: the repository's push check failed for #{short_sha(head)}:\n#{output}\n" <>
             "Run `#{command}` in your shell to see each check's output. Fix what it names, commit, run the " <>
-            "command again, then call github_push_branch again.",
+            "command again, then call {{tool:github_push_branch}} again.",
         "command" => command,
         "result_file" => result_file,
         "head" => head
@@ -1949,7 +1951,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "issue_not_in_merging_state",
         "message" =>
-          "github_merge_pull_request only merges once the issue is in `Merging`. The issue is in #{inspect(state_name)}; do not move it yourself to get past this. " <>
+          "{{tool:github_merge_pull_request}} only merges once the issue is in `Merging`. The issue is in #{inspect(state_name)}; do not move it yourself to get past this. " <>
             "A person approves the merge in the Director: Decide on the merge Question (manual review), or Move to… Merging."
       }
     }
@@ -1960,7 +1962,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "merging_requires_human_approval",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Moving an issue to `Merging` approves its merge, which only a person does, " <>
+          "{{tool:linear_update_state}} cannot move the issue to #{inspect(state_name)}. Moving an issue to `Merging` approves its merge, which only a person does, " <>
             "in the Director: Decide on the merge Question (manual review), or Move to… Merging."
       }
     }
@@ -1971,7 +1973,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "restart_requires_human_approval",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. On this repo that phase's work " <>
+          "{{tool:linear_update_state}} cannot move the issue to #{inspect(state_name)}. On this repo that phase's work " <>
             "is on a pull request, so entering `In Progress` means the Director app's Restart — which closes the " <>
             "pull request and starts a fresh branch from main. A human has to do it."
       }
@@ -1983,7 +1985,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "retired_state",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}: that state is retired. " <>
+          "{{tool:linear_update_state}} cannot move the issue to #{inspect(state_name)}: that state is retired. " <>
             "A PR hands off to Code Review when it is pushed; leave the state as it is."
       }
     }
@@ -1994,7 +1996,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "waiting_on_sub_issues_requires_machine_move",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Symphony moves a ticket there itself " <>
+          "{{tool:linear_update_state}} cannot move the issue to #{inspect(state_name)}. Symphony moves a ticket there itself " <>
             "when it waits on its sub-tickets; leave the state as it is."
       }
     }
@@ -2005,7 +2007,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "code_review_requires_handoff_signal",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Entering #{inspect(state_name)} is the " <>
+          "{{tool:linear_update_state}} cannot move the issue to #{inspect(state_name)}. Entering #{inspect(state_name)} is the " <>
             "handoff signal's job: push the branch or open the pull request, and Symphony moves the issue there; do not name the state."
       }
     }
@@ -2026,7 +2028,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "pull_request_not_recorded",
         "message" =>
           "The pull request #{pr_url} is open on GitHub, but Symphony could not record it on the ticket (#{inspect(reason)}), " <>
-            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `ticket_record` that it was not recorded, with this reason.",
+            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `{{tool:ticket_record}}` that it was not recorded, with this reason.",
         "url" => pr_url,
         "reason" => inspect(reason)
       }
@@ -2039,7 +2041,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "handoff_not_recorded",
         "message" =>
           "The push or pull request went to GitHub, but Symphony could not store the handoff (#{inspect(reason)}), " <>
-            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `ticket_record` that it was not stored, with this reason.",
+            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `{{tool:ticket_record}}` that it was not stored, with this reason.",
         "details" => Map.new(details, fn {key, value} -> {to_string(key), value} end),
         "reason" => inspect(reason)
       }
@@ -2078,7 +2080,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp tool_error_payload({kind, id, repo}) when kind in [:run_not_in_repo, :job_not_in_repo] do
     what = if kind == :run_not_in_repo, do: "Workflow run", else: "Job"
-    %{"error" => %{"code" => Atom.to_string(kind), "message" => "#{what} #{id} is not in #{repo}, this run's repository; github_ci_log reads no other."}}
+    %{"error" => %{"code" => Atom.to_string(kind), "message" => "#{what} #{id} is not in #{repo}, this run's repository; {{tool:github_ci_log}} reads no other."}}
   end
 
   defp tool_error_payload({:job_not_failed, id, conclusion}) do
@@ -2090,11 +2092,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload(reason) when reason in [:missing_ci_log_target, :ambiguous_ci_log_target, :invalid_ci_log_target] do
-    %{"error" => %{"code" => Atom.to_string(reason), "message" => "github_ci_log needs exactly one of run_id, job_id or pr_number, a positive number."}}
+    %{"error" => %{"code" => Atom.to_string(reason), "message" => "{{tool:github_ci_log}} needs exactly one of run_id, job_id or pr_number, a positive number."}}
   end
 
   defp tool_error_payload(:invalid_failed_only) do
-    %{"error" => %{"code" => "invalid_failed_only", "message" => "github_ci_log `failed_only` must be true or false."}}
+    %{"error" => %{"code" => "invalid_failed_only", "message" => "{{tool:github_ci_log}} `failed_only` must be true or false."}}
   end
 
   defp tool_error_payload(:invalid_failed_run_log_max_bytes) do
@@ -2111,7 +2113,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "ruling_comment_body",
         "message" =>
-          "A comment opening with `Decision:` or `Ruling:` is a person's ruling, which Symphony records among the ticket's decisions, so an agent may not post one. Reword the opening, or ask the person with `linear_request_human_action`."
+          "A comment opening with `Decision:` or `Ruling:` is a person's ruling, which Symphony records among the ticket's decisions, so an agent may not post one. Reword the opening, or ask the person with `{{tool:linear_request_human_action}}`."
       }
     }
   end
@@ -2121,7 +2123,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "path_unlock_grant_text",
         "message" =>
-          "The text says to unlock an agent-protected path for a ticket. Only a person grants that, in a decision Symphony records on the ticket, so an agent may not write it. Reword it, or ask the person with `linear_request_human_action`."
+          "The text says to unlock an agent-protected path for a ticket. Only a person grants that, in a decision Symphony records on the ticket, so an agent may not write it. Reword it, or ask the person with `{{tool:linear_request_human_action}}`."
       }
     }
   end
@@ -2150,7 +2152,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_comment_id",
-        "message" => "github_reply_to_review_comment requires a non-blank inline review comment id (integer or numeric string)."
+        "message" => "{{tool:github_reply_to_review_comment}} requires a non-blank inline review comment id (integer or numeric string)."
       }
     }
   end

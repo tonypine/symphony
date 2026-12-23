@@ -9,9 +9,9 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
 
   describe "the limits of a new VM" do
     test "are its system's" do
-      # A Mac's first VM takes tickets (what its agent reports); one added beside it takes GitHub jobs.
+      # A Mac VM takes tickets only: the Mac runs GitHub's macOS jobs in a job VM of their own.
       macos = VmLimits.default(:macos, %{"memory_gb" => 12})
-      assert %VmLimits{places: 2, tickets: 0, github_jobs: 2, kept_for_github: 0, heavy_steps: 2} = macos
+      assert %VmLimits{places: 2, tickets: 2, github_jobs: 0, kept_for_github: 0, heavy_steps: 2} = macos
       assert VmLimits.check(macos, %{"memory_gb" => 12}, :macos) == :ok
 
       linux = VmLimits.default(:linux, @eleven)
@@ -57,16 +57,16 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
     end
   end
 
-  test "a Mac VM takes tickets or GitHub jobs, not both; a Linux VM takes both" do
+  test "a Mac VM takes no GitHub job, beside tickets or alone; a Linux VM takes both" do
     both = VmLimits.default(:linux, @eleven)
     assert %VmLimits{tickets: 4, github_jobs: 2} = both
     assert VmLimits.check(both, @eleven, :linux) == :ok
 
-    sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
-    assert VmLimits.tickets_or_github_jobs_on_mac() == sentence
+    sentence = "A Mac VM takes no GitHub jobs: the Mac runs them in a job VM of their own."
+    assert VmLimits.no_github_jobs_on_mac_vm() == sentence
     assert VmLimits.check(both, @eleven, :macos) == {:error, [sentence]}
+    assert VmLimits.check(%{both | tickets: 0}, @eleven, :macos) == {:error, [sentence]}
     assert VmLimits.check(%{both | github_jobs: 0, kept_for_github: 0}, @eleven, :macos) == :ok
-    assert VmLimits.check(%{both | tickets: 0}, @eleven, :macos) == :ok
   end
 
   test "megabytes read as gigabytes" do

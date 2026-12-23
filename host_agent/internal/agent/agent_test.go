@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,8 +69,13 @@ type symphony struct {
 	changes    []map[string]any
 	// claudeCode is the Claude Code pin Symphony answers a report with.
 	claudeCode string
+	// holdReport, when set, is what the first report waits for before Symphony has it.
+	holdReport chan struct{}
+	reported   atomic.Int32
 	// vmLimits are the host's limits Symphony answers a report with.
 	vmLimits string
+	// jobVM is what Symphony answers a machine's report with of its job VM; answer, when set, is the whole answer.
+	jobVM, answer string
 	// pullCredential is the status Symphony answers a deploy's ask for the pull credential with, 200 when
 	// zero; pulls are the asks and what was told of a refused credential, and readings the answers to its
 	// readings, by request.
@@ -88,6 +94,9 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		return
+	}
+	if r.URL.Path == "/agent/report" && s.reported.Add(1) == 1 && s.holdReport != nil {
+		<-s.holdReport
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -177,6 +186,10 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&report)
 		s.reports = append(s.reports, report)
 		switch {
+		case s.answer != "":
+			_, _ = w.Write([]byte(s.answer))
+		case s.jobVM != "":
+			_, _ = w.Write([]byte(`{"job_vm":` + s.jobVM + `}`))
 		case s.hostVMs != "":
 			_, _ = w.Write([]byte(`{"host_vms":` + s.hostVMs + `}`))
 		case s.hostVM != "":
@@ -489,6 +502,38 @@ func TestTheHeartbeatSaysWhatTheHostIsDoingWhenThePassIsQuiet(t *testing.T) {
 	}
 }
 
+// A pass and the heartbeat report from loops of their own: the report that says how the host is now is the last
+// Symphony gets, however long the one before it is on its way.
+func TestAnOlderReportNeverReachesSymphonyAfterANewerOne(t *testing.T) {
+	fake := &symphony{manifest: oneProject, holdReport: make(chan struct{})}
+	a, _ := setup(t, fake, &docker{})
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var sent sync.WaitGroup
+	sent.Add(2)
+	go func() {
+		defer sent.Done()
+		a.Heartbeat(context.Background(), time.Now().Add(time.Hour))
+	}()
+	for fake.reported.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	go func() {
+		defer sent.Done()
+		a.report(context.Background(), manifest.Report{Status: manifest.StatusLive, HostManifestID: "hmf_1"})
+	}()
+	// The time a second report takes to come, were it not to wait for the first.
+	for deadline := time.Now().Add(200 * time.Millisecond); fake.reported.Load() < 2 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(fake.holdReport)
+	sent.Wait()
+	if got := fake.reports; len(got) != 2 || got[0].Status != manifest.StatusApplying || got[1].Status != manifest.StatusLive {
+		t.Fatalf("reports = %+v", got)
+	}
+}
+
 func TestThePinnedClaudeCodeIsFetchedAheadAndReportedReadyAtOnce(t *testing.T) {
 	fake := &symphony{manifest: oneProject, claudeCode: `{"version":"2.1.337","platform":"linux-amd64","sha256":"` + strings.Repeat("0", 64) + `"}`}
 	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
@@ -559,7 +604,7 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 			last = fake.reports[len(fake.reports)-1]
 		}
 		fake.mu.Unlock()
-		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 {
+		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 && last.Capacity.PlacesByRuns {
 			// 4 CPUs and 8 GB: two slots, one held by the ticket.
 			if last.Capacity.SlotsTotal != 2 || last.Capacity.HostKind != "linux" || last.Capacity.Platform != testPlatform || !reflect.DeepEqual(last.Capacity.RunImages, []string{"run:abc"}) {
 				t.Fatalf("capacity %+v", last.Capacity)

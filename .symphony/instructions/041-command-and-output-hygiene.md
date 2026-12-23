@@ -53,8 +53,8 @@
   notified: Symphony waits on a background command still running at the end of
   a turn for 30 minutes at most, then stops it.
   - If a process you started can't be stopped (the sandbox refuses `kill`),
-    record its pid and full command in a `note` with `ticket_record`, then ask the
-    operator with `linear_request_human_action` to kill it. Never move on
+    record its pid and full command in a `note` with `{{ "ticket_record" | tool_name }}`, then ask the
+    operator with `{{ "linear_request_human_action" | tool_name }}` to kill it. Never move on
     without reporting it.
 - Tests and hooks that start login shells (`sh -lc`, `bash -lc`) may print
   `~/.profile: Operation not permitted` inside the sandbox. That is benign: the

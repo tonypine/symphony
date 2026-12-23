@@ -83,10 +83,10 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
     %{
       "message" =>
         "The manifest has no fast format, lint or types check for the files this run changed: nothing ran. " <>
-          "run_checks looked in the manifest this run started with for `toolchain.format`, `toolchain.lint` and `toolchain.types` entries with `cost: fast` " <>
+          "{{tool:run_checks}} looked in the manifest this run started with for `toolchain.format`, `toolchain.lint` and `toolchain.types` entries with `cost: fast` " <>
           "whose `files` (default every file) or `when` globs match a changed file. " <>
           "An entry such as `{name, check, fix, files: [<glob of the changed files>], cost: fast}` in one of those boxes would run. " <>
-          "Call manifest_check to see the entries Symphony reads from the workspace's manifest, and its format.",
+          "Call {{tool:manifest_check}} to see the entries Symphony reads from the workspace's manifest, and its format.",
       "looked_for" => %{
         "changed_files" => shown,
         "more_changed_files" => length(rest),
@@ -99,7 +99,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   defp local_workspace(context) do
     case CodeStep.local_workspace(context) do
       {:ok, workspace} -> {:ok, workspace}
-      {:error, {:ssh_worker, worker_host}} -> refusal("unsupported_for_ssh_worker", "run_checks runs only in a local workspace; this run's is on #{worker_host}.")
+      {:error, {:ssh_worker, worker_host}} -> refusal("unsupported_for_ssh_worker", "{{tool:run_checks}} runs only in a local workspace; this run's is on #{worker_host}.")
       {:error, :no_workspace} -> refusal("no_workspace", "This session has no workspace.")
     end
   end
@@ -119,8 +119,8 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
       _none ->
         refusal(
           "no_manifest",
-          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): run_checks runs the checks it names. " <>
-            "Call manifest_check to check the workspace's manifest and read its format."
+          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): {{tool:run_checks}} runs the checks it names. " <>
+            "Call {{tool:manifest_check}} to check the workspace's manifest and read its format."
         )
     end
   end
@@ -128,7 +128,10 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   defp calls_this_round(context, ticket) do
     case length(CodeStep.round_events(context, ticket, "checks.ran")) do
       calls when calls >= @calls_per_round ->
-        refusal("limit_reached", "run_checks already ran #{@calls_per_round} times in this round of the code step. Commit your work and end the step: the step list checks again after the step ends.")
+        refusal(
+          "limit_reached",
+          "{{tool:run_checks}} already ran #{@calls_per_round} times in this round of the code step. Commit your work and end the step: the step list checks again after the step ends."
+        )
 
       calls ->
         {:ok, calls}
@@ -156,7 +159,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
     hidden = StaticChecks.findings_count(outcomes) - (@finding_limit - left)
 
     %{"formatted" => formatted, "checks" => checks, "calls_left" => calls_left, "recorded" => event_id}
-    |> put_when(formatted != [], "formatted_note", "run_checks rewrote these files: commit them.")
+    |> put_when(formatted != [], "formatted_note", "{{tool:run_checks}} rewrote these files: commit them.")
     |> put_when(hidden > 0, "more_findings", "and #{hidden} more")
   end
 

@@ -173,6 +173,147 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     assert RepoClone.path("nope") == {:error, :no_clone}
   end
 
+  describe "catch_up_branch/3" do
+    setup %{root: root, own: own} do
+      write!(root, """
+        - key: own
+          route: {projects: [own]}
+          workspace: {repo: #{own}}
+        - key: web
+          route: {projects: [web]}
+          workspace: {source: git@github.com:acme/web.git}
+      """)
+
+      # The settings of a repository whose checkout holds no WORKFLOW.md are read beside symphony.yml.
+      File.cp!(Workflow.workflow_file_path(), Path.join(Path.dirname(Workflow.symphony_file_path()), "WORKFLOW.md"))
+      Cache.clear()
+
+      # GitHub's stand-in, with the ticket's branch, and the person's checkout fetching from it.
+      github = Path.join(root, "github")
+      git!(root, ["init", "-q", "-b", "main", github])
+      commit!(github, "README.md")
+      git!(github, ["branch", "auto/SY-1"])
+      git!(own, ["remote", "set-url", "origin", github])
+      git!(own, ["fetch", "-q", "origin", "main"])
+      git!(own, ["reset", "-q", "--hard", "FETCH_HEAD"])
+      %{github: github}
+    end
+
+    test "a branch the clone lacks, or holds behind GitHub's, moves to GitHub's head; one GitHub lacks stays", %{own: own, github: github} do
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own") == :ok
+      assert rev!(own, "refs/heads/auto/SY-1") == rev!(github, "auto/SY-1")
+
+      github_head = github |> on_branch("auto/SY-1") |> commit!("more.txt")
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own", refused_heads: []) == :ok
+      assert rev!(own, "refs/heads/auto/SY-1") == github_head
+
+      assert RepoClone.catch_up_branch(own, "auto/SY-2", repo_key: "own") == :ok
+      assert {_output, 1} = System.cmd("git", ["-C", own, "rev-parse", "--verify", "--quiet", "refs/heads/auto/SY-2"])
+    end
+
+    test "in a person's checkout, a branch apart from GitHub's stays unless only refused pushes made it", %{own: own, github: github} do
+      {leftover, github_head} = apart!(own, github)
+
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own", refused_heads: []) ==
+               {:kept, {:apart, %{from: leftover, to: github_head, commits: [leftover]}}}
+
+      # A refused head the clone does not hold counts for nothing.
+      unknown = [String.duplicate("e", 40)]
+      assert {:kept, {:apart, _heads}} = RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own", refused_heads: unknown)
+      assert rev!(own, "refs/heads/auto/SY-1") == leftover
+
+      moved = {:moved, leftover, github_head, [leftover]}
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own", refused_heads: [leftover]) == moved
+      assert rev!(own, "refs/heads/auto/SY-1") == github_head
+      # The dropped commit stays in the clone.
+      assert {_output, 0} = System.cmd("git", ["-C", own, "cat-file", "-e", leftover])
+
+      # A refused head that descends from the branch's covers it too.
+      {leftover, github_head} = apart!(own, github)
+      refused = own |> git!(["commit-tree", "#{leftover}^{tree}", "-p", leftover, "-m", "refused later"]) |> String.trim()
+      moved = {:moved, leftover, github_head, [leftover]}
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own", refused_heads: [refused]) == moved
+    end
+
+    test "in Symphony's own clone, a branch ahead of or apart from GitHub's moves to GitHub's head", %{own: own, github: github} do
+      {leftover, github_head} = apart!(own, github)
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "web") == {:moved, leftover, github_head, [leftover]}
+      assert rev!(own, "refs/heads/auto/SY-1") == github_head
+
+      ahead = own |> git!(["commit-tree", "#{github_head}^{tree}", "-p", github_head, "-m", "ahead"]) |> String.trim()
+      git!(own, ["update-ref", "refs/heads/auto/SY-1", ahead])
+      assert RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "web") == {:moved, ahead, github_head, [ahead]}
+    end
+
+    test "a branch whose fetch fails, or a person's worktree has checked out, stays and says why", %{root: root, own: own, github: github} do
+      git!(own, ["remote", "set-url", "origin", Path.join(root, "gone")])
+      assert {:kept, {:fetch_failed, error}} = RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own")
+      assert error =~ "gone"
+
+      git!(own, ["remote", "set-url", "origin", github])
+      worktree = Path.join(root, "my-review")
+      git!(own, ["worktree", "add", "-q", "-b", "auto/SY-1", worktree, "main"])
+      github |> on_branch("auto/SY-1") |> commit!("more.txt")
+
+      assert {:kept, {:checked_out, [checked_out]}} = RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "own")
+      assert Path.basename(checked_out) == Path.basename(worktree)
+      assert rev!(own, "refs/heads/auto/SY-1") == rev!(own, "main")
+    end
+
+    test "a catch-up waiting behind a push does not move the branch the push set", %{own: own, github: github} do
+      :ok = RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "web")
+      github_head = rev!(github, "auto/SY-1")
+      pushed = own |> git!(["commit-tree", "#{github_head}^{tree}", "-p", github_head, "-m", "the run's push"]) |> String.trim()
+      test = self()
+
+      # The endpoint's push: git moves the clone's branch, then GitHub takes it, under the branch's lock.
+      push =
+        Task.async(fn ->
+          RepoClone.with_branch_lock(own, "auto/SY-1", fn ->
+            git!(own, ["update-ref", "refs/heads/auto/SY-1", pushed])
+            send(test, :moved)
+            receive do: (:github_takes -> git!(own, ["push", "-q", "origin", "auto/SY-1"]))
+          end)
+        end)
+
+      assert_receive :moved
+      catch_up = Task.async(fn -> RepoClone.catch_up_branch(own, "auto/SY-1", repo_key: "web") end)
+      assert Task.yield(catch_up, 200) == nil
+
+      send(push.pid, :github_takes)
+      Task.await(push)
+      assert Task.await(catch_up) == :ok
+      assert rev!(own, "refs/heads/auto/SY-1") == pushed
+      assert rev!(github, "auto/SY-1") == pushed
+    end
+  end
+
+  # The clone's branch at a commit GitHub never got, as a refused push leaves it, and GitHub's moved on
+  # by a merge of main: `{leftover, github_head}`.
+  defp apart!(own, github) do
+    git!(own, ["fetch", "-q", "origin", "+auto/SY-1:refs/heads/auto/SY-1"])
+    base = rev!(own, "refs/heads/auto/SY-1")
+    leftover = own |> git!(["commit-tree", "#{base}^{tree}", "-p", base, "-m", "refused #{System.unique_integer([:positive])}"]) |> String.trim()
+    git!(own, ["update-ref", "refs/heads/auto/SY-1", leftover])
+    _main = github |> on_branch("main") |> commit!("from_main.txt")
+    github |> on_branch("auto/SY-1") |> git!(["merge", "-q", "--no-edit", "main"])
+    {leftover, rev!(github, "auto/SY-1")}
+  end
+
+  defp on_branch(dir, branch) do
+    git!(dir, ["checkout", "-q", branch])
+    dir
+  end
+
+  defp commit!(dir, file) do
+    File.write!(Path.join(dir, file), "#{System.unique_integer([:positive])}\n")
+    git!(dir, ["add", file])
+    git!(dir, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "change #{file}"])
+    rev!(dir, "HEAD")
+  end
+
+  defp rev!(dir, ref), do: dir |> git!(["rev-parse", ref]) |> String.trim()
+
   defp write!(root, repositories, workspaces \\ "") do
     File.write!(Workflow.symphony_file_path(), """
     issues:
@@ -193,7 +334,9 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
   end
 
   defp git!(dir, args) do
-    {output, 0} = System.cmd("git", ["-C", dir | args], env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_SYSTEM", "/dev/null"}], stderr_to_stdout: true)
+    {output, 0} = System.cmd("git", ["-C", dir | args], env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_SYSTEM", "/dev/null"}] ++ identity(), stderr_to_stdout: true)
     output
   end
+
+  defp identity, do: for(role <- ["AUTHOR", "COMMITTER"], {field, value} <- [{"NAME", "t"}, {"EMAIL", "t@example.com"}], do: {"GIT_#{role}_#{field}", value})
 end

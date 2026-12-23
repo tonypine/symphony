@@ -13,16 +13,16 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
-// whose names the turns a lock reports: "sy-1 | rnr_1, sy-2".
+// whose names the turns a lock reports: "sy-1 | sy-4, sy-2".
 func whose(lock *Lock) string {
 	turns := lock.Turns()
 	holder := "no one"
 	if turns.Holder != nil {
-		holder = turns.Holder.Sandbox + turns.Holder.RunnerID
+		holder = turns.Holder.Sandbox
 	}
 	var waiting []string
 	for _, turn := range turns.Waiting {
-		waiting = append(waiting, turn.Sandbox+turn.RunnerID)
+		waiting = append(waiting, turn.Sandbox)
 	}
 	return holder + " | " + strings.Join(waiting, ", ")
 }
@@ -58,11 +58,11 @@ func TestTheDesktopGoesInTheOrderItWasAskedForAndOneThatLeavesTheLineHoldsNobody
 		ctx  context.Context
 		turn manifest.DesktopTurn
 	}{
-		{context.Background(), manifest.DesktopTurn{Kind: manifest.DesktopTurnGitHubJob, RunnerID: "rnr_1"}},
+		{context.Background(), manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: "sy-4"}},
 		{ctx, manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: "sy-2"}},
 		{context.Background(), manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: "sy-3"}},
 	} {
-		name := next.turn.Sandbox + next.turn.RunnerID
+		name := next.turn.Sandbox
 		answer := make(chan taken, 1)
 		took[name] = answer
 		go func() {
@@ -77,13 +77,13 @@ func TestTheDesktopGoesInTheOrderItWasAskedForAndOneThatLeavesTheLineHoldsNobody
 	if left := <-took["sy-2"]; !errors.Is(left.err, context.Canceled) {
 		t.Fatalf("err = %v", left.err)
 	}
-	awaitWhose(t, lock, "sy-1 | rnr_1, sy-3")
+	awaitWhose(t, lock, "sy-1 | sy-4, sy-3")
 	release()
-	first := <-took["rnr_1"]
+	first := <-took["sy-4"]
 	if first.err != nil {
 		t.Fatal(first.err)
 	}
-	awaitWhose(t, lock, "rnr_1 | sy-3")
+	awaitWhose(t, lock, "sy-4 | sy-3")
 	first.release()
 	last := <-took["sy-3"]
 	if last.err != nil {
@@ -115,4 +115,39 @@ func TestAnotherProgramsTurnAndTheAgentsOwnSweepAreNobodysInTheReport(t *testing
 	awaitWhose(t, lock, "no one | sy-1")
 	release()
 	(<-took)()
+}
+
+// What BlockFor blocks the desktop for is kept apart from Block's: each ends only by its own end, Take answers either
+// while it holds, and Changed is told when a cause starts and ends.
+func TestBlockForAndBlockEndEachOnlyTheirOwn(t *testing.T) {
+	changed := 0
+	lock := &Lock{Path: filepath.Join(t.TempDir(), "symphony-desktop.lock"), Holder: "test", Changed: func() { changed++ }}
+	takes := func() error {
+		release, err := lock.Take(context.Background(), manifest.DesktopTurn{})
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	lock.BlockFor("home a", errors.New("home a is open"))
+	lock.BlockFor("home a", errors.New("home a is still open"))
+	lock.Block("pass-1", errors.New("an app of pass-1 still runs"))
+	if pass, err := lock.BlockedByPass(); pass != "pass-1" || err == nil || err.Error() != "an app of pass-1 still runs" {
+		t.Fatalf("%q %v", pass, err)
+	}
+	lock.Unblock()
+	if err := takes(); err == nil || !strings.Contains(err.Error(), "home a is still open") {
+		t.Fatalf("taken while home a is open: %v", err)
+	}
+	if pass, _ := lock.BlockedByPass(); pass != "" {
+		t.Fatalf("a home's block names pass %q", pass)
+	}
+	lock.UnblockFor("home a")
+	lock.UnblockFor("home a")
+	if err := takes(); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 4 {
+		t.Fatalf("told %d times", changed)
+	}
 }

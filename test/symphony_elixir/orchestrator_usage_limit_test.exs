@@ -951,6 +951,8 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
         assert sign_in_questions.() == []
 
         # 2. The ticket waits for the provider in words, with the message and since when.
+        # The published snapshot follows the state a moment later.
+        wait_until(fn -> Orchestrator.snapshot(name, 1_000).retrying != [] end)
         snapshot = Orchestrator.snapshot(name, 1_000)
         assert [%{issue_id: "issue-sign-in", sign_in: sign_in}] = snapshot.retrying
         assert %{provider: "anthropic", cause: :sign_in, error: ^message, sign_in_since: ^since} = sign_in
@@ -979,12 +981,13 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
         assert [%{title: "Agents can't sign in to Claude", why: why}] = wait_until(sign_in_questions)
         assert why =~ "Failed to authenticate"
 
-        # 4. Sign-in works again: the next probe runs, the hold lifts, and the question is withdrawn.
-        set_clock(ctx, DateTime.add(first_probe, 120))
-        send(pid, {:usage_limit_resume, @anthropic})
-        wait_until(fn -> Enum.find(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status == "success")) end)
+        # 4. A person connects Claude again in Symphony: the hold lifts at once, before any probe is
+        # due, its question is withdrawn, and the held run starts.
+        :ok = Orchestrator.claude_signed_in(name)
         wait_until(fn -> :sys.get_state(pid).usage_limits == %{} end)
         assert sign_in_questions.() == []
+        wait_until(fn -> SymphonyElixirWeb.Presenter.state_payload(name, 1_000).usage_limits == [] end)
+        wait_until(fn -> Enum.find(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status == "success")) end)
       end)
 
     assert length(Regex.scan(~r/Agents can't sign in; holding dispatch \(Failed to authenticate/, log)) == 1

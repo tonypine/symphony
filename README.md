@@ -469,7 +469,8 @@ Before a ticket can run:
    cross-compiles the host agent and the Windows installer (Go, from `mise install`). Symphony
    builds the runner a host needs itself, once per runner tree and platform
    (`scripts/build-runner.sh`); the ticket reads "Building the runner" meanwhile.
-3. **Connect Claude** on the Providers page: runs on hosts use Symphony's own Claude Code token.
+3. **Connect Claude** on the Providers page: every Claude run, on a host or on this Mac, signs in
+   with Symphony's own Claude Code token, never with a Claude Code login of the machine.
    A Symphony started without the Mac app (a Linux server, CI) takes that token at start from
    `SYMPHONY_CLAUDE_TOKEN` (what `claude setup-token` prints) and stores it as Connect Claude
    would; the variable is removed from Symphony's environment once read.
@@ -588,7 +589,7 @@ instruction files next to that `WORKFLOW.md` (`.symphony/instructions/` by defau
 ```bash
 ./bin/symphony workflow preview                       # renders ./WORKFLOW.md
 ./bin/symphony workflow preview --file path/to/WORKFLOW.md
-./bin/symphony workflow preview --agent claude        # default: codex
+./bin/symphony workflow preview --agent claude        # default: codex; each tool is named as that harness calls it
 ./bin/symphony workflow preview --repo my-repo        # that repo's settings
 ./bin/symphony workflow preview --kind rework         # default: implementation
 ```

@@ -10,13 +10,14 @@
 set -eu
 
 gate="${1:-}"
-build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false e2e=false
-all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true e2e=true; }
+build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false e2e=false places=false
+all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true e2e=true places=true; }
 
 while IFS= read -r path; do
   case "$path" in
     # The checks themselves, and what the desktop steps run under: prove the whole set.
-    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh | scripts/ci/desktop-step.sh) all ;;
+    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh | scripts/ci/desktop-step.sh | \
+      scripts/ci/mac-app-places.sh) all ;;
   esac
   case "$path" in
     macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | .xcode-version) build=true ;;
@@ -31,7 +32,8 @@ while IFS= read -r path; do
       scripts/ci/swift-tests-check.exs | test/fixtures/swift_tests/*) unit=true ;;
   esac
   case "$path" in
-    macos/Package.swift | macos/Makefile | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
+    # The sandbox step builds the small package with the env Symphony gives a session: not the app.
+    test/fixtures/swift_tests/* | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
   esac
   case "$path" in
     scripts/ci/* | scripts/qa/* | test/support/* | macos/Resources/update-helper.sh | macos/Tests/update-helper-test.sh | .xcode-version) helpers=true ;;
@@ -54,15 +56,22 @@ while IFS= read -r path; do
     macos/Sources/* | macos/UITests/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | \
       macos/Tests/Fixtures/director-app/* | .symphony/manifest.yml | .xcode-version) e2e=true ;;
   esac
+  case "$path" in
+    # The manifest names the app's places, the files each one's screen is made of and those of the code that opens them
+    # (repo_manifests_test.exs holds this list to it); which places a change reaches is read in the job
+    # (scripts/ci/mac-app-places.sh).
+    macos/Sources/* | .symphony/manifest.yml | lib/symphony_elixir/ui_driver/place_opening.ex | lib/symphony_elixir/ui_driver/place_check.ex | \
+      adapters/macos-appium/lib/app_requests.mjs | scripts/ci/mac-ui-adapter.sh) places=true ;;
+  esac
 done
 
 if [ "$gate" = failure ]; then all; fi
 
 any=false
-for value in $build $unit $sandbox $helpers $update $smoke $installer $e2e; do
+for value in $build $unit $sandbox $helpers $update $smoke $installer $e2e $places; do
   if [ "$value" = true ]; then any=true; fi
 done
 
-for group in any build unit sandbox helpers update smoke installer e2e; do
+for group in any build unit sandbox helpers update smoke installer e2e places; do
   eval "echo \"$group=\$$group\""
 done

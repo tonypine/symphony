@@ -26,7 +26,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @domain_provider_account ~w(id domain_provider_id name credential_secret_id credential_check credential_check_reason credential_checked_at zones created_at updated_at)a
   @host ~w(id name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id
            enrolled_at agent_credential_id agent_version last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change
-           vm_name vm_size vm_size_change vm_address vm_limits stopped_by vm_replace
+           vm_name vm_size vm_size_change vm_address vm_limits job_vm stopped_by vm_replace
            created_at updated_at)a
   @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status steps cause created_at updated_at)a
   @deploy ~w(id environment_id revision_id host_id from_host_id kind commit started_by state cause output migration_output trouble created_at finished_at)a
@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @doc """
   A host, with the repositories that have an environment on it and its status beside its heartbeat
   (`SymphonyElixir.Infrastructure.host_status/1`: "Machine offline", "Restarting host", "Recreating
-  host" or nil): the read API's hosts. A host's `kind` is `host` (nil on a row from before machines)
+  host", "Takes no work: " and what to do about it, "Takes no macOS job: " and why, or nil): the read API's hosts. A host's `kind` is `host` (nil on a row from before machines)
   or `machine`; a host VM's `machine_id` names its machine.
   """
   @spec host(map(), [String.t()], String.t() | nil) :: json()

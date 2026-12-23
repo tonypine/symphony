@@ -70,7 +70,7 @@ jobs:
     name: adapter artifacts (macOS)
     needs: adapter-trees
     if: ${{ needs.adapter-trees.outputs.adapters != '' }}
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     permissions:
       contents: read
     timeout-minutes: 30
@@ -193,7 +193,7 @@ jobs:
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
     # .xcode-version. Apple silicon, so the release and the app build natively. It runs on the
     # self-hosted runner, as the gate does, so a release never waits for one of GitHub's Macs.
-    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","symphony-macos"]') }}
     permissions:
       contents: write
     env:

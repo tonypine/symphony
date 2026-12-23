@@ -20,6 +20,8 @@ var erasing = map[string]struct {
 }{
 	"internal/hyperv/hyperv.go":                       {8, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
 	"internal/tart/tart.go":                           {3, "a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
+	"internal/jobvm/jobcopy.go":                       {4, "the job copy's making VM and a job copy its making note says is not whole, and the older job copies, all by the prefixes no host VM's name can have; the set-up's copy is only cloned from"},
+	"internal/jobvm/vm.go":                            {2, "a Mac's job VM, by the prefix no host VM's name can have, once its repository's last runner is removed, or as it is made and fails, or left stopped or silent by an earlier agent; its clone goes over no VM, as tart refuses a name that is there. It holds no environment: GitHub jobs only, whose cache disk stays"},
 	"internal/tart/copies.go":                         {3, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have; and Create's clone, which goes over a VM only with the making's note (as hyperv.go)"},
 	"internal/hyperv/copies.go":                       {2, "as tart/copies.go: files of the images folder with the copies' prefix"},
 	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
@@ -37,8 +39,6 @@ var erasing = map[string]struct {
 	"internal/sandbox/macuser/macuser.go":             {1, "a ticket's folders"},
 	"internal/githubrunner/containers.go":             {3, "an ended GitHub job's container and network, by its runner's id, its caches stay; and older images of the runner"},
 	"internal/githubrunner/disks.go":                  {2, "an ended GitHub job's volumes, by its runner's label, and the uncapped volumes its repository's jobs had in the place before; the files under them stay for its repository's next job, made again for another size, and removed, those unused longest first and never one a runner has, when the VM has no room for the next job's"},
-	"internal/sandbox/macuser/githubjobs.go":          {1, "an ended GitHub job's record; its account empties its own work folder"},
-	"internal/sandbox/macuser/githubdesktop.go":       {1, "the folder of a GitHub runner's desktop socket, under the agent's control root"},
 	"internal/sandbox/macuser/vmsetup.go":             {2, "temporary folders of a new VM's set-up"},
 	"internal/sandbox/macuser/vmchecks.go":            {1, "a temporary folder"},
 	"internal/sandbox/macuser/adapters.go":            {3, "a fetched adapter"},

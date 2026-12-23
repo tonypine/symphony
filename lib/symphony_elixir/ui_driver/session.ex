@@ -32,6 +32,13 @@ defmodule SymphonyElixir.UiDriver.Session do
   launcher keeps the stream open: "the adapter exited with status 1 (its stderr is not read
   here)". A launcher that ends before it says so is "the adapter's launcher ended with status N".
 
+  The host agent also says whether the adapter's input had ended before it did (an agent older than
+  that says nothing of it): "its input had ended first" or "its input was still open". With
+  `log_tail` (an option: a function answering `{:ok, last_lines}`, `{:error, why}` or `:none`), the
+  detail ends with the last lines of the adapter's own log, or why it could not be read, as in "the
+  adapter exited with status 0, and wrote nothing on its stderr; its input had ended first; the last
+  lines of its log: ... request open id=3 ok 41ms | input ended".
+
   `connect` answers the stream, and with it, when the stream was read past its start (a relay's
   `101` answer), the bytes read after it: they are the adapter's first.
   """
@@ -53,6 +60,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   @stderr_detail_max 1_200
 
   @type stream :: port()
+  @typedoc "Reads the last lines of the adapter's own log, once its session ended: none when it keeps no log."
+  @type log_tail :: (-> {:ok, String.t()} | {:error, String.t()} | :none)
   @type connect :: (-> {:ok, stream()} | {:ok, stream(), binary()} | {:error, term()})
   @type call_error :: %{
           required(:code) => Protocol.error_code() | :adapter_gone,
@@ -73,8 +82,9 @@ defmodule SymphonyElixir.UiDriver.Session do
 
   @doc """
   Connects and says `hello`. Options: `hello_timeout_ms` (30 s by default), `owner` (the
-  process whose end closes the session, the caller by default) and `max_line_bytes` (the
-  longest line the adapter may send, 16 MiB by default: a longer one ends the session).
+  process whose end closes the session, the caller by default), `max_line_bytes` (the
+  longest line the adapter may send, 16 MiB by default: a longer one ends the session) and
+  `log_tail` (`t:log_tail/0`: the adapter's log, said when its stream ends).
   """
   @spec open(connect(), keyword()) ::
           {:ok, pid()} | {:error, open_error()}
@@ -82,8 +92,9 @@ defmodule SymphonyElixir.UiDriver.Session do
     owner = Keyword.get(opts, :owner, self())
 
     max_line_bytes = Keyword.get(opts, :max_line_bytes, @max_line_bytes)
+    log_tail = Keyword.get(opts, :log_tail, fn -> :none end)
 
-    with {:ok, session} <- GenServer.start(__MODULE__, {connect, owner, max_line_bytes}) do
+    with {:ok, session} <- GenServer.start(__MODULE__, {connect, owner, max_line_bytes, log_tail}) do
       case say_hello(session, Keyword.get(opts, :hello_timeout_ms, @hello_timeout_ms)) do
         :ok ->
           {:ok, session}
@@ -155,12 +166,14 @@ defmodule SymphonyElixir.UiDriver.Session do
   end
 
   @impl GenServer
-  def init({connect, owner, max_line_bytes}) do
+  def init({connect, owner, max_line_bytes}), do: init({connect, owner, max_line_bytes, fn -> :none end})
+
+  def init({connect, owner, max_line_bytes, log_tail}) do
     Process.flag(:trap_exit, true)
 
     case connect.() do
-      {:ok, stream} -> {:ok, start_reading(stream, "", owner, max_line_bytes)}
-      {:ok, stream, buffered} -> {:ok, start_reading(stream, buffered, owner, max_line_bytes)}
+      {:ok, stream} -> {:ok, stream |> start_reading("", owner, max_line_bytes) |> Map.put(:log_tail, log_tail)}
+      {:ok, stream, buffered} -> {:ok, stream |> start_reading(buffered, owner, max_line_bytes) |> Map.put(:log_tail, log_tail)}
       {:error, reason} -> {:stop, reason}
     end
   end
@@ -201,7 +214,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   @impl GenServer
   def handle_info({:tcp, stream, data}, %{stream: stream} = state), do: read(state, data)
   def handle_info({stream, {:data, data}}, %{stream: stream} = state), do: read(state, data)
-  def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, closed_detail(state.ended))
+  def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, closed_detail(state.ended) <> log_part(state.log_tail))
   # A port is the adapter's launcher (`Adapter.connect/2`), whose own end, before it said how the
   # adapter ended, is the launcher's (killed, or its shell failed).
   def handle_info({stream, {:exit_status, status}}, %{stream: stream} = state), do: end_session(state, "the adapter's launcher ended with status #{status}")
@@ -305,8 +318,23 @@ defmodule SymphonyElixir.UiDriver.Session do
   defp gone(detail), do: %{code: :adapter_gone, detail: detail}
 
   defp closed_detail(nil), do: "the adapter closed its stream"
-  defp closed_detail(%{status: status, stderr: ""}), do: "the adapter #{status}, and wrote nothing on its stderr"
-  defp closed_detail(%{status: status, stderr: stderr}), do: "the adapter #{status}: #{stderr_end(stderr)}"
+  defp closed_detail(%{status: status, stderr: ""} = ended), do: "the adapter #{status}, and wrote nothing on its stderr" <> input_part(ended)
+  defp closed_detail(%{status: status, stderr: stderr} = ended), do: "the adapter #{status}: #{stderr_end(stderr)}" <> input_part(ended)
+
+  # An adapter serves until its input ends: one that ended with its input still open was ended by
+  # something else.
+  defp input_part(%{input_ended: true}), do: "; its input had ended first"
+  defp input_part(%{input_ended: false}), do: "; its input was still open"
+  defp input_part(_older_agent), do: ""
+
+  defp log_part(log_tail) do
+    case log_tail.() do
+      {:ok, ""} -> "; its log is empty"
+      {:ok, lines} -> "; the last lines of its log: " <> lines
+      {:error, why} -> "; its log could not be read: " <> why
+      :none -> ""
+    end
+  end
 
   defp stderr_end(stderr) do
     if String.length(stderr) > @stderr_detail_max, do: "…" <> SecretRedaction.last_characters(stderr, @stderr_detail_max), else: stderr

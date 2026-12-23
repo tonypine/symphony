@@ -75,7 +75,7 @@ defmodule SymphonyElixir.Linear.AuditCallersTest do
       profile = %Run{kind: :rework, harness: "claude", command: "claude", provider: "anthropic", model: "m"}
 
       {:ok, session} =
-        ToolSession.start(System.tmp_dir!(), nil,
+        ToolSession.start(System.tmp_dir!(), nil, "claude",
           issue: issue,
           issue_id: issue.id,
           run_id: ctx.run_id,

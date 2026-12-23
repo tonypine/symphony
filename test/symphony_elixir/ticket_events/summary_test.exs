@@ -245,10 +245,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
     {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}, [],
      %{title: "Host silent after its restart, and not recreated", detail: "symphony-host holds app (1 container)."}},
+    {"infrastructure.sandbox_not_removed", %{host_id: "hst_2", sandbox: "web-issue-1", run_id: "issue-1-10-1"}, [],
+     %{title: "Sandbox web-issue-1 was not removed from its host", detail: "The host took the removal of run issue-1-10-1 and still lists the sandbox"}},
     {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", name: "build (macos)", cause: "gh: Not Found (HTTP 404)"}, [],
      %{title: "build (macos) was not run again", detail: "GitHub could not show its workflow run: gh: Not Found (HTTP 404)"}},
     {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}, [],
      %{title: "3 GitHub runners in a row failed on linux-2 for the same reason", detail: "It could not start: its disks: no such volume"}},
+    {"infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "in_progress"}, [], %{title: "GitHub job 7 running", detail: nil}},
+    {"infrastructure.github_runner_changed", %{runner_id: "rnr_1", host_id: "hst_2", repository_id: "web", state: "busy"}, [], %{title: "GitHub runner busy", detail: nil}},
     {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: ["run-1", "run-2"]}, [],
      %{title: "Host VM erased to be made again", detail: "Ended as lost: 2 runs"}},
     {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}, [],
@@ -271,6 +275,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_limits_changed", @host_limits, [], %{title: "Host limits changed", detail: "5 places · 4 tickets · 2 GitHub jobs"}},
+    {"infrastructure.job_vm_changed", %{host_id: "hst_1", cpu: 8, memory_mb: 6144, slots: 2}, [], %{title: "Job VM settings changed", detail: "8 cores · 6144 MB · 2 jobs at once"}},
     {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
@@ -329,6 +334,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
   test "a test command the agent's shell refused is told with the command, and a turn with no wrappers with why" do
     assert render("agent.event", %{run_id: "run-1", kind: "test_command_refused", text: "swift test"}) == %{title: "Test command refused in the agent's shell", detail: "swift test"}
     assert render("agent.event", %{run_id: "run-1", kind: "test_commands_not_wrapped", text: "no space"}) == %{title: "The agent's shell refuses no test command", detail: "no space"}
+  end
+
+  test "a run that started a new session because its saved one could not be resumed says so, naming the session and why" do
+    text = "Started a new session: saved session s-0 could not be resumed (No conversation found with session ID: s-0)."
+    assert render("agent.event", %{run_id: "run-1", kind: "session_not_resumed", text: text}) == %{title: "Started a new session", detail: text}
   end
 
   test "a host's desktop nothing holds any more reads as free" do
@@ -641,6 +651,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "change_host_vm_settings", host_id: "hst_1", by: "mac_app", cpu_cores: 8}).title == "The Director changed the host VM's settings"
 
       assert render("person.action", %{action: "change_host_limits", host_id: "hst_1"}).title == "The Director changed how much work the host takes"
+      assert render("person.action", %{action: "change_job_vm", host_id: "hst_1"}).title == "The Director changed the Mac's job VM"
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
                %{title: "Host restart failed", detail: "Start-VM failed"}
@@ -1021,8 +1032,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
       {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}},
+      {"infrastructure.sandbox_not_removed", %{host_id: "hst_2", sandbox: "web-issue-1", run_id: "issue-1-10-1"}},
       {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}},
       {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}},
+      {"infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "completed"}},
+      {"infrastructure.github_runner_changed", %{runner_id: "rnr_1", host_id: "hst_2", repository_id: "web", state: "ended"}},
       {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: []}},
       {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
@@ -1042,6 +1056,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}},
       {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_limits_changed", @host_limits},
+      {"infrastructure.job_vm_changed", %{host_id: "hst_1", cpu: 8, memory_mb: 6144, slots: 2}},
       {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
       {"infrastructure.operator_session_started", %{host_id: "hst_2", session_id: "ssh_1", person: "tony", command: "interactive"}},
@@ -1112,6 +1127,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb", result: "refused"}) == %{title: "Provider credential checked", detail: "Locaweb · refused"}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb"}) == %{title: "Provider credential checked", detail: "Locaweb"}
+
+      assert render("infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "queued"}).title == "GitHub job 7 queued"
+      assert render("infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "held"}).title == "GitHub job 7 changed"
 
       assert render("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}) ==
                %{title: "GitHub job 7 was not run again", detail: "GitHub could not show its workflow run: GitHub's answer could not be read"}

@@ -64,7 +64,8 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
-	// GitHubJobs is where the host runs GitHub jobs; nil for a host that runs none.
+	// GitHubJobs is where the host runs GitHub jobs, a Mac's machine in its job VMs (package jobvm); nil for one that runs
+	// none.
 	GitHubJobs githubrunner.Machine
 	// VMChecks are what a new host VM passes before it takes work; nil for none.
 	VMChecks *vmcheck.Checks
@@ -155,7 +156,10 @@ type Agent struct {
 // that waits (on the manifest, on an image pull) does not leave the host silent: Symphony ends the
 // runs of a silent host.
 type heartbeat struct {
-	mu sync.Mutex
+	// sending is held from what a report says being read until Symphony has it: a pass and the heartbeat report from
+	// loops of their own, and the older of two that crossed would stand as how the host is until the next.
+	sending sync.Mutex
+	mu      sync.Mutex
 	// last is the latest report a pass sent, which Heartbeat repeats; known once a pass reported.
 	last  manifest.Report
 	known bool
@@ -288,7 +292,12 @@ func (a *Agent) Start(ctx context.Context) error {
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
 	}
 	if a.GitHubJobs != nil {
-		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: a.askReport, Log: a.Log}
+		// A machine reports from its pass, which a wake runs at once; a host from its heartbeat.
+		changed := a.askReport
+		if a.VM != nil {
+			changed = a.wakeUp
+		}
+		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
@@ -456,6 +465,8 @@ func (a *Agent) askReport() {
 // is reported applying its manifest, its services as the last pass read them; else as the last pass left it, and
 // applying before any pass reported. The report carries the host's runs and capacity as every report does.
 func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
 	if now.Sub(a.heartbeat.sentAt) < a.Interval {
 		a.heartbeat.mu.Unlock()
@@ -537,6 +548,8 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
 	contents := a.contents(ctx)
 	dataBytes := a.dataBytes(ctx)
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	if dataBytes != nil {
@@ -547,7 +560,7 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	a.send(ctx, report)
 }
 
-// send reports the host: report with its figures, capacity and runs.
+// send reports the host: report with its figures, capacity and runs. Its caller holds heartbeat.sending.
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
 	a.heartbeat.sentAt = time.Now()
@@ -565,16 +578,16 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
 	// A host without a sandbox driver takes no run.
-	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
+	report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = a.slots(figures)
-		report.Capacity.Sandboxes = a.runs.Held()
-		report.Capacity.SlotsUsed = len(report.Capacity.Sandboxes)
+		// Every sandbox on the disk is listed; a place is used only by one with a run that is going.
+		report.Capacity.Sandboxes = a.runs.SandboxKeys()
+		report.Runs, report.Capacity.SlotsUsed = a.runs.ReportedWithPlaces(ctx, time.Now())
 		if figures.RAMAvailableMB > 0 {
 			available := int(figures.RAMAvailableMB)
 			report.Capacity.MemoryAvailableMB = &available
 		}
-		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
 		}

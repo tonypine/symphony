@@ -2387,9 +2387,14 @@ MainActor.assumeIsolated {
         render(infrastructureWorkLimitsSheet(), scheme, to: "infrastructure-work-limits-\(suffix).png")
         render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
         render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
+        render(infrastructureNewVMSheet(name: "mac-2", macOS: true), scheme, to: "infrastructure-new-vm-macos-\(suffix).png")
+        render(infrastructureMachineMore(), scheme, to: "infrastructure-machine-more-\(suffix).png")
+        render(infrastructureMachineMore(fenceReady: false), scheme, to: "infrastructure-machine-more-installed-\(suffix).png")
+        render(infrastructureJobVMSheet(), scheme, to: "infrastructure-job-vm-\(suffix).png")
+        render(infrastructureJobVMSheet(changed: true), scheme, to: "infrastructure-job-vm-changed-\(suffix).png")
         render(
-            infrastructureWorkLimitsSheet(macOS: true, macOSJobsBesideTickets: true), scheme,
-            to: "infrastructure-work-limits-macos-tickets-and-jobs-\(suffix).png"
+            infrastructureJobVMSheet(changed: true, refused: "A job VM needs 4 GB of memory at least."), scheme,
+            to: "infrastructure-job-vm-refused-\(suffix).png"
         )
         render(
             infrastructureWorkLimitsSheet(refused: "Can't keep more for GitHub jobs than it takes."), scheme,

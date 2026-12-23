@@ -1,6 +1,9 @@
 defmodule SymphonyElixir.TestSupport do
   alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: SecretStore
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, Places, SandboxRemoval, SavedWork}
+  alias SymphonyElixir.TicketEvents
 
   @workflow_prompt "You are an agent for this repository."
   @supervised_child_wait_ms 5_000
@@ -45,6 +48,10 @@ defmodule SymphonyElixir.TestSupport do
           observe_existing: 3,
           put_ticket_record: 1,
           put_ticket_record: 2,
+          sandbox_and_saved_work!: 2,
+          sandbox_and_saved_work: 1,
+          fire_removal_triggers: 1,
+          command_stream_down: 1,
           on_ticket_record: 1,
           local_run_profile: 0,
           restore_env: 2,
@@ -480,6 +487,86 @@ defmodule SymphonyElixir.TestSupport do
         repo_key = repo_key || SymphonyElixir.Config.repo_key!()
         :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new(repo_key, issue_id))
     end
+  end
+
+  @doc """
+  Gives ticket `issue_id` of `repo_key` what its end takes from it: a sandbox on a host (a run sent there, whose
+  removal the host's command stream would hold) and saved work, kept in a folder of the test's own. Answers what
+  `sandbox_and_saved_work/1` reads them back by. Call it once the ticket has its record.
+  """
+  def sandbox_and_saved_work!(repo_key, issue_id) do
+    root = Application.get_env(:symphony_elixir, :saved_work_root) || own_saved_work_root!()
+    host_id = "hst_ticket_end_#{System.unique_integer([:positive])}"
+    run_id = "#{issue_id}-10-1"
+    dispatched = %{run_id: run_id, host_id: host_id, kind: "implementation"}
+    {:ok, _event} = TicketEvents.record(repo_key, issue_id, "run.dispatched", dispatched, run_id: run_id)
+    folder = Path.join([root, repo_key, issue_id, run_id])
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "saved.json"), Jason.encode!(%{run_id: run_id, host_kind: "linux", pieces: []}))
+    %{repo_key: repo_key, issue_id: issue_id, host_id: host_id, run_id: run_id}
+  end
+
+  # A folder of the test's own for saved work, gone with the test. A test that set one keeps it.
+  defp own_saved_work_root! do
+    root = Path.join(System.tmp_dir!(), "ticket-end-#{System.unique_integer([:positive])}")
+    Application.put_env(:symphony_elixir, :saved_work_root, root)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.delete_env(:symphony_elixir, :saved_work_root)
+      File.rm_rf(root)
+    end)
+
+    root
+  end
+
+  @doc """
+  What is left of what `sandbox_and_saved_work!/2` gave a ticket: `:kept` when nothing was sent to its host, no removal
+  is recorded and its saved work is there; `:removed` when its host was sent `run.stop` then `run.remove`, the removal
+  is recorded and the saved work is gone; else what was found.
+  """
+  def sandbox_and_saved_work(%{repo_key: repo_key, issue_id: issue_id, host_id: host_id, run_id: run_id}) do
+    {:ok, pending} = CommandStream.connect(host_id, nil)
+    :ok = CommandStream.disconnect(host_id)
+    sent = for command <- pending, do: {command.type, command.run_id}
+    removed = for event <- TicketEvents.query(issue_id, types: ["run.removed"], limit: :all), do: event.payload.run_id
+    saved? = SavedWork.latest(repo_key, issue_id) != nil
+
+    case {sent, removed, saved?} do
+      {[], [], true} -> :kept
+      {[{"run.stop", ^run_id}, {"run.remove", ^run_id}], [^run_id], false} -> :removed
+      found -> found
+    end
+  end
+
+  @doc "Runs `fun` with the command stream to the hosts' agents down, so every command sent exits; it is back after."
+  def command_stream_down(fun) do
+    :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, CommandStream)
+
+    try do
+      fun.()
+    after
+      {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, CommandStream)
+    end
+  end
+
+  @doc """
+  Fires every trigger of the removal but a mover's own (`SymphonyElixir.RemoteRuns.SandboxRemoval`), for the ticket
+  `sandbox_and_saved_work!/2` answered: a report of its host that lists its sandbox, the end of a run of the ticket, and
+  the check of Symphony's start.
+  """
+  def fire_removal_triggers(%{repo_key: repo_key, issue_id: issue_id, host_id: host_id, run_id: run_id}) do
+    now = DateTime.utc_now()
+    capacity = %{"sandboxes" => [Places.ticket_sandbox(repo_key, issue_id)], "places_by_runs" => true}
+    runs = [%{"run_id" => run_id, "starting" => false, "runner_gone" => true}]
+    host = %{id: host_id, last_reported_at: DateTime.to_iso8601(now), last_report: %{"capacity" => capacity, "runs" => runs}}
+    :ok = SandboxRemoval.after_host_report(host, now)
+
+    ended = "#{issue_id}-20-1"
+    spec = %{run_id: ended, ticket: %{repo_key: repo_key, issue_id: issue_id}}
+    :ok = SymphonyElixir.RunStore.put_run_spec(ended, spec)
+    :ok = Dispatcher.finish(ended)
+
+    :ok = SandboxRemoval.reconcile()
   end
 
   @doc """

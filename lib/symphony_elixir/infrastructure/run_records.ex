@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   Every process Symphony runs on a VM has one record (`t:record/0`): a ticket's or a pull request's run (its spec,
   `SymphonyElixir.RunStore.list_run_specs/0`, and its steps on the ticket's ledger) and a GitHub job (its row and the
   runner that took it, `SymphonyElixir.Infrastructure.GitHubJob`, `SymphonyElixir.Infrastructure.Runner`). A record
-  names its owner, its VM, the step it is on and how long it has been on it, its total, and each step with its time and
+  names its owner, its VM (a Mac's job VM for a GitHub job on a Mac, `job_vm`, which has no agent of Symphony's in it), the step it is on and how long it has been on it, its total, and each step with its time and
   its usual time: the median of the last #{20} of the same step for the same repository and system, read from its
   #{50} most recently updated tickets, so a page read costs the same however long the repository's past (a GitHub job is
   one step: its job). A step is slow at 1.5 times its usual time.
@@ -46,6 +46,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
           repository: String.t() | nil,
           host_id: String.t(),
           vm: String.t() | nil,
+          job_vm: boolean(),
           step: String.t(),
           step_seconds: non_neg_integer(),
           usual_seconds: non_neg_integer() | nil,
@@ -113,6 +114,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
         repository: spec.ticket.repo_key,
         host_id: spec.host_id,
         vm: host && host.name,
+        job_vm: false,
         step: now_step.title,
         step_seconds: now_step.seconds || 0,
         usual_seconds: now_step.usual_seconds,
@@ -234,9 +236,9 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
 
   defp jobs(hosts, now) do
     {jobs, runners} = Store.read(fn -> {Store.all(GitHubJob), Store.all(Runner)} end)
-    on = for %{github_job_id: job_id, host_id: host_id} <- runners, job_id != nil, into: %{}, do: {job_id, host_id}
+    on = for %{github_job_id: job_id} = runner <- runners, job_id != nil, into: %{}, do: {job_id, runner}
 
-    for %{state: "in_progress"} = job <- jobs, host_id = on[job.github_job_id], is_binary(host_id) do
+    for %{state: "in_progress"} = job <- jobs, %{host_id: host_id} = runner <- List.wrap(on[job.github_job_id]), is_binary(host_id) do
       seconds = since(parse(job.started_at), now)
       usual = jobs |> past_jobs(job) |> Enum.take(-@usual_of) |> Enum.map(&since(parse(&1.started_at), parse(&1.completed_at))) |> median()
       step = %{title: job.name, seconds: seconds, usual_seconds: usual, state: "now", slow: slow?(seconds, usual)}
@@ -249,7 +251,8 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
         title: job.head_branch,
         repository: job.repository_id,
         host_id: host_id,
-        vm: hosts[host_id] && hosts[host_id].name,
+        vm: job_vm(hosts[host_id], runner) || (hosts[host_id] && hosts[host_id].name),
+        job_vm: job_vm(hosts[host_id], runner) != nil,
         step: job.name,
         step_seconds: seconds,
         usual_seconds: usual,
@@ -261,6 +264,11 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
       }
     end
   end
+
+  # A Mac runs a job in the job VM of its repository, which its own agent names (`symphony-job-<repository>`): no
+  # agent of Symphony's is in it.
+  defp job_vm(%{kind: "machine"}, %{repository_id: repository}) when is_binary(repository), do: "symphony-job-" <> repository
+  defp job_vm(_host, _runner), do: nil
 
   # The same job ended before, on a runner of the same labels: oldest first.
   defp past_jobs(jobs, job) do

@@ -7,7 +7,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.AgentCaches
   alias SymphonyElixir.{AgentEnv, AgentMcp, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
   alias SymphonyElixir.{AgentPriority, AgentProcesses}
-  alias SymphonyElixir.AgentProviders
+  alias SymphonyElixir.{AgentProviders, Infrastructure}
   alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution
@@ -24,7 +24,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   @agent_runtime_env_value AgentEnv.runtime_marker_value()
   @settings_dir_prefix "symphony-claude-settings-"
   @port_line_bytes 1_048_576
-  @symphony_mcp_server "symphony"
+  @symphony_mcp_server SymphonyElixir.McpServer.server_name()
+  @harness "claude"
   @mcp_log_files_scanned 5
   # Grace window after a terminal `result`/`turn_completed`/`turn_failed` event
   # during which the loop keeps reading late bookkeeping output while the
@@ -124,7 +125,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     with {:ok, prompt} <- ProjectGuidePrompt.append_to_prompt(prompt, workspace, settings, :claude),
          {:ok, port, prompt_cleanup_paths} <- start_port(workspace, command, prompt, worker_host, session) do
       try do
-        EventStream.read(port, on_message, turn_timeout_ms, command_timeout_ms, read_opts)
+        port |> EventStream.read(on_message, turn_timeout_ms, command_timeout_ms, read_opts) |> named_exit()
       after
         EventStream.close(port)
         remove_local_prompt_files(prompt_cleanup_paths)
@@ -250,7 +251,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
        %{
          "mcpServers" =>
            %{
-             "symphony" => AgentMcp.symphony_claude_config(mcp_session, socket_path, shim_path)
+             @symphony_mcp_server => AgentMcp.symphony_claude_config(mcp_session, socket_path, shim_path)
            }
            |> Map.merge(inherited_servers)
            |> Map.merge(declared_servers)
@@ -376,9 +377,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     do: classify_rate_limit_event(info)
 
   defp parse_decoded_event(%{"type" => "result", "is_error" => true} = event, line) do
-    case usage_limit_from_result(event) do
+    with :error <- resume_not_found(result_error_text(event)),
+         :error <- usage_limit_from_result(event) do
+      parse_reachable_result(event, line)
+    else
       {:ok, info} -> {:usage_limited, info}
-      :error -> parse_reachable_result(event, line)
+      {:resume_not_found, info} -> {:resume_not_found, info}
     end
   end
 
@@ -407,6 +411,34 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   end
 
   defp parse_result_event(_event, line), do: {:malformed, line}
+
+  # A `--resume` of a session Claude Code cannot find ends before its first turn: one
+  # `error_during_execution` result naming the session in its `errors`, the same sentence on stderr,
+  # and exit 1 (SY-132). The caller may start a new session instead.
+  @resume_not_found ~r/No conversation found with session ID: ([A-Za-z0-9_-]+)/
+
+  defp result_error_text(event) do
+    errors = event |> Map.get("errors") |> List.wrap() |> Enum.filter(&is_binary/1)
+    result = if is_binary(event["result"]), do: [event["result"]], else: []
+    Enum.join(errors ++ result, "\n")
+  end
+
+  defp resume_not_found(text) do
+    case Regex.run(@resume_not_found, text) do
+      [message, session_id] -> {:resume_not_found, %{session_id: session_id, message: message}}
+      nil -> :error
+    end
+  end
+
+  # The sentence may come only as a line of the process's own output, with no result line.
+  defp named_exit({:error, {:exit_status, _status, %{stderr: output}}} = error) when is_binary(output) do
+    case resume_not_found(output) do
+      {:resume_not_found, info} -> {:error, {:resume_not_found, info}}
+      :error -> error
+    end
+  end
+
+  defp named_exit(result), do: result
 
   @allowed_rate_limit_statuses ["allowed", "allowed_warning"]
   @usage_windows ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"]
@@ -690,7 +722,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   end
 
   defp start_mcp_session(workspace, worker_host, opts) do
-    case ToolSession.start(workspace, worker_host, opts) do
+    case ToolSession.start(workspace, worker_host, @harness, opts) do
       {:ok, mcp_session} ->
         case install_remote_shim(mcp_session, worker_host) do
           {:ok, remote_shim_path} ->
@@ -948,6 +980,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
         |> Map.merge(Map.get(session, :extra_env, %{}))
         |> Map.merge(Map.get(session, :endpoint_env, %{}))
         |> Map.merge(provider_env)
+        |> Map.merge(claude_token_env(Map.get(session, :run_profile)))
         |> Map.merge(credentials_env(session))
 
       case open_local_prompt_port(executable, args, prompt_path, workspace, env) do
@@ -1290,6 +1323,19 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     case provider in [nil, "anthropic"] && Execution.base_url(settings.execution, "anthropic") do
       url when is_binary(url) -> %{"ANTHROPIC_BASE_URL" => url}
       _none -> %{}
+    end
+  end
+
+  # A run on Anthropic's own provider signs in with the token stored in Symphony (Connect Claude), as
+  # a run on a host does, never with this machine's own Claude Code login.
+  defp claude_token_env(profile) do
+    provider = if is_map(profile), do: Map.get(profile, :provider)
+
+    with nil <- AgentProviders.claude_base_url(provider),
+         {:ok, token} <- Infrastructure.claude_token() do
+      %{Infrastructure.claude_credential_name() => token}
+    else
+      _other_provider_or_none -> %{}
     end
   end
 

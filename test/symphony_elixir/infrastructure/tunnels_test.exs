@@ -37,6 +37,15 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     name
   end
 
+  # The pid the fake connector wrote once it has written it whole.
+  defp read_pid!(dir) do
+    path = Path.join(dir, "pid")
+    Enum.find_value(1..300, fn _ -> whole_pid(File.read(path)) || (Process.sleep(10) && nil) end) || flunk("the connector wrote no pid")
+  end
+
+  defp whole_pid({:ok, text}), do: if(String.ends_with?(text, "\n"), do: String.trim(text))
+  defp whole_pid({:error, _absent}), do: nil
+
   defp wait_for(path), do: Enum.find_value(1..300, fn _ -> File.exists?(path) || (Process.sleep(10) && nil) end)
 
   test "a connector's pid is kept while it runs; one left running by a Symphony that stopped hard is stopped at start", %{dir: dir, bin: bin} do
@@ -113,12 +122,14 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert_receive {:stopped, "t1", _sentence}, 2_000
     assert_receive {:timer, 2_000, {:start, "t1"}}
 
-    # One that ran a minute starts the wait over.
+    # One that ran a minute starts the wait over. The minute counts from the start Tunnels handled, and the pid
+    # is the new connector's, not the one that exited.
     File.rm!(Path.join(dir, "exit"))
+    File.rm!(Path.join(dir, "pid"))
     send(tunnels, {:start, "t1"})
-    Process.sleep(100)
+    _state = :sys.get_state(tunnels)
+    pid = read_pid!(dir)
     Agent.update(clock, &(&1 + 60_000))
-    pid = dir |> Path.join("pid") |> File.read!() |> String.trim()
     System.cmd("kill", ["-9", pid])
     assert_receive {:stopped, "t1", "cloudflared was killed by signal 9: INF Starting tunnel"}, 2_000
     assert_receive {:timer, 1_000, {:start, "t1"}}

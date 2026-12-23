@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Situation.Recorder do
 
   What it listens to, with no timer of its own:
 
-    * an event on the ticket's ledger (`ObservabilityPubSub.subscribe_ticket_events/0`), but its own;
+    * an event on the ticket's ledger (`ObservabilityPubSub.subscribe_ticket_events/0`), but its own,
+      and none for a notice of the infrastructure stream (issue id `infrastructure`), which is on no ticket;
     * a change of the ticket's record (`ObservabilityPubSub.subscribe_ticket_records/0`);
     * the PR and CI watcher's read of a new CI state, PR state or phase, and its drop of the facts of
       a ticket it no longer watches (`ticket_changed/2`);
@@ -65,6 +66,8 @@ defmodule SymphonyElixir.Situation.Recorder do
   end
 
   def handle_info({:ticket_event, %{type: "situation.changed"}}, state), do: {:noreply, state}
+  # An infrastructure write is on no ticket: no ticket is read for it.
+  def handle_info({:ticket_event, %{issue_id: "infrastructure"}}, state), do: {:noreply, state}
   def handle_info({:ticket_event, %{issue_id: issue_id}}, state), do: {:noreply, mark(state, [issue_id])}
   def handle_info({:ticket_record, _repo_key, issue_id, :changed, _fields}, state), do: {:noreply, mark(state, [issue_id])}
 

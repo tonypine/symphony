@@ -10,6 +10,10 @@ defmodule SymphonyElixir.Infrastructure.Store do
   on the live channel (`SymphonyElixir.TicketEvents.notify/1`, issue id `infrastructure`), so a
   client showing infrastructure reads it again.
 
+  `write_with_notices/1` is the same write for rows that change too often to be a ledger event (a GitHub job or
+  runner moving on): its events are notices only, kept on no stream, and go out on the live channel once the
+  transaction committed, so an open Runs tab reads again at once.
+
   An append-only entity's record (an environment revision, a host report) is written once: `insert/2`
   refuses an id the table holds, and `update/4` and `delete/2` refuse it; only `erase/2` takes one away, with the
   environment it was of.
@@ -31,6 +35,25 @@ defmodule SymphonyElixir.Infrastructure.Store do
       written
     end
   end
+
+  @doc """
+  Runs `fun`, which writes and returns `{:ok, result, notices}`, in one durable transaction, as `write/1` does; the
+  notices are kept on no stream, and each goes out on the live channel once the transaction committed.
+  """
+  @spec write_with_notices((-> {:ok, term(), [Event.t()]} | {:error, term()})) :: {:ok, term()} | {:error, term()}
+  def write_with_notices(fun) when is_function(fun, 0) do
+    with {:ok, {result, notices}, []} <- RunStore.infrastructure_transaction(fn -> without_events(fun) end) do
+      Enum.each(notices, &TicketEvents.notify/1)
+      {:ok, result}
+    end
+  end
+
+  # The notices ride beside the result, so the transaction keeps no event of them.
+  defp without_events(fun), do: with({:ok, result, notices} <- fun.(), do: {:ok, {result, notices}, []})
+
+  @doc "Whether `updated` differs from `record` in anything but `updated_at`: a write that changed what a reader sees."
+  @spec changed?(Entity.record(), Entity.record()) :: boolean()
+  def changed?(record, updated), do: Map.delete(record, :updated_at) != Map.delete(updated, :updated_at)
 
   @doc "Every record of `entity`, oldest first by `created_at`, then `id`."
   @spec all(module()) :: [Entity.record()]

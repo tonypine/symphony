@@ -51,6 +51,10 @@ struct InfrastructureContent: View {
                     InfrastructureWorkLimitsSheet(
                         draft: draft, edit: { settings.editWorkLimits($0) }, submit: { Task { await settings.submitWorkLimits() } }, cancel: close
                     )
+                case let .jobVM(draft)?:
+                    InfrastructureJobVMSheet(
+                        draft: draft, edit: { settings.editJobVM($0) }, submit: { Task { await settings.submitJobVM() } }, cancel: close
+                    )
                 case let .newVM(draft)?:
                     InfrastructureNewVMSheet(
                         draft: draft, edit: { settings.editNewVM($0) }, submit: { Task { await settings.submitNewVM() } }, cancel: close
@@ -91,6 +95,8 @@ struct InfrastructureContent: View {
             setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
         actions.selectTab = { [weak settings] in settings?.showTab($0) }
+        actions.jobVM = { [weak settings] in settings?.openJobVM($0) }
+        actions.installFence = { [weak settings] id in Task { await settings?.installFence(id) } }
         actions.filterRuns = { [weak settings] in settings?.runFilter = $0 }
         actions.runs = InfrastructureRunsActions(
             openRun: { [weak settings] in settings?.openRun = $0 }, watch: { [weak settings] in settings?.watch($0) },

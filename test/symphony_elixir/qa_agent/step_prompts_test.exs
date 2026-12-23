@@ -3,6 +3,7 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
 
   alias SymphonyElixir.QaAgent.{PromptTerms, Selection, StepPrompts, Steps}
   alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.ToolNames
 
   # Made-up definitions, so a test of the mechanism never depends on today's lists.
   @terms PromptTerms.terms(
@@ -35,6 +36,19 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
       assert_raise ArgumentError, ~r/names `qa_click`/, fn -> build("Click with `qa_click`.", terms) end
       # Terms with another prefix leave a `ui_*` word alone.
       assert build("The host's `ui_drag`.") =~ "ui_drag"
+    end
+
+    test "a tool's marker stays for the run's harness to spell, a tool the runner serves is listed as its marker, and a marker of no tool is refused" do
+      terms = PromptTerms.terms(tools: ~w(ui_start_app ui_look), statuses: ~w(pass fail), tool_prefix: "ui_")
+      source = "Look with `{{tool:ui_look}}`, record with `{{tool:ticket_record}}` and `{{tool:run_e2e_tests}}`, through the `{{tool_family:ui_}}` tools."
+
+      assert build(source, terms) == source
+      assert build("You have {{tools}}.", terms) == "You have `{{tool:ui_start_app}}`, `{{tool:ui_look}}`."
+      assert ToolNames.fill_markers!(build(source, terms), "claude") =~ "Look with `mcp__symphony__ui_look`, record with `mcp__symphony__ticket_record`"
+
+      error = assert_raise ArgumentError, fn -> build("Drag with `{{tool:ui_dragg}}`.", terms) end
+      assert error.message == "priv/qa_steps/made_up/walk.md has the marker {{tool:ui_dragg}}, which names no tool of Symphony's"
+      assert_raise ArgumentError, ~r/has the marker \{\{tool_family:gitlab_\}\}, which names no tool of Symphony's/, fn -> build("Any `{{tool_family:gitlab_}}`.", terms) end
     end
 
     test "a step status outside the status list, naming the prompt and the word" do
@@ -74,16 +88,16 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
       assert codes == PromptTerms.codes()
     end
 
-    test "the macOS step prompts and playbook are built: every tool the runner serves is listed, and no marker but the evidence folder's is left" do
-      listed = Enum.map_join(UiTools.tool_names(), ", ", &"`#{&1}`")
+    test "the macOS step prompts and playbook are built: every tool the runner serves is listed, and no marker but the evidence folder's and the tools' is left" do
+      listed = Enum.map_join(UiTools.tool_names(), ", ", &"`{{tool:#{&1}}}`")
       playbook = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}) |> Enum.find(&(&1.kind == "macos_app"))
 
       for {name, text} <- [{"walk", StepPrompts.prompt("macos_app", "walk")}, {"design_check", StepPrompts.prompt("macos_app", "design_check")}, {"playbook", playbook.prompt}] do
         assert text =~ listed, "#{name} does not list the runner's tools"
       end
 
-      # The runner fills that one.
-      left = &String.replace(&1, "{{evidence_folder}}", "")
+      # The runner fills that one, and each tool's name as the session's harness spells it.
+      left = &(&1 |> String.replace("{{evidence_folder}}", "") |> ToolNames.fill_markers!("claude"))
       for id <- ~w(plan walk design_check review), do: refute(left.(StepPrompts.prompt("macos_app", id)) =~ "{{", id)
       refute left.(playbook.prompt) =~ "{{"
     end

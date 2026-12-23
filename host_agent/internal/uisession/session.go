@@ -275,8 +275,8 @@ func unnamedPass() string {
 }
 
 // relayEnd is how a relayed session ended: how the adapter's process ended and the last of its
-// stderr (ended), whether the adapter ended the session by closing its output (byAdapter) rather
-// than the runner by closing the connection, and the copy error of each direction, if any: the
+// stderr (ended), whether the adapter ended the session by closing its output or refusing its
+// input (byAdapter) rather than the runner by closing the connection, and the copy error of each direction, if any: the
 // runner's requests to the adapter (inputError) and the adapter's answers to the runner
 // (outputError). The ends the relay itself causes (closing the connection, stopping the adapter)
 // are no error.
@@ -291,8 +291,9 @@ type relayEnd struct {
 
 // relay copies the connection to the adapter's stdin and its stdout to the connection until either
 // side ends; then the adapter is stopped and the connection closed, whichever ended first. An
-// adapter that ended the session has the EndedMethod notification written after its last line, so
-// the runner learns how it ended.
+// adapter that ended the session (its stdout ended, or its stdin refused a request) has the
+// EndedMethod notification written after its last line, so the runner learns how it ended and
+// whether its input had ended first.
 func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, headers string) relayEnd {
 	// A failed write is the Flush's error too.
 	_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + Upgrade + "\r\nConnection: Upgrade\r\n" + headers + "\r\n")
@@ -305,7 +306,7 @@ func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, hea
 	output := make(chan error, 1)
 	go func() {
 		// Bytes the client sent before the switch are in the buffered reader.
-		_, err := io.Copy(process.Stdin(), buffered.Reader)
+		_, err := io.Copy(stdinWriter{process.Stdin()}, buffered.Reader)
 		input <- err
 	}()
 	go func() {
@@ -316,24 +317,69 @@ func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, hea
 	select {
 	case end.outputError = <-output:
 		end.byAdapter = end.outputError == nil
+		// Whether the adapter's input had ended before its output: an adapter serves until its stdin
+		// ends, so one that ended while the runner still wrote to it says something else ended it.
+		inputEnded := false
+		select {
+		case end.inputError = <-input:
+			inputEnded = true
+		default:
+		}
 		end.stopError = process.Stop()
 		end.ended = endOf(process)
+		end.ended.InputEnded = &inputEnded
 		if end.byAdapter {
 			if _, err := connection.Write(endedLine(end.ended)); err != nil {
 				end.outputError = fmt.Errorf("writing how the adapter ended: %w", err)
 			}
 		}
 		_ = connection.Close()
-		end.inputError = <-input
+		if !inputEnded {
+			end.inputError = <-input
+		}
 	case end.inputError = <-input:
-		_ = connection.Close()
+		var refused stdinError
+		if !errors.As(end.inputError, &refused) {
+			_ = connection.Close()
+			end.stopError = process.Stop()
+			end.outputError = <-output
+			end.ended = endOf(process)
+			break
+		}
+		// The adapter's stdin refused a request: the adapter, not the runner, ended the session, and
+		// the runner is told how, after the adapter's last line.
+		end.byAdapter = true
 		end.stopError = process.Stop()
 		end.outputError = <-output
 		end.ended = endOf(process)
+		inputEnded := true
+		end.ended.InputEnded = &inputEnded
+		if _, err := connection.Write(endedLine(end.ended)); err != nil && end.outputError == nil {
+			end.outputError = fmt.Errorf("writing how the adapter ended: %w", err)
+		}
+		_ = connection.Close()
 	}
 	end.inputError, end.outputError = unlessClosedByTheRelay(end.inputError), unlessClosedByTheRelay(end.outputError)
 	return end
 }
+
+// stdinWriter is an adapter's stdin, whose write errors are told apart from the connection's read
+// errors (stdinError).
+type stdinWriter struct{ stdin io.Writer }
+
+func (w stdinWriter) Write(p []byte) (int, error) {
+	n, err := w.stdin.Write(p)
+	if err != nil {
+		err = stdinError{err}
+	}
+	return n, err
+}
+
+// stdinError is a write to an adapter's stdin that failed: its input had ended on its side.
+type stdinError struct{ err error }
+
+func (e stdinError) Error() string { return "writing to the adapter's stdin: " + e.err.Error() }
+func (e stdinError) Unwrap() error { return e.err }
 
 // endOf is how process ended, once it has: its exit status and the last of its stderr.
 func endOf(process Process) Ended {

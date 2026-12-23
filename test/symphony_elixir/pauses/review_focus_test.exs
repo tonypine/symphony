@@ -178,7 +178,7 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
     assert %{state: :open} = Enum.find(questions, &(&1.title == "Rotate the CI token"))
     assert %{state: :answered, answer: %{text: "Keep it on"}} = Enum.find(questions, &(&1.title == "Keep the flag"))
 
-    assert {:ok, %{text: brief}} = Brief.render(@issue_id)
+    assert {:ok, %{text: brief}} = Brief.render(@issue_id, harness: nil)
     assert brief =~ "Phase and pauses:"
     assert brief =~ "Keep the flag"
     assert brief =~ "Keep it on"

@@ -9,22 +9,23 @@ defmodule SymphonyElixir.Runner.KnownFacts do
   """
 
   alias SymphonyElixir.RepoManifest.Toolchain
-
-  @owed_pull_request "- Pull request: none open. An earlier run pushed the branch and ended without opening one, and Symphony does not open it: " <>
-                       "open it with `github_create_pull_request` at the `handoff` step, before you end that step."
+  alias SymphonyElixir.ToolNames
 
   @doc """
   The prompt section: facts only, one line each. `pull_request_owed?` says an earlier run pushed the
-  ticket's work and opened no pull request, so this one opens it.
+  ticket's work and opened no pull request, so this one opens it. Each tool is named as `harness`'s
+  agent calls it (`SymphonyElixir.ToolNames`).
   """
-  @spec section(map(), Toolchain.t() | nil, map() | nil, boolean()) :: String.t()
-  def section(spec, toolchain, pull_request, pull_request_owed? \\ false) do
+  @spec section(map(), Toolchain.t() | nil, map() | nil, boolean(), ToolNames.harness()) :: String.t()
+  def section(spec, toolchain, pull_request, pull_request_owed?, harness) do
+    tool = &ToolNames.call_name(harness, &1)
+
     lines =
       [
         branch(get_in(spec, ["repo", "branch"]), get_in(spec, ["repo", "base_branch"]) || "main"),
-        if(pull_request_owed? and Map.get(pull_request || %{}, :state) != "open", do: @owed_pull_request, else: pull_request(pull_request)),
-        runtimes(toolchain),
-        "- Tests run through the `run_tests` tool and checks through `run_checks`; their results are recorded on the ticket."
+        if(pull_request_owed? and Map.get(pull_request || %{}, :state) != "open", do: owed_pull_request(tool), else: pull_request(pull_request, tool)),
+        runtimes(toolchain, tool),
+        "- Tests run through the `#{tool.("run_tests")}` tool and checks through `#{tool.("run_checks")}`; their results are recorded on the ticket."
       ]
       |> Enum.reject(&is_nil/1)
 
@@ -34,17 +35,22 @@ defmodule SymphonyElixir.Runner.KnownFacts do
   defp branch(branch, base) when is_binary(branch), do: "- Branch: `#{branch}`, from `#{base}`."
   defp branch(_branch, _base), do: nil
 
-  defp pull_request(%{url: url} = pull_request) when is_binary(url) do
+  defp owed_pull_request(tool) do
+    "- Pull request: none open. An earlier run pushed the branch and ended without opening one, and Symphony does not open it: " <>
+      "open it with `#{tool.("github_create_pull_request")}` at the `handoff` step, before you end that step."
+  end
+
+  defp pull_request(%{url: url} = pull_request, _tool) when is_binary(url) do
     number = with [_whole, number] <- Regex.run(~r{/pull/(\d+)}, url), do: "##{number}"
     "- Pull request: #{number || url}, #{Map.get(pull_request, :state) || "open"}."
   end
 
-  defp pull_request(_none), do: "- Pull request: none yet. Open it with `github_create_pull_request` at the `handoff` step; Symphony pushes the branch and does not open it."
+  defp pull_request(_none, tool), do: "- Pull request: none yet. Open it with `#{tool.("github_create_pull_request")}` at the `handoff` step; Symphony pushes the branch and does not open it."
 
-  defp runtimes(%Toolchain{runtimes: runtimes}) when map_size(runtimes) > 0 do
+  defp runtimes(%Toolchain{runtimes: runtimes}, tool) when map_size(runtimes) > 0 do
     listed = runtimes |> Enum.sort() |> Enum.map_join(", ", fn {name, version} -> "#{name} #{version}" end)
-    "- Runtimes on every command's PATH: #{listed}. Add another with `runtime_add`."
+    "- Runtimes on every command's PATH: #{listed}. Add another with `#{tool.("runtime_add")}`."
   end
 
-  defp runtimes(_toolchain), do: "- The manifest names no runtimes. Add one with `runtime_add`."
+  defp runtimes(_toolchain, tool), do: "- The manifest names no runtimes. Add one with `#{tool.("runtime_add")}`."
 end

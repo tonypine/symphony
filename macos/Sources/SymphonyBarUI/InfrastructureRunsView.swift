@@ -156,7 +156,7 @@ public struct InfrastructureRunsView: View {
     }
 
     /// A QA pass shows a screen to watch.
-    static func watchable(_ run: InfrastructureRuns.Run) -> Bool { run.what == "QA" }
+    static func watchable(_ run: InfrastructureRuns.Run) -> Bool { run.what == "QA" && run.hasShell }
 
     private func isSlow(_ seconds: Int, usual: Int?) -> Bool { usual.map { Double(seconds) > Double($0) * 1.5 } ?? false }
 
@@ -220,9 +220,11 @@ struct InfrastructureRunPageView: View {
                     .directorButton(.secondary, size: .medium, glyph: "play.display").fixedSize()
                     .qaName("infrastructure-run-page-watch")
             }
-            Button(InfrastructureRuns.shellTitle) { actions.shell(run.hostId) }
-                .directorButton(.secondary, size: .medium, glyph: "terminal").fixedSize()
-                .qaName("infrastructure-run-page-shell")
+            if run.hasShell {
+                Button(InfrastructureRuns.shellTitle) { actions.shell(run.hostId) }
+                    .directorButton(.secondary, size: .medium, glyph: "terminal").fixedSize()
+                    .qaName("infrastructure-run-page-shell")
+            }
             Button(run.isGitHub ? InfrastructureRuns.openOnGitHubTitle : InfrastructureRuns.openTicketTitle) { actions.openOwner(run) }
                 .directorButton(.secondary, size: .medium, glyph: "arrow.up.forward.square").fixedSize()
         }

@@ -13,6 +13,8 @@ defmodule SymphonyElixir.Runner.UiPictureTarget do
   @targets ~w(window crop screen)
   @sides ~w(x y width height)
 
+  alias SymphonyElixir.ToolNames
+
   @guide "`window`: the app as a user sees it, with its open sheets and menus; the usual choice, and QA evidence. " <>
            "`crop`: one detail at full resolution, with its region in `crop`: {x, y, width, height}, in px as elements' frames are. " <>
            "`screen`: everything on the screen, only when what is outside the app's window matters."
@@ -60,6 +62,6 @@ defmodule SymphonyElixir.Runner.UiPictureTarget do
 
     {:error,
      "#{problem} No picture was taken and nothing was done. Choose one: #{@guide} " <>
-       "For example #{tool} #{Jason.encode!(Map.put(kept, param, "window"))}, or #{tool} #{Jason.encode!(Map.merge(kept, %{param => "crop", "crop" => region}))}."}
+       "For example #{ToolNames.marker_or_given(tool)} #{Jason.encode!(Map.put(kept, param, "window"))}, or #{ToolNames.marker_or_given(tool)} #{Jason.encode!(Map.merge(kept, %{param => "crop", "crop" => region}))}."}
   end
 end

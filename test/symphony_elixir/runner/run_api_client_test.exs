@@ -147,7 +147,10 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
       ReportBuffer.append("step.completed", %{step_id: "tests"}, artifact, server: context.buffer)
     end
 
-    start_client(context)
+    # Over a real server: `Req.Test` parses a body with Plug's own limit, 1 MB, below the report alone.
+    bandit = start_supervised!({Bandit, plug: fn conn, _options -> context.plug.(conn) end, ip: :loopback, port: 0})
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
+    start_client(context, api_url: "http://127.0.0.1:#{port}/run-api/run-1", req_options: [])
 
     for seq <- 1..3, do: assert_receive({:request, _auth, %{"reports" => [%{"seq" => ^seq}]}})
   end

@@ -5,6 +5,7 @@ defmodule SymphonyElixir.QaAgentTest do
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Selection, StepPrompts}
   alias SymphonyElixir.TestSupport.{ProofSteps, QaMap}
+  alias SymphonyElixir.ToolNames
 
   @sha "0123456789abcdef0123456789abcdef01234567"
   defp issue(attrs \\ %{}) do
@@ -143,10 +144,10 @@ defmodule SymphonyElixir.QaAgentTest do
                decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
-      assert prompt =~ ~r/call `ui_wait_for` with\s+an\s+element\s+the\s+window\s+must\s+show\s+once\s+it\s+opens,\s+never\s+sleep/
+      assert prompt =~ ~r/call `{{tool:ui_wait_for}}` with\s+an\s+element\s+the\s+window\s+must\s+show\s+once\s+it\s+opens,\s+never\s+sleep/
       refute prompt =~ "wait about 10 seconds"
       assert prompt =~ "A tool that answers `environment_fault` names what the host lacks"
-      assert prompt =~ "`ui_scroll` it to its end and `ui_look` again for the rows that appeared"
+      assert prompt =~ "`{{tool:ui_scroll}}` it to its end and `{{tool:ui_look}}` again for the rows that appeared"
       refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
 
       assert {:run, [%{kind: "macos_app"}]} = decide(issue(%{labels: ["qa:macos_app"]}), ["README.md"], config)
@@ -199,7 +200,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "When a tool answers `environment_fault`, stop this playbook"
       refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
       # Import steps get their file from ui_upload.
-      assert prompt =~ "put it in `Download/` with `ui_upload`"
+      assert prompt =~ "put it in `Download/` with `{{tool:ui_upload}}`"
 
       for path <- ["app/src/main/AndroidManifest.xml", "app/src/main/res/layout/login.xml", "app/build.gradle.kts", "build.gradle", "lib/src/main/java/Util.java"] do
         assert {:run, [%{kind: "android_app"}]} = decide(issue(), [path], config)
@@ -228,8 +229,8 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert {:run, [%{kind: "web", prompt: prompt}]} = decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
       assert prompt =~ "### Playbook: web"
-      assert prompt =~ "`ui_start_app`"
-      assert prompt =~ "`ui_logs`"
+      assert prompt =~ "`{{tool:ui_start_app}}`"
+      assert prompt =~ "`{{tool:ui_logs}}`"
 
       for path <- ["lib/my_app_web.ex", "assets/js/app.tsx", "src/components/Card.vue", "lib/symphony_elixir_web/router.ex"] do
         assert {:run, [%{kind: "web"}]} = decide(issue(), [path], %{}, dev_server?: true)
@@ -500,6 +501,35 @@ defmodule SymphonyElixir.QaAgentTest do
   end
 
   describe "prompt/2 and settings" do
+    # What keeps a QA prompt from naming a tool as no session can call it: every text Symphony gives
+    # a QA session (the playbooks and step prompts as they are on disk, and the prompt built around
+    # them for each kind of pass) names a tool by its marker, which the session's harness spells.
+    test "every QA prompt names Symphony's tools by their markers: a Claude session reads each through Symphony's MCP server, a Codex one by its source name" do
+      bare = Regex.compile!("`(" <> Enum.join(ToolNames.source_names(), "|") <> "|(ui|linear|github)_\\*)`")
+      root = Path.expand("../../priv", __DIR__)
+      files = Path.wildcard(Path.join(root, "qa_playbooks/*.md")) ++ Path.wildcard(Path.join(root, "qa_steps/*/*.md"))
+      sources = for file <- files, do: {Path.relative_to(file, root), File.read!(file)}
+      assert length(sources) == 10
+
+      every = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}, "android_app" => %{"build" => "./gradlew assembleDebug"}}})
+      steps = for kind <- ["cli" | StepPrompts.app_kinds()], id <- ~w(plan walk design_check review), prompt = StepPrompts.prompt(kind, id), do: {"#{kind} #{id}", prompt}
+
+      passes =
+        for {name, attrs} <- [ticket: %{}, host: %{on_host: true}, epic: %{epic_review: true, base_ref: "origin/main"}] do
+          {"the #{name} pass", QaAgent.prompt(job(Map.put(attrs, :playbooks, every)), nil)}
+        end
+
+      for {name, text} <- sources ++ steps ++ passes do
+        claude = ToolNames.fill_markers!(text, "claude")
+        assert Regex.scan(bare, claude) == [], "#{name} names a tool as a Claude session cannot call it"
+        assert claude =~ "mcp__symphony__" or name in ["qa_steps/cli/plan.md", "cli plan"], name
+
+        codex = ToolNames.fill_markers!(text, "codex")
+        refute codex =~ "mcp__", name
+        refute codex =~ ~r/\{\{tool(_family)?:/, name
+      end
+    end
+
     # TP-1502: a QA pass is a run like any other, so the person's messages open its prompt.
     test "the QA prompt opens with the messages no run read yet, oldest first, and marks them read by the pass" do
       issue = issue(%{id: "issue-qa-messages"})
@@ -530,7 +560,7 @@ defmodule SymphonyElixir.QaAgentTest do
       prompt = QaAgent.prompt(job(%{playbooks: macos}), nil)
 
       assert prompt =~ "QA mode, what the runner gives the app:"
-      assert prompt =~ "`ui_requests` reads `api-requests.jsonl` from the QA root."
+      assert prompt =~ "`{{tool:ui_requests}}` reads `api-requests.jsonl` from the QA root."
       refute QaAgent.prompt(job(), nil) =~ "QA mode, what the runner gives the app:"
     end
 
@@ -613,7 +643,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~
                "Never stand in for the system under test: the project's own server, API or CLI, and the database it stores in"
 
-      assert prompt =~ "Servers the app talks to are parts of the repository's manifest it connects to (`connections`); `ui_start_app` starts them in order."
+      assert prompt =~ "Servers the app talks to are parts of the repository's manifest it connects to (`connections`); `{{tool:ui_start_app}}` starts them in order."
       assert prompt =~ "mark each step that needs it `blocked` with the error in `details`: that is never a reason to write a stub of it"
       refute prompt =~ "needs_dev_server"
     end
@@ -659,7 +689,7 @@ defmodule SymphonyElixir.QaAgentTest do
       prompt = QaAgent.prompt(job(%{design_files: [screens]}), parent)
 
       assert prompt =~ "Design (judge every screen and UI change against it, in this order):"
-      assert prompt =~ "this ticket's and the parent's documents with `linear_get_document`"
+      assert prompt =~ "this ticket's and the parent's documents with `{{tool:linear_get_document}}`"
       assert prompt =~ "the parent's are under `parentDocuments`"
       assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout."
       assert prompt =~ "- `/tmp/symphony-qa-x/design/TP-243-screens.html` (attached to TP-243)"
@@ -711,15 +741,15 @@ defmodule SymphonyElixir.QaAgentTest do
       # A design states px, the unit the tools take, and the density of the screen is apart.
       assert checked =~ "is in px, the unit the app is laid out in and its designs are written in: compare a design's value as it is"
       refute checked =~ ~r/\bpt\b/
-      assert checked =~ "On every page the walkthrough visits, call `ui_app_status`"
-      assert checked =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
+      assert checked =~ "On every page the walkthrough visits, call `{{tool:ui_app_status}}`"
+      assert checked =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `{{tool:ui_wait_for}}`. Never sleep in your shell."
       refute checked =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert checked =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report: true`)"
+      assert checked =~ "the page shown, the selection and the focus with `{{tool:ui_read}}` and `{{tool:ui_look}}` (`app_report: true`)"
       # A picture says what it shows, and evidence is of the window or a crop.
       assert checked =~ "`target: \"window\"`, the app as a user sees it, or `target: \"crop\"` with its region for a detail"
       assert checked =~ "Evidence is a picture of the window or a crop."
-      assert checked =~ "sizes, gaps and alignments of elements with `ui_measure`"
+      assert checked =~ "sizes, gaps and alignments of elements with `{{tool:ui_measure}}`"
 
       unchecked = prompt.(%{playbooks: [macos_app]})
       assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size when it declares one, in each appearance it declares, if any, since no check names one."
@@ -734,7 +764,7 @@ defmodule SymphonyElixir.QaAgentTest do
     test "the viewport passes name the layout defect rule and the finding format" do
       [_before, jobs] = QaAgent.prompt(job(), nil) |> String.replace(~r/\s+/, " ") |> String.split("3. The other checks of the running app", parts: 2)
 
-      assert jobs =~ "(for the Mac app, at its QA target: `ui_app_status` on every page the walkthrough visits, for a hang or a crash)"
+      assert jobs =~ "(for the Mac app, at its QA target: `{{tool:ui_app_status}}` on every page the walkthrough visits, for a hang or a crash)"
 
       assert jobs =~
                "A defect is content clipped with no way to reach it, or a mechanism (scroll, collapse, resize) that doesn't work."
@@ -778,13 +808,13 @@ defmodule SymphonyElixir.QaAgentTest do
       assert macos =~ "Judge the menu from that picture, not only from its items"
 
       assert macos =~
-               "open it through `ui_menu_bar`, take a `ui_look` with `target: \"screen\"` (the menu hangs from the menu bar, outside the window) or a `crop` of it, then `ui_key` with `key: \"escape\"` to close it"
+               "open it through `{{tool:ui_menu_bar}}`, take a `{{tool:ui_look}}` with `target: \"screen\"` (the menu hangs from the menu bar, outside the window) or a `crop` of it, then `{{tool:ui_key}}` with `key: \"escape\"` to close it"
 
       assert macos =~ ~r/7\. \*\*Design check\.\*\*.* 8\. \*\*Nothing on screen to judge\.\*\*/
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
-      assert Map.fetch!(playbooks, "web") =~ "`ui_appearance` with `mode: \"dark\"`"
+      assert Map.fetch!(playbooks, "web") =~ "`{{tool:ui_appearance}}` with `mode: \"dark\"`"
       assert Map.fetch!(playbooks, "web") =~ "dark is not applicable: judge light alone and say so in the step"
       refute Map.fetch!(playbooks, "cli") =~ "Design check"
     end
@@ -903,7 +933,7 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert prompt =~ "You are verifying user journeys, not running a script."
       assert prompt =~ "Automated end-to-end suites (Playwright and friends) belong to CI"
-      assert prompt =~ "read the parent's plan documents with `linear_get_document`"
+      assert prompt =~ "read the parent's plan documents with `{{tool:linear_get_document}}`"
       assert prompt =~ "Journeys to verify, from the ticket's `## User walkthrough`:"
       assert prompt =~ "1. Run `symphony check`."
       assert prompt =~ "anything under an `After release` heading, is not yours to run"
@@ -993,7 +1023,7 @@ defmodule SymphonyElixir.QaAgentTest do
       flat = job() |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
 
       assert flat =~
-               "Record what you proved on the ticket's history before the verdict, with the `ticket_record` tool: one `evidence` event for each walkthrough step you walked"
+               "Record what you proved on the ticket's history before the verdict, with the `{{tool:ticket_record}}` tool: one `evidence` event for each walkthrough step you walked"
 
       assert flat =~ "the environment you proved it in (the committed fixtures or the live server"
 
@@ -1001,7 +1031,7 @@ defmodule SymphonyElixir.QaAgentTest do
                "Name the same environment on the verdict's step (`environment`: `fixture` for the committed fixtures, `live` for the live server, `host` for the app you drove in the host's sandbox)"
 
       assert flat =~ ~s("environment": "fixture" | "live" | "host",)
-      assert flat =~ "The verdict is not an event you record: the `qa_verdict` tool records it, and `ticket_record` refuses one."
+      assert flat =~ "The verdict is not an event you record: the `{{tool:qa_verdict}}` tool records it, and `{{tool:ticket_record}}` refuses one."
       [evidence, verdict] = Enum.map(["one `evidence` event for each walkthrough step", "Your last act is to record the verdict"], &(:binary.match(flat, &1) |> elem(0)))
       assert evidence < verdict
     end
@@ -1034,13 +1064,13 @@ defmodule SymphonyElixir.QaAgentTest do
     test "no QA prompt asks a run to record a picture a ui_look call took: taking it records it (TP-1681)" do
       flat = job() |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
 
-      assert flat =~ "A picture a `ui_look` call took is on the ticket's history already"
+      assert flat =~ "A picture a `{{tool:ui_look}}` call took is on the ticket's history already"
       assert flat =~ "never pass it in `artifacts` or record it again; name its path in the verdict step's `evidence`"
       refute flat =~ "step's screenshots"
 
       for step <- ["walk", "design_check"] do
         text = "macos_app" |> StepPrompts.prompt(step) |> String.replace(~r/\s+/, " ")
-        assert text =~ ~r/never record it again with `ticket_record`/i, step
+        assert text =~ ~r/never record it again with `{{tool:ticket_record}}`/i, step
         assert text =~ "name its path in your answer's `evidence`", step
         refute text =~ "top-level `artifacts` list", step
         refute text =~ ~r/Record each screenshot/i, step
@@ -1061,7 +1091,7 @@ defmodule SymphonyElixir.QaAgentTest do
         refute prompt =~ "this Mac"
       end
 
-      assert QaAgent.prompt(job(%{playbooks: [android_app]}), nil) =~ "The emulator is the `android-appium` adapter's: reach it only through the `ui_*` tools."
+      assert QaAgent.prompt(job(%{playbooks: [android_app]}), nil) =~ "The emulator is the `android-appium` adapter's: reach it only through the `{{tool_family:ui_}}` tools."
       refute QaAgent.prompt(job(), nil) =~ "android-appium"
     end
 
@@ -1109,7 +1139,7 @@ defmodule SymphonyElixir.QaAgentTest do
              - A run failed (any conclusion other than `success`, `skipped`, `neutral` or `cancelled`): mark
                the criterion `fail`, and in `details` and `findings` name the failing workflow and job (`gh run view <id>
                --json jobs`, or the run's `jobs_url`) with the run URL. A red `origin/main` is a defect.
-               Read the failed job's log with the `github_ci_log` tool (`run_id`, or `job_id`) before you
+               Read the failed job's log with the `{{tool:github_ci_log}}` tool (`run_id`, or `job_id`) before you
                say why it failed, and quote the lines that name the cause (the failing step's last lines and
                its annotations): never guess the cause from the job's name or the diff. Symphony quotes the
                same log in the follow-up it files for the run you name.
@@ -1153,8 +1183,8 @@ defmodule SymphonyElixir.QaAgentTest do
       [cli, android] = Selection.playbooks(%{playbooks: %{"android_app" => android}})
 
       prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
-      assert prompt =~ "keep it with `ui_keep_file` and put the path it answers in each step's `evidence` list"
-      assert prompt =~ "`ui_upload` puts a file you wrote into the emulator's `Download/` folder"
+      assert prompt =~ "keep it with `{{tool:ui_keep_file}}` and put the path it answers in each step's `evidence` list"
+      assert prompt =~ "`{{tool:ui_upload}}` puts a file you wrote into the emulator's `Download/` folder"
       assert prompt =~ "never a `{{evidence_folder}}/` path or a Linear URL"
     end
 

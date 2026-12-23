@@ -89,6 +89,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss, SetupSteps}
+  alias SymphonyElixir.RemoteRuns.SandboxRemoval
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -431,6 +432,10 @@ defmodule SymphonyElixir.Orchestrator do
     # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
     # A run taken back above hears that end through its task, as a run lost at any other time does.
     RunnerLoss.start_reconcile()
+    # Once per boot: a move the stop cut between the record's phase and the tracker's answer is settled, and the
+    # sandboxes and saved work nothing goes on from are removed (`SymphonyElixir.RemoteRuns.SandboxRemoval`).
+    TransitionGuard.start_settle_moves_in_flight()
+    SandboxRemoval.start_reconcile()
     # Once per boot: a host VM's replace goes on from the stage it was kept at (`HostVmReplace`).
     :ok = HostVmReplace.start_advance_all()
     tick_token = make_ref()
@@ -511,6 +516,12 @@ defmodule SymphonyElixir.Orchestrator do
   defp slow_callback_ms, do: Application.get_env(:symphony_elixir, :orchestrator_slow_callback_ms, @slow_callback_ms)
 
   defp handle_cast_message({:conductor_owed, issue_id}, state), do: {:noreply, tend_owed_turn(state, issue_id)}
+
+  defp handle_cast_message(:claude_signed_in, state) do
+    state = end_claude_sign_in_holds(state)
+    notify_dashboard()
+    {:noreply, state}
+  end
 
   defp handle_cast_message({:usage_limit_seen, info, identifier}, state) do
     if UsageLimit.api_unreachable?(info) or Config.settings!().execution.usage_limit.auto_pause,
@@ -1855,8 +1866,8 @@ defmodule SymphonyElixir.Orchestrator do
     read_at = DateTime.utc_now()
     repo_result = fetch_due_repo_if_needed(input.due_repo)
     TicketPullRequest.Lookup.start(input.due_repo, repo_result)
-    list_records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0)
-    read = tick_reader(input.held, list_records)
+    records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0).()
+    read = recorded_tick_reader(records, input.held)
     {running_ids, running_result} = read.(ids.running)
     {watching_ids, watching_result} = read.(ids.watching)
     {stopped_ids, stopped_result} = read.(ids.stopped)
@@ -1872,7 +1883,10 @@ defmodule SymphonyElixir.Orchestrator do
       stopped_ids: stopped_ids,
       stopped_result: stopped_result,
       repo_result: repo_result,
-      update_hold_cache: resolve_update_holds(repo_result, input.update_hold_cache),
+      update_hold_cache:
+        input.due_repo
+        |> holdable_issues(repo_result, records)
+        |> resolve_update_holds(input.due_repo, input.update_hold_cache),
       base_commits: read_base_commits(input.repos),
       symphony_url: Dispatcher.read_symphony_url()
     }
@@ -1901,8 +1915,6 @@ defmodule SymphonyElixir.Orchestrator do
     polled = for {_repo, entry} <- state.repo_poll_cache, %Issue{id: issue_id} = issue <- Map.get(entry, :issues, []), into: %{}, do: {issue_id, issue}
     Map.merge(running, polled)
   end
-
-  defp tick_reader(held, list_records), do: recorded_tick_reader(list_records.(), held)
 
   # Each ticket read from its record: one whose record is marked removed is left out, so its run
   # stops and its watch or stop ends. One with no observed record is not judged this tick, as a
@@ -1967,11 +1979,31 @@ defmodule SymphonyElixir.Orchestrator do
     {repo_name, PollLog.record(repo, Tracker.fetch_candidate_issues_for_repo(repo))}
   end
 
+  # The tickets of the due repo a hold may be on: those dispatch would take from the records, a ticket only Symphony has
+  # among them, and what the poll read that no record is for yet. A failed read of Linear leaves the records' own;
+  # records that can't be read, the poll's. `:unread` when neither was read, or no repo is due.
+  defp holdable_issues(nil, _repo_result, _records), do: :unread
+  defp holdable_issues(_repo, {_repo_name, {:ok, polled}}, records) when is_list(polled) and not is_list(records), do: polled
+  defp holdable_issues(_repo, _repo_result, records) when not is_list(records), do: :unread
+
+  defp holdable_issues(repo, {repo_name, result}, records) do
+    settings = Config.settings!()
+    records = records |> TicketState.drop_external_relations() |> Enum.map(&TicketState.normalize/1)
+    # A hold's own write makes a record of a ticket not filed yet: that one is still the poll's.
+    filed = for %{observed_at: %DateTime{}} = record <- records, id <- [record.issue_id, TicketState.linear_id(record)], into: MapSet.new(), do: id
+    of_repo = Enum.filter(records, &(&1.repo_key == repo_name))
+    opts = [sub_tickets: TicketState.sub_tickets_by_parent(records)] ++ route_opts(repo, settings)
+    unfiled = for {:ok, polled} <- [result], issue <- polled, not MapSet.member?(filed, issue.id), do: issue
+
+    Candidates.from_records(repo_name, of_repo, settings, opts).candidates ++ unfiled
+  end
+
   # Runs in the poll task: looks up the blockers of the polled repo's Todo tickets that
   # `UpdateHold.hold/4` needs and writes each ticket's wait for an app update on its pause, so the
   # gate and `put_blocked/2` only read it. Tickets of repos not polled this cycle were looked up and
   # written when they were.
-  defp resolve_update_holds({repo_name, {:ok, issues}}, cache) when is_list(issues) do
+  defp resolve_update_holds(issues, repo, cache) when is_list(issues) do
+    repo_name = repo_name(repo)
     terminal_states = Config.settings!().tracker.terminal_states
     {_changed, cache} = sweep_dependencies(repo_name, issues, terminal_states, cache)
     build = BuildInfo.current()
@@ -1987,7 +2019,7 @@ defmodule SymphonyElixir.Orchestrator do
     resolve_released_dependencies(build, cache)
   end
 
-  defp resolve_update_holds(_repo_result, cache), do: cache
+  defp resolve_update_holds(:unread, _repo, cache), do: cache
 
   # Whether the running build includes the merge of each Done ticket a stored `:released` dependency
   # names, looked up into the update hold's cache (`SymphonyElixir.Dispatch.DependsOn.resolve/4`), so
@@ -6568,6 +6600,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
+  defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true
   defp uncounted_exit?({:host_held, {:kept_for_github, _host}}), do: true
   defp uncounted_exit?({:host_held, {:low_memory, _host, _free, _needed}}), do: true
   defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
@@ -9419,6 +9452,17 @@ defmodule SymphonyElixir.Orchestrator do
   @spec try_usage_limit_now(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(condition), do: try_usage_limit_now(__MODULE__, condition)
 
+  @doc """
+  A Claude token was just stored in Symphony (`SymphonyElixir.Infrastructure.put_claude_token/1`):
+  every run signs in with it, so the Anthropic holds on a sign-in failure end at once, with their
+  pause reason and question, and the runs they held dispatch. No probe run is waited for.
+  """
+  @spec claude_signed_in(GenServer.server()) :: :ok
+  def claude_signed_in(server \\ __MODULE__) do
+    if server_available?(server), do: GenServer.cast(server, :claude_signed_in)
+    :ok
+  end
+
   @spec try_usage_limit_now(GenServer.server(), String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(server, condition) when is_binary(condition) do
     if server_available?(server), do: GenServer.call(server, {:try_usage_limit_now, condition}), else: :unavailable
@@ -11912,6 +11956,12 @@ defmodule SymphonyElixir.Orchestrator do
     |> held_usage_limit_retries(key)
     |> Enum.reduce(state, fn {issue_id, retry}, acc -> release_usage_limit_retry(acc, issue_id, retry) end)
     |> schedule_immediate_tick()
+  end
+
+  defp end_claude_sign_in_holds(%State{} = state) do
+    claude_sign_in? = fn {_key, entry} -> Map.get(entry, :provider) == "anthropic" and UsageLimit.sign_in_failed?(entry) end
+    state = state.usage_limits |> Enum.filter(claude_sign_in?) |> Enum.reduce(state, fn {key, entry}, acc -> clear_usage_limit(acc, key, entry) end)
+    state.api_outages |> Enum.filter(claude_sign_in?) |> Enum.reduce(state, fn {key, outage}, acc -> finish_api_outage(acc, key, outage) end)
   end
 
   # An unreachable-API hold with no run held on it (a hold taken outside an agent run) has no

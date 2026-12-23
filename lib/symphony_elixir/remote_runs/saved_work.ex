@@ -117,6 +117,14 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
     end
   end
 
+  @doc "The tickets Symphony keeps saved work of: a folder each, under its repository's (`root/0`)."
+  @spec list_tickets() :: [%{repo_key: String.t(), issue_id: String.t()}]
+  def list_tickets do
+    for repo_key <- listed(root()), not String.starts_with?(repo_key, "."), issue_id <- listed(Path.join(root(), repo_key)) do
+      %{repo_key: repo_key, issue_id: issue_id}
+    end
+  end
+
   @doc "Removes the ticket's saved work: its end, or Start over, leaves nothing to go on from."
   @spec forget(String.t(), String.t()) :: :ok | {:error, String.t()}
   def forget(repo_key, issue_id) do

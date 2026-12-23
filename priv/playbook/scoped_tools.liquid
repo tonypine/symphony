@@ -4,19 +4,18 @@ description: How to discover and use the scoped linear_* and github_* tools Symp
 vars: []
 {% endcomment %}## Prerequisite: scoped Linear and GitHub tools are available
 
-Symphony injects scoped `linear_*` and `github_*` tools for the current issue.
-Consult your tool list for the full set — Claude sees them under the
-`mcp__symphony__` prefix (e.g. `mcp__symphony__linear_add_comment`), Codex sees the
-bare names. If no `linear_*` tools are present, stop and ask the user to configure
+Symphony injects scoped `{{ "linear_" | tool_family }}` and `{{ "github_" | tool_family }}` tools for the current issue.
+Consult your tool list for the full set: every tool is named here as you call it
+(for example `{{ "linear_add_comment" | tool_name }}`). If no `{{ "linear_" | tool_family }}` tools are present, stop and ask the user to configure
 Linear.
 
-For PR operations, use the scoped `github_*` tools rather than shelling out to
+For PR operations, use the scoped `{{ "github_" | tool_family }}` tools rather than shelling out to
 `gh` (`Bash(gh:*)` is denied for some runtimes, notably Claude). They always act on
 the current issue's PR in the configured origin repo and take no owner/repo/PR
 arguments — Symphony injects the scope server-side. To refresh remote refs, use
-`github_fetch_origin()` (no arguments; fetches only the verified `origin` remote)
+`{{ "github_fetch_origin" | tool_name }}()` (no arguments; fetches only the verified `origin` remote)
 rather than reading SSH config or credential files from the sandbox.
-To merge the base branch into your branch, use `github_sync_base()` (no arguments)
+To merge the base branch into your branch, use `{{ "github_sync_base" | tool_name }}()` (no arguments)
 rather than `git merge` in your shell: it merges outside the sandbox, so the base
 branch's changes to write-protected files such as `.agents/skills` come through. The
 `pull` skill says what to do with its result.
@@ -25,13 +24,13 @@ Do not craft raw Linear GraphQL from prompts.
 
 Every run also gets the ticket's own history, Symphony's ledger, through three tools
 that act on the current ticket and take no ticket argument:
-`ticket_events(types?, since?, run_id?, open_findings?, limit?)` reads its events
+`{{ "ticket_events" | tool_name }}(types?, since?, run_id?, open_findings?, limit?)` reads its events
 (`open_findings: true` lists the findings QA has not confirmed fixed, each with
 its state: open, resolved awaiting QA, or reopened, and their screenshots),
-`ticket_plan()` reads what the ticket works from when it has a plan (every ask, the
+`{{ "ticket_plan" | tool_name }}()` reads what the ticket works from when it has a plan (every ask, the
 current plan, its checks with the state of each, open, proved or waived, and the tagged
 notes of the ticket and of its parent; a ticket with no plan has `plan: null` and no checks), and
-`ticket_record(type, payload, artifacts?, parent?)` records one: a `note` (with an optional `tag`:
+`{{ "ticket_record" | tool_name }}(type, payload, artifacts?, parent?)` records one: a `note` (with an optional `tag`:
 `discovery` for something found that is not this ticket's to solve, `base_fault` for a fault of the
 base branch), a `check.proved` naming a check of the plan by its `check_id` and how it was proved
 (`by`: `test` with the `test`, or, in a QA run, `qa` or `design`; an id the plan does not hold, or a proof of
@@ -44,27 +43,27 @@ fix closes, on the head that fixes it; a QA run also records `finding.recorded`,
 (implementation, rework, review feedback) a `brief.written`: the ticket's brief, what it does and why and its
 walkthrough, in a person's words. `artifacts` are files in the workspace or your
 `$TMPDIR`; Symphony fills the run, phase and head. Verdicts, moves, pauses and
-questions are Symphony's: `ticket_record` refuses them, with the list of what the run
+questions are Symphony's: `{{ "ticket_record" | tool_name }}` refuses them, with the list of what the run
 may record.
 
 A run on a host has its services (a database, a cache, a queue) through two tools:
-`services(service?)` reads them, each with whether it is running and its host, port and
-variables such as `REDIS_URL` and `DATABASE_URL`, and `start_service(service, version?, env?, port?)`
+`{{ "services" | tool_name }}(service?)` reads them, each with whether it is running and its host, port and
+variables such as `REDIS_URL` and `DATABASE_URL`, and `{{ "start_service" | tool_name }}(service, version?, env?, port?)`
 starts one your work needs. A ticket that introduces a service declares it in
 `.symphony/manifest.yml` in the same change.
 
 Keep a ticket's long-lived artifacts (a domain brief, journeys, a Kano map,
 screens, an ADR draft) in Linear documents rather than comments:
-`linear_create_document(title, content)` creates one in the issue's project,
+`{{ "linear_create_document" | tool_name }}(title, content)` creates one in the issue's project,
 titled `<identifier> · <title>`, and attaches it to the issue;
-`linear_update_document(document_id, content, title?)` replaces its content;
-`linear_get_document(document_id?)` lists the issue's documents without an id and
+`{{ "linear_update_document" | tool_name }}(document_id, content, title?)` replaces its content;
+`{{ "linear_get_document" | tool_name }}(document_id?)` lists the issue's documents without an id and
 reads one with it. They act only on documents this issue's runs created. Edit an
 existing document instead of creating a second one.
 
-The ticket's ask and plan are Symphony's record, read with `ticket_plan()`. The one
+The ticket's ask and plan are Symphony's record, read with `{{ "ticket_plan" | tool_name }}()`. The one
 part of the Linear issue description an agent writes is the Symphony summary block
-at its end, through `linear_update_issue_summary(status, links, changelog_entry)`
+at its end, through `{{ "linear_update_issue_summary" | tool_name }}(status, links, changelog_entry)`
 (see `Review brief`).
 
 Images and files attached to the ticket appear in its comments as

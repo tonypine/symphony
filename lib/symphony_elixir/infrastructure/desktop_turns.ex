@@ -1,15 +1,14 @@
 defmodule SymphonyElixir.Infrastructure.DesktopTurns do
   @moduledoc """
   Whose turn it is at a macOS host's desktop, as its reports carry it (`desktop`: the `holder`, or nil, and those `waiting`,
-  in order). A turn has a `kind`, the sandbox of the ticket it is for (`SymphonyElixir.RemoteRuns.Places.ticket_sandbox/2`) or the
-  GitHub runner of the job (`runner_id`), and the time `since`. `named/1` says which ticket or job each is.
+  in order). A turn is a ticket's: it has a `kind`, the sandbox of the ticket it is for
+  (`SymphonyElixir.RemoteRuns.Places.ticket_sandbox/2`), and the time `since`. `get_named_turns/1` says which ticket each is.
   """
 
-  alias SymphonyElixir.GitHubRunners.Jobs
   alias SymphonyElixir.RemoteRuns.Places
   alias SymphonyElixir.RunStore
 
-  @kinds %{"qa" => "QA", "end_to_end_test" => "End-to-end test", "github_job" => "GitHub job"}
+  @kinds %{"qa" => "QA", "end_to_end_test" => "End-to-end test"}
   @name_max 200
 
   @typedoc "A report's turns: string keys, as they are kept."
@@ -28,7 +27,7 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurns do
   defp turn(%{} = said) do
     kind = field(said, :kind)
 
-    texts = for name <- ~w(sandbox runner_id since)a, text = text(said, name), into: %{}, do: {Atom.to_string(name), text}
+    texts = for name <- ~w(sandbox since)a, text = text(said, name), into: %{}, do: {Atom.to_string(name), text}
 
     if is_map_key(@kinds, kind), do: Map.put(texts, "kind", kind)
   end
@@ -44,7 +43,7 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurns do
 
   defp field(said, name), do: Map.get(said, name, Map.get(said, Atom.to_string(name)))
 
-  @doc ~S|The turns of a host's last report, each by its `kind`, its `name` ("SY-61 QA", "macos checks (app)") and `since`; nil when there are none.|
+  @doc ~S|The turns of a host's last report, each by its `kind`, its `name` ("SY-61 QA") and `since`; nil when there are none.|
   @spec get_named_turns(map() | nil) :: turns() | nil
   def get_named_turns(%{"desktop" => %{"holder" => holder, "waiting" => waiting}}) do
     %{"holder" => holder && with_name(holder), "waiting" => Enum.map(waiting, &with_name/1)}
@@ -54,9 +53,7 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurns do
 
   defp with_name(turn), do: %{"kind" => turn["kind"], "name" => String.slice(name(turn), 0, @name_max), "since" => turn["since"]}
 
-  # What Symphony does not know the ticket or the job of goes by its kind.
-  defp name(%{"kind" => "github_job"} = turn), do: job_name(turn["runner_id"]) || @kinds["github_job"]
-
+  # What Symphony does not know the ticket of goes by its kind.
   defp name(%{"kind" => kind} = turn) do
     case ticket(turn["sandbox"]) do
       nil -> @kinds[kind]
@@ -64,9 +61,6 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurns do
       identifier -> "#{identifier} #{String.downcase(@kinds[kind])}"
     end
   end
-
-  # A runner's name at GitHub is its id here.
-  defp job_name(runner_id), do: Enum.find_value(rows(Jobs.list()), &(&1.runner_name == runner_id && &1.name))
 
   defp ticket(sandbox) do
     Enum.find_value(rows(RunStore.list_run_specs()), fn

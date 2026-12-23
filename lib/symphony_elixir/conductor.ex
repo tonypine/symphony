@@ -184,6 +184,7 @@ defmodule SymphonyElixir.Conductor do
     TicketPlan,
     TicketServices,
     TicketState,
+    ToolNames,
     TraceRecord,
     TransitionGuard,
     UsageLimit,
@@ -1344,7 +1345,7 @@ defmodule SymphonyElixir.Conductor do
 
     turn = turn_fun(opts)
     architecture = Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end)
-    prompt = prompt(junction, facts, architecture)
+    prompt = prompt(junction, facts, architecture, Map.get(plan.run_profile, :harness))
     outcome = accepted_turn(plan, issue, run_id, {prompt, turn}, opts)
     tokens = elem(outcome, 2)
     seen_usage_limit(outcome, issue, opts)
@@ -1540,10 +1541,12 @@ defmodule SymphonyElixir.Conductor do
   `priv/conductor/grooming_prompt.md` for Grooming, `priv/conductor/tree_prompt.md` for a turn on
   a ticket's sub-tickets or `priv/conductor/message_prompt.md` for one that answers a message.
   `architecture`, the repository's map (`SymphonyElixir.WorkflowSource.architecture/1`), closes the
-  instructions when the repository has one.
+  instructions when the repository has one. A tool the prompt files name (`{{tool:code_search}}`)
+  reads as `harness`'s agent calls it (`SymphonyElixir.ToolNames`); a name that is no tool of
+  Symphony's raises.
   """
-  @spec prompt(String.t(), map(), String.t() | nil) :: String.t()
-  def prompt(junction, facts, architecture \\ nil) do
+  @spec prompt(String.t(), map(), String.t() | nil, ToolNames.harness()) :: String.t()
+  def prompt(junction, facts, architecture, harness) do
     junction
     |> prompt_text()
     |> String.replace("{{junction}}", junction)
@@ -1554,8 +1557,12 @@ defmodule SymphonyElixir.Conductor do
     |> String.replace("{{sub_tickets_form}}", form(junction, facts))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
+    |> with_tool_names(harness)
     |> instructions_and_facts(Jason.encode!(facts, pretty: true), architecture)
   end
+
+  # Symphony's own text, before the turn's facts join it: each `{{tool:<source name>}}` of the prompt files.
+  defp with_tool_names(text, harness), do: ToolNames.fill_markers!(text, harness)
 
   # The one list of what gets an automated test, which the coding runs' managed context carries too.
   defp with_what_gets_tested(text), do: String.replace(text, "{{what_gets_tested}}", Playbook.what_gets_tested())

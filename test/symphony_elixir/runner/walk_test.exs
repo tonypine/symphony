@@ -295,7 +295,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         turn_options[:on_message].(%{event: :session_started, session_id: "session-2"})
         session_file = Transcript.session_path(:claude, session.workspace, "session-2")
         File.mkdir_p!(Path.dirname(session_file))
-        File.write!(session_file, "{}\n")
+        File.write!(session_file, ~s({"type":"user"}\n))
         File.write!(Path.join(session.workspace, "README.md"), "changed\n")
         commit!(session.workspace, "change")
         record_step(session, "code", %{outcome: "passed"})
@@ -325,7 +325,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     on_exit(fn -> Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
     session_file = Transcript.session_path(:claude, context.workspace, "session-0")
     File.mkdir_p!(Path.dirname(session_file))
-    File.write!(session_file, "{}\n")
+    File.write!(session_file, ~s({"type":"user"}\n))
 
     spec = %{context.spec | "kind" => "save_work", "steps" => [], "manifest" => %{}}
     spec = spec |> Map.put("subject", %{"type" => "ticket", "issue_id" => "issue-1"}) |> Map.put("session", %{"resume_id" => "session-0"})
@@ -335,7 +335,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert_receive {:saved_piece, "changes.patch", _sha256, patch}
     assert patch =~ "+unsaved"
-    assert_receive {:saved_piece, "session.jsonl", _sha256, "{}\n"}
+    assert_receive {:saved_piece, "session.jsonl", _sha256, ~s({"type":"user"}\n)}
     journal = ReportBuffer.journal(context.names.buffer)
     assert [%{"type" => "work.saved", "payload" => %{"session_id" => "session-0"}}, %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}}] = journal
   end
@@ -816,7 +816,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:code_turn, _first}
     assert_received {:code_turn, second}
     assert second =~ "HomeTests.testDrag()"
-    assert second =~ "`run_e2e_tests`"
+    # The step's output names the tool as the run's agent calls it.
+    assert second =~ "Run a failing end-to-end test alone with the `mcp__symphony__run_e2e_tests` tool"
+    assert SymphonyElixir.BareToolNames.in_text(second) == []
     assert_received {:run_e2e_tests, %{"isError" => false, "content" => [%{"text" => answer}]}}
     assert %{"passed" => 1, "failed" => 0, "ran" => ["HomeTests/testDrag"], "recorded" => "runner:" <> _seq} = Jason.decode!(answer)
     assert_received {:desktop_argv, ["xcodebuild", "test", "-project", "W.xcodeproj", "-scheme", "W"]}
@@ -1151,7 +1153,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
         {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
       end
 
-      Keyword.put(walk_options(context, script), :ui_sessions_options, open_session: open_session, app_options: [records_dir: Path.join(context.root, "records")])
+      Keyword.put(walk_options(context, script), :ui_sessions_options,
+        open_session: open_session,
+        # No runtime the host added wraps the start: `$$` is then the group the test signals.
+        app_options: [records_dir: Path.join(context.root, "records"), added_runtimes: %{}]
+      )
     end
 
     defp server_alive?(context) do
@@ -1805,8 +1811,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
     spec = qa_spec(context, [postgres])
     verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Save", "status" => "pass"}]}
 
+    spec = %{spec | "prompt" => "Drive it through the `{{tool_family:ui_}}` tools and end with `{{tool:qa_verdict}}`. Keep files under {{evidence_folder}}/."}
+
     script = fn "qa_pass", prompt, session, _turn_options ->
       assert prompt =~ "the `qa_pass` step"
+      # The pass's prompt names each tool as the runner's harness, Claude Code, spells it, and its folder.
+      assert prompt =~ "Drive it through the `mcp__symphony__ui_*` tools and end with `mcp__symphony__qa_verdict`. Keep files under /"
+      refute prompt =~ "{{"
       %{call: call} = session.options[:runner_tools]
       assert %{"success" => true} = call.("qa_verdict", verdict)
       {:ok, %{}}
@@ -1821,6 +1832,46 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => qa} = payload} = List.last(ReportBuffer.journal(context.names.buffer))
     assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false, "faults" => []}
     refute Map.has_key?(payload, "workspace")
+  end
+
+  test "a QA pass builds its product with the started services' connection variables, and with none when the host could not start them", context do
+    Process.register(self(), :walk_test)
+    postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    # A migrate step that, like pnpm migrate, fails without DATABASE_URL.
+    migrate = %{"run" => ~S(echo "$DATABASE_URL|$REDIS_URL" > urls; test -n "$DATABASE_URL"), "source" => "package.json"}
+    with_migrate = fn spec -> update_in(spec, ["manifest", "products"], fn [web] -> [put_in(web, ["app", "prepare"], [migrate])] end) end
+    urls = Path.join(context.workspace, "urls")
+
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+      {:ok, %{}}
+    end
+
+    # The product declares postgres; redis is attached to the ticket. Both started before the build.
+    attached = [%{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379}]
+    spec = context |> qa_spec([postgres]) |> with_migrate.() |> Map.put("services", attached)
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "redis"}], "run-1"}
+    assert File.read!(urls) == "postgres://postgres@postgres:5432/postgres|redis://redis:6379\n"
+
+    finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
+    refute Enum.any?(finished["payload"]["qa"]["faults"], &(&1["kind"] in ["build", "services"]))
+
+    # The host could not start an attached service: the product, which declares none, gets no variable.
+    File.rm!(urls)
+    attached = [%{"name" => "postgres", "image" => "postgres:16", "env" => %{}, "port" => 5432}, %{"name" => "nosuch", "image" => "nosuch:latest", "env" => %{}}]
+    spec = %{(context |> qa_spec([]) |> with_migrate.() |> Map.put("services", attached)) | "run_id" => "run-2"}
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-2"}
+    assert File.read!(urls) == "|\n"
+
+    # A product that declares a service the host could not start is refused before any prepare step runs.
+    File.rm!(urls)
+    nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    spec = %{(context |> qa_spec([postgres, nosuch]) |> with_migrate.()) | "run_id" => "run-3"}
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-3"}
+    refute File.exists?(urls)
   end
 
   describe "a stepped QA pass" do
@@ -1906,7 +1957,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"
       assert_received {:app, fake}
       assert "/?data=fixtures/shop" in for({"start", started} <- FakeAdapter.calls(fake), do: started["target"]["start_route"])
-      assert prompt =~ "You drive web on web, through the `ui_*` tools, which its web-playwright adapter answers."
+      # Each tool as the runner's harness, Claude Code, spells it to the session.
+      assert prompt =~ "You drive web on web, through the `mcp__symphony__ui_*` tools, which its web-playwright adapter answers."
 
       assert_received {:stepped_turn, prompt, options}
       assert prompt =~ "Give the verdict."
@@ -2028,7 +2080,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     spec = %{context.spec | "context" => ticket_context, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
 
     script = fn "code", prompt, session, _turn_options ->
-      assert prompt =~ "ended without opening one, and Symphony does not open it: open it with `github_create_pull_request`"
+      assert prompt =~ "ended without opening one, and Symphony does not open it: open it with `mcp__symphony__github_create_pull_request`"
       record_step(session, "code", %{outcome: "passed"})
     end
 
@@ -2565,7 +2617,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert refused_commands(ReportBuffer.journal(context.names.buffer)) == Enum.map(~w(plain bash-login bash zsh-login zsh), &"suite test #{&1}")
       assert File.read!(Path.join(context.root, "suite-ran")) == "build\ntest README.md\n"
       results = for line <- File.stream!(requests), %{"last_tool_result" => result} when is_binary(result) <- [Jason.decode!(line)], do: result
-      assert Enum.count(results, &(&1 =~ "run_tests tool")) == 5
+      assert Enum.count(results, &(&1 =~ "Call the mcp__symphony__run_tests tool")) == 5
       assert Enum.any?(results, &(&1 =~ ~r{test-commands/suite/suite}))
     end
 
@@ -2610,6 +2662,52 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
   end
 
+  describe "a session saved on another host that Claude Code cannot resume (SY-132)" do
+    @not_found %{session_id: "session-0", message: "No conversation found with session ID: session-0"}
+
+    test "the turn runs again in a new session on the same workspace, the ticket is told why, and the run goes on to its steps", context do
+      spec = Map.put(context.spec, "session", %{"resume_id" => "session-0"})
+
+      script = fn
+        "code", _prompt, session, turn_options ->
+          if turn_options[:resume_session_id] == "session-0",
+            do: {:error, {:resume_not_found, @not_found}},
+            else: record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+      assert_received {:turn, "code", "session-0", resumed_prompt}
+      assert_received {:turn, "code", nil, new_session_prompt}
+      assert new_session_prompt == resumed_prompt
+      assert_received {:turn, "handoff", nil, _prompt}
+
+      assert [text] = for(%{"type" => "agent.event", "payload" => %{"kind" => "session_not_resumed", "text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text)
+      assert text == "Started a new session: saved session session-0 could not be resumed (No conversation found with session ID: session-0)."
+    end
+
+    test "a turn that fails for any other reason, or with no session to resume, is not run again in a new session", context do
+      cases = [
+        {"session-0", {:exit_status, 1, %{stderr: "boom"}}},
+        {"session-0", {:turn_failed, "boom"}},
+        {nil, {:resume_not_found, @not_found}}
+      ]
+
+      for {resume_id, failure} <- cases do
+        spec = Map.put(context.spec, "session", %{"resume_id" => resume_id})
+        script = fn "code", _prompt, _session, _turn_options -> {:error, failure} end
+
+        refute run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+        assert_received {:turn, "code", ^resume_id, _prompt}
+        refute_received {:turn, "code", _any, _prompt}
+      end
+
+      refute Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"payload" => %{"kind" => "session_not_resumed"}}, &1))
+    end
+  end
+
   defp start_walk(context, script) do
     options = walk_options(context, script)
     task = Task.async(fn -> Walk.run(context.spec, options) end)
@@ -2641,7 +2739,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   # A tool call as the agent makes it: through the runner's MCP server, in a tool session started
   # with the turn's session options.
   defp call_tool!(session, server, name, arguments) do
-    {:ok, tool_session} = ToolSession.start(session.workspace, nil, session.options ++ [mcp_server: server, mcp_shim_path: "/tmp/shim"])
+    {:ok, tool_session} = ToolSession.start(session.workspace, nil, "claude", session.options ++ [mcp_server: server, mcp_shim_path: "/tmp/shim"])
 
     {family, address} =
       if tool_session.transport == :unix,

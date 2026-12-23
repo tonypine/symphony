@@ -1181,6 +1181,49 @@ defmodule SymphonyElixir.McpServerTest do
     end
   end
 
+  test "a tool's description and its answer name another tool as the session's harness calls it" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+
+    # A tool the session's runner answers, whose texts name tools by their markers, as Symphony's do.
+    runner_tools = %{
+      specs: [%{"name" => "ui_look", "description" => "An element as `{{tool:ui_find}}` finds it.", "inputSchema" => %{"type" => "object"}}],
+      call: fn "ui_look", _arguments -> %{"success" => false, "output" => ~s({"error":"No app is started: call {{tool:ui_start_app}} first."})} end
+    }
+
+    listed_and_answered = fn harness_context ->
+      session = start_transport_session!(Map.merge(%{workspace: System.tmp_dir!(), runner_tools: runner_tools}, harness_context), server)
+      socket = connect_session!(session)
+
+      try do
+        tools = request!(socket, 1, "tools/list")["result"]["tools"]
+        described = fn name -> Enum.find(tools, &(&1["name"] == name))["description"] end
+        [content] = request!(socket, 2, "tools/call", %{"name" => "ui_look", "arguments" => %{}})["result"]["content"]
+        {Enum.map(tools, & &1["name"]), described.("ui_look"), described.("run_tests"), content["text"]}
+      after
+        close_socket(socket)
+        McpServer.stop_session(session, server: server)
+      end
+    end
+
+    {names, ui_look, run_tests, answer} = listed_and_answered.(%{harness: "claude"})
+    # The harness spells a listed tool's own name itself: the list gives the source name.
+    assert "run_tests" in names
+    assert ui_look == "An element as `mcp__symphony__ui_find` finds it."
+    assert run_tests =~ "single `tests` by the name `mcp__symphony__list_tests` gives them"
+    assert answer == ~s({"error":"No app is started: call mcp__symphony__ui_start_app first."})
+
+    {_names, ui_look, run_tests, answer} = listed_and_answered.(%{harness: "codex"})
+    assert ui_look == "An element as `ui_find` finds it."
+    assert run_tests =~ "single `tests` by the name `list_tests` gives them"
+    assert answer == ~s({"error":"No app is started: call ui_start_app first."})
+
+    # A session that names no harness reads the names as Symphony defines them, never a marker.
+    {_names, ui_look, _run_tests, answer} = listed_and_answered.(%{})
+    assert ui_look == "An element as `ui_find` finds it."
+    refute answer =~ "{{tool"
+  end
+
   test "a tool call that outlives its timeout returns an error and the connection answers the next request" do
     server = unique_server()
     start_supervised!({McpServer, name: server})
@@ -1192,6 +1235,7 @@ defmodule SymphonyElixir.McpServerTest do
     end
 
     context = %{
+      harness: "claude",
       issue_id: "issue-1",
       workspace: System.tmp_dir!(),
       mcp_tool_timeout_ms: 200,
@@ -1212,7 +1256,8 @@ defmodule SymphonyElixir.McpServerTest do
       assert response["result"]["isError"]
       [content] = response["result"]["content"]
       assert content["text"] =~ ~s("code": "tool_timeout")
-      assert content["text"] =~ "linear_get_document did not finish within 200 ms, so Symphony stopped it."
+      # The answer names the tool as the session's harness calls it.
+      assert content["text"] =~ ~s("message": "mcp__symphony__linear_get_document did not finish within 200 ms, so Symphony stopped it.)
       assert log =~ ~s(MCP tool call timed out method="tools/call" tool="linear_get_document" request_id=1)
       assert log =~ "timeout_ms=200"
 

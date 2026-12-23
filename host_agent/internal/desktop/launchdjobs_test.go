@@ -24,20 +24,6 @@ type fakeLaunchd struct {
 	// refused are labels whose unload fails; pidOf, when set, is the pid launchd runs a label's program under.
 	refused map[string]bool
 	pidOf   func(label string) int
-	// loaded are the labels loaded again, in order; loadFails, when set, is why a load fails.
-	loaded    []string
-	loadFails error
-}
-
-func (l *fakeLaunchd) Load(_ context.Context, job LaunchdJob) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.loadFails != nil {
-		return l.loadFails
-	}
-	l.loaded = append(l.loaded, job.Label)
-	l.jobs = append(l.jobs, job)
-	return nil
 }
 
 func (l *fakeLaunchd) load(jobs ...LaunchdJob) {

@@ -41,6 +41,20 @@ const (
 // the runtime of the adapters that need node.
 const CapabilityNode = "24"
 
+// runImageNodeInstalls is where the run image's mise keeps its Node (images/run/Dockerfile:
+// MISE_DATA_DIR=/opt/mise, `mise use --global "node@${NODE_VERSION}"`).
+const runImageNodeInstalls = "/opt/mise/installs/node"
+
+// nodeBinScript prints the bin folder of the run image's Node of major $1, found by path under the
+// image's mise installs (${MISE_DATA_DIR:-/opt/mise}/installs/node: the full version, 24.x.y, with
+// maybe 24 or 24.x links to it), a real folder before a link; it prints nothing and fails when
+// there is none. It never asks mise, whose shim resolves node from the sandbox's mise config (a
+// repository's runtimes, the host's runtime cache) and may name a version no one installed.
+const nodeBinScript = `major="$1"; installs="${MISE_DATA_DIR:-/opt/mise}/installs/node"; link=""; ` +
+	`for folder in "$installs/$major" "$installs/$major".*; do [ -x "$folder/bin/node" ] || continue; ` +
+	`if [ -L "$folder" ]; then [ -n "$link" ] || link="$folder/bin"; else echo "$folder/bin"; exit 0; fi; done; ` +
+	`[ -n "$link" ] && { echo "$link"; exit 0; }; exit 1`
+
 // Capabilities are what a Linux host's sandboxes offer a run beyond the host's kind: the run
 // image's Node, for the adapters that require it (capabilities.json, requires), and the run image's
 // Android emulator on KVM when the host's KVM device opens (every sandbox is given it: kvmArgs).
@@ -174,16 +188,23 @@ type adapterLauncher struct {
 
 // Launch starts the adapter with `docker exec -i` as the sandbox's user, marked (uisession.SessionMark),
 // so it and everything it starts (a browser, which puts itself in a session of its own) can be ended
-// together.
+// together. setsid waits for the adapter (-w): runc starts an exec's process as a session leader, so
+// setsid forks, and without -w its parent exited at once with status 0, ending the exec; Docker then
+// closed the exec's streams, the adapter's stdin with them, two seconds later, and the adapter ended
+// after its first commands.
 func (l adapterLauncher) Launch(ctx context.Context, folder string, session uisession.Request) (uisession.Process, error) {
 	relative, err := filepath.Rel(l.root, folder)
 	if err != nil || strings.HasPrefix(relative, "..") || strings.Contains(relative, "/") {
 		return nil, fmt.Errorf("%s is not an adapter in the cache", folder)
 	}
+	node, err := l.node(ctx, session.Adapter)
+	if err != nil {
+		return nil, err
+	}
 	mark := uisession.NewSessionMark()
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
 	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
-		"setsid", "sh", "-c", adapterScript, "adapter", mark, session.EvidenceDir, executable)
+		"setsid", "-w", "sh", "-c", adapterScript, "adapter", node, mark, session.EvidenceDir, executable)
 	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
@@ -203,7 +224,7 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	if err != nil {
 		return nil, err
 	}
-	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, mark: mark, done: make(chan struct{}), inEmulator: strings.HasPrefix(session.Adapter, "android-")}
+	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, mark: mark, node: node, done: make(chan struct{}), inEmulator: strings.HasPrefix(session.Adapter, "android-")}
 	if _, err := os.Stat(filepath.Join(folder, "bin", "end-app")); err == nil {
 		process.endApp, process.target = filepath.Join(filepath.Dir(executable), "end-app"), string(session.Target)
 	}
@@ -218,20 +239,41 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	return process, nil
 }
 
-// adapterScript runs the adapter ($3) with only the allow-listed part of the sandbox's environment, as
-// SymphonyElixir.UiDriver.Adapter starts one: PATH, HOME, TMPDIR, LANG and LC_*, with UI_EVIDENCE_DIR ($2)
-// and its session's mark ($1). The container's own (its proxy, a run's credentials passed to the runner)
-// never reaches it.
-const adapterScript = `mark="$1" evidence="$2" executable="$3"; set --; ` + keepEnvironment +
+// node is the bin folder of the run image's Node, which the adapter runs on (nodeBinScript), or an
+// error naming the missing runtime: the session then fails before any adapter starts, as a host's.
+func (l adapterLauncher) node(ctx context.Context, adapter string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
+	out, err := run(ctx, nil, nil, "exec", "-u", sandboxUser, l.container, "sh", "-c", nodeBinScript, "node-bin", CapabilityNode)
+	if folder := strings.TrimSpace(string(out)); err == nil && folder != "" {
+		return folder, nil
+	}
+	missing := fmt.Sprintf("the run image has no Node %s for the adapter %s (looked under %s)", CapabilityNode, adapter, runImageNodeInstalls)
+	var failed *commandError
+	if errors.As(err, &failed) && failed.stderr != "" {
+		missing += ": " + failed.stderr
+	}
+	return "", errors.New(missing)
+}
+
+// adapterScript runs the adapter ($4) with only the allow-listed part of the sandbox's environment, as
+// SymphonyElixir.UiDriver.Adapter starts one: PATH, HOME, TMPDIR, LANG and LC_*, with UI_EVIDENCE_DIR ($3)
+// and its session's mark ($2). The container's own (its proxy, a run's credentials passed to the runner)
+// never reaches it. The run image's Node ($1, a bin folder) comes first on its PATH, so the adapter's
+// `node` is that one and never mise's shim.
+const adapterScript = `node="$1" mark="$2" evidence="$3" executable="$4"; set --; ` + nodeFirst + keepEnvironment +
 	`exec env -i "$@" ` + uisession.SessionMark + `="$mark" UI_EVIDENCE_DIR="$evidence" "$executable"`
+
+// nodeFirst puts the Node bin folder $node first on PATH.
+const nodeFirst = `PATH="$node${PATH:+:$PATH}"; `
 
 // keepEnvironment makes the arguments the allow-listed variables that are set, as NAME=value.
 const keepEnvironment = `for name in PATH HOME TMPDIR LANG $(env | sed -n 's/^\(LC_[A-Za-z0-9_]*\)=.*/\1/p'); do ` +
 	`eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""; done; `
 
-// endAppScript runs an adapter's bin/end-app ($1) on its session's target ($2) with the environment the
-// adapter had.
-const endAppScript = `executable="$1" target="$2"; set --; ` + keepEnvironment + `exec env -i "$@" "$executable" "$target"`
+// endAppScript runs an adapter's bin/end-app ($2) on its session's target ($3) with the environment the
+// adapter had, the run image's Node ($1) first on its PATH.
+const endAppScript = `node="$1" executable="$2" target="$3"; set --; ` + nodeFirst + keepEnvironment + `exec env -i "$@" "$executable" "$target"`
 
 // stderrDrainGrace is how long an adapter's stderr is read past its end.
 const stderrDrainGrace = time.Second
@@ -244,8 +286,10 @@ type adapterProcess struct {
 	stderr    *uisession.Tail
 	container string
 	mark      string
-	done      chan struct{}
-	waitErr   error
+	// node is the bin folder of the run image's Node the adapter runs on.
+	node    string
+	done    chan struct{}
+	waitErr error
 	// inEmulator: the adapter's app runs in the sandbox's Android emulator, which stays warm past the
 	// session, where Stop ends nothing. endApp is the adapter's bin/end-app in the container, "" when it
 	// has none, and target the session's, which names the app.
@@ -274,7 +318,7 @@ func (p *adapterProcess) AwaitPassEnd(ctx context.Context) (unchecked string, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, endAppWithin)
 	defer cancel()
-	answer, err := run(ctx, nil, nil, "exec", "-u", sandboxUser, p.container, "sh", "-c", endAppScript, "end-app", p.endApp, p.target)
+	answer, err := run(ctx, nil, nil, "exec", "-u", sandboxUser, p.container, "sh", "-c", endAppScript, "end-app", p.node, p.endApp, p.target)
 	if isMissing(err) {
 		// The sandbox is removed, the emulator with it.
 		return "", nil

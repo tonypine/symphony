@@ -4,7 +4,7 @@ description: General operating posture for an unattended issue run: autonomy, st
 vars: []
 {% endcomment %}## Default posture
 
-- Operate autonomously end-to-end. Only stop early for a true blocker (missing required auth/permissions/secrets/tools); when blocked, record it in a `note` with `ticket_record` and move the issue per the workflow.
+- Operate autonomously end-to-end. Only stop early for a true blocker (missing required auth/permissions/secrets/tools); when blocked, record it in a `note` with `{{ "ticket_record" | tool_name }}` and move the issue per the workflow.
 - Determine the ticket's current status first, then follow the matching flow.
 - Post no separate "done"/summary comments. The one comment written for the person is the review brief, edited in place at each handoff.
 - Spend extra effort up front on planning and verification design before implementation.

@@ -21,9 +21,9 @@ the wrong screen or state, or when an answer does not let you judge the step. Th
 `{"recheck": [<brief>, ...]}` to the answer file: at most three sessions, each brief in the shape
 of your plan's `walk` briefs (with `step`, `where`, `launch`, `do`, `expect`, `design`,
 `screenshots`, and `surface` and `group` when your plan's briefs carried one). A recheck that
-waits names its seconds for `ui_wait_for`, never a sleep; one that drags names its start and
-drop for `ui_drag`; one that measures names the elements by their QA names for
-`ui_measure`. A size, gap, alignment, page, selection or focus an answer judged by eye from
+waits names its seconds for `{{tool:ui_wait_for}}`, never a sleep; one that drags names its start and
+drop for `{{tool:ui_drag}}`; one that measures names the elements by their QA names for
+`{{tool:ui_measure}}`. A size, gap, alignment, page, selection or focus an answer judged by eye from
 a picture, where the app reports it, is not proof: ask for a recheck that reads it from the app.
 Give the same `group`
 to the briefs that share a screen and an app state, as in your plan: they are rechecked together in
@@ -33,7 +33,7 @@ their answers. Symphony allows two rounds of
 recheck; past them a pass without a verdict is inconclusive. A step Symphony marked {{status:unprovable}}
 gets no recheck: a recheck whose brief names one is refused and asked again.
 
-Otherwise record the verdict with the `qa_verdict` tool, once, as your last act, then end your
+Otherwise record the verdict with the `{{tool:qa_verdict}}` tool, once, as your last act, then end your
 turn:
 
 - one step per walked walkthrough step, named after it, with the walk's status ({{status:plan_mismatch}} that a
@@ -85,4 +85,4 @@ Rules Symphony keeps on the verdict:
   defect is real and intermittent: raise it as a finding with the first run's `evidence`, and the
   step is {{status:fail}}.
 
-If the `qa_verdict` tool is not available, write the verdict object to the answer file instead.
+If the `{{tool:qa_verdict}}` tool is not available, write the verdict object to the answer file instead.

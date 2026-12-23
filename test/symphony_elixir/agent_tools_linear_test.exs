@@ -3156,6 +3156,79 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert SymphonyElixir.Handoff.signals("repo-a", "issue-1") == []
     end
+
+    # An agent's move into a state that ends its ticket: the same tool, with a team that has the state.
+    defp ending_move_client(moved) do
+      fn query, _variables, _opts ->
+        if query =~ "SymphonyAgentIssueTeamStates" do
+          states = [%{"id" => "state-canceled", "name" => "Canceled"}]
+          {:ok, %{"data" => %{"issue" => %{"state" => %{"name" => "In Progress", "type" => "started"}, "team" => %{"states" => %{"nodes" => states}}}}}}
+        else
+          answer(moved)
+        end
+      end
+    end
+
+    defp answer(moved) when is_function(moved, 0), do: moved.()
+    defp answer(moved), do: moved
+
+    test "a move into a terminal state takes the ticket's sandbox and its saved work once Linear made it, and nothing when it did not" do
+      :ok = SymphonyElixir.RunStore.clear()
+      :ok = SymphonyElixir.TicketSignals.record_phase("default", "issue-1", "In Progress")
+      context = on_record("default", %{issue_id: "issue-1", issue: %{}})
+      held = sandbox_and_saved_work!("default", "issue-1")
+
+      for moved <- [{:ok, %{"data" => %{"issueUpdate" => %{"success" => false}}}}, {:error, :timeout}] do
+        opts = [linear_client: ending_move_client(moved), settings: designed_settings()]
+        assert {:error, _reason} = Linear.update_state(context, "Canceled", opts)
+        assert %{phase: "In Progress"} = SymphonyElixir.RunStore.get_ticket_state("issue-1")
+        assert sandbox_and_saved_work(held) == :kept
+      end
+
+      made = {:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}}
+      opts = [linear_client: ending_move_client(made), settings: designed_settings()]
+      assert {:ok, _result} = Linear.update_state(context, "Canceled", opts)
+      assert %{phase: "Canceled"} = SymphonyElixir.RunStore.get_ticket_state("issue-1")
+      assert sandbox_and_saved_work(held) == :removed
+    end
+
+    # Linear's answer to the move, given once every other trigger of the removal fired while it was awaited.
+    defp answer_after_triggers(moved, held) do
+      test = self()
+
+      fn ->
+        :ok = fire_removal_triggers(held)
+        record = SymphonyElixir.RunStore.get_ticket_state(held.issue_id)
+        send(test, {:in_the_window, sandbox_and_saved_work(held), record})
+        moved
+      end
+    end
+
+    test "a move into a terminal state is no end of the ticket for a host's report, a run's end or Symphony's start until Linear answered" do
+      :ok = SymphonyElixir.RunStore.clear()
+      :ok = SymphonyElixir.TicketSignals.record_phase("default", "issue-1", "In Progress")
+      context = on_record("default", %{issue_id: "issue-1", issue: %{}})
+      held = sandbox_and_saved_work!("default", "issue-1")
+
+      # Linear does not make the move: nothing was removed or forgotten while it was asked, and the ticket stays open.
+      refused = answer_after_triggers({:error, :timeout}, held)
+      opts = [linear_client: ending_move_client(refused), settings: designed_settings()]
+      assert {:error, :timeout} = Linear.update_state(context, "Canceled", opts)
+      assert_received {:in_the_window, :kept, %{phase: "Canceled", phase_unsettled: %{before: "In Progress"}}}
+      assert %{phase: "In Progress", phase_unsettled: nil} = SymphonyElixir.RunStore.get_ticket_state("issue-1")
+      :ok = fire_removal_triggers(held)
+      assert sandbox_and_saved_work(held) == :kept
+
+      # Linear makes it: nothing went before its answer, and everything goes after it, once.
+      made = answer_after_triggers({:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}}, held)
+      opts = [linear_client: ending_move_client(made), settings: designed_settings()]
+      assert {:ok, _result} = Linear.update_state(context, "Canceled", opts)
+      assert_received {:in_the_window, :kept, %{phase: "Canceled", phase_unsettled: %{before: "In Progress"}}}
+      assert %{phase: "Canceled", phase_unsettled: nil} = SymphonyElixir.RunStore.get_ticket_state("issue-1")
+      assert sandbox_and_saved_work(held) == :removed
+      :ok = fire_removal_triggers(held)
+      assert sandbox_and_saved_work(held) == :removed
+    end
   end
 
   describe "request_human_action/3 on a designed repo" do

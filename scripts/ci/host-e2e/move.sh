@@ -14,16 +14,25 @@ second_container() { on_second docker ps -q --filter "label=com.docker.compose.p
 moved_sql() { on_second docker exec -i "$(second_container shop-production postgres)" psql -U app -d app -At -v ON_ERROR_STOP=1 -c "$1"; }
 move_control() { curl -sS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' "$engine/api/v1/control/infrastructure/moves/$1/$2" -d "$3"; }
 
+# An answer kept in the files $1 (its status line and headers) and $2 (its body), on one line: the status line, each
+# header, and the first 200 bytes of the body. The `x-stand-in` header says who made it: the Cloudflare stand-in's
+# edge (`edge-...`) or a connector's stand-in (`connector-...`); without one, the site or its maintenance page did.
+visit_answer() {
+  printf '[%s] body: %s' "$(cat "$1" 2>/dev/null | tr -d '\r' | grep . | paste -s -d '|' -)" "$(head -c 200 "$2" 2>/dev/null | tr '\n' ' ')"
+}
+
 # What the address answers once, as a line: `site` for the site's page, `maintenance` for the maintenance page with its
-# 503 and Retry-After, anything else as it came. $1 names the files the answer is kept in, one set for each asker.
+# 503 and Retry-After, anything else as it came, with its status line, its headers and the start of its body. $1 names
+# the files the answer is kept in, one set for each asker.
 shop_visit() {
   body="$work/visit-$1-body" headers="$work/visit-$1-headers"
+  rm -f "$body" "$headers"
   status="$(curl -sS -m 10 --cacert "$work/state/hosts-tls/ca.pem" --resolve "$shop_host:443:$address" -o "$body" -D "$headers" \
-    -w '%{http_code}' "https://$shop_host/" 2>&1)" || { echo "no answer: $status"; return; }
+    -w '%{http_code}' "https://$shop_host/" 2>&1)" || { echo "no answer: $(printf '%s' "$status" | tr '\n' ' ') $(visit_answer "$headers" "$body")"; return; }
   case "$status" in
     200) echo site ;;
-    503) if grep -qi '^retry-after: [0-9]' "$headers" && grep -q 'Down for maintenance' "$body"; then echo maintenance; else echo "503 without the maintenance page"; fi ;;
-    *) echo "$status: $(head -c 200 "$body")" ;;
+    503) if grep -qi '^retry-after: [0-9]' "$headers" && grep -q 'Down for maintenance' "$body"; then echo maintenance; else echo "503 without the maintenance page: $(visit_answer "$headers" "$body")"; fi ;;
+    *) echo "$status: $(visit_answer "$headers" "$body")" ;;
   esac
 }
 
@@ -66,6 +75,11 @@ held_with_maintenance() {
 }
 
 move_failed() {
+  # Which connector the stand-in's edge asked and what came of it, for the requests no connector answered at once,
+  # each of its own answers with its cause, each listing of connectors that failed or was not done, and each
+  # connector that runs and could not be read, with what of it.
+  echo "--- the Cloudflare stand-in's edge: connectors that did not answer or were not read, its own 530s and 502s, listings not done" >&2
+  grep -E '"(connector|answered|listing|unread)": ' "$work/logs/cloudflare-requests.jsonl" 2>/dev/null | grep -v '"result": "answered"' | tail -40 >&2 || true
   echo "--- the second host's containers" >&2; on_second docker ps -a >&2 || true
   echo "--- the second host's agent" >&2; on_second tail -60 /var/log/symphony-agent.log >&2 || true
   shop_failed "$1"
@@ -146,9 +160,10 @@ move_site() {
   printf '%s' "$reading" | jq -e '.move.blocked == []' >/dev/null || move_failed "the plan of the move after one was stopped: $reading"
   watch_start
   # One row after another, each written down only once the old database said it took it.
+  # Its end is a mark of its own: watch_stop takes the watch's away as soon as the watch has seen it.
   : >"$work/visits"
   (visit=0
-  while [ ! -e "$work/move-watched" ]; do
+  while [ ! -e "$work/visits-over" ]; do
     visit=$((visit + 1))
     sudo docker exec "$old_database" psql -q -U app -d app -c "insert into visits values ($visit)" >/dev/null 2>&1 && echo "$visit" >>"$work/visits"
     sleep 0.1
@@ -159,9 +174,10 @@ move_site() {
   shop_stage "the site is on the second host" ".host_id == \"$second\" and .status == \"live\" and .move.state == \"done\"" '.move.state == "failed"'
   shop_says "$expected"
   sleep 3
-  watch_stop
+  touch "$work/visits-over"
   wait "$(cat "$work/visits.pid")" || true
-  rm -f "$work/visits.pid"
+  rm -f "$work/visits.pid" "$work/visits-over"
+  watch_stop
   [ -s "$work/logs/move-maintenance" ] || move_failed "the address never gave the maintenance page while the site moved"
 
   # Symphony's own records say the same: the data is asked only at the end of it.
