@@ -1079,7 +1079,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert rev_parse!(clone, "refs/heads/auto/SY-1") == on_github
       assert git_output!(persons, ["branch", "--show-current"]) == "auto/SY-1"
       assert [_moved, %{run_id: "run-2", payload: %{text: kept}}] = TicketEvents.query(@issue_id, types: ["note"], limit: :all)
-      assert kept =~ "a person's worktree has it checked out (#{persons})"
+      # Git names the folder by its real path (macOS's temp folder is a link).
+      assert kept =~ "a person's worktree has it checked out (#{git_output!(persons, ["rev-parse", "--show-toplevel"])})"
     end
 
     test "no address a host can reach Symphony at is an error" do
