@@ -1,4 +1,5 @@
-// The adapter as Symphony runs it: its real executable (bin/adapter.mjs) on stdin and stdout, driving
+// The adapter as Symphony runs it: its real executable (bin/adapter, which runs bin/adapter.mjs with the
+// Chromium installed in the adapter's folder, PLAYWRIGHT_BROWSERS_PATH=0) on stdin and stdout, driving
 // headless Chromium on a page served here. One session answers start, open, status, look and stop in a
 // row, the process alive after each answer; it exits only once its input closes, and says so on its
 // stderr. Its log (adapter.log) has one line per request, and never what a request asked to type.
@@ -8,12 +9,12 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const executable = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "adapter.mjs");
+const executable = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "adapter");
 
 const PAGES = {
   "/": `<!doctype html><html><head><title>One</title></head><body><input data-testid="name" aria-label="Name"></body></html>`,
@@ -33,7 +34,9 @@ async function served(t) {
 
 // The adapter's process, with its stdin held open: `ask` sends one request and answers its answer.
 function started(t, evidence) {
-  const adapter = spawn(process.execPath, [executable], { env: { ...process.env, UI_EVIDENCE_DIR: evidence }, stdio: ["pipe", "pipe", "pipe"] });
+  // bin/adapter runs `node` from PATH: this test's own node comes first.
+  const PATH = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter);
+  const adapter = spawn(executable, [], { env: { ...process.env, PATH, UI_EVIDENCE_DIR: evidence }, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   adapter.stderr.on("data", (chunk) => (stderr += chunk));
   const exited = new Promise((resolve) => adapter.on("exit", (code, signal) => resolve({ code, signal })));
