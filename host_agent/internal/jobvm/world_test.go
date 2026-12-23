@@ -303,6 +303,9 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 		vm.autoLogin = true
 		vm.recipe = append(vm.recipe, "desktop-user")
 		return "", nil
+	case line == "/usr/bin/sudo -n "+agentProgram+" provision-desktop":
+		vm.recipe = append(vm.recipe, "provision-desktop")
+		return "", nil
 	case len(command) > 5 && command[0] == "/bin/sh" && command[3] == "fence":
 		said := w.fence
 		for _, address := range command[6:] {

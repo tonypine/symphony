@@ -110,3 +110,48 @@ func TestALaunchEndsOnceLaunchdHasStartedTheJob(t *testing.T) {
 		})
 	}
 }
+
+// A runner's job, run by a real shell, reads and deletes its configuration, keeps its own files the user's alone, and gives the
+// job the file mode GitHub's own runners give: a folder a job makes for another user is one that user can enter.
+func TestAJobsFilesGetTheModeTheyGetOnGitHubsRunners(t *testing.T) {
+	jobs := t.TempDir()
+	runner := filepath.Join(jobs, "runners", "rnr_1")
+	for _, folder := range []string{runner, filepath.Join(jobs, "slot-1"), filepath.Join(jobs, "program")} {
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only a Mac's cp clones (-c).
+	job := strings.Replace(jobScript, "cp -cR", "cp -R", 1)
+	for path, text := range map[string]string{
+		filepath.Join(runner, "configuration"):   "secret",
+		filepath.Join(runner, "job.sh"):          job,
+		filepath.Join(jobs, "program", "run.sh"): "#!/bin/sh\nmkdir made\nprintf %s \"$ACTIONS_RUNNER_INPUT_JITCONFIG\" > made/read\nexit 3\n",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("/bin/sh", filepath.Join(runner, "job.sh"))
+	command.Env = append(os.Environ(), "SYMPHONY_RUNNER_SLOT=1", "SYMPHONY_CI_WORK="+filepath.Join(jobs, "work"))
+	if said, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, said)
+	}
+	slot := filepath.Join(jobs, "slot-1")
+	for path, mode := range map[string]os.FileMode{
+		filepath.Join(slot, "runner", "made"): 0o755, filepath.Join(slot, "runner", "made", "read"): 0o644,
+		filepath.Join(slot, ".tmp"): 0o700, filepath.Join(runner, "status"): 0o600,
+	} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v, %v, not %v", path, info, err, mode)
+		}
+	}
+	read, _ := os.ReadFile(filepath.Join(slot, "runner", "made", "read"))
+	status, _ := os.ReadFile(filepath.Join(runner, "status"))
+	if string(read) != "secret" || strings.TrimSpace(string(status)) != "3" {
+		t.Errorf("read %q, status %q", read, status)
+	}
+	if _, err := os.Stat(filepath.Join(runner, "configuration")); !os.IsNotExist(err) {
+		t.Errorf("the configuration is still there: %v", err)
+	}
+}

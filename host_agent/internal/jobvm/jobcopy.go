@@ -153,8 +153,8 @@ func (m *Machine) now() time.Time {
 }
 
 // MakeJobCopy makes the job copy: it clones the set-up's copy into a VM of its own, runs it behind the fence (it needs no
-// network), sets it up through `tart exec` as root (the desktop user logged in at boot, an administrator with
-// passwordless sudo, the job starter granted the screen, GitHub's runner program), shuts it down and keeps it as the job
+// network), sets it up through `tart exec` as root (the desktop user logged in at boot, the desktop provisioned
+// as a tickets VM's, an administrator with passwordless sudo, the job starter granted the screen, GitHub's runner program), shuts it down and keeps it as the job
 // copy. A making that fails, or one an earlier agent cut short, leaves nothing: its VM is deleted, and so is a job copy
 // its note says is not whole.
 func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
@@ -240,6 +240,12 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) error {
 	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "desktop-user"); err != nil {
 		return fmt.Errorf("the desktop user could not be logged in at boot: %w", err)
+	}
+	// What a tests' driver of the screen needs and a set-up's copy goes without (macuser.ProvisionOwnDesktop): the signed
+	// WebDriverAgentMac, its grants and their record. The certificate they name is made here and every job VM of this Mac
+	// has it: a job is an administrator of its VM anyway, and nothing outside the job VMs trusts it.
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "provision-desktop"); err != nil {
+		return fmt.Errorf("the desktop could not be provisioned: %w", err)
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, homeScript, "home", DesktopUser, "/Users/"+DesktopUser); err != nil {
 		return fmt.Errorf("the desktop user's home: %w", err)

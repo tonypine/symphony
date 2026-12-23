@@ -11,7 +11,8 @@ failures=0
 # A home of the test's own: prune reads ~/runner*/.runner and must never touch the machine's. No
 # free-space floor, so the machine's own disk never sets prune off; the room checks set their own.
 export HOME="$tmp/home"; mkdir -p "$HOME"
-unset RUNNER_WORKSPACE
+# In a job VM the job itself has a slot, a work area and a cache: the test's runners are its own.
+unset RUNNER_WORKSPACE SYMPHONY_RUNNER_SLOT SYMPHONY_CI_WORK SYMPHONY_CI_CACHE
 export SYMPHONY_CI_MIN_FREE_GB=0
 check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok [$1]"; return; fi

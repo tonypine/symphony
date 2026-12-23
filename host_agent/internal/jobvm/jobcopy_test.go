@@ -88,6 +88,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		"launchctl bootstrap gui/501 " + filepath.Join(m.Dir, "job-vms", copyMakingName+".plist"),
 		"tart exec " + copyMakingName + " /usr/bin/true",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " desktop-user",
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " provision-desktop",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + homeScript + " home " + DesktopUser + " /Users/" + DesktopUser,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + administratorScript + " administrator " + DesktopUser,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + networkScript + " network " + desktopPfRules + " " + desktopPfDaemon + " " +
@@ -114,7 +115,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		t.Fatalf("the making's launchd job is left: %v", err)
 	}
 	copied := w.vm(name)
-	if copied == nil || strings.Join(copied.recipe, " ") != "desktop-user home administrator network starter grants program guest-agent internet" ||
+	if copied == nil || strings.Join(copied.recipe, " ") != "desktop-user provision-desktop home administrator network starter grants program guest-agent internet" ||
 		copied.starter != "this agent's program" || copied.guestAgent != "tart-guest-agent "+GuestAgentVersion || copied.offline {
 		t.Fatalf("the job copy: %+v", copied)
 	}
@@ -197,7 +198,7 @@ func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
 		t.Fatalf("Ready said %q", said)
 	}
-	if copied := w.vm(name); copied == nil || len(copied.recipe) != 9 {
+	if copied := w.vm(name); copied == nil || len(copied.recipe) != 10 {
 		t.Fatalf("%+v", copied)
 	}
 }

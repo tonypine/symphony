@@ -191,7 +191,8 @@ started /bin/launchctl "gui/$uid/` + jobLabel + `$id" || { /bin/launchctl bootou
 // jobScript is a runner's job, run by JobStarter as the desktop user: it keeps its process group, which its removal ends
 // (removeScript), reads its configuration and deletes it, gives
 // its slot a fresh copy of GitHub's program, and runs it with the configuration in ACTIONS_RUNNER_INPUT_JITCONFIG, which
-// GitHub's program reads and its jobs' steps do not inherit. It keeps how the program ended in status, as a person
+// GitHub's program reads and its jobs' steps do not inherit. What it writes itself is the user's alone; the job's own files get
+// the mode they get on GitHub's runners (umask 022), so what a job makes for another user is there for it. It keeps how the program ended in status, as a person
 // reads it; one it could not start ends with 125 and says why.
 const jobScript = `runner=$(dirname "$0")
 /bin/ps -o pgid= -p $$ | tr -d ' ' > "$runner/group"
@@ -205,7 +206,7 @@ cd "$place" && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; } 
 export TMPDIR="$place/.tmp/"
 export ACTIONS_RUNNER_INPUT_JITCONFIG="$configuration"
 unset configuration
-./run.sh
+(umask 022; exec ./run.sh)
 finish $?
 `
 
