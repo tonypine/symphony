@@ -55,6 +55,7 @@ exit 0
 
 func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testing.T) {
 	containers, calls := fakeHost(t, dockerOK)
+	containers.AgentProgram = "/usr/local/bin/symphony-agent"
 	if err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", Configuration: "top secret", MemoryMB: 4096, CPUs: 2.5}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +70,7 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 		"--runtime sysbox-runc",
 		"--dns 1.1.1.1",
 		"--memory 4096m --memory-swap 4096m",
+		"--mount type=bind,src=/usr/local/bin/symphony-agent,dst=/usr/local/bin/symphony-build,readonly",
 		// A fork bomb, or a build that takes every CPU, stays in its place: tickets run beside it.
 		"--cpus 2.5",
 		"--pids-limit 8192",

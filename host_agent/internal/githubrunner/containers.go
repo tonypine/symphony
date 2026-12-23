@@ -41,6 +41,9 @@ const (
 // tailnet. The internet it does.
 var privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
 
+// buildCommand is where a job has symphony-build, on its PATH.
+const buildCommand = "/usr/local/bin/symphony-build"
+
 // Containers runs a Linux host's jobs, each in a container of an image the host makes itself (Dockerfile), on a network of its own. It holds neither the VM's Docker nor anything else
 // of the VM. What its Docker and its tools fetched stays in two volumes of the repository and the place, the lowest number
 // no other runner of the host has: two jobs at once never share them.
@@ -61,6 +64,9 @@ type Containers struct {
 	FileSystem func() (sizeGB, freeGB float64)
 	// WithoutDisks, a test's alone, has the volumes be plain ones, with no cap: it needs no loop device.
 	WithoutDisks bool
+
+	// AgentProgram is the agent's own program, which a job has as symphony-build (package buildstore); "" gives it none.
+	AgentProgram string
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
@@ -164,6 +170,9 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		"--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
 		// The image has GitHub's program print its whole trace too, which buries what it says and rolls it out of the log.
 		"--env", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"}, mounts...)
+	if c.AgentProgram != "" {
+		args = append(args, "--mount", "type=bind,src="+c.AgentProgram+",dst="+buildCommand+",readonly")
+	}
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)

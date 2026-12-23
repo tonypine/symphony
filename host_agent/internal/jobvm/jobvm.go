@@ -72,6 +72,9 @@ const (
 	// agentProgram is where a set-up's copy has its host agent, which sets the VM up: the job copy's is this agent's own
 	// program too. Under JobStarter's name the program starts jobs and does nothing else.
 	agentProgram = "/opt/symphony/symphony-agent"
+	// buildCommand is symphony-build, on the PATH of a job and of a ticket's run: a link to agentProgram, which is the
+	// build store's command under that name (package buildstore).
+	buildCommand = "/usr/local/bin/symphony-build"
 	// DesktopUser is who runs the runners in a job VM: the set-up copy's desktop user (macuser.DesktopUser), which the job
 	// copy logs in at boot and makes an administrator.
 	DesktopUser = "symphony-desktop"
