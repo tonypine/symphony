@@ -1011,6 +1011,9 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   defp standing(record, events) do
     pull_request = record.pull_request
+    # A merge of Symphony's own is known before the watcher reads the pull request again.
+    merged? = is_map(pull_request) and SubIssueWait.pr_merged?(record.issue_id)
+    pull_request = if merged?, do: Map.put(pull_request, :state, "merged"), else: pull_request
 
     %{
       phase: record.phase,

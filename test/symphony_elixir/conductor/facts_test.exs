@@ -584,6 +584,25 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       refute Map.has_key?(no_map, :slice) or Map.has_key?(no_map, :earlier_round)
     end
 
+    test "SY-96: the final check, and any turn after it, know the pull request Symphony just merged as merged", ctx do
+      {:ok, _plan} = TicketPlan.write(ctx.repo, ctx.issue_id, plan())
+      # The merge is a moment old: every record of the pull request still says open.
+      url = "https://github.com/acme/app/pull/1254"
+      :ok = SymphonyElixir.TicketPullRequest.put(ctx.repo, ctx.issue_id, %{pr_url: url})
+      watched = %{phase: "Merging", pull_request: %{number: 1254, url: url, state: "open", head_sha: "abc"}}
+      :ok = RunStore.update_ticket_state(ctx.issue_id, watched)
+      read = fn junction -> Facts.build(RunStore.get_ticket_state(ctx.issue_id), junction, token_cap: nil) end
+      assert read.("final_check").ticket.pull_request == "unmerged"
+
+      :ok = RunStore.put_merged_wait(ctx.issue_id)
+      # Not in the waiting state yet, as when a ticket started over after an earlier merge.
+      assert read.("final_check").ticket.pull_request == "unmerged"
+
+      :ok = RunStore.update_ticket_state(ctx.issue_id, %{phase: "Waiting on sub-tickets"})
+      assert read.("final_check").ticket.pull_request == "merged"
+      assert read.("after_coding").standing.pull_request == %{number: 1254, url: url, state: "merged"}
+    end
+
     test "a groomed ticket's plan carries its parts and limits, and its QA checks their client", ctx do
       qa = %{id: "c2", kind: "evidence", statement: "Reads.", type: "qa_step", proof: "qa", action: "Open", expect: "Reads", part: "mac-app", platform: "macos"}
       limits = [%{statement: "The update.", because: "release"}]
