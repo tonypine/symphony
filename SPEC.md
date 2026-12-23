@@ -4217,7 +4217,9 @@ Rules:
   decision also lifts a `handoff_missing` hold on the same ticket, so the ticket resumes with no
   other hold to clear.
 - **Dispatch-loop guard.** Every run dispatched for a ticket is recorded in its ticket-state record
-  with its run kind and the state and PR head it started on. Before the next dispatch, the runs of
+  with its run kind and the state and PR head it started on: the head the branch is on, which is the
+  ticket's last recorded push until the watcher reads a commit that reached the branch after it, and
+  never a head read before that push. The guard reads the next run's head the same way. Before the next dispatch, the runs of
   the same kind since the ticket's last progress are counted against `watchdog.dispatch_loop_runs`
   within `watchdog.dispatch_loop_window_ms` and `watchdog.dispatch_loop_long_runs` within
   `watchdog.dispatch_loop_long_window_ms`. Progress is a state move or a new PR head (a run started on

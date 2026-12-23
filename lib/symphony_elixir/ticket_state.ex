@@ -1372,6 +1372,31 @@ defmodule SymphonyElixir.TicketState do
     end
   end
 
+  @pushes ["attempt.pushed", "git.pushed"]
+
+  @doc "The types of the events `branch_head_in/2` reads."
+  @spec branch_head_events() :: [String.t()]
+  def branch_head_events, do: ["run.started", "run.ended" | @pushes]
+
+  @doc """
+  The head the ticket's branch is on, from its `events` (oldest first) and `observed`, the head the
+  CI watcher read last (nil when it read none): the watcher may not have read the last push yet. The
+  head of the last push (`attempt.pushed`, `git.pushed`) holds, unless the watcher read one the events
+  up to that push don't name: that is a commit that reached the branch since, a person's or an update
+  from the base branch. `observed` when the events hold no push.
+  """
+  @spec branch_head_in([Event.t()], String.t() | nil) :: String.t() | nil
+  def branch_head_in(events, observed) when is_list(events) do
+    case Enum.split_while(Enum.reverse(events), &(&1.type not in @pushes)) do
+      {_since, [push | _before] = until_push} ->
+        known = [nil | Enum.map(until_push, &map_string(&1.payload, :head))]
+        if observed in known, do: map_string(push.payload, :head), else: observed
+
+      {_events, []} ->
+        observed
+    end
+  end
+
   @doc """
   The runs `events` (oldest first) dispatched since the ticket last made progress, newest first, at
   most #{@max_dispatches}: each `run.started`, with how its `run.ended` says it ended (its exit and
