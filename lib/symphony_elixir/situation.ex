@@ -93,6 +93,8 @@ defmodule SymphonyElixir.Situation do
   @max_cause 300
   # The watcher's decisions a run carries out, which the orchestrator starts.
   @run_kinds [:dispatch, :ci_fix, :land_agent]
+  # What the watcher does to a PR that has its checks run again, which it then waits for.
+  @checked_acts [:rerun_failed, :update_branch]
   # The phases whose next run is the phase's own when the watcher has no decision on the ticket.
   # A parent whose sub-tickets all ended moves to Epic Review, where its epic review runs.
   @phase_runs %{
@@ -983,6 +985,7 @@ defmodule SymphonyElixir.Situation do
 
   defp known_wait?(%{owner: owner, reason: reason}) when owner in [:ci, :github, :person, :symphony] and is_binary(reason), do: true
   defp known_wait?(%{owner: :agent}), do: true
+  defp known_wait?(%{kind: kind, reason: reason}) when kind in @checked_acts and is_binary(reason), do: true
   defp known_wait?(_decision), do: false
 
   # The pause a dispatch pass set on a run that never started (`SymphonyElixir.PrWatch.StalledRun`):
@@ -1098,6 +1101,11 @@ defmodule SymphonyElixir.Situation do
 
   defp undecided(%{owner: :symphony, reason: reason} = decision, _ctx) do
     base("waiting_for_ci", "Waiting on Symphony", sentence(reason), clears(decision[:clears_when]), decision[:since])
+  end
+
+  # Symphony did it, and the PR was not read since: its checks say what comes next.
+  defp undecided(%{kind: kind, reason: reason} = decision, _ctx) when kind in @checked_acts do
+    base("waiting_for_ci", "Waiting for CI", sentence(reason), clears("the checks finish"), decision[:since])
   end
 
   # The decision was made while a run worked, and that run ended: the watcher reads the PR next.

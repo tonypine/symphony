@@ -1212,7 +1212,10 @@ defmodule SymphonyElixir.SituationTest do
          "It moves on when GitHub reports whether the PR can merge."},
         {%{owner: :person, reason: "A person marked PR #915 as a draft", clears_when: "the PR is marked ready for review."}, "waiting_on_you", "Waiting on you",
          "It moves on when the PR is marked ready for review."},
-        {%{owner: :symphony, reason: "PR #915 is behind main", clears_when: nil}, "waiting_for_ci", "Waiting on Symphony", nil}
+        {%{owner: :symphony, reason: "PR #915 is behind main", clears_when: nil}, "waiting_for_ci", "Waiting on Symphony", nil},
+        # What Symphony did itself waits on nobody (`owner`), but on the checks it had run again.
+        {%{kind: :rerun_failed, owner: nil, reason: "The `lint` check failed on PR #915: rerunning it once before CI Fix"}, "waiting_for_ci", "Waiting for CI", "It moves on when the checks finish."},
+        {%{kind: :update_branch, owner: nil, reason: "PR #915 is behind main: updating its branch"}, "waiting_for_ci", "Waiting for CI", "It moves on when the checks finish."}
       ]
 
       for {wait, kind, word, next} <- waits do
@@ -1223,7 +1226,7 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     test "when Symphony can't tell what the ticket waits on, it says exactly that, and the Inbox lists it" do
-      to_rework = conflicted("QA", %{kind: :to_rework, rule: "R15a", reason: "x"})
+      to_rework = conflicted("QA", %{kind: :to_rework, rule: "R15a", owner: nil, reason: "x"})
       unknowns = [to_rework, record(%{phase: "Human Review"})]
 
       for record <- unknowns do
