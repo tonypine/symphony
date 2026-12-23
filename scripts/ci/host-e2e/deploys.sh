@@ -174,7 +174,11 @@ deploys() {
 
   # Asked all along: every answer that is not the site's is written down.
   : >"$work/logs/shop-down"
-  (while [ ! -e "$work/shop-watched" ]; do shop_ask >/dev/null 2>"$work/shop-error" || { date -u +%T; cat "$work/shop-error"; } >>"$work/logs/shop-down"; sleep 0.2; done) &
+  (while [ ! -e "$work/shop-watched" ]; do
+    said="$(shop_visit deploys)"
+    [ "$said" = site ] || echo "$(date -u +%T) $said" >>"$work/logs/shop-down"
+    sleep 0.2
+  done) &
   echo $! >"$work/shop-watch.pid"
 
   control POST infrastructure/image_pull_credential -d '{"username":"e2e-puller","token":"e2e-registry-stand-in"}' >/dev/null
