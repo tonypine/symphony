@@ -41,6 +41,9 @@ const (
 // tailnet. The internet it does.
 var privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
 
+// buildCommand is where a job has symphony-build, on its PATH.
+const buildCommand = "/usr/local/bin/symphony-build"
+
 // Containers runs a Linux host's jobs, each in a container of an image the host makes itself (Dockerfile), on a network of its own. It holds neither the VM's Docker nor anything else
 // of the VM. What its Docker and its tools fetched stays in two volumes of the repository and the place, the lowest number
 // no other runner of the host has: two jobs at once never share them.
@@ -61,6 +64,9 @@ type Containers struct {
 	FileSystem func() (sizeGB, freeGB float64)
 	// WithoutDisks, a test's alone, has the volumes be plain ones, with no cap: it needs no loop device.
 	WithoutDisks bool
+
+	// AgentProgram is the agent's own program, which a job has as symphony-build (package buildstore); "" gives it none.
+	AgentProgram string
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
@@ -186,6 +192,12 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 	}
 	if _, err := run(ctx, configuration, "docker", "cp", "-", name+":/run"); err != nil {
 		return err
+	}
+	if c.AgentProgram != "" {
+		// A copy: a job's container has nothing of the VM's own.
+		if _, err := run(ctx, nil, "docker", "cp", "--follow-link", c.AgentProgram, name+":"+buildCommand); err != nil {
+			return err
+		}
 	}
 	_, err = run(ctx, nil, "docker", "start", name)
 	return err

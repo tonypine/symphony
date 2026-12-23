@@ -25,5 +25,7 @@ export HOME=/home/runner USER=runner RUNNER_TOOL_CACHE=/opt/cache/tools AGENT_TO
 # What setup actions read to know the system.
 export ImageOS=ubuntu24
 export npm_config_cache=/opt/cache/npm XDG_CACHE_HOME=/opt/cache/xdg
+# symphony-build's (package buildstore).
+export SYMPHONY_BUILD_STORE=/opt/cache/builds SYMPHONY_BUILD_KEPT=/opt/cache/build-folders
 cd /home/runner || exit 71
 exec setpriv --reuid=runner --regid=runner --init-groups "$@"

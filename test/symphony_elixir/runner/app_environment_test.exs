@@ -628,4 +628,33 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     assert File.read!(Path.join(root, "app.env")) == "url=postgres://postgres@postgres:5432/postgres\n"
     assert :ok = AppEnvironment.stop(environment)
   end
+
+  test "a prepare step that names what it leaves is asked of the sandbox's build store, any other runs as written" do
+    root = Path.join(System.tmp_dir!(), "app-environment-build-store-#{System.unique_integer([:positive])}")
+    workspace = Path.join(root, "workspace")
+    File.mkdir_p!(workspace)
+    bin = Path.join(root, "bin")
+    File.mkdir_p!(bin)
+    asked = Path.join(workspace, "asked")
+    File.write!(Path.join(bin, "symphony-build"), "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > '#{asked}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n")
+    File.chmod!(Path.join(bin, "symphony-build"), 0o755)
+    path = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> path)
+
+    on_exit(fn ->
+      System.put_env("PATH", path)
+      File.rm_rf(root)
+    end)
+
+    File.mkdir_p!(Path.join(workspace, "web"))
+    build = %{"run" => "pwd > ../built; mkdir -p dist", "source" => "test", "dir" => "web", "artifacts" => ["web/dist"], "env" => %{"MODE" => "test"}}
+    app = %App{prepare: [%{"run" => "touch migrated", "source" => "test"}, build], start: %{"run" => "true", "source" => "test"}, ready: "true"}
+
+    assert {:ok, _started} =
+             AppEnvironment.start([%Product{name: "Web", kind: :frontend, platform: :web, app: app}], workspace: workspace, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000)
+
+    assert File.exists?(Path.join(workspace, "migrated"))
+    assert String.trim(File.read!(Path.join(workspace, "built"))) |> Path.basename() == "web"
+    assert ["workspace", "--artifact", "web/dist", "--env", "MODE", "--", "sh", "-c" | _line] = asked |> File.read!() |> String.split("\n") |> List.update_at(0, &Path.basename/1)
+  end
 end

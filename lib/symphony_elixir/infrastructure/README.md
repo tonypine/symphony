@@ -823,7 +823,9 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   `SYMPHONY_CI_CACHE`, `SYMPHONY_CI_WORK` (its slot's work area), `RUNNER_TOOL_CACHE` and `MISE_DATA_DIR` (its slot's own, so two
   jobs never install a tool in one folder), on the repository's cache disk: a raw image on the Mac
   (`job-caches/<repository>.img`, 80 GB, formatted on the Mac), mounted at `/Volumes/SymphonyCache` and kept when the VM goes,
-  with GitHub's tool cache. `scripts/ci/build-store.sh` keeps its work area by the slot there. A slot's copy of GitHub's
+  with GitHub's tool cache. `scripts/ci/build-store.sh` keeps its work area by the slot there. `symphony-build`
+  (`host_agent/internal/buildstore`) is on a job's PATH, its builds the repository's (`SYMPHONY_BUILD_STORE`) and the compilers'
+  folders it keeps per branch the slot's (`SYMPHONY_BUILD_KEPT`), both on that disk; a Linux job has it too, on its place's. A slot's copy of GitHub's
   program is fresh for each job, and the desktop user's processes that still carry the slot's mark (`SYMPHONY_RUNNER_SLOT`)
   are ended first. A runner's removal ends the desktop user's processes that carry the job's mark (`SYMPHONY_JOB`) or are in
   its process group; one it can't end spends the VM. No other process is ended: not one that runs as root, nor one that

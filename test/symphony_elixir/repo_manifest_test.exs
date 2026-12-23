@@ -492,6 +492,10 @@ defmodule SymphonyElixir.RepoManifestTest do
       web_only = String.replace(yaml, "{id: stories, kind: catalog, paths", "{id: stories, kind: catalog, platforms: [web], paths")
       {:ok, manifest} = RepoManifest.parse(web_only)
       assert %Product{catalogs: []} = Enum.find(manifest.products, &(&1.name == "mac"))
+
+      # A client on no platform, a command line, is shown by any.
+      {:ok, manifest} = RepoManifest.parse(String.replace(web_only, "kind: client, platforms: [macos], paths", "kind: client, paths"))
+      assert %Product{catalogs: [%Product.Catalog{product: "stories"}]} = Enum.find(manifest.products, &(&1.name == "mac"))
     end
 
     test "a part on several platforms keeps its ui on each, and a pass drives it on one" do
@@ -521,6 +525,44 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert Product.get_on_platform(app, nil) == app
       mac = Product.get_on_platform(app, :macos)
       assert Product.get_on_platform(mac, :macos) == mac
+    end
+  end
+
+  describe "a build kept by its sources" do
+    @kept """
+    version: 7
+    status: empty
+    parts:
+      - id: app
+        kind: client
+        platforms: [web]
+        paths: [app]
+        delivery: release
+        app:
+          prepare:
+            - {run: pnpm build, artifacts: [app/dist], inputs: [app], input_env: [NUMBER], keep: [app/.cache], source: package.json}
+          builds:
+            - {name: pair, run: make pair, artifact: build/pair, inputs: [app], input_env: [NUMBER], keep: [.build], source: Makefile}
+            - {name: plain, run: make plain, source: Makefile}
+    """
+
+    test "says what it leaves, what it is made from and what its compiler keeps" do
+      assert {:ok, %RepoManifest{products: [%Product{app: app}]}} = RepoManifest.parse(@kept)
+      assert [%{"artifacts" => ["app/dist"], "inputs" => ["app"], "input_env" => ["NUMBER"], "keep" => ["app/.cache"]}] = app.prepare
+      assert [pair, plain] = app.builds
+      assert pair.store == %{"artifact" => "build/pair", "inputs" => ["app"], "input_env" => ["NUMBER"], "keep" => [".build"]}
+      assert plain.store == %{}
+    end
+
+    test "names its paths as a list, and a toolchain's step keeps none" do
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(String.replace(@kept, "keep: [.build]", "keep: .build"))
+      assert problem =~ "/keep"
+
+      toolchain = "toolchain:\n  prepare: [{run: cp a b, source: Makefile}]\nparts:\n"
+      assert {:ok, _manifest} = RepoManifest.parse(String.replace(@kept, "parts:\n", toolchain))
+      kept = String.replace(toolchain, "source: Makefile", "source: Makefile, artifacts: [b]")
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(String.replace(@kept, "parts:\n", kept))
+      assert problem =~ "artifacts"
     end
   end
 

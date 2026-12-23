@@ -52,8 +52,16 @@ defmodule SymphonyElixir.RepoManifest.Product do
               builds: [],
               requires: []
 
-    @typedoc "One other build of the app: its name, the line that makes it and what it leaves."
-    @type build :: %{name: String.t(), run: String.t(), artifact: String.t() | nil}
+    @typedoc """
+    One other build of the app: its name, the line that makes it, what it leaves, and what the build store reads of it
+    (`SymphonyElixir.Runner.BuildStore`: its `artifact`, `inputs`, `input_env` and `keep`, as the manifest has them).
+    """
+    @type build :: %{
+            required(:name) => String.t(),
+            required(:run) => String.t(),
+            required(:artifact) => String.t() | nil,
+            optional(:store) => map()
+          }
 
     @type t :: %__MODULE__{
             host: :linux | :macos | nil,
@@ -283,7 +291,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
       secrets: app["secrets"] || [],
       services: app["services"] || [],
       needs: needs,
-      builds: Enum.map(app["builds"] || [], &%{name: &1["name"], run: &1["run"], artifact: &1["artifact"]}),
+      builds: Enum.map(app["builds"] || [], &%{name: &1["name"], run: &1["run"], artifact: &1["artifact"], store: Map.take(&1, ~w(artifact inputs input_env keep))}),
       requires: app["requires"] || []
     }
   end

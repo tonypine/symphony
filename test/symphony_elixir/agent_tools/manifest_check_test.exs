@@ -121,7 +121,11 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert [%{"name" => "web", "kind" => "frontend", "platform" => "web", "app" => app, "ui" => %{"adapter" => nil}}] = derived["products"]
     assert [%{"id" => "web", "kind" => "client", "platforms" => ["web"], "paths" => ["apps/web"]}] = derived["parts"]
     assert %{"prepare" => [%{"run" => "pnpm db:migrate"}], "start" => %{"run" => "pnpm dev"}, "ready" => "http://127.0.0.1:3000/health", "services" => ["postgres"]} = app
-    assert app["builds"] == [%{"name" => "preview", "run" => "pnpm build", "artifact" => "apps/web/.next"}]
+
+    assert app["builds"] == [
+             %{"name" => "preview", "run" => "pnpm build", "artifact" => "apps/web/.next", "store" => %{"artifact" => "apps/web/.next"}}
+           ]
+
     refute Map.has_key?(app, "needs")
     assert [%{"id" => "web-e2e", "covers" => ["web"], "tool" => "playwright", "run" => "pnpm e2e", "needs" => []}] = derived["scenarios"]
     assert derived["connections"] == []
