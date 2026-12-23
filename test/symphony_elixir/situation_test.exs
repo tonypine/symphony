@@ -164,10 +164,12 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     # One case per pair: the kind listed first wins, whichever was arranged last.
-    # A live run reads as working over a wait on a ticket (its own test, below).
+    # A live run reads as working over a wait on a ticket, and an ended ticket as ended over what the dispatch pass
+    # said of it (each its own test).
     for {first, index} <- Enum.with_index(Situation.kinds()),
         second <- Enum.drop(Situation.kinds(), index + 1),
-        {first, second} != {"blocked_by_ticket", "working"} do
+        {first, second} != {"blocked_by_ticket", "working"},
+        not (first in ["waiting_for_provider", "waiting_for_slot"] and second in ["done", "cancelled"]) do
       test "#{first} goes before #{second}" do
         :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
         low = arrange(unquote(second))
@@ -282,6 +284,20 @@ defmodule SymphonyElixir.SituationTest do
 
       assert Situation.headline(todo, live()) == headline_of_read(todo, live())
       assert Situation.headline(nil, live()) == headline_of_read(nil, live())
+    end
+  end
+
+  test "what a dispatch pass said of a ticket before it ended never reads over its end" do
+    paused = %{since: @at, reason: "Dispatch is paused by the operator", rule: :symphony_pause}
+    provider = %{since: @at, reason: "you paused OpenRouter", rule: :provider_pause, provider: "openrouter"}
+    pause = %{reason: "fixing", paused_at: @at}
+    slot = %{@id => %{since: @at, reason: "work slots full"}}
+
+    for skip <- [paused, provider], {phase, kind} <- [{"Done", "done"}, {"Canceled", "cancelled"}] do
+      facts = live(%{skipped: %{@id => skip}, slot_waiting: slot, symphony_pause: pause})
+      assert %{kind: ^kind} = compute(record(%{phase: phase}), [], facts)
+      assert %{kind: waiting} = compute(record(), [], facts)
+      assert waiting in ["paused_by_rule", "waiting_for_provider"]
     end
   end
 

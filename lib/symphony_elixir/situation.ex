@@ -461,22 +461,26 @@ defmodule SymphonyElixir.Situation do
 
   defp context(record, events, live, tickets) do
     issue_id = record.issue_id
+    phase = normalized(record.phase)
     running = Map.get(live.running, issue_id)
-    gate_skip = live.skipped |> Map.get(issue_id) |> gate_skip(running)
+    # What the last dispatch pass said of a ticket that has ended since was said before its end: it waits on nothing.
+    waits? = phase != "done" and phase not in Enum.map(live.terminal_states, &normalized/1)
+    skip = if waits?, do: Map.get(live.skipped, issue_id)
+    gate_skip = gate_skip(skip, running)
 
     %{
       record: record,
       events: events,
       live: live,
-      tickets: read_once(tickets, normalized(record.phase), gate_skip),
+      tickets: read_once(tickets, phase, gate_skip),
       reasons: reasons(record),
-      phase: normalized(record.phase),
+      phase: phase,
       running: running,
       retry: live.retrying |> Map.get(issue_id) |> failure_retry(),
       ci_retry: live.retrying |> Map.get(issue_id) |> ci_retry(),
-      slot: Map.get(live.slot_waiting, issue_id),
-      skipped: live.skipped |> Map.get(issue_id) |> rule_skip(running),
-      provider_skip: provider_skip(Map.get(live.skipped, issue_id)) || sign_in_retry(Map.get(live.retrying, issue_id)),
+      slot: if(waits?, do: Map.get(live.slot_waiting, issue_id)),
+      skipped: rule_skip(skip, running),
+      provider_skip: provider_skip(skip) || sign_in_retry(Map.get(live.retrying, issue_id)),
       gate_skip: gate_skip,
       facts: facts(record)
     }

@@ -1048,6 +1048,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp make_free_move(issue, to_state, note, settings, opts) do
     with :ok <- free_move_in_linear(issue, to_state) do
       release_loop(issue)
+      if mover(opts) == @director, do: release_moved_stop(issue)
       stopped? = stops_run?(to_state, settings) and stop_run(issue, opts)
 
       TicketSignals.record_event(issue.repo_key, issue.id, "ticket.moved", %{from: issue.state, to: to_state, note: note, run_stopped: stopped?}, actor: mover(opts))
@@ -1106,6 +1107,9 @@ defmodule SymphonyElixir.DirectorMoves do
     # An answer the Conductor was reading for a run on a host goes down to it now.
     RunQuestions.release(ticket)
   end
+
+  # A person who moves a stopped ticket has it go on from there.
+  defp release_moved_stop(issue), do: issue |> clear_stop() |> log_failed("Moved #{issue.identifier} but couldn't clear its stop")
 
   # A move releases a loop's reasons, and the wait on the Conductor reading an answer: the move is
   # what the answer asked for.
@@ -1492,6 +1496,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp decision_move(issue, directed, comment, undo, opts) do
     case DecisionMove.perform(issue.repo_key, issue.id, directed, issue_identifier: issue.identifier) do
       {:ok, to_state} ->
+        release_moved_stop(issue)
         record_move_signal(issue, :decide, to_state)
         finish(:decide, issue, to_state, comment, opts, undo)
 

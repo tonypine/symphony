@@ -656,22 +656,22 @@ defmodule SymphonyElixir.PausesTest do
 
     test "stopped/1 lists each stopped ticket of every repo, with when it stopped and when its phase was written" do
       phase_at = ~U[2026-10-20 08:00:00Z]
-      record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "MT-1", phase: "Todo", phase_at: phase_at}
+      record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "MT-1", phase: "Todo", phase_at: phase_at, phase_owner: :external}
       :ok = RunStore.put_ticket_state(record)
       :ok = Pauses.stop(@ticket, @stopped_at)
       {:ok, _pause} = Pauses.set({:ticket, @repo_key, "issue-waiting"}, @dependency)
       :ok = Pauses.stop({:ticket, "repo-b", "issue-b"}, @stopped_at)
 
       assert [
-               %{issue_id: "issue-b", repo_key: "repo-b", identifier: nil, stopped_at: @stopped_at, phase_at: nil},
-               %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", stopped_at: @stopped_at, phase_at: ^phase_at}
+               %{issue_id: "issue-b", repo_key: "repo-b", identifier: nil, stopped_at: @stopped_at, phase_at: nil, phase_owner: :external},
+               %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", stopped_at: @stopped_at, phase_at: ^phase_at, phase_owner: :external}
              ] = Enum.sort_by(Pauses.stopped(), & &1.repo_key, :desc)
 
       assert Pauses.stopped(FailingStore) == []
     end
 
     test "confirm_stop/3 clears a ticket gone, out of the workflow, or moved on the board since" do
-      stop = %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", stopped_at: @stopped_at, phase_at: nil}
+      stop = %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", stopped_at: @stopped_at, phase_at: nil, phase_owner: :external}
       issue = %SymphonyElixir.Linear.Issue{id: @issue_id, state: "Todo"}
 
       assert Pauses.confirm_stop(stop, nil, false) == :clear
@@ -683,6 +683,9 @@ defmodule SymphonyElixir.PausesTest do
       assert Pauses.confirm_stop(%{stop | stopped_at: nil, phase_at: @stopped_at}, issue, true) == :keep
 
       assert Pauses.confirm_stop(%{stop | phase_at: DateTime.add(@stopped_at, 1)}, %{issue | state: "In Progress"}, true) == :clear
+      # Symphony's own phase, such as the one a merge or a red CI gives the ticket, is no person's move.
+      assert Pauses.confirm_stop(%{stop | phase_at: DateTime.add(@stopped_at, 1), phase_owner: :symphony}, %{issue | state: "In Progress"}, true) == :keep
+      assert Pauses.confirm_stop(%{stop | phase_owner: :symphony}, %{issue | state: "Done"}, false) == :clear
     end
   end
 
