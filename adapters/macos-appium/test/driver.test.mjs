@@ -229,15 +229,23 @@ async function appWithQaRoot(qa_root) {
 test("an app that reads its requests from a file is asked through it, and what it answers is the call's answer", async () => {
   const { driver, world, root } = await appWithQaRoot({ open_request: "open.json" });
   const file = join(root, "open.json");
-  const opening = (answer) => {
-    const opened = driver.open({ request: { page: "tickets", ticket: "TP-1" } });
-    const answering = setInterval(async () => {
-      const request = await readFile(file, "utf8").then(JSON.parse, () => null);
-      if (!request) return;
-      await writeFile(`${file}.answer`, JSON.stringify(answer(request)));
-      await rename(`${file}.answer`, `${file}.shown`);
-    }, 20);
-    return opened.finally(() => clearInterval(answering));
+  // The app answers one look at a time: two at once would both move the same answer.
+  const opening = async (answer) => {
+    let open = true;
+    const answering = (async () => {
+      for (; open; await new Promise((resolve) => setTimeout(resolve, 20))) {
+        const request = await readFile(file, "utf8").then(JSON.parse, () => null);
+        if (!request) continue;
+        await writeFile(`${file}.answer`, JSON.stringify(answer(request)));
+        await rename(`${file}.answer`, `${file}.shown`);
+      }
+    })();
+    try {
+      return await driver.open({ request: { page: "tickets", ticket: "TP-1" } });
+    } finally {
+      open = false;
+      await answering;
+    }
   };
 
   assert.deepEqual(await opening(({ id }) => ({ id, shown: true })), {}, "the earlier start's answer is not this request's");
