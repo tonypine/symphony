@@ -295,7 +295,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         turn_options[:on_message].(%{event: :session_started, session_id: "session-2"})
         session_file = Transcript.session_path(:claude, session.workspace, "session-2")
         File.mkdir_p!(Path.dirname(session_file))
-        File.write!(session_file, "{}\n")
+        File.write!(session_file, ~s({"type":"user"}\n))
         File.write!(Path.join(session.workspace, "README.md"), "changed\n")
         commit!(session.workspace, "change")
         record_step(session, "code", %{outcome: "passed"})
@@ -325,7 +325,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     on_exit(fn -> Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
     session_file = Transcript.session_path(:claude, context.workspace, "session-0")
     File.mkdir_p!(Path.dirname(session_file))
-    File.write!(session_file, "{}\n")
+    File.write!(session_file, ~s({"type":"user"}\n))
 
     spec = %{context.spec | "kind" => "save_work", "steps" => [], "manifest" => %{}}
     spec = spec |> Map.put("subject", %{"type" => "ticket", "issue_id" => "issue-1"}) |> Map.put("session", %{"resume_id" => "session-0"})
@@ -335,7 +335,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert_receive {:saved_piece, "changes.patch", _sha256, patch}
     assert patch =~ "+unsaved"
-    assert_receive {:saved_piece, "session.jsonl", _sha256, "{}\n"}
+    assert_receive {:saved_piece, "session.jsonl", _sha256, ~s({"type":"user"}\n)}
     journal = ReportBuffer.journal(context.names.buffer)
     assert [%{"type" => "work.saved", "payload" => %{"session_id" => "session-0"}}, %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}}] = journal
   end
@@ -2659,6 +2659,52 @@ defmodule SymphonyElixir.Runner.WalkTest do
     defp executable!(path, contents) do
       File.write!(path, contents)
       File.chmod!(path, 0o755)
+    end
+  end
+
+  describe "a session saved on another host that Claude Code cannot resume (SY-132)" do
+    @not_found %{session_id: "session-0", message: "No conversation found with session ID: session-0"}
+
+    test "the turn runs again in a new session on the same workspace, the ticket is told why, and the run goes on to its steps", context do
+      spec = Map.put(context.spec, "session", %{"resume_id" => "session-0"})
+
+      script = fn
+        "code", _prompt, session, turn_options ->
+          if turn_options[:resume_session_id] == "session-0",
+            do: {:error, {:resume_not_found, @not_found}},
+            else: record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+      assert_received {:turn, "code", "session-0", resumed_prompt}
+      assert_received {:turn, "code", nil, new_session_prompt}
+      assert new_session_prompt == resumed_prompt
+      assert_received {:turn, "handoff", nil, _prompt}
+
+      assert [text] = for(%{"type" => "agent.event", "payload" => %{"kind" => "session_not_resumed", "text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text)
+      assert text == "Started a new session: saved session session-0 could not be resumed (No conversation found with session ID: session-0)."
+    end
+
+    test "a turn that fails for any other reason, or with no session to resume, is not run again in a new session", context do
+      cases = [
+        {"session-0", {:exit_status, 1, %{stderr: "boom"}}},
+        {"session-0", {:turn_failed, "boom"}},
+        {nil, {:resume_not_found, @not_found}}
+      ]
+
+      for {resume_id, failure} <- cases do
+        spec = Map.put(context.spec, "session", %{"resume_id" => resume_id})
+        script = fn "code", _prompt, _session, _turn_options -> {:error, failure} end
+
+        refute run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+        assert_received {:turn, "code", ^resume_id, _prompt}
+        refute_received {:turn, "code", _any, _prompt}
+      end
+
+      refute Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"payload" => %{"kind" => "session_not_resumed"}}, &1))
     end
   end
 

@@ -336,6 +336,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("agent.event", %{run_id: "run-1", kind: "test_commands_not_wrapped", text: "no space"}) == %{title: "The agent's shell refuses no test command", detail: "no space"}
   end
 
+  test "a run that started a new session because its saved one could not be resumed says so, naming the session and why" do
+    text = "Started a new session: saved session s-0 could not be resumed (No conversation found with session ID: s-0)."
+    assert render("agent.event", %{run_id: "run-1", kind: "session_not_resumed", text: text}) == %{title: "Started a new session", detail: text}
+  end
+
   test "a host's desktop nothing holds any more reads as free" do
     assert %{title: "Host desktop free again"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1"})
     assert %{title: "Host desktop in use", detail: "SY-61 QA"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1", turn: "SY-61 QA"})

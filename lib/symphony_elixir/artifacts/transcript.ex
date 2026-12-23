@@ -4,7 +4,8 @@ defmodule SymphonyElixir.Artifacts.Transcript do
 
   Claude Code writes a session's transcript to
   `~/.claude/projects/<the session's working directory>/<session id>.jsonl`, the folder named after
-  the working directory with every character other than a letter or a digit as `-`. That folder is
+  the working directory with every character other than a letter or a digit as `-` (a long one cut,
+  with a hash of the path: `session_path/3`). That folder is
   one of Symphony's sensitive paths (`SymphonyElixir.SensitivePath`), so a transcript is only ever
   a `.jsonl` file under it (`root/1`), and an ingest names it as its only root. Codex keeps no
   transcript Symphony reads.
@@ -83,7 +84,31 @@ defmodule SymphonyElixir.Artifacts.Transcript do
 
   defp derived(_cwd, _session_id), do: :none
 
-  defp project_folder(cwd), do: String.replace(cwd, ~r/[^A-Za-z0-9]/, "-")
+  # Claude Code's own rule, read from where it writes (SY-132): each UTF-16 unit other than a letter
+  # or a digit becomes `-`, and a name past 200 units is cut there and ends in `-` and a hash of the
+  # path (`31 * h + unit`, as a signed 32-bit integer, its absolute value in base 36).
+  @project_folder_max 200
+
+  defp project_folder(cwd) do
+    units = for <<unit::16 <- :unicode.characters_to_binary(cwd, :utf8, :utf16)>>, do: unit
+    name = units |> Enum.map(&if(alphanumeric?(&1), do: &1, else: ?-)) |> List.to_string()
+
+    if length(units) <= @project_folder_max,
+      do: name,
+      else: String.slice(name, 0, @project_folder_max) <> "-" <> path_hash(units)
+  end
+
+  defp alphanumeric?(unit), do: unit in ?a..?z or unit in ?A..?Z or unit in ?0..?9
+
+  defp path_hash(units) do
+    hash = Enum.reduce(units, 0, fn unit, hash -> signed_32(hash * 31 + unit) end)
+    hash |> abs() |> Integer.to_string(36) |> String.downcase()
+  end
+
+  defp signed_32(value) do
+    <<signed::signed-32>> = <<value::32>>
+    signed
+  end
 
   defp transcript_file?(path), do: Path.extname(path) == ".jsonl"
 end
