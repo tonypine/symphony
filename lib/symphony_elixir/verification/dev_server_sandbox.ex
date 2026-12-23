@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
     * reads of the credential and config stores the agent can't read either
       (`SymphonyElixir.AgentSandboxConfig.deny_read_paths/0`, such as `~/.ssh` and `~/.aws`),
       of the Codex files a Codex agent can't read (`~/.codex/auth.json`, `~/.codex/config.toml`)
-      and of every per-run `CODEX_HOME`;
+      and of every per-run `CODEX_HOME`. The list holds every other disk (`/Volumes`); when this
+      Mac keeps mise's tools on one (`MISE_DATA_DIR`), that folder alone is readable there;
     * writes anywhere but the checkout, the dev server's own temp folder, the agent cache
       folder, the item replacement folder and the `/dev` sinks, and, inside the checkout, the
       paths the agent may not write either (`.git`, `WORKFLOW.md`, its skills, the files their
@@ -57,6 +58,7 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
   @dev_write_paths ~w(/dev/null /dev/zero /dev/tty /dev/stdout /dev/stderr /dev/dtracehelper /dev/autofs_nowait)
   @dev_write_subpaths ~w(/dev/fd)
   @dns_socket "/private/var/run/mDNSResponder"
+  @other_disks "/Volumes"
   # What SRT's `allowLocalBinding` (Symphony's agent sandbox setting) adds to the agent's profile,
   # for the build profile: a TCP listener on loopback, and connections to it.
   @loopback_listener_rules [
@@ -155,7 +157,7 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
   listener on this Mac. Options: `:os_type` (default `:os.type()`); on macOS
   `:executable` (default `/usr/bin/sandbox-exec`), `:getconf` (for the item replacement folder)
   and `:check_confinement` (default `true`; the tests' stand-in for `sandbox-exec`, which drops
-  the profile, turns it off); on Linux `:bwrap` and `:socat` (default: found on `PATH`), and the
+  the profile, turns it off) and `:mise_data_dir` (see `profile/4`); on Linux `:bwrap` and `:socat` (default: found on `PATH`), and the
   dev server's `:port` and the egress proxy's `:proxy_port`, which the bridges carry.
   """
   @spec command(String.t(), Path.t(), Path.t(), keyword()) :: {:ok, [String.t()], [Path.t()]} | {:error, term()}
@@ -299,7 +301,14 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
   defp sandboxed_command(start_cmd, workspace, tmp_dir, executable, opts) do
     build? = Keyword.get(opts, :build?, false)
     write_paths = [workspace, tmp_dir] ++ AgentCaches.write_paths() ++ item_replacement_paths(opts)
-    profile_opts = [socket_dir: tmp_dir, socket_dirs: Keyword.get(opts, :socket_dirs, []), loopback_listeners: build?]
+
+    profile_opts = [
+      socket_dir: tmp_dir,
+      socket_dirs: Keyword.get(opts, :socket_dirs, []),
+      loopback_listeners: build?,
+      mise_data_dir: Keyword.get(opts, :mise_data_dir)
+    ]
+
     profile = profile(workspace, write_paths, protected_paths(workspace), profile_opts)
 
     # The build profile allows loopback listeners by design, so there is no refusal to probe.
@@ -377,8 +386,9 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
   allowlist of mach services, no way to have launchd start a process outside it, and no process
   info on or signals to a process outside it. Options: `:socket_dir` (required), `:socket_dirs`
   (more folders whose unix sockets it may use, such as the one of Symphony's tools), `:home`
-  (default `System.user_home!()`) and `:loopback_listeners` (default `false`; the build profile
-  of `build_command/4` sets it to allow TCP listeners on loopback, as the agent's profile does).
+  (default `System.user_home!()`), `:loopback_listeners` (default `false`; the build profile
+  of `build_command/4` sets it to allow TCP listeners on loopback, as the agent's profile does)
+  and `:mise_data_dir` (mise's folder, readable when it is on another disk; default: none).
   """
   @spec profile(Path.t(), [Path.t()], [String.t()], keyword()) :: String.t()
   def profile(workspace, write_paths, protected_paths, opts) do
@@ -402,7 +412,8 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
     [
       "(version 1)",
       "(allow default)",
-      rule("deny file-read*", Enum.map(deny_read, &subpath/1) ++ [prefix(codex_homes_prefix())]),
+      deny_read_rule(deny_read),
+      mise_read_rules(Keyword.get(opts, :mise_data_dir), deny_read),
       "(deny file-write*)",
       rule("allow file-write*", Enum.map(writable ++ @dev_write_subpaths, &subpath/1) ++ Enum.map(@dev_write_paths, &literal/1)),
       rule("deny file-write*", Enum.map(protected, &subpath/1)),
@@ -514,6 +525,31 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
   defp sh_command(argv), do: Enum.map_join(argv, " ", &sh_quote/1)
 
   defp sh_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
+
+  defp deny_read_rule(paths), do: rule("deny file-read*", Enum.map(paths, &subpath/1) ++ [prefix(codex_homes_prefix())])
+
+  # The last rule that matches wins: mise's folder on another disk is read again, with the names
+  # of the folders above it, which finding its real path asks for, and then the credential paths
+  # are denied once more, so none is opened by where the folder is.
+  defp mise_read_rules(nil, _deny_read), do: []
+
+  defp mise_read_rules(mise_data_dir, deny_read) do
+    mise_data_dir = real_path(mise_data_dir)
+
+    if String.starts_with?(mise_data_dir, @other_disks <> "/") do
+      [
+        rule("allow file-read-metadata", mise_data_dir |> folders_above() |> Enum.map(&literal/1)),
+        rule("allow file-read*", [subpath(mise_data_dir)]),
+        deny_read_rule(List.delete(deny_read, @other_disks))
+      ]
+    else
+      []
+    end
+  end
+
+  defp folders_above(path) do
+    path |> Path.dirname() |> Stream.iterate(&Path.dirname/1) |> Enum.take_while(&(&1 != "/"))
+  end
 
   defp rule(action, filters), do: "(#{action}\n  " <> Enum.join(filters, "\n  ") <> ")"
 

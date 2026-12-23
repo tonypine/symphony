@@ -46,6 +46,39 @@ defmodule SymphonyElixir.TestSupportTest do
     end
   end
 
+  describe "stop_verification_port_pool/0" do
+    # SY-98: stopped directly, the app's own pool was restarted, and two tests' worth of restarts
+    # stopped the app's supervisor, the TaskSupervisor with it, under a later test.
+    test "stops the app's own pool through its supervisor, so it is not restarted and counts no restart" do
+      alias SymphonyElixir.Verification.PortPool
+
+      supervisor = Process.whereis(SymphonyElixir.Supervisor)
+
+      on_exit(fn ->
+        with app when is_pid(app) <- Process.whereis(SymphonyElixir.Supervisor) do
+          Supervisor.terminate_child(app, PortPool)
+          Supervisor.delete_child(app, PortPool)
+        end
+      end)
+
+      for _stop <- 1..4 do
+        {:ok, pid} =
+          case Supervisor.start_child(supervisor, PortPool) do
+            {:error, :already_present} -> Supervisor.restart_child(supervisor, PortPool)
+            started -> started
+          end
+
+        ref = Process.monitor(pid)
+        assert :ok = stop_verification_port_pool()
+        assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+        children = Supervisor.which_children(supervisor)
+        assert {PortPool, :undefined, :worker, _modules} = List.keyfind(children, PortPool, 0)
+      end
+
+      assert Process.whereis(SymphonyElixir.Supervisor) == supervisor
+    end
+  end
+
   describe "stop_leftover_work/0" do
     test "stops a task left under the shared task supervisor" do
       {:ok, pid} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn -> Process.sleep(:infinity) end)

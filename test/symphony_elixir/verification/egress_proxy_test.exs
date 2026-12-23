@@ -121,6 +121,17 @@ defmodule SymphonyElixir.Verification.EgressProxyTest do
     assert {:error, :emfile} = EgressProxy.start_link(allowed_domains: [], listen: listen)
   end
 
+  test "keeps a burst of connections waiting until it can accept them" do
+    accept = fn _listen -> Process.sleep(:infinity) end
+    {:ok, pid} = EgressProxy.start_link(allowed_domains: [], accept: accept)
+
+    for _connection <- 1..64 do
+      assert {:ok, _client} = :gen_tcp.connect({127, 0, 0, 1}, EgressProxy.port(pid), [:binary, active: false], 1_000)
+    end
+
+    EgressProxy.stop(pid)
+  end
+
   test "goes down when it can't accept a connection" do
     Process.flag(:trap_exit, true)
     test = self()

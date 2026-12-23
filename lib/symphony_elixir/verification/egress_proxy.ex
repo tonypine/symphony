@@ -13,6 +13,9 @@ defmodule SymphonyElixir.Verification.EgressProxy do
   use GenServer
   require Logger
 
+  # How many connections may wait to be accepted. Hex opens dozens at once, and past the default of 5
+  # macOS resets them.
+  @backlog 1024
   @head_limit_bytes 16_384
   @head_timeout_ms 10_000
   @connect_timeout_ms 10_000
@@ -55,7 +58,7 @@ defmodule SymphonyElixir.Verification.EgressProxy do
     listen = Keyword.get(opts, :listen, &:gen_tcp.listen/2)
 
     # A listen error (`emfile`) fails the start, so the dev server that owns the proxy can clean up.
-    case listen.(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true]) do
+    case listen.(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true, backlog: @backlog]) do
       {:ok, socket} ->
         {:ok, port} = :inet.port(socket)
         {:ok, clients} = Task.Supervisor.start_link()
