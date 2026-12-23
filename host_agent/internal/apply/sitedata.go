@@ -21,6 +21,9 @@ const (
 	// connectionsWithin is how long the connections opened before a change of a database's writes have to come to rest
 	// by themselves; one that is still busy then is ended.
 	connectionsWithin = 5 * time.Second
+	// restingFor is how long a connection has asked nothing when it is at rest: one just opened, or between two
+	// questions of the same visit, is about to ask. Halfway through connectionsWithin, a moment between two is enough.
+	restingFor = "1 second"
 	// refusingWrites is how many replicas Redis asks for before it takes a write: more than it can have. One that
 	// is being copied counts as a replica for a moment.
 	refusingWrites = "1000000"
@@ -136,7 +139,12 @@ func (a Applier) allowWrites(ctx context.Context, service, container string) err
 				return err
 			}
 		}
-		return a.setRole(ctx, container, "ALTER ROLE app RESET default_transaction_read_only", "symphony: writable")
+		if err := a.setRole(ctx, container, "ALTER ROLE app RESET default_transaction_read_only", "symphony: writable"); err != nil {
+			return err
+		}
+		// Every connection of before is gone, those of the account that only read with them.
+		_, err := a.sql(ctx, container, postgresService, "DROP ROLE IF EXISTS "+readerRole)
+		return err
 	case redisService:
 		if output, err := a.Run(ctx, "", "exec", container, "rm", "-f", redisCopyMark); err != nil {
 			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
@@ -153,6 +161,9 @@ const (
 	// switchRole carries the change out, since no session renames its own role. It has no password, so only the
 	// container's own socket lets it in, and it is dropped once the site has its account back.
 	switchRole = "symphony_switch"
+	// readerRole is the account that only read, from when the site has its own back until the connections opened with it
+	// are gone: a role that is dropped fails what they are asking.
+	readerRole = "symphony_reader"
 )
 
 // takeAccount puts an account that reads everything and may write nothing in the place of the site's, under its name and
@@ -166,8 +177,9 @@ ALTER ROLE app SET default_transaction_read_only = on;
 COMMENT ON ROLE app IS '` + readOnlyDone + `';
 END $$`
 
-// giveAccountBack is takeAccount undone, in one transaction.
-const giveAccountBack = "DROP ROLE app; ALTER ROLE " + ownerRole + " RENAME TO app"
+// giveAccountBack gives the site's own account its name again, in one transaction. The one that only read stays, as
+// readerRole; one an earlier move left goes.
+const giveAccountBack = "DROP ROLE IF EXISTS " + readerRole + "; ALTER ROLE app RENAME TO " + readerRole + "; ALTER ROLE " + ownerRole + " RENAME TO app"
 
 // enforceReadOnly has a read-only Postgres refuse every write of the site's account, whatever it asks for. A Redis
 // refuses them by refuseWrites already: only a change of its configuration, or a restart until the next pass, lets one by.
@@ -195,7 +207,8 @@ func (a Applier) enforceReadOnly(ctx context.Context, service, container string)
 	return err
 }
 
-// restoreAccount gives the site its own account back, when enforceReadOnly took it.
+// restoreAccount gives the site its own account back, when enforceReadOnly took it. What reads meanwhile goes on
+// reading: its connections are ended with the others opened before the change (renewConnections).
 func (a Applier) restoreAccount(ctx context.Context, container string) error {
 	roles, err := a.switchRoles(ctx, container)
 	if err != nil || len(roles) == 0 {
@@ -203,11 +216,6 @@ func (a Applier) restoreAccount(ctx context.Context, container string) error {
 	}
 	if slices.Contains(roles, ownerRole) {
 		if _, err := a.sqlAs(ctx, switchRole, container, postgresService, giveAccountBack); err != nil {
-			return err
-		}
-		// The sessions of the account that went, which no role has any more.
-		if _, err := a.sqlAs(ctx, switchRole, container, postgresService,
-			"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE backend_type = 'client backend' AND usename IS NULL"); err != nil {
 			return err
 		}
 	}
@@ -256,8 +264,11 @@ func (a Applier) renewConnections(ctx context.Context, container, before string)
 	began := time.Now()
 	for {
 		ended := " AND state = 'idle'"
-		if time.Since(began) > connectionsWithin {
+		switch waited := time.Since(began); {
+		case waited > connectionsWithin:
 			ended = ""
+		case waited < connectionsWithin/2:
+			ended += " AND state_change < clock_timestamp() - interval '" + restingFor + "'"
 		}
 		if _, err := a.sql(ctx, container, postgresService, "SELECT count(pg_terminate_backend(pid)) FROM "+old+ended); err != nil {
 			return err
