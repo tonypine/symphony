@@ -7,7 +7,7 @@ defmodule Mix.Tasks.UiPlaces.CheckTest do
   alias SymphonyElixir.UiDriver.FakeAdapter
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
-  @environment ~w(UI_ADAPTER UI_ADAPTER_DIRECTORY UI_ADAPTER_FIXTURE UI_PRODUCT UI_SKIPPED_TOOLS UI_PLACES)
+  @environment ~w(UI_ADAPTER UI_ADAPTER_DIRECTORY UI_ADAPTER_FIXTURE UI_PRODUCT UI_SKIPPED_TOOLS UI_PLACES UI_BUILT)
 
   setup do
     root = Path.join(System.tmp_dir!(), "ui-places-check-#{System.unique_integer([:positive])}")
@@ -69,7 +69,11 @@ defmodule Mix.Tasks.UiPlaces.CheckTest do
 
     Check.run(["web-fake", "--product", "fixture", "--places", "home,other", "--adapters-directory", adapters])
     assert_receive {:ran, _arguments}
-    assert System.get_env("UI_PLACES") == "home,other"
+    assert {System.get_env("UI_PLACES"), System.get_env("UI_BUILT")} == {"home,other", "false"}
+
+    Check.run(["web-fake", "--product", "fixture", "--built", "--adapters-directory", adapters])
+    assert_receive {:ran, _arguments}
+    assert System.get_env("UI_BUILT") == "true"
     assert capture_io(fn -> Check.run(["web-fake", "--product", "fixture", "--list"]) end) =~ ~s(places=["all"])
   end
 

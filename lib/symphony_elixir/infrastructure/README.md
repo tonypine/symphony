@@ -388,7 +388,8 @@ before it starts, the agent puts another Postgres account in the place of the si
 reads everything and has no right to write; the site's own, the server's first superuser, which Postgres lets no one
 demote, is `symphony_owner` meanwhile. `BEGIN READ WRITE`, a changed setting or a migration is refused by the server.
 `writable` gives the account back first; each change is one transaction, so an agent that stops between two goes on from
-the roles it finds. Temporary tables still work. Redis refuses every write by its own setting; what is left is an app
+the roles it finds. The account that only read stays as `symphony_reader` until the connections opened with it have come
+to rest and are ended, so a visitor whose page is being read then still gets it. Temporary tables still work. Redis refuses every write by its own setting; what is left is an app
 that changes Redis's configuration itself, and a Redis that restarts in those minutes, until the agent's next pass.
 
 What a failed move copied is stopped on the new host (`new_copy: stopping`): once the failed version is gone from it,

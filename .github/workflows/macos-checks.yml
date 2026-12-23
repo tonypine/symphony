@@ -392,7 +392,7 @@ jobs:
           time make -C macos qa-app PREBUILT_EXECUTABLE="$executable"
 
       # Each place opened from another one and proved on the screen, as a QA walk step's app is put on it. It names each
-      # that failed and why.
+      # that failed and why. The app is the step's above (--built), so the desktop is held for the places alone.
       - name: Open the app's places
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && steps.places-pieces.outcome == 'success' }}
         shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 20 --env TMPDIR --env PLACES --env CLEAN --env SYMPHONY_CI_REF -- bash -e {0}
@@ -402,7 +402,7 @@ jobs:
           PLACES: ${{ steps.places.outputs.places }}
         run: |
           [ "$PLACES" = all ] && set -- || set -- --places "$PLACES"
-          mix ui_places.check macos-appium --product mac-app --adapters-directory "$RUNNER_TEMP/adapters" "$@"
+          mix ui_places.check macos-appium --product mac-app --built --adapters-directory "$RUNNER_TEMP/adapters" "$@"
 
       # What a failed or cancelled check left of the adapter's (one killed before its stop). Before the evidence upload,
       # which keeps the records it is read from. The app's own server is stopped by the next start.
