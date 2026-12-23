@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Runner.AppEnvironmentTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.FreePort
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner.AppEnvironment
@@ -242,7 +243,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     end
 
     test "a start that fails stops the server it started: no process of its group is left and the port binds again", context do
-      port = free_port()
+      port = FreePort.pick()
       server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
       broken = product("Broken", %App{prepare: [step("exit 3")]})
 
@@ -254,7 +255,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     end
 
     test "a server whose runner was killed before it could stop it is stopped by the next start, which then binds the port", context do
-      port = free_port()
+      port = FreePort.pick()
       server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
       {holder, keeper} = start_unlinked([server], context.options)
       old = read_pid(context, "server.pid")
@@ -296,7 +297,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     end
 
     test "a group that refuses the kill keeps its record, and the start answers port_held after one more try", context do
-      port = free_port()
+      port = FreePort.pick()
       server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
       {holder, keeper} = start_unlinked([server], context.options)
       old = read_pid(context, "server.pid")
@@ -323,8 +324,8 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     end
 
     test "a second environment's start leaves the first one's server running, and its record", context do
-      first_port = free_port()
-      second_port = free_port()
+      first_port = FreePort.pick()
+      second_port = FreePort.pick()
       first = product("First", %App{start: step(serving(first_port, "first.pid")), foreground: true, ready: "http://127.0.0.1:#{first_port}/"})
       second = product("Second", %App{start: step(serving(second_port, "second.pid")), foreground: true, ready: "http://127.0.0.1:#{second_port}/"})
 
@@ -403,7 +404,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     end
 
     test "a port held by a live start of this runner is never stopped: the start names the product that holds it", context do
-      port = free_port()
+      port = FreePort.pick()
       server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
       assert {:ok, environment} = AppEnvironment.start([server], context.options)
       pid = read_pid(context, "server.pid")
@@ -467,13 +468,6 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
       assert AppEnvironment.records_dir([]) == Application.fetch_env!(:symphony_elixir, :app_environment_records_dir)
       assert AppEnvironment.default_records_dir() == Path.join(System.user_home!(), ".symphony/app-environments")
     end
-  end
-
-  defp free_port do
-    {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
-    {:ok, port} = :inet.port(listener)
-    :gen_tcp.close(listener)
-    port
   end
 
   # The shell's pid is the group's: `exec` makes the server that process.

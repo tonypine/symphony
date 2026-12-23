@@ -3,6 +3,7 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
 
   alias SymphonyElixir.{AgentCaches, AgentSandboxConfig}
   alias SymphonyElixir.Codex.McpConfig
+  alias SymphonyElixir.FreePort
   alias SymphonyElixir.Verification.{DevServerSandbox, EgressProxy}
 
   setup do
@@ -790,7 +791,7 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
       print(connect(b"example.com"))
       """)
 
-      opts = [os_type: {:unix, :linux}, port: free_port(), proxy_port: proxy_port]
+      opts = [os_type: {:unix, :linux}, port: FreePort.pick(), proxy_port: proxy_port]
       assert {:ok, [shell | args], _placeholders} = DevServerSandbox.command("python3 check.py", workspace, tmp_dir, opts)
       assert {output, 0} = System.cmd(shell, args, cd: workspace, stderr_to_stdout: true)
 
@@ -817,13 +818,6 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
 
   defp bwrap(args, script) do
     System.cmd(System.find_executable("bwrap"), args ++ ["/bin/sh", "-c", script], stderr_to_stdout: true)
-  end
-
-  defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
-    {:ok, port} = :inet.port(socket)
-    :gen_tcp.close(socket)
-    port
   end
 
   defp fake_sandbox_exec(root, body) do

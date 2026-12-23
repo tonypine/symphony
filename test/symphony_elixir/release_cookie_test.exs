@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.ReleaseCookieTest do
   use ExUnit.Case, async: false
 
+  alias SymphonyElixir.FreePort
+
   @env_script Path.expand("../../rel/env.sh.eex", __DIR__)
   @distribution_timeout_ms 30_000
 
@@ -153,19 +155,12 @@ defmodule SymphonyElixir.ReleaseCookieTest do
 
   defp dist_args(dist_port), do: ["-start_epmd", "false", "-erl_epmd_port", Integer.to_string(dist_port)]
 
-  defp free_tcp_port do
-    {:ok, socket} = :gen_tcp.listen(0, [])
-    {:ok, port} = :inet.port(socket)
-    :ok = :gen_tcp.close(socket)
-    port
-  end
-
   # The nodes meet on a per-test port instead of the shared epmd, so a cold or
   # slow epmd on a loaded runner can't delay or break the server's startup. The
   # probed port can be taken before the server binds it, so a server that exits
   # with eaddrinuse is started once more on a fresh port.
   defp start_server(erl, server_node, cookie, deadline, retries \\ 1) do
-    dist_port = free_tcp_port()
+    dist_port = FreePort.pick()
 
     port =
       Port.open({:spawn_executable, erl}, [

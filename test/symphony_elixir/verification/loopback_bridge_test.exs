@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Verification.LoopbackBridgeTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.FreePort
   alias SymphonyElixir.Verification.LoopbackBridge
 
   setup do
@@ -8,7 +9,7 @@ defmodule SymphonyElixir.Verification.LoopbackBridgeTest do
     File.mkdir_p!(root)
     on_exit(fn -> File.rm_rf(root) end)
 
-    {:ok, socket: Path.join(root, "serve.sock"), port: free_port()}
+    {:ok, socket: Path.join(root, "serve.sock"), port: FreePort.pick()}
   end
 
   @tag :unix_socket
@@ -91,12 +92,5 @@ defmodule SymphonyElixir.Verification.LoopbackBridgeTest do
 
     assert :ok = LoopbackBridge.stop(pid)
     assert :ok = LoopbackBridge.stop(nil)
-  end
-
-  defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
-    {:ok, port} = :inet.port(socket)
-    :gen_tcp.close(socket)
-    port
   end
 end
