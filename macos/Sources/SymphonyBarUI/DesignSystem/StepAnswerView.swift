@@ -5,8 +5,10 @@ import SymphonyBarCore
 /// review asks for, a verdict in words. No JSON, no wrapper card beyond what `ExpectedAndActual` draws.
 struct StepAnswerView: View {
     var answer = StepAnswer()
-    /// Why the step failed, whole, when the row cuts it short.
+    /// The step's reason, whole, when the row cuts it short: why it failed, or what a finished step says it did.
     var reason: String?
+    /// Whether `reason` is a failure's: only then is it drawn in the problem colour.
+    var failed = true
     /// What its runners reported, raw: the failing tests, the findings.
     var output: String?
 
@@ -19,12 +21,22 @@ struct StepAnswerView: View {
     /// A pane of a check's result is cut at this many lines.
     static let resultLines = 12
 
+    /// Whether a step in this state gives a failure's reason: only a failed one does.
+    static func reasonIsFailure(_ state: RunStep.State) -> Bool { state == .failed }
+
+    /// The reason's colour: the problem colour for a failed step's, and for any other step's the hierarchical secondary
+    /// style the row's one-line reason is drawn in, so the full summary and the one-line summary are the same grey and a
+    /// finished step's long summary does not read as an error.
+    static func reasonColor(failed: Bool) -> Color {
+        failed ? DesignTokens.Status.problem.text : Color.secondary
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
             if let reason {
                 Text(reason)
                     .font(DesignTokens.TypeStyle.body.font)
-                    .foregroundStyle(DesignTokens.Status.problem.text)
+                    .foregroundStyle(Self.reasonColor(failed: failed))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
