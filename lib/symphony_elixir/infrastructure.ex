@@ -453,10 +453,11 @@ defmodule SymphonyElixir.Infrastructure do
   The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
   "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who,
   "Takes no work: " and what to do about it for a Mac's VM that keeps its Mac from making a job VM,
-  "Takes no macOS job: " and why for a Mac that can make no job VM, or nil (`SymphonyElixir.Infrastructure.HostVm.status/1`).
+  "Takes no macOS job: " and why for a Mac that can make no job VM (`SymphonyElixir.Infrastructure.HostVm.status/1`),
+  "Agent update failed: " and until when it takes runs on its old build (`AgentUpdate.status/2`), or nil.
   """
   @spec host_status(record()) :: String.t() | nil
-  def host_status(host) when is_map(host), do: HostVm.status(host)
+  def host_status(host) when is_map(host), do: HostVm.status(host) || AgentUpdate.status(host)
 
   @doc "What machine `machine_id` reads of its host VM with each report: nil before it has one."
   @spec host_vm_summary(String.t()) :: map() | nil
@@ -880,10 +881,17 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Whether placement puts no new run on `host`: a host VM whose size changes or that a person stopped, any host while an
-  update of its agent is in flight.
+  update of its agent is in flight or its agent is behind the build Symphony serves (`AgentUpdate.updating?/2`).
   """
   @spec host_draining?(record()) :: boolean()
   def host_draining?(host) when is_map(host), do: HostVm.draining?(host) or AgentUpdate.updating?(host)
+
+  @doc """
+  Whether `host` takes no new run only for its agent: it is updating, or behind the served build, and nothing else
+  drains it. A run waits for such a host ("Host updating") rather than be refused.
+  """
+  @spec held_for_agent?(record()) :: boolean()
+  def held_for_agent?(host) when is_map(host), do: not HostVm.draining?(host) and AgentUpdate.updating?(host)
 
   @doc """
   After a run on host `host_id` finished (its spec forgotten): a settings change its machine waits

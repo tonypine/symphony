@@ -713,6 +713,17 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A run Symphony placed on a host whose agent runs an older build than the one it serves, while the host waits
+    # out the backoff after a failed or refused update to that build
+    # (`SymphonyElixir.Infrastructure.AgentUpdate.on_old_build/2`): the host, why the update did not take, and when
+    # it is tried again.
+    "run.placed_on_old_agent" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, host_name: :string],
+      optional: [error: {:string, 500}, retry_at: :string] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     # What Symphony decided once a remote run passed (`SymphonyElixir.RemoteRuns.FinishedRun`):
     # `run.awaiting` while the decision waits on GitHub (a pushed head the PR has not picked up, CI
     # running on it), re-decided at GitHub's next event for it and at startup, with what ends it

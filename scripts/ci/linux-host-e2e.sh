@@ -232,6 +232,41 @@ start_agent() {
   systemctl show -p MainPID --value symphony-agent-e2e >"$work/agent.pid"
 }
 
+# Stops the host's agent and serves a second build of it, the same source stamped with another
+# version (so its bytes and SHA-256 differ), from the folder Symphony serves /agent/binary/<arch> from.
+# Prints the version the host reports once it runs it.
+serve_next_agent() {
+  arch="$(dpkg --print-architecture)" version="e2e-next"
+  (cd "$repo/host_agent" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+    -ldflags "-s -w -X main.version=$version" -o "$work/symphony-agent-next" ./cmd/symphony-agent) \
+    >"$work/logs/host-agent-next-build.log" 2>&1 || { log "the second agent build did not build:"; tail -20 "$work/logs/host-agent-next-build.log" >&2; exit 1; }
+  sudo systemctl stop symphony-agent-e2e
+  served="$(echo "$release"/lib/symphony_elixir-*/priv/host_agent)"
+  [ -d "$served" ] || { log "no folder serves the agent builds in $release"; exit 1; }
+  cp "$work/symphony-agent-next" "$served/symphony-agent-linux-$arch.next"
+  mv "$served/symphony-agent-linux-$arch.next" "$served/symphony-agent-linux-$arch"
+  printf '%s' "$version"
+}
+
+# Starts the stopped agent on its old build: it reports it, Symphony sends agent.update, the agent
+# installs the served build and exits (no supervisor restarts the e2e unit), and it is started again
+# on the new build. Fails unless the host then reports `version`, the served build's.
+agent_takes_update() {
+  version="$1"
+  start_agent
+  for _ in $(seq 120); do systemctl is-active --quiet symphony-agent-e2e || break; sleep 1; done
+  ! systemctl is-active --quiet symphony-agent-e2e \
+    || { log "STAGE FAILED: the agent did not take the update"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
+  start_agent
+  for _ in $(seq 120); do
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e --arg v "$version" '[.. | objects | select(.agent_version? == $v)] | length > 0' >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e --arg v "$version" '[.. | objects | select(.agent_version? == $v)] | length > 0' >/dev/null \
+    || { log "STAGE FAILED: the host reports the served agent build"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
+  log "stage passed: the host reports the served agent build"
+}
+
 # A person's command on the host, through the packaged CLI, as they run it.
 host_ssh() { SYMPHONY_CONTROL_URL="$engine" SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" "$release/bin/symphony-app" host ssh "$@"; }
 
@@ -555,10 +590,16 @@ YAML
   vm_shell
   host_contents
 
-  # 5. The ticket, stage by stage.
+  # 5. The ticket, stage by stage. Symphony serves another agent build than the host runs, as right
+  # after an app update: the agent is stopped first, so no update can go before the ticket is filed
+  # (well inside the 180 s after which a silent host takes no run).
+  next_build="$(serve_next_agent)"
   ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
   printf '%s' "$ticket" >"$work/ticket"
   log "filed $ticket"
+  stage "held while the host's agent is behind: Host updating" \
+    '(.[0] | [.. | strings] | any(. == "Host updating")) and ([.. | objects | select(.type? == "run.dispatched")] | length == 0)'
+  agent_takes_update "$next_build"
   stage "dispatched to the host" '[.. | objects | .host_id? // empty] | length > 0'
   stage "setup steps" '[.. | objects | select(.type? == "run.prepared")] | length > 0'
   stage "its question to the Director" '[.. | objects | select(.type? == "question.asked")] | length > 0'

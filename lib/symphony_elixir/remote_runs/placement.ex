@@ -27,6 +27,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   until the run's spec is kept or the dispatch gives up (`Places.release/1`), and the pick and the
   reservation are made under one lock, so dispatches at the same time never take one free place twice.
   A host VM a person stops is stopped under the same lock (`exclusively/1`).
+
+  A host whose agent updates, or runs another build than the one Symphony serves, takes no run
+  (`SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`), nor GitHub job. A run is held for it rather than refused:
+  `{:updating, name}` when no other host takes the run now and such a host would meet it, and when it is the ticket's
+  last host and holds work in its sandbox no save has, as a full last host is waited for.
   """
 
   alias SymphonyElixir.{GitHubRunners, Infrastructure, TicketEvents}
@@ -51,6 +56,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
           | {:missing, [String.t()]}
           | {:refused, String.t(), String.t()}
           | {:stopped, String.t(), String.t()}
+          | {:updating, String.t()}
 
   @typedoc """
   Why hosts that would take a run have no place for it now: every place is held; the host that holds the ticket's
@@ -86,17 +92,23 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   """
   @spec pick(ticket(), host_kind(), keyword()) :: {:ok, String.t()} | {:error, refusal()}
   def pick(%{issue_id: issue_id} = ticket, host_kind, opts \\ []) when host_kind in [:linux, :macos] do
-    hosts = taking_hosts(host_kind, Infrastructure.list_hosts(), opts)
+    all_hosts = Infrastructure.list_hosts()
+    hosts = taking_hosts(host_kind, all_hosts, opts)
     requirements = Keyword.get(opts, :requires, %{})
     capable = Enum.filter(hosts, &(lacking(&1, requirements) == []))
+    updating = host_kind |> updating_hosts(all_hosts, opts) |> Enum.filter(&(lacking(&1, requirements) == []))
     previous = previous_host(issue_id, opts)
 
-    cond do
-      hosts == [] -> {:error, :no_host}
-      capable == [] -> {:error, {:missing, hosts |> Enum.map(&lacking(&1, requirements)) |> Enum.min_by(&length/1)}}
-      host = Enum.find(capable, &(&1.id == previous)) -> go_back(host, ticket)
-      true -> roomiest(capable, issue_id)
-    end
+    picked =
+      cond do
+        host = Enum.find(updating, &(&1.id == previous)) -> {:error, {:updating, host.name}}
+        hosts == [] -> {:error, :no_host}
+        capable == [] -> {:error, {:missing, hosts |> Enum.map(&lacking(&1, requirements)) |> Enum.min_by(&length/1)}}
+        host = Enum.find(capable, &(&1.id == previous)) -> go_back(host, ticket)
+        true -> roomiest(capable, issue_id)
+      end
+
+    or_updating(picked, updating)
   end
 
   @typedoc "One place a run may go: a host kind and the capabilities a host of it needs (`RepoManifest.placement/2`)."
@@ -164,27 +176,51 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     previous = previous_host(issue_id, opts)
     capable = for {host_kind, hosts} <- capable_by_entry, host <- hosts, do: {host_kind, host}
 
+    # The hosts that would meet an entry but take no run while their agent updates: never offered a run, but waited for.
+    updating =
+      for {host_kind, requirements} <- entries,
+          host <- updating_hosts(host_kind, all_hosts, opts),
+          lacking(host, requirements) == [],
+          do: {host_kind, host}
+
     anew = fn capable_by_entry ->
       capable_by_entry
       |> first_with_room(issue_id, unmet_refusal(taking_by_entry, entries))
       |> or_refused(refusing)
       |> or_stopped(stopped_host(all_hosts, entries))
+      |> or_updating(Enum.map(updating, &elem(&1, 1)))
     end
 
-    case Enum.find(capable, fn {_host_kind, host} -> host.id == previous end) do
-      {host_kind, host} ->
-        ticket |> go_back_or_on(host, host_kind) |> or_anew(anew, capable_by_entry, host)
+    case last_host(capable, updating, previous) do
+      {host_kind, host, :taking} ->
+        ticket |> go_back_or_on(host, host_kind, go_back(host, ticket)) |> or_anew(anew, capable_by_entry, host)
+
+      # Its last host updates its agent: the ticket waits for it as for a full one.
+      {host_kind, host, :updating} ->
+        ticket |> go_back_or_on(host, host_kind, {:error, {:updating, host.name}}) |> or_anew(anew, capable_by_entry, host)
 
       nil ->
         anew.(capable_by_entry)
     end
   end
 
+  # The ticket's last host among those that take runs, else among those that update their agent, with which; nil when
+  # neither holds it.
+  defp last_host(capable, updating, previous) do
+    found = fn hosts -> Enum.find(hosts, fn {_host_kind, host} -> host.id == previous end) end
+
+    case {found.(capable), found.(updating)} do
+      {{host_kind, host}, _updating} -> {host_kind, host, :taking}
+      {nil, {host_kind, host}} -> {host_kind, host, :updating}
+      {nil, nil} -> nil
+    end
+  end
+
   # The work in its sandbox there is saved: another VM of the same system goes on from that save, rather than wait for a
   # place or memory here. Work no save has waits for this host, unless the host no longer holds the sandbox: then there
   # is nothing there to wait for, and the ticket is placed like one that has none.
-  defp go_back_or_on(ticket, host, host_kind) do
-    case go_back(host, ticket) do
+  defp go_back_or_on(ticket, host, host_kind, went_back) do
+    case went_back do
       {:ok, host_id} ->
         {:ok, host_id, host_kind}
 
@@ -298,14 +334,23 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
     {open, refusing} = Enum.split_with(hosts, &(github_job_refusal(&1) == nil))
 
+    updating =
+      host_kind
+      |> updating_hosts(Infrastructure.list_hosts(), opts)
+      |> Enum.filter(&(takes_github_jobs?(&1) and runs_on?(&1, architecture)))
+
     case open |> Enum.map(&{&1, Places.free(&1, :github_job, held)}) |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end, fn -> nil end) do
       {host, {free, _reason}} when free > 0 -> {:ok, host.id}
       {host, {0, {:low_memory, free, needed}}} -> {:error, "#{host.name} has #{VmLimits.gigabytes(max(free, 0))} GB of memory free and a job needs #{VmLimits.gigabytes(needed)}."}
       {_host, _full} -> {:error, "Every VM is full."}
-      nil when refusing != [] -> {:error, "#{hd(refusing).name}: #{github_job_refusal(hd(refusing))}"}
-      nil -> {:error, "No Linux VM#{if architecture, do: " on #{architecture}"} takes GitHub jobs."}
+      nil -> no_job_host(updating, refusing, architecture)
     end
   end
+
+  # Why no Linux VM takes the job: one updates its agent, one refuses jobs, or none takes them.
+  defp no_job_host([host | _updating], _refusing, _architecture), do: {:error, "#{host.name} is updating its agent."}
+  defp no_job_host([], [host | _refusing], _architecture), do: {:error, "#{host.name}: #{github_job_refusal(host)}"}
+  defp no_job_host([], [], architecture), do: {:error, "No Linux VM#{if architecture, do: " on #{architecture}"} takes GitHub jobs."}
 
   # The Mac with a free slot for one more job of the repository: one whose job VM is the repository's already, else
   # one in whose job VM no runner of another repository goes on. A Mac holds one job VM at a time
@@ -414,6 +459,12 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end)
   end
 
+  # A host that would take the run but for its agent's update is why a run no other host takes now is held: the run goes
+  # once the host runs the served build.
+  defp or_updating({:error, {:updating, _name}} = waits, _updating), do: waits
+  defp or_updating({:error, _refusal}, [host | _updating]), do: {:error, {:updating, host.name}}
+  defp or_updating(result, _updating), do: result
+
   # It is why a run no other host could take is held: a start of it lets the run go.
   defp or_stopped({:error, unmet}, %{stopped_by: %{"by" => who}} = host) when unmet == :no_host or elem(unmet, 0) == :missing,
     do: {:error, {:stopped, host.name, who}}
@@ -465,6 +516,13 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp taking_hosts(host_kind, all_hosts, opts) do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
     Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1)))
+  end
+
+  # The hosts of `host_kind` that report and take no run only while their agent updates, or is behind the build
+  # Symphony serves (`SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`).
+  defp updating_hosts(host_kind, all_hosts, opts) do
+    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
+    Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and Infrastructure.held_for_agent?(&1)))
   end
 
   @doc "The status of a run held for host capabilities no host has: \"No host with node 22\"."

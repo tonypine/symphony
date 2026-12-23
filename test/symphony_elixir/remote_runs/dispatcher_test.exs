@@ -10,7 +10,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.Ingest
-  alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, GitEndpoint, Placement, Report, RunSpec, RunToken, SavedWork}
+  alias SymphonyElixir.RemoteRuns.{BasePush, Control, Dispatcher, GitEndpoint, Placement, Report}
+  alias SymphonyElixir.RemoteRuns.{RunSpec, RunToken, SavedWork}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource, WorkflowStore}
 
   @issue_id "issue-1"
@@ -1693,6 +1694,76 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     :ok
   end
 
+  describe "a host whose agent is behind the build Symphony serves" do
+    # An app update brings a new agent build, which Symphony serves at once: the run its ticket held waits for the
+    # idle host that still runs the old one to take it, and never starts there on the old one.
+    setup do
+      binaries = Path.join(System.tmp_dir!(), "symphony-agent-builds-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(binaries)
+      on_exit(fn -> File.rm_rf(binaries) end)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(Application.get_env(:symphony_elixir, :host_agent), :binary_dir, binaries))
+      File.write!(Path.join(binaries, "symphony-agent-linux-amd64"), "the old build")
+      old = Base.encode16(:crypto.hash(:sha256, "the old build"), case: :lower)
+
+      # Both hosts run the build served before the update; the full one has taken the new one already.
+      full = host!("linux", 2, 2)
+      idle = host!("linux", 2, 0)
+      {:ok, []} = CommandStream.connect(idle, nil)
+      report_facts!(idle, agent_digest: old, agent_arch: "amd64")
+      refute_received {CommandStream, :command, %{type: "agent.update"}}
+
+      # The app updates: it serves the new build.
+      File.write!(Path.join(binaries, "symphony-agent-linux-amd64"), "the new build, a later one")
+      new = Base.encode16(:crypto.hash(:sha256, "the new build, a later one"), case: :lower)
+      report_facts!(full, slots_used: 2, agent_digest: new, agent_arch: "amd64")
+      name = Enum.find(Infrastructure.list_hosts(), &(&1.id == idle)).name
+      %{idle: idle, name: name, old: old, new: new}
+    end
+
+    test "the run waits, \"Host updating\", until the idle host reports the served build, then goes to it", ctx do
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      # The hold lifted and the ticket goes at once: the idle host takes no run on its old build.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:host_updating, ctx.name}}
+      assert Dispatcher.hold(@ticket) == {:host_updating, ctx.name}
+      assert HostHold.reason(issue, "web") == {"host #{ctx.name} is updating its agent to the build Symphony serves", :host_updating}
+      assert RunStore.get_run_spec("run-1") == nil
+      assert TicketEvents.query(@issue_id, types: ["run.dispatched", "run.finished"]) == []
+
+      # Its next report, on the old build, sends it the update; the run still waits.
+      report_facts!(ctx.idle, agent_digest: ctx.old, agent_arch: "amd64")
+      new = ctx.new
+      assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^new}}
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:host_updating, ctx.name}}
+
+      # Back on the new build, the next dispatch places the run there.
+      report_facts!(ctx.idle, agent_digest: ctx.new, agent_arch: "amd64", agent_started_at: DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), 5)))
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      idle = ctx.idle
+      assert %{host_id: ^idle} = RunStore.get_run_spec("run-1")
+      assert TicketEvents.query(@issue_id, types: ["run.placed_on_old_agent"]) == []
+    end
+
+    test "an update the agent declines leaves the run to its old build, which the host and the ticket say", ctx do
+      report_facts!(ctx.idle, agent_digest: ctx.old, agent_arch: "amd64")
+      assert_receive {CommandStream, :command, %{type: "agent.update", id: id}}
+      {:ok, _command} = Control.decline(ctx.idle, id, "a runner is running in sandbox sy-9")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      idle = ctx.idle
+      name = ctx.name
+      assert %{host_id: ^idle} = RunStore.get_run_spec("run-1")
+
+      assert [%{payload: %{run_id: "run-1", host_id: ^idle, host_name: ^name, error: "a runner is running in sandbox sy-9", retry_at: retry_at}}] =
+               TicketEvents.query(@issue_id, types: ["run.placed_on_old_agent"])
+
+      assert is_binary(retry_at)
+      host = Enum.find(Infrastructure.list_hosts(), &(&1.id == idle))
+      assert Infrastructure.host_status(host) =~ "Agent update failed: a runner is running in sandbox sy-9. Takes runs on its old build until the next try at "
+    end
+  end
+
   defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}, facts \\ []) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
@@ -1720,6 +1791,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     capacity = if available = Keyword.get(facts, :memory_available_mb), do: Map.put(capacity, :memory_available_mb, available), else: capacity
 
     report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: Keyword.get(facts, :agent_started_at)}
+    report = Map.merge(report, facts |> Keyword.take([:agent_digest, :agent_arch]) |> Map.new())
     # What is on the VM besides sandboxes, which its replace reads.
     report = if contents = Keyword.get(facts, :contents), do: Map.put(report, :contents, contents), else: report
     {:ok, _host} = Infrastructure.report_host(host_id, report)

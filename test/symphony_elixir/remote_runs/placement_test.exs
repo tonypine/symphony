@@ -6,8 +6,8 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
 
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.{Infrastructure, RepoManifest, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{Host, Store}
-  alias SymphonyElixir.RemoteRuns.{Placement, Places}
+  alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Store}
+  alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
 
@@ -114,6 +114,149 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       # A save made on another system goes back to no VM of this one.
       saved!(ctx.saved_work_root, "issue-1-save-1", "macos")
       assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+    end
+  end
+
+  describe "a host whose agent is behind the build Symphony serves" do
+    @old_build String.duplicate("a", 64)
+    @moduletag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, binary_dir: tmp_dir, url: "http://symphony.test:4100")
+      File.write!(Path.join(tmp_dir, "symphony-agent-linux-amd64"), "the served build")
+      root = Path.join(tmp_dir, "saved")
+      Application.put_env(:symphony_elixir, :saved_work_root, root)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      served = Base.encode16(:crypto.hash(:sha256, "the served build"), case: :lower)
+      %{served: served, saved_work_root: root, order: [{:linux, %{}}]}
+    end
+
+    test "takes no new run, even with a run going and no update sent yet; another host with room takes it", ctx do
+      behind = host!("behind", "linux", 4, 0)
+      {:ok, []} = CommandStream.connect(behind, nil)
+      # A run going keeps the update from being sent: the host is behind, not updating yet.
+      :ok = RunStore.put_run_spec("run-going", %{run_id: "run-going", host_id: behind})
+      agent!(behind, @old_build, runs: [%{run_id: "run-going", starting: false, runner_gone: false}])
+      refute_received {CommandStream, :command, %{type: "agent.update"}}
+      assert host(behind).agent_update == nil
+      assert AgentUpdate.behind?(host(behind))
+      assert Infrastructure.held_for_agent?(host(behind))
+
+      other = host!("other", "linux", 2, 1)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, other, :linux}
+      assert Placement.pick(@ticket, :linux) == {:ok, other}
+
+      # Alone, it is waited for: never "no host".
+      silent!(other)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:updating, "behind"}}
+      assert Placement.pick(@ticket, :linux) == {:error, {:updating, "behind"}}
+      assert HostHold.describe({:host_updating, "behind"}) == "host behind is updating its agent to the build Symphony serves"
+      # Beside the other holds placement gives, each naming its host.
+      assert HostHold.describe({:start_refused, "behind", "no runner cache"}) == "host behind refuses its runs: no runner cache"
+      assert HostHold.describe({:mac_place_for_github, "mac"}) == "GitHub jobs before it in the queue take mac's next place"
+
+      # The run going there is left as it is: its spec is kept, and nothing is sent to stop or move it.
+      assert %{host_id: ^behind} = RunStore.get_run_spec("run-going")
+      refute_received {CommandStream, :command, _any}
+    end
+
+    test "a host that would take the run, but is full, does not hide one updating", ctx do
+      behind = host!("behind", "linux", 2, 0)
+      :ok = RunStore.put_run_spec("run-going", %{run_id: "run-going", host_id: behind})
+      agent!(behind, @old_build)
+      _full = host!("full", "linux", 2, 2)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:updating, "behind"}}
+    end
+
+    test "on the served build, or reporting no build, it is placed as before", %{served: served} = ctx do
+      same = host!("same", "linux", 4, 0)
+      agent!(same, served)
+      refute AgentUpdate.behind?(host(same))
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, same, :linux}
+
+      # No build reported: as today, whatever Symphony serves.
+      silent!(same)
+      unknown = host!("unknown", "linux", 4, 0)
+      refute AgentUpdate.behind?(host(unknown))
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, unknown, :linux}
+    end
+
+    test "after a refused update it takes runs on its old build until the backoff ends, then waits for the retry", ctx do
+      behind = host!("behind", "linux", 4, 0)
+      {:ok, []} = CommandStream.connect(behind, nil)
+      agent!(behind, @old_build)
+      assert_receive {CommandStream, :command, %{type: "agent.update", id: id}}
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:updating, "behind"}}
+
+      {:ok, _command} = Control.decline(behind, id, "a runner is running in sandbox sy-1")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, behind, :linux}
+      assert %{error: "a runner is running in sandbox sy-1", retry_at: _at} = AgentUpdate.on_old_build(host(behind))
+      assert Infrastructure.host_status(host(behind)) =~ ~r/^Agent update failed: a runner is running in sandbox sy-1\. Takes runs on its old build until the next try at \d\d:\d\d\.$/
+
+      # A run went there in the window; the backoff ends: held again, and the retry goes once that run ended.
+      :ok = RunStore.put_run_spec("run-old", %{run_id: "run-old", host_id: behind})
+      past = DateTime.utc_now() |> DateTime.add(-1) |> DateTime.to_iso8601()
+
+      {:ok, _host, []} =
+        Store.write(fn -> with {:ok, host} <- Store.update(Host, behind, %{agent_update: Map.put(host(behind).agent_update, "retry_at", past)}, DateTime.utc_now()), do: {:ok, host, []} end)
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:updating, "behind"}}
+      assert AgentUpdate.on_old_build(host(behind)) == nil
+      assert Infrastructure.host_status(host(behind)) == nil
+      :ok = AgentUpdate.after_report(behind)
+      refute_received {CommandStream, :command, %{type: "agent.update"}}
+
+      :ok = RunStore.delete_run_spec("run-old")
+      :ok = Infrastructure.after_run_finished(behind)
+      assert_receive {CommandStream, :command, %{type: "agent.update"}}
+    end
+
+    test "a failed update, too, leaves it to runs on its old build for the backoff", ctx do
+      behind = host!("behind", "linux", 4, 0)
+      agent!(behind, @old_build)
+      agent!(behind, @old_build, agent_started_at: DateTime.utc_now() |> DateTime.add(5) |> DateTime.to_iso8601())
+      assert %{error: "The agent started again on its old build."} = AgentUpdate.on_old_build(host(behind))
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, behind, :linux}
+    end
+
+    test "a ticket whose last host is behind waits for it while its sandbox holds unsaved work", ctx do
+      behind = host!("behind", "linux", 4, 0)
+      :ok = RunStore.put_run_spec("run-going", %{run_id: "run-going", host_id: behind})
+      agent!(behind, @old_build, sandboxes: ["web-issue-1"], places_by_runs: true)
+      other = host!("other", "linux", 4, 0)
+      dispatched!(@ticket, "run-0", behind)
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:updating, "behind"}}
+      assert Placement.pick(@ticket, :linux) == {:error, {:updating, "behind"}}
+
+      # Its latest work saved, it goes on from the save on the other host.
+      saved!(ctx.saved_work_root, "run-0", "linux")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, other, :linux}
+    end
+
+    test "a ticket whose last host is behind and no longer lists its sandbox is placed anew", ctx do
+      behind = host!("behind", "linux", 4, 0)
+      :ok = RunStore.put_run_spec("run-going", %{run_id: "run-going", host_id: behind})
+      dispatched!(@ticket, "run-0", behind)
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "run.finished", %{run_id: "run-0", outcome: "passed"}, run_id: "run-0")
+      agent!(behind, @old_build, sandboxes: [], places_by_runs: true)
+      other = host!("other", "linux", 4, 0)
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, other, :linux}
+    end
+
+    test "a Linux VM that takes GitHub jobs takes none while behind", %{served: served} do
+      behind = host!("behind", "linux", 3, 0)
+      limits = %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 0, "heavy_steps" => 1, "place_reserve_mb" => 0, "place_max_mb" => 4096, "free_memory_floor_mb" => 0}
+      {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, behind, %{vm_limits: limits}, DateTime.utc_now()), do: {:ok, host, []}) end)
+      agent!(behind, @old_build, github_runner: %{"ready" => true}, memory_available_mb: 16_000)
+
+      assert Placement.place_github_job(:linux) == {:error, "behind is updating its agent."}
+
+      agent!(behind, served, github_runner: %{"ready" => true}, memory_available_mb: 16_000)
+      assert Placement.place_github_job(:linux) == {:ok, behind}
     end
   end
 
@@ -591,6 +734,19 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     File.mkdir_p!(Path.join(ticket_folder, run_id))
     File.write!(Path.join([ticket_folder, run_id, "saved.json"]), Jason.encode!(%{run_id: run_id, host_kind: host_kind, pieces: []}))
   end
+
+  # A report of a Linux agent that names its build, with the host's current capacity; `opts` add to the capacity
+  # (`sandboxes`, `places_by_runs`, `memory_available_mb`) or to the report (`runs`, `github_runner`,
+  # `agent_started_at`).
+  defp agent!(host_id, digest, opts \\ []) do
+    capacity_keys = [:sandboxes, :places_by_runs, :memory_available_mb]
+    {capacity_opts, report_opts} = Keyword.split(opts, capacity_keys)
+    capacity = host(host_id).last_report["capacity"] |> Map.merge(Map.new(capacity_opts, fn {key, value} -> {Atom.to_string(key), value} end))
+    report = Map.merge(%{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_digest: digest, agent_arch: "amd64"}, Map.new(report_opts))
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
+  end
+
+  defp host(host_id), do: Store.read(fn -> Store.get(Host, host_id) end)
 
   defp dispatched!(ticket, run_id, host_id) do
     {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: "implementation"}, run_id: run_id)
