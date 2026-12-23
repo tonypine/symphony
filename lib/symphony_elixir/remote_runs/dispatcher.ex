@@ -731,8 +731,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     case {branch_head(base.clone, branch(ticket, opts)), Keyword.get(opts, :subject, {:ticket, ticket.issue_id})} do
       # Symphony's clone knows only what was pushed: the ticket's sandbox, or its save, may hold commits that were not,
       # made on an older base. The runner merges the base into those; a new branch has nothing to merge.
-      {nil, {:ticket, _issue_id}} -> {:merges, base.base_commit}
-      {nil, _pull_request} -> {:base, nil}
+      # A pull request's head was fetched into the clone before, so it has one.
+      {nil, _ticket} -> {:merges, base.base_commit}
       {head, {:ticket, _issue_id}} -> ticket_branch_tree(base, head)
       {head, _pull_request} -> head_tree(base, head)
     end

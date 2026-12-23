@@ -261,7 +261,8 @@ defmodule SymphonyElixir.Runner.PrepareTest do
       %{spec | "repo" => repo} |> Map.put("commit_identity", %{"name" => "Pat Example", "email" => "pat@example.com"})
     end
 
-    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())]
+    runner = recording_runner(start_recording())
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
     git!(seed, ["checkout", "-q", "main"])
     first_base = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
 

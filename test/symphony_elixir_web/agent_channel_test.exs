@@ -442,7 +442,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     test "a Mac that takes runs reads the Claude Code to fetch in its report's answer, and starts the runs that waited once it holds it", %{credential: credential} do
       # What the Mac's own agent reports: a machine's report with the capacity of its tickets' VMs.
       capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0, platform: "darwin-arm64", places_by_runs: true}
-      report = %{status: "live", services: %{}, machine: %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}, agent_arch: "darwin-arm64", capacity: capacity}
+      machine = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
+      report = %{status: "live", services: %{}, machine: machine, agent_arch: "darwin-arm64", capacity: capacity}
       told_of_the_queue!()
 
       {:ok, pin} = Release.for_platform("darwin-arm64")

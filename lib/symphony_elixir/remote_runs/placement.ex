@@ -35,8 +35,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   last host and holds work in its sandbox no save has, as a full last host is waited for.
   """
 
-  alias SymphonyElixir.{GitHubRunners, Infrastructure, TicketEvents}
   alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.{GitHubRunners, Infrastructure, TicketEvents}
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{JobVmSettings, VmLimits}
   alias SymphonyElixir.RemoteRuns.{MacQueue, Places, SavedWork}

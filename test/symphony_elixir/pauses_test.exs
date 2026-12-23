@@ -656,22 +656,26 @@ defmodule SymphonyElixir.PausesTest do
 
     test "stopped/1 lists each stopped ticket of every repo, with when it stopped and when its phase was written" do
       phase_at = ~U[2026-10-20 08:00:00Z]
-      record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "MT-1", phase: "Todo", phase_at: phase_at, phase_owner: :external}
+      record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "MT-1", phase: "Todo"}
+      record = Map.merge(record, %{phase_at: phase_at, phase_owner: :external})
       :ok = RunStore.put_ticket_state(record)
       :ok = Pauses.stop(@ticket, @stopped_at)
       {:ok, _pause} = Pauses.set({:ticket, @repo_key, "issue-waiting"}, @dependency)
       :ok = Pauses.stop({:ticket, "repo-b", "issue-b"}, @stopped_at)
 
-      assert [
-               %{issue_id: "issue-b", repo_key: "repo-b", identifier: nil, stopped_at: @stopped_at, phase_at: nil, phase_owner: :external},
-               %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", stopped_at: @stopped_at, phase_at: ^phase_at, phase_owner: :external}
-             ] = Enum.sort_by(Pauses.stopped(), & &1.repo_key, :desc)
+      stop = %{stopped_at: @stopped_at, phase_owner: :external}
+
+      assert Enum.sort_by(Pauses.stopped(), & &1.repo_key, :desc) == [
+               Map.merge(stop, %{issue_id: "issue-b", repo_key: "repo-b", identifier: nil, phase_at: nil}),
+               Map.merge(stop, %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", phase_at: phase_at})
+             ]
 
       assert Pauses.stopped(FailingStore) == []
     end
 
     test "confirm_stop/3 clears a ticket gone, out of the workflow, or moved on the board since" do
-      stop = %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1", stopped_at: @stopped_at, phase_at: nil, phase_owner: :external}
+      stop = %{issue_id: @issue_id, repo_key: @repo_key, identifier: "MT-1"}
+      stop = Map.merge(stop, %{stopped_at: @stopped_at, phase_at: nil, phase_owner: :external})
       issue = %SymphonyElixir.Linear.Issue{id: @issue_id, state: "Todo"}
 
       assert Pauses.confirm_stop(stop, nil, false) == :clear
