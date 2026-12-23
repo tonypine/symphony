@@ -89,7 +89,7 @@ func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing
 	// A dropped connection kills the adapter's whole session in the container.
 	connection.Close()
 	deadline := time.Now().Add(5 * time.Second)
-	for len(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c ")) == 0 {
+	for len(f.sandboxScripts(t)) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("the adapter's session was not killed: %v", f.commandLines(t))
 		}
@@ -161,27 +161,170 @@ func TestASandboxsPassEndAsksTheDeviceWhetherTheAppIsGone(t *testing.T) {
 			if !strings.Contains(logged.String(), "ui session: adapter "+test.adapter+" at "+adapterTree+" for pass run-1 ended after ") {
 				t.Fatalf("logged %q", logged.String())
 			}
-			asked := slices.DeleteFunc(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c "), func(line string) bool { return !strings.Contains(line, " end-app ") })
+			asked := slices.DeleteFunc(f.sandboxScripts(t), func(line string) bool { return !strings.Contains(line, " end-app ") })
 			if test.without != (len(asked) == 0) {
 				t.Fatalf("asked %v", asked)
 			}
-			if !test.without && !strings.HasSuffix(asked[0], ` end-app /opt/symphony/adapters/android-appium-`+adapterTree+`/bin/end-app {"app_package":"com.example"}`) {
+			if !test.without && !strings.HasSuffix(asked[0], ` end-app /opt/mise/installs/node/24.11.1/bin /opt/symphony/adapters/android-appium-`+adapterTree+`/bin/end-app {"app_package":"com.example"}`) {
 				t.Fatalf("asked %v", asked)
 			}
 		})
 	}
 }
 
-// The adapter's bin/end-app gets the session's target and only the allow-listed variables.
+// The adapter's bin/end-app gets the session's target and only the allow-listed variables, and runs
+// the run image's Node, not mise's shim, as the adapter does.
 func TestAnAdaptersEndAppGetsTheAdaptersEnvironment(t *testing.T) {
+	shims, node := miseShimAndRunImageNode(t)
 	script := filepath.Join(t.TempDir(), "end-app")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$1 $HOME ${SECRET:-none}\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$1 $HOME ${SECRET:-none} $(node)\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("sh", "-c", endAppScript, "end-app", script, `{"app_package":"a b"}`)
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/runner", "SECRET=leak"}
-	if out, err := command.CombinedOutput(); err != nil || string(out) != "{\"app_package\":\"a b\"} /home/runner none\n" {
+	command := exec.Command("/bin/sh", "-c", endAppScript, "end-app", node, script, `{"app_package":"a b"}`)
+	command.Env = []string{"PATH=" + shims + ":" + os.Getenv("PATH"), "HOME=/home/runner", "SECRET=leak"}
+	if out, err := command.CombinedOutput(); err != nil || string(out) != "{\"app_package\":\"a b\"} /home/runner none the run image's node\n" {
 		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// miseShimAndRunImageNode are a folder whose node is a mise shim with no version set (it says so and
+// exits 0, as the shim does), and a bin folder whose node is the run image's.
+func miseShimAndRunImageNode(t *testing.T) (shims, node string) {
+	t.Helper()
+	shims, node = filepath.Join(t.TempDir(), "shims"), filepath.Join(t.TempDir(), "node", "bin")
+	for folder, says := range map[string]string{
+		shims: "echo 'mise ERROR No version is set for shim: node. Run `mise use -g node@26.15.1` to set a default' >&2",
+		node:  "echo \"the run image's node\"",
+	} {
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "node"), []byte("#!/bin/sh\n"+says+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return shims, node
+}
+
+// The adapter's `node` is the run image's, by path, even when mise's shim, first on the sandbox's PATH,
+// would resolve another version from the sandbox's mise config (a repository's Node 22, the runtime
+// cache's 26.15.1) and no global mise default reaches the adapter's cleared environment.
+func TestTheAdapterRunsOnTheRunImagesNodeNotMisesShim(t *testing.T) {
+	shims, node := miseShimAndRunImageNode(t)
+	adapter := filepath.Join(t.TempDir(), "adapter")
+	if err := os.WriteFile(adapter, []byte("#!/bin/sh\nexec node adapter.mjs\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("/bin/sh", "-c", adapterScript, "adapter", node, "mark", t.TempDir(), adapter)
+	command.Env = []string{"PATH=" + shims + ":" + os.Getenv("PATH"), "HOME=/home/runner", "MISE_GLOBAL_CONFIG_FILE=/opt/mise/config/config.toml"}
+	if out, err := command.CombinedOutput(); err != nil || string(out) != "the run image's node\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// The look for the run image's Node finds it by path in a mise installs folder: the full version
+// before a link to it, and never another major.
+func TestTheNodeLookupFindsTheRunImagesNodeByPath(t *testing.T) {
+	data := t.TempDir()
+	installs := filepath.Join(data, "installs", "node")
+	install := func(version string) {
+		if err := os.MkdirAll(filepath.Join(installs, version, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(installs, version, "bin", "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := func() (string, error) {
+		command := exec.Command("/bin/sh", "-c", nodeBinScript, "node-bin", CapabilityNode)
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "MISE_DATA_DIR=" + data}
+		out, err := command.Output()
+		return string(out), err
+	}
+
+	install("26.15.1")
+	if out, err := lookup(); err == nil || out != "" {
+		t.Fatalf("with only 26.15.1: %q %v", out, err)
+	}
+	install("24.11.1")
+	if err := os.Symlink(filepath.Join(installs, "24.11.1"), filepath.Join(installs, CapabilityNode)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := lookup(); err != nil || out != filepath.Join(installs, "24.11.1", "bin")+"\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	// A link alone is taken.
+	if err := os.Rename(filepath.Join(installs, "24.11.1"), filepath.Join(data, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(installs, CapabilityNode)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(data, "elsewhere"), filepath.Join(installs, "24.11")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := lookup(); err != nil || out != filepath.Join(installs, "24.11", "bin")+"\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// The look rests on where the run image's mise installs its Node.
+func TestTheRunImageKeepsItsNodeWhereTheLookupLooks(t *testing.T) {
+	dockerfile, err := os.ReadFile("../../../../images/run/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range []string{"MISE_DATA_DIR=/opt/mise ", `mise use --global "node@${NODE_VERSION}"`} {
+		if !strings.Contains(string(dockerfile), fact) {
+			t.Errorf("the run image no longer has %s", fact)
+		}
+	}
+	if runImageNodeInstalls != "/opt/mise/installs/node" {
+		t.Errorf("the lookup is named %s", runImageNodeInstalls)
+	}
+}
+
+// A launch first finds the run image's Node and runs the adapter on it; without one, it starts no
+// adapter and its error names the missing Node, which the agent socket answers as the host's (502).
+func TestALaunchRunsTheAdapterOnTheRunImagesNodeAndNoneWithoutIt(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	box, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+	socket := filepath.Join(f.control, box.Key, "agent.sock")
+
+	connection, reader := openSession(t, socket, `{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{}}`)
+	fmt.Fprintln(connection, "ping")
+	if line, err := reader.ReadString('\n'); err != nil || line != "ping\n" {
+		t.Fatalf("relayed %q %v", line, err)
+	}
+	connection.Close()
+	launch := f.linesStarting(t, "exec -i -u runner ")
+	if len(launch) != 1 || !strings.Contains(launch[0], " adapter /opt/mise/installs/node/24.11.1/bin ") {
+		t.Fatalf("launch %v", f.commandLines(t))
+	}
+
+	if err := os.WriteFile(filepath.Join(f.state, "no-node"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}}
+	response, err := client.Post("http://agent"+uisession.Path, "application/json", strings.NewReader(`{"adapter":"web-playwright","tree":"`+adapterTree+`","target":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	want := "starting adapter web-playwright: the run image has no Node 24 for the adapter web-playwright (looked under /opt/mise/installs/node)\n"
+	if response.StatusCode != http.StatusBadGateway || string(body) != want {
+		t.Fatalf("%d %q", response.StatusCode, body)
+	}
+	if launch := f.linesStarting(t, "exec -i -u runner "); len(launch) != 1 {
+		t.Fatalf("an adapter was started without its Node: %v", launch)
 	}
 }
 
@@ -401,7 +544,7 @@ func TestWhatASessionLeftIsLookedForAgainAtThePassesEnd(t *testing.T) {
 	if body := end(); !strings.Contains(body, `"closed":false`) || !strings.Contains(body, "71 /opt/chromium --headless") {
 		t.Fatal(body)
 	}
-	stops := f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c ")
+	stops := f.sandboxScripts(t)
 	marks := map[string]bool{}
 	for _, line := range stops {
 		marks[line[strings.LastIndex(line, " ")+1:]] = true
