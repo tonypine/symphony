@@ -30,6 +30,7 @@ defmodule SymphonyElixir.GitHubRunners do
   alias SymphonyElixir.GitHub.WebhookSetup
   alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, OutsideCode, Reruns, Runners}
   alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.RemoteRuns.Placement
   alias SymphonyElixir.TicketEvents
 
@@ -120,6 +121,7 @@ defmodule SymphonyElixir.GitHubRunners do
       listening_since: Keyword.get_lazy(opts, :listening_since, &DateTime.utc_now/0),
       looked_at: nil,
       waits: %{},
+      kept: %{},
       timer: nil
     }
 
@@ -141,7 +143,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     waits = state.waits
-    state = looked(state)
+    state = state |> looked() |> tell_kept_job_vms()
     notify_waits(waits, state.waits)
     busy? = Runners.list_unended() != [] or Jobs.list("queued") != [] or Runners.list_unsettled(DateTime.utc_now()) != []
     %{state | timer: Process.send_after(self(), :look, if(busy?, do: @busy_interval_ms, else: @idle_interval_ms))}
@@ -165,6 +167,21 @@ defmodule SymphonyElixir.GitHubRunners do
     exception ->
       Logger.error("GitHub's runners could not be looked at reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
       state
+  end
+
+  # Each Mac that runs job VMs is told which repository's it keeps the moment that changes, as a look follows whatever
+  # changes it (GitHub's word of a job, a report of a runner): an idle job VM whose repository has no job left goes at
+  # once, at no report's time. The answer to each report says it too (`Runners.list_kept_job_vms/1`), for a Mac whose
+  # stream was down.
+  defp tell_kept_job_vms(state) do
+    macs = for %{kind: "machine"} = host <- Infrastructure.list_hosts(), Placement.takes_github_jobs?(host), do: host.id
+    kept = Map.new(macs, &{&1, Runners.list_kept_job_vms(&1)})
+
+    for {mac_id, repositories} <- kept, state.kept[mac_id] != repositories do
+      {:ok, _id} = CommandStream.send(mac_id, %{type: "job_vm.keep", host_id: mac_id, repositories: repositories})
+    end
+
+    %{state | kept: kept}
   end
 
   # The Runs tab shows why each queued job waits: a job whose wait changed is told.
@@ -232,7 +249,7 @@ defmodule SymphonyElixir.GitHubRunners do
     # A job that asks for no runner of Symphony's waits for none here, though it holds the runners it fits.
     held = for job <- jobs, Jobs.host_kind(job.labels), why = Demand.find_hold_reason(job, jobs, githubs), into: %{}, do: {job.id, why}
 
-    for job <- Jobs.list("in_progress"), Demand.runs_outside_code?(job, githubs), do: Runners.stop_outside_job(job, state.gh_opts)
+    for job <- Jobs.list("in_progress"), Demand.runs_outside_code?(job, githubs), do: Runners.stop_outside_job(job, now, state.gh_opts)
 
     for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs) do
       repository = %{key: repository_id, github: githubs[repository_id]}
@@ -282,7 +299,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp place_one(missing, repository, now), do: Placement.exclusively(fn -> place_and_start(missing, repository, now) end)
 
   defp place_and_start(missing, repository, now) do
-    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now, architecture: Jobs.find_architecture(missing.labels)) do
+    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now, architecture: Jobs.find_architecture(missing.labels), repository_id: missing.repository_id) do
       {:ok, host_id} -> start_on(host_id, missing, repository, now)
       {:error, why} -> why
     end

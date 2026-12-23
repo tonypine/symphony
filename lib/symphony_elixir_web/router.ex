@@ -177,6 +177,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/hosts/:id/attach_vm", InfrastructureController, :attach_host_vm, log: false)
     post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)
     put("/infrastructure/hosts/:id/limits", InfrastructureController, :change_host_limits, log: false)
+    put("/infrastructure/hosts/:id/job_vm", InfrastructureController, :change_job_vm, log: false)
     put("/infrastructure/hosts/:id/vm_settings", InfrastructureController, :change_host_vm_settings, log: false)
     post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
     get("/infrastructure/environments/setup", InfrastructureController, :environment_setup)

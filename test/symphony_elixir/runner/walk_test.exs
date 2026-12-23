@@ -1153,7 +1153,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
         {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
       end
 
-      Keyword.put(walk_options(context, script), :ui_sessions_options, open_session: open_session, app_options: [records_dir: Path.join(context.root, "records")])
+      Keyword.put(walk_options(context, script), :ui_sessions_options,
+        open_session: open_session,
+        # No runtime the host added wraps the start: `$$` is then the group the test signals.
+        app_options: [records_dir: Path.join(context.root, "records"), added_runtimes: %{}]
+      )
     end
 
     defp server_alive?(context) do
@@ -1828,6 +1832,46 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => qa} = payload} = List.last(ReportBuffer.journal(context.names.buffer))
     assert qa == %{"verdict" => verdict, "gaps" => [], "evidence" => [], "app_started" => false, "faults" => []}
     refute Map.has_key?(payload, "workspace")
+  end
+
+  test "a QA pass builds its product with the started services' connection variables, and with none when the host could not start them", context do
+    Process.register(self(), :walk_test)
+    postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    # A migrate step that, like pnpm migrate, fails without DATABASE_URL.
+    migrate = %{"run" => ~S(echo "$DATABASE_URL|$REDIS_URL" > urls; test -n "$DATABASE_URL"), "source" => "package.json"}
+    with_migrate = fn spec -> update_in(spec, ["manifest", "products"], fn [web] -> [put_in(web, ["app", "prepare"], [migrate])] end) end
+    urls = Path.join(context.workspace, "urls")
+
+    script = fn "qa_pass", _prompt, session, _turn_options ->
+      session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+      {:ok, %{}}
+    end
+
+    # The product declares postgres; redis is attached to the ticket. Both started before the build.
+    attached = [%{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379}]
+    spec = context |> qa_spec([postgres]) |> with_migrate.() |> Map.put("services", attached)
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "redis"}], "run-1"}
+    assert File.read!(urls) == "postgres://postgres@postgres:5432/postgres|redis://redis:6379\n"
+
+    finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
+    refute Enum.any?(finished["payload"]["qa"]["faults"], &(&1["kind"] in ["build", "services"]))
+
+    # The host could not start an attached service: the product, which declares none, gets no variable.
+    File.rm!(urls)
+    attached = [%{"name" => "postgres", "image" => "postgres:16", "env" => %{}, "port" => 5432}, %{"name" => "nosuch", "image" => "nosuch:latest", "env" => %{}}]
+    spec = %{(context |> qa_spec([]) |> with_migrate.() |> Map.put("services", attached)) | "run_id" => "run-2"}
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-2"}
+    assert File.read!(urls) == "|\n"
+
+    # A product that declares a service the host could not start is refused before any prepare step runs.
+    File.rm!(urls)
+    nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    spec = %{(context |> qa_spec([postgres, nosuch]) |> with_migrate.()) | "run_id" => "run-3"}
+    capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
+    assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-3"}
+    refute File.exists?(urls)
   end
 
   describe "a stepped QA pass" do

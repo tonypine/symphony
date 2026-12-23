@@ -226,8 +226,14 @@ func (a *Agent) learnHosts(ctx context.Context, vms []*machineVM) {
 }
 
 // holdMachineForUpdate takes every VM's change lock for the update, declined while a change of one (a restart, a
-// recreate, its settings) is going; they stay held until the agent exits, and no VM is opened meanwhile.
-func (a *Agent) holdMachineForUpdate(context.Context, []string) error {
+// recreate, its settings) is going or a GitHub job runs or starts in a job VM; they stay held until the agent exits, and
+// no VM is opened and no runner started meanwhile.
+func (a *Agent) holdMachineForUpdate(ctx context.Context, _ []string) error {
+	if a.githubRunners != nil {
+		if err := a.githubRunners.HoldForUpdate(ctx); err != nil {
+			return err
+		}
+	}
 	a.machine.mu.Lock()
 	a.machine.updating = true
 	a.machine.mu.Unlock()
@@ -235,6 +241,9 @@ func (a *Agent) holdMachineForUpdate(context.Context, []string) error {
 	for i, vm := range vms {
 		if !vm.changing.TryLock() {
 			a.release(vms[:i])
+			if a.githubRunners != nil {
+				a.githubRunners.ReleaseUpdateHold()
+			}
 			return commands.Decline(vm.label("a change of the host VM is going"))
 		}
 	}
@@ -242,7 +251,12 @@ func (a *Agent) holdMachineForUpdate(context.Context, []string) error {
 }
 
 // releaseMachine gives back what holdMachineForUpdate took.
-func (a *Agent) releaseMachine() { a.release(a.vms()) }
+func (a *Agent) releaseMachine() {
+	a.release(a.vms())
+	if a.githubRunners != nil {
+		a.githubRunners.ReleaseUpdateHold()
+	}
+}
 
 func (a *Agent) release(held []*machineVM) {
 	for _, vm := range held {

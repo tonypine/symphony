@@ -10,7 +10,8 @@ ARG VERSION
 ARG MIGRATION="select 1"
 ENV PATH=/usr/local/bin:/usr/bin:/bin VERSION=${VERSION} MIGRATION=${MIGRATION}
 USER nobody
-STOPSIGNAL SIGKILL
+# Stopped with TERM: it takes no new connection and ends once the requests it has are answered (serve).
+STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=2s --timeout=5s --start-period=20s --start-interval=1s CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/health"
 CMD ["/app/serve"]
 

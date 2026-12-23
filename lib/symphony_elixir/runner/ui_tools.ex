@@ -58,7 +58,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   why, before anything starts: `app.services` the host could not start (`services_fault`, the
   words `SymphonyElixir.Runner.AppServices.start/3` answered), or `app.secrets` on a desktop app
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
-  each at its name.
+  each at its name, and every command of a product's app gets their connection variables
+  (`service_env`: `DATABASE_URL`, `REDIS_URL`, ...).
 
   The pass keeps what its host could not give it (`faults/1`), every kind a product met, each
   `kind` saying whose it is: `app` (the product's own app did not build or start, its log in the
@@ -233,7 +234,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
   default), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
-  `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
+  `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
+  started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
+  `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none) and `subjects` (the products the change
   reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
   has). The evidence directory is made here, before any adapter writes to it.
@@ -245,7 +248,13 @@ defmodule SymphonyElixir.Runner.UiTools do
     File.mkdir_p!(evidence_directory)
 
     app_options =
-      [workspace: workspace, log_directory: QaEvidence.log_folder(evidence_directory), secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
+      [
+        workspace: workspace,
+        log_directory: QaEvidence.log_folder(evidence_directory),
+        secrets: Keyword.get(options, :secrets, fn _name -> nil end),
+        toolchain: Keyword.get(options, :toolchain),
+        service_env: Keyword.get(options, :service_env, %{})
+      ] ++
         Keyword.get(options, :app_options, [])
 
     %__MODULE__{

@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{GitHubJob, Runner, RunRecords, Store}
+  alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Host, Runner, RunRecords, Store}
 
   @now ~U[2026-12-17 12:00:00Z]
 
@@ -125,7 +125,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     job!("ghj-4", "queued", queued: -5, labels: ["self-hosted"])
 
     assert %{running: [job], waiting: [first, second]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{"ghj-2" => "Waits for a place on a Linux VM"})
-    assert %{id: "ghj-1", by: "github", name: "CI", what: "Job", title: "main", step: "tests", vm: "vm-linux"} = job
+    assert %{id: "ghj-1", by: "github", name: "CI", what: "Job", title: "main", step: "tests", vm: "vm-linux", job_vm: false} = job
     assert %{step_seconds: 120, usual_seconds: 200, total_seconds: 120} = job
     assert job.url == "https://github.com/acme/web/actions/runs/1/job/1"
     assert %{id: "ghj-2", why: "Waits for a place on a Linux VM", waiting_seconds: 30} = first
@@ -173,6 +173,23 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     assert %{title: nil, step: "look", step_seconds: 50, usual_seconds: nil, slow: false, total_seconds: 0} = run
     assert [%{title: "Set up", seconds: nil}, %{title: "look", state: "now"}, %{title: "code", state: "next", usual_seconds: 100}] = run.steps
     assert %{title: nil, total_seconds: 0} = quiet
+  end
+
+  test "a GitHub job on a Mac runs in the job VM of its repository, which its record names" do
+    now = DateTime.utc_now()
+    mac = Entity.new(Host, %{name: "tony-mac", kind: "machine", provider_account_id: "pac_owned", created_by: "symphony"}, now)
+    {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, mac), []} end)
+    job!("ghj-1", "in_progress", started: -60, labels: ["self-hosted", "symphony-macos"])
+    runner!(mac.id, 1)
+
+    assert %{running: [job]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
+    assert %{host_id: host_id, vm: "symphony-job-web", job_vm: true} = job
+    assert host_id == mac.id
+
+    # A job on a VM runs on the VM itself.
+    linux = host!("linux")
+    {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Runner, "rnr-1", %{host_id: linux}, now), do: {:ok, row, []}) end)
+    assert %{running: [%{vm: "vm-linux", job_vm: false}]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
   end
 
   test "a job GitHub has not said started yet has been on it no time" do

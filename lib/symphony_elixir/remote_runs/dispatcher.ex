@@ -810,7 +810,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # (`workspace.source`), whatever it holds (a force-pushed pull request). It is never moved while a
   # person's worktree has it checked out (`{:pull_request_branch_checked_out, branch, worktrees}`;
   # Symphony's own workspaces of it are detached), nor, in a person's checkout, past commits GitHub's
-  # head does not hold (`{:pull_request_branch_apart, branch, local, head}`). A head GitHub no longer
+  # head does not hold (`{:pull_request_branch_apart, branch, local, head}`). It is the ticket
+  # branch's rule (`RepoClone.catch_up_branch/3`), but for a person's checkout's refused heads: a pull
+  # request's run fails rather than start from a head the person may not have meant. A head GitHub no longer
   # has, or one that moved since the dispatch read it, fails the dispatch: the run never starts from
   # the base in its place.
   defp fetch_pull_request_head(clone, ticket, {:pull_request, %{head_sha: head_sha}}, branch) when is_binary(branch) do
@@ -863,15 +865,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # clone is the runner's origin and its push's base, so a run that started from the clone's older
   # head would push a branch GitHub refuses as not a fast-forward, and see no way past it (the run
   # sees only the clone's branch). So before a ticket's run, origin's branch is fetched, and the
-  # clone's branch moves to it when it is behind it (or the clone has none). A branch the clone holds
-  # ahead of or apart from origin's stays: its push decides. A branch a person's own worktree has
-  # checked out is left as it is (`RepoClone.detach_workspaces/2`).
+  # clone's branch moves by one rule (`RepoClone.catch_up_branch/3`): to GitHub's head when it is
+  # behind it or missing; when ahead or apart, in Symphony's own clone always, and in a person's
+  # checkout only when every commit GitHub lacks came from a push GitHub refused (the ticket's
+  # `git.push_failed` heads, `GitEndpoint.refused_heads/2`). A branch a person's own worktree has
+  # checked out, one a person's checkout holds apart, or one whose fetch failed stays, and the ticket
+  # records why (`GitEndpoint.catch_up/4`); the run is dispatched all the same.
   defp catch_up_ticket_branch(_clone, _ticket, :qa, _opts), do: :ok
 
   defp catch_up_ticket_branch(clone, ticket, _kind, opts) do
     case Keyword.get(opts, :subject, {:ticket, ticket.issue_id}) do
-      {:ticket, _issue_id} -> RepoClone.catch_up_branch(clone, branch(ticket, opts))
-      _pull_request -> :ok
+      {:ticket, _issue_id} ->
+        _caught_up = GitEndpoint.catch_up(clone, ticket, branch(ticket, opts), opts[:run_id])
+        :ok
+
+      _pull_request ->
+        :ok
     end
   end
 
