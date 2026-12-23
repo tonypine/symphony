@@ -17,9 +17,10 @@ import (
 const CommandName = "symphony-build"
 
 const usage = `Usage: symphony-build --artifact <path> [options] -- <command> [arguments...]
+       symphony-build --keep <folder> [--clean] -- <command> [arguments...]
 
 Runs a build once per source tree. Asked for again on the same sources, platform and tools, it puts back what the build
-left instead of running it.
+left instead of running it. A command with no --artifact, such as the tests, runs every time, on its --keep folders.
 
   --artifact <path>   a file or folder the build leaves (repeat for several)
   --input <path>      only these paths feed the build (repeat; default: the whole repository)
@@ -73,8 +74,8 @@ func parse(arguments []string, stderr io.Writer) (Build, error) {
 		}
 		return Build{}, err
 	}
-	if len(artifacts) == 0 {
-		return Build{}, errors.New("it needs at least one --artifact")
+	if len(artifacts) == 0 && len(kept) == 0 {
+		return Build{}, errors.New("it needs at least one --artifact, or a --keep")
 	}
 	if flags.NArg() == 0 {
 		return Build{}, errors.New("it needs the build's command")

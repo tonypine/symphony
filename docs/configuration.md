@@ -1684,6 +1684,9 @@ sources compiles the change alone:
 symphony-build --artifact dist --keep node_modules/.cache -- pnpm build
 ```
 
+With no `--artifact`, a command that must run each time, such as the tests, runs on what its compiler
+kept: `symphony-build --keep .build -- swift test`.
+
 `symphony-build --help` lists its options. The builds stay on the ticket's own disk, or on the
 repository's cache disk for GitHub jobs; one not used for 14 days goes, and sooner while the disk has
 less than 20 GB free.

@@ -83,6 +83,9 @@ func (s Store) Run(build Build) int {
 		s.note("not kept: %v", err)
 		return s.execute(build)
 	}
+	if len(build.Artifacts) == 0 {
+		return s.executeOnKept(build, key)
+	}
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		s.note("not kept: %v", err)
 		return s.execute(build)
@@ -101,6 +104,23 @@ func (s Store) Run(build Build) int {
 		return 0
 	}
 	return s.make(build, key)
+}
+
+// executeOnKept runs a command that leaves nothing to put back, on what its compiler keeps. What it compiled is kept
+// though it fails: tests that fail were built all the same. A command a signal ended may have stopped in a write.
+func (s Store) executeOnKept(build Build, key buildKey) int {
+	kept := s.keptFolders(build, key)
+	if err := kept.prepare(); err != nil {
+		s.note("kept folders: %v", err)
+	}
+	status := s.execute(build)
+	if status > 128 {
+		return status
+	}
+	if err := kept.save(); err != nil {
+		s.note("kept folders: %v", err)
+	}
+	return status
 }
 
 func (s Store) make(build Build, key buildKey) int {

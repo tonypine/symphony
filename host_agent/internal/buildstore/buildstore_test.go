@@ -334,6 +334,37 @@ func TestKeptFoldersFollowTheBranchAndACleanBuildHasNone(t *testing.T) {
 	}
 }
 
+func TestACommandThatLeavesNothingRunsEachTimeOnWhatItsCompilerKeeps(t *testing.T) {
+	c := newCheckout(t)
+	c.store.KeptDir = filepath.Join(filepath.Dir(c.root), "kept")
+	tests := func(end string) Build {
+		return Build{Dir: c.root, Kept: []string{"cache"}, Command: []string{"sh", "-c", `echo ran >> "$RUNS"; mkdir -p cache; echo made >> cache/objects; ` + end}}
+	}
+	c.expect(tests("true"), 1)
+	c.expect(tests("true"), 2)
+	if _, err := os.Stat(c.store.Dir); !os.IsNotExist(err) {
+		t.Fatalf("it is filed as a build: %v", err)
+	}
+	// Tests that fail were compiled all the same; the next job, on a fresh checkout, goes on from it.
+	if status := c.store.Run(tests("exit 3")); status != 3 {
+		t.Fatalf("exit %d", status)
+	}
+	os.RemoveAll(filepath.Join(c.root, "cache"))
+	c.expect(tests("true"), 4)
+	if made := strings.Count(c.read("cache/objects"), "made"); made != 4 {
+		t.Fatalf("compiled on %d earlier runs, want 3", made-1)
+	}
+	// One that was killed may have stopped in a write: what the run before it left is kept.
+	if status := c.store.Run(tests("kill -9 $$")); status != 137 {
+		t.Fatalf("exit %d", status)
+	}
+	os.RemoveAll(filepath.Join(c.root, "cache"))
+	c.expect(tests("true"), 6)
+	if made := strings.Count(c.read("cache/objects"), "made"); made != 5 {
+		t.Fatalf("compiled on %d earlier runs, want 4", made-1)
+	}
+}
+
 func TestACleanBuildServesAnyJobAndAnotherServesNoCleanOne(t *testing.T) {
 	c := newCheckout(t)
 	build := c.build()
