@@ -135,6 +135,26 @@ func TestAnUncommittedChangeIsAnotherBuildAndItsCommitIsNot(t *testing.T) {
 	}
 }
 
+func TestAChangeOfTheSameLengthInTheSameSecondIsAnotherBuild(t *testing.T) {
+	c := newCheckout(t)
+	source, second := filepath.Join(c.root, "src/main.txt"), time.Now().Truncate(time.Second)
+	index := filepath.Join(c.root, ".git/index")
+	os.Chtimes(source, second, second)
+	c.git("add", "-A")
+	os.Chtimes(index, second, second)
+	before, err := c.store.keyOf(c.build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.write("src/main.txt", "two")
+	os.Chtimes(source, second, second)
+	os.Chtimes(index, second, second)
+	after, err := c.store.keyOf(c.build())
+	if err != nil || after.hash == before.hash {
+		t.Fatalf("the same key for another source (%v)", err)
+	}
+}
+
 func TestInputsNarrowTheKey(t *testing.T) {
 	c := newCheckout(t)
 	build := c.build()
@@ -345,7 +365,14 @@ func TestPruneDropsTheUnusedAndUnderTheFloorTheLeastRecent(t *testing.T) {
 
 func TestTheCommandsArguments(t *testing.T) {
 	c := newCheckout(t)
-	t.Chdir(c.root)
+	before, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(c.root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(before) })
 	t.Setenv(StoreVariable, filepath.Join(filepath.Dir(c.root), "store"))
 	// Its versions of tools are the machine's own, which stay the same within the test.
 	if one, other := ToolVersions(c.root), ToolVersions(c.root); strings.Join(one, "\n") != strings.Join(other, "\n") {

@@ -93,11 +93,8 @@ func sourcesOf(root, folder string, build Build) ([]string, []trackedFile, error
 		return nil, nil, err
 	}
 	own, shared, _ := strings.Cut(places, "\n")
-	// The repository's index carries the files' times, so only what changed is read again.
-	if contents, err := os.ReadFile(own); err == nil {
-		if err := os.WriteFile(index, contents, 0o600); err != nil {
-			return nil, nil, err
-		}
+	if err := copyIndex(own, index); err != nil {
+		return nil, nil, err
 	}
 	env := []string{"GIT_INDEX_FILE=" + index, "GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + shared}
 	if _, err := gitOutput(root, env, "add", "--all", "--", ":/"); err != nil {
@@ -135,6 +132,28 @@ func sourcesOf(root, folder string, build Build) ([]string, []trackedFile, error
 	}
 	sort.Strings(sources)
 	return sources, files, nil
+}
+
+// copyIndex copies the repository's index, which carries the files' times, so only what changed is read again. The copy keeps
+// the index's own time: git reads a file again when its time is not before the index's, and a copy with a later one would
+// hide a change of the same length made within the second the index was written.
+func copyIndex(own, index string) error {
+	facts, err := os.Stat(own)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The time is read before the contents: an index written in between then looks older than it is, which only costs reads.
+	contents, err := os.ReadFile(own)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(index, contents, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(index, facts.ModTime(), facts.ModTime())
 }
 
 // unchangedSubmodules fails when a submodule has changes of its own: the tree names its commit alone.
