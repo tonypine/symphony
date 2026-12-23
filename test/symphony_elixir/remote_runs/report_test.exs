@@ -341,6 +341,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       steps = StepList.steps(:implementation, manifest)
 
       context = %{
+        harness_id: "claude",
         repo_key: @repo_key,
         issue_id: @issue_id,
         identifier: "SY-9",

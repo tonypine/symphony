@@ -78,6 +78,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
+  alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UsageLimit
   alias SymphonyElixir.Workspace
 
@@ -444,6 +445,8 @@ defmodule SymphonyElixir.Runner.Walk do
       manifest: nil,
       host: MachinePlatform.current(),
       sink: RemoteSink,
+      # The id of the agent's harness, which spells Symphony's tools in what a machine step tells it to do next.
+      harness_id: Mcp.agent_harness(spec),
       ticket_context: TicketContext.decode(spec["context"]),
       command_runner: &run_command.(&1, workspace, &2, &3),
       answer_dir: ReportBuffer.directory(report_buffer),
@@ -505,7 +508,11 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp prompt(%{"kind" => "qa", "prompt" => prompt}, evidence_folder) when is_binary(prompt), do: QaEvidence.fill_prompt(prompt, evidence_folder)
+  # A QA pass's prompt names its evidence folder and its tools by markers: the folder, and each tool
+  # as the run's harness calls it.
+  defp prompt(%{"kind" => "qa", "prompt" => prompt} = spec, evidence_folder) when is_binary(prompt),
+    do: prompt |> QaEvidence.fill_prompt(evidence_folder) |> ToolNames.fill_markers(Mcp.agent_harness(spec))
+
   defp prompt(spec, _evidence_folder), do: spec["prompt"] || ""
 
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
@@ -953,7 +960,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     prompt =
       PromptBuilder.open_message(
-        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes),
+        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes, agent_harness(context)),
         steered(context) <> correction_section(step, corrections)
       )
 
@@ -986,7 +993,7 @@ defmodule SymphonyElixir.Runner.Walk do
   defp with_test_command_wrappers(session_options, context) do
     commands = if session_options[:tool_scope] == nil, do: test_commands(context.manifest), else: []
 
-    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands, context.workspace) do
+    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands, context.workspace, agent_harness(context)) do
       env = TestCommandWrappers.session_env(test_command_wrappers(context), System.get_env("PATH", ""))
       Keyword.update(session_options, :extra_env, env, &Map.merge(&1, env))
     else
@@ -1057,7 +1064,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # The protected paths a person's decision lets this ticket change (`SymphonyElixir.PathUnlock`), as
   # a run on the Mac's prompt names them.
   defp unlocked_words(context) do
-    case PathUnlock.prompt_section(context.path_unlocks) do
+    case PathUnlock.prompt_section(context.path_unlocks, agent_harness(context)) do
       nil -> ""
       section -> "\n\n" <> section
     end
@@ -1075,7 +1082,16 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # What Symphony already knows of the workspace, so the agent never probes for it.
   defp known_facts(context),
-    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request], context.ticket_context[:pull_request_owed] == true)
+    do:
+      KnownFacts.section(
+        context.spec,
+        Prepare.toolchain(context.spec["manifest"]),
+        context.ticket_context[:pull_request],
+        context.ticket_context[:pull_request_owed] == true,
+        agent_harness(context)
+      )
+
+  defp agent_harness(context), do: context.harness_id
 
   # The steers that came since the last agent turn open this one's prompt.
   defp steered(context) do

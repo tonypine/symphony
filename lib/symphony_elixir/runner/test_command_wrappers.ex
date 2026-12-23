@@ -66,18 +66,21 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.Runner.Runtimes
   alias SymphonyElixir.TestRunner.TestCommands
+  alias SymphonyElixir.ToolNames
 
   @zsh_files ~w(.zshenv .zprofile .zshrc .zlogin)
 
   @doc """
   Writes the wrappers of `commands` in `folder`, in place of whatever it held, for an agent that works in
   `workspace`. With no command there
-  is nothing to refuse and nothing is written.
+  is nothing to refuse and nothing is written. A refusal names the tools to call as `harness`'s
+  agent calls them (`SymphonyElixir.ToolNames`).
   """
-  @spec place(Path.t(), [TestCommands.command()], Path.t()) :: :ok | {:error, String.t()}
-  def place(_folder, [], _workspace), do: :ok
 
-  def place(folder, commands, workspace) do
+  @spec place(Path.t(), [TestCommands.command()], Path.t(), ToolNames.harness()) :: :ok | {:error, String.t()}
+  def place(_folder, [], _workspace, _harness), do: :ok
+
+  def place(folder, commands, workspace, harness) do
     {by_path, by_name} = Enum.split_with(commands, &TestCommands.by_path?(&1.program))
     # `mise exec -- mix test` and `xcrun swift test` start the command past the wrappers, so their own
     # refuse that call. `sh` has one for its login shell.
@@ -85,8 +88,8 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
     scripts = by_path |> Enum.group_by(&{&1.dir, &1.program}) |> Enum.sort() |> Enum.with_index()
 
     wrappers =
-      for(program <- programs, do: {Path.join([folder, program, program]), wrapper(folder, program, by_name)}) ++
-        for({{_script, own}, index} <- scripts, do: {path_wrapper(folder, index), script_wrapper(folder, own)})
+      for(program <- programs, do: {Path.join([folder, program, program]), wrapper(folder, program, by_name, harness)}) ++
+        for({{_script, own}, index} <- scripts, do: {path_wrapper(folder, index), script_wrapper(folder, own, harness)})
 
     functions =
       for {{{dir, program}, _own}, index} <- scripts,
@@ -165,16 +168,16 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
 
   # --- What the agent reads ---
 
-  defp refusal_message do
+  defp refusal_message(harness) do
     "Symphony did not run this: tests never run in your shell. " <>
-      "Call the run_tests tool with the test files, or with single tests by the names list_tests gives. " <>
+      "Call the #{ToolNames.call_name(harness, "run_tests")} tool with the test files, or with single tests by the names #{ToolNames.call_name(harness, "list_tests")} gives. " <>
       "It runs them here, again whenever something changed, and records the result on the ticket. " <>
       "To prove a flaky test fixed, give it `repeat`. The step list and CI run the full suite."
   end
 
   # --- The scripts: POSIX sh, on macOS and Debian alike ---
 
-  defp wrapper(folder, program, commands) do
+  defp wrapper(folder, program, commands, harness) do
     """
     #!/bin/sh
     # Symphony's stand-in for `#{program}` in a coding agent's shell: refuses the repository's test
@@ -186,13 +189,13 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
     #{started_command(program, commands)}  runs_tests_of_#{function_name(program)} "$@"
     }
     #{Enum.map_join(wrapped_by(program, commands), "\n", &tests_function(&1, commands))}
-    #{refuse(folder)}
+    #{refuse(folder, harness)}
     #{login_shell(folder, program)}#{become(folder)}
     """
   end
 
   # A program by its path is called with that path as its first argument, and is at that path.
-  defp script_wrapper(folder, [%{program: program} | _more] = commands) do
+  defp script_wrapper(folder, [%{program: program} | _more] = commands, harness) do
     """
     #!/bin/sh
     # Symphony's stand-in for `#{program}` in a coding agent's shell, as the wrappers of the programs on PATH.
@@ -201,7 +204,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
     #{shared_functions()}
     runs_tests() { runs_tests_of_#{function_name(program)} "$@"; }
     #{tests_function(program, commands)}
-    #{refuse(folder)}
+    #{refuse(folder, harness)}
     exec "$symphony_program" "$@"
     """
   end
@@ -309,12 +312,12 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
   defp skip_valued([]), do: ""
   defp skip_valued(options), do: "      #{Enum.map_join(options, " | ", &quoted/1)}) shift; [ $# -eq 0 ] || shift ;;\n"
 
-  defp refuse(folder) do
+  defp refuse(folder, harness) do
     """
     if runs_tests "$@"; then
       symphony_refusal=#{quoted(refusals_folder(folder))}/$$
       { printf '%s\\0' "$symphony_program" "$@" >"$symphony_refusal.part" && /bin/mv "$symphony_refusal.part" "$symphony_refusal.refused"; } 2>/dev/null
-      printf '%s\\n' #{quoted(refusal_message())} >&2
+      printf '%s\\n' #{quoted(refusal_message(harness))} >&2
       exit 1
     fi\
     """

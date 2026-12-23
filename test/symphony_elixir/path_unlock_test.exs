@@ -158,7 +158,7 @@ defmodule SymphonyElixir.PathUnlockTest do
       :ok = RunStore.update_ticket_state(issue.id, %{decisions: [entry], projected: %{comments: %{question.id => %{comment: "comment-7"}}}})
 
       assert [%{decision: "D1", path: ".agents/skills"}] = PathUnlock.grants(issue)
-      assert PathUnlock.prompt_section(PathUnlock.grants(issue)) =~ "by decision D1"
+      assert PathUnlock.prompt_section(PathUnlock.grants(issue), nil) =~ "by decision D1"
 
       # Another ticket's runs stay locked.
       assert PathUnlock.grants(issue("TP-761", "No decisions yet.")) == []
@@ -176,7 +176,7 @@ defmodule SymphonyElixir.PathUnlockTest do
     end
 
     test "prompt_section/1 names a Question's grant as a person's answer" do
-      assert PathUnlock.prompt_section([%{id: "q:WORKFLOW.md", decision: "question", path: "WORKFLOW.md", answer: "Allow it"}]) =~
+      assert PathUnlock.prompt_section([%{id: "q:WORKFLOW.md", decision: "question", path: "WORKFLOW.md", answer: "Allow it"}], nil) =~
                "- `WORKFLOW.md`, by a person's answer to a question on this ticket"
     end
 
@@ -281,14 +281,22 @@ defmodule SymphonyElixir.PathUnlockTest do
   end
 
   test "prompt_section/1 names each unlocked path and the decision, with the decision's words as untrusted text" do
-    assert PathUnlock.prompt_section([]) == nil
+    assert PathUnlock.prompt_section([], nil) == nil
+    assert PathUnlock.prompt_section([], "claude") == nil
+
+    grant = %{id: "q:WORKFLOW.md", decision: "question", path: "WORKFLOW.md", answer: "Allow it"}
+    assert PathUnlock.prompt_section([grant], "claude") =~ "and `mcp__symphony__github_sync_base` and `mcp__symphony__github_push_branch` accept this branch's change to them"
+    assert PathUnlock.prompt_section([grant], "codex") =~ "and `github_sync_base` and `github_push_branch` accept this branch's change to them"
 
     section =
-      PathUnlock.prompt_section([
-        %{id: "a", decision: "D2", path: @path, answer: @grant},
-        %{id: "b", decision: "ruling", path: "WORKFLOW.md", answer: @grant},
-        %{id: "c", decision: "D3", path: ".agents/skills", answer: @grant}
-      ])
+      PathUnlock.prompt_section(
+        [
+          %{id: "a", decision: "D2", path: @path, answer: @grant},
+          %{id: "b", decision: "ruling", path: "WORKFLOW.md", answer: @grant},
+          %{id: "c", decision: "D3", path: ".agents/skills", answer: @grant}
+        ],
+        nil
+      )
 
     assert section =~ "Protected paths unlocked for this run:"
     assert section =~ "- `#{@path}`, by decision D2"

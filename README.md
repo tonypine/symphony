@@ -589,7 +589,7 @@ instruction files next to that `WORKFLOW.md` (`.symphony/instructions/` by defau
 ```bash
 ./bin/symphony workflow preview                       # renders ./WORKFLOW.md
 ./bin/symphony workflow preview --file path/to/WORKFLOW.md
-./bin/symphony workflow preview --agent claude        # default: codex
+./bin/symphony workflow preview --agent claude        # default: codex; each tool is named as that harness calls it
 ./bin/symphony workflow preview --repo my-repo        # that repo's settings
 ./bin/symphony workflow preview --kind rework         # default: implementation
 ```

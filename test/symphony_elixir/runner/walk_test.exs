@@ -816,7 +816,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:code_turn, _first}
     assert_received {:code_turn, second}
     assert second =~ "HomeTests.testDrag()"
-    assert second =~ "`run_e2e_tests`"
+    # The step's output names the tool as the run's agent calls it.
+    assert second =~ "Run a failing end-to-end test alone with the `mcp__symphony__run_e2e_tests` tool"
+    assert SymphonyElixir.BareToolNames.in_text(second) == []
     assert_received {:run_e2e_tests, %{"isError" => false, "content" => [%{"text" => answer}]}}
     assert %{"passed" => 1, "failed" => 0, "ran" => ["HomeTests/testDrag"], "recorded" => "runner:" <> _seq} = Jason.decode!(answer)
     assert_received {:desktop_argv, ["xcodebuild", "test", "-project", "W.xcodeproj", "-scheme", "W"]}
@@ -1805,8 +1807,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
     spec = qa_spec(context, [postgres])
     verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Save", "status" => "pass"}]}
 
+    spec = %{spec | "prompt" => "Drive it through the `{{tool_family:ui_}}` tools and end with `{{tool:qa_verdict}}`. Keep files under {{evidence_folder}}/."}
+
     script = fn "qa_pass", prompt, session, _turn_options ->
       assert prompt =~ "the `qa_pass` step"
+      # The pass's prompt names each tool as the runner's harness, Claude Code, spells it, and its folder.
+      assert prompt =~ "Drive it through the `mcp__symphony__ui_*` tools and end with `mcp__symphony__qa_verdict`. Keep files under /"
+      refute prompt =~ "{{"
       %{call: call} = session.options[:runner_tools]
       assert %{"success" => true} = call.("qa_verdict", verdict)
       {:ok, %{}}
@@ -1906,7 +1913,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"
       assert_received {:app, fake}
       assert "/?data=fixtures/shop" in for({"start", started} <- FakeAdapter.calls(fake), do: started["target"]["start_route"])
-      assert prompt =~ "You drive web on web, through the `ui_*` tools, which its web-playwright adapter answers."
+      # Each tool as the runner's harness, Claude Code, spells it to the session.
+      assert prompt =~ "You drive web on web, through the `mcp__symphony__ui_*` tools, which its web-playwright adapter answers."
 
       assert_received {:stepped_turn, prompt, options}
       assert prompt =~ "Give the verdict."
@@ -2028,7 +2036,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     spec = %{context.spec | "context" => ticket_context, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
 
     script = fn "code", prompt, session, _turn_options ->
-      assert prompt =~ "ended without opening one, and Symphony does not open it: open it with `github_create_pull_request`"
+      assert prompt =~ "ended without opening one, and Symphony does not open it: open it with `mcp__symphony__github_create_pull_request`"
       record_step(session, "code", %{outcome: "passed"})
     end
 
@@ -2565,7 +2573,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert refused_commands(ReportBuffer.journal(context.names.buffer)) == Enum.map(~w(plain bash-login bash zsh-login zsh), &"suite test #{&1}")
       assert File.read!(Path.join(context.root, "suite-ran")) == "build\ntest README.md\n"
       results = for line <- File.stream!(requests), %{"last_tool_result" => result} when is_binary(result) <- [Jason.decode!(line)], do: result
-      assert Enum.count(results, &(&1 =~ "run_tests tool")) == 5
+      assert Enum.count(results, &(&1 =~ "Call the mcp__symphony__run_tests tool")) == 5
       assert Enum.any?(results, &(&1 =~ ~r{test-commands/suite/suite}))
     end
 
@@ -2641,7 +2649,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   # A tool call as the agent makes it: through the runner's MCP server, in a tool session started
   # with the turn's session options.
   defp call_tool!(session, server, name, arguments) do
-    {:ok, tool_session} = ToolSession.start(session.workspace, nil, session.options ++ [mcp_server: server, mcp_shim_path: "/tmp/shim"])
+    {:ok, tool_session} = ToolSession.start(session.workspace, nil, "claude", session.options ++ [mcp_server: server, mcp_shim_path: "/tmp/shim"])
 
     {family, address} =
       if tool_session.transport == :unix,

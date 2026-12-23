@@ -69,6 +69,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.Runner.{AgentSocket, Prepare, SecretRedaction}
   alias SymphonyElixir.Runner.UiSessions
   alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.ToolNames
 
   # Where in the pass's evidence folder the Gallery pictures to judge are.
   @gallery_folder "gallery"
@@ -382,8 +383,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # A `ui_*` result as the Mac driver answers: the decoded output, or a tool error with the code
   # and detail it gave (a gap and an environment fault are errors here: Symphony's own steps cannot
   # go on without the tool).
+  # Symphony's own call of a QA tool: what the answer says of another tool names it by its marker,
+  # which reads here as its source name, for the pass's record (`SymphonyElixir.ToolNames`).
   defp answer(%{"output" => output, "success" => success}) do
-    case {Jason.decode(output), success} do
+    case {output |> ToolNames.fill_markers(nil) |> Jason.decode(), success} do
       {{:ok, %{"error" => %{"code" => code, "detail" => detail}}}, _success} -> {:error, {:qa_tool, code, detail}}
       {{:ok, %{"environment_fault" => fault}}, _success} -> {:error, {:qa_tool, "environment_fault", fault_text(fault)}}
       {{:ok, %{"gap" => tool} = gap}, _success} -> {:error, {:qa_tool, "gap", "#{tool}: #{gap["reason"]}"}}
@@ -458,7 +461,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp to_draw_a_list({:no_list, _why}, base_branch) do
     "Merging #{base_branch} does not bring that: change the manifest itself. Give the gallery's program an argument that takes a JSON file " <>
-      "listing the entries and draws them all in one run (`manifest_check` with `show: \"format\"` describes it), and name it in draw_args, as " <>
+      "listing the entries and draws them all in one run (the manifest check tool describes it, asked with `show: \"format\"`), and name it in draw_args, as " <>
       ~s(["--shot-list", "{list}"])
   end
 

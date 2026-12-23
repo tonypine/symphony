@@ -2863,6 +2863,16 @@ Rendering requirements:
 - Use a strict template engine (Liquid-compatible semantics are sufficient).
 - Unknown variables MUST fail rendering.
 - Unknown filters MUST fail rendering.
+- A template names one of Symphony's tools with the `tool_name` filter (`{{ "run_tests" | tool_name }}`)
+  and a family of them with `tool_family` (`{{ "github_" | tool_family }}`). The rendered prompt
+  MUST print the name the run's own harness calls the tool by (Claude Code: `mcp__symphony__run_tests`;
+  Codex: `run_tests`), and a name that is no tool of Symphony's MUST fail rendering. Text Symphony
+  adds to a prompt in code names tools the same way. A name written without the filter is printed
+  as written. A prompt that is no Liquid template (a QA playbook, a QA step's prompt, the
+  Conductor's prompt files) names a tool with the marker `{{tool:run_tests}}` and a family with
+  `{{tool_family:github_}}`, filled the same way when the prompt is given to its agent. A tool's
+  description and a tool's answer that name another tool MUST name it the same way: by the name
+  the harness of the session that serves the tool calls it.
 - Before the rendered issue template or PR template, prepend a managed Symphony runtime context.
   That context MUST cover workspace-only execution, untrusted Linear/GitHub/CI/tool-output
   handling, scoped Linear/GitHub tool preference, obvious secret paths, never

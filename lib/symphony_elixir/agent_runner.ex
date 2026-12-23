@@ -1689,6 +1689,8 @@ defmodule SymphonyElixir.AgentRunner do
       run_id: Keyword.get(opts, :run_id),
       workspace: workspace,
       sink: LocalSink,
+      # The run's harness, which spells Symphony's tools in what a machine step tells the agent to do next.
+      harness_id: opts |> Keyword.get(:settings) |> agent_kind_from_settings(),
       base_branch: Config.base_branch(repo_key),
       ci_failure: Keyword.get(opts, :ci_failure),
       pr_conflict: Keyword.get(opts, :pr_conflict),
@@ -1725,7 +1727,7 @@ defmodule SymphonyElixir.AgentRunner do
     case run_context do
       %{walk: %{step: step, carry: carry} = walk} ->
         notes = Map.merge(walk.notes, %{answers: walk.answers, answer_path: PhaseSteps.answer_path(step, step_context(run_context))})
-        prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+        prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes, opts |> Keyword.get(:settings) |> agent_kind_from_settings())
 
       _one_session ->
         prompt

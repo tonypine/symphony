@@ -1512,13 +1512,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       unprovable = %{unselected: [], dev_server_ruled_out: nil}
       qa = %{head: base_commit, pr_url: "https://github.com/acme/web/pull/1", playbooks: ["web"], environments: nil, checks: [], unprovable: unprovable}
-      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: "Verify it.\n") == {:ok, "run-qa"}
+      prompt = "Verify it with `{{tool:ui_look}}`, keeping {{evidence_folder}}.\n"
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: qa, branch: "qa/SY-1", prompt: prompt) == {:ok, "run-qa"}
 
       spec = RunStore.get_run_spec("run-qa")
       assert %{host_id: ^host_id, kind: "qa", qa: ^qa, image: "ghcr.io/tonypine/symphony-run:" <> _tree} = spec
       assert [%{name: "web-playwright"}] = spec.adapters
-      assert "Verify it.\n\n## The products this pass drives" <> products = spec.prompt
+      # The pass's prompt leaves with each tool named as the run's agent calls it (the runner's harness,
+      # when the run names none); only the evidence folder stays a marker, which the runner fills.
+      assert "Verify it with `mcp__symphony__ui_look`, keeping {{evidence_folder}}.\n\n## The products this pass drives" <> products = spec.prompt
       assert products =~ "driven by `web-playwright`"
+      refute spec.prompt =~ "{{tool"
+
+      for_codex = [run_id: "run-qa-codex", qa: qa, branch: "qa/SY-1", prompt: prompt, agent: %{harness: "codex"}]
+      assert Dispatcher.dispatch(@ticket, :qa, for_codex) == {:ok, "run-qa-codex"}
+      assert "Verify it with `ui_look`, keeping {{evidence_folder}}." <> _products = RunStore.get_run_spec("run-qa-codex").prompt
       assert [%{id: "qa_pass", mode: "delegated"}] = spec.steps
       assert rev_parse!(clone, "refs/heads/qa/SY-1") == base_commit
     end

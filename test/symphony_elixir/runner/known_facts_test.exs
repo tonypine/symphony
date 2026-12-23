@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
     spec = %{"repo" => %{"branch" => "auto/SY-11", "base_branch" => "main"}}
     toolchain = %Toolchain{host: "linux", runtimes: %{"erlang" => "28.1", "elixir" => "1.19.5"}}
 
-    assert KnownFacts.section(spec, toolchain, nil) ==
+    assert KnownFacts.section(spec, toolchain, nil, false, nil) ==
              """
              ## What Symphony already knows
              - Branch: `auto/SY-11`, from `main`.
@@ -17,25 +17,36 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
              - Tests run through the `run_tests` tool and checks through `run_checks`; their results are recorded on the ticket.\
              """
 
-    with_pr = KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"})
+    # The run's harness spells the tools: Claude Code through Symphony's MCP server.
+    for {harness, prefix} <- [{"claude", "mcp__symphony__"}, {"codex", ""}] do
+      for pull_request_owed? <- [false, true], toolchain <- [toolchain, nil] do
+        facts = KnownFacts.section(spec, toolchain, nil, pull_request_owed?, harness)
+        assert facts =~ "with `#{prefix}github_create_pull_request` at the `handoff` step"
+        assert facts =~ "with `#{prefix}runtime_add`."
+        assert facts =~ "- Tests run through the `#{prefix}run_tests` tool and checks through `#{prefix}run_checks`;"
+        assert length(String.split(facts, "mcp__symphony__")) == if(harness == "claude", do: 5, else: 1)
+      end
+    end
+
+    with_pr = KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"}, false, nil)
     assert with_pr =~ "- Pull request: #1204, open."
 
     # An earlier run pushed the branch and opened none, or its pull request was closed since.
     for pull_request <- [nil, %{url: "https://github.com/a/b/pull/1204", state: "closed"}] do
-      owed = KnownFacts.section(spec, toolchain, pull_request, true)
+      owed = KnownFacts.section(spec, toolchain, pull_request, true, nil)
       assert owed =~ "- Pull request: none open. An earlier run pushed the branch and ended without opening one"
       assert owed =~ "open it with `github_create_pull_request` at the `handoff` step"
       refute owed =~ "none yet"
     end
 
-    assert KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"}, true) == with_pr
+    assert KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"}, true, nil) == with_pr
   end
 
   test "what the spec does not say is left out or said plainly" do
-    section = KnownFacts.section(%{}, nil, %{url: "https://example.com/odd", state: nil})
+    section = KnownFacts.section(%{}, nil, %{url: "https://example.com/odd", state: nil}, false, nil)
     refute section =~ "Branch:"
     assert section =~ "- Pull request: https://example.com/odd, open."
     assert section =~ "- The manifest names no runtimes."
-    assert KnownFacts.section(%{"repo" => %{"branch" => "b"}}, %Toolchain{host: "linux", runtimes: %{}}, nil) =~ "- Branch: `b`, from `main`."
+    assert KnownFacts.section(%{"repo" => %{"branch" => "b"}}, %Toolchain{host: "linux", runtimes: %{}}, nil, false, nil) =~ "- Branch: `b`, from `main`."
   end
 end

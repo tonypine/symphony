@@ -37,7 +37,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
       """)
     end
 
-    :ok = TestCommandWrappers.place(folder, @commands, root)
+    :ok = TestCommandWrappers.place(folder, @commands, root, nil)
     %{root: root, folder: folder, bin: bin, home: home, path: bin <> ":/usr/bin:/bin"}
   end
 
@@ -307,11 +307,21 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
     File.touch!(path, time)
   end
 
+  test "a refusal names the tools to call as the run's harness spells them", ctx do
+    # Placed for no harness (the setup's), the refusal names each tool as Symphony defines it.
+    assert run(ctx, ["/bin/sh", "-c", "suite test"]).errors =~ "Call the run_tests tool with the test files, or with single tests by the names list_tests gives."
+
+    :ok = TestCommandWrappers.place(ctx.folder, @commands, ctx.root, "claude")
+    refused = run(ctx, ["/bin/sh", "-c", "suite test"])
+    assert refused.status == 1
+    assert refused.errors =~ "Call the mcp__symphony__run_tests tool with the test files, or with single tests by the names mcp__symphony__list_tests gives."
+  end
+
   test "no command writes nothing; a folder that cannot be written says why", ctx do
     none = Path.join(ctx.root, "none")
-    assert TestCommandWrappers.place(none, [], ctx.root) == :ok
+    assert TestCommandWrappers.place(none, [], ctx.root, nil) == :ok
     refute File.exists?(none)
     File.write!(Path.join(ctx.root, "file"), "")
-    assert TestCommandWrappers.place(Path.join(ctx.root, "file/under"), @commands, ctx.root) == {:error, "not a directory"}
+    assert TestCommandWrappers.place(Path.join(ctx.root, "file/under"), @commands, ctx.root, nil) == {:error, "not a directory"}
   end
 end

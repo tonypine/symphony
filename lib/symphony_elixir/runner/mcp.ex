@@ -210,13 +210,13 @@ defmodule SymphonyElixir.Runner.Mcp do
   defp qa_items_answered(forwarding) do
     case forward("ticket_items", %{}, forwarding) do
       %{"success" => true, "output" => output} -> open_items(Jason.decode(output))
-      %{"output" => output} -> verdict_refusal("Symphony could not say whether this run's items are answered (#{output}). Call qa_verdict again.")
+      %{"output" => output} -> verdict_refusal("Symphony could not say whether this run's items are answered (#{output}). Call {{tool:qa_verdict}} again.")
     end
   end
 
   defp open_items({:ok, %{"open" => []}}), do: :ok
   defp open_items({:ok, %{"open" => [_ | _] = open}}), do: verdict_refusal(QaVerdict.describe_error({:open_items, open}))
-  defp open_items(_unread), do: verdict_refusal("Symphony could not say whether this run's items are answered. Call qa_verdict again.")
+  defp open_items(_unread), do: verdict_refusal("Symphony could not say whether this run's items are answered. Call {{tool:qa_verdict}} again.")
 
   defp verdict_refusal(detail),
     do: %{"output" => Jason.encode!(%{"error" => %{"code" => "invalid_verdict", "detail" => "The verdict was not recorded: " <> detail}}), "success" => false}
@@ -246,6 +246,18 @@ defmodule SymphonyElixir.Runner.Mcp do
     {:ok, settings} = Schema.parse(%{"execution" => execution})
     settings
   end
+
+  @doc """
+  The harness of the run's agent, by its id (`SymphonyElixir.Harnesses`), which spells Symphony's
+  tools to it (`SymphonyElixir.ToolNames`): the one the spec names, else Claude Code, the one the
+  runner starts.
+  """
+  @spec agent_harness(map()) :: String.t()
+  def agent_harness(spec), do: get_in(spec, ["agent", "harness"]) || runner_harness()
+
+  @doc "The harness the runner starts for a spec that names none: Claude Code."
+  @spec runner_harness() :: String.t()
+  def runner_harness, do: "claude"
 
   @doc """
   Reads a secret the spec's manifest names (`SymphonyElixir.RepoManifest.secret_names/1`) from the

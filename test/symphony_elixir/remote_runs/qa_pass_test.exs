@@ -76,6 +76,10 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert opts[:branch] == "qa/TP-816"
       assert opts[:qa_steps] == []
       assert opts[:prompt] =~ "## This pass runs on a host"
+      # Each tool by its marker, which the runner's harness spells when the pass's session starts.
+      assert opts[:prompt] =~ "Drive the products through the `{{tool_family:ui_}}` tools\n(`{{tool:ui_start_app}}` starts a product's app environment"
+      assert opts[:prompt] =~ "End the pass with one `{{tool:qa_verdict}}` call."
+      assert SymphonyElixir.ToolNames.fill_markers!(opts[:prompt], "claude") =~ "End the pass with one `mcp__symphony__qa_verdict` call."
       refute opts[:workspace]
       assert File.ls!(clone) == [".git"]
 
@@ -460,7 +464,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
     test "a run that ended without a verdict, or with one the tool would refuse, is a block naming why" do
       for {pass_end, why} <- [
             {pass_end(nil, %{error: "the sandbox ran out of memory"}), "the sandbox ran out of memory"},
-            {pass_end(nil), "its agent never called qa_verdict"},
+            {pass_end(nil), "its agent recorded no verdict"},
             {pass_end(%{"verdict" => "maybe"}), "the recorded verdict is not one: `verdict` must be one of pass, fail or blocked."}
           ] do
         assert :ok = apply_pass(pass_end)

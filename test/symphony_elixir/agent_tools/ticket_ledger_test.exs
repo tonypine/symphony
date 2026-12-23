@@ -346,7 +346,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       assert {false, %{"error" => %{"reason" => "unknown_question", "message" => message}}} = record.("allow-backend-ci-edit")
       assert message =~ "is not a question of this ticket"
-      assert message =~ "Ask the question first with linear_request_human_action"
+      assert message =~ "Ask the question first with {{tool:linear_request_human_action}}"
 
       {:ok, other_run} = Questions.ask(ticket, request.("Another run's question"), asked_by: %{kind: :run, name: "The run", run_id: "run-2"})
       assert {false, %{"error" => %{"reason" => "unknown_question", "message" => message}}} = record.(other_run.id)
@@ -501,7 +501,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       assert %{"reason" => "invalid_payload", "fields" => ["artifacts"], "schema" => %{"required" => [%{"name" => "caption"}]}, "shape" => shape} = error
       assert shape == Types.shape("evidence")
-      assert error["message"] =~ "`artifacts` and `parent` are arguments of ticket_record beside `type` and `payload`, never payload fields: files go in `artifacts`."
+      assert error["message"] =~ "`artifacts` and `parent` are arguments of {{tool:ticket_record}} beside `type` and `payload`, never payload fields: files go in `artifacts`."
       assert error["message"] =~ "Its shape: " <> shape
       nothing_written()
 
@@ -911,7 +911,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       session = forwarded(ctx, :none, 2)
 
       assert {false, %{"error" => %{"reason" => "no_pull_request", "message" => message}}} = call("ticket_record", @ended, session)
-      assert message =~ "Open it with github_create_pull_request, then end the step again."
+      assert message =~ "Open it with {{tool:github_create_pull_request}}, then end the step again."
       assert_received {:gh, ["api" | args]}
       assert "repos/example/web/compare/release%2F2...auto%2FTP-1" in args
 

@@ -129,8 +129,8 @@ defmodule SymphonyElixir.QaVerification do
   @windowed_playbooks ~w(macos_app web)
   # What a pass whose plan leaves an opening unnamed is recorded `blocked` on.
   @plan_component "plan"
-  @app_not_started "the pass answered `scope: none` (nothing on screen to judge), but the app never started with " <>
-                     "`ui_start_app`, so it did not prove the app builds and starts"
+  @app_not_started "the pass answered `scope: none` (nothing on screen to judge), but the pass never started " <>
+                     "the app, so it did not prove the app builds and starts"
   @max_inconclusive_attempts 2
   @ci_component "ci"
   @run_again "Run QA again"
@@ -748,7 +748,7 @@ defmodule SymphonyElixir.QaVerification do
   """
   @spec host_pass_error(map() | nil, term(), String.t() | nil) :: String.t()
   def host_pass_error(nil, _reason, error) when is_binary(error), do: error
-  def host_pass_error(nil, _reason, _error), do: "its agent never called qa_verdict"
+  def host_pass_error(nil, _reason, _error), do: "its agent recorded no verdict"
   def host_pass_error(_verdict, reason, _error), do: "the recorded verdict is not one: " <> Verdict.describe_error(reason)
 
   # A step the pass could not prove here (TP-1284): it needs what no playbook of this pass gives —

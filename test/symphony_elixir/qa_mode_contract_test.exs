@@ -37,11 +37,14 @@ defmodule SymphonyElixir.QaModeContractTest do
     assert contract.api_requests_log == "api-requests.jsonl"
     assert contract.api_reads_log == "api-reads.jsonl"
     assert prompt =~ "- `#{contract.qa_root_env}`: the QA root, the app's run directory in the sandbox."
-    assert prompt =~ "`ui_requests` reads `#{contract.api_requests_log}` from the QA root."
+    assert prompt =~ "`mcp__symphony__ui_requests` reads `#{contract.api_requests_log}` from the QA root."
     assert prompt =~ "The app logs its reads (GETs) to `#{contract.api_reads_log}` beside it"
     # The element report (TP-1677): the folder the app's QAMode.elementsFolder names, one file per process.
     assert contract.elements_folder == "elements"
-    assert prompt =~ "The app writes its element report (its named elements, their frames and its state) to `elements/<pid>.json` there, which `ui_look` reads with `app_report` and answers in px"
+
+    assert prompt =~
+             "The app writes its element report (its named elements, their frames and its state) to `elements/<pid>.json` there, which `mcp__symphony__ui_look` reads with `app_report` and answers in px"
+
     swift = File.read!("macos/Sources/SymphonyBarCore/QAElementReport.swift")
     assert swift =~ ~s(public static let elementsFolder = "#{contract.elements_folder}")
     assert swift =~ ~s{appendingPathComponent("\\(pid).json")}
@@ -52,7 +55,7 @@ defmodule SymphonyElixir.QaModeContractTest do
     assert cursor_swift =~ ~s(public static let cursorFolder = "#{contract.cursor_folder}")
     assert cursor_swift =~ ~s{appendingPathComponent("\\(pid).json")}
     assert prompt =~ "- `#{contract.api_fixtures_env}`: read-only, set on a start with `api_fixtures`."
-    assert prompt =~ "- Light and dark: QA switches the system's while the app runs (`ui_appearance`), and tells the app nothing."
+    assert prompt =~ "- Light and dark: QA switches the system's while the app runs (`mcp__symphony__ui_appearance`), and tells the app nothing."
 
     assert prompt =~
              "- Write what QA must read into the QA root (`$SYMPHONY_BAR_QA_ROOT`); read what the ticket committed from the fixtures copy (`$SYMPHONY_BAR_QA_API_FIXTURES`)."

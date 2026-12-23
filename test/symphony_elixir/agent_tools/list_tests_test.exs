@@ -63,9 +63,9 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
              },
              %{"file" => "macos/Tests/Core/ATests.swift", "tests" => [%{"name" => "ATests/testA", "line" => 1}]},
              %{"file" => "macos/Tests/Core/Doubles.swift", "tests" => []},
-             %{"file" => "test/a.sh", "whole_file" => "it has no tests by name: its runner runs the whole file, so give it to run_tests in `files`"},
+             %{"file" => "test/a.sh", "whole_file" => "it has no tests by name: its runner runs the whole file, so give it to {{tool:run_tests}} in `files`"},
              %{"file" => "macos/Tests/Core/CTests.swift", "tests" => [%{"name" => "CTests/testC", "line" => 2}], "left_out" => ["any tests Fake inherits from Scheduler"]},
-             %{"file" => "test/broken_test.exs", "unknown" => "Symphony could not read its tests: give the file to run_tests in `files`"},
+             %{"file" => "test/broken_test.exs", "unknown" => "Symphony could not read its tests: give the file to {{tool:run_tests}} in `files`"},
              %{"file" => "lib/a.ex", "unknown" => "not a test file of any test runner in the repository's manifest"},
              %{"file" => "test/gone_test.exs", "unknown" => "not a file in the workspace"},
              %{"file" => "../a_test.exs", "unknown" => "not a file in the workspace"}

@@ -80,6 +80,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.Runner.Mcp, as: RunnerMcp
+  alias SymphonyElixir.ToolNames
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -1033,7 +1035,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
-      prompt: kind |> prompt(opts[:prompt], place.manifest) |> behind_base_note(place),
+      prompt: kind |> prompt(opts[:prompt], place.manifest, Keyword.get(opts, :agent, %{})) |> behind_base_note(place),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
@@ -1063,11 +1065,18 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp image(:macos), do: nil
 
   # A QA run's prompt ends with the products it drives: their adapters, gaps and catalogs.
-  defp prompt(:qa, prompt, manifest) when is_binary(prompt) do
-    [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+  # A QA pass's prompt names each tool by its marker: it leaves for the host with the name the
+  # harness of the run's agent calls each by (the one the run names, else the runner's own), so the
+  # run's spec and whatever shows its prompt hold what the agent read. Its evidence folder stays a
+  # marker, which only the runner can fill.
+  defp prompt(:qa, prompt, manifest, agent) when is_binary(prompt) do
+    [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+    |> ToolNames.fill_markers(Map.get(agent, :harness) || RunnerMcp.runner_harness())
   end
 
-  defp prompt(_kind, prompt, _manifest), do: prompt
+  defp prompt(_kind, prompt, _manifest, _agent), do: prompt
 
   # A ticket's branch behind the base that git could not merge it with is run as it is: its agent
   # merges the base in and resolves the conflicts.

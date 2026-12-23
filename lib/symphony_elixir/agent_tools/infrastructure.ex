@@ -54,7 +54,7 @@ defmodule SymphonyElixir.AgentTools.Infrastructure do
           "required" => ["name", "host_id", "services"],
           "properties" => %{
             "name" => @name_property,
-            "host_id" => %{"type" => "string", "description" => "The host it runs on (`hst_…`), from infrastructure_list_hosts or the Director."},
+            "host_id" => %{"type" => "string", "description" => "The host it runs on (`hst_…`), from {{tool:infrastructure_list_hosts}} or the Director."},
             "services" => %{
               "type" => "object",
               "description" => "Each service of the manifest that is on, with the most memory it may use: `{\"site\": {\"memory_mb\": 512}, \"postgres\": {\"memory_mb\": 1024}}`."

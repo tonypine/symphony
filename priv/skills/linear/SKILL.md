@@ -1,70 +1,71 @@
 ---
 name: linear
 description: |
-  Use Symphony's scoped Linear dynamic tools for narrow current-issue writes
+  Use Symphony's scoped Linear tools for narrow current-issue writes
   and the issue's documents.
 ---
 
 # Linear Tools
 
-Use the scoped `linear_*` tools exposed by Symphony's app-server session. These
-tools inject the current issue id server-side and do not accept issue id
-arguments from prompts.
+Use the scoped Linear tools of Symphony's session: your tool list holds them, each
+named for what it does. These tools inject the current issue id server-side and do
+not accept issue id arguments from prompts. This guide names none of them, since a
+harness spells a tool's name its own way: it says what each does and what it takes.
 
 ## Tools
 
-- `linear_update_state` with `{"state_name_or_id": "Rework"}`: resolves the
+- The tool that updates the issue's state, with `{"state_name_or_id": "Rework"}`: resolves the
   state against the current issue team's workflow. Unknown states are a no-op.
-- `linear_set_assignee` with `{"assignee": "self"}`, `{"assignee": "unassign"}`,
+- The tool that sets the assignee, with `{"assignee": "self"}`, `{"assignee": "unassign"}`,
   or `{"assignee": "<user_id>"}`.
-- `linear_add_comment` with `{"body": "..."}`: adds a comment to the current
+- The tool that adds a comment, with `{"body": "..."}`: adds a comment to the current
   issue and records ownership for this run. Add `"parent_id": "<comment id>"`
   to reply under a comment on the current issue.
-- `linear_update_comment` with `{"comment_id": "...", "body": "..."}`: only for
+- The tool that updates a comment, with `{"comment_id": "...", "body": "..."}`: only for
   comments created earlier by this run.
-- `linear_delete_comment` with `{"comment_id": "..."}`: only for comments
+- The tool that deletes a comment, with `{"comment_id": "..."}`: only for comments
   created earlier by this run.
-- `linear_attach_url` with `{"url": "https://...", "title": "..."}`: attaches a
+- The tool that attaches a URL, with `{"url": "https://...", "title": "..."}`: attaches a
   valid HTTP(S) URL to the current issue. Titles are capped.
-- `linear_attach_file` with `{"local_path": "path/in/workspace", "title": "...", "make_public": false}`:
+- The tool that attaches a file, with `{"local_path": "path/in/workspace", "title": "...", "make_public": false}`:
   uploads and attaches a file only when the path resolves inside the workspace.
   Uploads are private by default. Set `make_public` to `true` only for artifacts
   intentionally safe to expose through a world-readable Linear CDN URL.
-- `linear_create_subissue` with `{"title": "...", "description": "...", "priority": 3, "blocked_by": ["TP-12"]}`:
+- The tool that creates a sub-issue, with `{"title": "...", "description": "...", "priority": 3, "blocked_by": ["TP-12"]}`:
   creates a child of the current issue in its team and project, assigned to its
   assignee. It lands in `Todo` whatever ticket files it.
   The current issue is marked blocked by it: the new ticket lands first, and the
   current issue waits for it. If Linear refuses that link, the tool returns
   `split_link_failed` after the new issue exists: mark the current issue blocked
-  by it with `linear_add_blocked_by`. `priority` is optional (0 none, 1 urgent, 2 high,
+  by it with the tool that adds blockers. `priority` is optional (0 none, 1 urgent, 2 high,
   3 medium, 4 low). `blocked_by` is optional: identifiers of the current issue's
   sub-issues (existing ones or ones this run created) that block the new one;
   any other identifier is refused before the issue is created. Title and
   description are secret-scanned. At most 10 per run. Use it to split a ticket
   into sub-tickets or to file out-of-scope work.
-- `linear_add_blocked_by` with `{"blocked_by": ["TP-12"]}`: marks the current
+- The tool that adds blockers, with `{"blocked_by": ["TP-12"]}`: marks the current
   issue blocked by existing issues. Symphony holds an issue in `Todo` until every
   blocker is `Done` or `Canceled`, then runs it again. Unknown identifiers and the
   current issue itself are refused before anything is linked. Use it when a final
   verification files gaps.
-- `linear_create_project_update` with `{"body": "...", "health": "onTrack"}`:
+- The tool that creates a project update, with `{"body": "...", "health": "onTrack"}`:
   posts an update to the current issue's project. `health` is optional
   (`onTrack`, `atRisk`, `offTrack`). The body is secret-scanned. At most one per
   run.
-- `linear_create_document` with `{"title": "...", "content": "..."}`: creates a
+- The tool that creates a document, with `{"title": "...", "content": "..."}`: creates a
   document in the current issue's project titled `<identifier> · <title>` and
   attaches it to the issue, so later runs on the issue can read and edit it. Use
   it for long-lived artifacts (domain brief, journeys, Kano map, screens, ADR
   draft) instead of comments. Title and content are secret-scanned. At most 10
   per run; an issue outside a project is refused.
-- `linear_update_document` with `{"document_id": "...", "content": "...", "title": "..."}`:
+- The tool that updates a document, with `{"document_id": "...", "content": "...", "title": "..."}`:
   replaces the whole content, and the title when given (it keeps the identifier
   prefix), of a document this issue's runs created. `title` is optional. Content
   and title are secret-scanned. Any other document is refused.
-- `linear_get_document` with `{}`: lists the documents this issue's runs created
+- The tool that gets a document, with `{}`: lists the documents this issue's runs created
   (id, title, url). With `{"document_id": "..."}` it reads one in full, its
   content secret-redacted. Any other document is refused. It is read-only.
-- `linear_request_human_action` with `{"title": "...", "why": "...", "if_unanswered": "...", "decision": {"question": "...", "recommendation_reason": "...", "options": [{"label": "...", "effect": "...", "recommended": true, "tradeoffs": [{"kind": "good", "text": "..."}, {"kind": "cost", "text": "..."}]}, {"label": "...", "effect": "..."}]}, "unblocks": "..."}`:
+- The tool that requests a human action, with `{"title": "...", "why": "...", "if_unanswered": "...", "decision": {"question": "...", "recommendation_reason": "...", "options": [{"label": "...", "effect": "...", "recommended": true, "tradeoffs": [{"kind": "good", "text": "..."}, {"kind": "cost", "text": "..."}]}, {"label": "...", "effect": "..."}]}, "unblocks": "..."}`:
   asks a person for a decision only they can make (a product call, a missing
   secret or permission: add it or drop what needs it, an account setup). It posts
   a `## Decision needed:` request that Symphony lists for the operator. `title`
@@ -84,7 +85,7 @@ arguments from prompts.
   each option's `tradeoffs` (0 to 3 of `{"kind": "good" | "cost" | "risk", "text": "..."}`)
   and `unblocks` are optional. Every field is refused when it holds a secret. A
   request with the same title still open is not posted again. At most 5 per run.
-- `linear_withdraw_human_action` with `{"reason": "...", "title": "..."}`:
+- The tool that withdraws a human-action request, with `{"reason": "...", "title": "..."}`:
   withdraws a human-action request that is no longer needed. It replies with the
   reason under the request and removes the human-action label once no open
   request is left, so the next project update drops it. `title` is optional;
@@ -92,11 +93,11 @@ arguments from prompts.
 
 ## Rules
 
-- Do not use or request `linear_graphql`; it is intentionally unavailable to
-  prompts.
+- Do not use or request a raw Linear GraphQL tool; it is intentionally unavailable
+  to prompts.
 - Do not include `issue_id`, `issueId`, or `id` arguments. The server rejects
   prompt-supplied issue ids.
-- Create issues only with `linear_create_subissue`; it takes no team, project,
+- Create issues only with the tool that creates a sub-issue; it takes no team, project,
   parent, assignee or state arguments.
 - Do not delete issues, update issue titles/descriptions, move issues between
   teams/projects/parents/cycles, or write labels.

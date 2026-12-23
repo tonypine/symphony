@@ -24,7 +24,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   @agent_runtime_env_value AgentEnv.runtime_marker_value()
   @settings_dir_prefix "symphony-claude-settings-"
   @port_line_bytes 1_048_576
-  @symphony_mcp_server "symphony"
+  @symphony_mcp_server SymphonyElixir.McpServer.server_name()
+  @harness "claude"
   @mcp_log_files_scanned 5
   # Grace window after a terminal `result`/`turn_completed`/`turn_failed` event
   # during which the loop keeps reading late bookkeeping output while the
@@ -250,7 +251,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
        %{
          "mcpServers" =>
            %{
-             "symphony" => AgentMcp.symphony_claude_config(mcp_session, socket_path, shim_path)
+             @symphony_mcp_server => AgentMcp.symphony_claude_config(mcp_session, socket_path, shim_path)
            }
            |> Map.merge(inherited_servers)
            |> Map.merge(declared_servers)
@@ -690,7 +691,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   end
 
   defp start_mcp_session(workspace, worker_host, opts) do
-    case ToolSession.start(workspace, worker_host, opts) do
+    case ToolSession.start(workspace, worker_host, @harness, opts) do
       {:ok, mcp_session} ->
         case install_remote_shim(mcp_session, worker_host) do
           {:ok, remote_shim_path} ->
