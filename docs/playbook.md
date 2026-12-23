@@ -37,10 +37,10 @@ Run the tests of what you changed with `{{ "run_tests" | tool_name }}`.
 Use the scoped `{{ "github_" | tool_family }}` tools for the pull request.
 ```
 
-| Filter | Takes | A Claude run reads | A Codex run reads |
-| --- | --- | --- | --- |
-| `tool_name` | a tool's name, as Symphony defines it | `mcp__symphony__run_tests` | `run_tests` |
-| `tool_family` | the start the names of a family share (`github_`) | `mcp__symphony__github_*` | `github_*` |
+- `tool_name` takes a tool's name, as Symphony defines it: a Claude run reads `mcp__symphony__run_tests`, a Codex run
+  `run_tests`.
+- `tool_family` takes the start the names of a family share (`github_`): a Claude run reads
+  `mcp__symphony__github_*`, a Codex run `github_*`.
 
 The filters work inside a partial too, with nothing passed to it. A filter takes a quoted name
 (`"run_tests"` or `'run_tests'`): the load reads each instruction file as the Liquid it is, and
