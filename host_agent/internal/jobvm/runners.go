@@ -152,10 +152,26 @@ const sweepFunction = `sweep() {
 }
 `
 
+// startedFunction waits until launchd has started job $2 once, asked through $1 (launchctl). A desktop user's launchd
+// holds every job back for some seconds after the login ("on-demand-only mode"), and one it holds reads as one that is
+// not running, as one that ended does; only how often it ran tells them apart. A job not started within a minute, or one
+// launchd no longer has, is an error, and says so.
+const startedFunction = `started() {
+  for round in $(/usr/bin/seq 300); do
+    job=$("$1" print "$2") || { echo "launchd no longer has the runner's job."; return 1; }
+    printf '%s\n' "$job" | /usr/bin/grep -Eq '^[[:space:]]*runs = 0$' || return 0
+    sleep 0.2
+  done
+  echo "launchd did not start the runner's job within a minute."
+  return 1
+}
+`
+
 // launchScript is run as root in the VM: it ends what an earlier job left in slot $5, writes runner $4's folder, its
 // configuration from standard input (the user's alone), its slot, its launchd job $6 and its job script $7, and loads
-// the job in the desktop session of user $1 (uid $2), whose symphony-jobs folder is $3.
-const launchScript = sweepFunction + `set -eu
+// the job in the desktop session of user $1 (uid $2), whose symphony-jobs folder is $3. It ends once launchd has started
+// the job (startedFunction), so a runner whose launch ended and that does not run has ended; a job launchd does not start is taken back.
+const launchScript = sweepFunction + startedFunction + `set -eu
 user=$1 uid=$2 jobs=$3 id=$4 slot=$5
 runner="$jobs/runners/$id"
 sweep "$user" "SYMPHONY_RUNNER_SLOT=$slot"
@@ -169,12 +185,14 @@ printf '%s' "$7" > "$runner/job.sh"
 printf '%s' "$6" > "$runner/job.plist"
 chmod 644 "$runner/job.plist"
 chown "$user" "$jobs/runners" "$jobs/slot-$slot" "$runner" "$runner/configuration" "$runner/slot" "$runner/job.sh"
-/bin/launchctl bootstrap "gui/$uid" "$runner/job.plist"`
+/bin/launchctl bootstrap "gui/$uid" "$runner/job.plist"
+started /bin/launchctl "gui/$uid/` + jobLabel + `$id" || { /bin/launchctl bootout "gui/$uid/` + jobLabel + `$id" 2> /dev/null; exit 1; }`
 
 // jobScript is a runner's job, run by JobStarter as the desktop user: it keeps its process group, which its removal ends
 // (removeScript), reads its configuration and deletes it, gives
 // its slot a fresh copy of GitHub's program, and runs it with the configuration in ACTIONS_RUNNER_INPUT_JITCONFIG, which
-// GitHub's program reads and its jobs' steps do not inherit. It keeps how the program ended in status, as a person
+// GitHub's program reads and its jobs' steps do not inherit. What it writes itself is the user's alone; the job's own files get
+// the mode they get on GitHub's runners (umask 022), so what a job makes for another user is there for it. It keeps how the program ended in status, as a person
 // reads it; one it could not start ends with 125 and says why.
 const jobScript = `runner=$(dirname "$0")
 /bin/ps -o pgid= -p $$ | tr -d ' ' > "$runner/group"
@@ -188,7 +206,7 @@ cd "$place" && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; } 
 export TMPDIR="$place/.tmp/"
 export ACTIONS_RUNNER_INPUT_JITCONFIG="$configuration"
 unset configuration
-./run.sh
+(umask 022; exec ./run.sh)
 finish $?
 `
 
