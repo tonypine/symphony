@@ -445,9 +445,10 @@ defmodule SymphonyElixir.CLI do
 
   defp vm_usage_message do
     """
-    Usage: symphony vm shell <VM name or id>
+    Usage: symphony vm shell <VM name or id, or a ticket with a run going>
            symphony vm run <VM name or id> -- command...
     shell opens a login shell on the VM in this terminal, through its agent: root on a Linux VM, the operator's user on a Mac's.
+    A ticket on a Mac has a VM of its own: name the ticket, and the shell is its desktop user's there.
     run runs one command there, as symphony host ssh does. Who opened it and when are recorded.\
     """
   end

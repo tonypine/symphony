@@ -49,11 +49,12 @@ public struct InfrastructurePage: Equatable {
     }
 
     /// Each VM that takes work, with what runs on it now: one the engine says takes none (`takesNoWorkPrefix`) is on the
-    /// Machines tab alone.
+    /// Machines tab alone. A Mac that gives each ticket a VM of its own is one of them, in place of those VMs: they come and
+    /// go with the runs.
     public var runsVMs: [RunsVM] {
         let running = runs?.running ?? []
         let takesWork = { (host: InfrastructureHost) in host.status?.hasPrefix(Self.takesNoWorkPrefix) != true }
-        return hosts.hosts.filter { !$0.isMachine && ($0.machineID != nil || $0.system != nil) && takesWork($0) }.map { host in
+        return hosts.hosts.filter { ($0.system != nil || !$0.isMachine && $0.machineID != nil) && takesWork($0) }.map { host in
             let symphony = running.filter { $0.hostId == host.id && !$0.isGitHub }.count
             let github = running.filter { $0.hostId == host.id && $0.isGitHub }.count
             let takes = host.workLimits
@@ -1040,8 +1041,8 @@ public final class InfrastructureSettings: ObservableObject {
     public var openTicket: (String) -> Void = { _ in }
     /// Opens a Watch window on a VM (its host id and name), a Mac's or not, from the run when one was watched.
     public var openWatchWindow: (_ hostID: String, _ name: String, _ mac: Bool, _ run: InfrastructureRuns.Run?) -> Void = { _, _, _, _ in }
-    /// Opens a Shell window on a VM: its host id and name.
-    public var openShellWindow: (_ hostID: String, _ name: String) -> Void = { _, _ in }
+    /// Opens a Shell window on the VM a run is in: its host id and name.
+    public var openShellWindow: (_ hostID: String, _ name: String, _ run: InfrastructureRuns.Run) -> Void = { _, _, _ in }
     /// Runs an AppleScript on this Mac (`InfrastructureAppleScript.run`): nil when it ran, else its error number and message.
     public var runAppleScript: (String) async -> (number: Int, message: String)? = { await InfrastructureAppleScript.run($0) }
     /// The account a Check again or Remove is on its way for.
@@ -1127,14 +1128,21 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Watches the VM `run` runs on: a Mac's desktop live, a Linux VM's QA pictures.
     public func watch(_ run: InfrastructureRuns.Run) {
-        guard let vm = page?.runsVMs.first(where: { $0.id == run.hostId }) else { return }
-        openWatchWindow(vm.id, vm.name, vm.system == InfrastructurePage.systemName("macos"), run)
+        guard let host = host(of: run) else { return }
+        openWatchWindow(host.id, Self.vmName(of: run, on: host), host.system == "macos", run)
     }
 
-    /// Opens a shell on the VM `hostID`.
-    public func shell(_ hostID: String) {
-        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }) else { return }
-        openShellWindow(host.id, host.name)
+    /// Opens a shell on the VM `run` runs on.
+    public func shell(_ run: InfrastructureRuns.Run) {
+        guard let host = host(of: run) else { return }
+        openShellWindow(host.id, Self.vmName(of: run, on: host), run)
+    }
+
+    private func host(of run: InfrastructureRuns.Run) -> InfrastructureHost? { page?.hosts.hosts.first { $0.id == run.hostId } }
+
+    /// The VM's name, or, on a Mac that gives each ticket a VM of its own, the ticket's.
+    static func vmName(of run: InfrastructureRuns.Run, on host: InfrastructureHost) -> String {
+        host.isMachine ? "\(run.name) on \(host.name)" : host.name
     }
 
     /// Shows `tab`; the Runs tab opens on every run.

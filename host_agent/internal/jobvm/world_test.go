@@ -309,6 +309,9 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 	case line == "/usr/bin/sudo -n "+agentProgram+" provision-desktop":
 		vm.recipe = append(vm.recipe, "provision-desktop")
 		return "", nil
+	case line == "/usr/bin/sudo -n "+agentProgram+" "+CapabilitiesCommand:
+		vm.recipe = append(vm.recipe, CapabilitiesCommand)
+		return "a grant could not be read\n" + `{"xcode":"27.1","node":"22"}` + "\n", nil
 	case len(command) > 5 && command[0] == "/bin/sh" && command[3] == "fence":
 		said := w.fence
 		for _, address := range command[6:] {
@@ -327,7 +330,7 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 	switch what {
 	case "cache":
 		return "", nil
-	case "home", "administrator", "grants":
+	case "home", "administrator", "grants", "approval":
 		vm.recipe = append(vm.recipe, what)
 		return "", nil
 	case "network":

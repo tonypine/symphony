@@ -254,6 +254,9 @@ type Driver struct {
 	// existingDesktopUser: desktopUser is a user to use as it is (UseExistingDesktopUser).
 	existingDesktopUser bool
 
+	// oneAccount is set in a ticket's VM (UseOneAccount).
+	oneAccount *OneAccount
+
 	adaptersMu      sync.Mutex
 	androidMu       sync.Mutex
 	androidSessions map[string]int
@@ -350,7 +353,6 @@ const (
 )
 
 func userName(ticket string) string             { return userPrefix + ticket }
-func (d *Driver) home(ticket string) string     { return filepath.Join(d.HomeRoot, userName(ticket)) }
 func (d *Driver) control(ticket string) string  { return filepath.Join(d.ControlRoot, ticket) }
 func (d *Driver) stateDir(ticket string) string { return filepath.Join(d.StateRoot, ticket) }
 
@@ -658,6 +660,9 @@ func (d *Driver) openHome(owner, home string) func() (func(), error) {
 			return nil, err
 		} else if !found || console.name != d.desktopUserName() {
 			return nil, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
+		}
+		if owner == d.desktopUserName() {
+			return func() {}, nil
 		}
 		takeBack := func(ctx context.Context) error { return d.removeEntries(ctx, home, d.desktopOpen()) }
 		if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
@@ -1179,6 +1184,9 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		if name := d.desktopUserName(); console.name != name {
 			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, name, name)
 		}
+		if d.oneAccount != nil {
+			return d.oneAccountJob(ticket, home, cwd, console, command, request), nil
+		}
 		user, found, err := d.lookup(ctx, userName(ticket))
 		if err != nil {
 			return desktop.Job{}, err
@@ -1227,17 +1235,40 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
 			Argv: append(test, command.test...), Env: env(console),
-			Built: func(argv []string) ([]string, error) {
-				run, err := testRun(home, command.runs)
-				if err != nil {
-					return nil, err
-				}
-				return append(argv, "-xctestrun", run), nil
-			},
-			Dir: "/", Timeout: request.TimeoutDuration(),
+			Built: withTestRun(home, command.runs),
+			Dir:   "/", Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
 			Open:  d.openDesktop(userName(ticket), home),
 		}, nil
+	}
+}
+
+// withTestRun adds to a job's command the run file its build made.
+func withTestRun(home, runs string) func(argv []string) ([]string, error) {
+	return func(argv []string) ([]string, error) {
+		run, err := testRun(home, runs)
+		if err != nil {
+			return nil, err
+		}
+		return append(argv, "-xctestrun", run), nil
+	}
+}
+
+// oneAccountJob is an end-to-end test in a ticket's VM: built and run as the one user, in its own home, still built before
+// it waits for the desktop.
+func (d *Driver) oneAccountJob(ticket, home, cwd string, user account, command xcodebuildTestParts, request desktop.Request) desktop.Job {
+	asUser := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
+	asUser = append(asUser, asUserIn(user.uid, user.gid, cwd)...)
+	env := append([]string{"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "PATH=" + searchPath, "LANG=en_US.UTF-8"},
+		d.oneAccount.Environment...)
+	return desktop.Job{
+		Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
+		Build: append(slices.Clone(asUser), command.build...), BuildEnv: env,
+		Argv: append(slices.Clone(asUser), command.test...), Env: env,
+		Built: withTestRun(home, command.runs),
+		Dir:   "/", Timeout: request.TimeoutDuration(),
+		Sweep: d.sessions().SweepForJob,
+		Open:  d.openDesktop(user.name, home),
 	}
 }
 

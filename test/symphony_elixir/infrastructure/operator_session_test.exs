@@ -296,10 +296,10 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     now = DateTime.utc_now()
 
     assert {:error, {:operator_session_refused, "tony-mac is a machine: a session opens on one of its VMs."}} =
-             OperatorSession.start_vm_session("tony-mac", "shell", "tony", now)
+             OperatorSession.start_vm_session("tony-mac", "shell", "tony", nil, now)
 
-    assert {:error, {:operator_session_refused, "The person is empty."}} = OperatorSession.start_vm_session("symphony-host", "shell", "", now)
-    assert {:error, {:operator_session_refused, _no_such}} = OperatorSession.start_vm_session("nowhere", "shell", "tony", now)
+    assert {:error, {:operator_session_refused, "The person is empty."}} = OperatorSession.start_vm_session("symphony-host", "shell", "", nil, now)
+    assert {:error, {:operator_session_refused, _no_such}} = OperatorSession.start_vm_session("nowhere", "shell", "tony", nil, now)
     assert context.machine.kind == "machine"
   end
 end

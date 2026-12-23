@@ -22,6 +22,7 @@ var erasing = map[string]struct {
 	"internal/tart/tart.go":                           {3, "a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
 	"internal/jobvm/jobcopy.go":                       {4, "the job copy's making VM and a job copy its making note says is not whole, and the older job copies, all by the prefixes no host VM's name can have; the set-up's copy is only cloned from"},
 	"internal/jobvm/vm.go":                            {2, "a Mac's job VM, by the prefix no host VM's name can have, once its repository's last runner is removed, or as it is made and fails, or left stopped or silent by an earlier agent; its clone goes over no VM, as tart refuses a name that is there. It holds no environment: GitHub jobs only, whose cache disk stays"},
+	"internal/sandbox/ticketvm/ticketvm.go":           {2, "a ticket's VM, by the prefix no host VM's name can have, once Symphony removes the ticket's sandbox; its clone goes over no VM, as tart refuses a name that is there. It holds no environment: a ticket's workspace only"},
 	"internal/tart/copies.go":                         {3, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have; and Create's clone, which goes over a VM only with the making's note (as hyperv.go)"},
 	"internal/hyperv/copies.go":                       {2, "as tart/copies.go: files of the images folder with the copies' prefix"},
 	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
@@ -48,6 +49,8 @@ var erasing = map[string]struct {
 	"internal/sandbox/macuser/desktopprovisioning.go": {5, "temporary folders, and the input helper's old build in the Symphony folder"},
 	"internal/linuxsetup/linuxsetup.go":               {1, "a temporary folder"},
 	"internal/sandbox/runtimecache/runtimecache.go":   {3, "fetched runtimes"},
+	"internal/runnerrelease/tarball.go":               {1, "the folder a release is unpacked in before it takes its place"},
+	"internal/sandbox/vmuser/vmuser.go":               {1, "a temporary folder, inside a ticket's VM"},
 	"internal/runnerrelease/runnerrelease.go":         {6, "fetched runners"},
 }
 

@@ -79,7 +79,8 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.Orchestrator
-  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SandboxRemoval, SetupSteps, UnclosedPasses}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, Places, RunnerLoss, RunSpec, SandboxRemoval}
+  alias SymphonyElixir.RemoteRuns.{SetupSteps, UnclosedPasses}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -579,6 +580,7 @@ defmodule SymphonyElixir.Infrastructure do
     now = now()
 
     with {:ok, report} <- read_report(report, now),
+         before = Store.read(fn -> Store.get(Host, host_id) end),
          {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_entries, now)
       UnclosedPasses.tell(host)
@@ -590,6 +592,7 @@ defmodule SymphonyElixir.Infrastructure do
       :ok = Deploys.after_report(host.id, report.deploys)
       :ok = EnvironmentMove.after_report(host.id)
       :ok = HostVmReplace.after_report(host, now)
+      if Places.freed?(before, host), do: Orchestrator.place_freed()
       {:ok, host}
     end
   end

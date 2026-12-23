@@ -24,9 +24,9 @@ final class VmSessionWindows: NSObject, NSWindowDelegate {
         self.person = person
     }
 
-    /// A login shell on the VM `hostID` (named `name`), in a terminal sized as the window.
-    func openShell(hostID: String, name: String) {
-        let model = VmSessionModel(api: sessions, vm: name, hostID: hostID, kind: .shell, person: person())
+    /// A login shell on the VM `run` is in, on the host `hostID` (named `name`), in a terminal sized as the window.
+    func openShell(hostID: String, name: String, run: InfrastructureRuns.Run) {
+        let model = VmSessionModel(api: sessions, vm: name, hostID: hostID, kind: .shell, person: person(), runID: run.id)
         show(VmShellWindowView(model: model), title: "\(name) \(VmSessionModel.shellWord)", size: Self.shellSize) {
             Task { await model.close() }
         }

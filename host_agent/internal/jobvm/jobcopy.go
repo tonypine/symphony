@@ -16,6 +16,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/tart"
 )
 
@@ -61,8 +62,8 @@ func recipeVersion(starter string) string {
 func recipeParts(starter string) string {
 	var parts strings.Builder
 	for _, part := range []string{starter, githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
-		JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
-		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript} {
+		JobStarter, TicketAgent, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
+		administratorScript, networkScript, starterScript, grantsScript, approvalScript, programScript, homeScript, guestAgentScript, internetScript, CapabilitiesCommand} {
 		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
 	}
 	return parts.String()
@@ -173,14 +174,12 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if setUp == "" {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
-	// A job VM is counted in, as Ready counts it: the making's VM would be one more.
-	full, err := m.twoMacOSRunning(ctx, vms, "")
+	// Every macOS VM that runs or starts counts: the making's VM would be one more.
+	started, err := m.TakePlace(ctx, copyMakingName)
 	if err != nil {
 		return err
 	}
-	if full {
-		return errTwoMacOSVMs
-	}
+	defer started()
 	program, err := m.Program(ctx)
 	if err != nil {
 		return fmt.Errorf("GitHub's runner program: %w", err)
@@ -224,6 +223,9 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 		return err
 	}
 	if err := m.setUpJobCopy(ctx, program, guestAgent); err != nil {
+		return err
+	}
+	if err := m.readOffered(ctx); err != nil {
 		return err
 	}
 	if err := m.shutDown(ctx, copyMakingName); err != nil {
@@ -282,8 +284,14 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) 
 	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", JobStarter, tccDatabase); err != nil {
 		return fmt.Errorf("the job starter could not be granted the screen: %w", err)
 	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", TicketAgent, tccDatabase); err != nil {
+		return fmt.Errorf("the agent of a ticket's VM could not be granted the screen: %w", err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, approvalScript, "approval", TicketAgent, DesktopUser); err != nil {
+		return fmt.Errorf("macOS would ask, over the desktop, whether the agent of a ticket's VM may picture it: %w", err)
+	}
 	tarball, writer := io.Pipe()
-	go func() { writer.CloseWithError(writeTarball(writer, program)) }()
+	go func() { writer.CloseWithError(runnerrelease.Pack(writer, program)) }()
 	_, err := m.asRoot(ctx, copyMakingName, tarball, programScript, "program", DesktopUser, jobsFolder)
 	tarball.Close()
 	if err != nil {
@@ -390,7 +398,20 @@ for service in kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServicePost
   /usr/bin/sqlite3 "$2" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$1', 1, 2, 4, 1, NULL, 0, CAST(strftime('%s', 'now') AS INTEGER))"
 done
 granted=$(/usr/bin/sqlite3 "$2" "SELECT count(*) FROM access WHERE client = '$1' AND client_type = 1 AND auth_value = 2")
-[ "$granted" = 3 ] || { echo "the TCC database holds $granted of the job starter's 3 grants"; exit 1; }`
+[ "$granted" = 3 ] || { echo "the TCC database holds $granted of the 3 grants of $1"; exit 1; }`
+
+// approvalScript records, in the home of the desktop user $2, that macOS asked whether the program at $1 may picture the
+// screen without its window picker, and is not to ask again before 2100: its question would stay over the desktop. macOS
+// (replayd) reads the record once a session, so it holds from the next boot, a clone's first.
+const approvalScript = `set -eu
+folder="/Users/$2/Library/Group Containers/group.com.apple.replayd"
+file="$folder/ScreenCaptureApprovals.plist"
+[ -e "$folder" ] || /usr/bin/install -d -o "$2" -g staff -m 700 "$folder"
+[ -e "$file" ] || /usr/bin/plutil -create xml1 "$file"
+never='<date>2100-01-01T00:00:00Z</date>'
+/usr/bin/plutil -replace "$1" -xml "<dict><key>kScreenCaptureApprovalLastAlerted</key>$never<key>kScreenCaptureApprovalLastUsed</key>$never<key>kScreenCapturePrivacyHintDate</key>$never<key>kScreenCapturePrivacyHintPolicy</key><integer>2592000</integer></dict>" "$file"
+/usr/sbin/chown "$2:staff" "$file"
+/usr/bin/plutil -extract "$1.kScreenCaptureApprovalLastAlerted" raw "$file" | grep -q '^2100-' || { echo "$file does not hold the approval of $1"; exit 1; }`
 
 // programScript unpacks the tarball on its standard input as user $1's program in $2, whole or not at all.
 const programScript = `set -eu
@@ -452,6 +473,8 @@ func (m *Machine) removeHalfMadeCopy(ctx context.Context) error {
 // deleteOlderJobCopies deletes the job copies of other set-ups and recipes than kept's. One that can't be deleted is
 // logged: it costs disk, not the jobs.
 func (m *Machine) deleteOlderJobCopies(ctx context.Context, kept string) {
+	m.copies.Lock()
+	defer m.copies.Unlock()
 	vms, err := m.localVMs(ctx)
 	if err != nil {
 		m.logf("the older job copies could not be listed: %v", err)
@@ -461,6 +484,10 @@ func (m *Machine) deleteOlderJobCopies(ctx context.Context, kept string) {
 		if strings.HasPrefix(name, JobCopyPrefix) && name != kept {
 			if _, err := m.Run.Run(ctx, nil, m.Tart, "delete", name); err != nil {
 				m.logf("the older job copy %s could not be deleted: %v", name, err)
+				continue
+			}
+			if err := removeIfThere(m.offeredPath(name)); err != nil {
+				m.logf("the older job copy %s left a file: %v", name, err)
 			}
 		}
 	}

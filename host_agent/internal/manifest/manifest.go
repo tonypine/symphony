@@ -331,6 +331,8 @@ const (
 type GitHubRunnerReadiness struct {
 	Ready   bool   `json:"ready"`
 	Problem string `json:"problem,omitempty"`
+	// Full says the only problem is that the host has no place left now: Symphony counts its places itself.
+	Full bool `json:"full,omitempty"`
 }
 
 // Where a Mac's network fence for its job VMs stands (JobVMFence.State).

@@ -28,6 +28,10 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   The same ticket in two of them holds one place, and two tickets hold two, though only one of them is in each.
 
+  A Mac's places (its own agent's report, a machine of kind `machine`) are for macOS VMs, as macOS runs two at once: a
+  ticket's VM holds one, and so does the job VM of a repository, however many of its GitHub jobs run in it
+  (`count_free_vms/2`).
+
   A host whose limits a person set also takes nothing while its memory is low: the memory its agent reports available,
   less a place's reserve for each place held whose memory the report does not count yet, has to hold one more reserve and
   the memory to be kept free. The report counts the memory of a runner that is up: a run it lists as no longer starting
@@ -39,7 +43,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   require Logger
 
-  alias SymphonyElixir.GitHubRunners.Runners
+  alias SymphonyElixir.GitHubRunners.{Jobs, Runners}
   alias SymphonyElixir.Infrastructure.{HostMemory, Store, VmLimits}
   alias SymphonyElixir.RunStore
 
@@ -78,6 +82,18 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   end
 
   # The host's limits, its places no more than the memory promised to the sites on it leaves.
+  @doc """
+  How many more macOS VMs the Mac `mac` runs now, whether a ticket's or a repository's job VM; nil for one whose agent takes
+  no ticket, which says nothing of its places.
+  """
+  @spec count_free_vms(map(), holders()) :: non_neg_integer() | nil
+  def count_free_vms(mac, held) do
+    with %VmLimits{places: places} <- limits(mac) do
+      %{ticket: tickets, github_job: job_vms} = taken(mac, held, nil)
+      max(places - tickets - job_vms, 0)
+    end
+  end
+
   defp limits(host) do
     with %VmLimits{} = limits <- VmLimits.of(host) do
       case Store.read(fn -> HostMemory.promises(host.id) end) do
@@ -207,12 +223,16 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   defp build_holders(runners) do
     reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
-    runners = for %{id: id, host_id: host_id} <- runners, do: {host_id, {:github_job, id}}
+    runners = for %{host_id: host_id} = runner <- runners, do: {host_id, {:github_job, github_job_holder(runner)}}
 
     for {host_id, holder} <- reserved ++ held_by_specs() ++ runners, reduce: %{} do
       held -> Map.update(held, host_id, MapSet.new([holder]), &MapSet.put(&1, holder))
     end
   end
+
+  # A Linux host makes a place for each job; a Mac one VM for all of a repository's.
+  defp github_job_holder(%{id: id, repository_id: repository_id, labels: labels}),
+    do: if(Jobs.host_kind(labels) == :macos, do: {:job_vm, repository_id}, else: id)
 
   # A run store that can't be read counts no spec: what each host reports still holds.
   defp held_by_specs do
@@ -238,6 +258,16 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   @doc "The name a host's agent gives the sandbox made for run `run_id` alone, a pull request's."
   @spec own_sandbox(String.t()) :: String.t()
   def own_sandbox(run_id), do: "run-#{run_id}"
+
+  @doc "Whether `host`'s report freed a place that `before`, the host as its last report left it, held: a run no longer goes, or it takes more."
+  @spec freed?(map() | nil, map()) :: boolean()
+  def freed?(nil, _host), do: true
+
+  def freed?(before, host) do
+    going = fn host -> for run <- get_in(host, [:last_report, "runs"]) || [], going?(run), into: MapSet.new(), do: run["run_id"] end
+    total = &(capacity(&1)["slots_total"] || 0)
+    not MapSet.subset?(going.(before), going.(host)) or total.(host) > total.(before)
+  end
 
   @doc """
   Reserves a place of host `host_id` for `holder` (the kind of work, and which), under `id`, by the calling process:

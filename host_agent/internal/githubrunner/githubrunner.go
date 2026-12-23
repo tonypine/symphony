@@ -310,6 +310,9 @@ func (r *Runners) changed() {
 	}
 }
 
+// noPlace is a machine's error that says it is ready but for a free place (jobvm's, while two macOS VMs run).
+type noPlace interface{ NoPlace() bool }
+
 // Readiness is whether the host can run GitHub jobs, read at most once a minute.
 func (r *Runners) Readiness(ctx context.Context) *manifest.GitHubRunnerReadiness {
 	r.mu.Lock()
@@ -318,7 +321,8 @@ func (r *Runners) Readiness(ctx context.Context) *manifest.GitHubRunnerReadiness
 		r.ready, r.readyAt, r.asked = r.Machine.Ready(ctx), time.Now(), true
 	}
 	if r.ready != nil {
-		return &manifest.GitHubRunnerReadiness{Problem: r.ready.Error()}
+		var place noPlace
+		return &manifest.GitHubRunnerReadiness{Problem: r.ready.Error(), Full: errors.As(r.ready, &place) && place.NoPlace()}
 	}
 	return &manifest.GitHubRunnerReadiness{Ready: true}
 }

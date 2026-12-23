@@ -298,6 +298,26 @@ func TestAnAndroidUISessionRunsTheSameAdapterArtifactAsTheSandboxUserOffTheDeskt
 	}
 }
 
+// A run's own Node of the same major, or a folder that leads to it, never stands in for the host's newer one.
+func TestAnAdapterRunsOnTheNewestNodeOfTheHost(t *testing.T) {
+	f := newFixture(t)
+	if bin, major := f.driver.nodeBin(); bin != "" || major != 0 {
+		t.Fatalf("no Node: %q %d", bin, major)
+	}
+	for _, version := range []string{"22", "22.9.0", "22.12.0", "22.21.1", "lts"} {
+		bin := filepath.Join(f.driver.MiseShared, "installs", "node", version, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "node"), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if bin, major := f.driver.nodeBin(); major != 22 || filepath.Base(filepath.Dir(bin)) != "22.21.1" {
+		t.Fatalf("%q %d", bin, major)
+	}
+}
+
 func TestAnAdapterWithoutCapabilitiesIsNeverLaunched(t *testing.T) {
 	f := newFixture(t)
 	launcher := sessionLauncher{driver: f.driver, ticket: ticket}

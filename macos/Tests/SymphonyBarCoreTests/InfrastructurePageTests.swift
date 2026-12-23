@@ -186,22 +186,45 @@ final class InfrastructurePageTests: XCTestCase {
         var watched: [(String, String, Bool, String?)] = []
         var shells: [String] = []
         settings.openWatchWindow = { watched.append(($0, $1, $2, $3?.id)) }
-        settings.openShellWindow = { shells.append("\($0) \($1)") }
+        settings.openShellWindow = { shells.append("\($0) \($1) \($2.id)") }
         let run = try XCTUnwrap(InfrastructureRuns.decode(Data(contentsOf: Self.fixtures.appendingPathComponent("infrastructure-vms/api/v1/infrastructure/runs.json")))).running[0]
         settings.watch(run)
-        settings.shell(run.hostId)
+        settings.shell(run)
         XCTAssertTrue(watched.isEmpty && shells.isEmpty, "nothing opens before the page is read")
 
         await settings.read()
         settings.watch(run)
-        settings.shell(run.hostId)
-        settings.shell("hst_none")
+        settings.shell(run)
+        settings.shell(Self.run(on: "hst_none"))
         let vm = try XCTUnwrap(settings.page?.runsVMs.first { $0.id == run.hostId })
         XCTAssertEqual(watched.map(\.0), [run.hostId])
         XCTAssertEqual(watched.map(\.1), [vm.name])
         XCTAssertEqual(watched.map(\.2), [vm.system == "macOS"])
         XCTAssertEqual(watched.map(\.3), [run.id])
-        XCTAssertEqual(shells, ["\(run.hostId) \(vm.name)"])
+        XCTAssertEqual(shells, ["\(run.hostId) \(vm.name) \(run.id)"])
+    }
+
+    private static func run(on hostID: String) -> InfrastructureRuns.Run {
+        InfrastructureRuns.Run(
+            id: "run-1", by: "symphony", name: "WEB-7", what: "QA", title: nil, repository: nil, hostId: hostID, vm: nil, step: "QA", stepSeconds: 1,
+            usualSeconds: nil, slow: false, totalSeconds: 1, steps: []
+        )
+    }
+
+    /// A Mac that gives each ticket a VM of its own takes work itself: it is listed with the VMs, and the windows name the
+    /// ticket. One whose agent reports it takes no runs is a machine alone.
+    func testAMacThatGivesEachTicketAVMIsWatchedByTheTicketsName() async throws {
+        func machine(_ id: String, _ report: String) -> String {
+            #"{"id":"\#(id)","name":"\#(id)","provider_account_id":"pac_owned","kind":"machine","last_reported_at":"2026-12-03T06:14:00Z","last_report":\#(report)}"#
+        }
+        let json = "{\"hosts\":[" + machine("tony-mac", #"{"capacity":{"host_kind":"macos"}}"#) + "," + machine("tony-pc", "{}") + "]}"
+        let hosts = try XCTUnwrap(InfrastructureHosts.decode(Data(json.utf8)))
+        let runs = InfrastructureRuns(running: [Self.run(on: "tony-mac")], waiting: [])
+        let page = InfrastructurePage(providers: try self.page("infrastructure").providers, hosts: hosts, now: Date(), runs: runs)
+        XCTAssertEqual(page.runsVMs.map(\.id), ["tony-mac"])
+        XCTAssertEqual(page.runsVMs.map(\.system), ["macOS"])
+        XCTAssertEqual(page.runsVMs.map(\.symphonyRuns), ["1"])
+        XCTAssertEqual(InfrastructureSettings.vmName(of: Self.run(on: "tony-mac"), on: hosts.hosts[0]), "WEB-7 on tony-mac")
     }
 
     /// Stop and Start of a VM go to that VM, with who asked, and VM settings… sends its id.

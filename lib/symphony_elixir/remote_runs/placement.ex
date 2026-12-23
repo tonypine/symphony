@@ -29,10 +29,10 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   A host VM a person stops is stopped under the same lock (`exclusively/1`).
   """
 
+  alias SymphonyElixir.{GitHubRunners, Infrastructure, TicketEvents}
   alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{JobVmSettings, VmLimits}
-  alias SymphonyElixir.RemoteRuns.{Places, SavedWork}
+  alias SymphonyElixir.RemoteRuns.{MacQueue, Places, SavedWork}
 
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
   @silent_after_seconds 180
@@ -54,14 +54,17 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   @typedoc """
   Why hosts that would take a run have no place for it now: every place is held; the host that holds the ticket's
-  sandbox, and work in it no save has, is full (its name); one host's free places are kept for GitHub jobs; or one host's
-  memory is low (its name, the MB free and the MB a run needs).
+  sandbox, and work in it no save has, is full (its name); one host's free places are kept for GitHub jobs; one host's
+  memory is low (its name, the MB free and the MB a run needs); the Mac runs as many VMs as it can (its name); or the Mac's
+  last place goes to GitHub jobs that stand before the ticket in the queue (its name, `SymphonyElixir.RemoteRuns.MacQueue`).
   """
   @type full ::
           :no_free_slot
           | {:last_host_full, String.t()}
           | {:kept_for_github, String.t()}
           | {:low_memory, String.t(), integer(), pos_integer()}
+          | {:mac_full, String.t()}
+          | {:mac_place_for_github, String.t()}
 
   @typedoc "Host capabilities a run needs, each with the least version it needs or `true` for any."
   @type requirements :: %{String.t() => String.t() | true}
@@ -92,7 +95,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
       hosts == [] -> {:error, :no_host}
       capable == [] -> {:error, {:missing, hosts |> Enum.map(&lacking(&1, requirements)) |> Enum.min_by(&length/1)}}
       host = Enum.find(capable, &(&1.id == previous)) -> go_back(host, ticket)
-      true -> roomiest(capable)
+      true -> roomiest(capable, issue_id)
     end
   end
 
@@ -163,7 +166,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
     anew = fn capable_by_entry ->
       capable_by_entry
-      |> first_with_room(unmet_refusal(taking_by_entry, entries))
+      |> first_with_room(issue_id, unmet_refusal(taking_by_entry, entries))
       |> or_refused(refusing)
       |> or_stopped(stopped_host(all_hosts, entries))
     end
@@ -258,16 +261,20 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @doc """
   The host with the most room for a GitHub job on `host_kind`, as `pick/3` picks a run's: one whose agent has GitHub's runner
   program ready (`last_report["github_runner"]`), and runs on the processor the job asks for (`:architecture`, as the agent
-  names it in `agent_arch`), when it asks for one. Else why none takes it, in a sentence.
+  names it in `agent_arch`), when it asks for one. Else why none takes it, in a sentence: `{:waits_for_mac, why}` when all it
+  waits for is a place of a Mac. For a macOS job, `:ticket_before` is the ticket that waits for a Mac's place and stands before
+  it in the queue (`SymphonyElixir.RemoteRuns.MacQueue`), nil for none.
   """
   def place_github_job(host_kind, opts \\ [])
 
-  @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()} | {:waits_for_mac, String.t()}
   # A macOS job runs in a job VM of its repository (`:repository_id`), which a Mac's own agent makes: the Mac is what
   # takes it.
   def place_github_job(:macos, opts) do
-    case Runners.fetch_unended() do
-      {:ok, unended} -> place_on_mac(Keyword.fetch!(opts, :repository_id), unended, opts)
+    with {:ok, unended} <- Runners.fetch_unended(),
+         {:ok, held} <- Places.fetch_holders() do
+      place_on_mac(Keyword.fetch!(opts, :repository_id), unended, held, opts)
+    else
       # The log has why (`Runners.fetch_unended/0`).
       {:error, _reason} -> {:error, "Symphony could not read its GitHub runners."}
     end
@@ -303,19 +310,23 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   # The Mac with a free slot for one more job of the repository: one whose job VM is the repository's already, else
   # one in whose job VM no runner of another repository goes on. A Mac holds one job VM at a time
   # (`SymphonyElixir.Infrastructure.JobVmSettings`).
-  defp place_on_mac(repository_id, unended, opts) do
+  defp place_on_mac(repository_id, unended, held, opts) do
     architecture = Keyword.get(opts, :architecture)
     {open, refusing} = architecture |> reporting_macs(opts) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
-    answers = open |> holder_first(repository_id, unended) |> Enum.map(&{&1, mac_room(&1, repository_id, unended)})
+    answers = open |> holder_first(repository_id, unended) |> Enum.map(&{&1, mac_room(&1, repository_id, unended, held, opts[:ticket_before])})
 
     case Enum.find(answers, &match?({_mac, :room}, &1)) || List.first(answers) || List.first(refusing) do
       {mac, :room} -> {:ok, mac.id}
-      {mac, {:held_by, github}} -> {:error, "#{mac.name}'s job VM runs the jobs of #{github}, and a Mac holds one job VM at a time."}
-      {mac, :full} -> {:error, "#{mac.name}'s job VM runs as many jobs as it takes at once."}
+      {mac, full} -> full_mac(mac, full)
       %{} = mac -> {:error, "#{mac.name}: #{mac_job_refusal(mac)}"}
       nil -> {:error, "No Mac#{if architecture, do: " on #{architecture}"} takes GitHub jobs."}
     end
   end
+
+  defp full_mac(mac, {:held_by, github}), do: {:waits_for_mac, "#{mac.name}'s job VM runs the jobs of #{github}, and a Mac holds one job VM at a time."}
+  defp full_mac(mac, :no_place), do: {:waits_for_mac, "#{mac.name} runs as many macOS VMs as macOS allows at once."}
+  defp full_mac(mac, {:ticket_before, identifier}), do: {:waits_for_mac, "#{identifier} is before it in the queue and takes #{mac.name}'s next place."}
+  defp full_mac(mac, :full), do: {:error, "#{mac.name}'s job VM runs as many jobs as it takes at once."}
 
   # The Mac that has the repository's job VM already comes first, with a runner in it or kept idle for a job that waits
   # (`Runners.list_kept_job_vms/1`): another would make a second VM for it. One that keeps another repository's idle job
@@ -343,19 +354,27 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   # A runner of another repository that has not ended holds the Mac's job VM: the Mac refuses a start beside it. Once
   # the last one ended there is room for any repository, as the Mac then takes the start: it waits for the ended
-  # runner's removal, and deletes the idle job VM of the other repository to make this one's.
-  defp mac_room(mac, repository_id, unended) do
+  # runner's removal, and deletes the idle job VM of the other repository to make this one's. With no runner on it the
+  # Mac needs a free place for the job VM, which the tickets' VMs may hold, and leaves its last one to a ticket that
+  # stands before the job.
+  defp mac_room(mac, repository_id, unended, held, ticket_before) do
     on_mac = Enum.filter(unended, &(&1.host_id == mac.id))
 
     case Enum.find(on_mac, &(&1.repository_id != repository_id)) do
+      nil when on_mac == [] -> room_for_job_vm(Places.count_free_vms(mac, held), ticket_before)
       nil -> if length(on_mac) < JobVmSettings.of(mac).slots, do: :room, else: :full
       other -> {:held_by, other.github}
     end
   end
 
+  defp room_for_job_vm(0, _ticket_before), do: :no_place
+  defp room_for_job_vm(1, %{identifier: identifier}), do: {:ticket_before, identifier}
+  defp room_for_job_vm(_free_or_not_said, _ticket_before), do: :room
+
   defp mac_job_refusal(mac) do
     case get_in(mac, [:last_report, "github_runner"]) do
       %{"ready" => true} -> nil
+      %{"full" => true} -> nil
       %{"problem" => problem} -> problem
     end
   end
@@ -421,13 +440,13 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
-  defp first_with_room(capable_by_entry, unmet) do
+  defp first_with_room(capable_by_entry, issue_id, unmet) do
     Enum.reduce_while(capable_by_entry, unmet, fn
       {_host_kind, []}, refusal ->
         {:cont, refusal}
 
       {host_kind, capable}, _refusal ->
-        case roomiest(capable) do
+        case roomiest(capable, issue_id) do
           {:ok, host_id} -> {:halt, {:ok, host_id, host_kind}}
           full -> {:cont, full}
         end
@@ -565,10 +584,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   defp go_back_to_free_place(host, ticket) do
     with {:ok, held} <- Places.fetch_holders(),
-         {free, _reason} when free > 0 <- Places.free_for(host, own_sandbox(ticket), held) do
+         room = Places.free_for(host, own_sandbox(ticket), held),
+         {free, _reason} when free > 0 <- less_job_before(room, host, held, ticket.issue_id) do
       {:ok, host.id}
     else
-      {0, :no_free_slot} -> {:error, {:last_host_full, host.name}}
+      {0, :no_free_slot} -> {:error, if(mac?(host), do: {:mac_full, host.name}, else: {:last_host_full, host.name})}
       {0, reason} -> {:error, named(reason, host)}
       {:error, _unread} -> {:error, :no_free_slot}
     end
@@ -578,25 +598,46 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp own_sandbox(_ticket), do: nil
 
   # The GitHub runners hold places too: while they can't be read, no host has room.
-  defp roomiest(hosts) do
+  defp roomiest(hosts, issue_id) do
     case Places.fetch_holders() do
-      {:ok, held} -> roomiest(hosts, held)
+      {:ok, held} -> roomiest(hosts, issue_id, held)
       {:error, _reason} -> {:error, :no_free_slot}
     end
   end
 
-  defp roomiest(hosts, held) do
-    {host, {free, reason}} = hosts |> Enum.map(&{&1, Places.free(&1, :ticket, held)}) |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end)
+  defp roomiest(hosts, issue_id, held) do
+    {host, {free, reason}} =
+      hosts
+      |> Enum.map(&{&1, &1 |> Places.free(:ticket, held) |> less_job_before(&1, held, issue_id)})
+      |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end)
 
     if free > 0, do: {:ok, host.id}, else: {:error, named(reason, host)}
   end
 
+  # A Mac's free places less the one of the job VM that jobs before the ticket in the queue wait for. The Mac holds
+  # one job VM, so with one there they wait for no place.
+  defp less_job_before({free, nil} = room, host, held, issue_id) when free > 0 do
+    with true <- mac?(host) and takes_mac_jobs?(host) and mac_job_refusal(host) == nil,
+         false <- held |> Map.get(host.id, MapSet.new()) |> Enum.any?(&match?({:github_job, _job_vm}, &1)),
+         %{} <- MacQueue.find_job_before(GitHubRunners.waiting_for_mac(), issue_id) do
+      if free > 1, do: {free - 1, nil}, else: {0, :mac_place_for_github}
+    else
+      _none_before -> room
+    end
+  end
+
+  defp less_job_before(full, _host, _held, _issue_id), do: full
+
+  defp mac?(host), do: Map.get(host, :kind) == "machine"
+
   # Of several hosts with no place for a run, the one that has a place but for its memory is told first.
   defp nearness({:low_memory, _free, _needed}), do: 2
   defp nearness(:kept_for_github), do: 1
+  defp nearness(:mac_place_for_github), do: 1
   defp nearness(_full_or_free), do: 0
 
   defp named({:low_memory, free, needed}, host), do: {:low_memory, host.name, free, needed}
   defp named(:kept_for_github, host), do: {:kept_for_github, host.name}
-  defp named(:no_free_slot, _host), do: :no_free_slot
+  defp named(:mac_place_for_github, host), do: {:mac_place_for_github, host.name}
+  defp named(:no_free_slot, host), do: if(mac?(host), do: {:mac_full, host.name}, else: :no_free_slot)
 end

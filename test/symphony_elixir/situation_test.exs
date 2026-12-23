@@ -813,6 +813,8 @@ defmodule SymphonyElixir.SituationTest do
     test "a run whose host has no place for it but for GitHub, or too little memory, waits for a slot and says which" do
       for {gate, reason, word, cause} <- [
             {:place_kept_for_github, "linux-1 keeps its free room for GitHub jobs", "Room kept for GitHub jobs", "Linux-1 keeps its free room for GitHub jobs."},
+            {:mac_full, "mac runs as many macOS VMs as macOS allows at once", "Mac full", "Mac runs as many macOS VMs as macOS allows at once."},
+            {:mac_place_for_github, "GitHub jobs before it in the queue take mac's next place", "GitHub jobs first", "GitHub jobs before it in the queue take mac's next place."},
             {:low_memory, "linux-1 is low on memory (1.8 GB free, a run needs 3)", "Host low on memory", "Linux-1 is low on memory (1.8 GB free, a run needs 3)."}
           ] do
         assert %{kind: "waiting_for_slot", word: ^word, cause: ^cause, since: @later} = compute(record(), [], gate_skip(gate, reason))

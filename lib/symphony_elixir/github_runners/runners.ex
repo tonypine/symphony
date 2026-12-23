@@ -64,7 +64,13 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @doc "Whether a host can run GitHub jobs, as its agent says: `ready`, or its `problem` in words; nil from one that says neither."
   @spec read_readiness(term()) :: %{String.t() => term()} | nil
   def read_readiness(%{"ready" => true}), do: %{"ready" => true}
-  def read_readiness(%{"problem" => problem}) when is_binary(problem) and problem != "", do: %{"ready" => false, "problem" => String.slice(problem, 0, 300)}
+
+  def read_readiness(%{"problem" => problem} = said) when is_binary(problem) and problem != "" do
+    # `full`: all it lacks is a free place, which Symphony counts itself (`SymphonyElixir.RemoteRuns.Places`).
+    full = if said["full"] == true, do: %{"full" => true}, else: %{}
+    Map.merge(%{"ready" => false, "problem" => String.slice(problem, 0, 300)}, full)
+  end
+
   def read_readiness(_none), do: nil
 
   @doc """

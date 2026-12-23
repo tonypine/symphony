@@ -44,6 +44,13 @@ type RunnerEnds interface {
 	RunnerEnd(sandbox Sandbox) (RunnerEnd, bool)
 }
 
+// Recovering is a driver whose sandboxes' runners go on without the agent that started them, and are taken on again: an
+// agent that starts has it do so in place of making each sandbox again.
+type Recovering interface {
+	// Recover takes on the runners that still run; ended is told of each one's end.
+	Recover(ctx context.Context, ended func()) error
+}
+
 // HeavySteps is a driver whose sandboxes' runners ask for their heavy steps' turns on their agent socket (heavy.Handler).
 type HeavySteps interface {
 	// HeavySteps is the queue they wait in.

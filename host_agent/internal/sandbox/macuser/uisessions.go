@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
@@ -47,18 +49,34 @@ func (d *Driver) adapterEnvironment(home, evidence string, tools ...string) []st
 }
 
 // nodeBin is the bin folder of the newest Node in mise's shared installs, and its major; "" when
-// the host has none.
+// the host has none. Versions are compared whole: a run's own Node may be an older one of the same major, which an
+// adapter may not start on, and a folder named for a major alone may lead to that one.
 func (d *Driver) nodeBin() (string, int) {
 	installs, _ := filepath.Glob(filepath.Join(d.MiseShared, "installs", "node", "*", "bin", "node"))
-	best, bestMajor := "", 0
+	best, newest := "", []int(nil)
 	for _, node := range installs {
-		version := filepath.Base(filepath.Dir(filepath.Dir(node)))
-		major, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(version, "v"), ".", 2)[0])
-		if err == nil && major > bestMajor {
-			best, bestMajor = filepath.Dir(node), major
+		version := nodeVersion(filepath.Base(filepath.Dir(filepath.Dir(node))))
+		if slices.Compare(version, newest) > 0 {
+			best, newest = filepath.Dir(node), version
 		}
 	}
-	return best, bestMajor
+	if best == "" {
+		return "", 0
+	}
+	return best, newest[0]
+}
+
+// nodeVersion is name's numbers ("22.12.0"), nil when it is no version.
+func nodeVersion(name string) []int {
+	var version []int
+	for _, part := range strings.Split(strings.TrimPrefix(name, "v"), ".") {
+		number, err := strconv.Atoi(part)
+		if err != nil {
+			return nil
+		}
+		version = append(version, number)
+	}
+	return version
 }
 
 // desktopLauncher runs one ticket's adapters as desktop sessions.
@@ -97,7 +115,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
 		Turn:    manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: l.ticket},
-		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket)))),
+		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(d.owner(l.ticket), resolve(d.home(l.ticket)))),
 		Stderr:  stderr,
 	})
 	if err != nil {
@@ -133,7 +151,7 @@ func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account
 // for a website or an Android app.
 func (d *Driver) evidenceUsers(ctx context.Context, ticket string) ([]int, error) {
 	var users []int
-	for _, name := range []string{d.desktopUserName(), userName(ticket)} {
+	for _, name := range []string{d.desktopUserName(), d.owner(ticket)} {
 		user, found, err := d.lookup(ctx, name)
 		if err != nil {
 			return nil, err
@@ -320,12 +338,7 @@ const (
 func (d *Driver) Capabilities() map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
-	offered := map[string]string{}
-	if output, err := d.run(ctx, d.Tools.Xcodebuild, "-version"); err == nil {
-		if version, found := strings.CutPrefix(strings.SplitN(string(output), "\n", 2)[0], "Xcode "); found {
-			offered[CapabilityXcode] = strings.TrimSpace(version)
-		}
-	}
+	offered := d.installed(ctx)
 	// The desktop is offered while the desktop user is at it, past the lock screen: a desktop job or
 	// session is refused with anyone else there, no one, or the lock screen up. Nor while something a pass
 	// left holds it: every one would be refused until it is gone.
@@ -336,15 +349,42 @@ func (d *Driver) Capabilities() map[string]string {
 			offered[CapabilityDesktop] = d.desktopUserName()
 		}
 	}
+	// One Android session at a time (emulator.go): none offered while a session holds the emulator.
+	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {
+		offered[capacity.CapabilityAndroidEmulator] = emulator
+	}
+	return offered
+}
+
+// vmCapabilitiesTimeout bounds VMCapabilities: the first time Xcode runs after a boot it takes half a minute to answer.
+const vmCapabilitiesTimeout = 5 * time.Minute
+
+// VMCapabilities are what each ticket's VM cloned from this one offers a run: what is installed here, and the desktop,
+// whose user is logged in at each boot. A VM in a VM can't be: no Android emulator.
+func (d *Driver) VMCapabilities() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), vmCapabilitiesTimeout)
+	defer cancel()
+	offered := d.installed(ctx)
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("Xcode did not say its version within %s", vmCapabilitiesTimeout)
+	}
+	offered[CapabilityDesktop] = d.desktopUserName()
+	return offered, nil
+}
+
+// installed are the capabilities that come with what is installed: Xcode, Node and the grants of the screen.
+func (d *Driver) installed(ctx context.Context) map[string]string {
+	offered := map[string]string{}
+	if output, err := d.run(ctx, d.Tools.Xcodebuild, "-version"); err == nil {
+		if version, found := strings.CutPrefix(strings.SplitN(string(output), "\n", 2)[0], "Xcode "); found {
+			offered[CapabilityXcode] = strings.TrimSpace(version)
+		}
+	}
 	if _, major := d.nodeBin(); major > 0 {
 		offered[CapabilityNode] = strconv.Itoa(major)
 	}
 	for _, grant := range d.grants() {
 		offered[grant+grantSuffix] = "true"
-	}
-	// One Android session at a time (emulator.go): none offered while a session holds the emulator.
-	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {
-		offered[capacity.CapabilityAndroidEmulator] = emulator
 	}
 	return offered
 }

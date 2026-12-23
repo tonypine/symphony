@@ -12,13 +12,13 @@ public struct InfrastructureRunsActions {
     /// Watch on a run, by the run.
     public var watch: (InfrastructureRuns.Run) -> Void
     /// Shell on a VM, by its host's id.
-    public var shell: (String) -> Void
+    public var shell: (InfrastructureRuns.Run) -> Void
     /// Open Ticket or Open on GitHub.
     public var openOwner: (InfrastructureRuns.Run) -> Void
 
     public init(
         openRun: @escaping (String?) -> Void = { _ in }, watch: @escaping (InfrastructureRuns.Run) -> Void = { _ in },
-        shell: @escaping (String) -> Void = { _ in }, openOwner: @escaping (InfrastructureRuns.Run) -> Void = { _ in }
+        shell: @escaping (InfrastructureRuns.Run) -> Void = { _ in }, openOwner: @escaping (InfrastructureRuns.Run) -> Void = { _ in }
     ) {
         self.openRun = openRun
         self.watch = watch
@@ -221,7 +221,7 @@ struct InfrastructureRunPageView: View {
                     .qaName("infrastructure-run-page-watch")
             }
             if run.hasShell {
-                Button(InfrastructureRuns.shellTitle) { actions.shell(run.hostId) }
+                Button(InfrastructureRuns.shellTitle) { actions.shell(run) }
                     .directorButton(.secondary, size: .medium, glyph: "terminal").fixedSize()
                     .qaName("infrastructure-run-page-shell")
             }
