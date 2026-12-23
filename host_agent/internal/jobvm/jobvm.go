@@ -66,11 +66,12 @@ const (
 	// JobStarter is the program each runner's launchd job runs, which the job copy has (the agent's own program): the
 	// screen grants are its, and it stays the responsible process of all a job starts.
 	JobStarter = "/opt/symphony/job-starter"
+	// agentProgram is where a set-up's copy has its host agent, which sets the VM up: the job copy's is this agent's own
+	// program too. Under JobStarter's name the program starts jobs and does nothing else.
+	agentProgram = "/opt/symphony/symphony-agent"
 	// DesktopUser is who runs the runners in a job VM: the set-up copy's desktop user (macuser.DesktopUser), which the job
 	// copy logs in at boot and makes an administrator.
 	DesktopUser = "symphony-desktop"
-	// agentProgram is the host agent the set-up left in the copy, whose desktop-user logs the desktop user in at boot.
-	agentProgram = "/opt/symphony/symphony-agent"
 	// vmLabel starts the label of the launchd job that runs a job VM on the Mac; jobLabel that of a runner's in the VM.
 	vmLabel  = "com.tonypine.symphony.job-vm."
 	jobLabel = "com.symphony.job."
@@ -114,6 +115,8 @@ type Machine struct {
 	Tart, Launchctl, Hdiutil, Diskutil string
 	// Image is the image the set-up's copy was made of (tart.VM.Image).
 	Image string
+	// ImagesDir is the person's folder with the Xcode a set-up installs (tart.VM.ImagesDir), which may not be there.
+	ImagesDir string
 	// Dir is the machine's VM folder: the job VMs' launchd jobs and logs, the runners' records and the cache disks go
 	// under it.
 	Dir string
@@ -291,10 +294,12 @@ func New(dir, tartPath, image string, logger *log.Logger) *Machine {
 	if err != nil {
 		logger.Printf("the agent's own program: %v; this Mac cannot make its job VM's copy", err)
 	}
+	// With no home, no Xcode is there to share: the set-up says so when it needs one.
+	home, _ := os.UserHomeDir()
 	return &Machine{
 		AgentProgram: agent, CopyRetry: 10 * time.Minute, Now: time.Now,
 		Tart: tartPath, Launchctl: "/bin/launchctl", Hdiutil: "/usr/bin/hdiutil", Diskutil: "/usr/sbin/diskutil",
-		Image: image, Dir: dir, UID: os.Getuid(), Path: os.Getenv("PATH"), Run: Exec{},
+		Image: image, ImagesDir: tart.ImagesFolder(home), Dir: dir, UID: os.Getuid(), Path: os.Getenv("PATH"), Run: Exec{},
 		Program:     FetchGitHubRunner(&runnerrelease.Cache{Root: filepath.Join(dir, "github-runner")}, runnerrelease.GitHubRunnerDownload(runnerrelease.GitHubRunnerReleases, http.DefaultClient, 0)),
 		Softnet:     FetchSoftnet(&runnerrelease.Cache{Root: filepath.Join(dir, "softnet")}, runnerrelease.SoftnetDownload(runnerrelease.SoftnetReleases, http.DefaultClient, 0)),
 		FetchRetry:  10 * time.Minute,
@@ -319,8 +324,8 @@ func (m *Machine) settings() Settings {
 	return m.Settings().normal()
 }
 
-// defaultLaunchWithin is how long a guest has to end a runner's launch: a sweep of at most six seconds, a few files and
-// one launchctl.
+// defaultLaunchWithin is how long a guest has to end a runner's launch: a sweep of at most six seconds, a few files, and
+// at most a minute until launchd starts the job (startedFunction).
 const defaultLaunchWithin = 2 * time.Minute
 
 // Ready is githubrunner.Machine: one answer for the whole Mac. It is nil while a job VM is there that a runner can start
@@ -365,7 +370,7 @@ func (m *Machine) Ready(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("This Mac's VMs could not be read: %w", err)
 	}
-	if _, ok := vms[tart.CopyName(m.Image)]; !ok {
+	if m.setUpCopy(vms) == "" {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
 	full, err := m.twoMacOSRunning(ctx, vms, outgoing)
