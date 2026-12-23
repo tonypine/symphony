@@ -2,8 +2,9 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Artifacts, Paths, PhaseSteps, RepoManifest, StepList, TicketEvents, TicketPlan}
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{RefusedReports, Report, RunToken, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RefusedReports, Report, RunToken, TicketContext}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
   @repo_key "symphony"
@@ -62,6 +63,47 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
     assert {:ok, 1} = Report.lost("save-2", "The host lost the runner.")
     assert [%{type: "work.save_failed", payload: %{run_id: "save-2", error: "The host lost the runner."}}] = events(["run.finished", "work.save_failed"])
+  end
+
+  test "a run that only saved a ticket's work and that its host had no place for failed no save" do
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec("save-3", %{run_id: "save-3", kind: "save_work", host_id: "host-1", ticket: ticket})
+
+    assert {:ok, 1} = Report.lost("save-3", "Host host-1 did not start run save-3: the host has no place left", ended_because: "host_full")
+
+    assert RunStore.get_run_spec("save-3") == nil
+    assert events(["run.finished", "work.save_failed"]) == []
+  end
+
+  test "a run's end is told to its host at once, so the place it held is free there too; a run on no host tells none" do
+    host_id = "hst_report_#{System.unique_integer([:positive])}"
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec("ended-1", %{run_id: "ended-1", kind: "implementation", host_id: host_id, ticket: ticket})
+
+    assert Report.apply("ended-1", [report(1, "run.finished", %{"outcome" => "passed"})]) == {:ok, 1}
+
+    assert {:ok, [%{type: "run.stop", run_id: "ended-1"}]} = CommandStream.connect(host_id, nil)
+    :ok = CommandStream.disconnect(host_id)
+    assert Dispatcher.run_ended_on_host(nil) == :ok
+    assert Dispatcher.run_ended_on_host(%{run_id: "ended-2", host_id: nil}) == :ok
+  end
+
+  test "a run's end goes on to its ticket though its host could not be told: the failed command is logged with why" do
+    host_id = "hst_report_#{System.unique_integer([:positive])}"
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec("ended-3", %{run_id: "ended-3", kind: "implementation", host_id: host_id, ticket: ticket})
+
+    # The command stream is down when the run's end is applied: the run is finished all the same.
+    log = capture_log(fn -> assert command_stream_down(fn -> Report.apply("ended-3", [report(1, "run.finished", %{"outcome" => "passed"})]) end) == {:ok, 1} end)
+
+    assert log =~ "Host #{host_id} was not told that its run ended run_id=ended-3"
+    assert log =~ "SymphonyElixir.Infrastructure.CommandStream"
+    assert RunStore.get_run_spec("ended-3") == nil
+    assert [%{type: "run.finished"}] = events(["run.finished"])
+
+    # A command the stream refuses is logged too.
+    log = capture_log(fn -> assert Dispatcher.run_ended_on_host(%{run_id: "", host_id: host_id}) == :ok end)
+    assert log =~ "was not told that its run ended run_id=: :invalid_command"
   end
 
   describe "the agent's token usage" do

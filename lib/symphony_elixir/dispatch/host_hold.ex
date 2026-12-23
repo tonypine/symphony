@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   until a push to the base branch changes it), while no enrolled host takes the
   manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
-  full (`:no_free_slot`), has only places kept for GitHub jobs free (`:place_kept_for_github`) or is low on
+  full, or the host that holds its sandbox is and the work in it is not saved (`:no_free_slot`, the reason naming that host), has only places kept for GitHub jobs free (`:place_kept_for_github`) or is low on
   memory (`:low_memory`), while the only hosts that would take it refuse runs since their agent
   declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
   build), while a person has the only host that would take it stopped (`:host_stopped`), while the host reports no platform (`:no_platform`), while Symphony does not hold the
@@ -118,6 +118,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
+  defp line({:last_host_full, host}), do: {"#{host} is full, and its sandbox there holds work Symphony has no save of: it waits for a place on #{host}", :no_free_slot}
   defp line({:kept_for_github, host}), do: {"#{host} keeps its free room for GitHub jobs", :place_kept_for_github}
 
   defp line({:low_memory, host, free, needed}),

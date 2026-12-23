@@ -77,7 +77,7 @@ defmodule SymphonyElixir.TicketMerge do
 
     record =
       newest
-      |> Map.merge(Map.take(phased(entries, route), [:phase, :phase_at, :phase_owner]))
+      |> Map.merge(Map.take(phased(entries, route), [:phase, :phase_at, :phase_owner, :phase_unsettled]))
       |> Map.put(:pr_watch, Enum.max_by(records, &stamp(&1.pr_watch && &1.pr_watch.read_at)).pr_watch)
       |> Map.merge(Map.take(observed(records), observed_fields()))
       |> Map.merge(%{

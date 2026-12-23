@@ -5,6 +5,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
 
   alias SymphonyElixir.{DirectorMoves, HostDispatchDouble, Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, Move, Runner, Secret, Store}
+  alias SymphonyElixir.RemoteRuns.RunnerLoss
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
 
@@ -181,6 +182,37 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     :ok = set_replace!(host, %{"stage" => "save", "by" => "Tony", "at" => now, "stage_at" => now})
     {:ok, closed} = HostVmReplace.advance(host.id, DateTime.utc_now())
     assert closed.vm_replace["stopped"] == "issue-1's work could not be saved: Symphony couldn't do that: :closed"
+  end
+
+  test "a save run the VM had no place for failed nothing: it is asked again, and the replace goes on; one still going is waited for" do
+    host = host_vm!(machine!(), ["web-issue-1"])
+    {:ok, _event} = TicketEvents.record("web", "issue-1", "run.dispatched", %{run_id: "run-1", host_id: host.id, kind: "implementation"}, run_id: "run-1")
+
+    {:ok, replacing} = HostVmReplace.start(host.id, "Tony", Infrastructure.replace_offer(get(host)).digest, DateTime.utc_now())
+    assert %{"stage" => "save", "waiting" => "saving 1 ticket's work"} = replacing.vm_replace
+    assert_received {:save_asked, first, %{issue_id: "issue-1"}, _host_id}
+
+    # It goes: the next reports of the VM ask nothing more.
+    {:ok, _host} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    refute_received {:save_asked, _run, _ticket, _host_id}
+
+    # The VM's agent declines its start: other runs it counts as going fill its places.
+    capture_log(fn -> assert RunnerLoss.start_declined(host.id, first, "the host has no place left: a run is going for 2 other tickets, of the 2 it takes", :full) == :ok end)
+    assert RunStore.get_run_spec(first) == nil
+    assert TicketEvents.query("issue-1", types: ["work.save_failed"]) == []
+
+    {:ok, waiting} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    assert %{"stage" => "save", "waiting" => "saving 1 ticket's work"} = waiting.vm_replace
+    refute Map.has_key?(waiting.vm_replace, "stopped")
+    assert_received {:save_asked, again, %{issue_id: "issue-1"}, _host_id}
+    assert again != first
+
+    # While the VM has no place by Symphony's own count, nothing is sent: it waits for the next report.
+    :ok = RunStore.delete_run_spec(again)
+    HostDispatchDouble.answer({:held, :no_free_slot})
+    {:ok, held} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    assert %{"stage" => "save"} = held.vm_replace
+    refute Map.has_key?(held.vm_replace, "stopped")
   end
 
   test "the old VM reporting between the recreate's ask and the new VM's enrolment ends nothing; a Stop is refused, a recreate gone stops the replace" do
