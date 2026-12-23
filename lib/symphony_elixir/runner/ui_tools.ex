@@ -233,7 +233,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
+  default), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
   started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
   `services_fault` (why the host could not start the run's
@@ -257,6 +257,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       ] ++
         Keyword.get(options, :app_options, [])
 
+    head_tree = Keyword.get(options, :head_tree, &read_head_tree/1)
+
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
       host: Keyword.get_lazy(options, :host, &MachinePlatform.current/0),
@@ -266,7 +268,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
       services_fault: Keyword.get(options, :services_fault),
-      head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
+      head_tree: head_tree,
+      built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
       wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
@@ -276,6 +279,16 @@ defmodule SymphonyElixir.Runner.UiTools do
         place_ms: Keyword.get(options, :place_shown_ms, @place_shown_ms)
       }
     }
+  end
+
+  # A tree that can't be read has nothing made from it: the build says so when it is asked for.
+  defp already_built([], _head_tree, _workspace), do: MapSet.new()
+
+  defp already_built(lines, head_tree, workspace) do
+    case head_tree.(workspace) do
+      {:ok, tree} -> MapSet.new(lines, &{&1, tree})
+      {:error, _detail} -> MapSet.new()
+    end
   end
 
   @doc """

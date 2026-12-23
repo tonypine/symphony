@@ -418,8 +418,8 @@ func TestEnforcedReadOnlyDataSwapsTheSitesAccount(t *testing.T) {
 		{"stopped before the swap", "symphony_switch", manifest.SiteDataReadOnly, true, []string{"-U symphony_switch -d postgres -tAc DO"}, "CREATE ROLE symphony_switch"},
 		{"swapped", "symphony_owner\nsymphony_switch", manifest.SiteDataReadOnly, true, []string{"pg_terminate_backend"}, "RENAME"},
 		{"not enforced", "", manifest.SiteDataReadOnly, false, nil, "symphony_switch"},
-		{"given back", "symphony_owner\nsymphony_switch", manifest.SiteDataWritable, false, []string{"-U symphony_switch -d postgres -tAc DROP ROLE app; ALTER ROLE symphony_owner RENAME TO app", "-U app -d postgres -tAc DROP ROLE symphony_switch", "RESET default_transaction_read_only"}, ""},
-		{"stopped before the end", "symphony_switch", manifest.SiteDataWritable, false, []string{"-U app -d postgres -tAc DROP ROLE symphony_switch"}, "RENAME"},
+		{"given back", "symphony_owner\nsymphony_switch", manifest.SiteDataWritable, false, []string{"-U symphony_switch -d postgres -tAc DROP ROLE IF EXISTS symphony_reader; ALTER ROLE app RENAME TO symphony_reader; ALTER ROLE symphony_owner RENAME TO app", "-U app -d postgres -tAc DROP ROLE symphony_switch", "RESET default_transaction_read_only", "state_change < clock_timestamp() - interval '1 second'", "SELECT count(*) FROM pg_stat_activity", "DROP ROLE IF EXISTS symphony_reader"}, "usename IS NULL"},
+		{"stopped before the end", "symphony_switch", manifest.SiteDataWritable, false, []string{"-U app -d postgres -tAc DROP ROLE symphony_switch", "DROP ROLE IF EXISTS symphony_reader"}, "RENAME"},
 		{"never swapped", "", manifest.SiteDataWritable, false, []string{"RESET default_transaction_read_only"}, "symphony_switch SUPERUSER"},
 	} {
 		t.Run(step.name, func(t *testing.T) {

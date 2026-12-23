@@ -133,6 +133,10 @@ defmodule SymphonyElixir.Runner.RunSecretsTest do
     assert %{"success" => true} = UiSessions.call_tool(pass, "qa_verdict", %{"verdict" => "fail", "findings" => [finding]})
     assert %{kept: ["report.json"]} = UiSessions.keep_files(pass, ["report.json"])
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_keep_file", %{"path" => Path.join(evidence, "notes.md")})
+    # Not text, so the secret can't be taken out of it: refused, naming the file.
+    File.write!(Path.join(evidence, "store.bin"), <<0, @secret::binary>>)
+    assert %{"success" => false, "output" => refused} = UiSessions.call_tool(pass, "ui_keep_file", %{"path" => Path.join(evidence, "store.bin")})
+    assert refused =~ "store.bin is not kept: "
 
     requests = sent(context)
     files = files(requests)
