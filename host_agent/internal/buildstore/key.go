@@ -45,6 +45,9 @@ func (s Store) keyOf(build Build) (buildKey, error) {
 	if err != nil {
 		return buildKey{}, err
 	}
+	if err := clearable(root, dir, build); err != nil {
+		return buildKey{}, err
+	}
 	tree, sources, files, err := sourcesOf(root, folder, build)
 	if err != nil {
 		return buildKey{}, err
@@ -66,6 +69,34 @@ func (s Store) keyOf(build Build) (buildKey, error) {
 		"command": build.Command, "artifacts": build.Artifacts, "env": variables,
 	})
 	return buildKey{hash: hash, root: root, toolsHash: toolsHash, tree: tree, files: files}, err
+}
+
+// clearable fails when what build leaves, or its compiler keeps, is not its own to clear before it: it holds files the
+// repository tracks, whose uncommitted changes would be lost, or a link leads it out of the working copy.
+func clearable(root, dir string, build Build) error {
+	for _, path := range append(append([]string{}, build.Artifacts...), build.Kept...) {
+		tracked, err := gitOutput(dir, nil, "ls-files", "--", ":(literal)"+path)
+		if err != nil {
+			return err
+		}
+		if tracked != "" {
+			return fmt.Errorf("%s holds files the repository tracks", path)
+		}
+		// The nearest folder above it that is there: the rest is made by the build.
+		parent := filepath.Dir(filepath.Join(dir, path))
+		real, err := filepath.EvalSymlinks(parent)
+		for errors.Is(err, os.ErrNotExist) {
+			parent = filepath.Dir(parent)
+			real, err = filepath.EvalSymlinks(parent)
+		}
+		if err != nil {
+			return err
+		}
+		if inside, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(inside) {
+			return fmt.Errorf("%s is outside the repository, through a link", path)
+		}
+	}
+	return nil
 }
 
 func hashOf(value any) (string, error) {

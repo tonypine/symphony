@@ -51,6 +51,10 @@ var erasing = map[string]struct {
 	"internal/sandbox/runtimecache/runtimecache.go":   {3, "fetched runtimes"},
 	"internal/runnerrelease/tarball.go":               {1, "the folder a release is unpacked in before it takes its place"},
 	"internal/sandbox/vmuser/vmuser.go":               {1, "a temporary folder, inside a ticket's VM"},
+	"internal/buildstore/buildstore.go":               {3, "symphony-build, which runs in a ticket's sandbox or a GitHub job, never on a host that holds environments: what a build leaves, inside its working copy and never files git tracks; and a build in the store's own folder"},
+	"internal/buildstore/disk.go":                     {5, "as buildstore.go: the store's own folder, and the copy of a build it puts in its place"},
+	"internal/buildstore/kept.go":                     {1, "as buildstore.go: a compiler's own folder, for a clean build"},
+	"internal/buildstore/key.go":                      {2, "as buildstore.go: a temporary folder; and git rm --cached on an index of its own, which touches no file"},
 	"internal/runnerrelease/runnerrelease.go":         {6, "fetched runners"},
 }
 
