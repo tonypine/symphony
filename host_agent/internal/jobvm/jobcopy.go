@@ -63,7 +63,7 @@ func recipeParts(starter string) string {
 	var parts strings.Builder
 	for _, part := range []string{starter, githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
 		JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
-		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript} {
+		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript, capabilitiesStep} {
 		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
 	}
 	return parts.String()
@@ -174,14 +174,12 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if setUp == "" {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
-	// A job VM is counted in, as Ready counts it: the making's VM would be one more.
-	full, err := m.twoMacOSRunning(ctx, vms, "")
+	// Every macOS VM that runs or starts counts: the making's VM would be one more.
+	started, err := m.TakePlace(ctx, copyMakingName)
 	if err != nil {
 		return err
 	}
-	if full {
-		return errTwoMacOSVMs
-	}
+	defer started()
 	program, err := m.Program(ctx)
 	if err != nil {
 		return fmt.Errorf("GitHub's runner program: %w", err)
@@ -225,6 +223,9 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 		return err
 	}
 	if err := m.setUpJobCopy(ctx, program, guestAgent); err != nil {
+		return err
+	}
+	if err := m.readOffered(ctx); err != nil {
 		return err
 	}
 	if err := m.shutDown(ctx, copyMakingName); err != nil {
@@ -453,6 +454,8 @@ func (m *Machine) removeHalfMadeCopy(ctx context.Context) error {
 // deleteOlderJobCopies deletes the job copies of other set-ups and recipes than kept's. One that can't be deleted is
 // logged: it costs disk, not the jobs.
 func (m *Machine) deleteOlderJobCopies(ctx context.Context, kept string) {
+	m.copies.Lock()
+	defer m.copies.Unlock()
 	vms, err := m.localVMs(ctx)
 	if err != nil {
 		m.logf("the older job copies could not be listed: %v", err)
@@ -462,6 +465,10 @@ func (m *Machine) deleteOlderJobCopies(ctx context.Context, kept string) {
 		if strings.HasPrefix(name, JobCopyPrefix) && name != kept {
 			if _, err := m.Run.Run(ctx, nil, m.Tart, "delete", name); err != nil {
 				m.logf("the older job copy %s could not be deleted: %v", name, err)
+				continue
+			}
+			if err := removeIfThere(m.offeredPath(name)); err != nil {
+				m.logf("the older job copy %s left a file: %v", name, err)
 			}
 		}
 	}

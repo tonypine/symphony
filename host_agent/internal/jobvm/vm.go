@@ -195,6 +195,11 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 	if err := m.makeable(ctx, vms, ""); err != nil {
 		return nil, err
 	}
+	started, err := m.TakePlace(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer started()
 	settings := m.settings()
 	disk, err := m.ensureCacheDisk(ctx, repository, settings.CacheGB)
 	if err != nil {
