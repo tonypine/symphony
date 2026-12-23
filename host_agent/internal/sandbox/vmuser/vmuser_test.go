@@ -141,6 +141,32 @@ func TestAnAnswerAndAStopReachTheRunnersControlSocket(t *testing.T) {
 	}
 }
 
+// An agent that comes back right after a runner started must not take it for none; a stop then ends it.
+func TestARunnerThatDoesNotListenYetRunsAndIsStopped(t *testing.T) {
+	d := newVM(t, "sleep 60")
+	box, err := d.Create(ctx, specOf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	if err := d.StartRunner(ctx, box, startOf(ended)); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := d.Health(ctx, box); err != nil || state != sandbox.StateRunning {
+		t.Fatalf("health %q, %v", state, err)
+	}
+	if err := d.Stop(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if end, _ := d.RunnerEnd(box); end.Status != "signal: terminated" {
+		t.Fatalf("end %+v", end)
+	}
+	if state, err := d.Health(ctx, box); err != nil || state != sandbox.StateIdle {
+		t.Fatalf("health %q, %v", state, err)
+	}
+}
+
 func TestTheRunnerAsksForTheDesktopOnTheSocketBesideItsControlSocket(t *testing.T) {
 	d := newVM(t, "")
 	d.Desktop = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "asked "+r.URL.Path) })

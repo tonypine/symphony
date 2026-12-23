@@ -63,8 +63,10 @@ type Driver struct {
 
 	mu      sync.Mutex
 	started bool
-	end     *sandbox.RunnerEnd
-	agent   *http.Server
+	// runner is the runner's process while it runs.
+	runner *os.Process
+	end    *sandbox.RunnerEnd
+	agent  *http.Server
 }
 
 // Create fills the VM's runtimes and makes the run's folders and the agent's socket.
@@ -176,7 +178,7 @@ func (d *Driver) StartRunner(_ context.Context, _ sandbox.Sandbox, start sandbox
 		output.Close()
 		return fmt.Errorf("starting the runner: %w", err)
 	}
-	d.started = true
+	d.started, d.runner = true, command.Process
 	go func() {
 		status := "exit status 0"
 		if err := command.Wait(); err != nil {
@@ -186,7 +188,7 @@ func (d *Driver) StartRunner(_ context.Context, _ sandbox.Sandbox, start sandbox
 		d.Log.Printf("the runner ended (%s)", status)
 		end := sandbox.RunnerEnd{Status: status, Output: sandbox.OutputTail(endOf(logPath), start.Env)}
 		d.mu.Lock()
-		d.end = &end
+		d.end, d.runner = &end, nil
 		d.mu.Unlock()
 		if start.Ended != nil {
 			start.Ended()
@@ -265,19 +267,31 @@ func (d *Driver) Deliver(ctx context.Context, _ sandbox.Sandbox, message sandbox
 	return err
 }
 
-// Stop tells the runner to stop; with none listening there is nothing to stop.
+// Stop tells the runner to stop. One that does not listen yet is ended; with none there is nothing to stop.
 func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
-	if state, err := d.Health(ctx, box); err != nil || state != sandbox.StateRunning {
-		return err
+	if err := d.Deliver(ctx, box, sandbox.ControlMessage{Type: sandbox.ControlStop}); err == nil {
+		return nil
 	}
-	return d.Deliver(ctx, box, sandbox.ControlMessage{Type: sandbox.ControlStop})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.runner == nil {
+		return nil
+	}
+	return syscall.Kill(-d.runner.Pid, syscall.SIGTERM)
 }
 
 // Remove has nothing to remove: the ticket's VM goes with all of it.
 func (d *Driver) Remove(context.Context, sandbox.Sandbox) error { return nil }
 
-// Health is running while a runner answers on the control socket, else idle.
+// Health is running while the runner's process runs, which it does before it listens, or while a runner this program did
+// not start answers on the control socket (one of before it was started again); else idle.
 func (d *Driver) Health(ctx context.Context, _ sandbox.Sandbox) (sandbox.State, error) {
+	d.mu.Lock()
+	runs := d.runner != nil
+	d.mu.Unlock()
+	if runs {
+		return sandbox.StateRunning, nil
+	}
 	connection, err := d.dial(ctx)
 	if err != nil {
 		return sandbox.StateIdle, nil

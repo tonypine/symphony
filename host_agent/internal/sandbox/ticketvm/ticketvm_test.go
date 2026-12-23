@@ -118,9 +118,14 @@ type vmServer struct {
 	started int
 	fails   error
 	said    []string
+	// readying is told as the server readies the VM for a run.
+	readying func()
 }
 
 func (s *vmServer) Create(context.Context, sandbox.Spec) (sandbox.Sandbox, error) {
+	if s.readying != nil {
+		s.readying()
+	}
 	return sandbox.Sandbox{}, s.fails
 }
 func (s *vmServer) StartRunner(context.Context, sandbox.Sandbox, sandbox.RunStart) error {
@@ -323,6 +328,35 @@ func TestATicketsVMReachesItsRunsAllowlistThroughTheProxyAndNothingElse(t *testi
 	}
 	m.server(greet1).endRunner()
 	eventually(t, "nothing is let through", func() bool { return !allows("two.example.com") })
+}
+
+// A new VM's runtimes come from anywhere, as nothing of the ticket's ran in it; once a runner did, only from the runtimes'
+// own hosts. A run never has either.
+func TestAVMIsOpenToInstallRuntimesOnlyWhileNothingOfTheTicketsRanInIt(t *testing.T) {
+	m := newMac(t)
+	d := m.agent(t.TempDir())
+	spec := specOf("1", "example.com")
+	spec.Manifest.Toolchain.Runtimes = map[string]string{"node": "22.12.0"}
+	allows := func(host string) bool { return d.Proxy.Allows("127.0.0.1", host+":443") }
+	var anywhere, node bool
+	m.server(greet1).readying = func() { anywhere, node = allows("anywhere.example"), allows("nodejs.org") }
+	for run, open := range []bool{true, false} {
+		box, err := d.Create(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if anywhere != open || !node {
+			t.Fatalf("run %d is readied with any host %t, Node's %t", run, anywhere, node)
+		}
+		if allows("anywhere.example") || allows("nodejs.org") || !allows("example.com") {
+			t.Fatalf("run %d has more than its allowlist", run)
+		}
+		if err := d.StartRunner(ctx, box, started(nil)); err != nil {
+			t.Fatal(err)
+		}
+		m.server(greet1).endRunner()
+		eventually(t, "the VM is off", func() bool { return m.state(greet1) == "stopped" })
+	}
 }
 
 // The next run is asked for the moment the last one's end is told, before its VM is off: the VM boots again for it, with

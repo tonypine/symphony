@@ -61,6 +61,23 @@ var registries = map[string][]string{
 	"go":     {"proxy.golang.org", "sum.golang.org"},
 }
 
+// downloads are the hosts a runtime itself is installed from beside Base's, by its name: each serves files, and takes none.
+var downloads = map[string][]string{
+	"node":   {"nodejs.org"},
+	"elixir": {"builds.hex.pm"},
+	"erlang": {"builds.hex.pm"},
+	"go":     {"go.dev", "dl.google.com"},
+}
+
+// RuntimeDownloads are the hosts runtimes are installed from beside Base's: mise's own version lists first.
+func RuntimeDownloads(runtimes []string) []string {
+	hosts := []string{"mise-versions.jdx.dev"}
+	for _, runtime := range runtimes {
+		hosts = append(hosts, downloads[strings.TrimPrefix(runtime, "core:")]...)
+	}
+	return hosts
+}
+
 // Allowlist is a run's allowlist: Base, the Symphony host the run reports to (apiURL's host and
 // port), the registries of runtimes, in order, and extra hosts, each once.
 func Allowlist(apiURL string, runtimes []string, extra []string) []string {

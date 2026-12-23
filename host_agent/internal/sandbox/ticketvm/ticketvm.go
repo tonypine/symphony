@@ -16,9 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,6 +108,19 @@ type ticket struct {
 // record is what the Mac keeps of a ticket's VM, for the agent that starts next. It holds no secret.
 type record struct {
 	Allowlist []string `json:"allowlist"`
+	// Used says a runner started in the VM once: what a ticket's code left may run in it since.
+	Used bool `json:"used"`
+}
+
+// readyingAllowlist is what the VM reaches while its server readies it for a run, its runtimes installed: any public host while
+// nothing of the ticket's ever ran in it, as an install may take from anywhere; later, spec's own allowlist and the hosts
+// its runtimes are downloaded from, so nothing a ticket left there finds the VM open.
+func readyingAllowlist(spec sandbox.Spec, used bool) []string {
+	allowed := spec.Allowlist()
+	if !used {
+		return append(allowed, egress.AnyHost)
+	}
+	return append(allowed, egress.RuntimeDownloads(slices.Collect(maps.Keys(spec.Manifest.Toolchain.Runtimes)))...)
 }
 
 func vmName(key string) string { return NamePrefix + key }
@@ -139,7 +154,13 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err != nil {
 		return box, err
 	}
-	if err := d.keep(name, record{Allowlist: spec.Allowlist()}); err != nil {
+	used := false
+	if state != sandbox.StateMissing {
+		// With no record to say so, it was used.
+		before, err := d.kept(name)
+		used = before.Used || err != nil
+	}
+	if err := d.keep(name, record{Allowlist: spec.Allowlist(), Used: used}); err != nil {
 		return box, err
 	}
 	if state == sandbox.StateRunning && known.hasEndedRunner() {
@@ -153,9 +174,17 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 			return box, err
 		}
 	}
-	err = d.open(ctx, known, name, spec.Allowlist())
+	// A runner that goes on keeps its own allowlist: only a VM with none is opened wider.
+	readying := readyingAllowlist(spec, used)
+	if state == sandbox.StateRunning {
+		readying = spec.Allowlist()
+	}
+	err = d.open(ctx, known, name, readying)
 	if err == nil {
 		_, err = known.connection().Create(ctx, spec)
+	}
+	if err == nil {
+		d.Proxy.Allow(known.at(), spec.Allowlist())
 	}
 	if err != nil {
 		// A VM that ran already may hold the runner of a run that goes on: its own end shuts it down.
@@ -173,6 +202,12 @@ func (t *ticket) hasEndedRunner() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.ran && t.end != nil
+}
+
+func (t *ticket) at() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.address
 }
 
 func (t *ticket) nextUse() int {
@@ -339,6 +374,15 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		if err := guest.SendRelease(ctx, release, filepath.Join(d.Releases, release)); err != nil {
 			return fmt.Errorf("%s could not be put in the ticket's VM: %w", release, err)
 		}
+	}
+	// Said before the runner starts: from then on what the VM holds is the ticket's.
+	kept, err := d.kept(vmName(box.Key))
+	if err != nil {
+		return err
+	}
+	kept.Used = true
+	if err := d.keep(vmName(box.Key), kept); err != nil {
+		return err
 	}
 	if err := guest.StartRunner(ctx, box, start); err != nil {
 		return err
