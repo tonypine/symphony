@@ -6623,7 +6623,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
   defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true
-  defp uncounted_exit?({:host_held, {held, _host}}) when held in [:kept_for_github, :mac_full, :mac_place_for_github], do: true
+  defp uncounted_exit?({:host_held, {held, _host}}) when held in [:kept_for_github, :mac_full, :mac_place_for_github, :host_updating], do: true
   defp uncounted_exit?({:host_held, {:low_memory, _host, _free, _needed}}), do: true
   defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true

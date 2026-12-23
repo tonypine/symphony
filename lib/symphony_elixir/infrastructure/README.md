@@ -890,6 +890,20 @@ sends `agent.update` on the host's command stream, naming those waiting runs (`w
 has one update in flight (`agent_update` on the host: `to`, `from`, `sent_at`, `attempts`). It decides after
 each report and after each run's end on the host. While it is in flight placement drains the host.
 
+Placement drains it too, from the moment Symphony serves another build than the one the host reports
+(`AgentUpdate.behind?/1`), before any update is sent: no ticket's run, nor GitHub job, lands on a host whose
+agent is behind, since a run going there would keep the update from going until it ended. Its runs end, it goes
+idle, and its next report (30 s at most) or its last run's end sends the update. A run no other host takes
+meanwhile waits with "Host updating", naming the host (`{:updating, name}` from placement,
+`{:host_updating, name}` in the dispatcher, the `host_updating` gate): never a failure, nor a retry. A ticket
+whose last host is behind waits for it as for a full one, unless the latest work there is saved (it goes on
+elsewhere) or the host no longer lists the sandbox (it is placed anew). A host that reports no build, or that
+Symphony does not update, is placed as before. After a failed or refused try at the served build the host takes
+runs on its old build until the retry's backoff ends (`AgentUpdate.on_old_build/2`): its status reads "Agent
+update failed: " with why and until when, and a ticket whose run goes there gets a `run.placed_on_old_agent`
+event. Once the backoff ends it is drained again until the retry is sent and settled, so one refusal never
+keeps a host on its old build, nor off runs, for ever.
+
 The agent declines it while a run is starting or a sandbox's runner is running, one of `waiting_runs`
 aside (Symphony tries again at the next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
 `sha256`, puts it in place of its program keeping the old one aside (`host_agent/internal/selfupdate`), acks,

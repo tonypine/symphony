@@ -25,7 +25,16 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   the same transaction that records the send, after every report and at the end of each run
   (`after_report/2`); the agent checks again and declines the update while it has a runner
   running or a run starting. While an update is in flight placement puts no new run on the host
-  (`updating?/1`).
+  (`updating?/2`).
+
+  Nor does it while the host's agent is behind the served build (`behind?/1`), from the moment Symphony serves a new
+  one: no run, nor GitHub job, lands on a host between Symphony starting to serve a build and the host taking it (a run
+  going would keep the update from going until it ended). The host's runs end, it goes idle, and its next report (at
+  most 30 seconds) or its last run's end sends the update. A run with no other host waits, "Host updating"
+  (`SymphonyElixir.Dispatch.HostHold`). After a failed or refused try at the served build the host takes runs on its
+  old build until the backoff ends (`on_old_build/2`): its status says so (`status/2`), and a ticket whose run goes
+  there gets a `run.placed_on_old_agent` event. Once the backoff ends it is held again until the retry is sent and
+  settled, so a host is never kept off runs for ever, nor on its old build for ever.
 
   One update is in flight per host, kept as the host's `agent_update` (`to` and `from`, the
   digests; `sent_at`; `attempts`; and after a failure `retry_at` and `error`). It ends:
@@ -108,9 +117,69 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     if decided, do: log(host_id, decided), else: :ok
   end
 
-  @doc "Whether an update was sent to `host` and has not ended yet: placement puts no new run on it."
-  @spec updating?(map()) :: boolean()
-  def updating?(host) when is_map(host), do: in_flight?(Map.get(host, :agent_update))
+  @doc """
+  Whether placement puts no new run on `host` at `now`: an update was sent to it and has not ended yet, or its agent is
+  behind the served build (`behind?/1`) outside the backoff that follows a failed or refused try at that build
+  (`on_old_build/2`). Held, the host's runs end, it goes idle, and its next report or its last run's end sends the update.
+  """
+  @spec updating?(map(), DateTime.t()) :: boolean()
+  def updating?(host, now \\ DateTime.utc_now()) when is_map(host) do
+    update = Map.get(host, :agent_update)
+
+    in_flight?(update) or
+      case behind_on(host) do
+        nil -> false
+        served -> not backing_off?(update, served, now)
+      end
+  end
+
+  @doc """
+  Whether `host`'s agent runs another build than the one Symphony serves for its architecture: a host Symphony updates
+  (`updated?/1`) that reports its build (`agent_digest`), while a binary is served for it. A host that reports no build is
+  never behind.
+  """
+  @spec behind?(map()) :: boolean()
+  def behind?(host) when is_map(host), do: behind_on(host) != nil
+
+  @doc """
+  The failed or refused try at the served build that `host`, still behind it, waits out at `now` before the next one: its
+  `error` and `retry_at` (ISO 8601). Until then placement gives the host runs on its old build. Nil otherwise.
+  """
+  @spec on_old_build(map(), DateTime.t()) :: %{error: String.t() | nil, retry_at: String.t()} | nil
+  def on_old_build(host, now \\ DateTime.utc_now()) when is_map(host) do
+    with served when is_binary(served) <- behind_on(host),
+         %{"retry_at" => retry_at} = update <- Map.get(host, :agent_update),
+         true <- backing_off?(update, served, now) do
+      %{error: update["error"], retry_at: retry_at}
+    else
+      _not_backing_off -> nil
+    end
+  end
+
+  @doc """
+  What a person reads of `host`'s agent at `now` while it takes runs on its old build (`on_old_build/2`): "Agent update
+  failed: " and why, and until when; nil otherwise.
+  """
+  @spec status(map(), DateTime.t()) :: String.t() | nil
+  def status(host, now \\ DateTime.utc_now()) when is_map(host) do
+    case on_old_build(host, now) do
+      nil -> nil
+      %{error: error, retry_at: retry_at} -> "Agent update failed: #{sentence(error)} Takes runs on its old build until the next try at #{SymphonyElixir.Situation.clock(parse(retry_at))}."
+    end
+  end
+
+  defp sentence(error) when is_binary(error) and error != "", do: String.trim_trailing(error, ".") <> "."
+  defp sentence(_none), do: "no reason given."
+
+  # The digest served for `host`'s architecture, when its agent reports another one.
+  defp behind_on(host) do
+    with digest when is_binary(digest) <- Map.get(host, :agent_digest),
+         served when is_binary(served) and served != digest <- served_digest(host) do
+      served
+    else
+      _same_or_unknown -> nil
+    end
+  end
 
   @doc """
   Whether Symphony keeps `host`'s agent on the build it serves: one built for an architecture of
