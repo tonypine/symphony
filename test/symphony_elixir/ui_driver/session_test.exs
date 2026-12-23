@@ -228,7 +228,14 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
 
     test "a call in flight when the adapter ends is answered with the whole detail" do
       tail = "request status id=2 ok 3ms"
-      fake = FakeAdapter.scripted([hello(), {"status", {:raw, "\n" <> ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"","input_ended":false}})}}, {"status", :close}])
+
+      fake =
+        FakeAdapter.scripted([
+          hello(),
+          {"status", {:raw, "\n" <> ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"","input_ended":false}})}},
+          {"status", :close}
+        ])
+
       {:ok, session} = Session.open(fake.connect, log_tail: fn -> {:ok, tail} end)
       on_exit(fn -> Session.close(session) end)
       assert {:error, %{code: :timeout}} = Session.call(session, "status", %{}, 100)
