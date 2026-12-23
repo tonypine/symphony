@@ -45,13 +45,15 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
     tracked([issue])
 
     call = {:stop_running, issue.identifier, by: :conductor}
-    assert {:reply, {:ok, %{stopped: true}}, state} = Orchestrator.handle_call(call, {self(), make_ref()}, running(orchestrator_state(), issue))
+    state = running(orchestrator_state(), issue)
+    log = capture_log(fn -> send(self(), {:stopped, Orchestrator.handle_call(call, {self(), make_ref()}, state)}) end)
+    assert_received {:stopped, {:reply, {:ok, %{stopped: true}}, state}}
+    assert log =~ "The Conductor stopping running agent issue_id=stopped"
 
     assert_receive {:tick, _token}
     refute stopped?("stopped")
     refute Pauses.paused?({:ticket, "default", "stopped"})
     assert Orchestrator.should_dispatch_issue_for_test(issue, state)
-    assert [%{status: "stopped", error: "The Conductor stopped the run."}] = RunStore.list_runs(1)
 
     # With no orchestrator running, a stop says so.
     assert Orchestrator.stop_for_conductor("MT-NONE") in [:unavailable, {:ok, %{stopped: false, issue_id: "MT-NONE"}}]

@@ -10082,7 +10082,10 @@ defmodule SymphonyElixir.Orchestrator do
             track_completed_run: true
           )
 
-        state = if conductor?, do: request_cycle(state), else: mark_operator_stop(state, issue_id, running_entry, repo_key)
+        state =
+          if conductor?,
+            do: request_cycle(state),
+            else: mark_operator_stop(state, issue_id, running_entry, repo_key)
 
         {state, slot} =
           if free_slot?, do: free_stopped_slot(state, issue_id, running_entry.identifier), else: {state, %{}}
