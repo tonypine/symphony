@@ -1,12 +1,46 @@
-#!/bin/sh
+#!/bin/bash
 # One connection: the token of the tunnel it came through and the service, then the request. Another tunnel's is
-# closed without a word. A name that is not on this connector's networks, or no answer, is a 502, as the real one's.
-# As the real one dials each address of the name in turn, the first that takes the connection gets the request: two
-# containers under one name (a site and its maintenance page) answer though one of them does not listen yet.
+# closed without a word. A name that is not on this connector's networks, or no address of it that takes a
+# connection, is a 502, as the real one's; its `x-stand-in` header says this connector made it, not the Cloudflare
+# stand-in's edge and not the site.
+# As the real one (Go's dialer) dials each address of the name in turn, the first address that takes a connection
+# gets the request: two containers under one name (a site and its maintenance page) answer though one of them does
+# not listen yet, or no longer. Every address is tried: `getent hosts` says one address of a name only, and each
+# lookup of the name may put another first.
+# An address is connected to once, and that connection carries the request: none asks first whether the address
+# listens, as the container behind it may be gone by the time a second connection is made. The next address is
+# tried only when this one's connection was not made (refused, or not taken within a second); once it was made the
+# request is that address's, whatever comes of it. Bash makes the connection (`/dev/tcp`), since it says whether it
+# was made, which busybox's nc does not: its status is the same for a connection refused and for one lost later.
+# The request's head is read before a connection this connector ends itself is closed: one closed with the request
+# unread is reset, and a reset takes what was just said (the 502) with it before the other end read it.
+read_head() { while IFS= read -r line; do [ -n "${line%$'\r'}" ] || break; done; }
 read -r token service
-[ "$token" = "$(cat "$TUNNEL_TOKEN_FILE")" ] || exit 0
+[ "$token" = "$(cat "$TUNNEL_TOKEN_FILE")" ] || { read_head; exit 0; }
 name="${service%:*}" port="${service##*:}"
-for target in $(getent hosts "$name" 2>/dev/null | cut -d' ' -f1) "$name"; do
-  nc -z -w 1 "$target" "$port" </dev/null 2>/dev/null && exec nc "$target" "$port"
+exec 4<&0
+# The signal that ends a connection not made in time. It does nothing to one that was made. Not ALRM: the nc that
+# runs this ignores it, and a signal ignored when a shell starts stays so.
+trap : USR1
+
+# Runs with the connection to the service as descriptor 3, so only once it was made: the request goes one way and
+# the answer the other, until the service closes.
+pass_on() {
+  taken=yes
+  kill "$limit" 2>/dev/null
+  cat <&4 >&3 &
+  cat <&3
+  kill $! 2>/dev/null
+}
+
+for target in $(getent ahostsv4 "$name" 2>/dev/null | awk '$2 == "STREAM" { print $1 }'); do
+  taken=
+  # Nothing of the request's connection is held by what waits here, or the edge would wait for it too.
+  (sleep 1 && kill -s USR1 $$) </dev/null >/dev/null 2>&1 4<&- &
+  limit=$!
+  pass_on 2>/dev/null 3<>"/dev/tcp/$target/$port"
+  kill "$limit" 2>/dev/null
+  [ -z "$taken" ] || exit 0
 done
-printf 'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+read_head <&4
+printf 'HTTP/1.1 502 Bad Gateway\r\nx-stand-in: connector-no-service\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'

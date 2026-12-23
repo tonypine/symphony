@@ -846,8 +846,16 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                  # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
                  {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
                  {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
-                 # github_runner.start and github_runner.stop: a runner beside what the VM holds.
-                 {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"github_runner.stop\", host_id: host_id, runner_id: runner_id})"},
+                 # job_vm.keep: a Mac deletes a job VM no repository's jobs need. A job VM holds one repository's GitHub
+                 # jobs and nothing a person put there; what is kept between jobs is its cache disk, on the Mac, which
+                 # stays. It is never a host VM: the Mac's agent deletes only VMs it made as job VMs (`jobvm`).
+                 {"github_runners.ex", "{:ok, _id} = CommandStream.send(mac_id, %{type: \"job_vm.keep\", host_id: mac_id, repositories: repositories})"},
+                 # github_runner.start and github_runner.stop: a runner beside what the VM holds; on a Mac, a runner in
+                 # the repository's job VM, which the Mac makes for it and deletes as above. A stop that says untrusted
+                 # (the runner ran a fork's code) has the Mac delete that job VM once its runners are gone, whatever
+                 # job_vm.keep says, and the repository's cache disk with it, which that code could write to: a job
+                 # VM and its cache again, never a host VM or anything a person put there.
+                 {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, Map.merge(%{type: \"github_runner.stop\", host_id: host_id, runner_id: runner_id}, more))"},
                  {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
                  # session.open: a person's shell on the VM, or its desktop to watch; what they do in it is theirs.
                  {"vm_session.ex", "CommandStream.send(host_id, command)"}

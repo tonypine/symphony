@@ -16,11 +16,11 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
-// The processes of a jobs' account, and of a ticket's sandbox user at its next start and at its removal, are ended whatever
+// The processes of a ticket's sandbox user, at its next start and at its removal, are ended whatever
 // they do meanwhile: a child forked while they are killed, and a job of the account's launchd that starts its program again
 // each time it is ended. One that will not end fails it, named, and the user stays.
 func TestEveryProcessOfAnAccountIsEndedEvenOneForkedDuringTheKill(t *testing.T) {
-	jobs, f := newGitHubJobs(t, "exit 0")
+	f := newFixture(t)
 	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +58,6 @@ exit 0
 		name string
 		end  func() error
 	}{
-		{"a jobs' account", func() error {
-			return jobs.killProcesses(context.Background(), account{name: githubPrefix + "web-1", uid: "501", gid: "501"})
-		}},
 		{"a ticket's user", func() error {
 			return f.driver.stopUserProcesses(context.Background(), ticket, account{name: userName(ticket), uid: "501", gid: "501"})
 		}},

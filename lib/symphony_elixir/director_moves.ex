@@ -343,6 +343,18 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
+  @doc """
+  Changes what a Mac's job VM is made with (`SymphonyElixir.Infrastructure.change_job_vm/2`), recorded as
+  `change_host_limits/3` is.
+  """
+  @spec change_job_vm(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def change_job_vm(host_id, settings, opts \\ []) when is_binary(host_id) and is_map(settings) do
+    with {:ok, host} <- Infrastructure.change_job_vm(host_id, settings) do
+      record_host_audit("change_job_vm", host, opts)
+      {:ok, host}
+    end
+  end
+
   defp record_host_audit(move, host, opts) do
     %{event_type: "director_move", move: move, host_id: host.id, machine_id: host.machine_id, host: host.name}
     |> AuditLog.record(Keyword.get(opts, :audit_log, []))

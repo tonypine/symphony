@@ -258,20 +258,17 @@ func launchdDomain(t *testing.T, f *fixture, jobs map[string]string) (calls stri
 	return calls
 }
 
-// A job is told by what `launchctl print <domain>/<label>` says it is: its plist, program, arguments and own environment, and
-// the pid it runs, not the environment it inherits from the session, which a login changes, nor launchd's defaults. The first is
-// what a macOS VM of Symphony's image printed, whole (its inherited SSH_AUTH_SOCK taken out); the second has the lines of a
-// job submitted there.
+// A job is told by what `launchctl print <domain>/<label>` says it is: its plist, program and the pid it runs, read from the
+// top-level lines only (a block's "path = " or "program = " is not the job's). The first is what a macOS VM of Symphony's
+// image printed, whole (its inherited SSH_AUTH_SOCK taken out); the second has the lines of a job submitted there.
 func TestALaunchdJobIsReadAsLaunchctlPrintsIt(t *testing.T) {
 	for file, want := range map[string]desktop.LaunchdJob{
 		"launchctl-print-agent.txt": {
 			Label: "org.cirruslabs.tart-guest-agent", Path: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
-			Program: "/opt/homebrew/bin/tart-guest-agent", Arguments: []string{"/opt/homebrew/bin/tart-guest-agent", "--run-vdagent"},
-			Environment: []string{"OSLogRateLimit => 64", "PATH => /bin:/usr/bin:/usr/sbin:/usr/local/bin:/opt/homebrew/bin", "XPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent"}, PID: 1093,
+			Program: "/opt/homebrew/bin/tart-guest-agent", PID: 1093,
 		},
 		"launchctl-print-submitted.txt": {
-			Label: "sy.trial", Path: "(submitted by launchctl[1277])", Program: "/bin/sh", Arguments: []string{"/bin/sh", "-c", "sleep 600"},
-			Environment: []string{"OSLogRateLimit => 64", "XPC_SERVICE_NAME => sy.trial"}, PID: 1278,
+			Label: "sy.trial", Path: "(submitted by launchctl[1277])", Program: "/bin/sh", PID: 1278,
 		},
 	} {
 		printed, err := os.ReadFile(filepath.Join("testdata", file))
@@ -328,28 +325,12 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootout user/502/com.example.u\n") {
 		t.Fatalf("%s", said)
 	}
-	// A job unloaded by a step is loaded again from its plist into its domain, or says why not.
-	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "com.example.h", Path: "/Library/LaunchAgents/h.plist"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "user/502/com.example.u", Path: "/Library/LaunchAgents/u.plist"}); err != nil {
-		t.Fatal(err)
-	}
-	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootstrap gui/502 /Library/LaunchAgents/h.plist\n") ||
-		!strings.Contains(string(said), "bootstrap user/502 /Library/LaunchAgents/u.plist\n") {
-		t.Fatalf("%s", said)
-	}
-	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "b", Path: "/Library/LaunchAgents/broken.plist"}); err == nil ||
-		!strings.Contains(err.Error(), "launchctl bootstrap gui/502 /Library/LaunchAgents/broken.plist") || !strings.Contains(err.Error(), "Input/output error") {
-		t.Fatalf("err = %v", err)
-	}
 	// A job from elsewhere keeps its plist: only the domain forgets it.
 	if err := launchd.Unload(context.Background(), desktop.LaunchdJob{Label: "b", Path: filepath.Join(f.state, "ps")}); err != nil {
 		t.Fatal(err)
 	}
-	f.driver.DesktopStepRecord = filepath.Join(f.state, "desktop-step.json")
-	if sessions := f.driver.sessions(); sessions.Launchd == nil || sessions.StepRecordPath != f.driver.DesktopStepRecord {
-		t.Fatal("the desktop's sessions do not know launchd, or where a step's record is kept")
+	if sessions := f.driver.sessions(); sessions.Launchd == nil {
+		t.Fatal("the desktop's sessions do not know launchd")
 	}
 }
 

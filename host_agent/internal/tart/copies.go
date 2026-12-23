@@ -30,8 +30,12 @@ const (
 const imagesShare = "images"
 
 // copyName is the copy of this image and this set-up.
-func (v *VM) copyName() string {
-	image := v.Image[strings.LastIndexAny(v.Image, ":@")+1:]
+func (v *VM) copyName() string { return CopyName(v.Image) }
+
+// CopyName is the name of the set-up's copy of image (a VM tart holds once a host VM was set up from it), for this build's
+// set-up: a copy of another set-up is not it. Job VMs are cloned from it too (package jobvm).
+func CopyName(image string) string {
+	image = image[strings.LastIndexAny(image, ":@")+1:]
 	return copyPrefix + image[:min(len(image), 12)] + "." + hostvm.SetUpVersion("darwin")
 }
 

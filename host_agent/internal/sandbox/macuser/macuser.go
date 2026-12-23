@@ -74,10 +74,8 @@ type Tools struct {
 	Stat        string
 	Pkill       string
 	// Lsof and Ps name the process holding a port, for a sandbox's runner (portholder.go).
-	Lsof string
-	Ps   string
-	// Top says what each process uses of the memory (githubjobs.go).
-	Top         string
+	Lsof        string
+	Ps          string
 	Launchctl   string
 	Taskpolicy  string
 	SandboxExec string
@@ -115,8 +113,6 @@ type Tools struct {
 	Kickstart string
 	Swiftc    string
 	Plutil    string
-	// Sysctl says whether the host is a VM (githubjobs.go).
-	Sysctl string
 }
 
 // SystemTools are macOS's own.
@@ -131,7 +127,6 @@ func SystemTools() Tools {
 		Pkill:         "/usr/bin/pkill",
 		Lsof:          "/usr/sbin/lsof",
 		Ps:            "/bin/ps",
-		Top:           "/usr/bin/top",
 		Launchctl:     "/bin/launchctl",
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",
@@ -165,7 +160,6 @@ func SystemTools() Tools {
 		Kickstart: "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
 		Swiftc:    "/usr/bin/swiftc",
 		Plutil:    "/usr/bin/plutil",
-		Sysctl:    "/usr/sbin/sysctl",
 	}
 }
 
@@ -209,9 +203,6 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
-	// DesktopStepRecord is where the record of a GitHub job's step at the desktop is kept (desktop.Sessions.StepRecordPath):
-	// root's alone, and kept through a restart, which a LaunchAgent the step left outlives.
-	DesktopStepRecord string
 	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
 	ProvisioningPaths DesktopProvisioningPaths
 	// OperatorPaths are the places the host's provisioning of the operator writes (ProvisionOperator).
@@ -322,7 +313,6 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-ui-evidence",
 		GrantsFile:             "/var/db/symphony-desktop-grants.json",
-		DesktopStepRecord:      "/var/db/symphony-agent/desktop-step.json",
 		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		OperatorPaths:          DefaultOperatorPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
@@ -657,7 +647,7 @@ func (d *Driver) desktopOpen() string {
 	return "user:" + d.desktopUserName() + " allow " + folderRights
 }
 
-// openHome gives the desktop user owner's home, a sandbox's or a GitHub job's, for one desktop job, once the job holds the
+// openHome gives the desktop user owner's home, a sandbox's, for one desktop job, once the job holds the
 // desktop lock and the desktop user is still the one at the desktop, and answers how to take it
 // back, which the job does when it ends.
 func (d *Driver) openHome(owner, home string) func() (func(), error) {
@@ -742,7 +732,7 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		return
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) && !strings.HasPrefix(entry.Name(), githubPrefix) {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
