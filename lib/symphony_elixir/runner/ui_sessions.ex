@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.Runner.{AgentSocket, HeavySteps, QaEvidence, UiTools}
+  alias SymphonyElixir.Runner.{AgentSocket, HeavySteps, QaEvidence, SecretRedaction, UiTools}
   alias SymphonyElixir.UiDriver.{Registry, Session}
 
   @agent_socket "agent.sock"
@@ -47,6 +47,12 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @relay_path "/run/ui-session"
   @evidence_path "/run/ui-session/evidence"
   @end_path "/run/ui-session/end"
+  # The adapters that keep a log in their evidence directory (adapters/README.md), and its name.
+  @logging_adapters ~w(web-playwright)
+  @adapter_log "adapter.log"
+  # How much of the log an adapter_gone detail says: its last lines, at most this many characters.
+  @log_tail_lines 8
+  @log_tail_max 800
   # The host waits for each adapter's end and its own sweep, 40 s at most (`host_agent/internal/uisession/end.go`).
   @end_timeout_ms 45_000
   # How long `close/2` waits for each thing the process may be doing before it ends it: a tool call in
@@ -479,10 +485,29 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp end_the_pass(state) do
     tell(%{doing: :stopping})
     tools = UiTools.close(state.tools)
-    state = told_idle(%{state | tools: tools})
+    state = keep_adapter_logs(told_idle(%{state | tools: tools}))
     tell(%{doing: :asking_host})
     host_end = if tools.relayed?, do: state.end_pass.(), else: :not_asked
     %{settle(state, host_end) | closed?: true}
+  end
+
+  # Each adapter log the pass's sessions wrote is kept on the ticket, so it stays once the sandbox is
+  # gone; one that cannot be read back leaves a note saying why.
+  defp keep_adapter_logs(state) do
+    logs = Process.get({__MODULE__, :adapter_logs}, %{})
+    Process.delete({__MODULE__, :adapter_logs})
+
+    logs
+    |> Map.values()
+    |> Enum.reduce(state, fn log, state ->
+      evidence =
+        case read_adapter_log(log) do
+          {:ok, bytes} -> [%{kind: :report, label: Path.basename(log.path), bytes: bytes}]
+          {:error, why} -> [%{kind: :note, label: "the #{log.adapter} adapter's log could not be read back: #{why}"}]
+        end
+
+      state |> hand_to_ticket(evidence) |> elem(1)
+    end)
   end
 
   defp settle(state, host_end) do
@@ -530,7 +555,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
     with {:ok, adapter} <- adapter_name(product),
          {:ok, tree} <- adapter_tree(adapter, Keyword.get(options, :adapters, [])),
          {connect, evidence_source} = connect(product, adapter, tree, options),
-         {:ok, session} <- open_in_its_turn(adapter, options, fn -> Session.open(connect, open_options(options)) end) do
+         adapter_log = adapter_log(adapter, Keyword.fetch!(options, :evidence_directory), evidence_source),
+         {:ok, session} <- open_in_its_turn(adapter, options, fn -> Session.open(connect, open_options(options, adapter_log)) end) do
+      remember_log(adapter_log)
       hello = Session.hello(session)
       {:ok, Map.merge(%{session: session, adapter: adapter, capabilities: hello.capabilities}, evidence_source)}
     else
@@ -562,7 +589,48 @@ defmodule SymphonyElixir.Runner.UiSessions do
     Enum.any?(options[:manifest].products, &(&1.platform == :macos and (subjects == [] or &1.name in subjects)))
   end
 
-  defp open_options(options), do: [owner: self()] ++ Keyword.take(options, [:hello_timeout_ms])
+  defp open_options(options, adapter_log), do: [owner: self(), log_tail: fn -> log_tail(adapter_log) end] ++ Keyword.take(options, [:hello_timeout_ms])
+
+  # Where an adapter's log is read from: the evidence directory, in the sandbox, else the host's copy
+  # of the pass's evidence (an adapter run outside the sandbox). Nil for an adapter that keeps none.
+  defp adapter_log(adapter, folder, evidence_source) when adapter in @logging_adapters,
+    do: %{adapter: adapter, path: Path.join(folder, @adapter_log), fetch: evidence_source[:fetch_evidence]}
+
+  defp adapter_log(_adapter, _folder, _evidence_source), do: nil
+
+  # The pass keeps each log its sessions wrote when it ends (`keep_adapter_logs/1`).
+  defp remember_log(nil), do: :ok
+  defp remember_log(log), do: Process.put({__MODULE__, :adapter_logs}, Map.put(Process.get({__MODULE__, :adapter_logs}, %{}), log.path, log))
+
+  @doc """
+  The adapter's log as the ticket may keep it: read from the sandbox's evidence directory, else back
+  from the host (`fetch`), with the run's secrets taken out (`SecretRedaction.redact_file/2`).
+  """
+  @spec read_adapter_log(%{path: Path.t(), fetch: (String.t() -> {:ok, binary()} | {:error, term()}) | nil}) :: {:ok, binary()} | {:error, String.t()}
+  def read_adapter_log(%{path: path, fetch: fetch}) do
+    read =
+      case {File.read(path), fetch} do
+        {{:ok, bytes}, _fetch} -> {:ok, bytes}
+        {{:error, :enoent}, fetch} when is_function(fetch, 1) -> fetch.(Path.basename(path))
+        {{:error, reason}, _fetch} -> {:error, reason}
+      end
+
+    case read do
+      {:ok, bytes} -> SecretRedaction.redact_file(bytes, :text)
+      {:error, :enoent} -> {:error, "#{Path.basename(path)} is not in the evidence directory"}
+      {:error, reason} -> {:error, "#{Path.basename(path)}: #{inspect(reason)}"}
+    end
+  end
+
+  # The end of the log an adapter_gone detail says: its last lines, on one line.
+  defp log_tail(nil), do: :none
+
+  defp log_tail(log) do
+    with {:ok, bytes} <- read_adapter_log(log) do
+      lines = bytes |> String.split("\n", trim: true) |> Enum.take(-@log_tail_lines) |> Enum.join(" | ")
+      {:ok, if(String.length(lines) > @log_tail_max, do: "…" <> SecretRedaction.last_characters(lines, @log_tail_max), else: lines)}
+    end
+  end
 
   defp adapter_name(%Product{ui: %Product.Ui{adapter: adapter}}) when is_binary(adapter), do: {:ok, adapter}
 
