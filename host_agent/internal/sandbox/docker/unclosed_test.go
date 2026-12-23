@@ -49,7 +49,7 @@ func TestAPassWhoseRunnerCrashedIsEndedCheckedAndToldByALinuxHost(t *testing.T) 
 	connection, _ := openSession(t, filepath.Join(f.control, box.Key, "agent.sock"),
 		`{"adapter":"android-appium","tree":"`+adapterTree+`","target":{"app_package":"com.example"},"pass_id":"run-1"}`)
 	time.Sleep(10 * f.driver.askedEvery)
-	if passes := f.driver.UnclosedPasses(); len(passes) != 0 || len(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c ")) != 0 {
+	if passes := f.driver.UnclosedPasses(); len(passes) != 0 || len(f.sandboxScripts(t)) != 0 {
 		t.Fatalf("a live runner's pass was ended: %+v", passes)
 	}
 

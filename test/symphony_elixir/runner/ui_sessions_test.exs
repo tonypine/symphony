@@ -219,6 +219,18 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
              {:error, {:environment_fault, %{detail: "the host could not start the adapter (502): the host lacks the Accessibility grant"}}}
   end
 
+  test "a Linux host whose run image lacks the adapter's Node is an environment fault naming that Node", context do
+    missing = "starting adapter web-playwright: the run image has no Node 24 for the adapter web-playwright (looked under /opt/mise/installs/node)"
+
+    start_agent(context.socket, fn connection ->
+      body = missing <> "\n"
+      :gen_tcp.send(connection, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}")
+    end)
+
+    assert UiSessions.open_session(web_app(nil), options(context)) ==
+             {:error, {:environment_fault, %{detail: "the host could not start the adapter (502): " <> missing}}}
+  end
+
   test "an agent that ends its answer early or never answers is an environment fault", context do
     start_agent(context.socket, fn connection -> :gen_tcp.send(connection, "HTTP/1.1 400 Bad Request\r\nContent-Length: 100\r\n\r\nbad tree") end)
     assert {:error, {:environment_fault, %{detail: "the host could not start the adapter (400): bad tree"}}} = UiSessions.open_session(desktop_app(), options(context))
