@@ -45,6 +45,13 @@
   The edge listens before the API answers; if it cannot, or if it stops later, the stand-in exits non-zero with the
   reason on stderr.
 
+Every listener (the edge, DNS and the tunnel edge) is bound before the API answers and before the ready line
+(`cloudflare stub on ...`) is printed. A port in use is tried again for `--bind-wait` seconds (30 by default); a port
+still in use then, or any other bind error, ends the stand-in with one line on stderr naming the listener, its
+address and the error, and a nonzero status. It never serves its API with a listener down. The edge binds
+`--address` alone, the address DNS answers, never every address: a program holding the same port on another
+address (the GitHub runner's outbound proxy keeps 127.0.0.2:443) leaves it free.
+
 `GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
 last `POST /_stub/reset_dials`; `POST /_stub/hold?name=N` has DNS answer NXDOMAIN for N until
 `POST /_stub/release?name=N`, so a test can keep a switch waiting.
@@ -57,6 +64,7 @@ Usage:
 import argparse
 import asyncio
 import base64
+import errno
 import json
 import os
 import re
@@ -80,6 +88,8 @@ ZONE_ID = "z1"
 API = "/client/v4"
 CONNECTOR_LABEL = "symphony.e2e.connector"
 CONNECTOR_PORT = 8080
+# How long a listener waits for its port while something else holds it (EADDRINUSE), in seconds.
+BIND_WAIT = 30.0
 HOST_LABEL = "symphony.e2e.host"
 
 
@@ -523,9 +533,34 @@ def dns_answer(cloudflare, query):
     return struct.pack("!HHHHHH", ident, 0x8180, 1, 1, 0, 0) + question + answer
 
 
-def serve_dns(cloudflare, port):
-    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    server.bind(("127.0.0.1", port))
+class BindFailed(Exception):
+    """A listener could not get its address: the line to print, naming it, its address and the error."""
+
+
+def bind(name, kind, host, port, wait=BIND_WAIT, reuse=False):
+    """A socket of `kind` bound to `host`:`port` (listening, for TCP). A port in use is tried again until `wait`
+    seconds have passed; then, or at once for any other error, raises BindFailed."""
+    deadline = time.monotonic() + wait
+    while True:
+        sock = socket.socket(socket.AF_INET, kind)
+        try:
+            if reuse:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            if kind == socket.SOCK_STREAM:
+                sock.listen(128)
+            return sock
+        except OSError as error:
+            sock.close()
+            if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                reason = os.strerror(error.errno).lower() if error.errno else str(error)
+                waited = f" after {wait:g}s" if error.errno == errno.EADDRINUSE else ""
+                raise BindFailed(f"cloudflare stub: the {name} cannot listen on {host}:{port}{waited}: {reason}") from error
+            time.sleep(0.1)
+
+
+def serve_dns(cloudflare, server):
+    """Answers DNS queries on `server`, a bound UDP socket."""
     while True:
         query, peer = server.recvfrom(512)
         try:
@@ -534,20 +569,26 @@ def serve_dns(cloudflare, port):
             continue
 
 
-def serve_tunnel_edge(cloudflare, host, port):
-    """Marks that a connector dialled: a datagram (QUIC) or a connection (HTTP/2)."""
+def bind_tunnel_edge(host, port, wait=BIND_WAIT):
+    """The tunnel edge's UDP and TCP sockets on `host`:`port`."""
+    udp = bind("tunnel edge (UDP)", socket.SOCK_DGRAM, host, port, wait)
+    try:
+        return udp, bind("tunnel edge (TCP)", socket.SOCK_STREAM, host, port, wait, reuse=True)
+    except BindFailed:
+        udp.close()
+        raise
+
+
+def serve_tunnel_edge(cloudflare, host, port, sockets=None):
+    """Marks that a connector dialled: a datagram (QUIC) or a connection (HTTP/2). `sockets` are the bound UDP and
+    TCP sockets, else they are bound here."""
 
     def dialled():
         with cloudflare.lock:
             cloudflare.dialled = True
             cloudflare.dials += 1
 
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp.bind((host, port))
-    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    tcp.bind((host, port))
-    tcp.listen()
+    udp, tcp = sockets or bind_tunnel_edge(host, port)
 
     def on_udp():
         while True:
@@ -756,16 +797,18 @@ def edge_ended(reason):
     os._exit(1)
 
 
-def serve_edge(cloudflare, address, port, cert, key, on_end=edge_ended):
-    """Listens at `address`:`port` before it returns, so a port already taken raises OSError here, and serves the
-    edge in a thread. Answers the edge's server; if it ends, `on_end` is called with the reason."""
+def serve_edge(cloudflare, address, port, cert, key, on_end=edge_ended, sock=None):
+    """Listens on `sock`, a bound TCP socket, else at `address`:`port`, before it returns (a port already taken
+    raises OSError here), and serves the edge in a thread. Answers the edge's server; if it ends, `on_end` is
+    called with the reason."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     context.set_alpn_protocols(["http/1.1"])
+    where = {"sock": sock} if sock is not None else {"host": address, "port": port}
     loop = asyncio.new_event_loop()
     try:
         server = loop.run_until_complete(
-            asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), address, port, ssl=context))
+            asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), ssl=context, **where))
     except BaseException:
         loop.close()
         raise
@@ -803,22 +846,28 @@ def parse_args(argv):
     parser.add_argument("--edge-key", required=True)
     parser.add_argument("--tunnel-edge", required=True, help="host:port cloudflared dials (TUNNEL_EDGE)")
     parser.add_argument("--log", type=Path)
+    parser.add_argument("--bind-wait", type=float, default=BIND_WAIT,
+                        help="seconds a listener waits for its port while it is in use (default %(default)s)")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    cloudflare = Cloudflare(args.zone, args.address)
-    # The edge listens first: the API (which the test polls) and the banner come only once it does.
-    try:
-        serve_edge(cloudflare, args.address, args.edge_port, args.edge_cert, args.edge_key)
-    except OSError as error:
-        print(f"cloudflare stub: the edge cannot listen on {args.address}:{args.edge_port}: {error}", file=sys.stderr, flush=True)
-        return 1
-    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log, cloudflare=cloudflare)
-    threading.Thread(target=serve_dns, args=(cloudflare, args.dns_port), daemon=True).start()
     host, port = args.tunnel_edge.rsplit(":", 1)
-    serve_tunnel_edge(cloudflare, host, int(port))
+    # Every listener is bound here, before the API answers: one that cannot be ends the stand-in, never a thread
+    # alone, so the API is never served with a listener down.
+    try:
+        edge = bind("edge", socket.SOCK_STREAM, args.address, args.edge_port, args.bind_wait, reuse=True)
+        dns = bind("DNS", socket.SOCK_DGRAM, "127.0.0.1", args.dns_port, args.bind_wait)
+        tunnel_edge = bind_tunnel_edge(host, int(port), args.bind_wait)
+    except BindFailed as failed:
+        print(failed, file=sys.stderr, flush=True)
+        return 1
+    cloudflare = Cloudflare(args.zone, args.address)
+    serve_edge(cloudflare, args.address, args.edge_port, args.edge_cert, args.edge_key, sock=edge)
+    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log, cloudflare=cloudflare)
+    threading.Thread(target=serve_dns, args=(cloudflare, dns), daemon=True).start()
+    serve_tunnel_edge(cloudflare, host, int(port), tunnel_edge)
     keep_refreshed(cloudflare.connectors, log=cloudflare.log)
     serve_cli(stub.server, f"cloudflare stub on {stub.url}")
     return 0
