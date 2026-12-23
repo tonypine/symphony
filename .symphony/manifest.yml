@@ -484,6 +484,8 @@ toolchain:
     erlang: "28"
     elixir: "1.19.5-otp-28"
     go: "1.26"
+    # The UI adapters (adapters/) are Node packages; the version ui-adapters-ci.yml runs them on.
+    node: "22"
     xcodegen: {version: "2.49.0", platforms: [macos]}
     shellcheck: "0.11.0"
     # The app environment's tests serve a port with python3 -m http.server.
