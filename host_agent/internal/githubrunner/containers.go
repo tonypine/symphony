@@ -170,9 +170,6 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		"--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
 		// The image has GitHub's program print its whole trace too, which buries what it says and rolls it out of the log.
 		"--env", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"}, mounts...)
-	if c.AgentProgram != "" {
-		args = append(args, "--mount", "type=bind,src="+c.AgentProgram+",dst="+buildCommand+",readonly")
-	}
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)
@@ -195,6 +192,12 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 	}
 	if _, err := run(ctx, configuration, "docker", "cp", "-", name+":/run"); err != nil {
 		return err
+	}
+	if c.AgentProgram != "" {
+		// A copy: a job's container has nothing of the VM's own.
+		if _, err := run(ctx, nil, "docker", "cp", "--follow-link", c.AgentProgram, name+":"+buildCommand); err != nil {
+			return err
+		}
 	}
 	_, err = run(ctx, nil, "docker", "start", name)
 	return err
