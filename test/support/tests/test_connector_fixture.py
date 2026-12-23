@@ -100,8 +100,13 @@ class ConnectorFixtureTest(unittest.TestCase):
         if done_sending:
             ours.shutdown(socket.SHUT_WR)
         said = b""
-        while chunk := ours.recv(4096):
-            said += chunk
+        try:
+            while chunk := ours.recv(4096):
+                said += chunk
+        except ConnectionResetError:
+            # The connector ended with some of the request unread, which Linux says as a reset where macOS says a
+            # close: what it said before is all it said, as the edge reads it (cloudflare.py `ask`).
+            pass
         running.wait(BOUND)
         return said
 
