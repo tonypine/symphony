@@ -99,7 +99,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
     @tag :tmp_dir
     test "is a person's to change: the ledger and the audit log keep who did it", %{machine: machine, first: first, tmp_dir: tmp_dir} do
       first_id = first.id
-      assert {:ok, %{name: "Studio VM", vm_name: "symphony-host"}} = DirectorMoves.rename_host(first_id, "  Studio VM ", by: "Tony", audit_log: [dir: tmp_dir])
+      opts = [by: "Tony", audit_log: [dir: tmp_dir]]
+
+      assert {:ok, %{name: "Studio VM", vm_name: "symphony-host"}} =
+               DirectorMoves.rename_host(first_id, "  Studio VM ", opts)
+
       assert {:ok, %{name: "Studio PC"}} = DirectorMoves.rename_host(machine.id, "Studio PC", audit_log: [dir: tmp_dir])
       assert Infrastructure.host_name(first_id) == "Studio VM (Studio PC)"
 

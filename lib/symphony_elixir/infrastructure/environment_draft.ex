@@ -374,15 +374,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
       own = Enum.find(promises, &(&1.environment_id == own_id))
       others = Enum.reject(promises, &(&1.environment_id == own_id))
       fit = HostMemory.fit(host, others, adds_mb)
-      machine = host[:machine_id] && Enum.find(hosts, &(&1.id == host.machine_id))
 
-      %{
-        id: host.id,
-        name: host.name,
-        machine: machine && machine.name,
-        system: Infrastructure.host_system(host, hosts),
-        machine_system: machine && Infrastructure.host_system(machine, hosts),
-        spec: spec(host, machine),
+      host
+      |> named_host(hosts)
+      |> Map.merge(%{
         total_mb: fit.total_mb,
         environments: Enum.map(others, &Map.take(&1, [:label, :memory_mb])),
         adds_mb: adds_mb,
@@ -393,8 +388,22 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
         missing_mb: fit.missing_mb,
         # One that is there already may stay, as long as it takes no more than it has.
         selectable: fit.missing_mb == 0 or (own != nil and adds_mb <= own.memory_mb)
-      }
+      })
     end
+  end
+
+  # What a card says the host is: its name and system, and those of the machine it is a VM on.
+  defp named_host(host, hosts) do
+    machine = host[:machine_id] && Enum.find(hosts, &(&1.id == host.machine_id))
+
+    %{
+      id: host.id,
+      name: host.name,
+      machine: machine && machine.name,
+      system: Infrastructure.host_system(host, hosts),
+      machine_system: machine && Infrastructure.host_system(machine, hosts),
+      spec: spec(host, machine)
+    }
   end
 
   # A machine runs its host VM, a Mac's VM runs no Linux containers, and one that never said its memory can't be counted

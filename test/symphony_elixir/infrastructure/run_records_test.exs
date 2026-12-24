@@ -170,7 +170,8 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
 
     assert %{running: running} = RunRecords.read(@now, snapshot: :unavailable, job_waits: %{})
     assert %{"run-2" => run, "run-3" => quiet} = Map.new(running, &{&1.id, &1})
-    assert %{title: nil, system: nil, step: "look", step_seconds: 50, usual_seconds: nil, slow: false, total_seconds: 0} = run
+    assert %{title: nil, system: nil, step: "look", step_seconds: 50} = run
+    assert %{usual_seconds: nil, slow: false, total_seconds: 0} = run
     assert [%{title: "Set up", seconds: nil}, %{title: "look", state: "now"}, %{title: "code", state: "next", usual_seconds: 100}] = run.steps
     assert %{title: nil, total_seconds: 0} = quiet
   end
