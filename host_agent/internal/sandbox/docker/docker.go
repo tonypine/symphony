@@ -3,9 +3,9 @@
 // for /work (the ticket's workspace) and its own internal network, whose only way out is the
 // host agent's egress proxy on the network's gateway (HTTPS_PROXY). An internal network still
 // reaches the host's own addresses, so a firewall fence (iptables, INPUT) lets the network reach
-// the host only at the proxy; a host without iptables makes no sandbox. The repository's caches are
-// host folders, one per lockfile hash, mounted at /cache/<hash>; the runner's control socket is in
-// a host folder per ticket, mounted at /run/symphony.
+// the host only at the proxy; a host without iptables makes no sandbox. The packages a run installs
+// come from the host's package cache, behind the proxy (packagecache), never from a shared folder; the
+// runner's control socket is in a host folder per ticket, mounted at /run/symphony.
 //
 // The run image holds base tools only (images/run/Dockerfile), never the runner: the agent's runner
 // cache (runnerrelease), a release per tree fetched from Symphony, is mounted read-only at
@@ -30,6 +30,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +40,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
+	"github.com/tonypine/symphony/host_agent/internal/packagecache"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -52,8 +55,6 @@ type Driver struct {
 	AgentProgram string
 	// ControlRoot holds a folder per ticket with the runner's control socket in it.
 	ControlRoot string
-	// CacheRoot holds a folder per lockfile hash.
-	CacheRoot string
 	// ProxyPort is the egress proxy's port on each sandbox network's gateway.
 	ProxyPort int
 	// RunnerRoot is the agent's runner cache (runnerrelease.Cache), mounted read-only at
@@ -125,7 +126,6 @@ const (
 	tmpDir         = "/tmp"
 	controlDir     = "/run/symphony"
 	controlSocket  = "control.sock"
-	cacheDir       = "/cache"
 	runnersDir     = "/opt/symphony/runners"
 	controlTimeout = 10 * time.Second
 	sharedMemory   = "1g"
@@ -135,12 +135,11 @@ const (
 // whose images PruneImages removes once no container uses them.
 const RunImageRepository = "ghcr.io/tonypine/symphony-run"
 
-// New is the driver with the host's folders: /run/symphony, /var/cache/symphony, the proxy on 3128.
+// New is the driver with the host's folders: /run/symphony, those under /var/cache, the proxy on 3128.
 func New(proxy *egress.Proxy) *Driver {
 	return &Driver{
 		Proxy:       proxy,
 		ControlRoot: "/run/symphony",
-		CacheRoot:   "/var/cache/symphony",
 		ProxyPort:   3128,
 		RunnerRoot:  "/var/cache/symphony-runners",
 		RuntimeRoot: "/var/cache/symphony-runtimes",
@@ -192,8 +191,8 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	reused := container != nil
-	// A sandbox made from another image (an older run image), or before a cache was mounted in
-	// sandboxes, is made again: the ticket's workspace is in its volume, which stays. Not while its
+	// A sandbox made from another image (an older run image), or before what every sandbox now has
+	// (a cache's mount, the package cache's address), is made again: the ticket's workspace is in its volume, which stays. Not while its
 	// runner still answers (the agent restarted under a live run): that run keeps the sandbox.
 	if reused && container.outdated(spec.Image) {
 		state, err := d.Health(ctx, box)
@@ -400,20 +399,13 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	if d.AgentProgram != "" {
 		args = append(args, "--mount", "type=bind,src="+d.AgentProgram+",dst="+buildCommand+",readonly")
 	}
-	for _, lockfile := range spec.Caches {
-		hash := lockfile.SHA256
-		cache := filepath.Join(d.CacheRoot, hash)
-		if err := sharedDir(d.CacheRoot, cache); err != nil {
-			return err
-		}
-		args = append(args, "--mount", "type=bind,src="+cache+",dst="+cacheDir+"/"+hash)
-	}
 	args = append(args,
 		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
 		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
 		// The loopback is the sandbox's own servers' (a QA app, a test's): reached straight, never
 		// through the proxy, which serves only CONNECT to the allowlist.
 		"-e", "NO_PROXY="+loopbackHosts, "-e", "no_proxy="+loopbackHosts,
+		"-e", packagecache.Environment(proxy),
 		// The sandbox's temp folder, named as the macOS sandbox names its own: a run reads
 		// $TMPDIR for where it may write the files it attaches to the ticket.
 		"-e", "TMPDIR="+tmpDir,
@@ -445,6 +437,36 @@ func (d *Driver) caBundleArgs() []string {
 
 // loopbackHosts are the loopback's names, NO_PROXY's.
 const loopbackHosts = "localhost,127.0.0.1,::1"
+
+// LockfileCacheRoot is where the agents before the package cache kept a folder per lockfile hash, which sandboxes mounted.
+const LockfileCacheRoot = "/var/cache/symphony"
+
+var lockfileHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// RemoveLockfileCaches removes the per-lockfile folders of root (LockfileCacheRoot), and root when nothing else is in it.
+func RemoveLockfileCaches(root string) error {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	left := false
+	for _, entry := range entries {
+		if !entry.IsDir() || !lockfileHash.MatchString(entry.Name()) {
+			left = true
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+			return err
+		}
+	}
+	if left {
+		return nil
+	}
+	return os.Remove(root)
+}
 
 // sharedDir makes dir, open to every user, under root, open only to the host's root.
 func sharedDir(root, dir string) error {
@@ -612,7 +634,7 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 }
 
 // Remove tells the runner to cancel, then deletes the container, its app services, its network, its
-// volume and its control folder, and takes its egress away. The caches stay: other tickets share them.
+// volume and its control folder, and takes its egress away. The host's caches stay: other tickets share them.
 func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -683,7 +705,8 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 
 type containerState struct {
 	Config struct {
-		Image string `json:"Image"`
+		Image string   `json:"Image"`
+		Env   []string `json:"Env"`
 	} `json:"Config"`
 	State struct {
 		Status string `json:"Status"`
@@ -708,10 +731,15 @@ func (c containerState) mounts(destination string) bool {
 	return false
 }
 
-// outdated says whether the container was made from an image other than image, or lacks a mount
-// every sandbox now has.
+// outdated says whether the container was made from an image other than image, or lacks a mount or
+// the variable every sandbox now has. One without the variable may mount a folder that
+// RemoveLockfileCaches removed, and Docker starts no container whose bind source is gone.
 func (c containerState) outdated(image string) bool {
-	return c.Config.Image != image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir)
+	return c.Config.Image != image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir) || !c.hasVariable(packagecache.Variable)
+}
+
+func (c containerState) hasVariable(name string) bool {
+	return slices.ContainsFunc(c.Config.Env, func(variable string) bool { return strings.HasPrefix(variable, name+"=") })
 }
 
 func (c containerState) address(network string) string {

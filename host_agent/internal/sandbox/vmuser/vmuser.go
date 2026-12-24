@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/packagecache"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -182,7 +183,7 @@ func (d *Driver) StartRunner(_ context.Context, _ sandbox.Sandbox, start sandbox
 		filepath.Join(runnerBin, "symphony_runner"), "start", "--spec", spec, "--control", filepath.Join(d.Control, controlSocket))
 	env := append(d.userEnv(runnerBin+":"+claudeBin+":"+searchPath),
 		// The version is Symphony's pin: Claude Code's own updater stays off.
-		"DISABLE_AUTOUPDATER=1", RunnerMark)
+		"DISABLE_AUTOUPDATER=1", RunnerMark, packagecache.Environment(d.Proxy))
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
 	}

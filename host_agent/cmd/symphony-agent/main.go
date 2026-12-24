@@ -58,6 +58,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/packagecache"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/ticketvm"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
@@ -341,6 +342,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		}
 		proxy := egress.New(logger)
 		defer proxy.Close()
+		proxy.Packages = packagecache.New(filepath.Join(stateDir, "packages"), logger)
 		a.Trust, a.HostKind = symphonyTrust, capacity.HostKind("darwin")
 		a.Runners = &runnerrelease.Cache{Root: filepath.Join(stateDir, "runner-releases")}
 		a.Sandboxes = ticketVMs(jobs, a.TicketVMSettings, a.WakeUp, proxy, a.Runners.Root, executable, caBundle(logger, symphonyTrust, configDir), logger)

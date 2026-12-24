@@ -57,6 +57,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/packagecache"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -1352,6 +1353,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		"DISABLE_AUTOUPDATER=1",
 	}, temporaryEnv(d.temporary(ticket))...)
 	env = append(env, proxyEnv(d.proxyPort(ticket))...)
+	env = append(env, packagecache.Environment("http://127.0.0.1:"+strconv.Itoa(d.proxyPort(ticket))))
 	env = append(env, d.caBundleEnv()...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
