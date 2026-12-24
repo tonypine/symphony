@@ -3,12 +3,12 @@ defmodule SymphonyElixir.WorkflowSourceTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.Setup.Checks.WorkflowRef
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.{Cache, SystemSchema}
   alias SymphonyElixir.{Paths, Workflow, WorkflowSource, WorkflowStore, Workspace}
   alias SymphonyElixir.Repo.Status, as: RepoStatus
   alias SymphonyElixir.Repo.Supervisor, as: RepoSupervisor
+  alias SymphonyElixir.Setup.Checks.WorkflowRef
 
   @git_env [
     {"GIT_AUTHOR_NAME", "Symphony Test"},
