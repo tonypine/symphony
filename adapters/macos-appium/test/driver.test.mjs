@@ -530,6 +530,7 @@ test("revealing an element scrolls its scroll area until it shows", async () => 
   const [method, args] = world.executed.at(-1);
   assert.equal(method, "macos: scroll");
   assert.deepEqual([args.x, args.y], [220, 270], "at the scroll area's centre");
+  assert.deepEqual(world.executed.at(-2), ["macos: hover", { x: 220, y: 270 }], "the pointer is put there first");
   assert.ok(args.deltaY < 0, "content below is revealed by a negative delta");
   assert.deepEqual(world.elementFinds, [], "no element id was needed");
   assert.ok((await driver.read({ handle: last.handle })).element.states.includes("visible"));
