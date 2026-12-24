@@ -40,7 +40,10 @@
 #      and the step resumed on it; while that turn runs, the answer taken back (Undo) and given
 #      again in other words, which the host agent delivers to the runner; the edit allowed, the
 #      manifest's test command refused in each of the agent's shells and told on the ticket while run_tests
-#      runs it (its test's python3, which nothing declares, installed by run_tests through the host), the code step recorded, machine checks, pushed to the origin with the protected file (the push gate
+#      runs it (its test's python3, which nothing declares, installed by run_tests through the host), and runs the
+#      fixture's Playwright page test with the web QA adapter's Chromium (built from this tree with
+#      scripts/build-adapter.sh into the host's adapter cache; the fixture's node_modules installed with no
+#      browser into the origin's commit only), the code step recorded, machine checks, pushed to the origin with the protected file (the push gate
 #      accepts the granted path), PR opened, the next turn opened with the changed answer
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
@@ -381,6 +384,22 @@ host_contents() {
   log "stage passed: what lives on the host"
 }
 
+# The web QA adapter of this tree where the docker driver's cache holds it (AdapterRoot,
+# /var/cache/symphony-adapters/<adapter>-<tree>), packed as the release packs it: a coding run of the
+# fixture's web product finds it cached at its start ("Get the UI adapter"), and its sandbox reads its
+# headless Chromium at /opt/symphony/adapters.
+web_adapter_cache() {
+  web_tree="$(git -C "$repo" rev-parse HEAD:adapters/web-playwright)"
+  web_folder="/var/cache/symphony-adapters/web-playwright-$web_tree"
+  web_tarball="$(mise exec node@22 -- "$repo/scripts/build-adapter.sh" web-playwright "linux-$(dpkg --print-architecture)" "$work/adapter-dist" 2>"$work/logs/build-adapter.log")" \
+    || { log "packing the web adapter failed:"; tail -50 "$work/logs/build-adapter.log" >&2; exit 1; }
+  echo "$web_folder" >"$work/web-adapter-folder"
+  sudo rm -rf "$web_folder"
+  sudo mkdir -p "$web_folder"
+  sudo tar --no-same-owner -xzf "$web_tarball" -C "$web_folder"
+  sudo chmod -R a+rX,go-w "$web_folder"
+}
+
 teardown() {
   work="$1"
   mkdir -p "$work/logs"
@@ -397,6 +416,7 @@ teardown() {
     for _ in $(seq 60); do [ -z "$(sandboxes_left)" ] && break; sleep 2; done
   fi
   if [ -f "$work/agent.pid" ]; then sudo kill "$(cat "$work/agent.pid")" 2>/dev/null || true; fi
+  [ -f "$work/web-adapter-folder" ] && sudo rm -rf "$(cat "$work/web-adapter-folder")"
   if [ -f "$work/cloudflare.pid" ]; then sudo kill "$(cat "$work/cloudflare.pid")" 2>/dev/null || true; fi
   sudo pkill -f 'cloudflared tunnel' 2>/dev/null || true
   sudo sed -i '/e2e\.test/d' /etc/hosts 2>/dev/null || true
@@ -459,7 +479,14 @@ run() {
   git clone -q "$bare" "$work/checkout"
   cp -R "$repo/test/fixtures/remote_run_e2e/repo/." "$work/checkout/"
   printf -- '---\n---\nThe remote-run end-to-end test'"'"'s fixture repository.\n' >"$work/checkout/WORKFLOW.md"
+  # The fixture's page test: its @playwright/test installed here with no browser (the coding run uses
+  # the web QA adapter's Chromium), and committed to the scenario's origin only, since the sandbox
+  # gets what the origin holds through Symphony's git endpoint. Never committed to Symphony's repository.
+  (cd "$work/checkout" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 mise exec node@22 -- npm ci --no-audit --no-fund >"$work/logs/fixture-npm.log" 2>&1) \
+    || { log "installing the fixture's page test failed:"; tail -30 "$work/logs/fixture-npm.log" >&2; exit 1; }
+  web_adapter_cache
   git -C "$work/checkout" add -A
+  git -C "$work/checkout" add -f node_modules
   git -C "$work/checkout" -c user.name=e2e -c user.email=e2e@example.test commit -qm "chore: the fixture repository"
   git -C "$work/checkout" push -q origin HEAD:main
   # Symphony's own clone of it (`workspace.source`), made here from the bare origin, so it never
@@ -652,6 +679,12 @@ YAML
     || { log "STAGE FAILED: the resumed Write answered with a tool error"; exit 1; }
   $requests landed "$work/logs/model-requests.jsonl" 6 \
     || { log "STAGE FAILED: run_tests answered with a tool error"; exit 1; }
+  # The page test (reply 6) ran through run_tests in the web QA adapter's Chromium, which the host had
+  # in its cache and the runner named with PLAYWRIGHT_BROWSERS_PATH: the sandbox downloads no browser.
+  $requests landed "$work/logs/model-requests.jsonl" 7 \
+    || { log "STAGE FAILED: run_tests of the page test answered with a tool error"; exit 1; }
+  stage "the page test passed in the web adapter's Chromium" \
+    '[.. | objects | select(.type? == "tests.ran" and ((.payload.files? // []) | index("e2e/page.spec.mjs")) != null and .payload.failed? == 0 and (.payload.passed? // 0) > 0)] | length > 0'
   # The agent's Bash call starts with the manifest's test command, plain, from a login bash and sh (whose
   # profile puts the system's folders first again) and through mise: each refused, and told on the ticket.
   stage "the agent's test command refused in each of its shells" \

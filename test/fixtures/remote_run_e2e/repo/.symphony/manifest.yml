@@ -1,12 +1,23 @@
-# The fixture repository's manifest (schema v6): a shell project with one test file and no runtime.
-# Its test also calls python3, which it does not declare: the run gets it from Symphony's install of
-# a missing runtime (SymphonyElixir.Runner.MissingRuntimes), at the version .python-version pins.
+# The fixture repository's manifest (schema v6): a shell project with one test file, and a page whose
+# Playwright test (@playwright/test 1.66.1) runs in the web QA adapter's Chromium. Its shell test also
+# calls python3, which it does not declare: the run gets it from Symphony's install of a missing
+# runtime (SymphonyElixir.Runner.MissingRuntimes), at the version .python-version pins. Its web product
+# is what gives a coding run the adapter's browser (the spec's browser_adapter); node_modules is
+# installed into the commit the e2e job pushes, never kept here, and no install step runs.
 version: 6
 status: mapped
 facts_hash: 0123456789abcdef
-products: []
+products:
+  - name: Page
+    kind: frontend
+    platform: web
+    path: "."
+    source: "package.json"
+    app: {foreground: true}
 toolchain:
   host: linux
+  runtimes:
+    node: "22"
   tests:
     - name: shell tests
       test_files: ["test/*_test.sh"]
@@ -14,3 +25,8 @@ toolchain:
       related: sh test/greet_test.sh
       tool: other
       source: "README.md"
+    - name: page tests
+      test_files: ["e2e/*.spec.mjs"]
+      run: npx playwright test {files}
+      tool: other
+      source: "package.json"

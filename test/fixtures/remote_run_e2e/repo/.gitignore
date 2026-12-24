@@ -1,0 +1,6 @@
+# The e2e job installs these into the commit it pushes to the scenario's origin (git add -f); they are
+# never committed to Symphony's repository.
+node_modules/
+# What a Playwright run writes.
+test-results/
+playwright-report/

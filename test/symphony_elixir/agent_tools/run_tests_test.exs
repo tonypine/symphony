@@ -64,17 +64,21 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   defp machine_event!(type, payload), do: {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, type, payload, run_id: "run-1")
 
   test "the host end-to-end jobs' scripted agent calls it with a test file its fixture's manifest runs", ctx do
-    for {script, fixture} <- [{"linux-run.json", "repo"}, {"macos-run.json", "mac_repo"}] do
+    # Linux's runs the shell test, then the page's Playwright test; the Mac's one file.
+    for {script, fixture, calls} <- [{"linux-run.json", "repo", 2}, {"macos-run.json", "mac_repo", 1}] do
       replies = Path.expand("../../../scripts/ci/host-e2e/" <> script, __DIR__) |> File.read!() |> Jason.decode!()
-      [arguments] = for reply <- replies, %{"name" => "mcp__symphony__run_tests", "input" => input} <- reply, do: input
+      all_arguments = for reply <- replies, %{"name" => "mcp__symphony__run_tests", "input" => input} <- reply, do: input
+      assert length(all_arguments) == calls, script
       workspace = Path.expand("../../fixtures/remote_run_e2e/" <> fixture, __DIR__)
       {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()
       ends!("1 test, 0 failures", 0)
       :ok = RunStore.clear()
       :ok = put_ticket_record(@issue_id, @repo_key)
 
-      assert {true, %{"ran" => ran}} = call(arguments, session(%{ctx | workspace: workspace}, manifest: manifest)), script
-      assert ran == arguments["files"]
+      for arguments <- all_arguments do
+        assert {true, %{"ran" => ran}} = call(arguments, session(%{ctx | workspace: workspace}, manifest: manifest)), script
+        assert ran == arguments["files"]
+      end
     end
 
     # The Mac's also runs one test alone, by the name Symphony lists.
