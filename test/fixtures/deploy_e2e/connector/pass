@@ -41,6 +41,8 @@ for target in $(getent ahostsv4 "$name" 2>/dev/null | awk '$2 == "STREAM" { prin
   pass_on 2>/dev/null 3<>"/dev/tcp/$target/$port"
   kill "$limit" 2>/dev/null
   [ -z "$taken" ] || exit 0
+  # Its end is waited for: a child that ends is a signal too, which would cut the next address's connection short.
+  wait "$limit" 2>/dev/null
 done
 read_head <&4
 printf 'HTTP/1.1 502 Bad Gateway\r\nx-stand-in: connector-no-service\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
