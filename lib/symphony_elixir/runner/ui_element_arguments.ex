@@ -35,20 +35,18 @@ defmodule SymphonyElixir.Runner.UiElementArguments do
   @doc "The arguments of a call of `tool` with each element named as the tools read it, or what is wrong with one and what it takes."
   @spec read(String.t(), map()) :: {:ok, map()} | {:error, String.t()}
   def read(tool, arguments) do
-    readers = for(param <- Map.get(@target_params, tool, []), do: {param, &read_target/2}) ++ for(param <- Map.get(@handle_params, tool, []), do: {param, &read_handle/2})
-    readers = if tool == "ui_measure", do: [{"handles", &read_handles/2}], else: readers
+    targets = for param <- Map.get(@target_params, tool, []), do: {param, &read_target/2}
+    handles = for param <- Map.get(@handle_params, tool, []), do: {param, &read_handle/2}
+    lists = if tool == "ui_measure", do: [{"handles", &read_handles/2}], else: []
 
-    Enum.reduce_while(readers, {:ok, arguments}, fn {param, reader}, {:ok, arguments} ->
-      case arguments[param] do
-        # Null is not given.
-        nil ->
-          {:cont, {:ok, Map.delete(arguments, param)}}
+    # Null is not given.
+    {given, null} = Enum.split_with(targets ++ handles ++ lists, fn {param, _reader} -> arguments[param] != nil end)
+    arguments = Map.drop(arguments, Enum.map(null, &elem(&1, 0)))
 
-        value ->
-          case reader.(value, param) do
-            {:ok, read} -> {:cont, {:ok, Map.put(arguments, param, read)}}
-            {:error, problem} -> {:halt, {:error, problem}}
-          end
+    Enum.reduce_while(given, {:ok, arguments}, fn {param, reader}, {:ok, arguments} ->
+      case reader.(arguments[param], param) do
+        {:ok, read} -> {:cont, {:ok, Map.put(arguments, param, read)}}
+        refused -> {:halt, refused}
       end
     end)
   end
@@ -79,9 +77,13 @@ defmodule SymphonyElixir.Runner.UiElementArguments do
   end
 
   defp read_target(%{"point" => point} = target, param) do
-    if match?(%{"x" => x, "y" => y} when is_number(x) and is_number(y) and map_size(point) == 2, point) and map_size(target) == 1,
-      do: {:ok, target},
-      else: refused_target(target, param, "which is no point")
+    case point do
+      %{"x" => x, "y" => y} when is_number(x) and is_number(y) and map_size(point) == 2 and map_size(target) == 1 ->
+        {:ok, target}
+
+      _no_point ->
+        refused_target(target, param, "which is no point")
+    end
   end
 
   defp read_target(%{} = locator, param) do

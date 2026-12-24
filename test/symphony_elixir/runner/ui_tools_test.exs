@@ -1778,7 +1778,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         {"catalog_draw", {:error, :timeout, "busy"}}
       ]
 
-      {_started, true, state} = context |> new_state([web("Web", catalog: %Catalog{kind: :storybook})], %{"Web" => FakeAdapter.scripted(replies)}) |> call!("ui_start_app")
+      state = new_state(context, [web("Web", catalog: %Catalog{kind: :storybook})], %{"Web" => FakeAdapter.scripted(replies)})
+      {_started, true, state} = call!(state, "ui_start_app")
       {%{"error" => error}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "button", "state" => "default", "width" => 400, "appearance" => "dark"})
       assert error == %{"code" => "not_found", "detail" => "no button"}
     end
@@ -1793,7 +1794,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       ]
 
       catalog = %Catalog{kind: :url, url_template: "/parts/{component}?state={state}"}
-      {_started, true, state} = context |> new_state([web("Web", catalog: catalog)], %{"Web" => FakeAdapter.scripted(replies)}) |> call!("ui_start_app")
+      state = new_state(context, [web("Web", catalog: catalog)], %{"Web" => FakeAdapter.scripted(replies)})
+      {_started, true, state} = call!(state, "ui_start_app")
       {%{"error" => %{"detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "PageBand", "state" => "Default"}))
       assert detail == "no page at /parts/PageBand"
       assert UiTools.gaps(state) == []
@@ -2361,7 +2363,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   describe "an element named by a part of its name" do
     # Labels a page has beside the fixture's: one list with a long name, two that share a word.
     setup context do
-      label = fn handle, role, name -> %{"handle" => handle, "role" => role, "name" => name, "states" => ["visible"], "frame" => %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}} end
+      frame = %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}
+      label = fn handle, role, name -> %{"handle" => handle, "role" => role, "name" => name, "states" => ["visible"], "frame" => frame} end
       labels = [label.("1:map", "image", "Vila Aurora. 865 unidades"), label.("1:mini", "other", "minimap--default"), label.("1:y1", "button", "Expand 2024"), label.("1:y2", "button", "Expand 2025")]
 
       answer = fn
@@ -2418,7 +2421,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       frame = %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}
 
       shown = fn handle, role, name, children ->
-        %{"handle" => handle, "role" => role, "name" => name, "value" => nil, "test_id" => nil, "text" => nil, "states" => ["visible"], "frame" => frame, "children" => children}
+        %{"handle" => handle, "role" => role, "name" => name, "states" => ["visible"], "frame" => frame, "children" => children}
       end
 
       tree = shown.("1:window", "window", "Web", [shown.("1:save", "button", "Save a copy", [])])

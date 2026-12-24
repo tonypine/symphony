@@ -285,7 +285,10 @@ defmodule SymphonyElixir.UiDriver.Protocol do
 
   defp problems(%Error{error: %{invalid: [_ | _] = shapes}}, definition, data) do
     unlisted = for %{errors: errors} <- shapes, Enum.all?(errors, &match?(%Error{error: %Error.Enum{}}, &1)), problem <- errors, do: problem
-    if unlisted == [], do: nearest_shape_problems(shapes, definition, data), else: Enum.flat_map(unlisted, &problems(&1, definition, data))
+
+    if unlisted == [],
+      do: nearest_shape_problems(shapes, definition, data),
+      else: Enum.flat_map(unlisted, &problems(&1, definition, data))
   end
 
   defp problems(%Error{error: error, path: path}, _definition, _data), do: ["#{path}: #{error}"]

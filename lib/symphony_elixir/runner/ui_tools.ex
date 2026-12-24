@@ -83,9 +83,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiElementArguments, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
+  alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
-  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
+  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, NearestNames}
+  alias SymphonyElixir.UiDriver.{PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
 
@@ -1283,12 +1285,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   # Asked by role alone, which elements there are is the question, and that there are none is its answer:
   # the same list as when there are some, empty. A name, a test id or a text says one is expected.
   defp find_told(state, entry, locator) do
-    case act(state, entry, "find", locator, nil) do
-      {{:error, "not_found", _detail}, _state} = not_found when not is_map_key(locator, "name") and not is_map_key(locator, "test_id") and not is_map_key(locator, "text") ->
-        none_of_role(not_found, entry, locator)
+    by_role_alone? = not Enum.any?(~w(name test_id text), &is_map_key(locator, &1))
 
-      answer ->
-        found_by_part_of_name(answer, entry, locator)
+    case act(state, entry, "find", locator, nil) do
+      {{:error, "not_found", _detail}, _state} = not_found when by_role_alone? -> none_of_role(not_found, entry, locator)
+      answer -> found_by_part_of_name(answer, entry, locator)
     end
   end
 
@@ -1433,8 +1434,6 @@ defmodule SymphonyElixir.Runner.UiTools do
     {tree, state} = searched_tree(state, entry, locator)
     told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
   end
-
-  defp with_nearest_names(answer, _entry, _locator), do: answer
 
   # A name no element has whole, and one element's name holds or writes in another case, is that element's:
   # it is found by its whole name, which `matched_names` then says. Several such names are told at once, for
@@ -2420,14 +2419,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An entry the catalog does not have by the name asked, and lists under the same name written another way
   # (`CatalogEntries`), is opened by the listed one, which the answer then says.
   defp open_by_listed_names(state, entry, catalog, params) do
-    with {{:error, "not_found", _detail}, state} = not_found <- open_entry_named(state, entry, catalog, params) do
-      names = state |> listed_entries(entry, %{}) |> CatalogEntries.listed_names(params)
+    asked = Map.take(params, ~w(component state))
 
-      if names == Map.take(params, ~w(component state)) do
-        not_found
-      else
-        with {{:ok, opened}, state} <- open_entry_named(state, entry, catalog, Map.merge(params, names)), do: {{:ok, Map.merge(opened, names)}, state}
-      end
+    with {{:error, "not_found", _detail}, state} = not_found <- open_entry_named(state, entry, catalog, params),
+         listed = listed_entries(state, entry, %{}),
+         {_not_found, names} when names != asked <- {not_found, CatalogEntries.listed_names(listed, params)},
+         {{:ok, opened}, state} <- open_entry_named(state, entry, catalog, Map.merge(params, names)) do
+      {{:ok, Map.merge(opened, names)}, state}
+    else
+      {not_found, ^asked} -> not_found
+      answer -> answer
     end
   end
 
