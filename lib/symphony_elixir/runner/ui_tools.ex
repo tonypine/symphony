@@ -56,7 +56,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   `target`, and an action given `look`, the same choice, answers the view it left too (`view`, a
   shallow `ui_look`, kept as evidence). Arguments no schema would explain (a picture with no target,
   a `ui_find` or `ui_wait_for` that names no element, a handle written as a number,
-  `SymphonyElixir.Runner.UiElementArguments`) are refused in words, with a call that works.
+  `SymphonyElixir.Runner.UiElementArguments`) are refused in words, with a call that works. A key is read in
+  any of its usual spellings and sent by one name to every adapter (`SymphonyElixir.UiDriver.KeyPress`).
   A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
@@ -86,7 +87,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
   alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
-  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, NearestNames}
+  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, KeyPress, NearestNames}
   alias SymphonyElixir.UiDriver.{PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -524,7 +525,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A tool that raises or exits (arguments of a shape it does not expect, a session gone) answers a
   # failed call with the pass as it was before it.
   defp run_guarded(name, arguments, state) do
-    case with_elements_read(name, arguments) do
+    case with_arguments_read(name, arguments) do
       {:ok, arguments} -> run(name, arguments, state)
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
     end
@@ -534,9 +535,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     :exit, reason -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.format_exit(reason)}"}, state}
   end
 
-  # An agent's call names its elements as it wrote them. Symphony's own calls name none.
-  defp with_elements_read(tool, arguments) when is_binary(tool), do: UiElementArguments.read(tool, arguments)
-  defp with_elements_read(_own_call, arguments), do: {:ok, arguments}
+  # An agent's call names its elements and its keys as it wrote them. Symphony's own calls name none.
+  defp with_arguments_read("ui_key", arguments), do: KeyPress.read(arguments)
+  defp with_arguments_read(tool, arguments) when is_binary(tool), do: UiElementArguments.read(tool, arguments)
+  defp with_arguments_read(_own_call, arguments), do: {:ok, arguments}
 
   @doc "The gaps the pass met so far, in the order it met them."
   @spec gaps(t()) :: [map()]
@@ -3194,9 +3196,14 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp tool_spec("ui_key"),
     do:
-      spec("ui_key", "A key press with modifiers.", %{"key" => %{"type" => "string"}, "modifiers" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ~w(shift control alt meta)}}}, [
-        "key"
-      ])
+      spec(
+        "ui_key",
+        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, Android's back), or a chord such as ctrl+a.",
+        %{"key" => %{"type" => "string"}, "modifiers" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ~w(shift control alt meta)}}},
+        [
+          "key"
+        ]
+      )
 
   defp tool_spec("ui_scroll"),
     do:

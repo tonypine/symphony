@@ -101,6 +101,9 @@ to `registry.yml`.
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
   answer another picture than the one asked for without saying so.
+- A key by one set of names on every platform (protocol.schema.json, `key_name`), or one character.
+  Symphony reads whatever the agent wrote into them; the adapter's `lib/keys.mjs` translates each to the
+  platform's own, and refuses the ones it has no key for.
 - An action reaches the element as it is now. An app that builds a row again gives it a new element
   in the platform's eyes: a handle whose element was built again is resolved anew, or answers
   `stale`, and a new find or look never answers a handle bound to the element that is gone.

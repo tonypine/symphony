@@ -18,6 +18,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   """
 
   alias SymphonyElixir.RepoManifest.Places
+  alias SymphonyElixir.UiDriver.KeyPress
 
   @locator_fields ~w(role name test_id text)
   @shown_within_ms 15_000
@@ -74,7 +75,14 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   end
 
   defp take_step(%{"open" => name}, session, state), do: session.places |> Map.fetch!(name) |> Places.example() |> open(session, state)
-  defp take_step(%{"key" => key}, session, state), do: session.request.("key", key, state)
+
+  defp take_step(%{"key" => written}, session, state) do
+    case KeyPress.read(written) do
+      {:ok, press} -> session.request.("key", press, state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
+  end
+
   defp take_step(%{"click" => locator}, session, state), do: act_on(locator, session, state, &{"click", %{"target" => &1}})
   defp take_step(%{"wait_for" => locator}, session, state), do: await_visible(locator, session, state, deadline(session))
 

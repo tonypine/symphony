@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { keyPress } from "../lib/keys.mjs";
+
+const { enum: KEY_NAMES } = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8")).definitions.key_name;
+
+test("every key name of the protocol has a key code of its own", () => {
+  const codes = KEY_NAMES.map((name) => keyPress(name).keycode);
+  assert.equal(new Set(codes).size, KEY_NAMES.length);
+  assert.deepEqual([keyPress("Space").keycode, keyPress("Insert").keycode], [62, 124]);
+});
 
 test("named keys, characters and modifiers become Android key codes and meta state", () => {
   assert.deepEqual(keyPress("Tab"), { keycode: 61, metastate: 0 });

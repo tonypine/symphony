@@ -1,4 +1,4 @@
-// The protocol's key names (the web's KeyboardEvent.key names) as XCUIKeyboardKey strings, which
+// The protocol's key names (protocol.schema.json, key_name) as XCUIKeyboardKey strings, which
 // Mac2's `macos: keys` types, and its modifiers as XCUIKeyModifierFlags.
 import { AdapterError } from "./errors.mjs";
 
@@ -10,9 +10,12 @@ const NAMED_KEYS = {
   Tab: "\t",
   Enter: "\r",
   Return: "\r",
+  NumpadEnter: "\u0003",
   Escape: "\u001b",
   Backspace: "\u007f",
   Delete: "\uF728",
+  // A Mac has no Insert: a keyboard's Insert is its Help key (XCUIKeyboardKeyHelp).
+  Insert: "\uF746",
   ArrowUp: "\uF700",
   ArrowDown: "\uF701",
   ArrowLeft: "\uF702",

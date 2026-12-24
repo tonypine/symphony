@@ -22,7 +22,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
                     %{"open" => "home"},
                     %{"click" => %{"test_id" => "add"}},
                     %{"type" => %{"target" => %{"test_id" => "name"}, "text" => "x"}},
-                    %{"key" => %{"key" => "Enter"}},
+                    %{"key" => %{"key" => "enter"}},
                     %{"wait_for" => %{"test_id" => "sheet"}}
                   ]
                 },
@@ -78,6 +78,17 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
              {"type", %{"target" => %{"handle" => "name"}, "text" => "x", "replace" => true}},
              {"key", %{"key" => "Enter"}}
            ]
+  end
+
+  test "a recorded key that is no key fails its step, and is never sent" do
+    [home, _click, _type, key, _wait] = @places["sheet"].open["steps"]
+    places = put_in(@places["sheet"].open["steps"], [home, put_in(key["key"]["key"], "entre")])
+    session = session(fn _method, _params, _calls -> nil end, %{places: places})
+
+    destination = %{Places.example(places["sheet"]) | name: "sheet"}
+    assert {{:error, "invalid_params", detail}, calls} = PlaceOpening.open(destination, session, [])
+    assert detail =~ ~s(step 2, {"key":{"key":"entre"}}: `key` is "entre", which names no key. Nearest: Enter)
+    refute List.keymember?(calls, "key", 0)
   end
 
   test "a step that fails is named, with what shows; a gap or a fault of any call is passed on as it is" do
