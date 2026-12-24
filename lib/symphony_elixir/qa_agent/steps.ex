@@ -268,12 +268,18 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "Another appearance or size in `also` needs no restart: `{{tool:ui_appearance}}` and `{{tool:ui_resize}}` change them as it runs.",
                     unhealthy: "`{{tool:ui_app_status}}` found it unhealthy at start: {{health}}. ",
                     review_answer: "Write a recheck, or the verdict when `{{tool:qa_verdict}}` is not available, to `{{path}}`.",
+                    items_to_plan:
+                      "An earlier run recorded points for this QA pass to settle ({{ids}}). Read them now with `{{tool:ticket_items}}`, before you plan: " <>
+                        "give each to the brief of the step that can settle it, or plan a step for it.",
+                    items_to_answer:
+                      "The points recorded for this QA pass ({{ids}}): answer each one still open with `{{tool:ticket_record}}` `item.answered`, from what " <>
+                        "the steps found, before the verdict, which is refused while one is open. `{{tool:ticket_items}}` reads them.",
                     no_verdict: "no verdict was recorded with the verdict tool, and {{why}}"
                   ],
                   fn {key, text} ->
                     {key,
                      PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses),
-                       keep: [QaEvidence.marker_name() | ~w(pid where used health relaunch why path product platform adapter places)]
+                       keep: [QaEvidence.marker_name() | ~w(pid where used health relaunch why path product platform adapter places ids)]
                      )}
                   end
                 )
@@ -2011,6 +2017,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     [
       state.services.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode, :unprovable]),
       plan_facts(state),
+      items(state, :items_to_plan),
       earlier_passes(state, :plan),
       command_line_plan(state),
       screen_rules(state)
@@ -2024,6 +2031,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
+      items(state, :items_to_answer),
       earlier_passes(state, :review),
       catalog_apps_fact(state),
       around_text(@around_texts, :review_answer, path: answer_path(state, %Step{id: @review}))
@@ -2048,6 +2056,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # What the ticket's earlier QA passes decided, as each session reads it; "" on its first.
   defp earlier_passes(state, reader), do: EarlierPasses.section(Map.get(state.job, :earlier_passes), reader)
+
+  # The points an earlier run recorded for this pass are data its lead reads with a tool, never text in its
+  # prompt: one line says to, at the plan and at the review, while the pass started with one open.
+  defp items(state, text) do
+    case Map.get(state.job, :open_items) do
+      [_id | _ids] = ids -> around_text(@around_texts, text, ids: Enum.join(ids, ", "))
+      _none -> ""
+    end
+  end
 
   defp walk_context(state, %{target: target, brief: brief}) do
     [

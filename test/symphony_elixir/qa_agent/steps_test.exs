@@ -727,6 +727,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       # A ticket's first pass is told of no earlier one.
       for {_id, prompt} <- turns, do: refute(prompt =~ "had QA passes before")
+      for {_id, prompt} <- turns, do: refute(prompt =~ "recorded for this QA pass")
     end
 
     test "on a ticket QA judged before, each session is given what the earlier passes decided or its brief's share, app and command line", ctx do
@@ -736,8 +737,13 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       recheck = %{recheck: [Map.put(cli, :earlier, "The exit status was 0.")]}
       answers(%{"plan" => [{:write, %{plan_with_cli() | walk: walk}}], "review" => [{:write, recheck}, {:verdict, @pass}]})
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{playbooks: @both, earlier_passes: "The last verdict: fail, on head abc."})
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{playbooks: @both, earlier_passes: "The last verdict: fail, on head abc.", open_items: ["i4", "i5"]})
       turns = Map.new(turns(), &{&1.id, &1.prompt})
+
+      # The points an earlier run recorded for the pass: read before the plan, answered before the verdict.
+      assert turns["plan"] =~ "An earlier run recorded points for this QA pass to settle (i4, i5). Read them now with `mcp__symphony__ticket_items`, before you plan"
+      assert turns["review"] =~ "The points recorded for this QA pass (i4, i5): answer each one still open with `mcp__symphony__ticket_record` `item.answered`"
+      for {id, prompt} <- turns, id not in ["plan", "review"], do: refute(prompt =~ "recorded for this QA pass")
 
       assert turns["plan"] =~ "Give the brief of each step they ruled on or a rework changed an `earlier`"
 

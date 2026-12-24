@@ -501,10 +501,14 @@ defmodule SymphonyElixir.QaVerification do
   defp routed_if(job, false, _pass), do: job
 
   # What the ticket's earlier QA passes decided (`EarlierPasses`), which every session of this one reads; nil
-  # on its first.
+  # on its first. And the points recorded for this pass that are still open (`TicketItems`), which its plan
+  # reads before it briefs a step and its review answers before the verdict.
   defp with_earlier_passes(job, pass) do
     events = with {:error, _unreadable} <- TicketEvents.query(job.issue.id, limit: :all), do: []
-    Map.put(job, :earlier_passes, EarlierPasses.fact(events, job, Selection.pass_name(pass)))
+
+    job
+    |> Map.put(:earlier_passes, EarlierPasses.fact(events, job, Selection.pass_name(pass)))
+    |> Map.put(:open_items, TicketItems.open_ids(job.issue.id, "qa"))
   end
 
   defp not_covered(issue, passes) do

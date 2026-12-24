@@ -1297,10 +1297,24 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert refused.("ui_catalog_draw", %{"width" => "laptop", "appearance" => "dark"}) =~ ~s(`width` is "laptop", which is not a size App declares.)
     assert refused.("ui_catalog_draw", %{"width" => 10, "appearance" => "dark"}) =~ "`width` is 10, not a whole number of px from 100"
 
-    for arguments <- [%{"route" => "/", "window" => "minimum"}, %{"back" => true, "appearance" => "dark"}] do
-      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_open", arguments)
-      assert detail =~ "for a catalog entry alone"
+    # Going back keeps the window and the appearance; a route takes the ones its call names, and keeps the others.
+    {%{"error" => %{"code" => "invalid_params", "detail" => back}}, false, _state} = call!(state, "ui_open", %{"back" => true, "appearance" => "dark"})
+    assert back =~ "`back` keeps the ones the app is open in. Nothing was opened."
+
+    for {arguments, said} <- [{%{"window" => "laptop"}, ~s(`window` is "laptop", which is not a size App declares.)}, {%{"appearance" => "sepia"}, ~s(`appearance` is "sepia", not `light` or `dark`.)}] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_open", Map.put(arguments, "route", "/"))
+      assert detail =~ said and detail =~ "Nothing was opened."
     end
+
+    before = length(FakeAdapter.calls(fakes["App"]))
+    {%{"window" => %{"width" => 2460, "height" => 1360}}, true, state} = call!(state, "ui_open", %{"route" => "/other", "window" => "desktop", "appearance" => "dark"})
+    asked = fakes["App"] |> FakeAdapter.calls() |> Enum.drop(before) |> Enum.reject(&(elem(&1, 0) == "look"))
+    assert [{"resize", %{"width" => 2460, "height" => 1360}}, {"appearance", %{"mode" => "dark"}}, {"open", %{"location" => "/other"}}] = asked
+
+    before = length(FakeAdapter.calls(fakes["App"]))
+    {opened, true, state} = call!(state, "ui_open", %{"route" => "/"})
+    refute Map.has_key?(opened, "window")
+    assert fakes["App"] |> FakeAdapter.calls() |> Enum.drop(before) == [{"open", %{"location" => "/"}}]
 
     assert FakeAdapter.calls(fakes["Gallery"]) == [], "nothing was started"
 

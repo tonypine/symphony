@@ -88,6 +88,8 @@ defmodule SymphonyElixir.QaAgent do
           optional(:proofs) => [Walkthrough.step()],
           # What the ticket's earlier QA passes decided (`SymphonyElixir.QaAgent.EarlierPasses.fact/3`), nil on its first.
           optional(:earlier_passes) => String.t() | nil,
+          # The ids of the points recorded for this pass that were open when it started (`SymphonyElixir.TicketItems`).
+          optional(:open_items) => [String.t()],
           optional(:unprovable) => unprovable(),
           # Each part of the prompt by name, on a pass sent to a host (`SymphonyElixir.RemoteRuns.SteppedQa`).
           optional(:prompt_parts) => %{atom() => String.t()}

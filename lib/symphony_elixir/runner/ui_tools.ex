@@ -744,14 +744,14 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp run("ui_open", arguments, state) when (is_map_key(arguments, "route") or is_map_key(arguments, "back")) and (is_map_key(arguments, "window") or is_map_key(arguments, "appearance")) do
-    {{:error, "invalid_params", "{{tool:ui_open}} takes `window` and `appearance` for a catalog entry alone: a route or `back` keeps the ones the app is open in. Nothing was opened."}, state}
+  defp run("ui_open", %{"back" => _back} = arguments, state) when is_map_key(arguments, "window") or is_map_key(arguments, "appearance") do
+    {{:error, "invalid_params", "{{tool:ui_open}} takes `window` and `appearance` with a route or a catalog entry: `back` keeps the ones the app is open in. Nothing was opened."}, state}
   end
 
-  defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
+  defp run("ui_open", %{"route" => route} = arguments, state) when is_binary(route) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      entry -> on_session(state, entry, "ui_open", [], &open_route(&2, &1, route))
+      entry -> open_route_as_asked(state, entry, route, arguments)
     end
   end
 
@@ -1184,9 +1184,31 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The route is the primary app's. Coming back to it from another product's catalog, which the same
   # platform may show in another appearance, it is brought forward and put in its own first. Failing
   # that, the other product stays the current one, so a later call tries again.
-  defp open_route(state, entry, route) do
+  # A route opens in the window and the appearance its call names, as a catalog entry does; one it does not
+  # name stays as the app has it.
+  defp open_route_as_asked(state, %{product: product} = entry, route, arguments) do
+    window = if is_map_key(arguments, "window"), do: opening_window(product, arguments), else: {:ok, nil}
+    appearance = if is_map_key(arguments, "appearance"), do: unnamed_appearance(arguments)
+
+    case {window, appearance} do
+      {{:ok, size}, nil} ->
+        on_session(state, entry, "ui_open", [], &open_route(&2, &1, route, {size, arguments["appearance"]}))
+
+      _refused ->
+        problems = for({:error, problem} <- [window], do: problem) ++ List.wrap(appearance)
+        sizes = if WindowSizes.window?(product), do: [WindowSizes.choices(product)], else: []
+        {{:error, "invalid_params", Enum.join(problems ++ ["Nothing was opened."] ++ sizes, " ")}, state}
+    end
+  end
+
+  defp open_route(state, entry, route, {size, appearance}) do
     with {{:ok, _forward}, state} <- brought_forward(state, entry),
-         do: state |> left_catalog_entry(entry.product) |> request(entry, "open", %{"location" => route})
+         state = left_catalog_entry(state, entry.product),
+         {{:ok, sized}, state} <- if(size, do: open_at(state, entry, %{}, size), else: {{:ok, %{}}, state}),
+         {{:ok, _switched}, state} <- in_appearance(state, entry, appearance),
+         {{:ok, opened}, state} <- request(state, entry, "open", %{"location" => route}) do
+      {{:ok, Map.merge(opened, sized)}, state}
+    end
   end
 
   defp brought_forward(state, entry) do
@@ -2784,7 +2806,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "ui_open",
         "Open one of the app's places by name (`place`, and its `params`): Symphony takes it there and answers once the place is on screen, " <>
           "else with what was expected and what shows. Use it for every place the app declares; click your way only when the navigation is what you judge. " <>
-          "Or open a route, URL or deep link no place covers, or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
+          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
         %{
           "place" => %{"type" => "string", "description" => "A place's name, as the pass's prompt and {{tool:ui_places}} list them."},
           "params" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}, "description" => "The place's params by name. Only with place."},
@@ -2795,9 +2817,14 @@ defmodule SymphonyElixir.Runner.UiTools do
             Map.put(
               @window_argument,
               "description",
-              "A catalog entry's window, required with component and state on a macOS or web app: the name of a size the product declares, or {width, height} in px. There is no default."
+              "The window to open in, required with component and state on a macOS or web app, and taken with a route: the name of a size the product declares, or {width, height} in px. A catalog entry has no default; a route without it keeps the window as it is."
             ),
-          "appearance" => %{"type" => "string", "enum" => @appearances, "description" => "The appearance a catalog entry opens in, required with component and state. There is no default."},
+          "appearance" => %{
+            "type" => "string",
+            "enum" => @appearances,
+            "description" =>
+              "The appearance to open in, required with component and state, and taken with a route. A catalog entry has no default; a route without it keeps the appearance the app is in."
+          },
           "catalog" => @catalog_argument,
           "back" => %{"type" => "boolean", "enum" => [true]}
         }
