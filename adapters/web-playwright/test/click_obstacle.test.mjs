@@ -1,4 +1,4 @@
-// A click on an element it can't reach, on real pages in Chromium. The browser is roles.test.mjs's.
+// An action on an element it can't reach, on real pages in Chromium. The browser is roles.test.mjs's.
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -30,7 +30,18 @@ body { margin: 0; height: 3000px } .at { position: absolute; left: 20px; width: 
 <select class="at" style="top: 500px" data-cy="size" disabled><option>Small</option><option>Large</option></select>
 <button class="at" style="top: 540px" data-cy="moving">Moving</button>
 <button class="at" style="top: 300px" data-cy="late">Late</button><div class="sheet" style="top: 290px" data-cy="fading"></div>
+<div class="at" style="top: 580px" data-cy="keys" tabindex="0">Keys</div><input class="at" style="top: 620px" data-cy="field" value="a">
+<div class="at" style="top: 660px" data-cy="source">Source</div><div class="at" style="top: 700px" data-cy="drop">Drop</div>
+<div class="at" style="top: 2500px; height: 2000px" data-cy="far-drop">Far</div>
+<button class="at" style="top: 740px" data-cy="with-menu">Menu</button><div role="menu" data-cy="menu" style="position: fixed; right: 0; top: 0" hidden><button role="menuitem">Copy</button></div>
 <script>
+let pressed = false;
+const at = (event) => event.target.dataset?.cy;
+addEventListener("mouseover", (event) => { if (!pressed && ["plain", "off", "below"].includes(at(event))) console.log("over " + at(event)); });
+addEventListener("mousedown", (event) => { if (at(event) === "source") { pressed = true; console.log("down source"); } });
+addEventListener("mouseup", (event) => { if (pressed) console.log("up " + at(event)); pressed = false; });
+addEventListener("keydown", (event) => { if (at(event) === "keys") console.log("key " + event.key); });
+addEventListener("contextmenu", (event) => { event.preventDefault(); console.log("menu " + at(event)); if (at(event) === "with-menu") document.querySelector("[data-cy=menu]").hidden = false; });
 window.clicked = [];
 addEventListener("click", (event) => { const at = event.composedPath().find((each) => each.dataset?.cy); clicked.push(at?.dataset.cy); document.title = clicked.join(" "); if (at?.dataset.cy === "plain") setTimeout(() => document.querySelector("[data-cy=fading]").remove(), 700); });
 document.querySelector("[data-cy=host]").attachShadow({ mode: "open" }).innerHTML = '<button data-cy="shadowed" style="width: 100px; height: 20px">Shadowed</button>';
@@ -49,6 +60,9 @@ async function started(t) {
 }
 
 const handleOf = async (driver, testId) => (await driver.find({ test_id: testId })).elements[0].handle;
+
+// What the page's own listeners said of the mouse and the keys they got.
+const seen = async (driver) => (await driver.logs()).entries.map(({ text }) => text);
 
 // The refusal of an action on an element, which comes long before Playwright's own 15 seconds.
 async function refused(driver, testId, code, action) {
@@ -96,4 +110,57 @@ test("an element a click reaches is clicked: below the window, in a shadow root,
   await driver.click({ target: { handle: late } });
   const { tabs } = await driver.tabs({ action: "list" });
   assert.equal(tabs[0].title, "below shadowed plain late");
+});
+
+test("a hover, a drag and a context menu an element can't get are refused as a click is, and the page sees none", async (t) => {
+  const driver = await started(t);
+  const hover = (target) => driver.hover({ target });
+  assert.match(await refused(driver, "under", "not_shown", hover), /is covered by .*"name":"Cookies".*nothing was hovered/);
+  assert.match(await refused(driver, "hidden", "not_shown", hover), /is hidden, so nothing was hovered/);
+  assert.match(await refused(driver, "under", "not_shown", (target) => driver.context_menu({ target })), /is covered by .*nothing was clicked/);
+  assert.match(await refused(driver, "off", "not_shown", (target) => driver.context_menu({ target })), /is disabled/);
+
+  const source = { handle: await handleOf(driver, "source") };
+  assert.match(await refused(driver, "under", "not_shown", (to) => driver.drag({ from: source, to })), /is covered by .*nothing was dragged/);
+  assert.match(await refused(driver, "none", "not_shown", (from) => driver.drag({ from, to: source })), /is hidden, so nothing was dragged/);
+  assert.deepEqual(await seen(driver), []);
+});
+
+test("a hover, a drag and a context menu reach what a person's would: disabled, below the window, and longer than it", async (t) => {
+  const driver = await started(t);
+  const target = async (testId) => ({ handle: await handleOf(driver, testId) });
+  await driver.hover({ target: await target("off") });
+  await driver.hover({ target: await target("below") });
+  assert.deepEqual(await seen(driver), ["over off", "over below"]);
+
+  await driver.drag({ from: await target("source"), to: await target("drop") });
+  await driver.drag({ from: await target("source"), to: await target("far-drop") });
+  assert.deepEqual((await seen(driver)).filter((text) => !text.startsWith("over")), ["down source", "up drop", "down source", "up far-drop"]);
+
+  const { items } = await driver.context_menu({ target: await target("with-menu") });
+  assert.deepEqual(items.map(({ name }) => name), ["Copy"]);
+  assert.equal((await seen(driver)).at(-1), "menu with-menu");
+});
+
+test("typing without replace is refused where no text would land, and types into a field and into what takes keys", async (t) => {
+  const driver = await started(t);
+  const type = (target) => driver.type({ target, text: "b" });
+  assert.match(await refused(driver, "hidden-field", "not_shown", type), /is hidden, so nothing was typed/);
+  assert.match(await refused(driver, "read-only", "not_shown", type), /is read-only, so nothing was typed/);
+  assert.match(await refused(driver, "off", "not_shown", type), /is disabled, so nothing was typed/);
+
+  await type({ handle: await handleOf(driver, "field") });
+  assert.match((await driver.find({ test_id: "field" })).elements[0].value, /^(ab|ba)$/);
+  await type({ handle: await handleOf(driver, "keys") });
+  assert.deepEqual(await seen(driver), ["key b"]);
+});
+
+test("a reveal shows an element below the window, and refuses a hidden one as soon as a click does", async (t) => {
+  const driver = await started(t);
+  const reveal = ({ handle }) => driver.scroll({ reveal: handle });
+  assert.match(await refused(driver, "none", "not_shown", reveal), /is hidden, so nothing was scrolled/);
+  assert.match(await refused(driver, "hidden", "not_shown", reveal), /is hidden, so nothing was scrolled/);
+  await reveal({ handle: await handleOf(driver, "below") });
+  const { frame } = (await driver.find({ test_id: "below" })).elements[0];
+  assert.ok(frame.y >= 0 && frame.y + frame.height <= 600, JSON.stringify(frame));
 });
