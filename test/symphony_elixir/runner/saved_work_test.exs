@@ -245,7 +245,14 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
 
     assert {:ok, %{pieces: [%{"name" => "commits.bundle"}]}} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "gone", session_id: nil}, context.upload)
     assert {:ok, %{pieces: [%{"name" => "commits.bundle"}]}} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", session_id: nil}, context.upload)
-    assert {:error, "commits.bundle: git rev-list exited " <> _why} = SavedWork.save(%{workspace: workspace, branch: "none", base: "main", session_id: nil}, context.upload)
+  end
+
+  test "a clone whose run ended before it made the branch saves its files, and no commits", context do
+    %{workspace: workspace} = context
+    File.write!(Path.join(workspace, "notes.txt"), "kept\n")
+
+    assert {:ok, %{branch: "never-made", pieces: [%{"name" => "untracked.tar"}]}} =
+             SavedWork.save(%{workspace: workspace, branch: "never-made", base: "main", session_id: nil}, context.upload)
   end
 
   test "a piece that is not sent, or fails to be made, says which and why", context do

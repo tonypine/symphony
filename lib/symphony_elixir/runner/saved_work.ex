@@ -85,9 +85,16 @@ defmodule SymphonyElixir.Runner.SavedWork do
     end)
   end
 
-  # The branch's commits that its remote branch, else the base, does not have.
+  # The branch's commits that its remote branch, else the base, does not have. A clone whose run ended before it made
+  # the branch has none of them.
   defp bundle(%{workspace: workspace, branch: branch} = clone, path) when is_binary(branch) do
-    known = Enum.find([remote(branch), remote(clone[:base])], &(&1 && match?({:ok, _sha}, git(workspace, ["rev-parse", "--verify", "--quiet", &1]))))
+    if known?(workspace, "refs/heads/#{branch}"), do: bundle_past_known(clone, path), else: :none
+  end
+
+  defp bundle(_clone, _path), do: :none
+
+  defp bundle_past_known(%{workspace: workspace, branch: branch} = clone, path) do
+    known = Enum.find([remote(branch), remote(clone[:base])], &(&1 && known?(workspace, &1)))
     range = if known, do: ["^" <> known], else: []
 
     with {:ok, count} <- git(workspace, ["rev-list", "--count", "refs/heads/#{branch}" | range]) do
@@ -95,7 +102,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
     end
   end
 
-  defp bundle(_clone, _path), do: :none
+  defp known?(workspace, ref), do: match?({:ok, _sha}, git(workspace, ["rev-parse", "--verify", "--quiet", ref]))
 
   defp remote(nil), do: nil
   defp remote(branch), do: "refs/remotes/origin/#{branch}"
