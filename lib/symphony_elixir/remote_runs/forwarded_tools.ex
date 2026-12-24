@@ -23,6 +23,9 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   (`ticket_record`) records as the agent of the run with today's writer rules
   (`SymphonyElixir.AgentTools.TicketLedger`).
 
+  The run's workspace is in the sandbox too, so the runner sends its head with each call of that
+  tool (`workspace_head`), and the event is recorded on it as on the Mac.
+
   The files that tool attaches are in the sandbox, so the runner sends each one's name and bytes
   (`artifact_files`: `[%{"name", "bytes"}]`, the bytes as base64, `SymphonyElixir.Runner.Mcp`) in
   place of its path. They are written to a folder of this call alone, which is the only folder the
@@ -99,14 +102,19 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
 
   defp run(run_id, name, arguments, %{ticket: ticket} = spec, opts) do
     {artifact_folder, opts} = Keyword.pop(opts, :artifact_folder)
+    {workspace_head, arguments} = Map.pop(arguments, "workspace_head")
     repository = repository(ticket.repo_key)
-    session = run_id |> session(spec, repository) |> Keyword.put(:agent_tmp_dir, artifact_folder)
+    session = run_id |> session(spec, repository) |> Keyword.merge(agent_tmp_dir: artifact_folder, workspace_head: commit(workspace_head))
 
     case gate(name, session, repository, spec, opts) do
       {:ok, session} -> DynamicTool.execute(name, arguments, Keyword.merge(opts, session))
       {:blocked, failure} -> failure
     end
   end
+
+  # The head of the run's workspace, as its runner read it in the sandbox: a commit's name, or none.
+  defp commit(head) when is_binary(head), do: if(head =~ ~r/\A[0-9a-f]{40,64}\z/, do: head)
+  defp commit(_head), do: nil
 
   # Each file under its own folder, so two files of one name both keep it as their label.
   defp received_files(files, folder) when is_list(files) do
