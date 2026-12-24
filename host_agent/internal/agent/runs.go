@@ -1077,7 +1077,7 @@ func (r *Runs) wasStopped(runID string) bool {
 func (r *Runs) Restore(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.restored != nil {
+	if !r.isRestored() {
 		defer close(r.restored)
 	}
 	if r.Sandboxes == nil {
