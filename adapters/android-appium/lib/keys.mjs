@@ -1,10 +1,10 @@
 // The protocol's key names (protocol.schema.json, key_name) as Android key codes, which
 // UiAutomator2's `mobile: pressKey` presses, and its modifiers as KeyEvent meta state flags.
 // BrowserBack is the system Back (KEYCODE_BACK, as the web's key table maps it), and NumpadEnter
-// the key a text field's IME action answers (KEYCODE_NUMPAD_ENTER, qa_android_key's ime_action).
+// the key a text field's IME action answers (KEYCODE_NUMPAD_ENTER, qa_android_key's ime_action). The codes are android.view.KeyEvent's KEYCODE_ constants.
 import { AdapterError } from "./errors.mjs";
 
-export const META_STATE = { shift: 0x1, alt: 0x2, control: 0x1000, meta: 0x10000 };
+export const META_STATE = { shift: 0x1, alt: 0x2, control: 0x1000, meta: 0x10000, control_or_meta: 0x1000 };
 
 const NAMED_KEYS = {
   Tab: 61,
@@ -24,6 +24,23 @@ const NAMED_KEYS = {
   End: 123,
   PageUp: 92,
   PageDown: 93,
+  Shift: 59, // KEYCODE_SHIFT_LEFT, and the left one of the next three
+  Control: 113,
+  Alt: 57,
+  Meta: 117,
+  AltGraph: 58, // KEYCODE_ALT_RIGHT
+  CapsLock: 115,
+  NumLock: 143,
+  ScrollLock: 116,
+  Pause: 121, // KEYCODE_BREAK
+  PrintScreen: 120, // KEYCODE_SYSRQ
+  ContextMenu: 82, // KEYCODE_MENU
+  AudioVolumeMute: 164,
+  AudioVolumeDown: 25,
+  AudioVolumeUp: 24,
+  MediaTrackNext: 87,
+  MediaTrackPrevious: 88,
+  MediaPlayPause: 85,
   Space: 62,
   " ": 62,
 };
@@ -41,6 +58,14 @@ function characterKey(character) {
   return null;
 }
 
+// One character that no key code types, as the text to enter in its place: shift alone is its capital. Null for
+// a key `keyPress` presses, or refuses.
+export function characterText(key, modifiers = []) {
+  if (key in NAMED_KEYS || Array.from(key).length !== 1 || characterKey(key) !== null) return null;
+  if (modifiers.some((modifier) => modifier !== "shift")) return null;
+  return modifiers.length > 0 ? key.toUpperCase() : key;
+}
+
 // One key press for `mobile: pressKey`: its key code and meta state.
 export function keyPress(key, modifiers = []) {
   let metastate = 0;
@@ -50,8 +75,12 @@ export function keyPress(key, modifiers = []) {
   }
   if (key in NAMED_KEYS) return { keycode: NAMED_KEYS[key], metastate };
   const character = Array.from(key).length === 1 ? characterKey(key) : null;
-  if (character === null) {
-    throw new AdapterError("invalid_params", `${key} is not a key: a letter, a digit, common punctuation or one of ${Object.keys(NAMED_KEYS).join(", ")}`);
-  }
+  if (character === null) throw new AdapterError("invalid_params", missingKey(key));
   return { keycode: character.keycode, metastate: character.shifted ? metastate | META_STATE.shift : metastate };
+}
+
+function missingKey(key) {
+  if (/^F(1[3-9]|2[0-4])$/.test(key)) return `Android has no ${key} key before API 36, so an emulator may not know it.`;
+  if (Array.from(key).length === 1) return `Android has no key for ${key}, so nothing can be pressed with it: press it without modifiers to enter it as text.`;
+  return `${key} is not a key: a character or one of ${Object.keys(NAMED_KEYS).join(", ")}`;
 }

@@ -32,7 +32,15 @@ defmodule SymphonyElixir.UiDriver.KeyPressTest do
           "PageDown" => ["PageDown", "page down", "pgdn", "pgdown"],
           "BrowserBack" => ["back", "BrowserBack"],
           "F1" => ["f1"],
-          "F12" => ["F12", "f12"]
+          "F12" => ["F12", "f12"],
+          "F13" => ["f13"],
+          "F24" => ["F24"],
+          "Shift" => ["shift", "Shift", "ShiftLeft"],
+          "Control" => ["ctrl", "Control", "ControlRight"],
+          "Alt" => ["alt", "option", "AltLeft"],
+          "Meta" => ["cmd", "Meta", "super", "MetaLeft"],
+          "CapsLock" => ["caps lock"],
+          "ContextMenu" => ["ContextMenu"]
         },
         spelling <- spellings,
         do: assert(read(spelling) == {name, []}, inspect(spelling))
@@ -44,6 +52,22 @@ defmodule SymphonyElixir.UiDriver.KeyPressTest do
     for character <- ["a", "A", "7", "-", "_", "+", "/", "é"], do: assert(read(character) == {character, []})
     assert read("e\u0301") == {"é", []}
     assert read("plus") == {"+", []}
+  end
+
+  test "a physical key's name is the character it types, its shifted one with shift alone" do
+    for {code, character} <- %{"KeyA" => "a", "keyz" => "z", "Digit1" => "1", "Slash" => "/", "Backslash" => "\\", "Numpad7" => "7", "NumpadAdd" => "+"},
+        do: assert(read(code) == {character, []}, code)
+
+    assert read("Shift+KeyA") == {"A", ["shift"]}
+    assert read("Digit1", ["shift"]) == {"!", ["shift"]}
+    assert read("ShiftLeft+Slash") == {"?", ["shift"]}
+    assert read("ctrl+shift+Digit1") == {"1", ["control", "shift"]}
+    assert read("Control+KeyA") == {"a", ["control"]}
+  end
+
+  test "a modifier ends a chord as its key, and the platform's own shortcut key is one of them" do
+    assert read("ctrl+shift") == {"Shift", ["control"]}
+    assert read("ControlOrMeta+A") == {"a", ["control_or_meta"]}
   end
 
   test "a chord is its key and its modifiers, joined by the ones given beside it" do
@@ -70,7 +94,7 @@ defmodule SymphonyElixir.UiDriver.KeyPressTest do
     assert {:error, said} = read("ctrl+pagup")
     assert said =~ ~s|`key` is "ctrl+pagup", which names no key. Nearest: PageUp|
     assert {:error, "`key` is \"zzz\", which names no key. A key is" <> _} = read("zzz")
-    for none <- ["", "ctrl+", "shift"], do: assert({:error, _said} = read(none))
+    for none <- ["", "ctrl+", "F25"], do: assert({:error, _said} = read(none))
   end
 
   test "a chord on something that is no modifier is refused by that word" do

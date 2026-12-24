@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
 import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
-import { keyPress } from "./keys.mjs";
+import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
 import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
@@ -816,7 +816,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async key({ key, modifiers = [] }) {
       const { keyboard } = running();
-      return actingOnPage(() => keyboard.press(keyPress(key, modifiers)));
+      return actingOnPage(() => pressKey(keyboard, key, modifiers));
     },
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:

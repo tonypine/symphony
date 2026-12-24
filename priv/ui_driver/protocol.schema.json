@@ -404,11 +404,14 @@
     },
     "type_result": { "$ref": "#/definitions/acted" },
     "key_name": {
-      "description": "A key that types no character of its own, by the web's KeyboardEvent.key name (Space for its own \" \", NumpadEnter for the keypad's, which a phone's keyboard action answers). Symphony sends these alone, whatever the caller wrote, and each adapter translates them to its platform's; one whose platform has no such key refuses it as invalid_params. BrowserBack is Android's Back.",
+      "description": "A key that types no character of its own, by the web's KeyboardEvent.key name (Space for its own \" \", NumpadEnter for the keypad's, which a phone's keyboard action answers). Symphony sends these alone, whatever the caller wrote, and each adapter translates them to its platform's; one whose platform has no such key refuses it as invalid_params. BrowserBack is Android's Back. Shift, Control, Alt and Meta are the modifiers pressed alone.",
       "enum": [
         "Space", "Enter", "NumpadEnter", "Tab", "Escape", "Backspace", "Delete", "Insert",
         "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "BrowserBack",
-        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+        "Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Pause", "PrintScreen", "ContextMenu",
+        "AudioVolumeMute", "AudioVolumeDown", "AudioVolumeUp", "MediaTrackNext", "MediaTrackPrevious", "MediaPlayPause"
       ]
     },
     "key_params": {
@@ -416,8 +419,8 @@
       "required": ["key"],
       "additionalProperties": false,
       "properties": {
-        "key": { "anyOf": [{ "$ref": "#/definitions/key_name" }, { "type": "string", "minLength": 1, "maxLength": 1 }] },
-        "modifiers": { "type": "array", "uniqueItems": true, "items": { "enum": ["shift", "control", "alt", "meta"] } }
+        "key": { "description": "A key by its name, or one character. A character the platform has no key for is entered as text, and refused with modifiers other than shift.", "anyOf": [{ "$ref": "#/definitions/key_name" }, { "type": "string", "minLength": 1, "maxLength": 1 }] },
+        "modifiers": { "type": "array", "uniqueItems": true, "description": "control_or_meta is the platform's own shortcut key: Command on a Mac, Control elsewhere.", "items": { "enum": ["shift", "control", "alt", "meta", "control_or_meta"] } }
       }
     },
     "key_result": { "$ref": "#/definitions/acted" },

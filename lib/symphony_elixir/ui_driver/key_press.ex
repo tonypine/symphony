@@ -6,7 +6,8 @@ defmodule SymphonyElixir.UiDriver.KeyPress do
   translates them to its platform's own.
 
   A key's name is read in any letter case, with or without spaces, dashes and underscores, and in its other
-  usual spellings (`esc`, `return`, `up`, `page down`). A chord written as the key (`Shift+Tab`, `ctrl+a`)
+  usual spellings (`esc`, `return`, `up`, `page down`). A physical key's name, the web's `KeyboardEvent.code`
+  (`KeyA`, `Digit1`, `Slash`), is read as the character it types, and a modifier alone (`shift`) as a key. A chord written as the key (`Shift+Tab`, `ctrl+a`)
   is read as the key and its modifiers: a `+` between a modifier and something else means nothing else.
   """
 
@@ -34,7 +35,40 @@ defmodule SymphonyElixir.UiDriver.KeyPress do
     "back" => "BrowserBack",
     "plus" => "+"
   }
-  @names Map.merge(@other_spellings, Map.new(Protocol.key_names(), &{String.downcase(&1), &1}))
+  # The physical keys that type a character, as `plain/1` leaves their `KeyboardEvent.code`: what each types
+  # on the US layout those names are of, and what it types with shift.
+  @physical_keys Map.merge(
+                   Map.new(?a..?z, &{"key" <> <<&1>>, {<<&1>>, String.upcase(<<&1>>)}}),
+                   %{
+                     "digit1" => {"1", "!"},
+                     "digit2" => {"2", "@"},
+                     "digit3" => {"3", "#"},
+                     "digit4" => {"4", "$"},
+                     "digit5" => {"5", "%"},
+                     "digit6" => {"6", "^"},
+                     "digit7" => {"7", "&"},
+                     "digit8" => {"8", "*"},
+                     "digit9" => {"9", "("},
+                     "digit0" => {"0", ")"},
+                     "backquote" => {"`", "~"},
+                     "minus" => {"-", "_"},
+                     "equal" => {"=", "+"},
+                     "bracketleft" => {"[", "{"},
+                     "bracketright" => {"]", "}"},
+                     "backslash" => {"\\", "|"},
+                     "semicolon" => {";", ":"},
+                     "quote" => {"'", "\""},
+                     "comma" => {",", "<"},
+                     "period" => {".", ">"},
+                     "slash" => {"/", "?"},
+                     "numpadadd" => {"+", "+"},
+                     "numpadsubtract" => {"-", "-"},
+                     "numpadmultiply" => {"*", "*"},
+                     "numpaddivide" => {"/", "/"},
+                     "numpaddecimal" => {".", "."}
+                   }
+                 )
+                 |> Map.merge(Map.new(0..9, &{"numpad#{&1}", {"#{&1}", "#{&1}"}}))
   @characters %{" " => "Space", "\t" => "Tab", "\n" => "Enter", "\r" => "Enter", "\e" => "Escape"}
   @modifiers %{
     "shift" => "shift",
@@ -48,8 +82,21 @@ defmodule SymphonyElixir.UiDriver.KeyPress do
     "command" => "meta",
     "super" => "meta",
     "win" => "meta",
-    "windows" => "meta"
+    "windows" => "meta",
+    "shiftleft" => "shift",
+    "shiftright" => "shift",
+    "controlleft" => "control",
+    "controlright" => "control",
+    "altleft" => "alt",
+    "altright" => "alt",
+    "metaleft" => "meta",
+    "metaright" => "meta",
+    "controlormeta" => "control_or_meta"
   }
+  @names @other_spellings
+         |> Map.merge(@physical_keys)
+         |> Map.merge(for {spelling, modifier} <- @modifiers, modifier != "control_or_meta", into: %{}, do: {spelling, String.capitalize(modifier)})
+         |> Map.merge(Map.new(Protocol.key_names(), &{String.downcase(&1), &1}))
   @most_named 3
 
   @doc """
@@ -95,7 +142,7 @@ defmodule SymphonyElixir.UiDriver.KeyPress do
 
   defp with_press(arguments, key, chord) do
     modifiers = Enum.uniq(chord ++ given_modifiers(arguments["modifiers"]))
-    press = Map.merge(arguments, %{"key" => unshifted(key, modifiers), "modifiers" => modifiers})
+    press = Map.merge(arguments, %{"key" => key_with(key, modifiers), "modifiers" => modifiers})
     if modifiers == [], do: Map.delete(press, "modifiers"), else: press
   end
 
@@ -104,14 +151,17 @@ defmodule SymphonyElixir.UiDriver.KeyPress do
   defp modifier_named(modifier) when is_binary(modifier), do: Map.get(@modifiers, plain(modifier), modifier)
   defp modifier_named(other), do: other
 
-  # `Ctrl+A` is how the A key with control is written, shift or not: only `shift` says shift there.
-  defp unshifted(<<_letter::utf8>> = key, modifiers), do: if(Enum.any?(~w(control alt meta), &(&1 in modifiers)), do: String.downcase(key), else: key)
-  defp unshifted(key, _modifiers), do: key
+  # A physical key types its second character with shift alone. `Ctrl+A` is how the A key with control is
+  # written, shift or not: only `shift` says shift there.
+  defp key_with({_unshifted, shifted}, ["shift"]), do: shifted
+  defp key_with({unshifted, _shifted}, _modifiers), do: unshifted
+  defp key_with(<<_letter::utf8>> = key, modifiers), do: if(modifiers -- ["shift"] == [], do: key, else: String.downcase(key))
+  defp key_with(key, _modifiers), do: key
 
   defp plain(name), do: name |> String.downcase() |> String.replace(~r/[-_\s]+/, "")
 
   defp nearest(name) do
-    case plain(name) |> NearestNames.nearest_names(Map.keys(@names)) |> Enum.map(&@names[&1]) |> Enum.uniq() |> Enum.take(@most_named) do
+    case plain(name) |> NearestNames.nearest_names(Map.keys(@names)) |> Enum.map(&key_with(@names[&1], [])) |> Enum.uniq() |> Enum.take(@most_named) do
       [] -> ""
       names -> " Nearest: #{Enum.join(names, ", ")}."
     end

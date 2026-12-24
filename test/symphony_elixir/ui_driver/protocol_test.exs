@@ -180,7 +180,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       entry = %{"component" => "Button", "state" => "default", "appearance" => "sepia"}
 
       assert refusal.("appearance", %{"mode" => "sepia"}) == [~s|#/mode: "sepia" is not one of light, dark|]
-      assert refusal.("key", press) == [~s|#/modifiers/1: "hyper" is not one of shift, control, alt, meta|]
+      assert refusal.("key", press) == [~s|#/modifiers/1: "hyper" is not one of shift, control, alt, meta, control_or_meta|]
       # In one of several shapes, when it is all that is wrong with the shape given.
       assert refusal.("open", entry) == [~s|#/appearance: "sepia" is not one of light, dark|]
       assert refusal.("scroll", %{"target" => %{"handle" => "h1"}, "to" => "left"}) == [~s|#/to: "left" is not one of top, bottom|]

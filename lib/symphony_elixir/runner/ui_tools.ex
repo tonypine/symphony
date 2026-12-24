@@ -3198,7 +3198,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_key",
-        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, Android's back), or a chord such as ctrl+a.",
+        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, shift alone, Android's back), or a chord such as ctrl+a.",
         %{"key" => %{"type" => "string"}, "modifiers" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ~w(shift control alt meta)}}},
         [
           "key"
