@@ -36,6 +36,14 @@ qa_pass() {
   $requests answered "$work/logs/model-requests.jsonl" "$qa_walk" 9 \
     || { log "STAGE FAILED: QA: every tool of the walk answered"; exit 1; }
   log "stage passed: QA: every tool of the walk answered"
+  # A search that finds nothing is no error: what the walk was told holds the row of the database, the second page's
+  # heading and the size the site declares.
+  for told in '"name":"Hello from the database"' '"name":"About the greeting"' '"height":900,"width":1440'; do
+    jq -e -s --arg walk "$qa_walk" --arg told "$told" \
+      'any(.[]; .script == $walk and ((.last_tool_result // "") | tostring | contains($told)))' "$work/logs/model-requests.jsonl" >/dev/null \
+      || { log "STAGE FAILED: QA: the walk was never told $told"; exit 1; }
+  done
+  log "stage passed: QA: both pages read, at the size the site declares"
   qa_leaves_nothing_running
   log "the QA pass took $(($(date +%s) - qa_began)) s"
 }
@@ -44,7 +52,8 @@ qa_pass() {
 qa_left_running() {
   sudo docker ps --filter label=symphony.service --format '{{.Names}} {{.Image}}'
   for sandbox in $(sudo docker ps --filter label=symphony.ticket --format '{{.Names}}'); do
-    sudo docker top "$sandbox" -eo pid,args 2>/dev/null | grep -e 'site/server.mjs' -e 'chrom' -e 'web-playwright' | grep -v grep || true
+    processes="$(sudo docker top "$sandbox" -eo pid,args 2>&1)" || { echo "the processes of $sandbox can't be read: $processes"; continue; }
+    printf '%s\n' "$processes" | grep -e 'site/server.mjs' -e 'chrom' -e 'web-playwright' || true
   done
 }
 

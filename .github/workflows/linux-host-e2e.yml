@@ -3,7 +3,8 @@ name: linux-host-e2e
 # A remote run end to end on Linux, headless: the runner machine is the host. The PR's engine
 # release runs without the Mac app, the PR's Linux host agent enrols against it, and a ticket of a
 # fixture repository (test/fixtures/remote_run_e2e/repo) goes from filed to Done through the real
-# sandbox, runner, runtimes and git endpoint, then Symphony's address is switched through Cloudflare.
+# sandbox, runner, runtimes and git endpoint, with a QA pass of its site through this tree's web adapter; then
+# Symphony's address is switched through Cloudflare.
 # Only the model (scripts/ci/host-e2e/scripted_model.py),
 # GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) and Cloudflare (its
 # API, DNS and edge, test/support/stubs/cloudflare.py, for the address switch) are stand-ins.
