@@ -10,15 +10,13 @@ import SymphonyBarCore
 /// The bar over a session's window, as tall as the window bar: after the window's buttons, the VM, what the window
 /// shows, and its controls at the right.
 struct VmSessionBar<Controls: View>: View {
-    let title: String
+    let vm: HostLabel
     let detail: String?
     @ViewBuilder let controls: Controls
 
     var body: some View {
         HStack(spacing: DesignTokens.Space.s3) {
-            Text(title)
-                .textStyle(.rowTitle)
-                .lineLimit(1)
+            HostLabelView(vm, style: .rowTitle)
                 .fixedSize()
                 .accessibilityAddTraits(.isHeader)
             if let detail {
@@ -98,7 +96,7 @@ public struct VmShellWindowView: View {
 
     @ViewBuilder private var componentBody: some View {
         VStack(spacing: 0) {
-            VmSessionBar(title: model.vm, detail: VmSessionModel.shellWord) { EmptyView() }
+            VmSessionBar(vm: model.vm, detail: VmSessionModel.shellWord) { EmptyView() }
             HairlineDivider()
             ZStack(alignment: .bottom) {
                 ShellTerminal(model: model, sample: sample)
@@ -262,7 +260,7 @@ public struct VmWatchWindowView: View {
 
     @ViewBuilder private var componentBody: some View {
         VStack(spacing: 0) {
-            VmSessionBar(title: model.vm, detail: detail) { controls }
+            VmSessionBar(vm: model.vm, detail: detail) { controls }
             HairlineDivider()
             canvas
         }
@@ -320,7 +318,7 @@ public struct VmWatchWindowView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("The desktop of \(model.vm)")
+                    .accessibilityLabel("The desktop of \(model.vm.phrase)")
             } else {
                 VmSessionNotice(text: VmSessionModel.noPictureYet)
             }
@@ -461,7 +459,7 @@ public struct RunPictureWindowView: View {
 
     @ViewBuilder private var componentBody: some View {
         VStack(spacing: 0) {
-            VmSessionBar(title: model.vm, detail: detail) {
+            VmSessionBar(vm: model.vm, detail: detail) {
                 if let picture = model.picture {
                     IconButton("camera", help: VmSessionModel.screenshotTitle, size: .small) { actions.keepScreenshot(picture) }
                         .qaName("run-picture-screenshot")
@@ -476,7 +474,7 @@ public struct RunPictureWindowView: View {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .accessibilityLabel("The run's newest picture on \(model.vm)")
+                        .accessibilityLabel("The run's newest picture on \(model.vm.phrase)")
                 } else if let notice = model.notice {
                     VmSessionNotice(text: notice)
                 }

@@ -34,12 +34,10 @@ public struct InfrastructureMoveSheetView: View {
                 SettingsRow(InfrastructureMoveSheet.targetLabel) {
                     if starting || unanswered {
                         // The move is asked: its target is said, no longer chosen.
-                        Text(sheet.targets.first { $0.id == sheet.targetID }?.name ?? "")
-                            .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                        if let target = sheet.target { HostLabelView(target.label) }
                     } else {
                         PopUp(
-                            nil, selection: Binding(get: { sheet.targetID }, set: choose), choices: sheet.targets.map { PopUpChoice($0.id, $0.name) },
+                            nil, selection: Binding(get: { sheet.targetID }, set: choose), choices: sheet.targets.map { PopUpChoice($0.id, host: $0.label) },
                             size: .small, accessibilityLabel: InfrastructureMoveSheet.targetLabel
                         )
                         .fixedSize()

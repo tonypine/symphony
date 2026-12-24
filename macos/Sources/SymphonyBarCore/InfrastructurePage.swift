@@ -36,12 +36,11 @@ public struct InfrastructurePage: Equatable {
         public var title: String { self == .runs ? InfrastructureRuns.tabTitle : InfrastructureRuns.machinesTabTitle }
     }
 
-    /// A VM's line in the Runs tab: its name, its system, how many of Symphony's runs and GitHub's jobs it runs now of
+    /// A VM's line in the Runs tab: its name and system, how many of Symphony's runs and GitHub's jobs it runs now of
     /// what it takes, and its state.
     public struct RunsVM: Equatable, Identifiable {
         public let id: String
-        public let name: String
-        public let system: String
+        public let label: HostLabel
         public let symphonyRuns: String
         public let githubJobs: String
         public let state: String
@@ -54,13 +53,13 @@ public struct InfrastructurePage: Equatable {
     public var runsVMs: [RunsVM] {
         let running = runs?.running ?? []
         let takesWork = { (host: InfrastructureHost) in host.status?.hasPrefix(Self.takesNoWorkPrefix) != true }
-        return hosts.hosts.filter { ($0.system != nil || !$0.isMachine && $0.machineID != nil) && takesWork($0) }.map { host in
+        return hosts.hosts.filter { ($0.takesRuns || !$0.isMachine && $0.machineID != nil) && takesWork($0) }.map { host in
             let symphony = running.filter { $0.hostId == host.id && !$0.isGitHub }.count
             let github = running.filter { $0.hostId == host.id && $0.isGitHub }.count
             let takes = host.workLimits
             let githubJobs = takes.map { $0.githubJobs == 0 ? "Off" : "\(github) of \($0.githubJobs)" } ?? "\(github)"
             return RunsVM(
-                id: host.id, name: host.name, system: host.system.map(Self.systemName) ?? "",
+                id: host.id, label: hosts.label(of: host),
                 symphonyRuns: takes.map { "\(symphony) of \($0.tickets)" } ?? "\(symphony)", githubJobs: githubJobs,
                 state: host.status ?? (host.lastReportedAt != nil ? Self.readyWord : Self.noHeartbeat), dot: Self.runsDot(host)
             )
@@ -79,8 +78,6 @@ public struct InfrastructurePage: Equatable {
         case nil: host.lastReportedAt != nil ? .done : .idle
         }
     }
-
-    static func systemName(_ kind: String) -> String { kind == "macos" ? "macOS" : kind == "linux" ? "Linux" : kind }
 
     public static let hostsTitle = "Hosts"
     public static let networksTitle = "Networks"
@@ -128,7 +125,10 @@ public struct InfrastructurePage: Equatable {
     /// or Start, and Recreate.
     public struct HostRow: Equatable, Identifiable {
         public let id: String
-        public let name: String
+        /// Its name and system, with its machine when another host has the same name: the row is under its machine, and
+        /// leaves that out.
+        public let label: HostLabel
+        public var name: String { label.name }
         public let spec: String?
         public let repositories: String?
         public let trail: String
@@ -147,6 +147,8 @@ public struct InfrastructurePage: Equatable {
         public var vmSettingsEditable: Bool = false
         /// A host VM that takes runs: how much work it takes at once can be changed here.
         public var workLimitsEditable: Bool = false
+        /// A machine of the person's or a VM on one: Rename… is offered.
+        public var renameable: Bool = false
         /// A Mac's machine that runs GitHub's macOS jobs in job VMs: what its job VM is made with can be changed here.
         public var jobVMEditable: Bool = false
         /// This Mac's machine, whose agent fetched the network fence for a person to install: Install the network fence… is
@@ -260,6 +262,7 @@ public struct InfrastructurePage: Equatable {
     public static let vmSettingsTitle = "VM settings…"
     public static let workLimitsTitle = "Limits…"
     public static let jobVMTitle = "Job VM…"
+    public static let renameTitle = "Rename…"
     public static let addVMTitle = "Add a VM…"
 
     /// One row of Access: a credential field, the default region, or the last check.
@@ -448,13 +451,13 @@ public struct InfrastructurePage: Equatable {
         // A VM being replaced is restarted, stopped and recreated by its replace alone.
         let replacing = host.status?.hasPrefix(Self.replacingPrefix) == true
         var row = HostRow(
-            id: host.id, name: host.name, spec: Self.spec(of: host),
+            id: host.id, label: hosts.label(of: host), spec: Self.spec(of: host),
             repositories: host.repositories.isEmpty || !host.sites.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, state, Self.shortStatus(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
             reporting: host.lastReportedAt != nil && !silent, status: host.status, failure: Self.failure(of: host), hostVM: hostVM,
             vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
-            workLimitsEditable: hostVM && host.workLimits != nil, jobVMEditable: host.runsJobVMs,
+            workLimitsEditable: hostVM && host.workLimits != nil, renameable: owned, jobVMEditable: host.runsJobVMs,
             fenceInstallable: Self.fenceInstallable(host), recreate: host.isStopped || replacing ? nil : host.recreate, stop: replacing ? nil : host.stop,
             replace: host.replace, replaceRefusal: host.replaceRefusal, newVM: host.newVM,
             sites: host.sites.map(SiteLine.init), desktop: host.desktop.flatMap(Self.desktopLine), isStopped: host.isStopped
@@ -833,7 +836,7 @@ public struct InfrastructureNewVMDraft: Equatable {
 
     public let machineID: String
     public let machineName: String
-    /// The names the machine's VMs have.
+    /// The names the machine's VMs have on it.
     public let takenNames: Set<String>
     /// A macOS VM holds its runs to no memory of their own, so it has no memory limits to set.
     public let holdsMemoryPerPlace: Bool
@@ -965,6 +968,52 @@ public struct InfrastructureJobVMDraft: Equatable {
     }
 }
 
+/// Rename… on a machine or a VM: the name typed. The engine says what a name may be.
+public struct InfrastructureRenameDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        case saving
+        case refused(String)
+    }
+
+    public let hostID: String
+    /// The host as it is named now.
+    public let current: HostLabel
+    public var name: String
+    public var phase: Phase = .editing
+
+    public static let nameLabel = "Name"
+    public static let saveTitle = "Rename"
+    public static let savingTitle = "Renaming…"
+
+    public init(hostID: String, current: HostLabel) {
+        self.hostID = hostID
+        self.current = current
+        name = current.name
+    }
+
+    /// "Rename symphony-host", with its machine when another host has its name.
+    public var title: String { "Rename \(current.phrase)" }
+
+    /// Why Rename is off: no name, or it is on its way.
+    public var waitReason: String? {
+        if phase == .saving { return "Renaming" }
+        return name.trimmingWhitespace().isEmpty ? "Enter a name" : nil
+    }
+
+    public var canSubmit: Bool { waitReason == nil }
+
+    public func control(by person: String) -> InfrastructureControl {
+        .renameHost(hostID: hostID, name: name.trimmingWhitespace(), by: person)
+    }
+
+    /// The engine's refusal, shown under the field.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
 /// The run image's pull credential being entered: a username and a token, sent once and never shown again.
 public struct InfrastructurePullCredentialDraft: Equatable {
     public enum Phase: Equatable {
@@ -1011,6 +1060,7 @@ public enum InfrastructureSheet: Equatable {
     case enrol(InfrastructureEnrolmentSheet)
     case vmSettings(InfrastructureVMSettingsDraft)
     case workLimits(InfrastructureWorkLimitsDraft)
+    case rename(InfrastructureRenameDraft)
     case jobVM(InfrastructureJobVMDraft)
     case newVM(InfrastructureNewVMDraft)
     case pullCredential(InfrastructurePullCredentialDraft)
@@ -1039,10 +1089,10 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public var openRun: String?
     /// Open Ticket on a run's page: the window shows the ticket's page.
     public var openTicket: (String) -> Void = { _ in }
-    /// Opens a Watch window on a VM (its host id and name), a Mac's or not, from the run when one was watched.
-    public var openWatchWindow: (_ hostID: String, _ name: String, _ mac: Bool, _ run: InfrastructureRuns.Run?) -> Void = { _, _, _, _ in }
-    /// Opens a Shell window on the VM a run is in: its host id and name.
-    public var openShellWindow: (_ hostID: String, _ name: String, _ run: InfrastructureRuns.Run) -> Void = { _, _, _ in }
+    /// Opens a Watch window on a VM (its host id and how it is named), from the run when one was watched.
+    public var openWatchWindow: (_ hostID: String, _ vm: HostLabel, _ run: InfrastructureRuns.Run?) -> Void = { _, _, _ in }
+    /// Opens a Shell window on the VM a run is in: its host id and how it is named.
+    public var openShellWindow: (_ hostID: String, _ vm: HostLabel, _ run: InfrastructureRuns.Run) -> Void = { _, _, _ in }
     /// Runs an AppleScript on this Mac (`InfrastructureAppleScript.run`): nil when it ran, else its error number and message.
     public var runAppleScript: (String) async -> (number: Int, message: String)? = { await InfrastructureAppleScript.run($0) }
     /// The account a Check again or Remove is on its way for.
@@ -1128,21 +1178,22 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Watches the VM `run` runs on: a Mac's desktop live, a Linux VM's QA pictures.
     public func watch(_ run: InfrastructureRuns.Run) {
-        guard let host = host(of: run) else { return }
-        openWatchWindow(host.id, Self.vmName(of: run, on: host), host.system == "macos", run)
+        guard let hosts = page?.hosts, let host = host(of: run) else { return }
+        openWatchWindow(host.id, Self.vmLabel(of: run, on: host, among: hosts), run)
     }
 
     /// Opens a shell on the VM `run` runs on.
     public func shell(_ run: InfrastructureRuns.Run) {
-        guard let host = host(of: run) else { return }
-        openShellWindow(host.id, Self.vmName(of: run, on: host), run)
+        guard let hosts = page?.hosts, let host = host(of: run) else { return }
+        openShellWindow(host.id, Self.vmLabel(of: run, on: host, among: hosts), run)
     }
 
     private func host(of run: InfrastructureRuns.Run) -> InfrastructureHost? { page?.hosts.hosts.first { $0.id == run.hostId } }
 
-    /// The VM's name, or, on a Mac that gives each ticket a VM of its own, the ticket's.
-    static func vmName(of run: InfrastructureRuns.Run, on host: InfrastructureHost) -> String {
-        host.isMachine ? "\(run.name) on \(host.name)" : host.name
+    /// How the VM is named, or, on a Mac that gives each ticket a VM of its own, the ticket's.
+    static func vmLabel(of run: InfrastructureRuns.Run, on host: InfrastructureHost, among hosts: InfrastructureHosts) -> HostLabel {
+        guard host.isMachine else { return hosts.label(of: host) }
+        return HostLabel("\(run.name) on \(host.name)", system: run.system.flatMap(HostSystem.init) ?? host.system)
     }
 
     /// Shows `tab`; the Runs tab opens on every run.
@@ -1368,7 +1419,7 @@ public final class InfrastructureSettings: ObservableObject {
             let machine = page?.hosts.hosts.first(where: { $0.id == host.machineID })
         else { return }
         sheet = .workLimits(InfrastructureWorkLimitsDraft(
-            hostID: hostID, machineName: machine.name, vmName: host.name, holdsMemoryPerPlace: host.system != "macos",
+            hostID: hostID, machineName: machine.name, vmName: host.name, holdsMemoryPerPlace: host.system != .macos,
             vmMemoryGB: host.vmSettings?.memoryGB ?? host.machine.map { Int($0.ramGB) }, current: limits
         ))
     }
@@ -1457,12 +1508,45 @@ public final class InfrastructureSettings: ObservableObject {
         await read()
     }
 
+    // MARK: A host's name
+
+    /// Rename… on a machine or a VM: the sheet with the name it has.
+    public func openRename(_ hostID: String) {
+        guard let hosts = page?.hosts, let host = hosts.hosts.first(where: { $0.id == hostID }) else { return }
+        sheet = .rename(InfrastructureRenameDraft(hostID: hostID, current: hosts.label(of: host)))
+    }
+
+    /// Changes the name typed; nothing while it is on its way.
+    public func editRename(_ change: (inout InfrastructureRenameDraft) -> Void) {
+        guard case var .rename(draft) = sheet, draft.phase != .saving else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .rename(draft)
+    }
+
+    /// Rename: the host has the name everywhere at once and the sheet closes. A refusal shows its reason and the sheet stays.
+    public func submitRename() async {
+        guard case var .rename(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .saving
+        sheet = .rename(draft)
+        switch await api.send(draft.control(by: person())) {
+        case .done:
+            sheet = nil
+        case let .refused(message), let .failed(message):
+            if case var .rename(current) = sheet {
+                current.phase = .refused(message)
+                sheet = .rename(current)
+            }
+        }
+        await read()
+    }
+
     // MARK: One more VM
 
     /// Add a VM… on a machine: the sheet with what the engine offers; nothing when the machine can take none.
     public func openNewVM(_ machineID: String) {
         guard let hosts = page?.hosts.hosts, let machine = hosts.first(where: { $0.id == machineID }),
-            let draft = InfrastructureNewVMDraft(machine: machine, takenNames: Set(hosts.filter { $0.machineID == machineID }.map(\.name)))
+            let draft = InfrastructureNewVMDraft(machine: machine, takenNames: Set(hosts.filter { $0.machineID == machineID }.map { $0.vmName ?? $0.name }))
         else { return }
         sheet = .newVM(draft)
     }
@@ -1542,6 +1626,7 @@ public final class InfrastructureSettings: ObservableObject {
         case let .add(draft) where draft.phase == .checking: return
         case let .vmSettings(draft) where draft.phase == .saving: return
         case let .jobVM(draft) where draft.phase == .saving: return
+        case let .rename(draft) where draft.phase == .saving: return
         case let .pullCredential(draft) where draft.phase == .saving: return
         default: break
         }

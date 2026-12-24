@@ -189,6 +189,14 @@ final class MenuControlsTests: XCTestCase {
         XCTAssertEqual(repo, "web-shop")
     }
 
+    /// A host is drawn as one in the list, and its words are said with its machine.
+    func testAChoiceThatIsAHostCarriesIt() {
+        let host = HostLabel("symphony-host", system: .linux, machine: "tony-pc")
+        let items = PopUp("Host", selection: .constant("a"), choices: [PopUpChoice("a", host: host), PopUpChoice("b", "None")]).menu().items
+        XCTAssertEqual(items.map(\.host), [host, nil])
+        XCTAssertEqual(items.map(\.title), ["symphony-host tony-pc", "None"])
+    }
+
     func testAChoiceThatIsOffSaysWhy() {
         let popUp = PopUp(
             nil, selection: .constant(InsightsUnit.day),

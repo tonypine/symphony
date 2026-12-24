@@ -1,8 +1,8 @@
 import XCTest
 @testable import SymphonyBarCore
 
-/// Infrastructure › Runs (R8), from the `infrastructure-vms` fixture: two of Symphony's runs and a GitHub job running on
-/// tony-pc's VMs, a ticket and a GitHub job waiting.
+/// Infrastructure › Runs (R8), from the `infrastructure-vms` fixture: three of Symphony's runs and three GitHub jobs running on
+/// tony-pc's VMs and on studio-mac, a ticket and a GitHub job waiting.
 @MainActor
 final class InfrastructureRunsTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath)
@@ -27,7 +27,7 @@ final class InfrastructureRunsTests: XCTestCase {
 
     func testTheReadGivesEachRunItsStepBesideItsUsualTimeAndEachWaitWhyAndBehindWhom() throws {
         let runs = try runs()
-        XCTAssertEqual(runs.running.map(\.id), ["SY-61-qa-1", "SY-58-coding-2", "job-9001"])
+        XCTAssertEqual(runs.running.map(\.id), ["SY-61-qa-1", "SY-58-coding-2", "job-9001", "job-9003", "job-9004", "SY-64-coding-1"])
         let qa = runs.running[0]
         XCTAssertEqual(InfrastructureRuns.heading(qa), "SY-61 QA")
         XCTAssertEqual(qa.step, "Walk the story")
@@ -51,9 +51,9 @@ final class InfrastructureRunsTests: XCTestCase {
     func testTheFilterKeepsSymphonysOrGitHubsRunsAndWaits() throws {
         let runs = try runs()
         XCTAssertEqual(runs.filtered(.all), runs)
-        XCTAssertEqual(runs.filtered(.symphony).running.map(\.name), ["SY-61", "SY-58"])
+        XCTAssertEqual(runs.filtered(.symphony).running.map(\.name), ["SY-61", "SY-58", "SY-64"])
         XCTAssertEqual(runs.filtered(.symphony).waiting.map(\.name), ["SY-62"])
-        XCTAssertEqual(runs.filtered(.github).running.map(\.name), ["elixir checks"])
+        XCTAssertEqual(runs.filtered(.github).running.map(\.name), ["elixir checks", "macos checks (app)", "macos checks (package)"])
         XCTAssertEqual(runs.filtered(.github).waiting.map(\.name), ["macos checks (app)"])
         XCTAssertEqual(InfrastructureRuns.Filter.allCases.map(\.title), ["All", "Symphony", "GitHub"])
     }
@@ -70,15 +70,45 @@ final class InfrastructureRunsTests: XCTestCase {
     func testEachVMSaysWhatRunsOnItOfWhatItTakesAndItsState() throws {
         let page = try page(runs: try runs())
         let vms = page.runsVMs
-        XCTAssertEqual(vms.map(\.name), ["symphony-host", "android", "web"], "the VMs, never their machine or a provider's host")
-        XCTAssertEqual(vms.map(\.system), ["Linux", "Linux", "Linux"])
-        XCTAssertEqual(vms.map(\.symphonyRuns), ["2 of 4", "0 of 4", "0 of 0"])
-        XCTAssertEqual(vms.map(\.githubJobs), ["0 of 2", "1 of 2", "Off"])
-        XCTAssertEqual(vms.map(\.state), ["Ready", "Ready", "Stopped by tonypine"])
-        XCTAssertEqual(vms.map(\.dot), [.done, .done, .idle])
+        XCTAssertEqual(vms.map(\.label), [
+            HostLabel("symphony-host", system: .linux, machine: "tony-pc"), HostLabel("android", system: .linux), HostLabel("web", system: .linux),
+            HostLabel("studio-mac", system: .macos), HostLabel("symphony-host", system: .macos, machine: "studio-mac"),
+        ], "the VMs and the Mac that takes runs itself, never a machine that takes none or a provider's host")
+        XCTAssertEqual(vms.map(\.symphonyRuns), ["2 of 4", "0 of 4", "0 of 0", "1", "0 of 0"])
+        XCTAssertEqual(vms.map(\.githubJobs), ["0 of 2", "1 of 2", "Off", "2", "Off"])
+        XCTAssertEqual(vms.map(\.state), ["Ready", "Ready", "Stopped by tonypine", "Ready", "Stopped by tonypine"])
+        XCTAssertEqual(vms.map(\.dot), [.done, .done, .idle, .done, .idle])
         XCTAssertEqual(InfrastructurePage.Tab.allCases.map(\.title), ["Runs", "Machines"])
-        XCTAssertEqual(InfrastructurePage.systemName("macos"), "macOS")
-        XCTAssertEqual(InfrastructurePage.systemName("windows"), "windows")
+        XCTAssertEqual(HostSystem.allCases.map(\.word), ["macOS", "Windows", "Linux"])
+    }
+
+    /// Every run says the system of the VM it is in: a VM on a machine, a job VM, and a Mac's VM of one ticket. Only a VM
+    /// whose name another host has says its machine.
+    func testEachRunNamesItsVMWithItsSystem() throws {
+        let page = try page(runs: try runs())
+        XCTAssertEqual(try runs().running.map(page.hosts.label), [
+            HostLabel("symphony-host", system: .linux, machine: "tony-pc"), HostLabel("symphony-host", system: .linux, machine: "tony-pc"),
+            HostLabel("android", system: .linux), HostLabel("symphony-job-symphony", system: .macos),
+            HostLabel("symphony-job-symphony", system: .macos), HostLabel("studio-mac", system: .macos),
+        ])
+        // A system this app does not know, or one not known yet, has no icon.
+        let run = InfrastructureRuns.Run(
+            id: "r", by: "symphony", name: "SY-1", what: "Coding", title: nil, repository: nil, hostId: "gone", vm: "old-vm", step: "", stepSeconds: 0,
+            usualSeconds: nil, slow: false, totalSeconds: 0, steps: [], system: "haiku"
+        )
+        XCTAssertEqual(page.hosts.label(of: run), HostLabel("old-vm"))
+    }
+
+    func testAHostSaysItsMachineOnlyWhileAnotherHasItsName() {
+        var hosts = InfrastructureHosts(hosts: [
+            InfrastructureHost(id: "pc", name: "tony-pc", accountID: "a", kind: "machine", system: .windows),
+            InfrastructureHost(id: "vm", name: "symphony-host", accountID: "a", machineID: "pc", system: .linux),
+            InfrastructureHost(id: "other", name: "Symphony-Host", accountID: "a"),
+        ])
+        XCTAssertEqual(hosts.hosts.map(hosts.label).map(\.phrase), ["tony-pc", "symphony-host on tony-pc", "Symphony-Host"])
+        XCTAssertEqual(hosts.label(of: hosts.hosts[1]).text, "symphony-host tony-pc")
+        hosts.hosts[2].name = "sites"
+        XCTAssertEqual(hosts.label(of: hosts.hosts[1]), HostLabel("symphony-host", system: .linux))
     }
 
     func testAVMWithoutLimitsCountsItsRunsAloneAndAProblemOrAStepShowsItsDot() throws {
@@ -90,15 +120,15 @@ final class InfrastructureRunsTests: XCTestCase {
         hosts.hosts[android].status = "Restarting host"
         hosts.hosts[android].lastReportedAt = nil
         let page = InfrastructurePage(providers: try page(runs: nil).providers, hosts: hosts, now: Date(), runs: try runs())
-        let row = try XCTUnwrap(page.runsVMs.first { $0.name == "symphony-host" })
+        let row = try XCTUnwrap(page.runsVMs.first { $0.label.name == "symphony-host" })
         XCTAssertEqual(row.symphonyRuns, "2")
         XCTAssertEqual(row.githubJobs, "0")
         XCTAssertEqual(row.dot, .problem)
-        XCTAssertEqual(page.runsVMs.first { $0.name == "android" }?.dot, .working)
+        XCTAssertEqual(page.runsVMs.first { $0.label.name == "android" }?.dot, .working)
 
         hosts.hosts[android].status = nil
         let silent = InfrastructurePage(providers: page.providers, hosts: hosts, now: Date(), runs: nil)
-        let quiet = try XCTUnwrap(silent.runsVMs.first { $0.name == "android" })
+        let quiet = try XCTUnwrap(silent.runsVMs.first { $0.label.name == "android" })
         XCTAssertEqual(quiet.state, InfrastructurePage.noHeartbeat)
         XCTAssertEqual(quiet.dot, .idle)
         XCTAssertEqual(quiet.githubJobs, "0 of 2", "without a read of runs, nothing runs")

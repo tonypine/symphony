@@ -46,11 +46,13 @@ public struct InfrastructureRuns: Equatable {
         /// A GitHub job a Mac runs in the job VM of its repository (`vm`, its name in tart): no agent of Symphony's is in it,
         /// so it has no Shell or Watch. Nil from a Symphony older than job VMs.
         public let jobVm: Bool?
+        /// The system of the VM it is in (`HostSystem`); nil while the engine does not know it.
+        public let system: String?
 
         public init(
             id: String, by: String, name: String, what: String, title: String?, repository: String?, hostId: String, vm: String?,
             step: String, stepSeconds: Int, usualSeconds: Int?, slow: Bool, totalSeconds: Int, steps: [Step], issueId: String? = nil,
-            url: String? = nil, jobVm: Bool? = nil
+            url: String? = nil, jobVm: Bool? = nil, system: String? = nil
         ) {
             self.id = id
             self.by = by
@@ -69,6 +71,7 @@ public struct InfrastructureRuns: Equatable {
             self.issueId = issueId
             self.url = url
             self.jobVm = jobVm
+            self.system = system
         }
 
         /// It runs where a Shell opens: on a VM with Symphony's agent in it.

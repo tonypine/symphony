@@ -2388,6 +2388,12 @@ MainActor.assumeIsolated {
         render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
         render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
         render(infrastructureNewVMSheet(name: "mac-2", macOS: true), scheme, to: "infrastructure-new-vm-macos-\(suffix).png")
+        render(infrastructureRenameSheet(), scheme, to: "infrastructure-rename-\(suffix).png")
+        render(infrastructureRenameSheet("hst_01M8X7E", name: "tickets"), scheme, to: "infrastructure-rename-typed-\(suffix).png")
+        render(
+            infrastructureRenameSheet("hst_01M8X7E", name: "tony-pc", refused: "Another host is called tony-pc."), scheme,
+            to: "infrastructure-rename-refused-\(suffix).png"
+        )
         render(infrastructureMachineMore(), scheme, to: "infrastructure-machine-more-\(suffix).png")
         render(infrastructureMachineMore(fenceReady: false), scheme, to: "infrastructure-machine-more-installed-\(suffix).png")
         render(infrastructureJobVMSheet(), scheme, to: "infrastructure-job-vm-\(suffix).png")

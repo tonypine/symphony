@@ -35,6 +35,8 @@ public struct InfrastructurePageActions {
     /// Job VM… on a Mac's machine, and Install the network fence… on this Mac's, by the machine's id.
     public var jobVM: (String) -> Void = { _ in }
     public var installFence: (String) -> Void = { _ in }
+    /// Rename… on a machine or a host VM, by its id.
+    public var rename: (String) -> Void = { _ in }
     /// The tab picked, and the Runs tab's filter.
     public var selectTab: (InfrastructurePage.Tab) -> Void = { _ in }
     public var filterRuns: (InfrastructureRuns.Filter) -> Void = { _ in }
@@ -367,10 +369,10 @@ struct InfrastructureDetailView: View {
         ForEach(detail.hosts) { host in
             VStack(alignment: .leading, spacing: 0) {
                 InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
-                if let failure = host.failure { InfrastructureFailureLine(host: host.name, why: failure, inVM: host.hostVM) }
+                if let failure = host.failure { InfrastructureFailureLine(hostID: host.id, why: failure, inVM: host.hostVM) }
                 if let desktop = host.desktop {
                     InfrastructureHostDetailLine(glyph: "display", name: InfrastructurePage.desktopTitle, value: desktop, inVM: host.hostVM)
-                        .qaName("infrastructure-desktop-" + QAElementNames.slug(host.name))
+                        .qaName("infrastructure-desktop-" + QAElementNames.slug(host.id))
                 }
                 ForEach(host.sites) { site in
                     InfrastructureHostDetailLine(glyph: "globe", name: site.name, value: site.uses, inVM: host.hostVM)
@@ -401,7 +403,7 @@ struct InfrastructureDetailView: View {
 
 /// Why a host's last step, settings or check failed, under it: its whole text on hover when it is long.
 struct InfrastructureFailureLine: View {
-    let host: String
+    let hostID: String
     let why: String
     let inVM: Bool
 
@@ -413,7 +415,7 @@ struct InfrastructureFailureLine: View {
             .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
             .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
             .padding(.bottom, DesignTokens.Space.s3)
-            .qaName("infrastructure-failure-" + QAElementNames.slug(host))
+            .qaName("infrastructure-failure-" + QAElementNames.slug(hostID))
     }
 }
 
@@ -470,16 +472,21 @@ struct InfrastructureHostLine: View {
                         .accessibilityHidden(true)
                 }
                 StatusDot(host.dot, live: host.reporting)
-                Text(host.name)
-                    .textStyle(.rowTitle)
+                // Its machine is the row above it.
+                HostLabelView(HostLabel(host.name, system: host.label.system), style: .rowTitle)
+                    .layoutPriority(1)
+                if let spec = host.spec {
+                    // Whole, or cut to what a long name leaves, or not at all: a Text offered less than its "…" draws over
+                    // its neighbours.
+                    ViewThatFits(in: .horizontal) {
+                        Text(spec)
+                        Text(spec).frame(idealWidth: DesignTokens.ProvidersPage.hostSpecMinWidth, maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .textStyle(.body)
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
                     .lineLimit(1)
-                    .fixedSize()
-                if let spec = host.spec {
-                    Text(spec)
-                        .textStyle(.body)
-                        .foregroundStyle(DesignTokens.TextColor.primary.color)
-                        .lineLimit(1)
+                    .layoutPriority(0.5)
                 }
                 if let repositories = host.repositories {
                     Text(repositories)
@@ -536,7 +543,7 @@ struct InfrastructureHostLine: View {
                 if host.hostVM || host.recreate != nil, acting {
                     InfrastructureWorkingMark()
                 }
-                // A Mac's machine: Install the network fence… and Job VM… in its More, as Limits… is in a VM's.
+                // A machine's More: Rename…, and on a Mac's Install the network fence… and Job VM…, as Limits… is in a VM's.
                 if !host.hostVM, !machineItems.isEmpty {
                     MenuButton(
                         InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
@@ -565,10 +572,11 @@ struct InfrastructureHostLine: View {
             actions.replaceHost(host.id, $0.digest)
         })
         .accessibilityElement(
-            children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable || host.jobVMEditable || host.fenceInstallable
+            children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable || host.renameable
+                || host.jobVMEditable || host.fenceInstallable
                 ? .contain : .combine
         )
-        .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
+        .qaName("infrastructure-host-" + QAElementNames.slug(host.id))
     }
 
     @ViewBuilder private var vmActions: some View {
@@ -602,16 +610,20 @@ struct InfrastructureHostLine: View {
             .qaPart(part)
     }
 
-    /// A Mac's machine's More: Install the network fence… while this Mac's fetched fence waits for it, and Job VM….
+    /// A machine's More: Rename…, and on a Mac's Install the network fence… while this Mac's fetched fence waits for it, and Job VM….
     private var machineItems: [MenuItem] {
-        var items: [MenuItem] = []
+        var items = renameItems
         if host.fenceInstallable { items.append(MenuItem(InfrastructureFenceInstall.title) { actions.installFence(host.id) }) }
         if host.jobVMEditable { items.append(MenuItem(InfrastructurePage.jobVMTitle) { actions.jobVM(host.id) }) }
         return items
     }
 
+    private var renameItems: [MenuItem] {
+        host.renameable ? [MenuItem(InfrastructurePage.renameTitle) { actions.rename(host.id) }] : []
+    }
+
     private var moreItems: [MenuItem] {
-        var items: [MenuItem] = []
+        var items = renameItems
         if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
         if host.workLimitsEditable { items.append(MenuItem(InfrastructurePage.workLimitsTitle) { actions.workLimits(host.id) }) }
         if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil {
@@ -1182,6 +1194,51 @@ struct InfrastructureWorkLimitsGroups: View {
 
     private func error(_ row: InfrastructureWorkLimits.Row) -> String? {
         row.id == refused?.id ? refusal : nil
+    }
+}
+
+/// The rename sheet of a machine or a host VM: the name typed, and why Symphony refused one.
+public struct InfrastructureRenameSheet: View {
+    let draft: InfrastructureRenameDraft
+    let edit: ((inout InfrastructureRenameDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureRenameDraft, edit: @escaping ((inout InfrastructureRenameDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructureRenameDraft.nameLabel) {
+                    DirectorTextField(
+                        nil, text: Binding(get: { draft.name }, set: { name in edit { $0.name = name } }), error: draft.refusal, size: .small
+                    )
+                    .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                }
+            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureRenameDraft.savingTitle : InfrastructureRenameDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-rename-save", save: submit, cancel: cancel
+            )
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-rename-sheet")
     }
 }
 

@@ -178,11 +178,11 @@ public struct InfrastructureMovePlan: Equatable {
 public struct InfrastructureMoveSheet: Equatable, Identifiable {
     public struct Target: Equatable, Identifiable {
         public let id: String
-        public let name: String
+        public let label: HostLabel
 
-        public init(id: String, name: String) {
+        public init(id: String, label: HostLabel) {
             self.id = id
-            self.name = name
+            self.label = label
         }
     }
 
@@ -214,7 +214,8 @@ public struct InfrastructureMoveSheet: Equatable, Identifiable {
     }
 
     public var title: String { "Move \(name)" }
-    public var confirmTitle: String { "Move to \(targets.first { $0.id == targetID }?.name ?? "")" }
+    public var target: Target? { targets.first { $0.id == targetID } }
+    public var confirmTitle: String { "Move to \(target?.label.phrase ?? "")" }
     public static let openTitle = "Move…"
     public static let cancelTitle = "Cancel"
     public static let closeTitle = "Close"
@@ -270,7 +271,7 @@ extension RepoInfrastructure {
     public func moveTargets(_ environment: InfrastructureEnvironment) -> [InfrastructureMoveSheet.Target] {
         guard environment.live != nil, environment.status != "applying", environment.hostID != nil else { return [] }
         return hosts.hosts
-            .filter { $0.id != environment.hostID && !$0.isMachine && $0.system != "macos" && $0.lastReportedAt != nil && !$0.isStopped }
-            .map { InfrastructureMoveSheet.Target(id: $0.id, name: $0.name) }
+            .filter { $0.id != environment.hostID && !$0.isMachine && $0.system != .macos && $0.lastReportedAt != nil && !$0.isStopped }
+            .map { InfrastructureMoveSheet.Target(id: $0.id, label: hosts.label(of: $0)) }
     }
 }

@@ -40,8 +40,9 @@ public struct RepoInfrastructure: Equatable {
 
     public func environment(_ id: String?) -> InfrastructureEnvironment? { environments.environments.first { $0.id == id } }
 
-    public func hostName(_ environment: InfrastructureEnvironment) -> String? {
-        environment.hostID.map { id in hosts.hosts.first { $0.id == id }?.name ?? id }
+    /// How the environment's host is named; its id while the host is not read.
+    public func hostLabel(_ environment: InfrastructureEnvironment) -> HostLabel? {
+        environment.hostID.map { id in hosts.hosts.first { $0.id == id }.map(hosts.label) ?? HostLabel(id) }
     }
 
     // MARK: The environments
@@ -60,7 +61,7 @@ public struct RepoInfrastructure: Equatable {
         public let hostnames: [String]
         /// Its addresses answer, so they can be opened.
         public let opens: Bool
-        public let host: String?
+        public let host: HostLabel?
         public let serving: Serving
         /// Why it can't be edited or removed now; nil when it can.
         public let editReason: String?
@@ -74,7 +75,7 @@ public struct RepoInfrastructure: Equatable {
             let removing = environment.removal?.state == .running
             return EnvironmentRow(
                 id: environment.id, name: environment.name, status: status(environment), hostnames: environment.hostnames,
-                opens: environment.serves && environment.removal == nil, host: hostName(environment), serving: serving(environment),
+                opens: environment.serves && environment.removal == nil, host: hostLabel(environment), serving: serving(environment),
                 editReason: environment.removal != nil ? Self.removingReason : environment.runningMove != nil ? Self.movingReason : nil,
                 removeReason: removing ? Self.removingReason : environment.runningMove != nil ? Self.movingReason
                     : environment.busy ? Self.deployingReason : removalSilence(environment),
@@ -149,7 +150,7 @@ public struct RepoInfrastructure: Equatable {
 
     /// "apps has not answered since 14:02 UTC": Symphony's words, which it refuses a deploy there with.
     private func silence(_ environment: InfrastructureEnvironment) -> String {
-        environment.hostSilence ?? "\(hostName(environment) ?? "Its host") has not answered"
+        environment.hostSilence ?? "\(hostLabel(environment)?.phrase ?? "Its host") has not answered"
     }
 
     private func lastReport(_ environment: InfrastructureEnvironment) -> Date? { hosts.hosts.first { $0.id == environment.hostID }?.lastReportedAt }

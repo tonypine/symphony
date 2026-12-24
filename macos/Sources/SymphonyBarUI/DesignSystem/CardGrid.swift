@@ -85,24 +85,3 @@ struct TrailingFlow: Layout {
         }
     }
 }
-
-/// Windows' four panes, seen a little from the side: SF Symbols has none.
-struct WindowsPanes: Shape {
-    /// Each pane's corners in a 16 point square.
-    private static let panes: [[CGPoint]] = [
-        [CGPoint(x: 2, y: 3.6), CGPoint(x: 7.3, y: 2.9), CGPoint(x: 7.3, y: 7.6), CGPoint(x: 2, y: 7.6)],
-        [CGPoint(x: 8, y: 2.8), CGPoint(x: 14, y: 2), CGPoint(x: 14, y: 7.6), CGPoint(x: 8, y: 7.6)],
-        [CGPoint(x: 2, y: 8.3), CGPoint(x: 7.3, y: 8.3), CGPoint(x: 7.3, y: 13), CGPoint(x: 2, y: 12.3)],
-        [CGPoint(x: 8, y: 8.3), CGPoint(x: 14, y: 8.3), CGPoint(x: 14, y: 14), CGPoint(x: 8, y: 13.2)],
-    ]
-
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 16
-        var path = Path()
-        for pane in Self.panes {
-            path.addLines(pane.map { CGPoint(x: rect.minX + $0.x * scale, y: rect.minY + $0.y * scale) })
-            path.closeSubpath()
-        }
-        return path
-    }
-}

@@ -358,7 +358,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         guard let section, let environment = section.environment(environmentID) else { return }
         removalSheet = EnvironmentRemovalSheet(
             environmentID: environmentID, name: environment.name, hostnames: environment.serves ? environment.hostnames : [],
-            hostName: section.hostName(environment), freedMB: environment.memoryMB
+            hostName: section.hostLabel(environment)?.phrase, freedMB: environment.memoryMB
         )
         nameWhatIsLost()
         await pick(environmentID)

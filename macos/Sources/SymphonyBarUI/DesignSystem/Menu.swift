@@ -24,6 +24,8 @@ public struct MenuItem {
     /// A code before the title in the mono face (a version's hash), and a quiet word at the item's end (its day).
     public var code: String?
     public var detail: String?
+    /// The host the item is, drawn as one in the title's place.
+    public var host: HostLabel?
     public private(set) var isSeparator = false
     let action: () -> Void
 
@@ -405,7 +407,11 @@ public struct MenuList: View {
             if let code = item.code {
                 Text(code).textStyle(.mono).fixedSize()
             }
-            title(item)
+            if let host = item.host {
+                HostLabelView(host).fixedSize().environment(\.rowOnAccent, lit)
+            } else {
+                title(item)
+            }
             Spacer(minLength: menu.hintGap)
             if let detail = item.detail {
                 Text(detail)

@@ -398,8 +398,7 @@ private struct HostCard: View {
         let tokens = DesignTokens.RepoInfrastructure.self
         return VStack(alignment: .leading, spacing: tokens.hostLineGap) {
             HStack(spacing: DesignTokens.Space.s2) {
-                CardGlyph("server.rack", color: DesignTokens.TextColor.secondary.color)
-                Text(host.name).textStyle(.heading).foregroundStyle(DesignTokens.TextColor.primary.color).lineLimit(1)
+                HostLabelView(HostLabel(host.name, system: host.system), style: .heading)
                 Spacer(minLength: 0)
                 if chosen {
                     Image(systemName: DesignTokens.Status.done.symbol)
@@ -412,11 +411,11 @@ private struct HostCard: View {
                         .accessibilityHidden(true)
                 }
             }
-            HStack(spacing: tokens.systemGap) {
-                if let system = host.system {
-                    SystemGlyph(system: system).frame(width: tokens.systemGlyph, height: tokens.systemGlyph)
+            HStack(spacing: DesignTokens.HostLabel.gap) {
+                if let machine = host.machine {
+                    if let system = host.machineSystem { HostSystemIcon(system, textSize: DesignTokens.TypeStyle.secondary.size) }
+                    Text(machine)
                 }
-                if let machine = host.machine { Text(machine) }
                 if let spec = host.spec {
                     Text(spec)
                         .foregroundStyle(DesignTokens.TextColor.tertiary.color)
@@ -426,7 +425,6 @@ private struct HostCard: View {
             .textStyle(.secondary)
             .foregroundStyle(DesignTokens.TextColor.secondary.color)
             .lineLimit(1)
-            .padding(.leading, tokens.cardGlyph + DesignTokens.Space.s2)
         }
     }
 }
@@ -444,20 +442,6 @@ private struct HostCardEdge: ViewModifier {
                 .outerRing(DesignTokens.ColorToken.accentTint.color, width: tokens.selectionHalo, gap: tokens.selectionRing, shape: shape)
         } else {
             content.edgeHighlight(shape).elevation(.level1, in: shape)
-        }
-    }
-}
-
-/// The mark of the computer's own system: Windows' four panes, or the apple.
-private struct SystemGlyph: View {
-    let system: EnvironmentHostRoom.System
-
-    var body: some View {
-        switch system {
-        case .macos:
-            Image(systemName: "apple.logo").resizable().scaledToFit().accessibilityLabel(system.word)
-        case .windows:
-            WindowsPanes().fill().accessibilityLabel(system.word)
         }
     }
 }
@@ -557,7 +541,7 @@ private struct EnvironmentSummary: View {
             if let check = form.check {
                 line("Services", "\(check.serviceCount)")
                 line("Memory", MemoryText.gigabytes(check.memoryMB))
-                line("Host", form.host?.name ?? "")
+                line("Host") { if let host = form.hostLabel { HostLabelView(host, setsLineHeight: false) } }
                 if !form.verdicts.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(Array(form.verdicts.enumerated()), id: \.offset) { _, verdict in
@@ -601,11 +585,15 @@ private struct EnvironmentSummary: View {
     }
 
     private func line(_ label: String, _ value: String) -> some View {
+        line(label) { Text(value).foregroundStyle(DesignTokens.TextColor.primary.color).lineLimit(1).truncationMode(.tail) }
+    }
+
+    private func line(_ label: String, @ViewBuilder value: () -> some View) -> some View {
         let tokens = DesignTokens.RepoInfrastructure.self
         return HStack(spacing: DesignTokens.Space.s4) {
             Text(label).foregroundStyle(DesignTokens.TextColor.secondary.color)
             Spacer(minLength: 0)
-            Text(value).foregroundStyle(DesignTokens.TextColor.primary.color).lineLimit(1).truncationMode(.tail)
+            value()
         }
         .lineStyle(.body)
         .padding(.horizontal, tokens.summaryPadding)

@@ -587,7 +587,10 @@ private struct EnvironmentRowView: View {
                     }
                 }
             }
-            CellText(row.host ?? "")
+            Group {
+                if let host = row.host { HostLabelView(host, setsLineHeight: false) } else { Color.clear }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             serving
             EnvironmentMenuButton(row: row, actions: actions)
                 .frame(maxWidth: .infinity, alignment: .trailing)

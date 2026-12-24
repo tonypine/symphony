@@ -134,6 +134,44 @@ func infrastructureDesktopPage() -> InfrastructurePage {
     return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
 }
 
+/// The hosts with names as long as one may be, one of them of a system not known yet.
+@MainActor
+func infrastructureLongNamesPage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts
+    let names = [
+        "tony-pc": "The Windows computer in the garage, left", "symphony-host": "Tickets and end-to-end tests of Symphony",
+        "android": "Android builds and emulators, 12 GB only",
+    ]
+    for place in hosts.hosts.indices { hosts.hosts[place].name = names[hosts.hosts[place].name] ?? hosts.hosts[place].name }
+    if let android = hosts.hosts.firstIndex(where: { $0.name == names["android"] }) { hosts.hosts[android].system = nil }
+    let runs = page.runs.map { runs in
+        InfrastructureRuns(running: runs.running.map { $0.on(vm: $0.vm.flatMap { names[$0] } ?? $0.vm) }, waiting: runs.waiting)
+    }
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now, runs: runs)
+}
+
+private extension InfrastructureRuns.Run {
+    /// The same run, in a VM of another name.
+    func on(vm: String?) -> InfrastructureRuns.Run {
+        InfrastructureRuns.Run(
+            id: id, by: by, name: name, what: what, title: title, repository: repository, hostId: hostId, vm: vm, step: step, stepSeconds: stepSeconds,
+            usualSeconds: usualSeconds, slow: slow, totalSeconds: totalSeconds, steps: steps, url: url, jobVm: jobVm, system: system
+        )
+    }
+}
+
+/// Rename… on one of the fixture's hosts: as it opens (its name shared with another VM or not), typed, or refused.
+@MainActor
+func infrastructureRenameSheet(_ hostID: String = "hst_01M8X7C", name: String? = nil, refused: String? = nil) -> some View {
+    let hosts = galleryInfrastructurePage("infrastructure-vms").hosts
+    var draft = InfrastructureRenameDraft(hostID: hostID, current: hosts.label(of: hosts.hosts.first { $0.id == hostID }!))
+    if let name { draft.name = name }
+    if let refused { draft.phase = .refused(refused) }
+    return InfrastructureRenameSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})
+        .background(DesignTokens.Surface.window.color)
+}
+
 /// The fixture's page with its machine as this Mac (Symphony's own, `created_by` `symphony`), or another Mac, whose agent
 /// runs GitHub's macOS jobs in job VMs and says where its network fence stands.
 @MainActor
@@ -176,10 +214,10 @@ func infrastructureJobVMSheet(changed: Bool = false, refused: String? = nil) -> 
         .background(DesignTokens.Surface.window.color)
 }
 
-/// This Mac's machine's More, open: Install the network fence… while its fetched fence waits, and Job VM….
+/// This Mac's machine's More, open: Rename…, Install the network fence… while its fetched fence waits, and Job VM….
 @MainActor
 func infrastructureMachineMore(fenceReady: Bool = true) -> some View {
-    var items: [MenuItem] = []
+    var items = [MenuItem(InfrastructurePage.renameTitle) {}]
     if fenceReady { items.append(MenuItem(InfrastructureFenceInstall.title) {}) }
     items.append(MenuItem(InfrastructurePage.jobVMTitle) {})
     return VStack(alignment: .trailing, spacing: DesignTokens.Menu.gap) {
@@ -232,7 +270,7 @@ func infrastructureScreen(
 private func infrastructureVMStatusPage(_ status: String, why: String? = nil) -> InfrastructurePage {
     let page = galleryInfrastructurePage("infrastructure-vms")
     var hosts = page.hosts.hosts
-    if let vm = hosts.firstIndex(where: { $0.machineID != nil && $0.system == "macos" }) ?? hosts.firstIndex(where: { $0.machineID != nil }) {
+    if let vm = hosts.firstIndex(where: { $0.machineID != nil && $0.system == .macos }) ?? hosts.firstIndex(where: { $0.machineID != nil }) {
         hosts[vm].status = status
         hosts[vm].stepFailed = why
     }
@@ -282,6 +320,7 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-check-refused", galleryInfrastructurePage(), "pac_01M8X6C", nil),
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
     ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
+    ("infrastructure-page-long-names", infrastructureLongNamesPage(), "pac_owned", nil),
     ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
     ("infrastructure-page-desktop", infrastructureDesktopPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm", infrastructureMakingPage(), "pac_owned", nil),
@@ -334,6 +373,7 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
 @MainActor
 let infrastructureRunsStates: [(name: String, page: InfrastructurePage, tab: InfrastructurePage.Tab, filter: InfrastructureRuns.Filter, run: String?)] = [
     ("infrastructure-runs", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, nil),
+    ("infrastructure-runs-long-names", infrastructureLongNamesPage(), .runs, .all, nil),
     ("infrastructure-runs-symphony", galleryInfrastructurePage("infrastructure-vms"), .runs, .symphony, nil),
     ("infrastructure-runs-github", galleryInfrastructurePage("infrastructure-vms"), .runs, .github, nil),
     ("infrastructure-runs-none", infrastructureRunsNonePage(), .runs, .all, nil),

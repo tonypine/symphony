@@ -254,8 +254,12 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var vmSettingsLimits: InfrastructureVMSettingsLimits?
     /// How much work a host that takes runs holds at once; nil for one that takes none.
     public var workLimits: InfrastructureWorkLimits?
-    /// `linux` or `macos`, as a host that takes runs reports itself.
-    public var system: String?
+    /// The system it runs; nil while the engine does not know it.
+    public var system: HostSystem?
+    /// It reported what runs it can take.
+    public var takesRuns: Bool
+    /// A VM's own name on its machine, which a person's Rename… does not change; nil for any other host.
+    public var vmName: String?
     /// What a Recreate erases, in the engine's words; nil for a host nothing recreates. A machine has one only while it
     /// holds a VM another pairing made.
     public var recreate: InfrastructureErasure?
@@ -286,7 +290,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
-        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: HostSystem? = nil,
+        takesRuns: Bool = false, vmName: String? = nil,
         recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, replace: InfrastructureErasure? = nil,
         replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil,
         jobVM: InfrastructureJobVMSettings? = nil, jobVMFence: InfrastructureJobVMFence? = nil
@@ -314,6 +319,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.vmSettingsLimits = vmSettingsLimits
         self.workLimits = workLimits
         self.system = system
+        self.takesRuns = takesRuns
+        self.vmName = vmName
         self.recreate = recreate
         self.stop = stop
         self.replace = replace
@@ -377,7 +384,10 @@ public struct InfrastructureHosts: Equatable {
                 vmSettings: (host.vmSize ?? host.vmSettings)?.settings,
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
-                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop,
+                workLimits: host.vmLimits,
+                // A Symphony older than `system` says it only of a host that takes runs.
+                system: (host.system ?? host.lastReport?.capacity?.hostKind).flatMap(HostSystem.init), takesRuns: host.lastReport?.capacity != nil,
+                vmName: host.vmName, recreate: host.recreate, stop: host.stop,
                 replace: host.replace?.confirmation, replaceRefusal: host.replace?.refusal, isStopped: host.stoppedBy != nil,
                 newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) },
                 desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed,
@@ -460,6 +470,8 @@ public struct InfrastructureHosts: Equatable {
             let kind: String?
             let machineId: String?
             let status: String?
+            let system: String?
+            let vmName: String?
             let vmSettings: Settings?
             let vmSettingsChange: SettingsChange?
             /// A host VM's own settings; `vmSettings` are its machine's.
@@ -851,6 +863,8 @@ public enum InfrastructureControl: Equatable {
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Changes how much work a host takes at once (`PUT`), the limits in `changes` alone: it holds at once.
     case changeWorkLimits(hostID: String, changes: [String: Int])
+    /// Gives a machine or a VM the name `by` chose (`PUT`).
+    case renameHost(hostID: String, name: String, by: String)
     /// Changes what a Mac's job VM is made with (`PUT`), the settings in `changes` alone: how many jobs it runs at once
     /// holds at once, its cores and memory from the next one on.
     case changeJobVM(hostID: String, changes: [String: Int])
@@ -922,6 +936,7 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case let .changeWorkLimits(id, _): Self.prefix + "hosts/\(id)/limits"
+        case let .renameHost(id, _, _): Self.prefix + "hosts/\(id)/name"
         case let .changeJobVM(id, _): Self.prefix + "hosts/\(id)/job_vm"
         case let .createVM(id, _, _, _): Self.prefix + "hosts/\(id)/vms"
         case .saveEnvironment: Self.prefix + "environments"
@@ -971,7 +986,7 @@ public enum InfrastructureControl: Equatable {
             return changes
         case let .saveEnvironment(draft), let .checkEnvironment(draft):
             return draft.body
-        case let .removeEnvironment(_, name, by):
+        case let .removeEnvironment(_, name, by), let .renameHost(_, name, by):
             return ["name": name, "by": by]
         case let .endUndo(_, by):
             return ["by": by]
@@ -1029,7 +1044,7 @@ public enum InfrastructureControl: Equatable {
     /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
     public var method: String {
         switch self {
-        case .changeVMSettings, .changeWorkLimits, .changeJobVM: "PUT"
+        case .changeVMSettings, .changeWorkLimits, .changeJobVM, .renameHost: "PUT"
         case .planDeploy, .planMove, .setUpEnvironment: "GET"
         default: "POST"
         }
@@ -1059,6 +1074,7 @@ public enum InfrastructureControl: Equatable {
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .changeWorkLimits: "Couldn't change what the host takes"
         case .changeJobVM: "Couldn't change the job VM"
+        case .renameHost: "Couldn't rename the host"
         case .createVM: "Couldn't add the VM"
         case .saveEnvironment: "Couldn't save the environment"
         case .setUpEnvironment: "Couldn't read the repository's services"

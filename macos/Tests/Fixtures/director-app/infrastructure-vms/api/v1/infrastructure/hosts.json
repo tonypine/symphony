@@ -660,7 +660,7 @@
         },
         "memory_gb": {
           "min": 4,
-          "max": 5
+          "max": 28
         },
         "disk_gb": {
           "min": 100,
