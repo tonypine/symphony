@@ -70,6 +70,50 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   def of_role(_locator, _tree), do: []
 
+  @doc """
+  The names on the screen that `locator`'s name can stand for when no element has it whole, each once: the one
+  that is it but for case, spaces, dashes and underscores, else every one that holds it as whole words. An
+  element of another role or test id than the locator's is none of them, nor is `tree`'s own.
+  """
+  @spec names_with(Places.locator(), element()) :: [String.t()]
+  def names_with(%{"name" => asked} = locator, tree) do
+    names =
+      for child <- tree["children"] || [],
+          %{"name" => name} = element when is_binary(name) <- elements(child),
+          Enum.all?(~w(role test_id), &(locator[&1] in [nil, element[&1]])),
+          uniq: true,
+          do: name
+
+    case Enum.filter(names, &(plain(&1) == plain(asked))) do
+      [name] -> [name]
+      _none_or_several -> Enum.filter(names, &holds_words?(plain(&1), plain(asked)))
+    end
+  end
+
+  def names_with(_locator, _tree), do: []
+
+  # A short name is only ever itself.
+  defp holds_words?(name, words),
+    do: name == words or (String.length(words) >= @least_contained_length and name =~ Regex.compile!("(?<![\\p{L}\\p{N}])#{Regex.escape(words)}(?![\\p{L}\\p{N}])", "u"))
+
+  @doc "That several `names` hold the one asked, as a tool's error says it: at most eight of them, shortened."
+  @spec describe_several(String.t(), [String.t()]) :: String.t()
+  def describe_several(asked, names) do
+    "No element is named #{Jason.encode!(asked)}, and #{length(names)} names hold it: #{told_names(names)}. Give one of them whole."
+  end
+
+  @doc "That `names` still on the screen can be the one asked to be gone, as a tool's error says it."
+  @spec describe_left(String.t(), [String.t()]) :: String.t()
+  def describe_left(asked, names),
+    do:
+      "Still on the screen, and #{Jason.encode!(asked)} can stand for it: #{told_names(names)}. Give the whole name of the one to be gone, " <>
+        "or its role, test_id or within when it is none of these."
+
+  defp told_names(names) do
+    told = names |> Enum.take(@most_of_role) |> Enum.map_join(", ", &Jason.encode!(shortened(&1, @most_name_told)))
+    if length(names) > @most_of_role, do: told <> " and others", else: told
+  end
+
   defp likeness(element, asked) do
     for(wanted <- asked, field <- @named_fields, is_binary(element[field]), do: alike(wanted, plain(element[field]))) |> Enum.max(fn -> 0.0 end)
   end
@@ -91,26 +135,41 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     for {name, place} <- Enum.sort(places), texts = [name | for(field <- @named_fields, is_binary(place.proof[field]), do: place.proof[field])], Enum.any?(texts, &(plain(&1) in asked)), do: name
   end
 
-  @doc "Both, as the sentences a tool's error ends with; empty when there is nothing to say."
-  @spec describe(Places.locator(), element() | nil, %{optional(String.t()) => Places.place()}) :: String.t()
-  def describe(locator, tree, places) do
-    near = if tree, do: nearest(locator, tree), else: []
-
-    on_screen =
-      cond do
-        tree == nil -> []
-        near == [] -> ["No name on the screen is like it." | told_of_role(locator, tree)]
-        true -> ["Nearest on the screen: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
-      end
-
-    named = for name <- places_named(locator, places), do: "It names the place `#{name}`: open it with {{tool:ui_open}} #{Jason.encode!(call(places[name]))}."
-    Enum.join(on_screen ++ named, " ")
+  @doc "Which `element` a search `within` its `handle` was kept to, as the sentence an answer that found nothing in it ends with."
+  @spec describe_searched(String.t(), element()) :: String.t()
+  def describe_searched(handle, element) do
+    said = element |> Map.take(~w(role name test_id)) |> Enum.reject(fn {_field, value} -> value in [nil, ""] end) |> Map.new()
+    "Only #{handle} was searched, which is #{Jason.encode!(said)}: leave `within` out to search the whole screen."
   end
 
-  defp told_of_role(locator, tree) do
+  @doc """
+  Both, as the sentences a tool's error ends with; empty when there is nothing to say. `tree` is what was
+  searched: the screen, or the element the locator's `within` names, which is then said.
+  """
+  @spec describe(Places.locator(), element() | nil, %{optional(String.t()) => Places.place()}) :: String.t()
+  def describe(locator, tree, places) do
+    named = for name <- places_named(locator, places), do: "It names the place `#{name}`: open it with {{tool:ui_open}} #{Jason.encode!(call(places[name]))}."
+    Enum.join(told_of_searched(locator, tree) ++ named, " ")
+  end
+
+  defp told_of_searched(_locator, nil), do: []
+
+  defp told_of_searched(%{"within" => handle} = locator, element),
+    do: told_of_names(locator, %{"children" => element["children"]}, "in #{handle}", "Its") ++ [describe_searched(handle, element)]
+
+  defp told_of_searched(locator, tree), do: told_of_names(locator, tree, "on the screen", "The screen's")
+
+  defp told_of_names(locator, tree, where, whose) do
+    case nearest(locator, tree) do
+      [] -> ["No name #{where} is like it." | told_of_role(locator, tree, whose)]
+      near -> ["Nearest #{where}: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
+    end
+  end
+
+  defp told_of_role(locator, tree, whose) do
     case of_role(locator, tree) do
       [] -> []
-      said -> ["The screen's #{locator["role"]} elements: #{Enum.map_join(said, ", ", &Jason.encode!/1)}."]
+      said -> ["#{whose} #{locator["role"]} elements: #{Enum.map_join(said, ", ", &Jason.encode!/1)}."]
     end
   end
 

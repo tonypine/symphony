@@ -21,9 +21,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
+import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
+import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
@@ -60,6 +62,9 @@ const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
+// How long Playwright waits for an element to be one it can act on: a sheet over it that fades out, a panel
+// that slides in.
+const REACHABLE_WITHIN_MS = 1_000;
 // The height a catalog entry is laid out in when it is drawn with no window; its picture is as tall
 // as what it draws.
 const DRAWN_ENTRY_HEIGHT = 900;
@@ -187,7 +192,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function makeCurrent(tab) {
     page = tab;
     generation += 1;
-    await tab.setViewportSize(viewport);
+    await setWindowSize(viewport);
     await tab.emulateMedia(media);
   }
 
@@ -343,6 +348,37 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
   }
 
+  // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
+  // to be shown, still, enabled and, for a pointer, not covered, and does nothing when it is not. What it
+  // found is then told from the element's own state.
+  async function withinReach(node, handle, { undone, pointer = false, edits = false }, action) {
+    try {
+      return await action({ timeout: REACHABLE_WITHIN_MS });
+    } catch (error) {
+      if (error?.name !== "TimeoutError") throw error;
+      // One that left the page meanwhile is stale.
+      await element(handle);
+      const { reason, hit } = await answered(obstacleTo(node, { pointer, edits }));
+      if (reason) throw new AdapterError("not_shown", describeObstacle(handle, reason, undone, hit));
+      throw new AdapterError("timeout", `${handle} is shown and nothing covers it, and it was not ready within ${REACHABLE_WITHIN_MS} ms, so nothing was ${undone}: it may still be moving, or the page is busy; try again`);
+    }
+  }
+
+  async function obstacleTo(node, { pointer, edits }) {
+    const bound = { timeout: RESPONSIVE_WITHIN_MS };
+    const box = await node.boundingBox(bound);
+    if (box && (box.width === 0 || box.height === 0)) return { reason: "no_size" };
+    if (!box || !(await node.isVisible())) return { reason: "hidden" };
+    if (!(await node.isEnabled(bound))) return { reason: "disabled" };
+    if (edits && !(await node.isEditable(bound))) return { reason: "read_only" };
+    if (!pointer) return {};
+    const answer = await node.evaluateHandle(inPageElementHit, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    if ((await answer.jsonValue()) === null) return {};
+    const hit = (await answer.getProperty("element")).asElement();
+    if (!hit) return { reason: "off_screen" };
+    return { reason: (await (await answer.getProperty("holdsAsked")).jsonValue()) ? "passed_through" : "covered", hit: await describe(hit) };
+  }
+
   // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
   // in one call, and how many it found.
   async function describeElements(query, limit = FIND_LIMIT) {
@@ -368,13 +404,35 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   }
 
+  function pictureName(prefix) {
+    pictures += 1;
+    return `${prefix}-${process.pid}-${pictures}.png`;
+  }
+
   async function picture(prefix, options, tab = running(), density = PIXEL_DENSITY) {
     await mkdir(evidenceDirectory, { recursive: true });
-    pictures += 1;
-    const name = `${prefix}-${process.pid}-${pictures}.png`;
+    const name = pictureName(prefix);
     const png = await tab.screenshot({ timeout: ACTION_TIMEOUT_MS, ...options });
     await writeFile(join(evidenceDirectory, name), withDensity(png, density));
     return name;
+  }
+
+  async function setWindowSize(size) {
+    await page.setViewportSize(size);
+    await keepMagnifierSized(page, metrics(size));
+    viewport = size;
+  }
+
+  const metrics = ({ width, height }) => ({ width, height, deviceScaleFactor: PIXEL_DENSITY });
+
+  // A region at more pixels a px than the screen has. The file says the screen's own density, so that a
+  // viewer shows it magnified too.
+  async function magnifiedPicture(frame, density) {
+    const name = pictureName("look");
+    const { png, size } = await answered(captureMagnified(running(), frame, density, metrics(viewport)));
+    await mkdir(evidenceDirectory, { recursive: true });
+    await writeFile(join(evidenceDirectory, name), withDensity(png, PIXEL_DENSITY));
+    return { picture: name, picture_size: size };
   }
 
   async function closeBrowser() {
@@ -397,8 +455,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     const address = entryAddress(catalog, entry);
     await known(catalog, baseUrl, fetchPage, entry);
     if (size) {
-      await page.setViewportSize(size);
-      viewport = size;
+      await setWindowSize(size);
     }
     if (entry.appearance) {
       media = { ...media, colorScheme: entry.appearance };
@@ -589,7 +646,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         }, values),
       );
       if (chosen.refused) throw new AdapterError("not_found", `${selectTarget.handle} cannot be chosen from: ${chosen.refused}`);
-      await acting(node.selectOption(chosen.values));
+      await acting(withinReach(node, selectTarget.handle, { undone: "chosen" }, (bound) => node.selectOption(chosen.values, bound)));
       return { selected: chosen.values };
     },
 
@@ -648,11 +705,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     // window is the page as its visitor sees it, the viewport; there is no screen around it
     // (capabilities.json). crop is cut to the viewport, so the frame is what the picture shows.
-    async look({ target: pictured, within, depth, crop, preview }) {
+    async look({ target: pictured, within, depth, crop, preview, least_pixel_density: leastDensity = 0 }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
+      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(frame, leastDensity)), frame, pixel_density: leastDensity, tree: toWire(tree) };
       const shot = pictured === "crop" ? { clip: frame } : {};
       const inPictures = (length) => Math.max(1, Math.round(length * density));
       const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
@@ -678,6 +736,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async click({ target: clickTarget, button = "left", count = 1 }) {
       if (clickTarget.handle) {
         const node = await element(clickTarget.handle);
+        // Playwright's checks of a click, without the click.
+        await withinReach(node, clickTarget.handle, { undone: "clicked", pointer: true }, (bound) => node.click({ button, trial: true, ...bound }));
         return actingOnPage(() => node.click({ button, clickCount: count }));
       }
       const { mouse } = running();
@@ -689,7 +749,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const node = typeTarget?.handle ? await element(typeTarget.handle) : null;
       return actingOnPage(async () => {
         if (node) {
-          if (replace) await node.fill("");
+          if (replace) await withinReach(node, typeTarget.handle, { undone: "typed", edits: true }, (bound) => node.fill("", bound));
           else await node.focus();
         } else {
           if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
@@ -754,8 +814,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     async resize({ width, height }) {
-      await running().setViewportSize({ width, height });
-      viewport = { width, height };
+      running();
+      await setWindowSize({ width, height });
       return { width, height };
     },
 

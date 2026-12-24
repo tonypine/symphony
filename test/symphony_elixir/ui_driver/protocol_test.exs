@@ -184,8 +184,18 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       # In one of several shapes, when it is all that is wrong with the shape given.
       assert refusal.("open", entry) == [~s|#/appearance: "sepia" is not one of light, dark|]
       assert refusal.("scroll", %{"target" => %{"handle" => "h1"}, "to" => "left"}) == [~s|#/to: "left" is not one of top, bottom|]
-      assert ["#: Expected exactly one of the schemata to match" <> _] = refusal.("open", Map.delete(entry, "state"))
-      assert ["#/target: Expected exactly one of the schemata to match" <> _] = refusal.("click", %{"target" => %{"point" => 3}})
+    end
+
+    test "refuses data that fits none of several shapes with what keeps it from the nearest" do
+      refusal = fn method, params -> method |> Protocol.validate_params(params) |> elem(1) end
+      entry = %{"component" => "Button", "appearance" => "dark"}
+
+      assert refusal.("open", entry) == ["#: Required property state was not present."]
+      assert refusal.("click", %{"target" => %{"point" => 3}}) == ["#/target/point: Type mismatch. Expected Object but got Integer."]
+      assert refusal.("scroll", %{"target" => %{"handle" => "h1"}, "x" => "200"}) == ["#/x: Type mismatch. Expected Number but got String."]
+      # As near to one shape as to another: each is said, once.
+      assert refusal.("click", %{"target" => 9.51}) == ["#/target: Type mismatch. Expected Object but got Number."]
+      assert ["#: Required property location was not present. Or #: Required property request" <> _] = refusal.("open", %{})
     end
 
     test "names an element by the listed role a web page's own role name is shown under, wherever a call names one" do

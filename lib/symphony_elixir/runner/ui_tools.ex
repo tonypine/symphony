@@ -55,7 +55,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   what it shows, with no default (`SymphonyElixir.Runner.UiPictureTarget`): `ui_look` takes a
   `target`, and an action given `look`, the same choice, answers the view it left too (`view`, a
   shallow `ui_look`, kept as evidence). Arguments no schema would explain (a picture with no target,
-  a `ui_find` or `ui_wait_for` that names no element) are refused in words, with a call that works.
+  a `ui_find` or `ui_wait_for` that names no element, a handle written as a number,
+  `SymphonyElixir.Runner.UiElementArguments`) are refused in words, with a call that works.
   A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
@@ -82,9 +83,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
+  alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
-  alias SymphonyElixir.UiDriver.{Capabilities, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
+  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, NearestNames}
+  alias SymphonyElixir.UiDriver.{PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
 
@@ -96,6 +99,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
   @locator_fields ~w(role name test_id text within)
+  # The pixels the longer side of a crop's picture should have, for a detail of a few px to be read in it, and
+  # the most pixels a px is drawn with for that.
+  @readable_crop_pixels 400
+  @most_crop_density 16
   @element_states ~w(enabled selected focused expanded checked visible)
   @wait_fields ~w(state absent timeout_ms)
   # The params a passed-through tool takes a target in, and the tools that act on the app, which
@@ -513,12 +520,19 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A tool that raises or exits (arguments of a shape it does not expect, a session gone) answers a
   # failed call with the pass as it was before it.
   defp run_guarded(name, arguments, state) do
-    run(name, arguments, state)
+    case with_elements_read(name, arguments) do
+      {:ok, arguments} -> run(name, arguments, state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   rescue
     exception -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.message(exception)}"}, state}
   catch
     :exit, reason -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.format_exit(reason)}"}, state}
   end
+
+  # An agent's call names its elements as it wrote them. Symphony's own calls name none.
+  defp with_elements_read(tool, arguments) when is_binary(tool), do: UiElementArguments.read(tool, arguments)
+  defp with_elements_read(_own_call, arguments), do: {:ok, arguments}
 
   @doc "The gaps the pass met so far, in the order it met them."
   @spec gaps(t()) :: [map()]
@@ -1272,7 +1286,26 @@ defmodule SymphonyElixir.Runner.UiTools do
          do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown}}, state}
   end
 
-  defp find_told(state, entry, locator), do: state |> act(entry, "find", locator, nil) |> with_nearest_names(entry, locator)
+  # Asked by role alone, which elements there are is the question, and that there are none is its answer:
+  # the same list as when there are some, empty. A name, a test id or a text says one is expected.
+  defp find_told(state, entry, locator) do
+    by_role_alone? = not Enum.any?(~w(name test_id text), &is_map_key(locator, &1))
+
+    case act(state, entry, "find", locator, nil) do
+      {{:error, "not_found", _detail}, _state} = not_found when by_role_alone? -> none_of_role(not_found, entry, locator)
+      answer -> found_by_part_of_name(answer, entry, locator)
+    end
+  end
+
+  # A handle that names no element is said as the adapter says it: nothing was searched.
+  defp none_of_role({_not_found, state} = answer, entry, %{"role" => role, "within" => handle}) do
+    case request(state, entry, "read", %{"handle" => handle}) do
+      {{:ok, %{"element" => element}}, state} -> {{:ok, %{"elements" => [], "none" => "No element of the role #{role}. #{NearestNames.describe_searched(handle, element)}"}}, state}
+      {_not_read, state} -> put_elem(answer, 1, state)
+    end
+  end
+
+  defp none_of_role({_not_found, state}, _entry, %{"role" => role}), do: {{:ok, %{"elements" => [], "none" => "No element of the role #{role} is on the screen."}}, state}
 
   # The app as it runs, in the place's launch settings, then the place: opened and proved by the code
   # every platform shares, over the adapter's own calls.
@@ -1397,20 +1430,52 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A name nothing matches, told with the names on the screen most like it. The screen is read again
-  # for it, and the answer stays as it was when that fails.
-  defp with_nearest_names({{:error, "not_found", detail}, state}, entry, locator) do
-    {tree, state} =
-      case Session.call(entry.session, "look", %{"target" => "window"}, @nearest_names_ms) do
-        {:ok, %{"tree" => tree, "picture" => picture}} -> {tree, discard_picture(state, picture)}
-        _not_read -> {nil, state}
-      end
+  # A name nothing matches, told with the names most like it where it was searched: on the screen, or in
+  # the element it was asked `within`. That is read again for it, and the answer stays as it was when
+  # that fails.
+  defp with_nearest_names({{:error, "not_found", _detail}, state} = not_found, entry, locator) do
+    locator = locator |> Map.take(@locator_fields) |> Protocol.with_listed_roles()
+    {tree, state} = searched_tree(state, entry, locator)
+    told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+  end
 
-    said = NearestNames.describe(Map.take(locator, @locator_fields), tree, Places.declared(entry.product))
+  # A name no element has whole, and one element's name holds or writes in another case, is that element's:
+  # it is found by its whole name, which `matched_names` then says. Several such names are told at once, for
+  # the caller to choose from.
+  defp found_by_part_of_name({{:error, "not_found", _detail}, state} = not_found, entry, locator) do
+    locator = locator |> Map.take(@locator_fields) |> Protocol.with_listed_roles()
+    {tree, state} = searched_tree(state, entry, locator)
+    not_found = put_elem(not_found, 1, state)
+
+    case tree && NearestNames.names_with(locator, tree) do
+      [name] ->
+        case request(state, entry, "find", %{locator | "name" => name}) do
+          {{:ok, found}, state} -> {{:ok, Map.put(found, "matched_names", %{locator["name"] => name})}, state}
+          {_not_found, state} -> told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+        end
+
+      [_one, _other | _more] = names ->
+        {{:error, "not_found", NearestNames.describe_several(locator["name"], names)}, state}
+
+      _none_or_not_read ->
+        told_with_nearest(not_found, entry, locator, tree)
+    end
+  end
+
+  defp found_by_part_of_name(answer, _entry, _locator), do: answer
+
+  defp told_with_nearest({{:error, "not_found", detail}, state}, entry, locator, tree) do
+    said = NearestNames.describe(locator, tree, Places.declared(entry.product))
     {{:error, "not_found", String.trim("#{String.trim_trailing(detail, ".")}. #{said}")}, state}
   end
 
-  defp with_nearest_names(answer, _entry, _locator), do: answer
+  # The elements a find of `locator` searched, as a look has them; nil when they can't be read.
+  defp searched_tree(state, entry, locator) do
+    case Session.call(entry.session, "look", locator |> Map.take(["within"]) |> Map.put("target", "window"), @nearest_names_ms) do
+      {:ok, %{"tree" => tree, "picture" => picture}} -> {tree, discard_picture(state, picture)}
+      _not_read -> {nil, state}
+    end
+  end
 
   # A look taken only for its tree, or to compare the window, is no evidence.
   defp discard_picture(state, picture) do
@@ -1476,7 +1541,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp wait_for_element(arguments, state) do
     timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
-    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
+    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms, left: []}
 
     on_current(state, "ui_wait_for", [], fn entry, state ->
       wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
@@ -1484,10 +1549,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp act(state, entry, method, arguments, picture) do
-    with {:ok, params, state} <- located_targets(state, entry, arguments),
+    with {:ok, params, matched, state} <- located_targets(state, entry, arguments),
          state = altered_by(state, entry, method, arguments),
          acted = state |> request(entry, method, params) |> keep_report(entry),
          {{:ok, result}, state} <- after_action(acted, entry, method, arguments) do
+      result = if matched == %{}, do: result, else: Map.put(result, "matched_names", matched)
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
@@ -1524,31 +1590,28 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
-  # invalid_params with how many matched; none answers find's not_found.
+  # invalid_params with how many matched; none answers find's not_found. With them, the whole names of
+  # those named by a part (`found_by_part_of_name/3`).
   defp located_targets(state, entry, arguments) do
-    Enum.reduce_while(@target_params, {:ok, arguments, state}, &locate_param(&1, &2, entry))
+    Enum.reduce_while(@target_params, {:ok, arguments, %{}, state}, &locate_param(&1, &2, entry))
   end
 
-  defp locate_param(param, {:ok, params, state}, entry) do
+  defp locate_param(param, {:ok, params, matched, state}, entry) do
     with %{} = target when not is_map_key(target, "handle") and not is_map_key(target, "point") <- params[param],
-         {:ok, handle, state} <- located_target(state, entry, Map.take(target, @locator_fields)) do
-      {:cont, {:ok, Map.put(params, param, %{"handle" => handle}), state}}
+         {:ok, handle, named, state} <- located_target(state, entry, Map.take(target, @locator_fields)) do
+      {:cont, {:ok, Map.put(params, param, %{"handle" => handle}), Map.merge(matched, named), state}}
     else
       {:answer, _body, _state} = answered -> {:halt, answered}
-      _handle_or_point -> {:cont, {:ok, params, state}}
+      _handle_or_point -> {:cont, {:ok, params, matched, state}}
     end
   end
 
-  defp located_target(state, _entry, locator) when map_size(locator) == 0,
-    do: {:answer, {:error, "invalid_params", "a target is {handle}, {point} or a locator: role, name, test_id, text, within"}, state}
-
   defp located_target(state, entry, locator) do
-    case request(state, entry, "find", locator) do
+    case state |> request(entry, "find", locator) |> found_by_part_of_name(entry, locator) do
       {{:ok, %{"elements" => elements} = found}, state} ->
-        the_one(elements, found["more"] == true, locator, state)
+        with {:ok, handle, state} <- the_one(elements, found["more"] == true, locator, state), do: {:ok, handle, Map.get(found, "matched_names", %{}), state}
 
-      failed ->
-        {failed, state} = with_nearest_names(failed, entry, locator)
+      {failed, state} ->
         {:answer, failed, state}
     end
   end
@@ -2200,11 +2263,46 @@ defmodule SymphonyElixir.Runner.UiTools do
         with {:ok, catalog_product} <- find_product(state, catalog.product || product.name),
              :ok <- same_host(state, product, catalog_product),
              {:ok, entry, params, state} <- catalog_session(state, owner, catalog_product, catalog, params) do
-          on_session(state, entry, tool, [], &catalog_request(&1, &2, method, params))
+          on_session(state, entry, tool, [], &ask_catalog(&1, &2, method, params))
         else
           {:error, code, detail} -> {{:error, code, detail}, state}
           {:halt, body, state} -> {body, state}
         end
+    end
+  end
+
+  # A catalog's answer. An entry it does not have by the name asked, and lists under the same name written
+  # another way (`CatalogEntries`), is drawn by the listed one, which its answer then says.
+  defp ask_catalog(entry, state, "catalog_draw", params) do
+    with {{:ok, %{"drawn" => drawn}}, state} <- catalog_request(entry, state, "catalog_draw", params) do
+      {drawn, state} = redraw_by_listed_names(state, entry, params, drawn)
+      {{:ok, %{"drawn" => drawn}}, state}
+    end
+  end
+
+  defp ask_catalog(entry, state, method, params), do: catalog_request(entry, state, method, params)
+
+  defp redraw_by_listed_names(state, entry, %{"entries" => asked} = params, drawn) do
+    unknown = for {names, {%{"error" => %{"code" => "not_found"}}, position}} <- Enum.zip(asked, Enum.with_index(drawn)), do: {position, names}
+    listed = if unknown == [], do: [], else: listed_entries(state, entry, Map.take(params, ["target"]))
+    renamed = for {position, names} <- unknown, named = Map.merge(names, CatalogEntries.listed_names(listed, names)), named != names, do: {position, named}
+
+    with [_ | _] <- renamed,
+         {{:ok, %{"drawn" => drawn_again}}, state} <- catalog_request(entry, state, "catalog_draw", %{params | "entries" => Enum.map(renamed, &elem(&1, 1))}) do
+      answers = Enum.zip_with(renamed, drawn_again, fn {position, named}, answer -> {position, named |> Map.take(~w(component state)) |> Map.merge(answer)} end)
+      {Enum.reduce(answers, drawn, fn {position, answer}, drawn -> List.replace_at(drawn, position, answer) end), state}
+    else
+      [] -> {drawn, state}
+      {_not_drawn, state} -> {drawn, state}
+    end
+  end
+
+  # What the catalog lists, none when it can't: a page that is no Storybook lists nothing, which is no gap of
+  # the call that asked for an entry by name.
+  defp listed_entries(state, entry, params) do
+    case Session.call(entry.session, "catalog_list", params, call_timeout_ms(state, entry, "catalog_list")) do
+      {:ok, %{"entries" => entries}} -> entries
+      {:error, _not_listed} -> []
     end
   end
 
@@ -2316,15 +2414,32 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
 
   defp open_entry_at_size(state, entry, {catalog, entry_params, size}) do
-    opened =
-      if is_binary(catalog.url_template) and String.contains?(catalog.url_template, "{appearance}"),
-        do: open_catalog_entry_at(state, entry, entry_params, entry_params["appearance"]),
-        else: state |> left_catalog_entry(entry.product) |> request(entry, "open", entry_params)
-
-    case opened do
+    case open_by_listed_names(state, entry, catalog, entry_params) do
       {{:ok, opened}, state} -> state |> now_in(entry.product, entry_params["appearance"]) |> open_at(entry, opened, size)
       failed -> failed
     end
+  end
+
+  # An entry the catalog does not have by the name asked, and lists under the same name written another way
+  # (`CatalogEntries`), is opened by the listed one, which the answer then says.
+  defp open_by_listed_names(state, entry, catalog, params) do
+    asked = Map.take(params, ~w(component state))
+
+    with {{:error, "not_found", _detail}, state} = not_found <- open_entry_named(state, entry, catalog, params),
+         listed = listed_entries(state, entry, %{}),
+         {_not_found, names} when names != asked <- {not_found, CatalogEntries.listed_names(listed, params)},
+         {{:ok, opened}, state} <- open_entry_named(state, entry, catalog, Map.merge(params, names)) do
+      {{:ok, Map.merge(opened, names)}, state}
+    else
+      {not_found, ^asked} -> not_found
+      answer -> answer
+    end
+  end
+
+  defp open_entry_named(state, entry, catalog, params) do
+    if is_binary(catalog.url_template) and String.contains?(catalog.url_template, "{appearance}"),
+      do: open_catalog_entry_at(state, entry, params, params["appearance"]),
+      else: state |> left_catalog_entry(entry.product) |> request(entry, "open", params)
   end
 
   defp open_catalog_product(state, primary, catalog_name, catalog, opened) do
@@ -2400,8 +2515,15 @@ defmodule SymphonyElixir.Runner.UiTools do
     arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
-  # A look whose answer goes to an agent, with its picture: it alone asks for a preview.
-  defp shown_look_params(arguments), do: arguments |> look_params() |> Map.put("preview", true)
+  # A look whose answer goes to an agent, with its picture: it alone asks for a preview, and for a small
+  # crop drawn large enough to read.
+  defp shown_look_params(arguments), do: arguments |> look_params() |> Map.put("preview", true) |> Map.merge(crop_magnified(arguments))
+
+  # A whole number of pixels a px, so that what is measured on the picture is easily told in px.
+  defp crop_magnified(%{"target" => "crop", "crop" => %{"width" => width, "height" => height}}),
+    do: %{"least_pixel_density" => (@readable_crop_pixels / max(width, height)) |> ceil() |> min(@most_crop_density)}
+
+  defp crop_magnified(_arguments), do: %{}
 
   # A look with what is shown in its tree, kept as evidence.
   defp take_look(state, entry, params) do
@@ -2678,15 +2800,46 @@ defmodule SymphonyElixir.Runner.UiTools do
     if remaining <= 0 do
       expected = if condition.absent, do: "gone", else: condition.state
       waited_in_vain = {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
-      if condition.absent, do: waited_in_vain, else: with_names_after_wait(waited_in_vain, entry, condition.locator)
+      if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition.locator)
     else
       {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
 
       case wait_outcome(answer, condition) do
-        :again -> wait_again(state, entry, condition, deadline)
+        :again -> wait_again(state, entry, %{condition | left: []}, deadline)
+        :unmatched -> gone_unless_named(state, entry, condition, deadline)
         {:done, body} -> {body, state}
       end
     end
+  end
+
+  # Gone is that nothing shown can be the element asked for, as a find would take its name
+  # (`found_by_part_of_name/3`): "Loading" on the screen is no proof that "loading" is gone, nor is a screen
+  # that can't be read.
+  defp gone_unless_named(state, entry, condition, deadline) do
+    case names_left(state, entry, Protocol.with_listed_roles(condition.locator)) do
+      {[], state} -> {{:ok, %{}}, state}
+      {left, state} -> wait_again(state, entry, %{condition | left: left}, deadline)
+    end
+  end
+
+  defp names_left(state, entry, %{"name" => _name} = locator) do
+    case searched_tree(state, entry, locator) do
+      {nil, state} -> {:not_read, state}
+      {tree, state} -> {NearestNames.names_with(locator, tree), state}
+    end
+  end
+
+  defp names_left(state, _entry, _locator), do: {[], state}
+
+  defp with_names_left({{:error, "timeout", detail}, state}, condition) do
+    told =
+      case condition.left do
+        [] -> ""
+        :not_read -> ". Nothing has that name, and the screen could not be read for one like it"
+        names -> ". " <> NearestNames.describe_left(condition.locator["name"], names)
+      end
+
+    {{:error, "timeout", detail <> told}, state}
   end
 
   # An element that is there and never reached the state is no misnamed one.
@@ -2717,7 +2870,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: {:done, {:ok, %{}}}
+  defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: :unmatched
   defp wait_outcome({:error, code, _detail}, _condition) when code in ["not_found", "timeout"], do: :again
   defp wait_outcome(answer, _condition), do: {:done, answer}
 
@@ -2868,7 +3021,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "name" => %{
       "type" => "string",
       "description" =>
-        "The whole accessible name, case-sensitive: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control. Plain text (role text) is found by text."
+        "The accessible name: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control. Give it whole; when no element has it whole, words of it name the one element whose name holds them, and matched_names says that name ({{tool:ui_wait_for}} takes it whole only). Plain text (role text) is found by text."
     },
     "test_id" => %{"type" => "string", "description" => "The element's test id; the adapter knows which attribute holds it."},
     "text" => %{
@@ -2949,7 +3102,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_look",
         "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree holds what is shown, with the fields that say something, and is cut to a few levels unless full is true. " <>
-          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. " <>
+          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. A small crop comes magnified. " <>
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
@@ -2965,7 +3118,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name).",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). With a role alone, none is an answer: elements is empty.",
         @locator
       )
 
@@ -3010,7 +3163,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
+        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 

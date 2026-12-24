@@ -2186,7 +2186,9 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `ui_catalog_draw` when the product declares a `catalog`. An entry is opened (`ui_open` with its
 `component` and `state`) in the `window` and `appearance` the call names, and drawn at the `width` and
 `appearance` it names, a size by the name the app declares or in px: none has a default, and a call
-without one is refused with what there is to choose from. A catalog with `draw_args`, of an app with
+without one is refused with what there is to choose from. A component or a state may be written as the code
+names it (`PageBand`, `WithLead`): when one listed entry has that name but for case, spaces, dashes and
+underscores (`pageband`, `with-lead`), it is that entry, and the answer says the listed name. A catalog with `draw_args`, of an app with
 its own `ui.target.build`, is listed and drawn by that build's program, with no app started and no window
 opened. One whose `launch_args` hold `{request}` is a gallery that stays open: each entry is shown in the
 gallery that runs, which is an app of its own and can be open beside the product's. A tool the adapter does not offer answers
@@ -2196,6 +2198,8 @@ Every size, frame and distance the tools take or answer is in px, the unit the a
 Mac's point, a browser's CSS px, Android's dp), so a design's value is compared as it is. Density is
 apart: a picture keeps the screen's full resolution, its `frame` is in px, and `pixel_density` and
 `picture_size` say what the file holds (a 1440×900 window on a screen of density 2 is a 2880×1800 file).
+A crop too small to read is drawn magnified where the platform can (web): with enough pixels a px for its
+longer side to reach about 400 pixels, at most 16 a px, which `pixel_density` says.
 
 Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
 product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and
