@@ -105,6 +105,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @most_crop_density 16
   @element_states ~w(enabled selected focused expanded checked visible)
   @wait_fields ~w(state absent timeout_ms)
+  # The roles that say no kind of element: whoever asks for one sees the words and not what holds them.
+  @kindless_roles ~w(other text)
   # The params a passed-through tool takes a target in, and the tools that act on the app, which
   # answer the view they leave when asked (look: what its picture shows).
   @target_params ~w(target from to)
@@ -2834,10 +2836,29 @@ defmodule SymphonyElixir.Runner.UiTools do
       case wait_outcome(answer, condition) do
         :again -> wait_again(state, entry, %{condition | left: []}, deadline)
         :unmatched -> gone_unless_named(state, entry, condition, deadline)
+        :missing -> in_any_role(state, entry, condition, deadline)
         {:done, body} -> {body, state}
       end
     end
   end
+
+  # What is on the screen in the state asked for, under another role than a kindless one, is what the wait is
+  # for: it answers it and says its role. A role that says a kind (a heading, a dialog) is waited for,
+  # since the link that opens a page often has the name of the page's heading.
+  defp in_any_role(state, entry, %{locator: %{"role" => role} = locator} = condition, deadline) when role in @kindless_roles do
+    unkinded = Map.delete(locator, "role")
+
+    with true <- Enum.any?(~w(name test_id text), &is_map_key(unkinded, &1)),
+         timeout_ms = max(deadline - System.monotonic_time(:millisecond), 1),
+         {answer, state} = request(state, entry, "find", unkinded, min(timeout_ms, state.call_timeout_ms)),
+         {:done, {:ok, %{"element" => element}}} <- wait_outcome(answer, condition) do
+      {{:ok, %{"element" => element, "note" => "Its role is #{element["role"]}, not #{role}."}}, state}
+    else
+      _not_there -> wait_again(state, entry, %{condition | left: []}, deadline)
+    end
+  end
+
+  defp in_any_role(state, entry, condition, deadline), do: wait_again(state, entry, %{condition | left: []}, deadline)
 
   # Gone is that nothing shown can be the element asked for, as a find would take its name
   # (`found_by_part_of_name/3`): "Loading" on the screen is no proof that "loading" is gone, nor is a screen
@@ -2898,7 +2919,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: :unmatched
-  defp wait_outcome({:error, code, _detail}, _condition) when code in ["not_found", "timeout"], do: :again
+  defp wait_outcome({:error, "not_found", _detail}, _condition), do: :missing
+  defp wait_outcome({:error, "timeout", _detail}, _condition), do: :again
   defp wait_outcome(answer, _condition), do: {:done, answer}
 
   defp too_broad(condition) do

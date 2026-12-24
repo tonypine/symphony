@@ -211,6 +211,33 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "app_crashed"}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "save"})
   end
 
+  test "ui_wait_for answers what is there under another role than `other` or `text`, saying its role, and waits for a role that says a kind", context do
+    {_fake, state} = started(context)
+
+    for {arguments, test_id, note} <- [
+          {%{"role" => "other", "name" => "Drop files"}, "drop", "Its role is group, not other."},
+          {%{"role" => "text", "text" => "Save", "state" => "enabled"}, "save", "Its role is button, not text."}
+        ] do
+      {%{"element" => %{"test_id" => ^test_id}, "note" => ^note}, true, _state} = call!(state, "ui_wait_for", arguments)
+    end
+
+    # The role asked for is taken when it is there, and nothing is said of it.
+    {found, true, state} = call!(state, "ui_wait_for", %{"role" => "other", "name" => "Attach"})
+    refute Map.has_key?(found, "note")
+
+    for arguments <- [
+          %{"role" => "heading", "name" => "Save"},
+          # A web page's own role is a kind, though its elements are shown as `other`.
+          %{"role" => "radio", "name" => "Save"},
+          # Item 20 is in the tree but not visible.
+          %{"role" => "text", "name" => "Item 20"},
+          %{"role" => "text", "text" => "Not there yet"},
+          %{"role" => "text", "within" => "1:save"}
+        ] do
+      {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_wait_for", Map.put(arguments, "timeout_ms", 100))
+    end
+  end
+
   test "ui_wait_for counts a match still in the tree but hidden as gone", context do
     {_fake, state} = started(context)
 
