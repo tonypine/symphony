@@ -21,6 +21,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
+import { describeObstacle, inPageClickObstacle } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
@@ -60,6 +61,10 @@ const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
+// How long an element has to come out from behind what covers or hides it: a sheet that fades out, a panel
+// that slides in.
+const REACHABLE_WITHIN_MS = 1_000;
+const REACHABLE_POLL_MS = 200;
 // The height a catalog entry is laid out in when it is drawn with no window; its picture is as tall
 // as what it draws.
 const DRAWN_ENTRY_HEIGHT = 900;
@@ -341,6 +346,19 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   async function describe(node) {
     return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
+  }
+
+  // Refuses a click that nothing would come of, once the element had its time to be reached.
+  async function requireReachable(node, handle) {
+    const until = Date.now() + REACHABLE_WITHIN_MS;
+    let obstacle = await answered(node.evaluate(inPageClickObstacle, {}));
+    while (obstacle && Date.now() < until) {
+      await pause(REACHABLE_POLL_MS);
+      obstacle = await answered(node.evaluate(inPageClickObstacle, {}));
+    }
+    if (!obstacle) return;
+    const hit = (await answered(node.evaluateHandle(inPageClickObstacle, { covering: true }))).asElement();
+    throw new AdapterError("not_shown", describeObstacle(handle, obstacle.reason, hit ? await describe(hit) : null));
   }
 
   // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
@@ -678,6 +696,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async click({ target: clickTarget, button = "left", count = 1 }) {
       if (clickTarget.handle) {
         const node = await element(clickTarget.handle);
+        await requireReachable(node, clickTarget.handle);
         return actingOnPage(() => node.click({ button, clickCount: count }));
       }
       const { mouse } = running();
