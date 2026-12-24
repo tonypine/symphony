@@ -145,6 +145,23 @@ defmodule SymphonyElixir.Config.CacheTest do
       assert {:ok, %{"repositories" => [%{"key" => "r1"}]}} = Cache.get_symphony(symphony_path)
       assert %Cache.Entry{} = :persistent_term.get(key, nil)
     end
+
+    test "is served to no read when it is cached only after the clear", %{root: root} do
+      symphony_path = Path.join(root, "symphony.yml")
+      key = {Cache, :symphony, Path.expand(symphony_path)}
+
+      for drop <- [&Cache.clear/0, fn -> Cache.invalidate(symphony_path) end] do
+        File.write!(symphony_path, config(1))
+        assert {:ok, %{"repositories" => [%{"key" => "r1"}]}} = Cache.get_symphony(symphony_path)
+        entry = :persistent_term.get(key)
+
+        drop.()
+        :persistent_term.put(key, entry)
+        assert Cache.status() == []
+        File.write!(symphony_path, "tracker: [unterminated\n")
+        assert {:error, _reason} = Cache.get_symphony(symphony_path)
+      end
+    end
   end
 
   describe "a symphony.yml edit the schema rejects" do
