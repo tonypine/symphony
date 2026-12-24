@@ -1,8 +1,10 @@
 defmodule SymphonyElixir.UiDriver.NearestNames do
   @moduledoc """
-  What the QA tools say when nothing matches a name: the names on the screen most like it, and whether
-  the name is a place's (`SymphonyElixir.RepoManifest.Places`), which `ui_open` opens. It reads the
-  element tree an adapter's `look` answers, so every platform says the same.
+  What the QA tools say when nothing matches a name: the names on the screen most like it, else what
+  the screen has of the role asked for, and whether the name is a place's
+  (`SymphonyElixir.RepoManifest.Places`), which `ui_open` opens. It reads the element tree an
+  adapter's `look` answers, so every platform says the same. Only what the screen shows is told: an
+  element an adapter says is not visible (a web page's parts left out of its layout) is on no screen.
   """
 
   alias SymphonyElixir.RepoManifest.Places
@@ -16,6 +18,9 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   @least_contained_length 3
   # The most of an element's text an answer repeats; a whole one can be asked for as it is.
   @most_text_told 300
+  # The most elements of the role asked for an answer names, and the most of each one's name.
+  @most_of_role 8
+  @most_name_told 60
 
   @type element :: %{String.t() => term()}
 
@@ -40,9 +45,30 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   defp told(element, _locator), do: Map.take(element, ~w(role name test_id))
 
-  defp shortened(text), do: if(String.length(text) > @most_text_told, do: String.slice(text, 0, @most_text_told) <> "…", else: text)
+  defp shortened(text, most \\ @most_text_told), do: if(String.length(text) > most, do: String.slice(text, 0, most) <> "…", else: text)
 
-  defp elements(element), do: [element | Enum.flat_map(element["children"] || [], &elements/1)]
+  defp elements(element), do: Enum.filter(every_element(element), &shown?/1)
+
+  defp every_element(element), do: [element | Enum.flat_map(element["children"] || [], &every_element/1)]
+
+  # An adapter's element says its states; one that says none is taken as shown.
+  defp shown?(%{"states" => states}) when is_list(states), do: "visible" in states
+  defp shown?(_element), do: true
+
+  @doc "What the screen names of `locator`'s role, at most eight, in the screen's order: each one's name, else its text, shortened."
+  @spec of_role(Places.locator(), element()) :: [String.t()]
+  def of_role(%{"role" => role}, tree) when is_binary(role) do
+    tree
+    |> elements()
+    |> Enum.filter(&(&1["role"] == role))
+    |> Enum.map(&(&1["name"] || &1["text"]))
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.map(&shortened(&1, @most_name_told))
+    |> Enum.uniq()
+    |> Enum.take(@most_of_role)
+  end
+
+  def of_role(_locator, _tree), do: []
 
   defp likeness(element, asked) do
     for(wanted <- asked, field <- @named_fields, is_binary(element[field]), do: alike(wanted, plain(element[field]))) |> Enum.max(fn -> 0.0 end)
@@ -73,12 +99,19 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     on_screen =
       cond do
         tree == nil -> []
-        near == [] -> ["No name on the screen is like it."]
+        near == [] -> ["No name on the screen is like it." | told_of_role(locator, tree)]
         true -> ["Nearest on the screen: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
       end
 
     named = for name <- places_named(locator, places), do: "It names the place `#{name}`: open it with {{tool:ui_open}} #{Jason.encode!(call(places[name]))}."
     Enum.join(on_screen ++ named, " ")
+  end
+
+  defp told_of_role(locator, tree) do
+    case of_role(locator, tree) do
+      [] -> []
+      said -> ["The screen's #{locator["role"]} elements: #{Enum.map_join(said, ", ", &Jason.encode!/1)}."]
+    end
   end
 
   defp call(%{params: params} = place) when params == %{}, do: %{"place" => place.name}
