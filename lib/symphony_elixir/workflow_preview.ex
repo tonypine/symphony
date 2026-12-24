@@ -300,17 +300,19 @@ defmodule SymphonyElixir.WorkflowPreview do
     }
   end
 
-  # The sample ticket with every field a ticket may lack.
+  # The sample ticket with every field a ticket may lack, and no other: a template that names one real tickets
+  # do not have fails here as it would in a run.
+  @spec full_sample_issue() :: Issue.t()
   defp full_sample_issue do
-    linked = %{id: "issue_sample_0002", identifier: "ABC-100", title: "Exports", state: "Done", url: "https://linear.app/your-org/issue/ABC-100"}
+    linked = %{identifier: "ABC-100", title: "Exports", state: "Done"}
 
     %{
       sample_issue()
       | team: %{key: "ABC", name: "Your team"},
         project: %{id: "project_sample", name: "Exports", slug_id: "exports", url: "https://linear.app/your-org/project/exports"},
         assignee_id: "user_sample",
-        parent: Map.merge(linked, %{done: 1, total: 2, children: ["completed", "started"]}),
-        sub_issues: [linked],
+        parent: %{identifier: "ABC-100", title: "Exports", done: 1, total: 2, children: ["completed", "started"]},
+        sub_issues: [%{id: "issue_sample_0002", identifier: "ABC-101", state: "Done"}],
         linked_issues: [Map.put(linked, :relation, "related")],
         created_at: ~U[2026-01-05 09:00:00Z],
         updated_at: ~U[2026-01-05 09:00:00Z]
