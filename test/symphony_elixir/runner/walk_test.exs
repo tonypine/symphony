@@ -129,6 +129,34 @@ defmodule SymphonyElixir.Runner.WalkTest do
     %{root: root, origin: origin, workspace: Path.join(root, "workspace"), names: names, walker: walker, control: control, spec: spec}
   end
 
+  test "the agent of every step is told of the files attached to the ticket, where the runner put them", context do
+    sha256 = :sha256 |> :crypto.hash("<html>") |> Base.encode16(case: :lower)
+    attached = [%{"name" => "prototype", "about" => "The design to build.", "from" => "TP-9", "files" => [%{"path" => "index.html", "sha256" => sha256, "bytes" => 6}]}]
+    download = fn ^sha256, path -> File.write(path, "<html>") end
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        [_whole, folder] = Regex.run(~r/They are in `([^`]+)\/`/, prompt)
+        send(session.options[:test], {:read, File.read(Path.join(folder, "prototype/index.html"))})
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+        {:ok, %{}}
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+        {:ok, %{}}
+    end
+
+    options = context |> walk_options(script) |> Keyword.put(:ticket_file_download, download)
+    assert {:done, :handed_off} = Walk.run(Map.put(context.spec, "ticket_files", attached), options)
+    assert_received {:turn, "code", nil, prompt}
+    assert prompt =~ "- `prototype` (from TP-9): The design to build.\n  `prototype/index.html`"
+    assert_received {:read, {:ok, "<html>"}}
+    assert_received {:turn, "handoff", _resume_id, handoff_prompt}
+    assert handoff_prompt =~ "## Files attached to this ticket"
+  end
+
   test "a rework's code step is told what Code Review asked for, from the ticket's history the spec carries", context do
     issue_id = "issue-walk-review-#{System.unique_integer([:positive])}"
     on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue_id) end)
@@ -2264,7 +2292,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         proofs: [],
         token_limit: nil,
         run_profile: nil,
-        prompt_parts: %{intro: "You verify TP-1.", issue: "The ticket."},
+        prompt_parts: %{intro: "You verify TP-1.", issue: "The ticket.", design: "They are in `{{ticket_files_folder}}/`.", ticket_files: "Files: `{{ticket_files_folder}}/`."},
         design_checks: [],
         pages: ["home"]
       }
@@ -2294,6 +2322,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         case step do
           "plan" ->
+            send(test, {:planned, prompt})
             brief = %{step: 1, where: "Other", do: "Open it", expect: "It shows", screenshots: []}
             answer.("plan", %{needs_app: true, walk: [brief], screens: []})
 
@@ -2326,10 +2355,16 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       assert Walk.run(spec, options) == {:done, :handed_off}
 
+      # Each step is told the folder the ticket's files are in, which Symphony could not know.
+      ticket_files = Path.join(context.root, "ticket-files-issue-1")
+      assert_received {:planned, planned}
+      assert planned =~ "They are in `#{ticket_files}/`."
+
       # The walk's session finds the app there.
       assert_received {:walked, prompt, %{"showing" => showing}}
       assert "other" in Enum.map(showing, & &1["place"])
       assert prompt =~ "Symphony put it on the place your step starts from"
+      assert prompt =~ "Files: `#{ticket_files}/`."
       # On the check's fixture, in the setting the site declares for it.
       assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"
       assert_received {:app, fake}
@@ -2339,6 +2374,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       assert_received {:stepped_turn, prompt, options}
       assert prompt =~ "Give the verdict."
+      assert prompt =~ "Files: `#{ticket_files}/`."
       assert options[:sandbox] == :host_provided
 
       journal = ReportBuffer.journal(context.names.buffer)

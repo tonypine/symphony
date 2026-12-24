@@ -349,6 +349,21 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       }
     end
 
+    test "the files a person attached are listed with what they are for, at every junction of a groomed ticket", ctx do
+      files = [%{path: "index.html", artifact: "a1", bytes: 3}]
+      record!(ctx, "files.attached", %{name: "prototype", about: "The design to build.", files: files}, actor: {:person, "the Director"})
+      listed = [%{name: "prototype", about: "The design to build.", file_count: 1, bytes: 3, paths: ["index.html"]}]
+      assert Facts.build(ctx.record, "grooming", token_cap: 10).files == listed
+
+      {:ok, _plan} = TicketPlan.write(ctx.repo, ctx.issue_id, plan())
+      record!(ctx, "message.sent", %{text: "Build this.", files: ["prototype"]}, actor: {:person, "the Director"})
+      record!(ctx, "message.sent", %{text: "Soon."}, actor: {:person, "the Director"})
+      conversation = Facts.build(ctx.record, "message", token_cap: 10)
+      assert conversation.files == listed
+      assert [%{text: "Build this.", files: ["prototype"]}, %{text: "Soon.", files: []}] = Enum.filter(conversation.conversation, &(&1.kind == "message"))
+      assert Facts.build(ctx.record, "final_check", token_cap: 10).files == listed
+    end
+
     test "the document is what was asked and the layer vocabulary, with no run facts", ctx do
       {:ok, ask} = TicketPlan.record_ask(ctx.repo, ctx.issue_id, "Keep the filter after a reload.")
       note = record!(ctx, "note", %{text: "Only the list."}, actor: {:person, "Director"})

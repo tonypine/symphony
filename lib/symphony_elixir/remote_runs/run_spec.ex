@@ -15,6 +15,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
   stores. It carries the ticket's grants of protected paths (`path_unlocks`,
   `SymphonyElixir.PathUnlock.for_run/2`), so the run's agent may edit them as a run on this Mac does,
+  the files attached to it and to the tickets it is a part of (`ticket_files`,
+  `SymphonyElixir.TicketFiles.for_run/1`), which the runner fetches by their SHA-256,
   and the changed answers a run before it never took (`corrections`,
   `SymphonyElixir.RemoteRuns.Control.corrections/2`), which its agent's first turn opens with.
   A ticket's run whose last run is gone while its question waited goes on at the question's
@@ -50,6 +52,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   alias SymphonyElixir.Runner.AppServices
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketFiles
   alias SymphonyElixir.TicketServices
 
   @protocol 1
@@ -90,6 +93,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             resume: nil,
             saved_work: nil,
             path_unlocks: [],
+            ticket_files: [],
             corrections: [],
             qa: nil,
             ci_failure: nil,
@@ -145,6 +149,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           resume: resume() | nil,
           saved_work: map() | nil,
           path_unlocks: [PathUnlock.grant()],
+          ticket_files: [map()],
           corrections: [Control.answer()],
           qa: qa() | nil,
           ci_failure: map() | nil,
@@ -272,6 +277,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       resume: resume,
       path_unlocks: Keyword.get_lazy(opts, :path_unlocks, fn -> PathUnlock.for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, Keyword.fetch!(opts, :run_id)) end),
+      ticket_files: ticket_files(subject),
       corrections: corrections(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, resume),
       qa: Keyword.get(opts, :qa),
       ci_failure: Keyword.get(opts, :ci_failure),
@@ -401,6 +407,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   defp corrections({:pull_request, _pull_request}, _ticket, _kind, _resume), do: []
+
+  # A pull request's run has no ticket, and so no files.
+  defp ticket_files({:ticket, issue_id}), do: issue_id |> TicketFiles.for_run() |> TicketFiles.to_spec()
+  defp ticket_files({:pull_request, _pull_request}), do: []
 
   # The services attached to the ticket's runs (`SymphonyElixir.TicketServices`); a pull request's run has none.
   defp services({:ticket, issue_id}, manifest), do: TicketServices.for_run(issue_id, manifest)

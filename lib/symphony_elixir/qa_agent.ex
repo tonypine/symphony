@@ -15,7 +15,7 @@ defmodule SymphonyElixir.QaAgent do
   not running for the pass (self-heal then files the fix in the project's repo), or `covered_by`
   naming an open ticket that already tracks a missing QA tool (self-heal then holds the ticket on
   that one instead of filing a fix ticket). The HTML screens and images attached to the ticket and
-  its parent are named in the prompt (`SymphonyElixir.QaAgent.Design`), and a sub-ticket's parent
+  its parent, and every other file a person attached, are named in the prompt (`SymphonyElixir.TicketFiles`), and a sub-ticket's parent
   (its asks, plan and checks) is read from Symphony's record (`parent/1`).
   """
 
@@ -27,10 +27,9 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, PromptSafety, QaModeContract, ReviewAgent}
-  alias SymphonyElixir.QaAgent.Design
   alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms}
   alias SymphonyElixir.QaAgent.Verdict
-  alias SymphonyElixir.TicketJourney
+  alias SymphonyElixir.{TicketFiles, TicketJourney}
   alias SymphonyElixir.Walkthrough
 
   @token_keys [:uncached_input, :cached_input, :cache_creation_input, :output, :total]
@@ -87,8 +86,9 @@ defmodule SymphonyElixir.QaAgent do
             optional(:groomed) => true
           },
           optional(:proofs) => [Walkthrough.step()],
-          optional(:design_files) => [Design.file()],
-          optional(:unprovable) => unprovable()
+          optional(:unprovable) => unprovable(),
+          # Each part of the prompt by name, on a pass sent to a host (`SymphonyElixir.RemoteRuns.SteppedQa`).
+          optional(:prompt_parts) => %{atom() => String.t()}
         }
   @type run_result :: %{result: result(), tokens: map()}
 
@@ -275,7 +275,7 @@ defmodule SymphonyElixir.QaAgent do
   (the ticket with its decisions and parent, and the Conductor's instructions written for this pass,
   as the one session's prompt carries them), `:conductor` (those instructions alone, for the design
   check; a walk reads none), `:design` (the design
-  and the files Symphony downloaded), `:servers` (empty since the old QA host's forwarded ports went),
+  and the files attached to the ticket), `:ticket_files` (those files alone, for a walk and the review), `:servers` (empty since the old QA host's forwarded ports went),
   `:qa_mode` (what the runner gives the app, and the QA target), `:qa_mode_in_setting` (the same
   without the QA target, for a session Symphony launched in its step's setting, whose size is that
   setting's) and `:unprovable` (the steps no playbook of the pass can prove).
@@ -303,6 +303,11 @@ defmodule SymphonyElixir.QaAgent do
   defp prompt_part(:conductor, job, _parent), do: conductor_section(job)
 
   defp prompt_part(:design, job, parent), do: design_section(job, parent)
+
+  # The runner fills the folder's marker, which only it knows.
+  defp prompt_part(:ticket_files, job, _parent),
+    do: job.issue.id |> TicketFiles.for_run() |> TicketFiles.prompt_section(TicketFiles.marker()) || ""
+
   # The old QA host's forwarded ports were this part's only content; a host's servers need no words here.
   defp prompt_part(:servers, _job, _parent), do: ""
   defp prompt_part(:qa_mode, job, _parent), do: qa_mode_section(job)
@@ -1002,8 +1007,8 @@ defmodule SymphonyElixir.QaAgent do
   defp blank_or(text, _fallback), do: text
 
   # QA judges a UI by sight against the design (ADR 0003). The design usually sits on the plan
-  # parent, so the parent's documents are readable in this pass and its screens, kept on its record,
-  # were copied in before it started (`SymphonyElixir.QaAgent.Design`).
+  # parent, so the parent's documents are readable in this pass, and the runner put the files attached to
+  # both beside the clone before it started (`SymphonyElixir.Runner.TicketFiles`).
   defp design_section(job, parent) do
     owners = if is_map(parent), do: "this ticket's and the parent's", else: "this ticket's"
 
@@ -1013,7 +1018,7 @@ defmodule SymphonyElixir.QaAgent do
     1. The Screens documents and HTML screens: #{owners} documents with `{{tool:linear_get_document}}` (without
        arguments it lists them; the parent's are under `parentDocuments`), and the files below.
     2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout.
-    #{design_files_text(Map.get(job, :design_files, []))}
+    #{design_files_text(TicketFiles.for_run(job.issue.id))}
     """
   end
 
@@ -1049,19 +1054,19 @@ defmodule SymphonyElixir.QaAgent do
 
   defp qa_jobs_section, do: @qa_jobs
 
-  defp design_files_text([_file | _rest] = files) do
-    lines = Enum.map_join(files, "\n", &"- `#{&1.path}` (attached to #{&1.issue})")
-
-    """
-
-    Design files Symphony downloaded for this pass (HTML screens open offline in a browser; images on
-    this ticket itself may be an earlier run's screenshots, not the design):
-    #{lines}
-    """
+  # The runner fills the folder's marker, which only it knows.
+  defp design_files_text([]) do
+    "\nNo files are attached to this ticket or its parent: use the documents and the design docs above.\n"
   end
 
-  defp design_files_text(_files) do
-    "\nNo HTML screens or image files are attached to this ticket or its parent: use the documents and the design docs above.\n"
+  defp design_files_text(attachments) do
+    """
+
+    #{TicketFiles.prompt_section(attachments, TicketFiles.marker())}
+
+    An attached prototype or HTML screen opens offline in a browser. When one says it is the design, judge by it. An
+    image from Linear may be an earlier run's screenshot, not the design.
+    """
   end
 
   @doc "Parses the QA agent's answer."

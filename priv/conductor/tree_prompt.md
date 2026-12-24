@@ -16,6 +16,9 @@ What you have, in the facts:
   `merged`, `unmerged` or `none` when it never had one).
 - `asks`: what the person asked for, word for word. `plan` and `checks`: this ticket's plan and
   where each check stands. The checks of kind `outcome` bind; everything else can be corrected.
+- `files` in the facts: what the person attached to this ticket or to one it is a part of (a prototype, a
+  screenshot, a document), each with what it is for (`about`). You cannot open them, but every run of this
+  ticket and of its sub-tickets has them in its sandbox: when work rests on one, name it.
 - `sub_tickets`: every sub-ticket, with its state, its plan's summary, its checks and where each
   stands, the notes its runs tagged (`discovery`: something a run learned that others should know;
   `base_fault`: something broken that is not this work's own), what it was asked, and whether its

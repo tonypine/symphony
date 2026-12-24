@@ -683,25 +683,28 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "What the person asked for:\n(none recorded)\nPlan:\n(none)\nChecks:\n(none)"
     end
 
-    test "names the downloaded design files and the design docs, or says none are attached" do
+    test "names the files attached to the ticket and the design docs, or says none are attached" do
       parent = %{identifier: "TP-243", title: "Parent", asks: [], plan: nil, checks: []}
-      screens = %{issue: "TP-243", title: "screens.html", path: "/tmp/symphony-qa-x/design/TP-243-screens.html"}
-      prompt = QaAgent.prompt(job(%{design_files: [screens]}), parent)
+      ticket = issue(%{id: "issue-qa-files-#{System.unique_integer([:positive])}"})
+      files = [%{path: "index.html", artifact: "a1", bytes: 3}]
+      {:ok, _event} = SymphonyElixir.TicketEvents.record("default", ticket.id, "files.attached", %{name: "prototype", about: "The design to build.", files: files}, actor: {:person, "the Director"})
+      prompt = QaAgent.prompt(job(%{issue: ticket}), parent)
 
       assert prompt =~ "Design (judge every screen and UI change against it, in this order):"
       assert prompt =~ "this ticket's and the parent's documents with `{{tool:linear_get_document}}`"
       assert prompt =~ "the parent's are under `parentDocuments`"
       assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout."
-      assert prompt =~ "- `/tmp/symphony-qa-x/design/TP-243-screens.html` (attached to TP-243)"
-      refute prompt =~ "No HTML screens or image files are attached"
+      assert prompt =~ "They are in `{{ticket_files_folder}}/`"
+      assert prompt =~ "- `prototype`: The design to build.\n  `prototype/index.html`"
+      refute prompt =~ "No files are attached"
 
       prompt = QaAgent.prompt(job(), nil)
       assert prompt =~ "1. The Screens documents and HTML screens: this ticket's documents"
-      assert prompt =~ "No HTML screens or image files are attached to this ticket or its parent"
+      assert prompt =~ "No files are attached to this ticket or its parent"
       assert prompt =~ "`docs/design/design-system.md`"
 
       epic = QaAgent.prompt(job(%{epic_review: true, base_ref: "origin/main"}), nil)
-      assert epic =~ "No HTML screens or image files are attached to this ticket or its parent"
+      assert epic =~ "No files are attached to this ticket or its parent"
     end
 
     test "lists QA's three jobs in order, with a Design check per UI deliverable at the QA target" do

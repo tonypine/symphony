@@ -24,7 +24,17 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   alias SymphonyElixir.QaAgent.Verdict
 
   # Every part of the QA prompt a step reads (`QaAgent.prompt_parts/3`).
-  @prompt_parts [:intro, :issue, :conductor, :design, :servers, :qa_mode, :qa_mode_in_setting, :unprovable]
+  @prompt_parts [
+    :intro,
+    :issue,
+    :conductor,
+    :design,
+    :ticket_files,
+    :servers,
+    :qa_mode,
+    :qa_mode_in_setting,
+    :unprovable
+  ]
 
   @typedoc "What the runner walks: the job, the step list and the parent, as `Steps.run/6` takes them."
   @type pass :: %{job: QaAgent.job(), steps: [Step.t()], parent: map() | nil}

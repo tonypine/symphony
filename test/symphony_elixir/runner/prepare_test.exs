@@ -42,6 +42,30 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     %{root: root, origin: origin, seed: seed, spec: spec, base_commit: base_commit, server: server, workspace: Path.join(root, "workspace")}
   end
 
+  test "the files attached to the ticket are put beside the clone as a setup step, and one that never arrives fails the run",
+       %{root: root, spec: spec, workspace: workspace, server: server} do
+    sha256 = :sha256 |> :crypto.hash("<html>") |> Base.encode16(case: :lower)
+    attached = [%{"name" => "prototype", "files" => [%{"path" => "index.html", "sha256" => sha256, "bytes" => 6}]}]
+    spec = Map.merge(spec, %{"ticket" => %{"issue_id" => "issue-1"}, "ticket_files" => attached})
+    runner = recording_runner(start_recording())
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
+
+    assert Prepare.run(spec, options ++ [ticket_file_download: fn ^sha256, path -> File.write(path, "<html>") end]) == :ok
+    placed = Path.join([root, "ticket-files-issue-1", "prototype", "index.html"])
+    assert File.read!(placed) == "<html>"
+    assert git!(workspace, ["status", "--porcelain"]) == ""
+    steps = for %{"type" => "run.setup_step", "payload" => payload} <- ReportBuffer.journal(server), do: {payload["step"], payload["state"]}
+    assert {"Fetch the attached files", "done"} in steps
+
+    # The ticket's next run in this sandbox, with no file any more.
+    assert Prepare.run(Map.delete(spec, "ticket_files"), options) == :ok
+    refute File.exists?(placed)
+
+    other = put_in(spec, ["ticket_files", Access.at(0), "files", Access.at(0), "sha256"], String.duplicate("0", 64))
+    assert {:error, "ticket_files", why} = Prepare.run(other, options ++ [ticket_file_download: fn _sha256, _path -> {:error, {:status, 404}} end])
+    assert why == "The files attached to the ticket could not be put in place: prototype/index.html could not be fetched: {:status, 404}"
+  end
+
   test "a kept clone takes in the branch as it moved on its origin: a merge when apart, nothing on a conflict",
        %{root: root, spec: spec, workspace: workspace, origin: origin, server: server} do
     options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]

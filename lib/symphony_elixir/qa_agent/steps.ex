@@ -1936,7 +1936,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp context_for(state, %Step{id: @review}) do
     [
-      state.services.prompt_parts(state.job, parent(state), [:issue, :unprovable]),
+      state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
       around_text(@around_texts, :review_answer, path: answer_path(state, %Step{id: @review}))
@@ -1993,7 +1993,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp surface_lines(state, brief) do
     [
       if(command_line?(state, brief), do: command_line_rules(state), else: Enum.join([app_line(state), driven_text(state)], "\n\n")),
-      state.services.prompt_parts(state.job, nil, [:servers, qa_mode_part(state)])
+      state.services.prompt_parts(state.job, nil, [:ticket_files, :servers, qa_mode_part(state)])
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
