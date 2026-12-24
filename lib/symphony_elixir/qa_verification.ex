@@ -112,6 +112,7 @@ defmodule SymphonyElixir.QaVerification do
     Walkthrough
   }
 
+  alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
@@ -473,6 +474,7 @@ defmodule SymphonyElixir.QaVerification do
     passes = Enum.flat_map(playbooks, &Map.get(&1, :passes, []))
     placed? = not Selection.unplaced?(playbooks)
     not_covered = if placed?, do: not_covered(issue, passes), else: []
+    opts = Keyword.put(opts, :pull_request, read_pull_request(issue, opts))
 
     case passes do
       [_first, _second | _rest] ->
@@ -483,6 +485,21 @@ defmodule SymphonyElixir.QaVerification do
         job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed_if(placed?, List.first(one_or_none)) |> with_earlier_passes(List.first(one_or_none))
         pass = issue |> host_pass(job, playbooks, QaPreCheck.report_checks(proofs), opts) |> Map.put(:not_covered, not_covered)
         QaPass.dispatch(issue, job, pass, opts)
+    end
+  end
+
+  # The pull request's title and description, read once for every pass, which its prompts carry
+  # (`QaAgent.prompt_parts/3`'s `:issue`). A pass goes on without them: its agent has the tool that reads them.
+  defp read_pull_request(issue, opts) do
+    gh_runner = Keyword.get(opts, :gh_runner) || Application.get_env(:symphony_elixir, :qa_pull_request_gh_runner)
+
+    case PullRequest.fetch_description(Keyword.fetch!(opts, :pr_url), gh_runner: gh_runner) do
+      {:ok, pull_request} ->
+        Map.take(pull_request, [:title, :body])
+
+      {:error, reason} ->
+        Logger.warning("QA of issue_id=#{issue.id} issue_identifier=#{issue.identifier} starts without its pull request's description, which GitHub did not give: #{inspect(reason)}")
+        nil
     end
   end
 
@@ -1294,6 +1311,7 @@ defmodule SymphonyElixir.QaVerification do
       repo_key: repo_key(issue, opts),
       run_id: qa_run_id(issue, opts, head),
       pr_url: Keyword.get(opts, :pr_url),
+      pull_request: Keyword.get(opts, :pull_request),
       playbooks: playbooks,
       token_limit: settings.execution.max_tokens_per_issue,
       run_profile: Keyword.get(opts, :run_profile),

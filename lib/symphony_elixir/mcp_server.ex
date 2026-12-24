@@ -49,7 +49,8 @@ defmodule SymphonyElixir.McpServer do
           tcp_host: String.t() | nil,
           tcp_port: pos_integer() | nil,
           token: String.t(),
-          shim_path: Path.t()
+          shim_path: Path.t(),
+          tool_names: [String.t()]
         }
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -149,7 +150,9 @@ defmodule SymphonyElixir.McpServer do
           tcp_host: Map.get(endpoint, :tcp_host),
           tcp_port: Map.get(endpoint, :tcp_port),
           token: session_token,
-          shim_path: shim_path(opts)
+          shim_path: shim_path(opts),
+          # What the session's `tools/list` answers, by source name.
+          tool_names: context |> tool_specs_for_context() |> Enum.map(& &1["name"])
         }
 
         {:reply, {:ok, reply},

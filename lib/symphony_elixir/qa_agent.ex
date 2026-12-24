@@ -72,6 +72,8 @@ defmodule SymphonyElixir.QaAgent do
           optional(:worker_host) => String.t() | nil,
           optional(:run_id) => String.t() | nil,
           optional(:pr_url) => String.t() | nil,
+          # What the pull request says of itself; nil when GitHub could not be read.
+          optional(:pull_request) => %{title: String.t() | nil, body: String.t() | nil} | nil,
           optional(:token_limit) => pos_integer() | nil,
           optional(:run_profile) => SymphonyElixir.Config.Runs.Run.t(),
           optional(:epic_review) => boolean(),
@@ -219,7 +221,7 @@ defmodule SymphonyElixir.QaAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title || "")}
     #{issue_text(issue)}#{conductor_section(job)}
-    #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}
+    #{decisions_rule(issue, job)}#{parent_section(parent)}#{pull_request_section(job)}#{design_section(job, parent)}#{epic_section(job)}
     #{qa_jobs_section()}#{scope_section(job)}#{qa_mode_section(job)}#{earlier_passes_section(job)}
     Playbooks to follow:
 
@@ -276,7 +278,7 @@ defmodule SymphonyElixir.QaAgent do
   @doc """
   The parts of `prompt/2` an agent step of a stepped pass reads (`SymphonyElixir.QaAgent.Steps`),
   as `parts` names them: `:intro` (the pass, the worktree and what the agent may not do), `:issue`
-  (the ticket with its decisions and parent, and the Conductor's instructions written for this pass,
+  (the ticket with its decisions and parent, the pull request's title and description, and the Conductor's instructions written for this pass,
   as the one session's prompt carries them), `:conductor` (those instructions alone, for the design
   check; a walk reads none), `:design` (the design
   and the files attached to the ticket), `:ticket_files` (those files alone, for a walk and the review), `:servers` (empty since the old QA host's forwarded ports went),
@@ -300,7 +302,7 @@ defmodule SymphonyElixir.QaAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title || "")}
     #{issue_text(issue)}#{conductor_section(job)}
-    #{decisions_rule(issue, job)}#{parent_section(parent)}
+    #{decisions_rule(issue, job)}#{parent_section(parent)}#{pull_request_section(job)}
     """
   end
 
@@ -539,8 +541,25 @@ defmodule SymphonyElixir.QaAgent do
     """
   end
 
-  defp pull_request_line(%{pr_url: pr_url}) when is_binary(pr_url), do: " The PR is #{pr_url}."
+  defp pull_request_line(%{pr_url: pr_url}) when is_binary(pr_url),
+    do: " The PR is #{pr_url}. Where its title and description are not given below, `{{tool:github_get_pull_request}}` reads them."
+
   defp pull_request_line(_job), do: ""
+
+  # What the run that made the change says of it, for the sessions that decide what to check and what the
+  # pass found: the plan and the review. A walk gets its brief, and reads this with a tool if it needs it.
+  defp pull_request_section(%{pull_request: %{title: title, body: body}}) do
+    """
+
+    The PR's title and description, as the run that made the change wrote them. They say what it meant to
+    do, what it added beyond the plan among it: where to look, never proof that it works.
+    Title: #{PromptSafety.github_pr_title(title || "")}
+    Description:
+    #{if String.trim(body || "") == "", do: "(empty)", else: PromptSafety.github_pr_body(body)}
+    """
+  end
+
+  defp pull_request_section(_job), do: ""
 
   # QA tests behaviour, not the code: CI already ran the full suite (QA starts only on green CI),
   # and re-running it in the sandbox takes many times longer and loads the shared host. A run with

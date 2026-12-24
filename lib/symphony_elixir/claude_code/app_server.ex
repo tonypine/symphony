@@ -829,7 +829,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
          # SKILL.md bodies are markdown, not JSON, so they bypass the JSON encoder and are written
          # verbatim alongside the encoded settings files.
          runtime_files =
-           encoded_json_files ++ AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir) ++ SharedSkills.claude_plugin_files(plugin_dir),
+           encoded_json_files ++ AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir, mcp_session.tool_names) ++ SharedSkills.claude_plugin_files(plugin_dir),
          :ok <- write_runtime_files(settings_dir, runtime_files, worker_host) do
       {:ok, %{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir}}
     end

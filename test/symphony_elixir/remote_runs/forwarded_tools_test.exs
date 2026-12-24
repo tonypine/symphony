@@ -291,6 +291,15 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert %{"key" => ^repo_key} = output(result)
   end
 
+  # The repository's clone names its GitHub repository by its origin.
+  defp origin_at_acme_app! do
+    repo = Path.join(System.tmp_dir!(), "forwarded-tools-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(repo) end)
+    {_output, 0} = System.cmd("git", ["init", "-q", repo])
+    {_output, 0} = System.cmd("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/app.git"])
+    write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: repo)
+  end
+
   test "a GitHub read targets the run's branch, and a push, fetch or sync is not forwarded" do
     test_pid = self()
 
@@ -299,12 +308,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       {:ok, Jason.encode!(%{"number" => 7, "state" => "OPEN", "url" => "https://github.com/acme/app/pull/7"})}
     end
 
-    # The repository's clone names its GitHub repository by its origin.
-    repo = Path.join(System.tmp_dir!(), "forwarded-tools-#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf(repo) end)
-    {_output, 0} = System.cmd("git", ["init", "-q", repo])
-    {_output, 0} = System.cmd("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/app.git"])
-    write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: repo)
+    origin_at_acme_app!()
 
     assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "github_get_pull_request", %{}, gh_runner: gh_runner)
     assert_received {:gh, ["pr", "view", "auto/SY-1", "--repo", "acme/app" | _rest]}
@@ -328,6 +332,24 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     refute_received {:gh, _args}
     assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-qa", "ticket_repo", %{})
     assert %{"key" => ^repo_key} = output(result)
+  end
+
+  test "a QA pass reads the pull request it judges, though its own branch has none" do
+    test_pid = self()
+    pr_url = "https://github.com/acme/app/pull/24"
+    spec = RunStore.get_run_spec("run-1")
+    qa = %{head: "abc", pr_url: pr_url, pr_branch: "auto/SY-1", playbooks: ["web"]}
+    :ok = RunStore.put_run_spec("run-qa", Map.merge(spec, %{run_id: "run-qa", kind: "qa", repo: %{spec.repo | branch: "qa/SY-1"}, qa: qa}))
+    origin_at_acme_app!()
+
+    gh_runner = fn args, _opts ->
+      send(test_pid, {:gh, args})
+      {:ok, Jason.encode!(%{"number" => 24, "state" => "OPEN", "url" => pr_url, "title" => "SY-1: A page", "body" => "Adds a filter too."})}
+    end
+
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-qa", "github_get_pull_request", %{}, gh_runner: gh_runner)
+    assert %{"title" => "SY-1: A page", "body" => "Adds a filter too."} = output(result)
+    assert_received {:gh, ["pr", "view", ^pr_url, "--repo", "acme/app" | _rest]}
   end
 
   test "a pull request of a run whose branch Symphony has no clone of is refused, and nothing is opened" do

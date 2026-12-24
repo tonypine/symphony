@@ -37,6 +37,13 @@ defmodule SymphonyElixir.MixProject do
           ],
           # The Runs tab's read, with the orchestrator's own snapshot and the job waits, is asked through the API.
           "lib/symphony_elixir/infrastructure/run_records.ex" => ["test/symphony_elixir_web/infrastructure_api_test.exs"],
+          # Whether a branch still owes a pull request is asked by the ticket ledger's tool, and a repository's CI by
+          # the tools of a session with no checkout.
+          "lib/symphony_elixir/agent_tools/github.ex" => [
+            "test/symphony_elixir/agent_tools/ticket_ledger_test.exs",
+            "test/symphony_elixir/agent_tools/ticket_repo_test.exs",
+            "test/symphony_elixir/dynamic_tool_test.exs"
+          ],
           # The stepped QA pass (walk/1, HostAgent) runs in the walk's tests, which reach it without naming it.
           "lib/symphony_elixir/runner/qa_steps.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
           # A host VM's steps and the Director's host actions read in the ticket's history from the host VM tests.
