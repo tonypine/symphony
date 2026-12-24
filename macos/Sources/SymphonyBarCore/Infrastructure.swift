@@ -283,6 +283,18 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var jobVM: InfrastructureJobVMSettings?
     /// Where a Mac's network fence for its job VMs stands, as its agent last said; nil for any other machine.
     public var jobVMFence: InfrastructureJobVMFence?
+    /// What a Mac makes its ticket VMs with; nil for any other machine, and from a Symphony older than it.
+    public var ticketVM: InfrastructureTicketVMSettings?
+    /// The VMs a Mac made for tickets and for GitHub jobs; nil while its agent is older than saying them.
+    public var macosVMs: [InfrastructureMacVM]?
+    /// What a Mac makes its VMs from; nil while its agent is older than saying it.
+    public var macosImage: InfrastructureMacImage?
+    /// A machine whose first VM was deleted: it is not made again.
+    public var firstVMDeleted: Bool
+    /// What Delete… on a host VM asks; nil when it can't be deleted now, or isn't a host VM.
+    public var delete: InfrastructureErasure?
+    /// Why the host VM can't be deleted now; nil when it can, or Delete… isn't offered.
+    public var deleteRefusal: String?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -294,7 +306,9 @@ public struct InfrastructureHost: Equatable, Identifiable {
         takesRuns: Bool = false, vmName: String? = nil,
         recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, replace: InfrastructureErasure? = nil,
         replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil,
-        jobVM: InfrastructureJobVMSettings? = nil, jobVMFence: InfrastructureJobVMFence? = nil
+        jobVM: InfrastructureJobVMSettings? = nil, jobVMFence: InfrastructureJobVMFence? = nil,
+        ticketVM: InfrastructureTicketVMSettings? = nil, macosVMs: [InfrastructureMacVM]? = nil, macosImage: InfrastructureMacImage? = nil,
+        firstVMDeleted: Bool = false, delete: InfrastructureErasure? = nil, deleteRefusal: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -332,6 +346,12 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.stepFailed = stepFailed
         self.jobVM = jobVM
         self.jobVMFence = jobVMFence
+        self.ticketVM = ticketVM
+        self.macosVMs = macosVMs
+        self.macosImage = macosImage
+        self.firstVMDeleted = firstVMDeleted
+        self.delete = delete
+        self.deleteRefusal = deleteRefusal
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -391,7 +411,9 @@ public struct InfrastructureHosts: Equatable {
                 replace: host.replace?.confirmation, replaceRefusal: host.replace?.refusal, isStopped: host.stoppedBy != nil,
                 newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) },
                 desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed,
-                jobVM: host.jobVm, jobVMFence: host.lastReport?.jobVmFence.flatMap { $0.state == .unknown ? nil : $0 }
+                jobVM: host.jobVm, jobVMFence: host.lastReport?.jobVmFence.flatMap { $0.state == .unknown ? nil : $0 },
+                ticketVM: host.ticketVm, macosVMs: host.macosVms?.compactMap(\.vm), macosImage: host.macosImage,
+                firstVMDeleted: host.firstVmDeletedAt != nil, delete: host.delete?.confirmation, deleteRefusal: host.delete?.refused
             )
         })
     }
@@ -488,6 +510,23 @@ public struct InfrastructureHosts: Equatable {
             let sites: [Site]?
             let recovery: Recovery?
             let desktop: Desktop?
+            let ticketVm: InfrastructureTicketVMSettings?
+            let macosVms: [InfrastructureMacVM.Payload]?
+            let macosImage: InfrastructureMacImage?
+            let firstVmDeletedAt: String?
+            let delete: Delete?
+        }
+
+        /// What Delete… asks, or why it is refused.
+        struct Delete: Decodable {
+            let title: String
+            let message: String
+            let digest: String
+            let refused: String?
+
+            var confirmation: InfrastructureErasure? {
+                refused == nil ? InfrastructureErasure(holds: "unknown", title: title, message: message, digest: digest) : nil
+            }
         }
 
         struct Desktop: Decodable {
@@ -606,7 +645,7 @@ public enum InfrastructureNewVMOffer: Equatable {
 
 /// What a Mac's job VM is made with (the engine's `job_vm`): its cores, its memory in MB, and how many GitHub jobs of one
 /// repository it runs at once.
-public struct InfrastructureJobVMSettings: Equatable, Decodable, Sendable {
+public struct InfrastructureJobVMSettings: Equatable, Decodable, Sendable, InfrastructureVMTemplate {
     public var cpu: Int
     public var memoryMb: Int
     public var slots: Int
@@ -622,17 +661,6 @@ public struct InfrastructureJobVMSettings: Equatable, Decodable, Sendable {
     /// What each setting may be: a job VM runs 4 jobs at once at most and needs 4 GB of memory at least.
     public static let slotsRange = 1...4
     public static let leastMemoryGB = 4
-    static let megabytesPerGigabyte = 1_024
-
-    /// The memory in the gigabytes its field shows.
-    public var memoryGB: Int { Int((Double(memoryMb) / Double(Self.megabytesPerGigabyte)).rounded()) }
-
-    /// The memory set to `gigabytes`. One set to a part of a gigabyte elsewhere stays as it is while its field says the same.
-    public func setting(memoryGB gigabytes: Int) -> InfrastructureJobVMSettings {
-        var settings = self
-        if gigabytes != memoryGB { settings.memoryMb = gigabytes * Self.megabytesPerGigabyte }
-        return settings
-    }
 
     /// The control API's name of each setting.
     static let names: [(name: String, value: KeyPath<InfrastructureJobVMSettings, Int>)] = [
@@ -868,6 +896,13 @@ public enum InfrastructureControl: Equatable {
     /// Changes what a Mac's job VM is made with (`PUT`), the settings in `changes` alone: how many jobs it runs at once
     /// holds at once, its cores and memory from the next one on.
     case changeJobVM(hostID: String, changes: [String: Int])
+    /// Changes what a Mac's ticket VMs are made with (`PUT`), the settings in `changes` alone: from the next one made on.
+    case changeTicketVM(hostID: String, changes: [String: Int])
+    /// Has a Mac delete the VM `name` it made for a ticket or for a repository's GitHub jobs (`DELETE`). `confirmed` is the
+    /// digest of what the person was shown.
+    case deleteMacVM(machineID: String, name: String, by: String, confirmed: String)
+    /// Has a machine delete a host VM with its disk (`DELETE`). `confirmed` is the digest of what the person was shown.
+    case deleteHost(hostID: String, by: String, confirmed: String)
     /// Adds a VM to a machine, which makes it: its name, its size and how much work it takes.
     case createVM(machineID: String, name: String, size: InfrastructureVMSettings, limits: InfrastructureWorkLimits)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
@@ -938,6 +973,9 @@ public enum InfrastructureControl: Equatable {
         case let .changeWorkLimits(id, _): Self.prefix + "hosts/\(id)/limits"
         case let .renameHost(id, _, _): Self.prefix + "hosts/\(id)/name"
         case let .changeJobVM(id, _): Self.prefix + "hosts/\(id)/job_vm"
+        case let .changeTicketVM(id, _): Self.prefix + "hosts/\(id)/ticket_vm"
+        case let .deleteMacVM(machineID, name, _, _): Self.prefix + "hosts/\(machineID)/macos_vms/\(name)"
+        case let .deleteHost(id, _, _): Self.prefix + "hosts/\(id)"
         case let .createVM(id, _, _, _): Self.prefix + "hosts/\(id)/vms"
         case .saveEnvironment: Self.prefix + "environments"
         case .setUpEnvironment: Self.prefix + "environments/setup"
@@ -982,7 +1020,7 @@ public enum InfrastructureControl: Equatable {
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .createVM(_, name, size, limits):
             return ["name": name, "size": InfrastructureControl.changeVMSettings(hostID: "", settings: size).body, "limits": limits.fields]
-        case let .changeWorkLimits(_, changes), let .changeJobVM(_, changes):
+        case let .changeWorkLimits(_, changes), let .changeJobVM(_, changes), let .changeTicketVM(_, changes):
             return changes
         case let .saveEnvironment(draft), let .checkEnvironment(draft):
             return draft.body
@@ -992,7 +1030,7 @@ public enum InfrastructureControl: Equatable {
             return ["by": by]
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
-        case let .replaceHost(_, by, confirmed):
+        case let .replaceHost(_, by, confirmed), let .deleteHost(_, by, confirmed), let .deleteMacVM(_, _, by, confirmed):
             return ["by": by, "confirmed": confirmed]
         case let .stopHost(_, by, confirmed):
             var body = ["by": by]
@@ -1041,10 +1079,11 @@ public enum InfrastructureControl: Equatable {
         }
     }
 
-    /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
+    /// The request's method: a settings change replaces them, a plan reads, a VM is deleted, every other one is a `POST`.
     public var method: String {
         switch self {
-        case .changeVMSettings, .changeWorkLimits, .changeJobVM, .renameHost: "PUT"
+        case .changeVMSettings, .changeWorkLimits, .changeJobVM, .changeTicketVM, .renameHost: "PUT"
+        case .deleteHost, .deleteMacVM: "DELETE"
         case .planDeploy, .planMove, .setUpEnvironment: "GET"
         default: "POST"
         }
@@ -1074,6 +1113,8 @@ public enum InfrastructureControl: Equatable {
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .changeWorkLimits: "Couldn't change what the host takes"
         case .changeJobVM: "Couldn't change the job VM"
+        case .changeTicketVM: "Couldn't change the ticket VMs"
+        case .deleteHost, .deleteMacVM: "Couldn't delete the VM"
         case .renameHost: "Couldn't rename the host"
         case .createVM: "Couldn't add the VM"
         case .saveEnvironment: "Couldn't save the environment"

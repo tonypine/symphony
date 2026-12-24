@@ -55,6 +55,10 @@ struct InfrastructureContent: View {
                     InfrastructureJobVMSheet(
                         draft: draft, edit: { settings.editJobVM($0) }, submit: { Task { await settings.submitJobVM() } }, cancel: close
                     )
+                case let .ticketVM(draft)?:
+                    InfrastructureTicketVMSheet(
+                        draft: draft, edit: { settings.editTicketVM($0) }, submit: { Task { await settings.submitTicketVM() } }, cancel: close
+                    )
                 case let .rename(draft)?:
                     InfrastructureRenameSheet(
                         draft: draft, edit: { settings.editRename($0) }, submit: { Task { await settings.submitRename() } }, cancel: close
@@ -101,6 +105,9 @@ struct InfrastructureContent: View {
         actions.selectTab = { [weak settings] in settings?.showTab($0) }
         actions.rename = { [weak settings] in settings?.openRename($0) }
         actions.jobVM = { [weak settings] in settings?.openJobVM($0) }
+        actions.ticketVM = { [weak settings] in settings?.openTicketVM($0) }
+        actions.deleteHost = { [weak settings] id, confirmed in Task { await settings?.deleteHost(id, confirmed: confirmed) } }
+        actions.deleteMacVM = { [weak settings] vm, confirmed in Task { await settings?.deleteMacVM(vm, confirmed: confirmed) } }
         actions.installFence = { [weak settings] id in Task { await settings?.installFence(id) } }
         actions.filterRuns = { [weak settings] in settings?.runFilter = $0 }
         actions.runs = InfrastructureRunsActions(

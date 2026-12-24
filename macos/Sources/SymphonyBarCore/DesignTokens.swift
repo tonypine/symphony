@@ -1665,6 +1665,8 @@ public enum DesignTokens {
     public enum ProvidersPage {
         /// The least of what a host is that its line shows beside a long name.
         public static let hostSpecMinWidth: Double = 64
+        /// A VM's line while it is being deleted.
+        public static let deletingOpacity: Double = 0.5
         /// How far a host's line sits in under its account: one step, two for a VM under its machine.
         public static func hostIndent(inVM: Bool) -> Double { Space.s6 * (inVM ? 2 : 1) }
         public static let listWidth: Double = 340

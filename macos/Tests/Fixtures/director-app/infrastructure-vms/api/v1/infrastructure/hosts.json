@@ -252,7 +252,12 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "first_vm_deleted_at": null,
+      "delete": null
     },
     {
       "id": "hst_01M8X7C",
@@ -349,7 +354,17 @@
         "digest": "7e2a",
         "action": "Replace"
       },
-      "vm_replace": null
+      "vm_replace": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "first_vm_deleted_at": null,
+      "delete": {
+        "title": "symphony-host can't be deleted",
+        "message": "",
+        "digest": "",
+        "refused": "symphony-host has 2 runs on it: delete it once they ended."
+      }
     },
     {
       "id": "hst_01M8X7E",
@@ -446,7 +461,17 @@
         "digest": "",
         "action": ""
       },
-      "vm_replace": null
+      "vm_replace": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "first_vm_deleted_at": null,
+      "delete": {
+        "title": "android can't be deleted",
+        "message": "",
+        "digest": "",
+        "refused": "android has a GitHub job on it: delete it once the job ended."
+      }
     },
     {
       "id": "hst_01M8X7G",
@@ -544,7 +569,17 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "first_vm_deleted_at": null,
+      "delete": {
+        "title": "Delete web on tony-pc?",
+        "message": "The VM and its disk are deleted, data included.\nShop: 2 containers, 1 volume",
+        "digest": "4be1x7g",
+        "refused": null
+      }
     },
     {
       "id": "hst_01M8X8A",
@@ -592,13 +627,90 @@
       "vm_address": null,
       "stopped_by": null,
       "stop": null,
-      "vm_limits": null,
-      "job_vm": null,
+      "vm_limits": {
+        "places": 2,
+        "tickets": 2,
+        "github_jobs": 0,
+        "kept_for_github": 0,
+        "heavy_steps": 2,
+        "place_reserve_mb": 4096,
+        "place_max_mb": 4096,
+        "free_memory_floor_mb": 0
+      },
+      "job_vm": {
+        "cpu": 8,
+        "memory_mb": 6144,
+        "slots": 2
+      },
       "new_vm": null,
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "ticket_vm": {
+        "cpu": 6,
+        "memory_mb": 8192
+      },
+      "macos_vms": [
+        {
+          "name": "symphony-ticket-symphony-issue-64",
+          "kind": "ticket",
+          "key": "symphony-issue-64",
+          "state": "on",
+          "since": "2026-12-03T05:51:00Z",
+          "made_at": "2026-12-03T05:48:40Z",
+          "cpu": 6,
+          "memory_mb": 8192,
+          "disk_gb": null,
+          "failed": null,
+          "repository": "symphony",
+          "ticket": {
+            "issue_id": "issue-64",
+            "identifier": "SY-64",
+            "title": "The menu bar shows what waits on you"
+          },
+          "deleting": null,
+          "delete": {
+            "title": "SY-64's VM can't be deleted",
+            "message": "",
+            "digest": "",
+            "refused": "A run of SY-64 is in it: delete it once the run ended."
+          }
+        },
+        {
+          "name": "symphony-job-symphony",
+          "kind": "job",
+          "key": "symphony",
+          "state": "on",
+          "since": "2026-12-03T06:03:00Z",
+          "made_at": "2026-12-02T20:10:00Z",
+          "cpu": 8,
+          "memory_mb": 6144,
+          "disk_gb": 81,
+          "failed": null,
+          "repository": "symphony",
+          "ticket": null,
+          "deleting": null,
+          "delete": {
+            "title": "symphony's job VM can't be deleted",
+            "message": "",
+            "digest": "",
+            "refused": "A GitHub job runs in it: delete it once the job ended."
+          }
+        }
+      ],
+      "macos_image": {
+        "reference": "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c46",
+        "macos_version": "26.2",
+        "xcode_version": "26.6",
+        "disk_gb": 73,
+        "copy": {
+          "state": "ready",
+          "failed": null
+        }
+      },
+      "first_vm_deleted_at": null,
+      "delete": null
     },
     {
       "id": "hst_01M8X8C",
@@ -696,7 +808,17 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "first_vm_deleted_at": null,
+      "delete": {
+        "title": "Delete symphony-host on studio-mac?",
+        "message": "The VM and its disk are deleted, data included.",
+        "digest": "4be1x8c",
+        "refused": null
+      }
     }
   ]
 }

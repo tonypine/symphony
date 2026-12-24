@@ -267,6 +267,189 @@ final class InfrastructureJobVMTests: XCTestCase {
         XCTAssertNil(pc.sheet)
     }
 
+    // MARK: - A Mac's VMs
+
+    /// A hosts read with a Mac's machine whose agent says its VMs: `vms` and its other fields as JSON.
+    private static func macJSON(_ vms: String, atOnce: Int = 2, extra: String = "") -> String {
+        let limits = #"{"places":\#(atOnce),"tickets":\#(atOnce),"github_jobs":0,"kept_for_github":0,"heavy_steps":2,"#
+            + #""place_reserve_mb":4096,"place_max_mb":4096,"free_memory_floor_mb":0}"#
+        return hostsJSON(jobVM: #"{"cpu":8,"memory_mb":6144,"slots":2}"#, fence: fence("installed")).replacingOccurrences(
+            of: #""kind":"machine","#,
+            with: #""kind":"machine","ticket_vm":{"cpu":6,"memory_mb":8192},"macos_vms":\#(vms),"vm_limits":\#(limits),\#(extra)"#
+        )
+    }
+
+    private static func vm(_ name: String, kind: String = "ticket", state: String, extra: String = "") -> String {
+        #"{"name":"\#(name)","kind":"\#(kind)","key":"key-\#(name)","state":"\#(state)","since":"2026-12-03T05:51:00Z","cpu":6,"memory_mb":8192\#(extra)}"#
+    }
+
+    func testAMacsRowsSayWhatItMakesItsVMsWithAndTheOnesThereNow() throws {
+        let image = #""macos_image":{"reference":"r","macos_version":"26.2","xcode_version":"26.6","disk_gb":73,"copy":{"state":"ready","failed":null}},"#
+        let rows = try XCTUnwrap(row(Self.macJSON("[]", extra: image)).macVMs)
+        XCTAssertEqual(rows.ticketVMs, InfrastructurePage.VMTemplateRow(title: "Ticket VMs", spec: "6 cores · 8 GB · 2 at once", trail: nil, vms: []))
+        XCTAssertEqual(rows.ciJobsVM, InfrastructurePage.VMTemplateRow(title: "CI jobs VM", spec: "8 cores · 6 GB · 2 jobs at once", trail: nil, vms: []))
+        XCTAssertEqual(rows.baseImage, InfrastructurePage.BaseImageRow(spec: "macOS 26.2 · Xcode 26.6 · 73 GB", progress: nil, failure: nil))
+        XCTAssertFalse(try row(Self.macJSON("[]")).jobVMEditable, "Edit… on the CI jobs VM is in its place")
+
+        // What isn't known of the image is left out; only a copy that isn't ready says where it stands.
+        let imageRow = { (copy: String) in
+            try XCTUnwrap(self.row(Self.macJSON("[]", extra: #""macos_image":{"macos_version":null,"xcode_version":"26.6","copy":\#(copy)},"#)).macVMs?.baseImage)
+        }
+        XCTAssertEqual(try imageRow(#"{"state":"making"}"#), InfrastructurePage.BaseImageRow(spec: "Xcode 26.6", progress: "Making a copy", failure: nil))
+        XCTAssertEqual(try imageRow(#"{"state":"failed","failed":"503"}"#).failure, "503")
+        XCTAssertEqual(try imageRow(#"{"state":"failed"}"#).failure, "Making a copy failed")
+        XCTAssertEqual(try imageRow(#"{"state":"missing"}"#), InfrastructurePage.BaseImageRow(spec: "Xcode 26.6", progress: nil, failure: nil))
+
+        // An agent, or a Symphony, older than the rows has none, and Job VM… stays in the machine's More.
+        let older = try row(Self.macJSON("null"))
+        XCTAssertNil(older.macVMs)
+        XCTAssertTrue(older.jobVMEditable)
+        XCTAssertNil(try row(Self.hostsJSON(fence: Self.ready)).macVMs)
+    }
+
+    func testEachVMOfAMacSaysWhoseItIsItsStateAndWhatCanBeDoneToIt() throws {
+        let ticket = #","ticket":{"issue_id":"i-1","identifier":"SY-131","title":"Attach files to tickets"}"#
+        let delete = #","delete":{"title":"Delete it?","message":"","digest":"8f0c","refused":null}"#
+        let refused = #","delete":{"title":"It can't be deleted","message":"","digest":"","refused":"A run of SY-131 is in it: delete it once the run ended."}"#
+        let vms = [
+            Self.vm("on", state: "on", extra: ticket + refused),
+            Self.vm("making", state: "making", extra: #","ticket":{"issue_id":"i-2","identifier":null,"title":null}"#),
+            Self.vm("starting", state: "starting"),
+            Self.vm("off", state: "off", extra: #","failed":"It has no address.""# + delete).replacingOccurrences(of: "8192", with: "12288"),
+            Self.vm("asked", state: "on", extra: #","deleting":{"by":"Tony","at":"2026-12-03T06:14:00Z"}"# + refused),
+            Self.vm("stuck", state: "deleting", extra: #","failed":"Its disk is in use.""# + delete),
+            Self.vm("newer", state: "melting"),
+            Self.vm("job", kind: "job", state: "on", extra: #","repository":"symphony""#),
+        ]
+        let macVMs = try XCTUnwrap(row(Self.macJSON("[" + vms.joined(separator: ",") + "]")).macVMs)
+        let rows = macVMs.ticketVMs.vms
+        XCTAssertEqual(macVMs.ticketVMs.trail, "5 on", "every one but the ones that are off")
+        XCTAssertEqual(rows.map(\.name), ["SY-131", "key-making", "key-starting", "key-off", "key-asked", "key-stuck"], "a state this app does not know has no row")
+        XCTAssertEqual(rows.map { $0.trail(now: now) }, ["on for 24 min", "Making", "Starting", "Off", "Deleting", "Delete failed"])
+        XCTAssertEqual(rows[0].trail(now: now.addingTimeInterval(120)), "on for 26 min")
+        XCTAssertEqual(rows[0].title, "Attach files to tickets")
+        XCTAssertEqual(rows.map(\.size), [nil, nil, nil, "6 cores · 12 GB", nil, nil], "only one a new VM would not have")
+        XCTAssertEqual(rows.map(\.dot), [.done, .working, .working, .problem, .working, .problem])
+        XCTAssertEqual(rows.map(\.deleting), [false, false, false, false, true, false])
+        XCTAssertEqual(rows.map(\.failure), [nil, nil, nil, "It has no address.", nil, "Its disk is in use."])
+        XCTAssertEqual(rows.map { $0.delete?.digest }, [nil, nil, nil, "8f0c", nil, "8f0c"], "one that could not be deleted can be asked again")
+        XCTAssertEqual(rows.map(\.deleteRefusal), ["A run of SY-131 is in it: delete it once the run ended.", nil, nil, nil, nil, nil])
+
+        let job = try XCTUnwrap(macVMs.ciJobsVM?.vms.first)
+        XCTAssertEqual(job.name, "symphony")
+        XCTAssertEqual(job.size, "6 cores · 8 GB")
+        XCTAssertNil(job.title)
+    }
+
+    func testATicketsVMIsWatchedWhileItsRunShowsAScreen() throws {
+        let vm = Self.vm("on", state: "on", extra: #","ticket":{"issue_id":"i-1","identifier":"SY-131","title":null}"#)
+        let hosts = try XCTUnwrap(InfrastructureHosts.decode(Data(Self.macJSON("[\(vm)]").utf8)))
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.providers))
+        let watched = { (what: String, issue: String) in
+            let run = InfrastructureRuns.Run(
+                id: "run-1", by: "symphony", name: "SY-131", what: what, title: nil, repository: nil, hostId: "hst_mac", vm: nil, step: "QA", stepSeconds: 1,
+                usualSeconds: nil, slow: false, totalSeconds: 1, steps: [], issueId: issue
+            )
+            let page = InfrastructurePage(providers: providers, hosts: hosts, now: self.now, runs: InfrastructureRuns(running: [run], waiting: []))
+            return page.detail("pac_owned")?.hosts.first?.macVMs?.ticketVMs.vms.first?.watch?.id
+        }
+        XCTAssertEqual(watched("QA", "i-1"), "run-1")
+        XCTAssertNil(watched("Coding", "i-1"))
+        XCTAssertNil(watched("QA", "i-2"))
+    }
+
+    // MARK: - Edit… on Ticket VMs
+
+    func testTheTicketVMsDraftSendsWhatChangedInTheOrderTheEngineTakes() throws {
+        XCTAssertNil(InfrastructureTicketVMDraft(machine: InfrastructureHost(id: "pc", name: "pc", accountID: "pac_owned", kind: "machine")))
+        var draft = try XCTUnwrap(InfrastructureTicketVMDraft(machine: try mac(Self.macJSON("[]"))))
+        XCTAssertEqual(draft.title, "Ticket VMs · tony-mac")
+        XCTAssertEqual(draft.cpuRange, 1...12)
+        XCTAssertEqual(draft.memoryGBRange, 4...28)
+        XCTAssertEqual(draft.atOnceRange, 0...2)
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+        draft.chosen.cpu = 13
+        XCTAssertEqual(draft.waitReason, "Outside what this machine allows")
+
+        draft.chosen.cpu = 8
+        XCTAssertNil(draft.waitReason)
+        XCTAssertEqual(draft.controls, [.changeTicketVM(hostID: "hst_mac", changes: ["cpu": 8])])
+        XCTAssertEqual(draft.field(of: draft.controls[0]), .cores)
+        draft.chosen = draft.chosen.setting(memoryGB: 20)
+        XCTAssertEqual(draft.field(of: draft.controls[0]), .memory)
+        // Fewer at once goes first, more at once last.
+        let size = InfrastructureControl.changeTicketVM(hostID: "hst_mac", changes: ["cpu": 8, "memory_mb": 20_480])
+        draft.atOnce = 1
+        XCTAssertEqual(draft.controls, [.changeWorkLimits(hostID: "hst_mac", changes: ["tickets": 1, "places": 1]), size])
+        var single = try XCTUnwrap(InfrastructureTicketVMDraft(machine: try mac(Self.macJSON("[]", atOnce: 1))))
+        single.chosen = draft.chosen
+        single.atOnce = 2
+        XCTAssertEqual(single.controls, [size, .changeWorkLimits(hostID: "hst_mac", changes: ["tickets": 2, "places": 2])])
+        single.atOnce = 3
+        XCTAssertEqual(single.waitReason, "Outside what this machine allows")
+
+        XCTAssertEqual(size.path, "api/v1/control/infrastructure/hosts/hst_mac/ticket_vm")
+        XCTAssertEqual(size.method, "PUT")
+        XCTAssertEqual(size.body as? [String: Int], ["cpu": 8, "memory_mb": 20_480])
+        XCTAssertEqual(size.failurePrefix, "Couldn't change the ticket VMs")
+        draft.phase = .saving
+        XCTAssertEqual(draft.waitReason, "Saving")
+    }
+
+    func testARefusalOfTheTicketVMsIsUnderItsFieldAndAnotherSaveSendsTheRest() async throws {
+        let refusal = "A ticket VM can have 28 GB of memory at most: the Mac keeps 4 GB of its 32 GB."
+        var refuses = true
+        let settings = settings(Self.macJSON("[]")) { request in
+            refuses && request.url?.path.hasSuffix("ticket_vm") == true
+                ? (422, #"{"error":{"code":"invalid_settings","message":"\#(refusal)"}}"#) : (200, #"{"host":{}}"#)
+        }
+        settings.openTicketVM("hst_mac")
+        XCTAssertNil(settings.sheet, "nothing opens before the page is read")
+        await settings.read()
+        settings.openTicketVM("hst_mac")
+        await settings.submitTicketVM()
+        XCTAssertTrue(writes.isEmpty, "nothing changed: nothing is sent")
+        settings.editTicketVM {
+            $0.chosen = $0.chosen.setting(memoryGB: 20)
+            $0.atOnce = 1
+        }
+        await settings.submitTicketVM()
+        guard case let .ticketVM(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal(of: .memory), refusal)
+        XCTAssertNil(refused.refusal(of: .cores))
+        XCTAssertNil(refused.refusal(of: .atOnce))
+        XCTAssertEqual(writes.map { $0.components(separatedBy: " ")[1].components(separatedBy: "/").last }, ["limits", "ticket_vm"])
+
+        refuses = false
+        writes = []
+        settings.editTicketVM { $0.chosen = $0.chosen.setting(memoryGB: 16) }
+        await settings.submitTicketVM()
+        XCTAssertEqual(writes, [#"PUT /api/v1/control/infrastructure/hosts/hst_mac/ticket_vm {"memory_mb":16384}"#], "the limits were kept by the first save")
+        XCTAssertNil(settings.sheet)
+
+        // Edit… on the CI jobs VM opens the job VM's sheet, on a Mac with no word of its fence too.
+        let unfenced = self.settings(Self.macJSON("[]").replacingOccurrences(of: #","job_vm_fence":\#(Self.fence("installed"))"#, with: ""))
+        await unfenced.read()
+        unfenced.openJobVM("hst_mac")
+        guard case .jobVM? = unfenced.sheet else { return XCTFail("no sheet") }
+    }
+
+    // MARK: - Delete…
+
+    func testDeleteOnAMacsVMNamesItAndARefusalIsShown() async throws {
+        let vm = Self.vm("symphony-job-symphony", kind: "job", state: "off", extra: #","repository":"symphony","delete":{"title":"Delete it?","message":"","digest":"9a1b","refused":null}"#)
+        let refusal = "What Delete does changed: Delete it?"
+        let settings = settings(Self.macJSON("[\(vm)]")) { _ in (409, #"{"error":{"code":"delete_changed","message":"\#(refusal)"}}"#) }
+        await settings.read()
+        let row = try XCTUnwrap(settings.page?.detail("pac_owned")?.hosts.first?.macVMs?.ciJobsVM?.vms.first)
+        await settings.deleteMacVM(row, confirmed: try XCTUnwrap(row.delete?.digest))
+        let sent = try XCTUnwrap(writes.first)
+        XCTAssertTrue(sent.hasPrefix("DELETE /api/v1/control/infrastructure/hosts/hst_mac/macos_vms/symphony-job-symphony {"), sent)
+        XCTAssertTrue(sent.contains(#""confirmed":"9a1b""#), sent)
+        XCTAssertEqual(settings.notice, InfrastructureNotice(accountID: "pac_owned", message: refusal))
+        XCTAssertNil(settings.actingHost)
+    }
+
     // MARK: - Install the network fence…
 
     func testInstallingTheFenceRunsOnePromptAndShowsWhyItFailedButNotACancel() async throws {

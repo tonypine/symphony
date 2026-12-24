@@ -74,7 +74,7 @@ final class InfrastructureRunsTests: XCTestCase {
             HostLabel("symphony-host", system: .linux, machine: "tony-pc"), HostLabel("android", system: .linux), HostLabel("web", system: .linux),
             HostLabel("studio-mac", system: .macos), HostLabel("symphony-host", system: .macos, machine: "studio-mac"),
         ], "the VMs and the Mac that takes runs itself, never a machine that takes none or a provider's host")
-        XCTAssertEqual(vms.map(\.symphonyRuns), ["2 of 4", "0 of 4", "0 of 0", "1", "0 of 0"])
+        XCTAssertEqual(vms.map(\.symphonyRuns), ["2 of 4", "0 of 4", "0 of 0", "1 of 2", "0 of 0"])
         XCTAssertEqual(vms.map(\.githubJobs), ["0 of 2", "1 of 2", "Off", "2", "Off"])
         XCTAssertEqual(vms.map(\.state), ["Ready", "Ready", "Stopped by tonypine", "Ready", "Stopped by tonypine"])
         XCTAssertEqual(vms.map(\.dot), [.done, .done, .idle, .done, .idle])

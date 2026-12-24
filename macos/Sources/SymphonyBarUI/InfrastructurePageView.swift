@@ -32,9 +32,14 @@ public struct InfrastructurePageActions {
     public var addVM: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
-    /// Job VM… on a Mac's machine, and Install the network fence… on this Mac's, by the machine's id.
+    /// Edit… on a Mac's CI jobs VM or Job VM… in its machine's More, and Install the network fence… on this Mac's, by the machine's id.
     public var jobVM: (String) -> Void = { _ in }
     public var installFence: (String) -> Void = { _ in }
+    /// Edit… on a Mac's Ticket VMs, by the machine's id.
+    public var ticketVM: (String) -> Void = { _ in }
+    /// Delete… on a host VM, by its id, and on a VM a Mac made, each with the digest of what its confirmation showed.
+    public var deleteHost: (String, _ confirmed: String) -> Void = { _, _ in }
+    public var deleteMacVM: (InfrastructurePage.MacVMRow, _ confirmed: String) -> Void = { _, _ in }
     /// Rename… on a machine or a host VM, by its id.
     public var rename: (String) -> Void = { _ in }
     /// The tab picked, and the Runs tab's filter.
@@ -168,7 +173,7 @@ public struct InfrastructurePageView: View {
             column {
                 if let detail = page.detail(selection) {
                     InfrastructureDetailView(
-                        detail: detail, acting: acting == detail.id, actingHost: actingHost,
+                        detail: detail, acting: acting == detail.id, now: page.now, ticking: scrolls, actingHost: actingHost,
                         notice: notice.flatMap { $0.accountID == detail.id ? $0.message : nil }, actions: actions
                     )
                     .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
@@ -266,7 +271,10 @@ public struct InfrastructurePageView: View {
 struct InfrastructureDetailView: View {
     let detail: InfrastructurePage.Detail
     let acting: Bool
-    /// The host VM a Restart or Recreate is on its way for: its row shows the working mark.
+    /// When the page was read, and whether its times go on from then.
+    let now: Date
+    let ticking: Bool
+    /// The host VM an action is on its way for: its row shows the working mark.
     var actingHost: String? = nil
     let notice: String?
     let actions: InfrastructurePageActions
@@ -379,6 +387,9 @@ struct InfrastructureDetailView: View {
                         .qaName("infrastructure-site-" + QAElementNames.slug(site.name))
                 }
             }
+            if let macVMs = host.macVMs {
+                InfrastructureMacVMRows(host: host, macVMs: macVMs, now: now, ticking: ticking, acting: actingHost, actions: actions)
+            }
         }
     }
 
@@ -453,7 +464,7 @@ struct InfrastructureHostDetailLine: View {
 /// shows the memory its host VMs have; each VM is drawn under it, indented, with its size, then Restart and Stop (confirmed
 /// when something more than sandboxes goes offline), or Start once it is stopped, and More: VM settings…, Replace… (confirmed:
 /// its tickets' work is saved and it is made again; off, with why, while a site is on it) and Recreate… (confirmed: its
-/// sandboxes are lost, and what else the engine says lives on it).
+/// sandboxes are lost, and what else the engine says lives on it), and Delete… (confirmed: the VM and its disk go).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
     /// A Restart or Recreate is on its way for it.
@@ -462,6 +473,7 @@ struct InfrastructureHostLine: View {
     @State private var confirmingRecreate = false
     @State private var confirmingStop = false
     @State private var confirmingReplace = false
+    @State private var confirmingDelete = false
 
     var body: some View {
         SettingsLine {
@@ -561,6 +573,8 @@ struct InfrastructureHostLine: View {
                         .qaPart("recreate")
                 }
             }
+            // As high with no button as with them.
+            .frame(minHeight: DesignTokens.ReposPage.rowControl.height)
         }
         .modifier(VMConfirmation(erasure: host.recreate, action: host.recreate?.action ?? "", isPresented: $confirmingRecreate) {
             actions.recreateHost(host.id, $0.digest)
@@ -571,6 +585,10 @@ struct InfrastructureHostLine: View {
         .modifier(VMConfirmation(erasure: host.replace, action: "Replace", isPresented: $confirmingReplace) {
             actions.replaceHost(host.id, $0.digest)
         })
+        .modifier(VMConfirmation(erasure: host.delete, action: InfrastructurePage.deleteAction, isPresented: $confirmingDelete) {
+            actions.deleteHost(host.id, $0.digest)
+        })
+        .opacity(host.deleting ? DesignTokens.ProvidersPage.deletingOpacity : 1)
         .accessibilityElement(
             children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable || host.renameable
                 || host.jobVMEditable || host.fenceInstallable
@@ -626,7 +644,8 @@ struct InfrastructureHostLine: View {
         var items = renameItems
         if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
         if host.workLimitsEditable { items.append(MenuItem(InfrastructurePage.workLimitsTitle) { actions.workLimits(host.id) }) }
-        if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil {
+        let offersDelete = host.delete != nil || host.deleteRefusal != nil
+        if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil || offersDelete {
             if !items.isEmpty { items.append(.separator) }
         }
         if host.replace != nil || host.replaceRefusal != nil {
@@ -635,12 +654,15 @@ struct InfrastructureHostLine: View {
         if host.recreate != nil {
             items.append(MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) { confirmingRecreate = true })
         }
+        if offersDelete {
+            items.append(MenuItem(InfrastructurePage.deleteTitle, destructive: true, disabledReason: host.deleteRefusal) { confirmingDelete = true })
+        }
         return items
     }
 }
 
-/// Asks before a host VM's Recreate or Stop, in the engine's words: what goes, and the button that does it.
-private struct VMConfirmation: ViewModifier {
+/// Asks before a VM's Recreate, Replace, Stop or Delete, in the engine's words: what goes, and the button that does it.
+struct VMConfirmation: ViewModifier {
     let erasure: InfrastructureErasure?
     let action: String
     @Binding var isPresented: Bool
@@ -650,12 +672,12 @@ private struct VMConfirmation: ViewModifier {
         content.confirmationDialog(erasure?.title ?? "", isPresented: $isPresented, titleVisibility: .visible, presenting: erasure) { erasure in
             Button(action, role: .destructive) { confirm(erasure) }
                 .directorButton(.destructiveFilled)
-            // Return never erases, nor stops.
+            // Return never erases, deletes nor stops.
             Button("Cancel", role: .cancel) {}
                 .directorButton(.quiet)
                 .keyboardShortcut(.defaultAction)
         } message: { erasure in
-            Text(erasure.message)
+            if !erasure.message.isEmpty { Text(erasure.message) }
         }
     }
 }

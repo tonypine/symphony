@@ -77,6 +77,9 @@ public struct InfrastructureRuns: Equatable {
         /// It runs where a Shell opens: on a VM with Symphony's agent in it.
         public var hasShell: Bool { jobVm != true }
 
+        /// It shows a screen to watch: a QA pass's.
+        public var isWatchable: Bool { what == "QA" && hasShell }
+
         public var isGitHub: Bool { by == InfrastructureRuns.Filter.github.rawValue }
     }
 

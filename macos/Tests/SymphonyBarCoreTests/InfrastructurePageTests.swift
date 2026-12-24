@@ -292,6 +292,66 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertTrue(row.vmSettingsEditable)
     }
 
+    /// Delete… is on every host VM, off with why; one being deleted takes nothing else, and one whose deletion failed only
+    /// another Delete….
+    func testDeleteOnAHostVMIsConfirmedOrOffWithWhyAndLeavesNothingElseWhileItGoes() async throws {
+        let page = try page("infrastructure-vms")
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        XCTAssertEqual(rows.map { $0.delete != nil || $0.deleteRefusal != nil }, rows.map(\.hostVM))
+        XCTAssertEqual(rows.first { $0.name == "web" }?.delete?.title, "Delete web on tony-pc?")
+        let busy = try XCTUnwrap(rows.first { $0.id == "hst_01M8X7C" })
+        XCTAssertNil(busy.delete)
+        XCTAssertEqual(busy.deleteRefusal, "symphony-host has 2 runs on it: delete it once they ended.")
+
+        let rowSaying = { (status: String, why: String?) in
+            var hosts = page.hosts.hosts
+            let index = try XCTUnwrap(hosts.firstIndex { $0.name == "web" })
+            (hosts[index].status, hosts[index].stepFailed) = (status, why)
+            let changed = InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
+            return try XCTUnwrap(changed.detail("pac_owned")?.hosts.first { $0.name == "web" })
+        }
+        let deleting = try rowSaying("Deleting VM", nil)
+        XCTAssertTrue(deleting.deleting)
+        XCTAssertEqual(deleting.trail, "Deleting")
+        XCTAssertEqual(deleting.dot, .working)
+        XCTAssertNil(deleting.delete)
+        XCTAssertFalse(deleting.renameable || deleting.vmSettingsEditable || deleting.workLimitsEditable || deleting.isStopped)
+        let failed = try rowSaying("Delete failed", "Its disk is in use.")
+        XCTAssertFalse(failed.deleting)
+        XCTAssertEqual(failed.trail, "Delete failed")
+        XCTAssertEqual(failed.failure, "Its disk is in use.")
+        XCTAssertEqual(failed.dot, .problem)
+        XCTAssertNotNil(failed.delete)
+        XCTAssertFalse(failed.renameable || failed.vmSettingsEditable || failed.workLimitsEditable || failed.isStopped)
+        XCTAssertTrue(failed.recreate == nil && failed.stop == nil && failed.replace == nil)
+
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        await settings.deleteHost("hst_01M8X7G", confirmed: "4be1")
+        XCTAssertEqual(requests.filter { $0.hasPrefix("DELETE") }, ["DELETE /api/v1/control/infrastructure/hosts/hst_01M8X7G"])
+        let delete = InfrastructureControl.deleteHost(hostID: "h", by: "pat", confirmed: "4be1")
+        XCTAssertEqual(delete.body as? [String: String], ["by": "pat", "confirmed": "4be1"])
+        XCTAssertEqual(delete.failurePrefix, "Couldn't delete the VM")
+    }
+
+    /// A machine whose first VM was deleted has none, and none on its way: no settings of it, and no state.
+    func testAMachineWhoseFirstVMWasDeletedSaysNothingOfOne() throws {
+        let page = try page("infrastructure-vms")
+        var machine = try XCTUnwrap(page.hosts.hosts.first { $0.id == "hst_01M8X7A" })
+        let row = { (machine: InfrastructureHost) in
+            try XCTUnwrap(InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: [machine]), now: page.now).detail("pac_owned")?.hosts.first)
+        }
+        XCTAssertTrue(try row(machine).trail.contains("VM running"))
+        XCTAssertTrue(try row(machine).vmSettingsEditable)
+        machine.firstVMDeleted = true
+        XCTAssertFalse(try row(machine).trail.contains("VM"))
+        XCTAssertNil(try row(machine).vmSettings)
+        XCTAssertFalse(try row(machine).vmSettingsEditable)
+        let read = try XCTUnwrap(InfrastructureHosts.decode(Data(
+            #"{"hosts":[{"id":"m","name":"pc","provider_account_id":"pac_owned","kind":"machine","first_vm_deleted_at":"2026-12-03T06:00:00Z"}]}"#.utf8)))
+        XCTAssertTrue(read.hosts[0].firstVMDeleted)
+    }
+
     /// Replace… is offered as the engine says: open with what it does, off with why, and sent with who asked.
     func testReplaceOnAHostVMIsConfirmedOrOffWithWhyAndNamesTheVM() async throws {
         let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts

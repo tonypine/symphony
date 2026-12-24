@@ -87,7 +87,7 @@ public struct InfrastructureRunsView: View {
             DataTableColumn(InfrastructureRuns.usuallyColumn, alignment: .number, sortable: false) { $0.usualSeconds.map(InfrastructureRuns.clock) ?? "" },
             DataTableColumn(InfrastructureRuns.totalColumn, alignment: .number, sortable: false) { InfrastructureRuns.clock($0.totalSeconds + elapsed) },
             DataTableColumn("", id: "watch", sortable: false, fitExtra: DesignTokens.Control.small.height, text: { _ in "" }) { run in
-                if Self.watchable(run) {
+                if run.isWatchable {
                     IconButton("play.display", help: InfrastructureRuns.watchTitle, size: .small) { actions.watch(run) }
                         .qaName("infrastructure-run-watch-\(run.id)")
                 } else {
@@ -162,9 +162,6 @@ public struct InfrastructureRunsView: View {
         }
     }
 
-    /// A QA pass shows a screen to watch.
-    static func watchable(_ run: InfrastructureRuns.Run) -> Bool { run.what == "QA" && run.hasShell }
-
     private func isSlow(_ seconds: Int, usual: Int?) -> Bool { usual.map { Double(seconds) > Double($0) * 1.5 } ?? false }
 
     private func clock(_ seconds: Int, slow: Bool) -> some View {
@@ -223,7 +220,7 @@ struct InfrastructureRunPageView: View {
                 .foregroundStyle((slow ? DesignTokens.Status.you : DesignTokens.Status.working).textColor.color)
             Text(run.step).textStyle(.body).foregroundStyle(DesignTokens.TextColor.secondary.color).lineLimit(1)
             Spacer(minLength: DesignTokens.Space.s3)
-            if InfrastructureRunsView.watchable(run) {
+            if run.isWatchable {
                 Button(InfrastructureRuns.watchTitle) { actions.watch(run) }
                     .directorButton(.secondary, size: .medium, glyph: "play.display").fixedSize()
                     .qaName("infrastructure-run-page-watch")
