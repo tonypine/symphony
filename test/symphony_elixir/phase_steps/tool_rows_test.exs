@@ -85,6 +85,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRowsTest do
     assert ToolRows.details("run_checks", json.(%{"checks" => [%{"findings" => ["credo: lib/x.ex:3: long line"]}, %{"result" => "ok"}]})) == ["credo: lib/x.ex:3: long line"]
     assert ToolRows.details("run_tests", json.(%{"passed" => 1})) == []
     assert ToolRows.details("run_tests", "not json") == []
+    assert ToolRows.details("run_tests", nil) == []
     assert ToolRows.details("github_push_branch", json.(%{"branch" => "x"})) == []
   end
 

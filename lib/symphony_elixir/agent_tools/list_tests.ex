@@ -7,10 +7,11 @@ defmodule SymphonyElixir.AgentTools.ListTests do
   Each file's answer has its `tests`, in order, each with its `name`, its `line` and `computed` when
   the name is made as the tests run (given then as the file writes it), and, when some of the file's
   tests cannot be told for certain, which ones (`left_out`). A file with no list says why: its runner
-  has no tests by name (`whole_file`), or it could not be read (`unknown`).
+  has no tests by name (`whole_file`), or it could not be read (`unknown`). The test runners are the
+  ones `run_tests` knows (`SymphonyElixir.AgentTools.RunTests.with_runners_added/2`).
   """
 
-  alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.AgentTools.{CodeStep, RunTests}
   alias SymphonyElixir.{RepoManifest, TestRunner}
 
   @max_files 50
@@ -49,6 +50,7 @@ defmodule SymphonyElixir.AgentTools.ListTests do
     with {:ok, files} <- files(Map.get(args, "files")),
          {:ok, workspace} <- workspace(context),
          {:ok, toolchain} <- toolchain(Map.get(context, :manifest)) do
+      toolchain = RunTests.with_runners_added(toolchain, workspace)
       {:ok, %{"files" => Enum.map(files, &Map.put(listed(&1, toolchain, workspace), "file", &1))}}
     end
   end

@@ -16,6 +16,9 @@
   locally.
 {% endif %}- When you need a test's name, to run it alone or to record a proof, call `{{ "list_tests" | tool_name }}` with its
   file; never work it out yourself. A test that passes alone is not its file's pass.
+- For a new kind of test file, which no test runner of the manifest takes, give
+  `{{ "run_tests" | tool_name }}` the file and `runner`, how to run it. Once a test passes or fails,
+  Symphony writes the runner to `.symphony/manifest.yml`: commit that file with your change.
 - `{{ "run_tests" | tool_name }}` returns the counts and the failures only, and records them on
   the ticket as `tests.ran`: never record that event yourself.
 - The code step does not end `passed` while your last `{{ "run_tests" | tool_name }}` of a file in

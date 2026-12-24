@@ -6606,6 +6606,10 @@ Scoped GitHub tool extension contract:
   MUST stop at the first repeat that fails and name it, or that passed nothing (every test skipped, no
   result), which MUST NOT count as passed, and MUST record `repeat`, `repeats_passed` and
   `failed_repeat`.
+  It MAY take, with files no test runner takes, the runner to run them with (an entry of the manifest's
+  `toolchain.tests`), which MUST be valid as the manifest's and MUST NOT read a secret of its own. It MUST
+  write that entry to the workspace's manifest once a test of those files passed or failed, MUST write nothing
+  when none reached a result, and MUST say which.
 - On a host, `run_tests` and `run_checks` MUST run each command with the manifest's runtimes and every
   runtime added during the run (`runtime_add`'s included), read at each command. A command whose missing
   program is on the service's allow list MUST get that runtime before it answers (at the version the
@@ -6661,6 +6665,10 @@ Scoped GitHub tool extension contract:
   able to return the manifest's format reference and schema with no workspace. A `run_checks` or
   `run_tests` answer that ran nothing because no manifest entry applies MUST say what it looked for
   and SHOULD name this tool.
+- `manifest_write_entry`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It adds
+  or replaces one test runner, runtime or service of the workspace's manifest, MUST keep the rest of the
+  file's text, comments included, and MUST leave the file as it was when the service would refuse the result
+  or cannot edit the text safely, saying why. An agent MAY edit the file by hand instead.
 - A file a run on a host attaches with `ticket_record` (`artifacts`) MUST be checked where the file
   is: the runner accepts a regular file under the run's workspace or the sandbox's temp folder, and
   its bytes, never its path, travel to Symphony with the call. Symphony MUST keep them under the

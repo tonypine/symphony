@@ -200,6 +200,13 @@ defmodule SymphonyElixir.Runner.MissingRuntimesTest do
     File.write!(Path.join(ctx.workspace, ".python-version"), "\n")
     assert MissingRuntimes.version("python", ctx.workspace) == "latest"
     assert MissingRuntimes.version("python", nil) == "latest"
+
+    # What the change's manifest declares comes first: the run installs the runtime it declares.
+    File.mkdir_p!(Path.join(ctx.workspace, ".symphony"))
+    File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), "toolchain:\n  runtimes:\n    node: \"24\"\n    go: 1\n    python: {version: \"3.12\", platforms: [linux]}\n")
+    assert MissingRuntimes.version("node", ctx.workspace) == "24"
+    assert MissingRuntimes.version("python", ctx.workspace) == "3.12"
+    assert MissingRuntimes.version("go", ctx.workspace) == "latest"
   end
 
   test "the runtimes the run added that the change's manifest does not declare, even while it does not validate", ctx do

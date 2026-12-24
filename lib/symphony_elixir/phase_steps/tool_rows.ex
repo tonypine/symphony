@@ -40,6 +40,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     "run_e2e_tests" => {"testtube.2", "Ran end-to-end tests"},
     "run_checks" => {"checkmark.seal", "Ran the checks"},
     "manifest_check" => {"doc.badge.gearshape", "Checked the manifest"},
+    "manifest_write_entry" => {"doc.badge.gearshape", "Wrote an entry of the manifest"},
     # The code, as Symphony reads it
     "code_read" => {"doc.text.magnifyingglass", "Read the code"},
     "code_search" => {"magnifyingglass", "Searched the code"},

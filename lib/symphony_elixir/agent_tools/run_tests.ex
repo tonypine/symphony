@@ -67,6 +67,13 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   workspace's manifest since (an entry of `toolchain.tests` under a new name), so the run that adds a
   kind of test file runs it with this tool. An added runner reads no secret of its own.
 
+  A call may carry how to run the files no runner takes: `runner`, an entry of `toolchain.tests` with a
+  name no runner has, checked as the manifest is and refused with its problems. The files run with it as
+  with any other. Once a file of its own reached a test result, passed or failed, Symphony writes the
+  entry to the workspace's manifest (`SymphonyElixir.AgentTools.ManifestWriteEntry`), and later calls and
+  runs have it; when none did (the command is not found, it broke or timed out), nothing is written. The answer's
+  `manifest` says which. With a runner for every file asked, `runner` is refused.
+
   A file no runner takes, or none on this host, is refused with what the tool looked for, the
   manifest's runners with the files each takes, and `manifest_check`
   (`SymphonyElixir.AgentTools.ManifestCheck`), which reads the manifest as Symphony does.
@@ -76,7 +83,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   read from the runner's environment (`SymphonyElixir.Runner.Mcp.secret_reader/1`).
   """
 
-  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo, WorkspaceState}
+  alias SymphonyElixir.AgentTools.{CodeStep, ManifestWriteEntry, TicketRepo, WorkspaceState}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
   alias SymphonyElixir.Runner.{MissingRuntimes, PlaywrightBrowser}
@@ -92,7 +99,27 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # What a `tests.ran` keeps of a coverage check's output (`SymphonyElixir.TicketEvents.Types`).
   @coverage_gap_lines 20
 
-  @type error :: {:run_tests, %{String.t() => String.t()}}
+  # The fields of a manifest's test runner that say how its files run (`priv/manifest.schema.json`).
+  @globs %{"type" => "array", "minItems" => 1, "items" => %{"type" => "string"}}
+  @runner_schema %{
+    "type" => "object",
+    "required" => ["name", "test_files", "run", "tool", "source"],
+    "properties" => %{
+      "name" => %{"type" => "string", "description" => "A name no test runner has."},
+      "test_files" => Map.put(@globs, "description", "Globs of the test files it runs, relative to the workspace: every file of its kind, not this one alone."),
+      "run" => %{"type" => "string", "description" => "The command, with {files} where the test files go: pnpm exec playwright test {files}."},
+      "tool" => %{"type" => "string", "description" => "vitest, jest, unittest, pytest, exunit, gradle, swift, go, cargo, playwright, shell, or other."},
+      "source" => %{"type" => "string", "description" => "The repository's file that shows the command, then the key or line in it: package.json scripts.e2e."},
+      "dir" => %{"type" => "string", "description" => "Where the command runs, relative to the workspace. Default its root."},
+      "before" => %{"type" => "array", "items" => %{"type" => "object"}, "description" => "Commands to run each time before it: [{run, source}]."},
+      "env" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}},
+      "hosts" => %{"type" => "array", "items" => %{"enum" => ["linux", "macos"]}, "description" => "Only when it does not run on both."},
+      "when" => Map.put(@globs, "description", "Other files whose change runs it too."),
+      "related" => %{"type" => "string", "description" => "The command that runs the tests of changed source files, with {sources}."}
+    }
+  }
+
+  @type error :: {:run_tests, %{String.t() => String.t() | [map()]}}
 
   @doc "The tool's input schema, as `SymphonyElixir.Codex.DynamicTool` lists it."
   @spec tool_spec() :: map()
@@ -104,6 +131,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
           "Run them again as often as you need while you work: they run whenever the code, a test or a fixture changed since their last run. With nothing changed the result would be the same, so the call is refused with that result. " <>
           "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output; a failure's `file` and `name` can be given back in `tests`. " <>
           "A new test file runs like any other, also before you commit it. A test that passes alone does not count as its file's pass: run the whole file before you end the step. " <>
+          "For a new kind of test file, which no test runner of the repository's manifest takes yet, give `runner` too: Symphony runs the file with it and, once a test passed or failed, writes it to .symphony/manifest.yml for later calls and runs. " <>
           "To prove a flaky test fixed, give `repeat`: it stops at the first repeat that fails and names it. " <>
           "At most #{@max_files} files and tests a call: the step list and CI run the full suite. Each result is recorded on the ticket as `tests.ran`.",
       "inputSchema" => %{
@@ -134,7 +162,13 @@ defmodule SymphonyElixir.AgentTools.RunTests do
             "minimum" => 2,
             "maximum" => @max_repeats,
             "description" => "How many times to run them, one after the other. All repeats share one call's #{div(TestRunner.timeout_ms(), 60_000)} minutes: give only the flaky test."
-          }
+          },
+          "runner" =>
+            Map.put(
+              @runner_schema,
+              "description",
+              "How to run the files no test runner takes: one entry of the manifest's `toolchain.tests`, with any field it has there (`{{tool:manifest_check}}` with `show: \"format\"`). It reads no secret of its own in this run."
+            )
         }
       }
     }
@@ -157,6 +191,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          toolchain = with_runners_added(toolchain, workspace),
          all_files = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0))),
          :ok <- in_workspace(all_files, workspace),
+         {:ok, given} <- given_runner(Map.get(args, "runner"), toolchain, all_files, workspace, context.manifest),
+         toolchain = with_given_runner(toolchain, given),
          :ok <- test_files(toolchain, all_files, context.manifest),
          :ok <- not_left_to_ci(toolchain, all_files),
          {:ok, picked} <- picked_tests(named, toolchain, workspace),
@@ -164,7 +200,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          state = WorkspaceState.read(workspace, length(CodeStep.round_events(context, ticket, "service.started"))),
          {:ok, round} <- round_plan(CodeStep.round_events(context, ticket, "tests.ran"), files, picked, state, repeat) do
       call = %{context: context, ticket: ticket, toolchain: toolchain, workspace: workspace, state: state, opts: opts}
-      run_round(round, repeat, call)
+      run_round(round, repeat, Map.put(call, :given, given))
     end
   end
 
@@ -196,7 +232,36 @@ defmodule SymphonyElixir.AgentTools.RunTests do
        |> put_when(round.not_run != [], "not_run", round.not_run)
        |> put_when(skipped != [], "failed_then_skipped", skipped)
        |> put_when(skipped != [], "skipped_message", skipped_message(skipped))
+       |> with_runner_written(call, number > 1 or Enum.any?(parts(whole, single), &ran_with_given?(&1, call.given)))
        |> MissingRuntimes.with_notes(Keyword.get(call.opts, :runtime_notes))}
+    end
+  end
+
+  # Whether the runner the call gave ran tests of its files to a result, passed or failed.
+  defp ran_with_given?(_outcome, nil), do: false
+  defp ran_with_given?(%{counts: nil}, _given), do: false
+
+  defp ran_with_given?(outcome, %{files: files}) do
+    ran = Enum.filter(outcome.ran, &(&1 in files))
+    # A command that broke after some tests passed ran them, when all the call ran was its own.
+    ran -- outcome.broken != [] or (ran != [] and ran == outcome.ran and outcome.counts.passed > 0)
+  end
+
+  # What the call's own runner came to: written to the manifest once it works, and the answer says so.
+  defp with_runner_written(answer, %{given: nil}, _works?), do: answer
+
+  defp with_runner_written(answer, %{given: %{entry: %{"name" => name}}}, false) do
+    message =
+      "The test runner #{name} gave no test result (see `errors`), so nothing was written to #{@manifest_path}. " <>
+        "Fix what stopped it and call {{tool:run_tests}} again with `runner`."
+
+    Map.put(answer, "manifest", %{"written" => false, "message" => message})
+  end
+
+  defp with_runner_written(answer, %{given: %{entry: entry}} = call, true) do
+    case ManifestWriteEntry.write_entry(call.workspace, "toolchain.tests", entry["name"], entry) do
+      {:ok, written} -> Map.put(answer, "manifest", written)
+      {:error, {_tool, error}} -> Map.put(answer, "manifest", Map.put(error, "written", false))
     end
   end
 
@@ -528,7 +593,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # this tool in the run that adds it, not by hand. Such a runner names no secret of its own: it reads what the
   # start's manifest gives every runner of the toolchain. A manifest that does not parse adds none
   # (`SymphonyElixir.AgentTools.ManifestCheck` says why).
-  defp with_runners_added(%{tests: started} = toolchain, workspace) do
+  @doc "The run's `toolchain` with the test runners the change adds to the manifest in `workspace` (see the moduledoc)."
+  @spec with_runners_added(RepoManifest.Toolchain.t(), Path.t()) :: RepoManifest.Toolchain.t()
+  def with_runners_added(%{tests: started} = toolchain, workspace) do
     names = MapSet.new(started, & &1["name"])
 
     added =
@@ -546,6 +613,58 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
+  # The runner the call gives, with the files it is for: those no runner takes. Nil with none, or for a file of an
+  # end-to-end suite, which `test_files/3` refuses.
+  defp given_runner(nil, _toolchain, _files, _workspace, _manifest), do: {:ok, nil}
+
+  defp given_runner(%{"name" => name} = entry, toolchain, files, workspace, manifest) when is_binary(name) and name != "" do
+    untaken = Enum.reject(files, &TestRunner.test_file?(toolchain, &1, :any))
+
+    cond do
+      untaken == [] ->
+        refusal("runner_not_needed", "`runner` is only for a file no test runner takes: #{Enum.map_join(files, ", ", &"#{&1} is run by #{taker(toolchain, &1)}")}. " <> change_words())
+
+      Enum.any?(untaken, &suite_file?(&1, manifest)) ->
+        {:ok, nil}
+
+      Enum.any?(toolchain.tests, &(&1["name"] == name)) ->
+        refusal("invalid_runner", "The manifest has a test runner named #{name} already, which does not take #{Enum.join(untaken, ", ")}. Give `runner` another name. " <> change_words())
+
+      true ->
+        checked_runner(entry, toolchain, untaken, workspace)
+    end
+  end
+
+  defp given_runner(_unnamed, _toolchain, _files, _workspace, _manifest),
+    do: refusal("invalid_runner", "`runner` must be an entry of the manifest's `toolchain.tests`, an object with its `name`, `test_files`, `run`, `tool` and `source`.")
+
+  defp change_words, do: "To run a file another way, change its runner's entry in #{@manifest_path}, by hand or with {{tool:manifest_write_entry}}."
+
+  defp checked_runner(entry, toolchain, files, workspace) do
+    with :ok <- ManifestWriteEntry.check_entry(workspace, "toolchain.tests", entry["name"], entry),
+         nil <- Enum.find(files, &(not TestRunner.test_file?(%{toolchain | tests: [entry]}, &1, :any))) do
+      {:ok, %{entry: entry, files: files}}
+    else
+      {:error, {_tool, error}} ->
+        {:error, {:run_tests, error}}
+
+      file ->
+        refusal(
+          "invalid_runner",
+          "`runner`'s `test_files` (#{Enum.join(entry["test_files"], ", ")}) do not match #{inspect(file)}, which no test runner takes: give globs, relative to the workspace, that do."
+        )
+    end
+  end
+
+  defp taker(toolchain, file) do
+    entry = TestRunner.entry_of(toolchain, file)
+    "#{entry["name"] || entry["tool"]} (`#{entry["run"]}`)"
+  end
+
+  # As a runner the change added, it reads no secret of its own.
+  defp with_given_runner(toolchain, nil), do: toolchain
+  defp with_given_runner(toolchain, %{entry: entry}), do: %{toolchain | tests: toolchain.tests ++ [Map.delete(entry, "secrets")]}
+
   defp in_workspace(files, workspace) do
     case Enum.find(files, &(not plain_file?(&1, workspace))) do
       nil -> :ok
@@ -556,16 +675,16 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp plain_file?(file, workspace), do: Path.type(file) == :relative and ".." not in Path.split(file) and File.regular?(Path.join(workspace, file))
 
   defp test_files(toolchain, files, manifest) do
-    suite_files = StepList.e2e_test_files(manifest)
-
     case Enum.find(files, &(not TestRunner.test_file?(toolchain, &1, :any))) do
       nil ->
         :ok
 
       file ->
-        if Enum.any?(suite_files, &Selection.glob_match?(file, &1)), do: suite_file_refusal(file), else: not_test_file_refusal(file, toolchain)
+        if suite_file?(file, manifest), do: suite_file_refusal(file), else: not_test_file_refusal(file, toolchain)
     end
   end
+
+  defp suite_file?(file, manifest), do: manifest |> StepList.e2e_test_files() |> Enum.any?(&Selection.glob_match?(file, &1))
 
   # A Playwright test this run cannot run with the browser it has is CI's (`SymphonyElixir.Runner.PlaywrightBrowser`).
   defp not_left_to_ci(toolchain, files) do
@@ -591,7 +710,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         "{{tool:run_tests}} looked in the manifest this run started with, and in the workspace's for runners added since, " <>
         "for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
         "The runners: #{runners(toolchain)}. " <>
-        "Add an entry such as `{name, tool, run, test_files: [<glob of the file>]}` to `toolchain.tests` in .symphony/manifest.yml, " <>
+        "Call {{tool:run_tests}} again with the same files and `runner`, how to run them: `{name, test_files: [<glob of the file>], run, tool, source}`. " <>
+        "Symphony runs them with it and, once a test passed or failed, writes it to `toolchain.tests` in #{@manifest_path}. " <>
+        "You may add the entry there yourself instead, by hand or with {{tool:manifest_write_entry}}, " <>
         "under a name no runner has: the next call of this tool reads it and runs the file. " <>
         "Call {{tool:manifest_check}} to check the manifest and read its format."
     )

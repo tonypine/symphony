@@ -117,6 +117,19 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
                       %{"name" => "vitest", "test_files" => ["js/*.test.ts"], "run" => "vitest", "tool" => "vitest", "source" => "s"}
                     ]
 
+  test "a file of a test runner the change adds to the workspace's manifest is listed", %{session: session} do
+    write = fn path, text ->
+      File.mkdir_p!(Path.dirname(Path.join(session[:workspace], path)))
+      File.write!(Path.join(session[:workspace], path), text)
+    end
+
+    write.("js/b.test.ts", "it('adds', () => {})\n")
+    assert {true, %{"files" => [%{"unknown" => "not a test file of any test runner" <> _rest}]}} = call(%{"files" => ["js/b.test.ts"]}, session)
+
+    write.(".symphony/manifest.yml", "version: 7\nstatus: empty\ntoolchain:\n  tests:\n    - {name: vitest, test_files: [\"js/*.test.ts\"], run: vitest, tool: vitest, source: package.json}\n")
+    assert {true, %{"files" => [%{"tests" => [%{"name" => "adds"}]}]}} = call(%{"files" => ["js/b.test.ts"]}, session)
+  end
+
   test "every name it lists is one a proof may give, in any language, and one it does not list is refused", %{session: session} do
     workspace = session[:workspace]
     {_out, 0} = System.cmd("git", ["init", "-q"], cd: workspace)

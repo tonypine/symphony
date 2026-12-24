@@ -139,14 +139,15 @@ defmodule SymphonyElixir.Runner.MissingRuntimes do
   end
 
   @doc """
-  The version of `tool` the repository in `workspace` pins: its `mise.toml` (or `.mise.toml`)
+  The version of `tool` the repository in `workspace` pins: the one its manifest declares, as the change
+  has it (`.symphony/manifest.yml`, so a runtime declared during the run is the one installed), its `mise.toml` (or `.mise.toml`)
   `[tools]`, its `.tool-versions`, or the runtime's own file (`.python-version`, `.nvmrc`,
   `.node-version`), else `latest`. Only a version number counts: an alias (`lts/*`, `system`) is
   `latest`.
   """
   @spec version(String.t(), Path.t() | nil) :: String.t()
   def version(tool, workspace) when is_binary(workspace) do
-    [&mise_toml(&1, tool), (&tool_versions(&1, tool)) | Enum.map(Map.get(@version_files, tool, []), &plain_file/1)]
+    [&declared_version(&1, tool), &mise_toml(&1, tool), (&tool_versions(&1, tool)) | Enum.map(Map.get(@version_files, tool, []), &plain_file/1)]
     |> Enum.find_value(fn read -> read.(workspace) end)
     |> case do
       version when is_binary(version) -> if version =~ @version_pattern, do: version, else: "latest"
@@ -222,6 +223,14 @@ defmodule SymphonyElixir.Runner.MissingRuntimes do
   end
 
   defp left(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
+
+  defp declared_version(workspace, tool) do
+    case declared_runtimes(workspace)[tool] do
+      %{"version" => version} when is_binary(version) -> version
+      version when is_binary(version) -> version
+      _none -> nil
+    end
+  end
 
   defp mise_toml(workspace, tool) do
     Enum.find_value(["mise.toml", ".mise.toml"], fn name ->

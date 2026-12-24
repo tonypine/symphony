@@ -11,3 +11,6 @@
   findings it returns. It runs at most 3 times in the run.
 {%- endif %}
 - To check the repository manifest or read its format, call `{{ "manifest_check" | tool_name }}`.
+- To add or change a test runner, a runtime or a service of the manifest, call
+  `{{ "manifest_write_entry" | tool_name }}` with its fields: Symphony checks the entry and writes the YAML. Commit
+  `.symphony/manifest.yml` with your change. You may also edit the file by hand.
