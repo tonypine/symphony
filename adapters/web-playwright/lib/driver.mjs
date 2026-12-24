@@ -65,6 +65,9 @@ const MENU_WAIT_MS = 1_000;
 // How long Playwright waits for an element to be one it can act on: a sheet over it that fades out, a panel
 // that slides in.
 const REACHABLE_WITHIN_MS = 1_000;
+// What a person types into, as Playwright's selector of what is shown, and the most of them a refusal names.
+const TYPED_INTO = ":is(input, textarea, select, [contenteditable]):visible";
+const NAMED_FIELDS = 5;
 // The height a catalog entry is laid out in when it is drawn with no window; its picture is as tall
 // as what it draws.
 const DRAWN_ENTRY_HEIGHT = 900;
@@ -410,6 +413,19 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       await node.waitForElementState("visible", bound);
       await node.waitForElementState("enabled", bound);
     });
+  }
+
+  // The keyboard's focus on an element, or on what it holds; refused when it takes none, since the keys would
+  // go to whatever had the focus. The fields it holds are named and none is picked: an answer has no way to say
+  // that another element than the one asked for was typed into.
+  async function focusForKeys(node, handle) {
+    await node.focus();
+    // The page as a whole takes its keys with nothing focused; the document says of a shadow root's own only its host.
+    if (await answered(node.evaluate((each) => each.contains(document.activeElement) || each.matches(":focus-within")))) return;
+    const { elements } = await describeElements(elementLocator(running(), idOf(handle)).locator(TYPED_INTO), NAMED_FIELDS);
+    const fields = elements.map(({ handle: field, role, name }) => `${field}, ${JSON.stringify(name ? { role, name } : { role })}`);
+    const next = fields.length > 0 ? `name the field in it: ${fields.join("; ")}` : "name the field itself, or click what opens it and type with no target";
+    throw new AdapterError("invalid_params", `${handle} takes no keyboard focus, so nothing was typed: ${next}`);
   }
 
   async function bringIntoView(node, handle, undone) {
@@ -788,7 +804,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
           if (replace) await withinReach(node, typeTarget.handle, { undone: "typed", edits: true }, (bound) => node.fill("", bound));
           else {
             await checkTakesKeys(node, typeTarget.handle);
-            await node.focus();
+            await focusForKeys(node, typeTarget.handle);
           }
         } else {
           if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);

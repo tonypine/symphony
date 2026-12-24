@@ -31,6 +31,7 @@ body { margin: 0; height: 3000px } .at { position: absolute; left: 20px; width: 
 <button class="at" style="top: 540px" data-cy="moving">Moving</button>
 <button class="at" style="top: 300px" data-cy="late">Late</button><div class="sheet" style="top: 290px" data-cy="fading"></div>
 <div class="at" style="top: 580px" data-cy="keys" tabindex="0">Keys</div><input class="at" style="top: 620px" data-cy="field" value="a">
+<div class="at" style="top: 780px" data-cy="wrapper"><input type="hidden"><input aria-label="Search" data-cy="search" style="width: 80px"></div>
 <div class="at" style="top: 660px" data-cy="source">Source</div><div class="at" style="top: 700px" data-cy="drop">Drop</div>
 <div class="at" style="top: 2500px; height: 2000px" data-cy="far-drop">Far</div>
 <button class="at" style="top: 740px" data-cy="with-menu">Menu</button><div role="menu" data-cy="menu" style="position: fixed; right: 0; top: 0" hidden><button role="menuitem">Copy</button></div>
@@ -154,6 +155,26 @@ test("typing without replace is refused where no text would land, and types into
   await type({ handle: await handleOf(driver, "read-only") });
   assert.deepEqual(await seen(driver), ["keys got b", "read-only got b"]);
   assert.equal((await driver.find({ test_id: "read-only" })).elements[0].value, "kept");
+});
+
+test("typing at an element that takes no focus is refused, naming the fields in it, and never types into what had the focus", async (t) => {
+  const driver = await started(t);
+  const valueOf = async (testId) => (await driver.find({ test_id: testId })).elements[0].value;
+  const type = (target) => driver.type({ target, text: "b" });
+  await driver.click({ target: { handle: await handleOf(driver, "field") } });
+
+  const search = await handleOf(driver, "search");
+  assert.ok((await refused(driver, "wrapper", "invalid_params", type)).endsWith(`takes no keyboard focus, so nothing was typed: name the field in it: ${search}, {"role":"textbox","name":"Search"}`));
+  assert.match(await refused(driver, "drop", "invalid_params", type), /name the field itself, or click what opens it/);
+  assert.equal(await valueOf("field"), "a");
+
+  // One whose field has the focus holds it, a shadow root's host and the page too.
+  await driver.click({ target: { handle: search } });
+  await type({ handle: await handleOf(driver, "wrapper") });
+  assert.equal(await valueOf("search"), "b");
+  await type({ handle: (await driver.find({ role: "window" })).elements[0].handle });
+  assert.equal(await valueOf("search"), "bb");
+  await type({ handle: await handleOf(driver, "shadowed") });
 });
 
 test("a reveal shows an element below the window, and refuses a hidden one as soon as a click does", async (t) => {
