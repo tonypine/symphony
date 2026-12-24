@@ -28,7 +28,8 @@ defmodule SymphonyElixir.Runner.Prepare do
      fails for any other reason, or whose abort fails, fails the clone step with git's output: a run that went on would
      work without commits its branch has on GitHub.
   4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
-       (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
+       (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`);
+       `install`'s with the host's package cache (`SymphonyElixir.Runner.PackageCache`).
 
   5. the files attached to the ticket (the spec's `ticket_files`) are fetched beside the clone
        (`SymphonyElixir.Runner.TicketFiles`), right after it.
@@ -43,7 +44,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
-  alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, RunApiClient, Runtimes, SavedWork}
+  alias SymphonyElixir.Runner.{Git, MemoryKills, PackageCache, ReportBuffer, RunApiClient, Runtimes, SavedWork}
   alias SymphonyElixir.Runner.{SecretRedaction, TicketFiles}
   alias SymphonyElixir.Workspace
 
@@ -408,11 +409,18 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp run_commands(box, toolchain, workspace, options) do
     runner = Keyword.get(options, :command_runner, &run_command/3)
+    run = fn command, prefix -> runner.(prefix <> in_runtimes(command, toolchain), workspace, @command_timeout_ms) end
+
+    run_in_box =
+      case box do
+        "install" -> fn command -> PackageCache.run_install(workspace, &run.(command, &1)) end
+        "prepare" -> &run.(&1, "")
+      end
 
     toolchain
     |> commands(box)
     |> Enum.reduce_while(:ok, fn command, :ok ->
-      case runner.(in_runtimes(command, toolchain), workspace, @command_timeout_ms) do
+      case run_in_box.(command) do
         {:ok, {_output, 0}} -> {:cont, :ok}
         failed -> {:halt, {:error, box, failure_output(failed)}}
       end

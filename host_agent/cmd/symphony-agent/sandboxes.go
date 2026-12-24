@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/linuxsetup"
+	"github.com/tonypine/symphony/host_agent/internal/packagecache"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
@@ -251,6 +253,9 @@ func clearWhatAgentsLeft(ctx context.Context, driver startingDriver, logger *log
 	driver.SweepDesktop(sweepCtx)
 }
 
+// linuxPackageCache is a Linux host's package cache, beside its other caches. A Mac keeps it in the agent's state folder.
+const linuxPackageCache = "/var/cache/symphony-packages"
+
 // sandboxes is the sandbox driver of the host's kind, with the runner cache it starts runners from:
 // Docker on Linux, a user per sandbox on macOS, none elsewhere.
 func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) (sandbox.Driver, *runnerrelease.Cache) {
@@ -265,6 +270,10 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 			logger.Printf("sandboxes have no symphony-build: the agent's own path: %v", err)
 		}
 		driver.StateRoot = options.StateDir
+		if err := docker.RemoveLockfileCaches(docker.LockfileCacheRoot); err != nil {
+			logger.Printf("the per-lockfile caches of an older agent stay: %v", err)
+		}
+		proxy.Packages = packagecache.New(linuxPackageCache, logger)
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	case "darwin":
 		executable, err := os.Executable()
@@ -279,6 +288,7 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 		}
 		driver := macuser.New(proxy, jobs, executable, logger)
 		driver.CABundle = options.CABundle
+		proxy.Packages = packagecache.New(filepath.Join(options.StateDir, "packages"), logger)
 		if options.DesktopUser != "" {
 			driver.UseExistingDesktopUser(options.DesktopUser)
 		}

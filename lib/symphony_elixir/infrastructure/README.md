@@ -763,8 +763,8 @@ A Mac's own agent takes macOS runs, and reports a `capacity` for them. A ticket'
 (`host_agent/internal/sandbox/ticketvm`), so placement, saved work, sandbox removal and the run commands are those of any host:
 the host is the Mac, the sandbox is the VM. It is cloned from the job copy at the ticket's first run, runs only while a run of it
 goes on, keeps its disk between runs and is deleted by `run.remove`. Its one account, the desktop user, owns the files, runs the
-runner and holds the screen. It reaches one port of the Mac, the agent's egress proxy, which holds the ticket's allow list: the
-wall is outside the VM. The agent's own program serves in it over `tart exec` (`internal/sandbox/guest`) and holds no credential.
+runner and holds the screen. It reaches one port of the Mac, the agent's egress proxy, which holds the ticket's allow list and
+serves the Mac's package cache: the wall is outside the VM. The agent's own program serves in it over `tart exec` (`internal/sandbox/guest`) and holds no credential.
 A Shell or a Watch opens in the VM from its run (`session.open` carries `run_id`), and from no other place on the Mac.
 
 macOS runs two macOS VMs at once per Mac. The VMs that run hold those places: the tickets', GitHub's job VMs, the making of a copy

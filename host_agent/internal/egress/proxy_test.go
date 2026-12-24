@@ -172,6 +172,79 @@ func TestTheProxyRefusesAnythingButConnect(t *testing.T) {
 	}
 }
 
+// fakePackages stand in for the host's package cache: /packages/npm/ is the registry registry.npmjs.org.
+type fakePackages struct{}
+
+func (fakePackages) RegistryHost(path string) (string, bool) {
+	return "registry.npmjs.org", strings.HasPrefix(path, "/packages/npm/")
+}
+
+func (fakePackages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.WriteString(w, "the package at "+r.URL.Path)
+}
+
+// ask sends request to the proxy as it is and answers what came back.
+func ask(t *testing.T, connection net.Conn, request string) (int, string) {
+	t.Helper()
+	_, _ = io.WriteString(connection, request)
+	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
+}
+
+func TestTheProxyAnswersForThePackagesOfARegistryTheSourceMayReachAndNothingElse(t *testing.T) {
+	proxy, logs := newProxy(t, newUpstream(t))
+	proxy.Packages = fakePackages{}
+	address := serve(t, proxy)
+	dial := func() net.Conn {
+		connection, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { connection.Close() })
+		return connection
+	}
+	get := func(target, host string) string { return "GET " + target + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n" }
+
+	proxy.Allow("127.0.0.1", []string{"repo.hex.pm:443"})
+	if status, _ := ask(t, dial(), get("/packages/npm/alpha", address)); status != http.StatusForbidden {
+		t.Fatalf("a registry off the allowlist: %d", status)
+	}
+	if !strings.Contains(logs.String(), "egress: refused 127.0.0.1 → the packages of registry.npmjs.org") {
+		t.Fatalf("logs %q", logs)
+	}
+
+	proxy.Allow("127.0.0.1", []string{"registry.npmjs.org:443"})
+	// One connection takes several requests, in the form a client with a proxy sends and in the plain one.
+	connection := dial()
+	for _, target := range []string{"http://" + address + "/packages/npm/alpha", "/packages/npm/alpha"} {
+		if status, body := ask(t, connection, get(target, address)); status != http.StatusOK || body != "the package at /packages/npm/alpha" {
+			t.Fatalf("%s: %d %q", target, status, body)
+		}
+	}
+	// A later request on it is judged as the first was.
+	if status, _ := ask(t, connection, get("http://registry.npmjs.org/packages/npm/alpha", "registry.npmjs.org")); status != http.StatusMethodNotAllowed {
+		t.Fatalf("a request for another host: %d", status)
+	}
+	for name, request := range map[string]string{
+		"another host in clear text": get("http://registry.npmjs.org/packages/npm/alpha", address),
+		"another path":               get("/alpha", address),
+		"an unknown registry":        get("/packages/pypi/alpha", address),
+	} {
+		if status, _ := ask(t, dial(), request); status != http.StatusMethodNotAllowed {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	proxy.Forget("127.0.0.1")
+	if status, _ := ask(t, dial(), get("/packages/npm/alpha", address)); status != http.StatusForbidden {
+		t.Fatalf("a source with no allowlist: %d", status)
+	}
+}
+
 func TestAWildcardAllowsTheDomainsUnderIt(t *testing.T) {
 	proxy := New(log.New(io.Discard, "", 0))
 	proxy.Allow("10.0.0.2", []string{"*.githubusercontent.com"})

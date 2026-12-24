@@ -84,7 +84,6 @@ func TestASpecThatCannotMakeASandboxIsRefused(t *testing.T) {
 		"unsafe ticket": `{"run_id": "r", "ticket": {"repo_key": "../r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
 		"no limits":     `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i"}`,
 		"reserves more": `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1, "memory_reservation_mb": 2}}`,
-		"unsafe cache":  `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "caches": [{"path": "a.lock", "sha256": "../x"}]}`,
 		"unsafe secret": `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "credentials": ["A=B"]}`,
 		"unsafe run id": `{"run_id": "r/1", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
 	} {
@@ -112,12 +111,20 @@ func TestCheckNameAndVariableName(t *testing.T) {
 
 // A macOS sandbox is a user, made from no image: the spec without one is a sandbox's all the same.
 func TestASpecWithoutAnImageIsAccepted(t *testing.T) {
-	spec, err := ParseSpec([]byte(`{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "limits": {"cpus": 1, "memory_mb": 1}, "caches": [{"path": "mix.lock", "sha256": "ab12"}]}`))
+	spec, err := ParseSpec([]byte(`{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "limits": {"cpus": 1, "memory_mb": 1}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Image != "" || len(spec.Caches) != 1 || spec.Caches[0].Path != "mix.lock" || spec.Caches[0].SHA256 != "ab12" {
+	if spec.Image != "" || spec.SandboxKey() != "r-1" {
 		t.Fatalf("spec %+v", spec)
+	}
+}
+
+// A Symphony from before the package cache names a cache per lockfile in the spec: this agent reads past them, whatever they say.
+func TestASpecOfAnOlderSymphonyWithLockfileCachesIsAccepted(t *testing.T) {
+	spec, err := ParseSpec([]byte(`{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "caches": [{"path": "mix.lock", "sha256": "../x"}]}`))
+	if err != nil || spec.SandboxKey() != "r-1" {
+		t.Fatalf("spec %+v, %v", spec, err)
 	}
 }
 

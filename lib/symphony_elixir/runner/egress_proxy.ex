@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Runner.EgressProxy do
   @moduledoc """
   How a runner in a sandbox reaches Symphony: through its sandbox's egress proxy, the host agent's
-  CONNECT-only proxy, which the sandbox names in `https_proxy` / `HTTPS_PROXY` (an
+  proxy, which takes CONNECT alone but for the host's package cache
+  (`SymphonyElixir.Runner.PackageCache`), and which the sandbox names in `https_proxy` / `HTTPS_PROXY` (an
   `http://<host>:<port>` address: the network's gateway in a docker sandbox, 127.0.0.1 in a macOS
   user's). The sandbox's network has no other way out.
 

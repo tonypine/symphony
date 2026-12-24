@@ -8,7 +8,7 @@ defmodule SymphonyElixir.StepList.Inputs do
   The rule, one for every step:
 
     * Every step reads the shared inputs: the manifest itself (`.symphony/manifest.yml`), a lockfile
-      anywhere (`SymphonyElixir.RemoteRuns.Lockfiles.names/0`) and a tool versions file anywhere
+      anywhere (`lockfile_names/0`) and a tool versions file anywhere
       (`@tool_versions_files`). A change to one of them reads as a change to every step's inputs.
     * A box step reads what its box's entries read (`SymphonyElixir.StepList.manifest_entries/2`,
       on any host). An entry reads the files its globs name (`files`, `test_files`, `when`); every
@@ -31,13 +31,17 @@ defmodule SymphonyElixir.StepList.Inputs do
 
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
   alias SymphonyElixir.QaAgent.Selection
-  alias SymphonyElixir.RemoteRuns.Lockfiles
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.StepList.Step
 
   @manifest_path ".symphony/manifest.yml"
+  @lockfile_names ~w(pnpm-lock.yaml package-lock.json yarn.lock bun.lockb bun.lock mix.lock Cargo.lock go.sum Gemfile.lock poetry.lock uv.lock Pipfile.lock composer.lock Package.resolved Podfile.lock gradle.lockfile)
   # The files that pin the versions of the tools a step runs with.
   @tool_versions_files ~w(mise.toml .mise.toml .tool-versions .xcode-version .nvmrc .node-version .python-version .ruby-version .java-version)
+
+  @doc "The names of the package managers' lockfiles."
+  @spec lockfile_names() :: [String.t()]
+  def lockfile_names, do: @lockfile_names
 
   @doc """
   Whether the manifest states what `step` reads, so that a change can be told to miss it: the
@@ -68,7 +72,7 @@ defmodule SymphonyElixir.StepList.Inputs do
   defp ignored(%RepoManifest{toolchains: [%Toolchain{ignore: ignore} | _rest]}), do: ignore
   defp ignored(%RepoManifest{}), do: []
 
-  defp shared?(file), do: file == @manifest_path or Path.basename(file) in Lockfiles.names() or Path.basename(file) in @tool_versions_files
+  defp shared?(file), do: file == @manifest_path or Path.basename(file) in @lockfile_names or Path.basename(file) in @tool_versions_files
 
   defp box_reads_any?(step, manifest, files) do
     suite_files = StepList.e2e_test_files(manifest)

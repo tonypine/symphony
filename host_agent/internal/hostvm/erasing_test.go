@@ -34,7 +34,7 @@ var erasing = map[string]struct {
 	"internal/apply/datacopy.go":                      {1, "the file a copy was brought in, inside the new database's container"},
 	"internal/apply/sitedata.go":                      {3, "the mark of a finished copy; and an old copy's containers and volumes, once a person asked for it by name and the move has ended"},
 	"internal/apply/removal.go":                       {3, "an environment's containers, volumes and folders, data too: only the projects a removal of Symphony's manifest names, which a person asked for by the environment's name, each thing's own label compared, and none the manifest also keeps"},
-	"internal/sandbox/docker/docker.go":               {6, "a ticket's sandbox, by its name, and its container alone when made from an older image (its workspace volume stays); an image no container uses"},
+	"internal/sandbox/docker/docker.go":               {7, "a ticket's sandbox, by its name, and its container alone when made from an older image (its workspace volume stays); an image no container uses; the folders an older agent made per lockfile hash, by that name"},
 	"internal/sandbox/docker/services.go":             {1, "a ticket's services, by their label"},
 	"internal/sandbox/docker/vmchecks.go":             {1, "the image of a new VM's check, by its name"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},

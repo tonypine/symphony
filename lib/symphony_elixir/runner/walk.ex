@@ -83,7 +83,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
   alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
-  alias SymphonyElixir.Runner.PlaywrightBrowser
+  alias SymphonyElixir.Runner.{PackageCache, PlaywrightBrowser}
   alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers, TicketFiles}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
@@ -458,7 +458,7 @@ defmodule SymphonyElixir.Runner.Walk do
     if PlaywrightBrowser.download_site() in List.wrap(spec["egress"]) do
       %{
         folder: Prepare.beside_workspace(workspace, "playwright-browsers"),
-        cache: nil,
+        cache: PackageCache.source_address("playwright"),
         run: Prepare.command_runner(List.first(toolchains))
       }
     end
