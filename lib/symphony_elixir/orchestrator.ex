@@ -1102,7 +1102,13 @@ defmodule SymphonyElixir.Orchestrator do
   # A cycle that found a poll, gate or readiness task in flight ended without scoring or dispatching, and
   # that task read its candidates before whatever asked for the cycle (a Question answered, a pause
   # lifted). The cycle runs when the task ends, so the change does not wait for the repo's next poll.
-  defp run_deferred_cycle(%State{cycle_deferred: true} = state), do: request_cycle(%{state | cycle_deferred: false})
+  # It waits for the last of those tasks: one still in flight would only defer it again, at once and over again.
+  defp run_deferred_cycle(%State{cycle_deferred: true} = state) do
+    if quality_gate_task_in_flight?(state) or dispatch_readiness_task_in_flight?(state),
+      do: state,
+      else: request_cycle(%{state | cycle_deferred: false})
+  end
+
   defp run_deferred_cycle(%State{} = state), do: state
 
   # Polls now unless a poll is already running or due; true when it was.
