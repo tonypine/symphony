@@ -638,6 +638,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run(tool, arguments, state) when tool in @acting_tools do
     action = Map.drop(arguments, ~w(look crop))
+    action = if tool == "ui_scroll", do: without_zero_distances(action), else: action
 
     with {:ok, picture} <- UiPictureTarget.read(tool, "look", arguments),
          nil <- if(tool == "ui_scroll", do: scroll_problem(action)) do
@@ -888,6 +889,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     if problem, do: "#{problem} #{locator_usage(tool)}"
   end
+
+  # A distance of 0 says nothing of how to scroll: it is as if it was not given.
+  defp without_zero_distances(arguments), do: Map.reject(arguments, fn {field, value} -> field in ~w(x y lines) and value == 0 end)
 
   # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
   # (protocol.schema.json, scroll_params).

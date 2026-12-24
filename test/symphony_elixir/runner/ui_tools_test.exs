@@ -1064,6 +1064,28 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "scroll" in methods(fake)
   end
 
+  test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent, and zeros alone say no distance", context do
+    {fake, state} = started(context, web("Web"))
+    {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
+    target = %{"handle" => item["handle"]}
+
+    state =
+      for {arguments, sent} <- [
+            {%{"reveal" => item["handle"], "x" => 0, "y" => 0}, %{"reveal" => item["handle"]}},
+            {%{"target" => target, "to" => "bottom", "lines" => 0, "y" => 0.0}, %{"target" => target, "to" => "bottom"}},
+            {%{"target" => target, "x" => 0, "y" => 120}, %{"target" => target, "y" => 120}}
+          ],
+          reduce: state do
+        state ->
+          {%{}, true, state} = call!(state, "ui_scroll", arguments)
+          assert {"scroll", ^sent} = fake |> FakeAdapter.calls() |> List.last()
+          state
+      end
+
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => target, "x" => 0, "y" => 0, "lines" => 0})
+    assert detail =~ "was not told how far to scroll"
+  end
+
   test "ui_install accepts only a build of app.builds, built in the sandbox once per HEAD tree", context do
     {:ok, tree} = Agent.start_link(fn -> "tree-1" end)
     build = %{name: "release-pair", run: "echo built >> builds.log", artifact: "build/release-pair"}
