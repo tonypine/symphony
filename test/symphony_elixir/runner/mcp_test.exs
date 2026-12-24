@@ -194,7 +194,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       FakeAdapter.start(
         fn method, params, state ->
           case {method, params, FixtureApp.handle(method, params, state)} do
-            {"look", %{"target" => "window"}, {{:result, look}, state}} ->
+            {"look", %{"target" => "window", "preview" => true}, {{:result, look}, state}} ->
               File.write!(Path.join(evidence, "preview.png"), "the smaller picture")
               {{:result, Map.put(look, "preview", "preview.png")}, state}
 

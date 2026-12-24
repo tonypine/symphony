@@ -380,12 +380,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     test "Symphony's own opening answers the place, or what shows with its picture, the pass's fault until that place opens", context do
-      {_fake, state, _app} = placed(context)
+      {fake, state, _app} = placed(context)
       open = fn place, state -> with({%{"output" => output, "success" => true}, state} <- UiTools.open_place(%{"place" => place, "params" => %{}}, state), do: {Jason.decode!(output), state}) end
 
       assert {%{"failed" => %{"code" => "place_not_shown", "detail" => detail, "picture" => picture}}, state} = open.("nowhere", state)
       assert detail =~ "nowhere"
       assert File.exists?(Path.join(context.evidence, Path.basename(picture)))
+      # No agent is shown that picture: only its path is said.
+      assert [_look | _more] = looks = for({"look", params} <- FakeAdapter.calls(fake), do: params)
+      refute Enum.any?(looks, &is_map_key(&1, "preview"))
       assert [%{kind: "place", product: "Web", detail: fault}] = UiTools.faults(state)
       assert fault =~ "place_not_shown: " and fault =~ "Picture of what shows: #{picture}."
 
@@ -2010,8 +2013,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_look, true, state} = call!(state, "ui_look", %{"target" => "window", "within" => "1:items", "full" => true})
     {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"target" => "window", "within" => "0:items"})
 
-    assert [{"look", %{"target" => "window", "depth" => 4}}, {"look", %{"target" => "window", "within" => "1:items"}}, {"look", %{"target" => "window", "within" => "0:items", "depth" => 4}}] =
-             fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "look"))
+    assert [
+             %{"target" => "window", "depth" => 4, "preview" => true},
+             %{"target" => "window", "within" => "1:items", "preview" => true},
+             %{"target" => "window", "within" => "0:items", "depth" => 4, "preview" => true}
+           ] == for({"look", params} <- FakeAdapter.calls(fake), do: params)
 
     {evidence, _state} = UiTools.take_evidence(state)
     assert [%{kind: :picture, label: picture, path: path}, %{kind: :tree} = tree_evidence | _more] = evidence
@@ -2172,16 +2178,21 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert File.read!(path) == "preview.png"
     end
 
-    test "leaves no file behind when the look was Symphony's own, to compare the window or to read the names on it", context do
-      looks = fn -> Enum.filter(File.ls!(context.evidence), &(&1 =~ "preview")) end
-      missing = {:error, :not_found, "nothing matches"}
-      state = state_answering(context, [{"find", missing}, look_of(context, {40, 40}, "preview.png")])
-      {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_find", %{"name" => "Gone"})
-      assert looks.() == []
+    test "is asked for by a look an agent is shown alone, never by one of Symphony's own", context do
+      asked = fn fake, tool, arguments, state ->
+        before = length(FakeAdapter.calls(fake))
+        {_answer, _success, _state} = call!(state, tool, arguments)
+        for {"look", params} <- fake |> FakeAdapter.calls() |> Enum.drop(before), do: Map.get(params, "preview", false)
+      end
 
-      state = state_answering(context, [look_of(context, {40, 40}, "preview.png"), {"appearance", missing}])
-      {%{"error" => _error}, false, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
-      assert looks.() == []
+      {fake, state} = started(context)
+      assert asked.(fake, "ui_look", %{"target" => "window"}, state) == [true]
+      assert asked.(fake, "ui_key", %{"key" => "Tab", "look" => "window"}, state) == [true]
+
+      # The names on the screen, read for a name nothing matches, and the window compared while its appearance changes.
+      assert asked.(fake, "ui_find", %{"name" => "No such thing"}, state) == [false]
+      assert [false | _] = compared = asked.(fake, "ui_appearance", %{"mode" => "dark"}, state)
+      refute Enum.any?(compared)
     end
   end
 

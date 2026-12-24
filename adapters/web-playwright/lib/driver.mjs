@@ -648,7 +648,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     // window is the page as its visitor sees it, the viewport; there is no screen around it
     // (capabilities.json). crop is cut to the viewport, so the frame is what the picture shows.
-    async look({ target: pictured, within, depth, crop }) {
+    async look({ target: pictured, within, depth, crop, preview }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
@@ -657,8 +657,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const inPictures = (length) => Math.max(1, Math.round(length * density));
       const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
       const answer = { picture: await picture("look", shot), frame, pixel_density: density, picture_size: size, tree: toWire(tree) };
-      // The same shot at one pixel a CSS px, when the picture is too large to be shown as it is.
-      if (density > 1 && Math.max(size.width, size.height) > SHOWN_WHOLE_SIDE) answer.preview = await picture("look-preview", { ...shot, scale: "css" }, page, 1);
+      // The same shot at one pixel a CSS px, when one is asked for and the picture is too large to be shown as it is.
+      if (preview && density > 1 && Math.max(size.width, size.height) > SHOWN_WHOLE_SIDE) answer.preview = await picture("look-preview", { ...shot, scale: "css" }, page, 1);
       return answer;
     },
 

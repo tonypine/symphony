@@ -76,7 +76,7 @@ test("the adapter serves a whole session's requests in a row and exits only once
     ["status", {}],
     ["open", { location: "/" }],
     ["type", { target: null, text: "a-typed-secret-value" }],
-    ["look", { target: "window" }],
+    ["look", { target: "window", preview: true }],
     ["stop", {}],
   ];
   const answers = {};

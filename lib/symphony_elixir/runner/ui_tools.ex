@@ -899,7 +899,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp look(arguments, state) do
     on_current(state, "ui_look", Protocol.asked_variants("look", arguments), fn entry, state ->
-      take_look(state, entry, arguments)
+      take_look(state, entry, shown_look_params(arguments))
     end)
   end
 
@@ -1389,7 +1389,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp failure_of({:gap, gap}), do: {"gap", "#{gap["gap"]}: #{gap["reason"]}"}
 
   defp picture_of_what_shows(state) do
-    case run("ui_look", %{"target" => "window"}, state) do
+    window = look_params(%{"target" => "window"})
+
+    case on_current(state, "ui_look", Protocol.asked_variants("look", window), &take_look(&2, &1, window)) do
       {{:ok, %{"picture" => picture}}, state} -> {picture, state}
       {_not_taken, state} -> {nil, state}
     end
@@ -1400,7 +1402,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp with_nearest_names({{:error, "not_found", detail}, state}, entry, locator) do
     {tree, state} =
       case Session.call(entry.session, "look", %{"target" => "window"}, @nearest_names_ms) do
-        {:ok, %{"tree" => tree} = look} -> {tree, discard_pictures(state, look)}
+        {:ok, %{"tree" => tree, "picture" => picture}} -> {tree, discard_picture(state, picture)}
         _not_read -> {nil, state}
       end
 
@@ -1411,8 +1413,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp with_nearest_names(answer, _entry, _locator), do: answer
 
   # A look taken only for its tree, or to compare the window, is no evidence.
-  defp discard_pictures(state, look) do
-    for file <- [look["picture"], look["preview"]], file, do: File.rm(Path.join(state.evidence_directory, file))
+  defp discard_picture(state, picture) do
+    _removed = File.rm(Path.join(state.evidence_directory, picture))
     state
   end
 
@@ -1435,12 +1437,12 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # The app's window now, as its picture's bytes, for a comparison: never kept as evidence.
   defp window_picture(state, entry) do
-    with {{:ok, %{"picture" => picture} = look}, state} <- request(state, entry, "look", %{"target" => "window", "depth" => 1}) do
+    with {{:ok, %{"picture" => picture}}, state} <- request(state, entry, "look", %{"target" => "window", "depth" => 1}) do
       path = Path.join(state.evidence_directory, picture)
       bring_back(entry, path, picture)
 
       picture_read = File.read(path)
-      state = discard_pictures(state, look)
+      state = discard_picture(state, picture)
 
       case picture_read do
         {:ok, bytes} -> {{:ok, bytes}, state}
@@ -1567,7 +1569,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
   # kept as evidence; a look that fails is said, the action's answer kept.
   defp with_view({{:ok, result}, state}, entry, picture) do
-    case take_look(state, entry, picture) do
+    case take_look(state, entry, shown_look_params(picture)) do
       {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, state}
       {failed, state} -> {{:ok, Map.put(result, "view", failed |> tool_result() |> Map.fetch!("output") |> Jason.decode!())}, state}
     end
@@ -2398,10 +2400,13 @@ defmodule SymphonyElixir.Runner.UiTools do
     arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
-  # A look as the agent is given it, kept as evidence.
-  defp take_look(state, entry, arguments) do
-    with {{:ok, look}, state} <- request(state, entry, "look", look_params(arguments)) do
-      region = if arguments["target"] == "crop", do: look["frame"]
+  # A look whose answer goes to an agent, with its picture: it alone asks for a preview.
+  defp shown_look_params(arguments), do: arguments |> look_params() |> Map.put("preview", true)
+
+  # A look with what is shown in its tree, kept as evidence.
+  defp take_look(state, entry, params) do
+    with {{:ok, look}, state} <- request(state, entry, "look", params) do
+      region = if params["target"] == "crop", do: look["frame"]
       look = Map.update!(look, "tree", &shown_element(&1, region))
       if preview = look["preview"], do: bring_back(entry, Path.join(state.evidence_directory, preview), preview)
       {{:ok, look}, keep_look(state, entry, look)}

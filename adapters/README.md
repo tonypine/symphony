@@ -88,9 +88,9 @@ to `registry.yml`.
 - Layout px only: every coordinate, frame, size and distance on the wire is in the px the app is laid
   out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. Density is stated
   apart: a look's picture keeps the screen's full resolution, `pixel_density` says how many of the
-  screen's pixels one px takes, and `picture_size` is the file's own. Beside a picture over 1568 pixels
-  a side, `preview` may name a second file of the same frame at one pixel a px: the one the agent is
-  shown with the answer. A driver that works in the
+  screen's pixels one px takes, and `picture_size` is the file's own. Only when the
+  look asks for one (`preview`), and its picture is over 1568 pixels a side, the answer's `preview` may
+  name a second file of the same frame at one pixel a px: the one the agent is shown. A driver that works in the
   screen's pixels converts at its wire and nowhere else (android-appium's `lib/layout_px.mjs`).
 - A picture shows its `target`, always given: `window` (the app's window, with the sheets, popovers
   and menus open on it), `crop` (the region in `crop`, at full resolution) or `screen` (everything).
