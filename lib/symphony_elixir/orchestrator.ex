@@ -6073,7 +6073,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp dispatch_loop(%Issue{id: issue_id, state: issue_state} = issue, repo_key) do
     record = TicketState.normalize(RunStore.get_ticket_state(issue_id))
     kind = AgentRunner.run_profile(issue, Config.settings_for_repo!(repo_key), repo_key: repo_key).kind
-    attempt = %{kind: kind, state: issue_state, head: pr_head(issue_id, repo_key)}
+    attempt = %{kind: kind, state: issue_state, head: branch_head(issue_id, repo_key)}
 
     case DispatchLoop.check(TicketState.dispatches(record), attempt, DispatchLoop.limits(Config.settings!().watchdog), DateTime.utc_now()) do
       :ok -> :ok
@@ -6096,11 +6096,12 @@ defmodule SymphonyElixir.Orchestrator do
     release_undispatched_claim(state, issue_id)
   end
 
-  defp pr_head(issue_id, repo_key) do
-    case CiPoller.observed_head(issue_id, repo_key: repo_key) do
-      %{commit_sha: head} -> head
-      nil -> nil
-    end
+  # The head the ticket's branch is on now (`TicketState.branch_head_in/2`): the last push its events
+  # hold, unless the CI watcher has read a newer one. What a run's start and end record, and what the
+  # dispatch-loop guard compares with them, so both read it the same way.
+  defp branch_head(issue_id, repo_key) do
+    events = List.wrap(with {:error, _reason} <- RunStore.list_ticket_events(issue_id, types: TicketState.branch_head_events()), do: [])
+    TicketState.branch_head_in(events, Map.get(CiPoller.observed_head(issue_id, repo_key: repo_key) || %{}, :commit_sha))
   end
 
   defp dispatch_issue_to_worker(%State{} = state, issue, attempt, preferred_worker_host, repo_key) do
@@ -6408,7 +6409,7 @@ defmodule SymphonyElixir.Orchestrator do
         kind: kind,
         run_id: run_id,
         state: issue_state,
-        head: pr_head(issue_id, repo_key),
+        head: branch_head(issue_id, repo_key),
         model: Map.get(run_profile, :model),
         effort: Map.get(run_profile, :effort)
       })
@@ -6447,7 +6448,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp record_run_ended(repo_key, issue_id, run_id, running_entry, reason) do
-    head = pr_head(issue_id, repo_key)
+    head = branch_head(issue_id, repo_key)
     started = run_events(issue_id, "run.started", &(&1[:run_id] == run_id)) |> List.first() || %{}
 
     payload = %{
@@ -9601,7 +9602,16 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   @doc """
-  Stops the ticket's live run, as an operator stop (the ticket is paused until a person unblocks it),
+  Stops the live run of the Conductor's own ticket for the Conductor: no person stopped it, so nothing waits for
+  their Unblock. The ticket goes on in its place in the queue at the next cycle, unless something else holds it (the
+  question a watch turn asks with its stop).
+  """
+  @spec stop_for_conductor(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
+  def stop_for_conductor(issue_id_or_identifier), do: stop_running(__MODULE__, issue_id_or_identifier, by: :conductor)
+
+  @doc """
+  Stops the ticket's live run, as an operator stop (the ticket is paused until a person unblocks it; one the
+  Conductor makes, `by: :conductor`, pauses nothing: `stop_for_conductor/1`),
   and answers `stopped: false` when no run works on it. With `free_slot: true` it is a person's Stop
   (`POST /api/v1/control/stop`): the ticket's slot is free in this call (`slot` in the answer), a
   ticket that holds a slot with no live run is stopped and paused the same way, a stopped
@@ -10059,17 +10069,23 @@ defmodule SymphonyElixir.Orchestrator do
       {issue_id, running_entry} ->
         session_id = running_entry_session_id(running_entry)
         repo_key = running_repo_key(state, running_entry)
-        Logger.warning("Operator stopping running agent issue_id=#{issue_id} issue_identifier=#{running_entry.identifier} session_id=#{session_id}")
+        conductor? = Keyword.get(opts, :by) == :conductor
+        who = if conductor?, do: "The Conductor", else: "Operator"
+        Logger.warning("#{who} stopping running agent issue_id=#{issue_id} issue_identifier=#{running_entry.identifier} session_id=#{session_id}")
 
         # The ticket didn't end, so its workspace stays as it is, uncommitted changes included: the
         # next run continues in it (`SymphonyElixir.WorkspaceRemoval`).
         state =
           terminate_running_issue(state, issue_id,
             status: "stopped",
-            error: "You stopped the run.",
+            error: if(conductor?, do: "The Conductor stopped the run.", else: "You stopped the run."),
             track_completed_run: true
           )
-          |> mark_operator_stop(issue_id, running_entry, repo_key)
+
+        state =
+          if conductor?,
+            do: request_cycle(state),
+            else: mark_operator_stop(state, issue_id, running_entry, repo_key)
 
         {state, slot} =
           if free_slot?, do: free_stopped_slot(state, issue_id, running_entry.identifier), else: {state, %{}}
@@ -12643,7 +12659,7 @@ defmodule SymphonyElixir.Orchestrator do
     repo_key = running_repo_key(state, running_entry)
     workspace = Map.get(running_entry, :workspace_path)
     worker_host = Map.get(running_entry, :worker_host)
-    budget_facts(Map.get(running_entry, :identifier) || issue_id, total_tokens, limit, pr_head(issue_id, repo_key), workspace, worker_host)
+    budget_facts(Map.get(running_entry, :identifier) || issue_id, total_tokens, limit, branch_head(issue_id, repo_key), workspace, worker_host)
   end
 
   defp budget_facts(name, total_tokens, limit, pr_head, workspace, worker_host) do
@@ -12693,7 +12709,7 @@ defmodule SymphonyElixir.Orchestrator do
     repo_key = dispatch_repo_key(state, issue)
     run = newest_run(repo_key, issue_id) || %{}
     total = with %{total_tokens: total} when is_integer(total) <- Map.get(run, :tokens), do: total
-    facts = budget_facts(issue.identifier || issue_id, total, limit, pr_head(issue_id, repo_key), Map.get(run, :workspace_path), Map.get(run, :worker_host))
+    facts = budget_facts(issue.identifier || issue_id, total, limit, branch_head(issue_id, repo_key), Map.get(run, :workspace_path), Map.get(run, :worker_host))
     ask_spent_budget(state, repo_key, issue_id, facts)
   end
 

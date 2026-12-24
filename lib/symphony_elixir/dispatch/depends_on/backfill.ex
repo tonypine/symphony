@@ -8,10 +8,10 @@ defmodule SymphonyElixir.Dispatch.DependsOn.Backfill do
 
     * a split's plan (`SymphonyElixir.TicketPlan.current/1` over the parent's events): each entry
       with an `identifier` and an `after` gives that sub-ticket a `:done` dependency on each sibling
-      its `after` names;
-    * a sub-ticket the Conductor filed from a run to do after its ticket (the parent's
-      `ticket.filed` by the Conductor, `kind: follow_up`, of a ticket whose record names it as
-      parent) gets a `:done` dependency on the parent.
+      its `after` names.
+
+  A sub-ticket the Conductor filed to do after its ticket gets none: a sub-ticket never takes a
+  dependency on its own parent, which waits for it to end.
 
   Only an open sub-ticket (its record's phase not terminal) is given one; a sibling already done
   gives a dependency met at once. A sub-ticket or sibling Symphony holds no record of is skipped,
@@ -76,8 +76,7 @@ defmodule SymphonyElixir.Dispatch.DependsOn.Backfill do
         {identifier, id}
       end
 
-    events = Facts.events(parent.issue_id)
-    planned(TicketPlan.current(events), ids) ++ filed_after(events, parent.issue_id, ids)
+    parent.issue_id |> Facts.events() |> TicketPlan.current() |> planned(ids)
   end
 
   defp wanted(_parent, []), do: []
@@ -97,13 +96,6 @@ defmodule SymphonyElixir.Dispatch.DependsOn.Backfill do
   end
 
   defp planned(_plan, _ids), do: []
-
-  defp filed_after(events, parent_id, ids) do
-    for %{type: "ticket.filed", payload: %{by: "conductor", kind: "follow_up", identifier: identifier}} <- events,
-        id = Map.get(ids, identifier),
-        is_binary(id),
-        do: {id, parent_id}
-  end
 
   defp open?(%{phase: phase}, terminal) when is_binary(phase), do: not MapSet.member?(terminal, normalize(phase))
   defp open?(_record, _terminal), do: false

@@ -2174,7 +2174,10 @@ defmodule SymphonyElixir.RunStore do
   `file_ticket/4` takes: issues the next number of `repo_key`'s sequence with `prefix` to
   `ticket_id` (`issue_ticket_number/3`), writes the record `build` makes from the issued identity
   under `ticket_id` (an open ticket joins the end of its scope in the queue), stores each of
-  `opts[:dependencies]` (`{on_issue_id, kind}`, as `add_dependency/3` stores them) and moves it to
+  `opts[:dependencies]` (`{on_issue_id, kind}`, as `add_dependency/3` stores them), and with
+  `opts[:after_parent]` a `:done` dependency on its parent, the one `add_dependency/3` refuses (a
+  sub-ticket filed to do once its parent's own pull request merged,
+  `SymphonyElixir.Conductor.Filing`), and moves it to
   `opts[:place]` (`t:create_place/0`, default `:end`) as `move_in_queue/2` moves a ticket.
 
   Any refusal on the way (a dependency `add_dependency/3` refuses, a neighbour not in the ticket's
@@ -2201,6 +2204,7 @@ defmodule SymphonyElixir.RunStore do
     record = issued |> build.() |> Map.merge(%{repo_key: repo_key, issue_id: ticket_id}) |> TicketState.normalize()
     :ok = write_ticket_record(repo_key, ticket_id, record)
     for {on_issue_id, kind} <- Keyword.get(opts, :dependencies, []), do: created_or_abort(store_dependency(ticket_id, on_issue_id, kind))
+    if Keyword.get(opts, :after_parent, false), do: created_or_abort(store_parent_dependency(ticket_id))
     created_or_abort(place_created(ticket_id, Keyword.get(opts, :place, :end)))
     {:ok, read_ticket_record(nil, ticket_id)}
   end
@@ -2594,8 +2598,10 @@ defmodule SymphonyElixir.RunStore do
   stored with it is the record's of `on_issue_id`, nil when Symphony holds none.
 
   `{:error, :ticket_state_not_found}` when `issue_id` has no record, `{:error, :self_dependency}`
-  for a ticket on itself and `{:error, :dependency_cycle}` when `on_issue_id` already depends on
-  `issue_id`, directly or through others: such a ticket could never start.
+  for a ticket on itself, `{:error, :dependency_cycle}` when `on_issue_id` already depends on
+  `issue_id`, directly or through others, and `{:error, {:ancestor_dependency, on_issue_id}}` when
+  `issue_id` is a sub-ticket of `on_issue_id`, at any level: a parent waits for its sub-tickets to
+  end, so neither ticket could ever end.
   """
   @spec add_dependency(String.t(), String.t(), TicketState.dependency_kind()) :: :ok | {:error, term()}
   def add_dependency(issue_id, on_issue_id, kind) when is_binary(issue_id) and is_binary(on_issue_id) and kind in [:done, :released] do
@@ -2618,13 +2624,28 @@ defmodule SymphonyElixir.RunStore do
       depends_on?(by_id, on_issue_id, issue_id, []) ->
         {:error, :dependency_cycle}
 
+      on_issue_id in Queue.ancestors(records, issue_id) ->
+        {:error, {:ancestor_dependency, on_issue_id}}
+
       true ->
-        identifier = by_id |> Map.get(on_issue_id, %{}) |> Map.get(:issue_identifier)
-        record = Map.fetch!(by_id, issue_id)
-        entry = %{issue_id: on_issue_id, identifier: identifier, kind: kind}
-        write_dependencies(issue_id, record.depends_on ++ [entry])
+        append_dependency(by_id, issue_id, on_issue_id, kind)
         raise_dependent(records, issue_id, on_issue_id)
     end
+  end
+
+  # The new ticket's dependency on its parent, which already sits above it. Nothing is stored for a
+  # parent Symphony holds no record of.
+  defp store_parent_dependency(issue_id) do
+    records = :all |> listed_ticket_records() |> Enum.map(&TicketState.normalize/1)
+
+    with [parent_id | _above] <- Queue.ancestors(records, issue_id),
+         do: append_dependency(Map.new(records, &{&1.issue_id, &1}), issue_id, parent_id, :done)
+  end
+
+  defp append_dependency(by_id, issue_id, on_issue_id, kind) do
+    identifier = by_id |> Map.get(on_issue_id, %{}) |> Map.get(:issue_identifier)
+    entry = %{issue_id: on_issue_id, identifier: identifier, kind: kind}
+    write_dependencies(issue_id, Map.fetch!(by_id, issue_id).depends_on ++ [entry])
   end
 
   # Whether the ticket `from` depends on `target`, directly or through the tickets it depends on.
@@ -3457,10 +3478,28 @@ defmodule SymphonyElixir.RunStore do
 
   # A ticket's dependencies are written by `add_dependency/3` and `remove_dependency/2` alone: any
   # other write of its record keeps the stored ones, so a read of Linear, or a caller writing back a
-  # record it read before, never changes them.
+  # record it read before, never changes them. The one exception is a write that puts the ticket under
+  # one it depends on: that dependency goes, as `add_dependency/3` would refuse it now.
   defp keep_dependencies(record, issue_id) do
     stored = read_ticket_record(nil, issue_id, :write) || %{}
-    Map.put(record, :depends_on, stored |> Map.get(:depends_on) |> List.wrap())
+    kept = stored |> Map.get(:depends_on) |> List.wrap()
+    moved? = kept != [] and Queue.scope(stored) != Queue.scope(record)
+    Map.put(record, :depends_on, if(moved?, do: without_new_ancestors(kept, record, issue_id), else: kept))
+  end
+
+  defp without_new_ancestors(dependencies, record, issue_id) do
+    records = :all |> listed_ticket_records() |> Enum.map(&TicketState.normalize/1)
+    moved = [TicketState.normalize(record) | Enum.reject(records, &(&1.issue_id == issue_id))]
+    new_ancestors = Queue.ancestors(moved, issue_id) -- Queue.ancestors(records, issue_id)
+    {dropped, kept} = Enum.split_with(dependencies, &(&1.issue_id in new_ancestors))
+
+    for %{issue_id: on_issue_id, identifier: on} <- dropped do
+      Logger.warning(
+        "Removed a dependency on a ticket this one is now a sub-ticket of: each would wait for the other issue_id=#{issue_id} issue_identifier=#{Map.get(record, :issue_identifier)} on=#{on || on_issue_id}"
+      )
+    end
+
+    kept
   end
 
   # A record in the queue (`TicketState.queued?/1`) keeps the sort key it holds in its scope (the

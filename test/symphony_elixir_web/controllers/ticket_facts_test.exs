@@ -26,7 +26,7 @@ defmodule SymphonyElixirWeb.TicketFactsTest do
 
     assert conn.status == 200
     body = Jason.decode!(conn.resp_body)
-    assert %{"junction" => "after_coding", "ticket" => %{"title" => "Export"}, "standing" => %{"phase" => "QA"}, "budget" => %{"tokens_cap" => 100}} = body
+    assert %{"junction" => "after_coding", "ticket" => %{"title" => "Export"}, "standing" => %{"phase" => "QA"}, "budget" => %{"tokens_limit_per_run" => 100}} = body
     assert body["last_run"]["event_id"] == ended.id
   end
 

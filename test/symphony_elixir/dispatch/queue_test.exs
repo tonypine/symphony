@@ -95,6 +95,29 @@ defmodule SymphonyElixir.Dispatch.QueueTest do
     end
   end
 
+  describe "ancestors/2" do
+    test "the parent first, then each one above it, by identifier or by the Linear key of a Symphony ticket; a parent cycle is cut" do
+      record = fn id, identifier, parent, attrs ->
+        TicketState.new("default", id, Map.merge(%{issue_identifier: identifier, parent: parent && %{identifier: parent}}, attrs))
+      end
+
+      records = [
+        record.("top", "SY-1", nil, %{references: [%{system: "linear", id: "lin", key: "TP-9", url: nil}]}),
+        record.("middle", "SY-2", "TP-9", %{}),
+        record.("leaf", "SY-3", "SY-2", %{}),
+        record.("orphan", "SY-4", "SY-404", %{}),
+        record.("x", "SY-5", "SY-6", %{}),
+        record.("y", "SY-6", "SY-5", %{})
+      ]
+
+      assert Queue.ancestors(records, "leaf") == ["middle", "top"]
+      assert Queue.ancestors(records, "top") == []
+      assert Queue.ancestors(records, "orphan") == []
+      assert Queue.ancestors(records, "missing") == []
+      assert Queue.ancestors(records, "x") == ["y", "x"]
+    end
+  end
+
   describe "TP-1633: broken_dependency/2" do
     test "names the first dependency a move turns upside down, never one already upside down" do
       record = fn id, key, depends_on, parent ->

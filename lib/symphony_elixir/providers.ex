@@ -130,8 +130,8 @@ defmodule SymphonyElixir.Providers do
   end
 
   @doc """
-  `entry` with its `usage_windows` from `windows`, a read's windows by name
-  (`SymphonyElixir.ProviderUsage.windows/2`), in the list's order. An empty answer (a reader that
+  `entry` with its `usage_windows` from `windows`, the latest reading's windows by name
+  (`SymphonyElixir.ProviderUsage.latest/2`), in the list's order. An empty answer (a reader that
   has no reading, or is not running) leaves the entry's windows as they are: the latest reading the
   orchestrator has, so the list is never emptied by a reader that restarted.
   """

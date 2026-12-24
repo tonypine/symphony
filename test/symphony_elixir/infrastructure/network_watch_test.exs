@@ -21,7 +21,7 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatchTest do
   # A stand-in for the OS's monitor: prints what the test appends to a file, line by line.
   defp monitor(lines_file) do
     script = Path.join(System.tmp_dir!(), "ip-monitor-#{System.unique_integer([:positive])}")
-    File.write!(script, "#!/bin/sh\ntail -f #{lines_file}\n")
+    File.write!(script, "#!/bin/sh\nexec tail -f #{lines_file}\n")
     File.chmod!(script, 0o755)
     on_exit(fn -> File.rm(script) end)
     {script, []}

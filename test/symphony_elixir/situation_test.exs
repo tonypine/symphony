@@ -164,12 +164,12 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     # One case per pair: the kind listed first wins, whichever was arranged last.
-    # A live run reads as working over a wait on a ticket, and an ended ticket as ended over what the dispatch pass
-    # said of it (each its own test).
+    # A live run reads as working over a wait on a ticket, and an ended ticket as ended over any wait
+    # (each its own test).
     for {first, index} <- Enum.with_index(Situation.kinds()),
         second <- Enum.drop(Situation.kinds(), index + 1),
         {first, second} != {"blocked_by_ticket", "working"},
-        not (first in ["waiting_for_provider", "waiting_for_slot"] and second in ["done", "cancelled"]) do
+        first == "working" or second not in ["done", "cancelled"] do
       test "#{first} goes before #{second}" do
         :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
         low = arrange(unquote(second))
@@ -177,6 +177,24 @@ defmodule SymphonyElixir.SituationTest do
 
         assert Situation.read(stored_record(), live(Map.merge(low, high))).kind == unquote(first)
       end
+    end
+
+    test "SY-54: a ticket that ended reads its end, whatever it still waited on" do
+      for {phase, ended} <- [{"Done", "done"}, {"Canceled", "cancelled"}, {"Duplicate", "cancelled"}],
+          wait <- Situation.kinds() -- ["working", "done", "cancelled", "unknown", "waiting_on_sub_tickets"] do
+        :ok = RunStore.clear()
+        :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
+        facts = live(arrange(wait))
+        :ok = RunStore.update_ticket_state(@id, %{phase: phase, phase_at: @at})
+
+        assert {wait, Situation.read(stored_record(), facts).kind} == {wait, ended}
+        assert {wait, Situation.headline(stored_record(), facts).kind} == {wait, ended}
+        assert Situation.read(stored_record(), facts).and_more == 0
+      end
+
+      # The dependency its record names is still open.
+      depending = record(%{phase: "Canceled", depends_on: [%{issue_id: "i-7", identifier: "TP-7", kind: :done}]})
+      assert %{word: "Cancelled"} = Situation.compute(depending, [], live(), [%{issue_identifier: "TP-7", phase: "Todo"}])
     end
 
     test "a ticket paused on a Question and blocked by a ticket waits on you, and one more" do
@@ -514,16 +532,24 @@ defmodule SymphonyElixir.SituationTest do
                |> Situation.compute([], held, [%{issue_identifier: "TP-7", phase: "Done"}])
     end
 
-    test "a hold the records no longer bear out names the first dependency, or another ticket" do
+    test "SY-109: a hold no pass took back ends once every ticket it depends on is Done, and the ticket reads what it waits on now" do
+      full = live(%{skipped: %{@id => @held}, slot_waiting: %{@id => %{since: @at, reason: "work slots full"}}})
+      dependencies = for n <- [6, 7], do: %{issue_id: "i-#{n}", identifier: "TP-#{n}", kind: :done}
+      others = fn phase -> [%{issue_identifier: "TP-6", phase: "Done"}, %{issue_identifier: "TP-7", phase: phase}] end
+
+      assert %{word: "Blocked by TP-7"} = Situation.compute(depending(dependencies), [], full, others.("Merging"))
+      assert %{kind: "waiting_for_slot"} = Situation.compute(depending(dependencies), [], full, others.("Done"))
+      # A dependency removed since holds nothing either.
+      assert %{kind: "waiting_for_slot"} = compute(depending([]), [], full)
+
+      # Read from the store, as the ticket's page reads it.
+      :ok = RunStore.put_ticket_state(record(%{issue_id: "i-6", issue_identifier: "TP-6", phase: "Done"}))
+      :ok = RunStore.put_ticket_state(record(%{issue_id: "i-7", issue_identifier: "TP-7", phase: "Done"}))
+      assert Situation.read(depending(dependencies), full).kind == "waiting_for_slot"
+    end
+
+    test "a hold on a dependency with no identifier names another ticket" do
       held = live(%{skipped: %{@id => @held}})
-      met = depending([%{issue_id: "i-7", identifier: "TP-7", kind: :done}])
-
-      done = [%{issue_identifier: "TP-7", phase: "Done"}]
-
-      assert %{word: "Blocked by TP-7", cause: "Waiting for TP-7 to be done.", waits_on: %{ticket: "TP-7"}} =
-               Situation.compute(met, [], held, done)
-
-      assert %{word: "Blocked by another ticket", waits_on: %{ticket: "another ticket"}} = compute(depending([]), [], held)
       assert %{word: "Blocked by another ticket"} = compute(depending([%{issue_id: "i-8", identifier: nil, kind: :done}]), [], held)
     end
 

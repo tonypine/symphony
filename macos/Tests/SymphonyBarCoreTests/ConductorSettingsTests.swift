@@ -23,7 +23,7 @@ final class ConductorSettingsTests: XCTestCase {
     }
 
     func testAMissingOrNullKeyReadsAsSymphonysDefault() throws {
-        let defaults = ConductorSettings(enabled: false, junctions: Set(ConductorJunction.settable), timeoutMs: 180_000)
+        let defaults = ConductorSettings(enabled: false, junctions: Set(ConductorJunction.settable), timeoutMs: 600_000)
         XCTAssertEqual(ConductorSettings(), defaults)
         XCTAssertEqual(try ConductorSettings.values(in: ""), defaults)
         XCTAssertEqual(try ConductorSettings.values(in: "conductor:\n"), defaults)
@@ -222,7 +222,7 @@ final class ConductorSettingsTests: XCTestCase {
         XCTAssertEqual(odd.timeoutSeconds, 91)
         XCTAssertEqual(odd.setting(timeoutSeconds: 91), odd)
         XCTAssertEqual(odd.setting(timeoutSeconds: 120).timeoutMs, 120_000)
-        XCTAssertEqual(ConductorSettings().timeoutSeconds, 180)
+        XCTAssertEqual(ConductorSettings().timeoutSeconds, 600)
     }
 
     func testATimeLimitOfZeroOrLessKeepsTheEarlierLimit() throws {

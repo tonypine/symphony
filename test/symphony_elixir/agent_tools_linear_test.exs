@@ -1137,8 +1137,10 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "names the created issue when the issue that split it off cannot be made to depend on it" do
       tracked!(%{"issue-old" => "TP-50"})
       %{comment_registry: registry} = context = parent!(%{sub_issues: [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]})
-      # TP-50 waits on the parent, so the parent can't wait on a child that waits on TP-50.
-      :ok = RunStore.add_dependency("issue-old", "issue-parent", :done)
+      # TP-50 waits on TP-51, which waits on the parent, so the parent can't wait on a child that waits on TP-50.
+      tracked!(%{"issue-between" => "TP-51"})
+      :ok = RunStore.add_dependency("issue-between", "issue-parent", :done)
+      :ok = RunStore.add_dependency("issue-old", "issue-between", :done)
 
       assert {:error, {:split_link_failed, identifier, "TP-500", :dependency_cycle}} =
                Linear.create_subissue(context, %{"title" => "Split", "description" => "body", "blocked_by" => ["TP-50"]}, @no_linear)

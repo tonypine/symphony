@@ -369,7 +369,7 @@ defmodule SymphonyElixir.ConductorTest do
     test "plans the junction's turn with the run kind's profile", ctx do
       ran!(ctx.issue_id, "implementation")
 
-      assert %{junction: "after_coding", issue_id: issue_id, repo_key: "default", timeout_ms: 180_000, run_profile: %{kind: :conductor}} =
+      assert %{junction: "after_coding", issue_id: issue_id, repo_key: "default", timeout_ms: 600_000, run_profile: %{kind: :conductor}} =
                Conductor.plan(ctx.issue, :code_review, "default", settings: @on)
 
       assert issue_id == ctx.issue_id
@@ -1069,7 +1069,7 @@ defmodule SymphonyElixir.ConductorTest do
       refute off =~ "Advice from the Conductor"
 
       append_symphony_yml!("conductor:\n  enabled: true\n")
-      assert %Schema.Conductor{enabled: true, timeout_ms: 180_000} = Config.conductor_settings()
+      assert %Schema.Conductor{enabled: true, timeout_ms: 600_000} = Config.conductor_settings()
       assert PromptBuilder.build_prompt(ctx.issue) == off <> section
     end
 
@@ -1130,7 +1130,7 @@ defmodule SymphonyElixir.ConductorTest do
 
     facts = Facts.build(ctx.record, "after_coding")
     assert facts.last_run.files_changed == [%{path: "b.txt", added: 1, removed: 0}]
-    assert facts.budget.tokens_cap == Config.settings_for_repo!("default").execution.max_tokens_per_issue
+    assert facts.budget.tokens_limit_per_run == Config.settings_for_repo!("default").execution.max_tokens_per_issue
   end
 
   test "plan_after_run/3 reads the Conductor's settings, off by default", ctx do
@@ -1854,7 +1854,7 @@ defmodule SymphonyElixir.ConductorTest do
       record!(ctx.issue_id, "run.started", %{run_id: "run-last", run_kind: "implementation"}, run_id: "run-last")
       record!(ctx.issue_id, "step.completed", %{step_id: "tests", title: "Tests", mode: "machine", outcome: "passed"}, run_id: "run-last")
       reply = {:ok, [answer(%{"update" => "Green.", "blocks" => [%{"type" => "steps"}]})], 5}
-      facts = %{last_run: %{run_id: "run-last"}, budget: %{tokens_used: 0, tokens_cap: nil}}
+      facts = %{last_run: %{run_id: "run-last"}, budget: %{ticket_tokens: 0}}
 
       assert Conductor.run(plan(ctx), ctx.issue, turn: turn(reply), facts: facts) == :ok
       assert [%{payload: %{blocks: [%{type: "steps", run_id: "run-last", run_kind: "implementation"}]}}] = events(ctx.issue_id, "conductor.update")

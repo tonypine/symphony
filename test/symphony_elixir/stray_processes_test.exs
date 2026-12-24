@@ -252,6 +252,38 @@ defmodule SymphonyElixir.StrayProcessesTest do
     capture_log(fn -> wait_until(fn -> StrayProcesses.warnings(server) == [] end) end)
   end
 
+  test "SY-102: settings that can't be read, at start or at a tick, never stop the server, which goes on at the interval it read last", ctx do
+    test_pid = self()
+    workflow = Workflow.workflow_file_path()
+    table = fn -> send(test_pid, :table_read) && {:ok, []} end
+
+    log =
+      capture_log(fn ->
+        # At start: it runs at the default interval, and its check says why it can't check.
+        File.write!(workflow, "---\nworkspace: [\n---\n")
+        server = start_server(ctx, table: table)
+        assert StrayProcesses.check(server) == []
+        assert :sys.get_state(server).tick_interval_ms == 60_000
+
+        # At a tick: it keeps the interval it read last.
+        write_watchdog!(ctx.root, 10, 7)
+        send(server, :tick)
+        assert_receive :table_read, 5_000
+        pid = GenServer.whereis(server)
+        File.write!(workflow, "---\nworkspace: [\n---\n")
+        send(server, :tick)
+        assert :sys.get_state(server).tick_interval_ms == 7
+        assert StrayProcesses.check(server) == []
+
+        write_watchdog!(ctx.root, 10, 7)
+        assert StrayProcesses.check(server) == []
+        assert GenServer.whereis(server) == pid
+      end)
+
+    assert log =~ "Could not check for stray processes: {:"
+    refute log =~ "check_crashed"
+  end
+
   test "reads the configured process table and the default temp folders" do
     name = :"stray_processes_#{System.unique_integer([:positive])}"
     start_supervised!({StrayProcesses, name: name}, id: name)

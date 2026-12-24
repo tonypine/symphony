@@ -396,6 +396,16 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     @foo_12 "test/symphony_elixir/foo_test.exs:12"
     @bar_7 "test/symphony_elixir/bar_test.exs:7"
 
+    test "SY-108: is printed when its output is not valid UTF-8, each stray byte as its Latin-1 character" do
+      # What `mix test` writes under the C locale: `é` as the byte 0xE9, here also cut at the output's end.
+      output = String.replace(failed_output([@foo_12]), "test fails", "test caf\xE9 fails") <> "\xE9"
+      assert {:error, "1 test(s) fail: #{@foo_12}." <> _rest} = ChangedCoverage.run([], deps(%{run_parts: run_parts(%{"part-1" => {2, output}, "retry" => {2, output}})}))
+
+      lines = infos()
+      assert Enum.all?(lines, &String.valid?/1)
+      assert Enum.any?(lines, &(&1 =~ "test café fails"))
+    end
+
     test "runs once more, alone, and fails the run when it fails again" do
       outputs = %{"part-1" => {2, failed_output([@foo_12, @bar_7])}, "retry" => {2, failed_output([@foo_12])}}
 

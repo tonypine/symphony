@@ -69,7 +69,7 @@ Pick from:
 - `{"type": "steps", "run_id": "<optional>"}`: the steps of a run, each with one word (default: the facts' `last_run`).
 - `{"type": "evidence", "refs": ["<event_id>", ...]}`: 1 to 4 screenshots of evidence or finding
   events in the facts that carry one.
-- `{"type": "budget"}`: the tokens used against the cap, by kind of run.
+- `{"type": "budget"}`: the tokens all the ticket's runs used, by kind of run.
 - `{"type": "path"}`: the phases the ticket went through, the loops it made and the phases ahead.
 - `{"type": "attempts", "step_id": "<step id>", "run_id": "<optional>"}`: the tries of one step and
   the last line of each one's output, which shows whether the same thing failed again.

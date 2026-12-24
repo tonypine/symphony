@@ -914,8 +914,11 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       # The issue that split it off depends on it, in Symphony's records: no Linear relation.
       assert depends_on("issue-current") == [new_id]
 
-      # TP-2 waits on the current issue, so the current issue can't wait on a child that waits on TP-2.
-      :ok = RunStore.add_dependency("issue-a", "issue-current", :done)
+      # TP-2 waits on TP-9, which waits on the current issue, so the current issue can't wait on a
+      # child that waits on TP-2.
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-between", issue_identifier: "TP-9", phase: "Backlog"})
+      :ok = RunStore.add_dependency("issue-between", "issue-current", :done)
+      :ok = RunStore.add_dependency("issue-a", "issue-between", :done)
       args = %{"title" => "Server second", "description" => "body", "blocked_by" => ["TP-2"]}
       response = DynamicTool.execute("linear_create_subissue", args, opts)
 
@@ -963,6 +966,17 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         if code == "add_blocked_by_failed", do: assert(message =~ "a person adds a blocker from the ticket page in the Director")
       end
 
+      assert depends_on("issue-current") == []
+    end
+
+    test "SY-20: says why the current issue can't depend on a ticket it is a sub-ticket of" do
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
+      track_subissues!()
+      :ok = RunStore.update_ticket_state("issue-current", %{parent: %{identifier: "TP-2", title: nil}})
+
+      response = DynamicTool.execute("linear_add_blocked_by", %{"blocked_by" => ["TP-2"]}, issue: %Issue{id: "issue-current"}, linear_client: no_linear)
+      assert %{"error" => %{"code" => "add_blocked_by_failed", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "The current issue can't depend on TP-2: it is one of TP-2's sub-tickets, and TP-2 waits for them to end"
       assert depends_on("issue-current") == []
     end
   end

@@ -76,11 +76,10 @@ defmodule SymphonyElixirWeb.Presenter do
   def state_payload(orchestrator, snapshot_timeout_ms, stray_processes \\ StrayProcesses, inbox \\ Inbox, setup \\ Setup, github_updates \\ []) do
     now = DateTime.utc_now()
     generated_at = now |> DateTime.truncate(:second) |> DateTime.to_iso8601()
-    usage_reads = read_provider_usage()
 
     case Orchestrator.snapshot(orchestrator, snapshot_timeout_ms) do
       %{} = snapshot ->
-        usage = Task.await_many(usage_reads, :infinity)
+        usage = latest_provider_usage()
         run_history = Map.get(snapshot, :run_history, [])
         blocked = Map.get(snapshot, :blocked, [])
         shipped_today = Map.get(snapshot, :shipped_today, [])
@@ -707,12 +706,9 @@ defmodule SymphonyElixirWeb.Presenter do
     %{provider: provider, name: AgentProviders.display_name(provider), paused: not is_nil(status.pause), pause: pause_payload(status)}
   end
 
-  # Each provider's usage, read from the provider when the state is asked for, in this process and
-  # beside the orchestrator's snapshot, never inside it (`SymphonyElixir.ProviderUsage.windows/2`:
-  # a read in flight is joined, and one that fails or is slow answers the latest reading).
-  defp read_provider_usage do
-    for provider <- ProviderUsage.providers(), do: Task.async(fn -> {provider, ProviderUsage.windows(provider)} end)
-  end
+  # Each provider's latest usage reading. The state starts no read of its own: the app asks for it every
+  # few seconds, and a read starts a process (`SymphonyElixir.ProviderUsage`).
+  defp latest_provider_usage, do: for(provider <- ProviderUsage.providers(), do: {provider, ProviderUsage.latest(provider)})
 
   defp with_usage(%{provider: provider} = entry, usage) do
     case List.keyfind(usage, provider, 0) do

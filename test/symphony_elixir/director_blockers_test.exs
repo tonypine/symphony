@@ -135,6 +135,18 @@ defmodule SymphonyElixir.DirectorBlockersTest do
     assert dependencies(other) == []
   end
 
+  test "SY-20: refuses a ticket the ticket is a sub-ticket of, and says why, in both routes' words", ctx do
+    %{ticket: ticket, blocker: parent} = ctx
+    :ok = RunStore.update_ticket_state(ticket.issue_id, %{parent: %{identifier: parent.issue_identifier, title: nil}})
+    why = "#{ticket.issue_identifier} is one of its sub-tickets, and #{parent.issue_identifier} waits for them to end, so neither could ever end."
+
+    assert {:error, {:conflict, blocker_route}} = change(:add, ticket, parent, ctx.opts)
+    assert blocker_route == "#{parent.issue_identifier} can't block #{ticket.issue_identifier}: #{why}"
+    assert {:error, {:conflict, dependency_route}} = dependency(:add, ticket, parent, :done, ctx.opts)
+    assert dependency_route == "#{ticket.issue_identifier} can't depend on #{parent.issue_identifier}: #{why}"
+    assert dependencies(ticket) == []
+  end
+
   test "refuses a ticket Symphony doesn't track, on either side", ctx do
     opts = scoped(ctx.opts)
     assert {:error, {:conflict, message}} = DirectorBlockers.change(:add, ctx.ticket.issue_identifier, "ZZZ-404", opts)

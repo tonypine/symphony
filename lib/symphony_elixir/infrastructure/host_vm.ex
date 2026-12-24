@@ -20,7 +20,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     while the machine reports → restart, once per silence. Silence counts only while Symphony could hear
     it: from when the machine's reports came without a gap (`heard/2`), so one back from an update or from
     its Mac's sleep waits a whole window before it decides;
-  - still silent a boot window after that restart → recreate, once, and only when nothing but runs
+  - still silent a boot window after a restart that was carried out → recreate, once, and only when nothing but runs
     lives on the VM (`SymphonyElixir.Infrastructure.HostContents`);
   - something else lives there, or it is not known what does → the VM is kept, once on its ledger
     (`infrastructure.host_vm_kept`) and on the host (`recovery["kept"]`, what it holds), which reads
@@ -31,9 +31,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     (the VM's `last_command`, `ok` false and the error): the step's failure is recorded on the host
     (`recovery["failed"]`) and its ledger (`infrastructure.host_vm_step_failed`), and the host reads
     "Restart failed" or "Recreate failed" until a step or a report of its agent ends it. A failed
-    restart is still followed by the recreate; after a failed recreate Symphony waits (the machine
-    prepares the VM again by itself), and the Director may act. A failed start is followed by nothing: it reads
-    "Start failed" until a person acts or the VM's agent reports.
+    restart or start is followed by nothing, since what stopped the VM from starting (a Mac's two-VM limit, a
+    full disk) is no fault of its disk, which a recreate erases: the Director may act. After a failed recreate
+    Symphony waits too (the machine prepares the VM again by itself).
 
   **Nothing erases a VM without Symphony's yes at that moment** (`enrol/2`). The machine's agent asks for
   the new VM's enrolment as the last step before it removes the old one, with what it is about to do
@@ -341,8 +341,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   # Made, and silent for a first boot since.
   defp next_step(%{"step" => "create"}, _machine, _now), do: :restart
   defp next_step(%{"kept" => _why}, _machine, _now), do: :none
-  # A start that failed fails the recreate the same way (a Mac's two-VM limit, its disk), and erases its sandboxes.
-  defp next_step(%{"step" => "start", "failed" => _error}, _machine, _now), do: :none
+  # What failed a start or a restart fails the recreate the same way (a Mac's two-VM limit, its disk), and the
+  # recreate erases the VM's sandboxes.
+  defp next_step(%{"step" => step, "failed" => _error}, _machine, _now) when step in ["restart", "start"], do: :none
 
   # A VM a person started has as long to boot as a restarted one.
   defp next_step(%{"step" => step, "at" => at}, machine, now) when step in ["restart", "start"],

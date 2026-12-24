@@ -98,11 +98,13 @@ fi
 stub_log="$root/logs/openrouter-stub.log"
 "$@" ./bin/symphony openrouter-stub --port 0 >"$stub_log" 2>&1 &
 stub_pid=$!
+read_stub_url() { sed -n 's/^OpenRouter QA stub listening on //p' "$stub_log"; }
 stub_url=""
 for _ in $(seq 300); do
-  stub_url="$(sed -n 's/^OpenRouter QA stub listening on //p' "$stub_log")"
+  stub_url="$(read_stub_url)"
   [ -n "$stub_url" ] && break
-  kill -0 "$stub_pid" 2>/dev/null || break
+  # One that ended may have printed its line since that read.
+  kill -0 "$stub_pid" 2>/dev/null || { stub_url="$(read_stub_url)"; break; }
   sleep 0.1
 done
 if [ -z "$stub_url" ]; then

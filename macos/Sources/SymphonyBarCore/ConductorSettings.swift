@@ -102,7 +102,7 @@ public struct ConductorSettings: Equatable {
     /// What Symphony uses when a key is missing or null.
     public static let defaultEnabled = false
     public static let defaultJunctions = Set(ConductorJunction.settable)
-    public static let defaultTimeoutMs = 180_000
+    public static let defaultTimeoutMs = 600_000
     public static let defaultFileTickets = true
     public static let defaultMaxFiledTickets = 2
     public static let defaultGroomingTimeoutMs = 600_000

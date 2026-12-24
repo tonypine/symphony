@@ -14,7 +14,7 @@ defmodule SymphonyElixir.ConductorConfigTest do
 
   test "is off, at every junction, for three minutes, when the section is missing" do
     assert {:ok, %{conductor: conductor}} = SystemSchema.parse(@base)
-    assert %Schema.Conductor{enabled: false, junctions: @junctions, timeout_ms: 180_000} = conductor
+    assert %Schema.Conductor{enabled: false, junctions: @junctions, timeout_ms: 600_000} = conductor
     assert %{grooming_timeout_ms: 600_000, final_check_rounds: 3} = conductor
     assert Schema.Conductor.junctions() == @junctions
   end

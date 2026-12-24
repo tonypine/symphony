@@ -718,10 +718,13 @@ defmodule SymphonyElixir.VerificationTest do
       assert File.read!(Path.join(workspace, "tcp-listen.txt")) =~ "Operation not permitted"
 
       # Another host on the network connects to this one's own address: nothing listens there.
-      assert [_address | _more] = addresses = host_addresses()
+      # One the OS refuses as an address, a virtual interface's network address such as
+      # 192.168.215.0, can be reached by nobody.
+      answers = for address <- host_addresses(), do: {address, :gen_tcp.connect(address, port, [], 5_000)}
+      assert [_answer | _more] = reachable = Enum.reject(answers, &match?({_address, {:error, :eaddrnotavail}}, &1))
 
-      for address <- addresses do
-        assert {:error, :econnrefused} = :gen_tcp.connect(address, port, [], 5_000), "#{:inet.ntoa(address)}:#{port} accepted"
+      for {address, answer} <- reachable do
+        assert answer == {:error, :econnrefused}, "#{:inet.ntoa(address)}:#{port} answered #{inspect(answer)}"
       end
 
       assert :ok = DevServer.stop(pid)
