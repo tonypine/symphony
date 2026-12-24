@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Runner.UiSessions do
   @moduledoc """
-  A QA pass's UI sessions in the runner: the process that owns them and runs the QA tools
+  A QA pass's UI sessions in the runner, or a coding run's that looks at its web app (no
+  `qa_verdict` there, `verdict: false`): the process that owns them and runs the QA tools
   (`SymphonyElixir.Runner.UiTools`) one call at a time, for the whole pass, across the agent's
   turns. Each call's evidence (pictures, trees, reports, the gap list, environment faults) is handed
   to `keep_evidence` as it is gathered.
@@ -66,7 +67,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
   `evidence_directory`, `secrets`, `toolchain`, ...), `keep_evidence` (called with each call's
   evidence; the artifact ids it answers are the pass's evidence), `name`, and for `open_session/2`: `adapters` (the run spec's),
   `agent_socket` and `pass_id` (the QA pass every relayed session request names, so the host can
-  tell one pass's sessions from another's). `open_session` replaces `open_session/2`, and `end_pass`
+  tell one pass's sessions from another's), and `verdict` (false for a coding run's sessions, which
+  neither list nor take `qa_verdict`; true by default). `open_session` replaces `open_session/2`, and `end_pass`
   (`(-> UiTools.host_end())`) `end_pass/2` (tests).
   """
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -307,6 +309,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     tools = UiTools.new(options |> Keyword.put(:open_session, open_session) |> Keyword.put(:app_options, app_options))
     keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
     state = %{tools: tools, keep_evidence: keep_evidence, end_pass: end_pass(options), owner: owner, closed?: false}
+    state = Map.put(state, :verdict?, Keyword.get(options, :verdict, true))
     {:ok, told_idle(Map.merge(state, %{verdict: nil, evidence: [], kept_files: %{}, kept_sources: %{}, app_started: false}))}
   end
 
@@ -317,6 +320,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
   end
 
   @impl true
+  def handle_call(:tools, _from, %{verdict?: false} = state), do: {:reply, UiTools.tools(state.tools.evidence_directory), state}
+
   def handle_call(:tools, _from, state) do
     folder = state.tools.evidence_directory
     {:reply, UiTools.tools(folder) ++ [QaEvidence.fill_prompt(Verdict.tool_spec(), folder)], state}
@@ -367,6 +372,12 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def handle_call({:start_app, arguments}, _from, state) do
     {result, tools} = UiTools.start_app(arguments, state.tools)
     {:reply, result, told_idle(%{state | tools: tools, app_started: state.app_started or started?(result)})}
+  end
+
+  # A coding run looks at its app, and records no QA verdict: QA stays the independent check.
+  def handle_call({:call_tool, "qa_verdict", _arguments}, _from, %{verdict?: false} = state) do
+    detail = "{{tool:qa_verdict}} is a QA pass's tool: this run's pictures are not a QA result, and QA checks the change after the handoff."
+    {:reply, %{"output" => Jason.encode!(%{"error" => %{"code" => "not_found", "detail" => detail}}), "success" => false}, state}
   end
 
   def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do

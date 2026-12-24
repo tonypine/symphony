@@ -92,6 +92,32 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert Base.decode64!(Enum.at(entries, 1)["artifact"]) == ~s({"role":"window"})
   end
 
+  test "a coding run's look at its app is kept under titles that never call it QA evidence", %{context: context, buffer: buffer} do
+    context = Map.put(context, :kind, "implementation")
+
+    evidence = [
+      %{kind: :picture, label: "look-1.png", bytes: <<0x89, "PNG\r\n", 0x1A, "\n", 0::64>>},
+      %{kind: :tree, label: "look-1.tree.json", bytes: ~s({"role":"document"})},
+      %{kind: :fault, label: "Web: build_failed: prepare exited with status 1"},
+      %{kind: :note, label: "whether the app is closed was not checked"},
+      %{kind: :picture, label: "broken.png", bytes: "no png"}
+    ]
+
+    capture_log(fn -> assert ["runner-" <> _picture, "runner-" <> _tree] = RemoteSink.keep_ui_evidence(context, evidence) end)
+
+    texts = Enum.map(ReportBuffer.unacked(buffer), & &1["payload"]["text"])
+
+    assert texts == [
+             "Coding run picture: look-1.png",
+             "Coding run element tree: look-1.tree.json",
+             "Coding run environment fault: Web: build_failed: prepare exited with status 1",
+             "Coding run UI: whether the app is closed was not checked",
+             "Coding run UI: the Coding run picture broken.png could not be kept: its bytes are not of a type the ticket keeps"
+           ]
+
+    refute Enum.any?(texts, &(&1 =~ "QA"))
+  end
+
   test "a file of the pass Symphony would refuse, or that stayed on its host, is named on the ticket with why", %{context: context, buffer: buffer} do
     context = put_in(context.ticket_context.artifact_max_bytes, 10)
 

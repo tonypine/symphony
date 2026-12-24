@@ -417,6 +417,28 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     GenServer.stop(pass)
   end
 
+  test "a coding run's sessions list the ui_* tools without qa_verdict, and refuse a verdict", context do
+    {:ok, pass} =
+      UiSessions.start_link(
+        manifest: %RepoManifest{version: 6, products: [web_app()]},
+        workspace: context.root,
+        evidence_directory: context.evidence,
+        open_session: fn _product -> {:error, {"adapter_fault", "not opened"}} end,
+        verdict: false
+      )
+
+    names = Enum.map(UiSessions.tools(pass), & &1["name"])
+    assert "ui_look" in names and "ui_start_app" in names
+    refute "qa_verdict" in names
+
+    verdict = %{"verdict" => "pass", "summary" => "It works.", "steps" => [%{"name" => "Open", "status" => "pass"}]}
+    assert %{"success" => false, "output" => refused} = UiSessions.call_tool(pass, "qa_verdict", verdict)
+    assert %{"error" => %{"code" => "not_found", "detail" => detail}} = Jason.decode!(refused)
+    assert detail =~ "not a QA result"
+    assert %{verdict: nil} = UiSessions.pass_result(pass)
+    GenServer.stop(pass)
+  end
+
   test "a file named as evidence is kept once as it is, again when it was written again, and one that could not be kept is said", context do
     test = self()
 
