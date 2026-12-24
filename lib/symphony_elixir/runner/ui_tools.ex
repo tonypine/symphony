@@ -2735,7 +2735,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @role %{
     "type" => "string",
     "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other),
-    "description" => "A landmark (banner, navigation, main, region) is a group; an element with none of these roles is other."
+    "description" =>
+      "A landmark (banner, navigation, main, region) is a group; an element with none of these roles is other. A web page's own role name (radio, figure, img, a landmark) is taken as the role it is listed under."
   }
   @target %{
     "type" => "object",

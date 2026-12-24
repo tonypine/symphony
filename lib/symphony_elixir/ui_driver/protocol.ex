@@ -39,6 +39,50 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @role_to_use "A landmark (banner, navigation, main, region, search, form, contentinfo, complementary) is a group, " <>
                  "and an element with none of these roles is other"
 
+  # A web page's own role names outside the list, each with the listed role the adapters show its
+  # elements under (`page_model.mjs`): a call that names an element by one asks for that role.
+  @listed_role_of %{
+    "radio" => "other",
+    "combobox" => "other",
+    "figure" => "other",
+    "separator" => "other",
+    "progressbar" => "other",
+    "meter" => "other",
+    "slider" => "other",
+    "searchbox" => "textbox",
+    "spinbutton" => "textbox",
+    "menubar" => "menu",
+    "menuitemcheckbox" => "menuitem",
+    "menuitemradio" => "menuitem",
+    "listbox" => "list",
+    "option" => "listitem",
+    "gridcell" => "cell",
+    "columnheader" => "cell",
+    "rowheader" => "cell",
+    "alertdialog" => "dialog",
+    "img" => "image",
+    "paragraph" => "text",
+    "status" => "text",
+    "alert" => "text",
+    "note" => "text",
+    "region" => "group",
+    "form" => "group",
+    "navigation" => "group",
+    "main" => "group",
+    "banner" => "group",
+    "contentinfo" => "group",
+    "complementary" => "group",
+    "search" => "group",
+    "toolbar" => "group",
+    "tablist" => "group",
+    "tabpanel" => "group",
+    "grid" => "group",
+    "table" => "group",
+    "article" => "group",
+    "document" => "group",
+    "application" => "group"
+  }
+
   @key {__MODULE__, :resolved}
 
   @typedoc "A method's name, such as `click`."
@@ -184,6 +228,20 @@ defmodule SymphonyElixir.UiDriver.Protocol do
 
     if is_binary(data["grant"]), do: Map.put(error, :grant, data["grant"]), else: error
   end
+
+  @doc """
+  `params` with each element named by a web page's own role (`radio`, `figure`, `img`, a landmark) named by
+  the listed role its elements are shown under. Any other name is left as it is, for the check to refuse.
+  """
+  @spec with_listed_roles(term()) :: term()
+  def with_listed_roles(%{} = params) do
+    Map.new(params, fn
+      {"role", role} when is_map_key(@listed_role_of, role) -> {"role", @listed_role_of[role]}
+      {field, value} -> {field, with_listed_roles(value)}
+    end)
+  end
+
+  def with_listed_roles(params), do: params
 
   @doc "Checks a method's params against its definition."
   @spec validate_params(method(), term()) :: :ok | {:error, [String.t()]}
