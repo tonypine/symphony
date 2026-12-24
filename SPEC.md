@@ -6761,6 +6761,8 @@ Error mapping (RECOMMENDED normalized categories):
 - `response_timeout`
 - `turn_timeout`
 - `port_exit`
+  - A process that ends while it is written to MUST end the session with this error, never the process
+    that runs the session; it carries `epipe` in place of the exit status, which is then unknown.
   - Local Codex launch/stream exits SHOULD include a bounded tail of redirected stderr when available
     before temporary runtime-home cleanup removes the log.
   - Remote Codex launch/stream exits SHOULD include a bounded tail fetched from redirected stderr on

@@ -93,6 +93,8 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       {{:setup_block, :other}, "The verification dev server did not start, so the run could not set up."},
       {{:tool_failure_circuit_breaker, %{count: 3}}, "The agent repeated a failing tool call until Symphony stopped it."},
       {{:port_exit, 1, %{stderr: "fatal: missing --verbose flag"}}, "The agent's process exited with status 1."},
+      {{:port_exit, :epipe, %{stderr: "fatal: no such subcommand"}}, "The agent's process ended while Symphony was writing to it."},
+      {{:port_exit, :epipe}, "The agent's process ended while Symphony was writing to it."},
       {{:exit_status, 7, %{stderr: "fatal"}}, "The agent's process exited with status 7."},
       {{:exit_status, 2}, "The agent's process exited with status 2."},
       {{:resume_not_found, %{session_id: "s-0", message: "No conversation found with session ID: s-0"}},
