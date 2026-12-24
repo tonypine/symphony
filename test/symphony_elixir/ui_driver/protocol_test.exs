@@ -162,7 +162,8 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     test "a look names its target, and gives a region with the target crop alone" do
       region = %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}
       assert :ok = Protocol.validate_params("look", %{"target" => "window"})
-      assert :ok = Protocol.validate_params("look", %{"target" => "screen", "depth" => 4})
+      assert :ok = Protocol.validate_params("look", %{"target" => "screen", "depth" => 4, "preview" => true})
+      assert {:error, [_ | _]} = Protocol.validate_params("look", %{"target" => "window", "preview" => "small"})
       assert :ok = Protocol.validate_params("look", %{"target" => "crop", "crop" => region})
 
       for refused <- [%{}, %{"crop" => region}, %{"target" => "crop"}, %{"target" => "window", "crop" => region}, %{"target" => "page"}] do

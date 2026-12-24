@@ -8,6 +8,7 @@ defmodule SymphonyElixir.Runner.McpTest do
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.Ui
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiSessions, UiTools}
+  alias SymphonyElixir.UiDriver.FakeAdapter
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
   alias SymphonyElixir.UiDriver.Session
   @spec_map %{"run_id" => "run-1", "ticket" => %{"issue_id" => "issue-1"}, "manifest" => %{"version" => 5}}
@@ -183,11 +184,26 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
   end
 
-  test "a picture asked for with no target, and a wait for nothing, reach the agent as a readable message", context do
+  test "a picture asked for with no target, and a wait for nothing, reach the agent as a readable message; a look brings its picture", context do
     forwarding = start_client(context, tool_result("ok"))
     start_supervised!({McpServer, name: context.server})
     evidence = Path.join(context.workspace, "evidence")
-    fake = FixtureApp.start(evidence_directory: evidence)
+
+    # A look at the window has a smaller picture beside its own, as a dense screen's has.
+    fake =
+      FakeAdapter.start(
+        fn method, params, state ->
+          case {method, params, FixtureApp.handle(method, params, state)} do
+            {"look", %{"target" => "window", "preview" => true}, {{:result, look}, state}} ->
+              File.write!(Path.join(evidence, "preview.png"), "the smaller picture")
+              {{:result, Map.put(look, "preview", "preview.png")}, state}
+
+            {_method, _params, answered} ->
+              answered
+          end
+        end,
+        FixtureApp.initial_state(evidence_directory: evidence)
+      )
 
     open_session = fn _product ->
       {:ok, session} = Session.open(fake.connect)
@@ -216,8 +232,17 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert Jason.decode!(text)["error"]["detail"] =~ "`look` is true, which is not what a picture can show."
       assert {true, text} = answer.(4, "ui_wait_for", %{"seconds" => "10", "page" => "overview"})
       assert Jason.decode!(text)["error"]["detail"] =~ "mcp__symphony__ui_wait_for takes no `page`, `seconds`. mcp__symphony__ui_wait_for takes at least one of"
-      assert {false, text} = answer.(5, "ui_look", %{"target" => "window"})
-      assert %{"picture" => _picture, "frame" => %{"width" => 1280}} = Jason.decode!(text)
+
+      look = fn id, arguments ->
+        answered = request!(socket, id, "tools/call", %{"name" => "ui_look", "arguments" => arguments})["result"]
+        assert %{"content" => [%{"type" => "text", "text" => text}, image], "isError" => false} = answered
+        assert %{"type" => "image", "mimeType" => "image/png", "data" => data} = image
+        {Jason.decode!(text), Base.decode64!(data)}
+      end
+
+      assert {%{"picture" => _picture, "frame" => %{"width" => 1280}}, "the smaller picture"} = look.(5, %{"target" => "window"})
+      assert {%{"picture" => picture}, bytes} = look.(6, %{"target" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}})
+      assert bytes == File.read!(Path.join(evidence, picture))
     after
       :socket.close(socket)
       McpServer.stop_session(session, server: context.server)

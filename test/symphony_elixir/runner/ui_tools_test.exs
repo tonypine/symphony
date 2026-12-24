@@ -107,6 +107,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     look = Enum.find(UiTools.tools("/evidence"), &(&1["name"] == "ui_look"))
     # The agent is told where the pictures are.
+    assert look["description"] =~ "The picture comes with the answer"
     assert look["description"] =~ "read /evidence/<path>"
     assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full target within)
   end
@@ -379,12 +380,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     test "Symphony's own opening answers the place, or what shows with its picture, the pass's fault until that place opens", context do
-      {_fake, state, _app} = placed(context)
+      {fake, state, _app} = placed(context)
       open = fn place, state -> with({%{"output" => output, "success" => true}, state} <- UiTools.open_place(%{"place" => place, "params" => %{}}, state), do: {Jason.decode!(output), state}) end
 
       assert {%{"failed" => %{"code" => "place_not_shown", "detail" => detail, "picture" => picture}}, state} = open.("nowhere", state)
       assert detail =~ "nowhere"
       assert File.exists?(Path.join(context.evidence, Path.basename(picture)))
+      # No agent is shown that picture: only its path is said.
+      assert [_look | _more] = looks = for({"look", params} <- FakeAdapter.calls(fake), do: params)
+      refute Enum.any?(looks, &is_map_key(&1, "preview"))
       assert [%{kind: "place", product: "Web", detail: fault}] = UiTools.faults(state)
       assert fault =~ "place_not_shown: " and fault =~ "Picture of what shows: #{picture}."
 
@@ -683,6 +687,106 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       end
     end
 
+    test "is the view again once the tab it was left in is, closed back to or selected, and no other tab shows it", context do
+      {fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      shown = fn state -> state.appearances["Stories"].catalog_entry end
+      entry = shown.(state)
+
+      {%{"tabs" => [_story, _new]}, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      assert shown.(state) == nil
+      {%{"tabs" => [_story]}, true, state} = call!(state, "ui_tabs", %{"action" => "close"})
+      before = length(FakeAdapter.calls(fake))
+      {%{"opened_again" => _again}, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert [{"appearance", _dark}, {"open", _entry}] = calls_after(fake, before)
+
+      # Each tab keeps its own, and closing one that is not shown leaves the others theirs.
+      {_new, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      {%{}, true, state} = open_button(state)
+      {_new, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      {_selected, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 0})
+      assert shown.(state) == %{entry | appearance: "dark"}
+      {_selected, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 1})
+      assert shown.(state) == entry
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close", "index" => 2})
+      assert shown.(state) == entry
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close", "index" => 0})
+      assert shown.(state) == entry
+    end
+
+    test "is told from a tab the page opened itself, which shows none, and is the view again after it", context do
+      {_fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      entry = state.appearances["Stories"].catalog_entry
+      # The page opens a tab as its link is clicked.
+      {%{}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+      {_clicked, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "other-tab"}})
+      {%{}, true, state} = open_button(state)
+
+      {%{"tabs" => [_story, _linked]}, true, state} = call!(state, "ui_tabs")
+      assert state.appearances["Stories"].catalog_entry == entry
+      {_selected, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 1})
+      assert state.appearances["Stories"].catalog_entry == nil
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close"})
+      assert state.appearances["Stories"].catalog_entry == entry
+    end
+
+    test "is forgotten in every tab but the shown one once the tabs are not the ones the pass knows, and in all once a change of tab failed", context do
+      tabs = fn count, current ->
+        tabs = for index <- 0..(count - 1), do: %{"index" => index, "url" => "/", "title" => "", "current" => index == current}
+        {:result, %{"tabs" => tabs}}
+      end
+
+      answers = fn replies ->
+        {:ok, left} = Agent.start_link(fn -> replies end)
+
+        fn options ->
+          FakeAdapter.start(
+            fn
+              "tabs", _params, state -> {Agent.get_and_update(left, fn [next | later] -> {next, later} end), state}
+              method, params, state -> FixtureApp.handle(method, params, state)
+            end,
+            FixtureApp.initial_state(options)
+          )
+        end
+      end
+
+      # The tabs' answers in turn, the calls made, and whether the entry opened first is known to show after each.
+      for {replies, calls} <- [
+            # The page closed the tab the pass opened.
+            {[tabs.(2, 1), tabs.(2, 0), tabs.(1, 0)], [{"new", false}, {"select", true}, {"list", true}]},
+            {[tabs.(2, 1), tabs.(1, 0)], [{"new", false}, {"select", false}]},
+            # The page closed the entry's tab, and the new one is the only one.
+            {[tabs.(1, 0)], [{"new", false}]},
+            # Another tab is shown than the one the pass knows, or none is.
+            {[tabs.(2, 1), tabs.(2, 0), tabs.(2, 0)], [{"new", false}, {"list", false}, {"select", false}]},
+            {[tabs.(1, 5)], [{"list", false}]},
+            {[{:error, :not_found, "it did not open"}, tabs.(1, 0)], [{"new", false}, {"select", false}]},
+            {[{:error, :timeout, "the page did not answer"}, tabs.(1, 0)], [{"list", true}, {"list", true}]}
+          ] do
+        {_fake, state} = storybook(context, "/iframe.html?id={component}--{state}&globals=theme:{appearance}", answers.(replies))
+        {%{}, true, state} = open_button(state)
+
+        for {action, known?} <- calls, reduce: state do
+          state ->
+            {_answer, _success, state} = call!(state, "ui_tabs", %{"action" => action, "url" => "/other", "index" => 0})
+            assert is_map(state.appearances["Stories"].catalog_entry) == known?, inspect({replies, action})
+            state
+        end
+      end
+    end
+
+    test "left for another tab and closed back to is not the next step's to wait for: the app is reused in the light it starts in", context do
+      {fake, state} = storybook(context)
+      {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+      {_new, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close"})
+
+      {%{"reused" => true}, true, state} = call!(state, "ui_start_app", %{"product" => "Stories"})
+      assert Enum.count(methods(fake), &(&1 == "start")) == 1
+      assert UiTools.faults(state) == []
+    end
+
     test "stays the view when there is no earlier page and when the tabs are only listed", context do
       {_fake, state} = storybook(context)
       {%{}, true, state} = open_button(state)
@@ -962,6 +1066,28 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     refute "scroll" in methods(fake)
+  end
+
+  test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent, and zeros alone say no distance", context do
+    {fake, state} = started(context, web("Web"))
+    {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
+    target = %{"handle" => item["handle"]}
+
+    state =
+      for {arguments, sent} <- [
+            {%{"reveal" => item["handle"], "x" => 0, "y" => 0}, %{"reveal" => item["handle"]}},
+            {%{"target" => target, "to" => "bottom", "lines" => 0, "y" => 0.0}, %{"target" => target, "to" => "bottom"}},
+            {%{"target" => target, "x" => 0, "y" => 120}, %{"target" => target, "y" => 120}}
+          ],
+          reduce: state do
+        state ->
+          {%{}, true, state} = call!(state, "ui_scroll", arguments)
+          assert {"scroll", ^sent} = fake |> FakeAdapter.calls() |> List.last()
+          state
+      end
+
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => target, "x" => 0, "y" => 0, "lines" => 0})
+    assert detail =~ "was not told how far to scroll"
   end
 
   test "ui_install accepts only a build of app.builds, built in the sandbox once per HEAD tree", context do
@@ -1887,8 +2013,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_look, true, state} = call!(state, "ui_look", %{"target" => "window", "within" => "1:items", "full" => true})
     {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"target" => "window", "within" => "0:items"})
 
-    assert [{"look", %{"target" => "window", "depth" => 4}}, {"look", %{"target" => "window", "within" => "1:items"}}, {"look", %{"target" => "window", "within" => "0:items", "depth" => 4}}] =
-             fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "look"))
+    assert [
+             %{"target" => "window", "depth" => 4, "preview" => true},
+             %{"target" => "window", "within" => "1:items", "preview" => true},
+             %{"target" => "window", "within" => "0:items", "depth" => 4, "preview" => true}
+           ] == for({"look", params} <- FakeAdapter.calls(fake), do: params)
 
     {evidence, _state} = UiTools.take_evidence(state)
     assert [%{kind: :picture, label: picture, path: path}, %{kind: :tree} = tree_evidence | _more] = evidence
@@ -1896,6 +2025,175 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert path == Path.join(context.evidence, picture) and File.exists?(path)
     assert tree_label == Path.rootname(picture) <> ".tree.json"
     assert %{"role" => "window"} = Jason.decode!(tree)
+  end
+
+  describe "the tree of a look" do
+    # An element at {x, y, width, height}, with every field the protocol lets an adapter answer empty.
+    defp node_at(handle, {x, y, width, height}, fields \\ %{}) do
+      frame = %{"x" => x, "y" => y, "width" => width, "height" => height}
+      empty = %{"name" => nil, "test_id" => nil, "text" => nil, "value" => nil}
+      %{"role" => "group", "states" => [], "handle" => handle, "frame" => frame} |> Map.merge(empty) |> Map.merge(fields)
+    end
+
+    # What `tool` answers when the adapter's look holds `tree`, and the state after it.
+    defp looked(context, tree, arguments, tool \\ "ui_look") do
+      {"look", {:result, look}} = look_at("look.png")
+      look = %{look | "tree" => tree, "frame" => arguments["crop"] || look["frame"]}
+      size = {:result, %{"width" => 1280, "height" => 800}}
+      acted = if tool == "ui_look", do: [], else: [{"key", {:result, %{}}}]
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", size}]
+      state = new_state(context, [web("Web")], %{"Web" => FakeAdapter.scripted(opening ++ acted ++ [{"look", {:result, look}}])})
+      {_started, true, state} = call!(state, "ui_start_app")
+      {answer, true, state} = call!(state, tool, arguments)
+      {answer, state}
+    end
+
+    test "holds only what is shown, whole or not, with no empty field, and is the one kept as evidence", context do
+      unshown = node_at("2", {0, 0, 0, 0}, %{"children" => [node_at("3", {0, 0, 0, 0}, %{"name" => "Hidden"})]})
+      label = %{"role" => "text", "name" => "Save", "text" => "Save", "states" => ["enabled"], "children" => []}
+      shown = node_at("5", {8.04, 8.25, 10.55, 0}, label)
+      switch = node_at("6", {900, 900, 5, 5}, %{"text" => "Off", "name" => "No", "value" => false})
+      parent = node_at("4", {0, 0, 0, 0}, %{"children" => [shown, switch]})
+      tree = node_at("1", {0, 0, 40, 40}, %{"role" => "window", "value" => "", "children" => [unshown, parent]})
+
+      for arguments <- [%{"target" => "window"}, %{"target" => "window", "full" => true}] do
+        {%{"tree" => answered}, state} = looked(context, tree, arguments)
+
+        assert answered == %{
+                 "role" => "window",
+                 "states" => [],
+                 "handle" => "1",
+                 "frame" => %{"x" => 0, "y" => 0, "width" => 40, "height" => 40},
+                 "children" => [
+                   %{
+                     "role" => "group",
+                     "states" => [],
+                     "handle" => "4",
+                     "frame" => %{"x" => 0, "y" => 0, "width" => 0, "height" => 0},
+                     "children" => [
+                       %{"role" => "text", "name" => "Save", "states" => ["enabled"], "handle" => "5", "frame" => %{"x" => 8.0, "y" => 8.3, "width" => 10.6, "height" => 0}},
+                       %{
+                         "role" => "group",
+                         "name" => "No",
+                         "text" => "Off",
+                         "value" => false,
+                         "states" => [],
+                         "handle" => "6",
+                         "frame" => %{"x" => 900, "y" => 900, "width" => 5, "height" => 5}
+                       }
+                     ]
+                   }
+                 ]
+               }
+
+        {evidence, _state} = UiTools.take_evidence(state)
+        assert [%{bytes: kept}] = Enum.filter(evidence, &(&1.kind == :tree))
+        assert Jason.decode!(kept) == answered
+      end
+
+      {%{"view" => %{"tree" => %{"children" => [%{"handle" => "4"}]}}}, _state} = looked(context, tree, %{"key" => "a", "look" => "window"}, "ui_key")
+    end
+
+    test "of a crop holds what is inside the region, and its parents", context do
+      outside = node_at("2", {0, 0, 100, 100}, %{"name" => "Beside"})
+      inside = node_at("4", {90, 90, 100, 100}, %{"name" => "Partly inside"})
+      parent = node_at("3", {300, 300, 10, 10}, %{"children" => [inside, node_at("5", {150, 0, 10, 100})]})
+      tree = node_at("1", {0, 0, 400, 400}, %{"children" => [outside, parent]})
+      crop = %{"x" => 100, "y" => 100, "width" => 50, "height" => 50}
+
+      {%{"tree" => answered}, _state} = looked(context, tree, %{"target" => "crop", "crop" => crop})
+      assert %{"handle" => "1", "children" => [%{"handle" => "3", "children" => [%{"handle" => "4"}]}]} = answered
+
+      # The element asked for is answered even when none of it shows.
+      {%{"tree" => answered}, _state} = looked(context, node_at("1", {0, 0, 0, 0}), %{"target" => "crop", "crop" => crop})
+      assert %{"handle" => "1"} = answered
+      {%{"view" => %{"tree" => answered}}, _state} = looked(context, tree, %{"key" => "a", "look" => "crop", "crop" => crop}, "ui_key")
+      assert [%{"handle" => "3"}] = answered["children"]
+    end
+  end
+
+  describe "the picture that comes with a look" do
+    # A look whose files the adapter wrote: a picture of `size`, and `preview` when it has one.
+    defp look_of(context, {width, height}, preview) do
+      File.mkdir_p!(context.evidence)
+      for name <- ["look.png" | List.wrap(preview)], do: File.write!(Path.join(context.evidence, name), name)
+      {"look", {:result, look}} = look_at("look.png", {width, height})
+      {"look", {:result, if(preview, do: Map.put(look, "preview", preview), else: look)}}
+    end
+
+    defp state_answering(context, answers) do
+      size = {:result, %{"width" => 1280, "height" => 800}}
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", size}]
+      state = new_state(context, [web("Web")], %{"Web" => FakeAdapter.scripted(opening ++ answers)})
+      {_started, true, state} = call!(state, "ui_start_app")
+      state
+    end
+
+    test "is its preview, else the picture when it is small, else none; the text names the picture alone", context do
+      preview = Path.join(context.evidence, "preview.png")
+      picture = Path.join(context.evidence, "look.png")
+
+      for {size, preview_name, pictures} <- [
+            {{2880, 1800}, "preview.png", [preview]},
+            {{1568, 900}, nil, [picture]},
+            {{900, 1569}, nil, nil}
+          ] do
+        state = state_answering(context, [look_of(context, size, preview_name)])
+        {%{"output" => output, "success" => true} = result, state} = UiTools.call("ui_look", %{"target" => "window"}, state)
+        assert result["pictures"] == pictures
+        answer = Jason.decode!(output)
+        assert answer["picture"] == "look.png"
+        refute is_map_key(answer, "preview")
+
+        # The preview is a file of the evidence folder, and no evidence of its own.
+        if preview_name, do: assert(File.exists?(preview))
+        assert {[%{label: "look.png"}, %{label: "look.tree.json"}], _state} = UiTools.take_evidence(state)
+      end
+    end
+
+    test "comes with the view of an action too, and with no other answer", context do
+      state = state_answering(context, [{"key", {:result, %{}}}, look_of(context, {2880, 1800}, "preview.png"), {"key", {:result, %{}}}])
+      {result, state} = UiTools.call("ui_key", %{"key" => "a", "look" => "window"}, state)
+      assert result["pictures"] == [Path.join(context.evidence, "preview.png")]
+      assert %{"view" => %{"picture" => "look.png"} = view} = Jason.decode!(result["output"])
+      refute is_map_key(view, "preview")
+
+      {result, _state} = UiTools.call("ui_key", %{"key" => "a"}, state)
+      assert Map.keys(result) == ["output", "success"]
+    end
+
+    test "is brought back from the host its adapter wrote it on", context do
+      host = context.evidence <> "-host"
+      fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, look_of(%{evidence: host}, {2880, 1800}, "preview.png")])
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        fetch = &File.read(Path.join(host, &1))
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fetch}}
+      end
+
+      state = UiTools.new(manifest: manifest([web("Web")]), workspace: context.workspace, evidence_directory: context.evidence, open_session: open_session)
+      {_started, state} = UiTools.start_app(%{}, state)
+      {%{"pictures" => [path]}, _state} = UiTools.call("ui_look", %{"target" => "window"}, state)
+      assert File.read!(path) == "preview.png"
+    end
+
+    test "is asked for by a look an agent is shown alone, never by one of Symphony's own", context do
+      asked = fn fake, tool, arguments, state ->
+        before = length(FakeAdapter.calls(fake))
+        {_answer, _success, _state} = call!(state, tool, arguments)
+        for {"look", params} <- fake |> FakeAdapter.calls() |> Enum.drop(before), do: Map.get(params, "preview", false)
+      end
+
+      {fake, state} = started(context)
+      assert asked.(fake, "ui_look", %{"target" => "window"}, state) == [true]
+      assert asked.(fake, "ui_key", %{"key" => "Tab", "look" => "window"}, state) == [true]
+
+      # The names on the screen, read for a name nothing matches, and the window compared while its appearance changes.
+      assert asked.(fake, "ui_find", %{"name" => "No such thing"}, state) == [false]
+      assert [false | _] = compared = asked.(fake, "ui_appearance", %{"mode" => "dark"}, state)
+      refute Enum.any?(compared)
+    end
   end
 
   test "a target may be a locator: the one element it finds, else the one visible; more is ambiguous, none not_found", context do

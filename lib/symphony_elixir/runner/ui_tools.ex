@@ -109,6 +109,8 @@ defmodule SymphonyElixir.Runner.UiTools do
                   ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"target":{"test_id":"items"},"to":"bottom"}.|
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
+  # The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
+  @shown_whole_side 1_568
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
   @max_side 16_384
   # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
@@ -150,7 +152,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   @nearest_names_ms 10_000
   @log_lines 200
 
-  @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
+  @typedoc """
+  What the MCP server takes from a tool: its JSON `output`, whether it `success`ed, and the paths of the
+  `pictures` the agent is shown with it, when it has some.
+  """
   @type tool_result :: %{String.t() => term()}
 
   @typedoc """
@@ -329,7 +334,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc """
   The QA tools, as MCP tool specs. The pictures and reports the adapters write are paths relative
   to the pass's `evidence_directory`, which the descriptions of `ui_look` and `ui_sample` name, so
-  the agent can read them, as do those of the tools that write, keep or send a file of it.
+  the agent can name and read them, as do those of the tools that write, keep or send a file of it.
   """
   @spec tools(Path.t()) :: [map()]
   def tools(evidence_directory) do
@@ -338,7 +343,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp name_evidence_directory(%{"name" => name} = spec, directory) when name in ["ui_look", "ui_sample"],
+  defp name_evidence_directory(%{"name" => "ui_look"} = spec, directory) do
+    Map.update!(
+      spec,
+      "description",
+      &(&1 <>
+          " The picture comes with the answer. `picture` is its file, for a step's evidence: a path relative to #{directory}. " <>
+          "When an answer comes with no picture, read #{directory}/<path>.")
+    )
+  end
+
+  defp name_evidence_directory(%{"name" => "ui_sample"} = spec, directory),
     do: Map.update!(spec, "description", &(&1 <> " Its file is a path relative to #{directory}: read #{directory}/<path>."))
 
   defp name_evidence_directory(spec, _directory), do: spec
@@ -355,8 +370,25 @@ defmodule SymphonyElixir.Runner.UiTools do
         do: run_on_current_build(name, arguments || %{}, state),
         else: {{:error, "not_found", "#{ToolNames.marker_or_given(name)} is not a QA tool"}, state}
 
-    {tool_result(body), state}
+    {body, pictures} = pictures_apart(body, state.evidence_directory)
+    {body |> tool_result() |> put_present("pictures", pictures), state}
   end
+
+  # The picture an agent is shown with a look, its own or an action's `view`: the look's `preview`, else its
+  # picture when it is small enough to be shown as it is, else none (nil). The preview is no evidence, so
+  # the answer does not name it.
+  defp pictures_apart({:ok, %{"view" => %{"picture" => _picture} = look} = result}, directory),
+    do: {{:ok, %{result | "view" => Map.delete(look, "preview")}}, shown_pictures(look, directory)}
+
+  defp pictures_apart({:ok, %{"picture" => _picture, "picture_size" => _size} = look}, directory),
+    do: {{:ok, Map.delete(look, "preview")}, shown_pictures(look, directory)}
+
+  defp pictures_apart(body, _directory), do: {body, nil}
+
+  defp shown_pictures(%{"preview" => preview}, directory), do: [Path.expand(preview, directory)]
+
+  defp shown_pictures(%{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}}, directory),
+    do: if(max(width, height) <= @shown_whole_side, do: [Path.expand(picture, directory)])
 
   # A coding run's app is the one its workspace builds now: when the workspace changed since the app
   # started, `ui_start_app`, `ui_open` and the catalog's tools stop it, with its environment, and start
@@ -638,6 +670,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run(tool, arguments, state) when tool in @acting_tools do
     action = Map.drop(arguments, ~w(look crop))
+    action = if tool == "ui_scroll", do: without_zero_distances(action), else: action
 
     with {:ok, picture} <- UiPictureTarget.read(tool, "look", arguments),
          nil <- if(tool == "ui_scroll", do: scroll_problem(action)) do
@@ -663,7 +696,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
       # The app's own log begins again with it.
       state = %{state | earlier_logs: Map.new(state.earlier_logs, fn {name, logs} -> {name, if(name == entry.product.name, do: %{logs | entries: 0}, else: logs)} end)}
-      state = left_catalog_entry(state, entry.product)
+      state = with_appearance(state, entry.product, one_tab())
       state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
@@ -866,10 +899,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp look(arguments, state) do
     on_current(state, "ui_look", Protocol.asked_variants("look", arguments), fn entry, state ->
-      case request(state, entry, "look", look_params(arguments)) do
-        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
-        other -> other
-      end
+      take_look(state, entry, shown_look_params(arguments))
     end)
   end
 
@@ -888,6 +918,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     if problem, do: "#{problem} #{locator_usage(tool)}"
   end
+
+  # A distance of 0 says nothing of how to scroll: it is as if it was not given.
+  defp without_zero_distances(arguments), do: Map.reject(arguments, fn {field, value} -> field in ~w(x y lines) and value == 0 end)
 
   # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
   # (protocol.schema.json, scroll_params).
@@ -942,10 +975,6 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp altered_by(state, %{product: %{name: name}}, "device", _arguments), do: altered(state, name, "its device's rotation or font scale changed")
   defp altered_by(state, %{product: %{name: name}}, "appearance", %{"reduced_motion" => _asked}), do: altered(state, name, "reduced motion changed")
   defp altered_by(state, _entry, _method, _arguments), do: state
-
-  # Another tab is another page than the catalog entry the one before it showed.
-  defp left_by(state, entry, "tabs", %{"action" => action}) when action != "list", do: left_catalog_entry(state, entry.product)
-  defp left_by(state, _entry, _method, _arguments), do: state
 
   # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
   # appearance, when it declares one. Neither has a default, so a call without is refused before
@@ -1360,7 +1389,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp failure_of({:gap, gap}), do: {"gap", "#{gap["gap"]}: #{gap["reason"]}"}
 
   defp picture_of_what_shows(state) do
-    case run("ui_look", %{"target" => "window"}, state) do
+    window = look_params(%{"target" => "window"})
+
+    case on_current(state, "ui_look", Protocol.asked_variants("look", window), &take_look(&2, &1, window)) do
       {{:ok, %{"picture" => picture}}, state} -> {picture, state}
       {_not_taken, state} -> {nil, state}
     end
@@ -1371,7 +1402,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp with_nearest_names({{:error, "not_found", detail}, state}, entry, locator) do
     {tree, state} =
       case Session.call(entry.session, "look", %{"target" => "window"}, @nearest_names_ms) do
-        {:ok, %{"picture" => picture, "tree" => tree}} -> {tree, discard_picture(state, entry, picture)}
+        {:ok, %{"tree" => tree, "picture" => picture}} -> {tree, discard_picture(state, picture)}
         _not_read -> {nil, state}
       end
 
@@ -1381,18 +1412,22 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp with_nearest_names(answer, _entry, _locator), do: answer
 
-  # A picture taken only for its tree is no evidence.
-  defp discard_picture(state, _entry, picture) do
+  # A look taken only for its tree, or to compare the window, is no evidence.
+  defp discard_picture(state, picture) do
     _removed = File.rm(Path.join(state.evidence_directory, picture))
     state
   end
 
   # Each product's appearance: the one it was launched in and the one it is in now, nil when neither
   # whoever opened it nor its platform said. `catalog_entry` is the entry it shows when the entry's address
-  # carries its appearance: its `params` (component, state) and the `appearance` it was opened in.
-  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, %{at_launch: nil, now: nil, catalog_entry: nil})
+  # carries its appearance: its `params` (component, state) and the `appearance` it was opened in. It is the
+  # current `tab`'s; `tab_entries` holds what each other tab of a browser showed when it was left.
+  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, Map.merge(%{at_launch: nil, now: nil}, one_tab()))
 
-  defp launched_in(state, product, mode), do: with_appearance(state, product, %{at_launch: mode, now: mode, catalog_entry: nil})
+  defp launched_in(state, product, mode), do: with_appearance(state, product, Map.merge(%{at_launch: mode, now: mode}, one_tab()))
+
+  # A browser as it starts: one tab, with no catalog entry.
+  defp one_tab, do: %{catalog_entry: nil, tab: 0, tab_entries: [nil]}
   defp now_in(state, product, mode), do: with_appearance(state, product, %{now: mode})
   defp showing_catalog_entry(state, product, shown), do: with_appearance(state, product, %{catalog_entry: shown})
   defp left_catalog_entry(state, product), do: showing_catalog_entry(state, product, nil)
@@ -1407,7 +1442,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       bring_back(entry, path, picture)
 
       picture_read = File.read(path)
-      _removed = File.rm(path)
+      state = discard_picture(state, picture)
 
       case picture_read do
         {:ok, bytes} -> {{:ok, bytes}, state}
@@ -1450,9 +1485,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         state = state |> altered_by(entry, method, arguments) |> left_by(entry, method, arguments),
+         state = altered_by(state, entry, method, arguments),
          acted = state |> request(entry, method, params) |> keep_report(entry),
-         {{:ok, result}, state} <- after_action(acted, entry, method) do
+         {{:ok, result}, state} <- after_action(acted, entry, method, arguments) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
@@ -1461,8 +1496,31 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A resize's answer is the size the window has from then on.
-  defp after_action({{:ok, size} = answer, state}, entry, "resize"), do: {answer, sized(state, entry, size)}
-  defp after_action(answer, _entry, _method), do: answer
+  defp after_action({{:ok, size} = answer, state}, entry, "resize", _arguments), do: {answer, sized(state, entry, size)}
+  defp after_action(answer, %{product: product}, "tabs", arguments), do: on_current_tab(answer, product, Map.get(arguments, "action", "list"), arguments["index"])
+  defp after_action(answer, _entry, _method, _arguments), do: answer
+
+  # Each tab shows a page of its own, so the catalog entry in force is the current tab's: the one it showed
+  # when it was left, none in a new tab. The tabs are in the order they opened, so those past the ones the
+  # pass knows are the page's own, which show none it knows. When the page closed some, or shows another
+  # than the pass left it on, which one is which is not known, and only what a list finds still shown is kept.
+  defp on_current_tab({{:ok, %{"tabs" => tabs}} = answer, state}, product, action, index) do
+    known = appearance_of(state, product)
+    current = Enum.find_index(tabs, & &1["current"])
+    entries = known.tab_entries |> List.replace_at(known.tab, known.catalog_entry) |> entries_after(action, index || known.tab)
+    entries = if length(entries) > length(tabs) or (action == "list" and current != known.tab), do: [], else: entries
+    entries = entries ++ List.duplicate(nil, length(tabs) - length(entries))
+    shown = if action == "list" and current == known.tab, do: known.catalog_entry, else: current && Enum.at(entries, current)
+    {answer, with_appearance(state, product, %{catalog_entry: shown, tab: current || 0, tab_entries: entries})}
+  end
+
+  # What the tabs are after a change that failed is not known.
+  defp on_current_tab(answer, _product, "list", _index), do: answer
+  defp on_current_tab({failed, state}, product, _action, _index), do: {failed, with_appearance(state, product, %{catalog_entry: nil, tab: 0, tab_entries: []})}
+
+  defp entries_after(entries, "new", _index), do: entries ++ [nil]
+  defp entries_after(entries, "close", index), do: List.delete_at(entries, index)
+  defp entries_after(entries, _list_or_select, _index), do: entries
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
@@ -1511,8 +1569,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
   # kept as evidence; a look that fails is said, the action's answer kept.
   defp with_view({{:ok, result}, state}, entry, picture) do
-    case request(state, entry, "look", look_params(picture)) do
-      {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, keep_look(state, entry, look)}
+    case take_look(state, entry, shown_look_params(picture)) do
+      {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, state}
       {failed, state} -> {{:ok, Map.put(result, "view", failed |> tool_result() |> Map.fetch!("output") |> Jason.decode!())}, state}
     end
   end
@@ -2342,6 +2400,46 @@ defmodule SymphonyElixir.Runner.UiTools do
     arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
+  # A look whose answer goes to an agent, with its picture: it alone asks for a preview.
+  defp shown_look_params(arguments), do: arguments |> look_params() |> Map.put("preview", true)
+
+  # A look with what is shown in its tree, kept as evidence.
+  defp take_look(state, entry, params) do
+    with {{:ok, look}, state} <- request(state, entry, "look", params) do
+      region = if params["target"] == "crop", do: look["frame"]
+      look = Map.update!(look, "tree", &shown_element(&1, region))
+      if preview = look["preview"], do: bring_back(entry, Path.join(state.evidence_directory, preview), preview)
+      {{:ok, look}, keep_look(state, entry, look)}
+    end
+  end
+
+  # An element with what is shown under it: a page keeps elements it does not show, each in a frame of no
+  # size, and a crop's picture leaves out what is beside its region. One of those stays when it holds one that
+  # is shown. A field that says nothing is left out, and so is a text its name says already.
+  defp shown_element(element, region) do
+    children =
+      for child <- element["children"] || [],
+          shown = shown_element(child, region),
+          is_map_key(shown, "children") or in_sight?(child["frame"], region),
+          do: shown
+
+    element
+    |> Map.merge(%{"children" => children, "frame" => Map.new(element["frame"], fn {side, length} -> {side, to_tenth(length)} end)})
+    |> Map.reject(fn {field, value} -> (field != "states" and value in [nil, "", []]) or (field == "text" and value == element["name"]) end)
+  end
+
+  defp in_sight?(%{"width" => width, "height" => height}, _region) when width == 0 and height == 0, do: false
+  defp in_sight?(_frame, nil), do: true
+
+  defp in_sight?(frame, region) do
+    Enum.all?([{"x", "width"}, {"y", "height"}], fn {start, length} ->
+      frame[start] < region[start] + region[length] and region[start] < frame[start] + frame[length]
+    end)
+  end
+
+  defp to_tenth(length) when is_float(length), do: Float.round(length, 1)
+  defp to_tenth(length), do: length
+
   defp keep_look(state, entry, %{"picture" => picture, "tree" => tree}) do
     state
     |> keep_file(entry, :picture, picture)
@@ -2850,14 +2948,14 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_look",
-        "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true. " <>
+        "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree holds what is shown, with the fields that say something, and is cut to a few levels unless full is true. " <>
           "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. " <>
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
           "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as {{tool:ui_find}}'s within. With the target window, the window that holds it."},
           "crop" => @frame,
-          "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
+          "full" => %{"type" => "boolean", "description" => "Every level of what is shown: slow on large windows."},
           "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
         },
         ["target"]

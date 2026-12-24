@@ -53,7 +53,10 @@ defmodule SymphonyElixir.Runner.Mcp do
   @ledger_tool "ticket_record"
   @verdict_tool "qa_verdict"
 
-  @typedoc "The result `SymphonyElixir.McpServer` takes from a tool: its text `output` and whether it `success`ed."
+  @typedoc """
+  The result `SymphonyElixir.McpServer` takes from a tool: its text `output`, whether it `success`ed, and
+  the paths of the `pictures` the agent is shown with it (the `ui_*` tools').
+  """
   @type tool_result :: %{String.t() => term()}
 
   @typedoc """

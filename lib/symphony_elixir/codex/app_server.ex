@@ -3957,7 +3957,8 @@ defmodule SymphonyElixir.Codex.AppServer do
     with_timeout_response(port, request_id, settings.execution.read_timeout_ms, "", stderr_tail)
   end
 
-  defp port_exit_reason(status, stderr_tail) when is_integer(status) do
+  # The exit status, or why the port ended without one (`:epipe`).
+  defp port_exit_reason(status, stderr_tail) when is_integer(status) or is_atom(status) do
     case stderr_tail_text(stderr_tail) do
       nil -> {:port_exit, status}
       stderr -> {:port_exit, status, %{stderr: stderr}}
@@ -4184,6 +4185,10 @@ defmodule SymphonyElixir.Codex.AppServer do
         # stdout backpressure stalls the Codex turn; drain at high priority so
         # the pump preempts other work and stderr tailing on busy nodes.
         Process.flag(:priority, :high)
+        # A port that ends on an error (`:epipe`, a write to a process that is exiting) gives no exit
+        # status, only this signal: the pump reports it, so it takes the port only once it traps.
+        Process.flag(:trap_exit, true)
+        send(owner, {:stdout_pump_ready, ref})
 
         stdout_pump_loop(%{
           owner: owner,
@@ -4194,8 +4199,13 @@ defmodule SymphonyElixir.Codex.AppServer do
         })
       end)
 
+    receive do: ({:stdout_pump_ready, ^ref} -> :ok)
+
     try do
       true = Port.connect(port, pid)
+      # Port.connect/2 leaves the old owner linked: a port that ends on an error would take this
+      # process down before it can read why.
+      Process.unlink(port)
       {:ok, %{pid: pid, ref: ref, os_pid: os_pid}}
     rescue
       exception ->
@@ -4267,6 +4277,10 @@ defmodule SymphonyElixir.Codex.AppServer do
 
       {^port, {:exit_status, status}} ->
         send(owner, {:codex_stdout_exit, port, ref, status})
+        :ok
+
+      {:EXIT, ^port, reason} ->
+        send(owner, {:codex_stdout_exit, port, ref, reason})
         :ok
 
       {:close_stdout_port, caller, ^ref} ->

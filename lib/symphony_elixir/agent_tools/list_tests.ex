@@ -37,7 +37,7 @@ defmodule SymphonyElixir.AgentTools.ListTests do
             "minItems" => 1,
             "maxItems" => @max_files,
             "items" => %{"type" => "string"},
-            "description" => "Test files, relative to the workspace."
+            "description" => "Test files, relative to the workspace; a path may also be given from its product's folder."
           }
         }
       }
@@ -51,9 +51,18 @@ defmodule SymphonyElixir.AgentTools.ListTests do
          {:ok, workspace} <- workspace(context),
          {:ok, toolchain} <- toolchain(Map.get(context, :manifest)) do
       toolchain = RunTests.with_runners_added(toolchain, workspace)
-      {:ok, %{"files" => Enum.map(files, &Map.put(listed(&1, toolchain, workspace), "file", &1))}}
+      manifest = context.manifest
+      {:ok, %{"files" => files |> Enum.map(&listed_as(&1, RunTests.files_named(&1, workspace, manifest), toolchain, workspace)) |> Enum.uniq()}}
     end
   end
+
+  # A file is listed by its workspace-relative path, as `run_tests` takes it: one named from its
+  # product's folder is that file, and one that may be several files names them.
+  defp listed_as(_given, [file], toolchain, workspace), do: Map.put(listed(file, toolchain, workspace), "file", file)
+  defp listed_as(given, [], toolchain, workspace), do: Map.put(listed(given, toolchain, workspace), "file", given)
+
+  defp listed_as(given, candidates, _toolchain, _workspace),
+    do: %{"file" => given, "unknown" => "not a file in the workspace. It may be any of these: #{Enum.join(candidates, ", ")}."}
 
   defp listed(file, toolchain, workspace) do
     with true <- Path.type(file) == :relative and ".." not in Path.split(file),

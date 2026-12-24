@@ -752,7 +752,7 @@ defmodule SymphonyElixir.McpServer do
 
     case run_tool(tool, arguments, context, request_meta, connection) do
       {{:ok, result}, buffer} ->
-        {tool_response(id, answer_text(result, context), Map.get(result, "success") != true), buffer}
+        {tool_response(id, answer_text(result, context), Map.get(result, "success") != true, Map.get(result, "pictures", [])), buffer}
 
       {{:timeout, timeout_ms}, buffer} ->
         called = ToolNames.call_name_or_given(harness(context), tool)
@@ -1066,8 +1066,20 @@ defmodule SymphonyElixir.McpServer do
     )
   end
 
-  defp tool_response(id, text, error?) do
-    response(id, %{"content" => [%{"type" => "text", "text" => text}], "isError" => error?})
+  defp tool_response(id, text, error?, pictures \\ []) do
+    response(id, %{"content" => [%{"type" => "text", "text" => text} | Enum.flat_map(pictures, &image_block/1)], "isError" => error?})
+  end
+
+  # A tool's picture as its agent sees it. The text answers without one that cannot be read.
+  defp image_block(path) do
+    case File.read(path) do
+      {:ok, bytes} ->
+        [%{"type" => "image", "data" => Base.encode64(bytes), "mimeType" => "image/png"}]
+
+      {:error, reason} ->
+        Logger.warning("A tool's picture could not be read, so its answer goes without it: path=#{path} reason=#{inspect(reason)}")
+        []
+    end
   end
 
   defp response(id, result), do: %{"jsonrpc" => "2.0", "id" => id, "result" => result}

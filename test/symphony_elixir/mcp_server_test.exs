@@ -1224,6 +1224,38 @@ defmodule SymphonyElixir.McpServerTest do
     refute answer =~ "{{tool"
   end
 
+  test "a tool's pictures follow its text as images, and one that cannot be read is left out" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+    picture = Path.join(System.tmp_dir!(), "mcp-picture-#{System.unique_integer([:positive])}.png")
+    File.write!(picture, <<137, "PNG", 0, 255>>)
+    on_exit(fn -> File.rm(picture) end)
+
+    runner_tools = %{
+      specs: [%{"name" => "ui_look", "description" => "Look.", "inputSchema" => %{"type" => "object"}}],
+      call: fn "ui_look", %{"pictures" => pictures} -> %{"success" => true, "output" => "{}", "pictures" => pictures} end
+    }
+
+    session = start_transport_session!(%{workspace: System.tmp_dir!(), runner_tools: runner_tools}, server)
+    socket = connect_session!(session)
+
+    log =
+      capture_log(fn ->
+        try do
+          answer = fn id, pictures -> request!(socket, id, "tools/call", %{"name" => "ui_look", "arguments" => %{"pictures" => pictures}})["result"] end
+          text = %{"type" => "text", "text" => "{}"}
+          image = %{"type" => "image", "data" => Base.encode64(File.read!(picture)), "mimeType" => "image/png"}
+          assert answer.(1, [picture]) == %{"content" => [text, image], "isError" => false}
+          assert answer.(2, [picture <> ".gone"]) == %{"content" => [text], "isError" => false}
+        after
+          close_socket(socket)
+          McpServer.stop_session(session, server: server)
+        end
+      end)
+
+    assert log =~ "picture could not be read" and log =~ "enoent"
+  end
+
   test "a tool call that outlives its timeout returns an error and the connection answers the next request" do
     server = unique_server()
     start_supervised!({McpServer, name: server})
