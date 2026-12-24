@@ -71,6 +71,21 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       }
     },
     %{
+      "name" => "linear_write_review_brief",
+      "description" =>
+        "Write the ticket's review brief, the one comment that tells a person what to review. The first call creates the comment; every later call, from any run of the ticket, " <>
+          "edits that same comment in place, so pass the whole brief each time. Symphony keeps which comment it is and points the review brief link of the issue's summary block at it. " <>
+          "Returns the comment's `url` and `result`: `created` or `edited`.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["body"],
+        "properties" => %{
+          "body" => %{"type" => "string", "description" => "The whole brief, in the format of the `Review brief` section of your instructions."}
+        }
+      }
+    },
+    %{
       "name" => "linear_update_comment",
       "description" => "Update a comment created earlier by this run.",
       "inputSchema" => %{
@@ -233,7 +248,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "name" => "linear_update_issue_summary",
       "description" =>
         "Write the Symphony summary block at the end of the current issue's description, the only part of the description an agent may change: " <>
-          "a one-line status, a link to the review brief, the artifacts and a changelog. Each call replaces the status and links and adds one dated changelog entry on top; " <>
+          "a one-line status, the artifacts and a changelog; Symphony fills in the link to the review brief. Each call replaces the status and artifacts and adds one dated changelog entry on top; " <>
           "older entries are trimmed. Everything else in the description is left as it is. Call it at each handoff, next to the review brief.",
       "inputSchema" => %{
         "type" => "object",
@@ -249,7 +264,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "type" => "object",
             "additionalProperties" => false,
             "properties" => %{
-              "review_brief" => %{"type" => "string", "description" => "URL of the current `## Review brief` comment."},
               "artifacts" => %{
                 "type" => "array",
                 "maxItems" => 20,
@@ -604,6 +618,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @allowed_arguments %{
     "linear_update_state" => ["state_name_or_id"],
     "linear_add_comment" => ["body", "parent_id"],
+    "linear_write_review_brief" => ["body"],
     "linear_update_comment" => ["comment_id", "body"],
     "linear_delete_comment" => ["comment_id"],
     "linear_attach_url" => ["url", "title"],
@@ -908,6 +923,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     with {:ok, response} <- Linear.add_comment(context, Map.get(args, "body"), opts) do
       {:ok, compact_comment_mutation_response(response, "commentCreate", opts)}
     end
+  end
+
+  defp execute_linear_tool("linear_write_review_brief", context, args, opts) do
+    Linear.write_review_brief(context, Map.get(args, "body"), opts)
   end
 
   defp execute_linear_tool("linear_update_comment", context, args, opts) do
@@ -1616,6 +1635,32 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{"error" => %{"code" => "invalid_walkthrough_proof", "message" => "{{tool:linear_record_walkthrough_proofs}}: #{message}."}}
   end
 
+  defp tool_error_payload(:invalid_review_brief_body) do
+    %{"error" => %{"code" => "invalid_review_brief_body", "message" => "{{tool:linear_write_review_brief}} requires a non-blank `body`: the whole brief."}}
+  end
+
+  defp tool_error_payload(:review_brief_not_returned) do
+    %{
+      "error" => %{
+        "code" => "review_brief_not_returned",
+        "message" => "Linear did not return the review brief's comment. Call {{tool:linear_write_review_brief}} again: it never posts a second brief."
+      }
+    }
+  end
+
+  defp tool_error_payload({:review_brief_link_failed, url, reason}) do
+    %{
+      "error" => %{
+        "code" => "review_brief_link_failed",
+        "message" =>
+          "The review brief is written, but the issue's summary block could not be pointed at it. " <>
+            "Call {{tool:linear_write_review_brief}} again with the same `body`: it edits the same comment and writes the link.",
+        "url" => url,
+        "reason" => inspect(reason)
+      }
+    }
+  end
+
   defp tool_error_payload(:invalid_summary_status) do
     %{"error" => %{"code" => "invalid_summary_status", "message" => "{{tool:linear_update_issue_summary}} requires a non-blank one-line `status` of at most 300 characters."}}
   end
@@ -1630,7 +1675,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload(:invalid_summary_links) do
-    %{"error" => %{"code" => "invalid_summary_links", "message" => "`links` must be an object with an optional `review_brief` URL and an optional `artifacts` list."}}
+    %{"error" => %{"code" => "invalid_summary_links", "message" => "`links` must be an object with an optional `artifacts` list."}}
   end
 
   defp tool_error_payload(:invalid_summary_artifacts) do

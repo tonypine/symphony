@@ -31,6 +31,7 @@ defmodule SymphonyElixir.TicketStateTest do
                title: nil,
                description: nil,
                shown_description: nil,
+               review_brief: nil,
                team: nil,
                project: nil,
                labels: [],
@@ -293,6 +294,7 @@ defmodule SymphonyElixir.TicketStateTest do
                title: nil,
                description: nil,
                shown_description: nil,
+               review_brief: nil,
                team: nil,
                project: nil,
                labels: [],
@@ -320,6 +322,14 @@ defmodule SymphonyElixir.TicketStateTest do
                legacy_history: nil,
                updated_at: nil
              }
+    end
+
+    test "keeps the review brief's comment, its url nil until Linear answered, and drops one with no comment id" do
+      kept = fn brief -> TicketState.normalize(%{review_brief: brief}).review_brief end
+
+      assert kept.(%{comment_id: "c-1", url: "https://linear.app/c"}) == %{comment_id: "c-1", url: "https://linear.app/c"}
+      assert kept.(%{comment_id: "c-1"}) == %{comment_id: "c-1", url: nil}
+      assert kept.(%{url: "https://linear.app/c"}) == nil
     end
 
     test "drops malformed list entries and keeps the well-formed ones" do

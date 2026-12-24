@@ -30,7 +30,10 @@ defmodule SymphonyElixir.TicketState do
   `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of its description pass and the
   questions' request comments and replies; and the description Symphony last wrote to the ticket in
   Linear (`shown_description`, `SymphonyElixir.TicketDescription`), which its next write starts from,
-  so no write reads the description back; and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
+  so no write reads the description back; and the Linear comment that is the ticket's review brief
+  (`review_brief`: its `comment_id`, chosen by Symphony and stored before the comment is created, and
+  its `url` once Linear answered), which every run of the ticket edits in place
+  (`SymphonyElixir.AgentTools.Linear.write_review_brief/3`); and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
   fractional sort key (`SymphonyElixir.Dispatch.SortKey`) ordering a top-level ticket in the one
   queue, and a sub-ticket among the sub-tickets of the same parent, given by
   `SymphonyElixir.RunStore` when an open ticket's record is first written (or its parent changes)
@@ -362,6 +365,7 @@ defmodule SymphonyElixir.TicketState do
           pause_backfilled_at: DateTime.t() | nil,
           projected: projected() | nil,
           shown_description: String.t() | nil,
+          review_brief: review_brief() | nil,
           legacy_history: legacy_history() | nil,
           looked: looked(),
           sort_key: String.t() | nil,
@@ -370,6 +374,9 @@ defmodule SymphonyElixir.TicketState do
           slot_number: pos_integer() | nil,
           updated_at: DateTime.t() | nil
         }
+
+  @typedoc "The Linear comment that is the ticket's review brief; its `url` is nil until Linear answered the write that created it."
+  @type review_brief :: %{comment_id: String.t(), url: String.t() | nil}
 
   @typedoc """
   When each person last looked at the ticket, by the person's name (`SymphonyElixir.Marks`): a view
@@ -474,6 +481,7 @@ defmodule SymphonyElixir.TicketState do
       pause_backfilled_at: map_datetime(record, :pause_backfilled_at),
       projected: normalize_projected(Map.get(record, :projected)),
       shown_description: text(Map.get(record, :shown_description)),
+      review_brief: normalize_review_brief(Map.get(record, :review_brief)),
       legacy_history: carried_history(record),
       looked: normalize_looked(Map.get(record, :looked)),
       sort_key: sort_key(Map.get(record, :sort_key)),
@@ -524,6 +532,7 @@ defmodule SymphonyElixir.TicketState do
       pause_backfilled_at: nil,
       projected: nil,
       shown_description: nil,
+      review_brief: nil,
       legacy_history: nil,
       looked: %{},
       sort_key: nil,
@@ -926,6 +935,9 @@ defmodule SymphonyElixir.TicketState do
   # A description is kept as the read gave it, not trimmed, so the rebuilt issue's equals the read's.
   defp text(value) when is_binary(value), do: value
   defp text(_value), do: nil
+
+  defp normalize_review_brief(%{comment_id: comment_id} = brief) when is_binary(comment_id), do: %{comment_id: comment_id, url: map_string(brief, :url)}
+  defp normalize_review_brief(_none), do: nil
 
   # A record read before links kept their id and state holds the blocker's identifier alone.
   defp links(links) when is_list(links), do: Enum.flat_map(links, &link/1)

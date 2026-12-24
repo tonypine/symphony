@@ -334,7 +334,7 @@ defmodule SymphonyElixir.TicketCreation do
 
   defp write(request, identity, events, opts) do
     now = DateTime.utc_now()
-    linear_id = Keyword.get_lazy(opts, :linear_id, &LinearCopy.new_issue_id/0)
+    linear_id = Keyword.get_lazy(opts, :linear_id, &LinearCopy.new_linear_id/0)
     assignee = if Map.has_key?(request, :assignee), do: request.assignee, else: worker(request.repo)
 
     build = fn issued ->
