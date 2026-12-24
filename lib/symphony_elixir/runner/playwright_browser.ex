@@ -170,7 +170,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   end
 
   defp verdict_lines(%{available: {:error, why}}),
-    do: ["", "That browser is unavailable here (#{why}), so this run's Playwright tests are left to CI: the test steps skip them, and the run_tests tool refuses them."]
+    do: ["", "That browser is unavailable here (#{why}), so this run's Playwright tests are left to CI: the test steps skip them, and {{tool:run_tests}} refuses them."]
 
   defp verdict_lines(check) do
     differing =
@@ -180,9 +180,9 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     set =
       if env(check) == %{},
         do: "No package installs Playwright #{check.adapter_version}, so #{@variable} is not set and every Playwright test is left to CI.",
-        else: "#{@variable} points at that browser in every command of this run, so run the repository's Playwright tests with the run_tests tool."
+        else: "#{@variable} points at that browser in every command of this run, so run the repository's Playwright tests with {{tool:run_tests}}."
 
-    skipped = if differing == [], do: [], else: ["", "The test steps skip those packages' Playwright tests, and the run_tests tool refuses them:" | differing]
+    skipped = if differing == [], do: [], else: ["", "The test steps skip those packages' Playwright tests, and {{tool:run_tests}} refuses them:" | differing]
     ["", set | skipped]
   end
 
