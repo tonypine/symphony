@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,8 @@ type Snapshot struct {
 	LastReportAt      time.Time `json:"last_report_at"`
 	VM                VM        `json:"vm"`
 	HostVM            *HostVM   `json:"host_vm,omitempty"`
+	// FirstVMDeleted: a person deleted the machine's first VM from Symphony, and it is not made again.
+	FirstVMDeleted bool `json:"first_vm_deleted,omitempty"`
 	// OtherVMs are the machine's VMs beside the first; nil only from an agent older than the field.
 	OtherVMs []OtherVM `json:"other_vms"`
 	// Doing is what the agent is doing to the VM now ("Restarting VM"), empty when nothing.
@@ -173,6 +176,22 @@ func (b *Board) SawVM(vm VM) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.snapshot.VM = vm
+}
+
+// FirstVMDeleted records that the machine's first VM was deleted for good: nothing is shown of it any more.
+func (b *Board) FirstVMDeleted() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.FirstVMDeleted = true
+	b.snapshot.VM, b.snapshot.HostVM, b.snapshot.Settings = VM{}, nil, nil
+	b.snapshot.Doing, b.snapshot.VMStage, b.snapshot.VMError, b.snapshot.HostVMReported = "", nil, "", false
+}
+
+// OtherVMDeleted forgets the VM called name, which was deleted for good.
+func (b *Board) OtherVMDeleted(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot.OtherVMs = slices.DeleteFunc(b.snapshot.OtherVMs, func(other OtherVM) bool { return other.Name == name })
 }
 
 // SawOtherVM records the state of the VM called name, one beside the machine's first.
@@ -317,6 +336,10 @@ func Summary(snapshot Snapshot) (Light, string) {
 		return Red, "Symphony unreachable"
 	case snapshot.Doing != "":
 		return Amber, snapshot.Doing
+	case snapshot.FirstVMDeleted && len(snapshot.OtherVMs) == 0:
+		return Green, "No host VM"
+	case snapshot.FirstVMDeleted:
+		// The others say how the machine is.
 	case !snapshot.VM.Exists && snapshot.Settings != nil && snapshot.Settings.Current == nil:
 		return Amber, "Choose the host VM's settings"
 	case !snapshot.VM.Exists:
@@ -426,7 +449,7 @@ var page = template.Must(template.New("status").Parse(`<h1><span class="dot {{.L
 <section class="group"><h2>Machine</h2><div class="card">
 <div class="row"><span class="label">Symphony</span><span class="value{{if not .SymphonyReachable}} problem{{end}}">{{if .SymphonyReachable}}reachable{{else}}unreachable{{if .SymphonyError}}: {{.SymphonyError}}{{end}}{{end}}</span></div>
 {{if not .LastReportAt.IsZero}}<div class="row"><span class="label">Last report</span><span class="value">{{.LastReportAt.Format "2006-01-02 15:04:05"}}</span></div>{{end}}
-<div class="row"><span class="label">Host VM</span><span class="value">{{if .VM.Exists}}{{.VM.State}}, heartbeat {{.VM.Heartbeat}}, guest {{if .VM.GuestReachable}}answers{{else}}does not answer{{end}}{{else}}none{{end}}</span></div>
+<div class="row"><span class="label">Host VM</span><span class="value">{{if .VM.Exists}}{{.VM.State}}, heartbeat {{.VM.Heartbeat}}, guest {{if .VM.GuestReachable}}answers{{else}}does not answer{{end}}{{else if .FirstVMDeleted}}deleted{{else}}none{{end}}</span></div>
 {{with .HostVM}}<div class="row"><span class="label">Host agent</span><span class="value">{{if .LastReportedAt}}last reported {{.LastReportedAt}}{{else}}never reported{{end}}{{if .Status}} · {{.Status}}{{end}}</span></div>{{end}}
 {{range .OtherVMs}}<div class="row"><span class="label">{{.Name}}</span><span class="value">{{if .VM.Exists}}{{.VM.State}}{{else}}none{{end}}{{with .HostVM}}{{if .Status}} · {{.Status}}{{end}}{{end}}</span></div>
 {{end}}<div class="row"><span class="label">Agent</span><span class="mono">{{.Version}}</span></div>

@@ -507,16 +507,34 @@ func (v *VM) Recreate(ctx context.Context, provisioning hostvm.Provisioning, set
 	if err := v.making().Begin(); err != nil {
 		return err
 	}
-	script := fmt.Sprintf(`Get-VM | Where-Object { $_.Name -eq %[1]s } | ForEach-Object {
+	if _, err := v.Run.Run(ctx, v.removal()); err != nil {
+		return fmt.Errorf("removing the host VM: %w", err)
+	}
+	return v.Create(ctx, provisioning, settings, owner)
+}
+
+// removal turns the VM off and removes it, its disk and its seed disk.
+func (v *VM) removal() string {
+	return fmt.Sprintf(`Get-VM | Where-Object { $_.Name -eq %[1]s } | ForEach-Object {
   Stop-VM -VM $_ -TurnOff -Force -ErrorAction SilentlyContinue
   Remove-VM -VM $_ -Force
 }
 Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 		quote(v.Name), quote(v.disk()), quote(v.seedDisk()))
+}
+
+// Delete removes the VM, its disks and its files here, its address with them. The image, the set-up's copy and the
+// machine's network stay, for its other VMs.
+func (v *VM) Delete(ctx context.Context) error {
+	script := v.removal() + fmt.Sprintf(`
+if (Test-Path -Path %[1]s) { throw ("the VM's disk could not be deleted: " + %[1]s) }`, quote(v.disk()))
 	if _, err := v.Run.Run(ctx, script); err != nil {
-		return fmt.Errorf("removing the host VM: %w", err)
+		return fmt.Errorf("deleting the host VM: %w", err)
 	}
-	return v.Create(ctx, provisioning, settings, owner)
+	if err := errors.Join(os.RemoveAll(v.seedDir()), hostvm.RemoveFiles(v.Dir, v.Name)); err != nil {
+		return fmt.Errorf("deleting the host VM: %w", err)
+	}
+	return nil
 }
 
 // Reconfigure gives the VM settings: it shuts the VM down, sets its cores and its memory, grows its
