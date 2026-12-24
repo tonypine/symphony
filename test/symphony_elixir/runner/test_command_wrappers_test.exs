@@ -290,11 +290,12 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
     agents = Path.join(ctx.root, "agents")
     File.mkdir_p!(agents)
     # No profile's folders have it, so only the agent's PATH leads to it.
+    # One name a call: dash's `command -v` reads only the first.
     executable!(Path.join(agents, "agents-own"), "#!/bin/sh\n")
     path = "#{ctx.bin}:/usr/bin:/bin"
 
     for [shell, flag] <- shells() do
-      command = "SYMPHONY_AGENT_PATH=#{agents}:$PATH #{shell} #{flag} 'command -v agents-own swift'"
+      command = "SYMPHONY_AGENT_PATH=#{agents}:$PATH #{shell} #{flag} 'for name in agents-own swift; do command -v $name; done'"
       found = run(ctx, ["/bin/bash", "-c", command], path).output |> String.split("\n", trim: true)
       own = if flag == "-lc", do: [Path.join(agents, "agents-own")], else: []
       assert {shell, flag, found} == {shell, flag, own ++ ["#{ctx.folder}/swift/swift"]}
