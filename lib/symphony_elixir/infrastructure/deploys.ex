@@ -438,10 +438,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   # Moving on
 
   @doc """
-  Does the next thing of the deploy `deploy_id`: `:again` when there is more to do at once, `:wait` when it
-  waits (for its host, for the address, for Cloudflare to answer), `:ended` when nothing is left.
+  Does the next thing of the deploy `deploy_id`: `:again` when there is more to do at once, `:soon` when its address
+  answered and is asked again in a moment, `:wait` when it waits (for its host, for the address, for Cloudflare to
+  answer), `:ended` when nothing is left.
   """
-  @spec advance(String.t(), DateTime.t()) :: :again | :wait | :ended
+  @spec advance(String.t(), DateTime.t()) :: :again | :soon | :wait | :ended
   def advance(deploy_id, %DateTime{} = now) when is_binary(deploy_id) do
     {deploy, environment, host} =
       Store.read(fn ->
@@ -521,7 +522,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
       :ok ->
         _moved = move(at, %{address: Map.put(address, "answers", answers)})
-        :wait
+        :soon
 
       {:error, cause} ->
         unanswered(at, "#{address["hostname"]} does not answer the new version: #{cause}.", seconds_since(deploy.stage_at, now))

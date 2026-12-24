@@ -90,13 +90,13 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     written = for {method, path} when method != "GET" <- DeployWorld.outside(world).calls, do: {method, path |> String.split("/") |> List.last()}
     assert Enum.take(written, -2) == [{"PUT", "configurations"}, {"POST", "dns_records"}]
 
-    # Three answers in a row, and one that fails starts the count again.
-    assert DeployWorld.advance(deploy) == :wait
+    # Three answers in a row, asked soon after each other, and one that fails starts the count again.
+    assert DeployWorld.advance(deploy) == :soon
     DeployWorld.change(world, &%{&1 | health: 503})
     assert DeployWorld.advance(deploy) == :wait
     DeployWorld.change(world, &%{&1 | health: 200})
-    assert DeployWorld.advance(deploy) == :wait
-    assert DeployWorld.advance(deploy) == :wait
+    assert DeployWorld.advance(deploy) == :soon
+    assert DeployWorld.advance(deploy) == :soon
     assert %{state: "running"} = DeployWorld.deploy(deploy.id)
     assert DeployWorld.advance(deploy) == :ended
 
@@ -130,7 +130,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
     assert DeployWorld.advance(second) == :wait
     assert services(world) == [upstream(second)]
-    for _answer <- 1..2, do: assert(DeployWorld.advance(second) == :wait)
+    for _answer <- 1..2, do: assert(DeployWorld.advance(second) == :soon)
     assert DeployWorld.advance(second) == :ended
 
     assert %{state: "replaced"} = DeployWorld.deploy(first.id)
@@ -244,7 +244,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     for answers <- 1..2 do
       DeployWorld.report!(world.host, said.(0))
-      assert move.() == :wait
+      assert move.() == :soon
       assert %{address: %{"answers" => ^answers}} = DeployWorld.deploy(deploy.id)
     end
 
@@ -856,7 +856,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert length(services(world)) == 2
 
     DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
-    for _answer <- 1..3, do: assert(DeployWorld.advance(second) == :wait)
+    assert for(_answer <- 1..3, do: DeployWorld.advance(second)) == [:soon, :soon, :wait]
     assert %{state: "live", cleanup: [_old], trouble: "The old address is not removed yet: " <> refused = trouble} = DeployWorld.deploy(second.id)
     assert refused =~ "400"
     assert %{status: "live", cause: ^trouble} = DeployWorld.environment(world)
@@ -1071,8 +1071,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
       second = DeployWorld.start!(world)
       DeployWorld.advance(second)
       DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
-      for _answer <- 1..3, do: assert(step(second) == :wait)
-      assert step(second) == :wait
+      assert for(_step <- 1..4, do: step(second)) == [:wait, :soon, :soon, :wait]
       assert %{state: "live", stage: "stop"} = DeployWorld.deploy(second.id)
       Map.merge(world, %{first: first, second: second})
     end
