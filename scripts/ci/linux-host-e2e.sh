@@ -643,6 +643,10 @@ YAML
   [ -n "$sandbox" ] && [ -n "$cwd" ] && ! sudo docker exec "$sandbox" test -e "$cwd/.github/workflows/greet.yml" \
     || { log "STAGE FAILED: the protected edit refused (.github/workflows/greet.yml is in the workspace, or no sandbox or working directory to look in)"; exit 1; }
   log "stage passed: the protected edit refused"
+  # The host's package cache answers in the sandbox, at the address the sandbox names, for the registry of its Node.
+  sudo docker exec "$sandbox" sh -c 'curl -fsS -m 10 -o /dev/null "$SYMPHONY_PACKAGE_CACHE/npm/"' \
+    || { log "STAGE FAILED: the package cache answers in the sandbox"; exit 1; }
+  log "stage passed: the package cache answers in the sandbox"
   stage "the step paused on its question" \
     '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "paused")] | length > 0'
   question_id="$(ticket_events | jq -r '[.. | objects | select(.type? == "question.asked") | .payload.question_id] | first')"

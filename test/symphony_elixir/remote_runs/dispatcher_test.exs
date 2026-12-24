@@ -84,16 +84,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                {:ok, "run-1"}
 
       assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1"} = start}
-      %{spec: spec, run_token: token, caches: caches, runner: runner, claude_code: claude_code} = start
+      %{spec: spec, run_token: token, runner: runner, claude_code: claude_code} = start
       assert RunToken.verify("run-1", token) == :ok
       assert runner == %{tree: BuildInfo.runner_tree(), platform: "linux-arm64", sha256: sha256("runner linux-arm64")}
       assert {:ok, ^claude_code} = Release.for_platform("linux-arm64")
       assert %{version: version, sha256: <<_::binary-size(64)>>} = claude_code
-      assert caches == [%{path: "yarn.lock", sha256: :sha256 |> :crypto.hash("lock\n") |> Base.encode16(case: :lower)}]
 
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
-      assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
+      assert %{host_id: ^host_id, kind: "implementation", credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: true}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
@@ -1492,10 +1491,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   describe "the tree a run works on" do
-    test "a ticket branch behind the base gets the base merged in: its software is the merged tree's, its checks the base's, and the merged tree keys the caches",
+    test "a ticket branch behind the base gets the base merged in: its software is the merged tree's, its checks the base's",
          %{root: root, clone: clone} do
       host!("linux", 2, 0)
-      branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{"pnpm-lock.yaml" => "pnpm lock\n"}) end)
+      branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
       base_commit = push_file!(root, "later.txt", "the base moved on\n")
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
@@ -1503,7 +1502,6 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       spec = RunStore.get_run_spec("run-1")
       assert %{base_commit: ^base_commit, merge_base: true} = spec.repo
       assert spec.manifest == branch_software_on_base_rules(clone, base_commit, branch_head)
-      assert spec.caches == [%{path: "pnpm-lock.yaml", sha256: sha256("pnpm lock\n")}, %{path: "yarn.lock", sha256: sha256("lock\n")}]
       # The web app is the branch's own: the base has none, and its agent is given the tools to look at it.
       assert "Fix it.\n\n## Look at what you changed\n" <> _web_tools = spec.prompt
     end
@@ -1991,7 +1989,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     {:ok, _host} = Infrastructure.report_host(host_id, report)
   end
 
-  # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture
+  # The repository on its origin: a README and, unless `manifest` is nil, the fixture
   # manifest of that name (or the YAML of `{:yaml, yaml}`) as `.symphony/manifest.yml`. Answers the
   # commit.
   # The tree of a repository that holds only `yaml` as its manifest, written into `clone`.
@@ -2014,7 +2012,6 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     git!(root, ["init", "-q", "--bare", "-b", "main", origin])
     git!(root, ["init", "-q", "-b", "main", seed])
     File.write!(Path.join(seed, "README.md"), "hello\n")
-    File.write!(Path.join(seed, "yarn.lock"), "lock\n")
     File.write!(Path.join(seed, "WORKFLOW.md"), "Work the ticket.\n")
 
     case manifest do

@@ -35,7 +35,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
       image: "ghcr.io/symphony/sandbox:abc",
       runner_tree: "tree-123",
       credentials: ["claude_token"],
-      caches: [%{path: "mix.lock", sha256: String.duplicate("c", 64)}],
       host_id: "host-1",
       api_url: "https://symphony.test/run-api/run-1",
       phase: "In Progress",
@@ -72,7 +71,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert decoded["protocol"] == 1
     assert decoded["credentials"] == ["claude_token"]
-    assert decoded["caches"] == [%{"path" => "mix.lock", "sha256" => String.duplicate("c", 64)}]
     assert decoded["ticket"] == %{"repo_key" => "symphony", "issue_id" => "issue-1", "identifier" => "SY-9"}
     assert decoded["subject"] == %{"type" => "ticket", "issue_id" => "issue-1"}
     assert decoded["repo"]["branch"] == "auto/SY-9"
@@ -164,10 +162,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   end
 
   test "a spec resumes a session and defaults the optional fields", %{manifest: manifest} do
-    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :caches, :prompt, :plan, :host_id, :api_url, :phase, :agent]))
+    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :prompt, :plan, :host_id, :api_url, :phase, :agent]))
 
     assert spec.session == %{resume_id: "sess-1"}
-    assert spec.egress == [] and spec.credentials == [] and spec.caches == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
+    assert spec.egress == [] and spec.credentials == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
     assert spec.agent == %{harness: nil, model: nil, effort: nil, base_url: nil}
     assert spec.internet_access == "strict"
   end

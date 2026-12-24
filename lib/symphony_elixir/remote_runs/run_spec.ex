@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   list for the kind (`SymphonyElixir.StepList`), the sandbox's limits, egress and internet access
   (`internet_access`: `"strict"`, only the egress allow list, or `"open"`, any host, the
   repository's `SymphonyElixir.Config.internet_access/1`), the image and
-  runner tree it runs from, the dependency caches its lockfiles key, the UI adapters it drives apps with, the NAMES of the credentials the runner asks Symphony for, and the
+  runner tree it runs from, the UI adapters it drives apps with, the NAMES of the credentials the runner asks Symphony for, and the
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
   run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`). It names the
   host the run is placed on (`host_id`), whose command stream carries what Symphony sends the run,
@@ -85,7 +85,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             runner_tree: nil,
             claude_code_version: nil,
             credentials: [],
-            caches: [],
             app_service_images: [],
             services: [],
             adapters: [],
@@ -142,7 +141,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           runner_tree: String.t() | nil,
           claude_code_version: String.t() | nil,
           credentials: [String.t()],
-          caches: [%{path: String.t(), sha256: String.t()}],
           app_service_images: [String.t()],
           services: [AppServices.service()],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
@@ -224,8 +222,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
   (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
   `model` and `effort`, and `base_url`, the endpoint Claude Code reaches Anthropic at; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
-  `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
-  `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
+  `credentials` (names), `adapters` (the names of the UI adapters its QA tools
   drive apps with, each carried with its tree and artifact in this build), `browser_adapter` (the name of
   the UI adapter whose headless browser its commands use, carried the same way: the host fetches it at
   the run's start, and it opens no tool), `commit_identity` (default
@@ -274,7 +271,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       runner_tree: runner_tree,
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
-      caches: Keyword.get(opts, :caches, []),
       app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest) ++ services) |> Enum.map(& &1.image) |> Enum.uniq(),
       services: services,
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),

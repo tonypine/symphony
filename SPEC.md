@@ -3408,6 +3408,13 @@ not require recognizing or validating extension fields unless that extension is 
   host kinds. The allow list includes the repo's
   `execution.permissions.network.allowed_domains`, less its `denied_domains`, which the run spec
   carries as `egress`.
+- A host keeps the packages its sandboxes install from the public npm and Hex registries, and the
+  browsers they download from Playwright's, and serves them at its egress proxy. A sandbox MUST NOT
+  be able to write to it, and gets only the packages of a registry its allow list has. No credential
+  or cookie of a sandbox MUST reach it or a registry through it. A stored file MUST be checked
+  against its SHA-256 before it is served. Only the manifest's `install` commands use it. A cache
+  that is empty, damaged or missing MUST NOT make an install fail, and an install through it MUST
+  leave the lockfiles as an install without it would.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`
@@ -5568,8 +5575,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   A sandbox user has no git identity: the runner writes it into the clone's config once it checks
   out the run's branch, so the agent's, the machine steps' and the runner's own commits all use it.
 - The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
-  proxy, which tunnels HTTPS (`CONNECT`) and nothing else, to the run's allow list, or to any
-  public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be
+  proxy, which tunnels HTTPS (`CONNECT`) and nothing else but the host's package cache, to the run's
+  allow list, or to any public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be
   `https://`. While Symphony's configured address for hosts is not, a run that would go to a host
   is held, not sent ("Symphony not on HTTPS"); the dispatch gate reads that address once per poll,
   never per ticket. A runner started behind a proxy with an address that is not `https://`, or with

@@ -512,6 +512,8 @@ defmodule SymphonyElixir.RepoManifestTest do
 
     test "loads, upgraded to v7, its products ids and its app's suite a scenario" do
       assert {:ok, %RepoManifest{version: 7, raw: %{"upgraded_from" => 6}} = manifest} = RepoManifest.parse(File.read!(@previous_release))
+      # Its map was written for the older version, so no file of a tree is judged by it.
+      assert RepoManifest.tree_findings(manifest, ["not/in/the/map.ex"], fn _path -> {:error, :enoent} end) == []
 
       assert Enum.map(manifest.products, & &1.name) == ["symphony-server", "symphony-cli", "symphony-app", "symphony-gallery"]
       assert %Product{kind: :catalog, platform: :macos} = Enum.find(manifest.products, &(&1.name == "symphony-gallery"))
