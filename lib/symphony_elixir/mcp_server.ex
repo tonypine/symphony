@@ -31,7 +31,7 @@ defmodule SymphonyElixir.McpServer do
   # coding run's session does not have.
   # The local tools that load their whole host, and what they are to the runs that wait for them.
   @heavy_tools %{"run_tests" => "tests", "run_e2e_tests" => "end-to-end tests"}
-  @local_tool_names ["run_checks", "run_tests", "list_tests", "manifest_check", "run_e2e_tests"]
+  @local_tool_names ["run_checks", "run_tests", "list_tests", "manifest_check", "manifest_write_entry", "run_e2e_tests"]
   @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
   # Of those families, the tools that read or write the run's workspace, which Symphony does not
   # hold: a run fetches and pushes through Symphony's git endpoint

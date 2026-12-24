@@ -187,7 +187,7 @@ defmodule SymphonyElixir.Runner.Mcp do
     ui_sessions = Keyword.get(options, :ui_sessions)
     runtime_tool = Runtimes.tool_name()
     service_tools = RunServices.tool_names()
-    service_options = Keyword.merge([report_buffer: report_buffer, manifest: manifest(spec["manifest"])], Keyword.get(options, :run_services, []))
+    service_options = Keyword.merge([report_buffer: report_buffer, manifest: manifest(spec["manifest"]), workspace: Keyword.get(options, :workspace)], Keyword.get(options, :run_services, []))
     ui_specs = if ui_sessions, do: UiSessions.tools(ui_sessions), else: []
 
     call = fn

@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Runner.RunServices do
 
   require Logger
 
-  alias SymphonyElixir.AgentEnv
+  alias SymphonyElixir.{AgentEnv, RepoManifest}
   alias SymphonyElixir.Runner.{AppServices, ReportBuffer, Runtimes}
 
   @start_tool "start_service"
@@ -83,7 +83,7 @@ defmodule SymphonyElixir.Runner.RunServices do
   @doc """
   Answers the tool `name` (`services` or `start_service`) with `arguments` for run `run_id`, in the
   sandbox whose host agent answers `socket`. Options: `manifest` (the repository's, whose services
-  are the catalogue), `app_services` (a module with `add/3`, `AppServices` by default), `home` (the
+  are the catalogue), `workspace` (the clone, whose manifest's services are the catalogue while Symphony takes it), `app_services` (a module with `add/3`, `AppServices` by default), `home` (the
   sandbox user's home, where the agent's env file and the run's list live), `report_buffer` (takes
   the `service.started` report), `set_env` (sets the variables for the commands the runner starts;
   in the runner's own environment by default) and `on_asked` (called before the host is asked, so
@@ -95,7 +95,7 @@ defmodule SymphonyElixir.Runner.RunServices do
   end
 
   defp read(arguments, options) do
-    manifest = Keyword.get(options, :manifest)
+    manifest = catalogue(options)
     running = running(home(options))
 
     case blank_to_nil((arguments || %{})["service"]) do
@@ -114,7 +114,7 @@ defmodule SymphonyElixir.Runner.RunServices do
 
   defp start(socket, run_id, arguments, options) do
     arguments = arguments || %{}
-    manifest = Keyword.get(options, :manifest)
+    manifest = catalogue(options)
 
     with {:ok, service} <- AppServices.named(to_string(arguments["service"] || ""), arguments, manifest),
          _told = Keyword.get(options, :on_asked, fn -> :ok end).(),
@@ -125,6 +125,21 @@ defmodule SymphonyElixir.Runner.RunServices do
       answer(true, service |> details(manifest, running) |> Map.merge(next(service, manifest)))
     else
       {:error, refusal} -> answer(false, %{"error" => error(refusal)})
+    end
+  end
+
+  # The services the workspace's manifest declares now, under the rules of the run's own
+  # (`RepoManifest.with_software_of/2`), so one the change declares starts as it is declared. A manifest
+  # Symphony does not take declares none: the run's own is read.
+  defp catalogue(options) do
+    with %RepoManifest{} = started <- Keyword.get(options, :manifest),
+         workspace when is_binary(workspace) <- Keyword.get(options, :workspace),
+         {:ok, yaml} <- File.read(Path.join(workspace, RepoManifest.manifest_path())),
+         {:ok, branch} <- RepoManifest.parse(yaml),
+         {:ok, manifest} <- RepoManifest.with_software_of(started, branch) do
+      manifest
+    else
+      _none -> Keyword.get(options, :manifest)
     end
   end
 

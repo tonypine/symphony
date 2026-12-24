@@ -30,9 +30,14 @@ var (
 const (
 	// servicePIDs bounds the processes and threads of one service container.
 	servicePIDs = 2048
-	// serviceShare is the part of the run's slot its services hold together while they run; the
+	// serviceShare is the most of the run's slot its services hold together while they run; the
 	// sandbox keeps the rest, so the sandbox and its services never hold more than the slot.
 	serviceShare = 0.5
+	// serviceMostCPUs and serviceMostMemoryMB are the most one service holds of the slot: what a
+	// database or a small app uses under a run's tests. The sandbox, where the run's builds, tests and
+	// browsers are, keeps what the services leave, so one idle database does not cost it half its memory.
+	serviceMostCPUs     = 0.5
+	serviceMostMemoryMB = 512
 	// serviceMinCPUs and serviceMinMemoryMB are the least part of the slot one service is given: a
 	// slot whose services' share cannot give each of them that much starts none.
 	serviceMinCPUs     = 0.1
@@ -43,8 +48,9 @@ const (
 // symphony-svc-<ticket>-<name> on the sandbox's internal network, reachable from the sandbox at its
 // name (--network-alias), labelled with the ticket so Remove finds them. The network's fence keeps
 // them in as it keeps the sandbox in: they reach nothing outside it. limits is the run's slot: while
-// services run they hold serviceShare of its CPUs and memory, split evenly between them, and the
-// sandbox is held to the rest (docker update); each service is also held to servicePIDs processes.
+// services run each holds serviceMostCPUs and serviceMostMemoryMB of it, or an even part of
+// serviceShare of it when they are too many for that, and the sandbox is held to the rest
+// (docker update); each service is also held to servicePIDs processes.
 // images are the ones the ticket's run may start: a request naming another is refused before
 // anything is pulled, unless it adds a service from Docker Hub (Add).
 type appServices struct {
@@ -252,17 +258,18 @@ func (s appServices) running(ctx context.Context) (map[string]string, error) {
 	return running, nil
 }
 
-// serviceLimits is each of count services' part of the slot: serviceShare of it, split evenly,
-// in hundredths of a CPU and whole megabytes, so the sandbox keeps at least the rest. A part below
+// serviceLimits is each of count services' part of the slot: serviceMostCPUs and serviceMostMemoryMB,
+// and no more than an even part of serviceShare of it, in hundredths of a CPU and whole megabytes,
+// so the sandbox keeps at least the rest. A part below
 // serviceMinCPUs or serviceMinMemoryMB is an error naming the slot.
 func (s appServices) serviceLimits(count int) (sandbox.Limits, error) {
-	cpus := math.Floor(s.limits.CPUs*serviceShare/float64(count)*100) / 100
-	memory := int(float64(s.limits.MemoryMB)*serviceShare) / count
+	cpus := math.Min(serviceMostCPUs, math.Floor(s.limits.CPUs*serviceShare/float64(count)*100)/100)
+	memory := min(serviceMostMemoryMB, int(float64(s.limits.MemoryMB)*serviceShare)/count)
 	if cpus < serviceMinCPUs || memory < serviceMinMemoryMB {
 		return sandbox.Limits{}, fmt.Errorf("the run's slot (%s CPUs, %d MB) cannot hold %d app services: each needs at least %s CPUs and %d MB of its half",
 			strconv.FormatFloat(s.limits.CPUs, 'f', -1, 64), s.limits.MemoryMB, count, strconv.FormatFloat(serviceMinCPUs, 'f', -1, 64), serviceMinMemoryMB)
 	}
-	return sandbox.Limits{CPUs: cpus, MemoryMB: memory, MemoryReservationMB: int(float64(s.limits.MemoryReservationMB)*serviceShare) / count}, nil
+	return sandbox.Limits{CPUs: cpus, MemoryMB: memory, MemoryReservationMB: min(memory, int(float64(s.limits.MemoryReservationMB)*serviceShare)/count)}, nil
 }
 
 // limitSandbox sets the running sandbox's CPUs and memory to limits.

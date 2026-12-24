@@ -180,7 +180,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   end
 
   test "ui_wait_for answers the element once it is in the state, an absent one once it is gone, and an adapter's other errors at once", context do
-    {_fake, state} = started(context)
+    {fake, state} = started(context)
 
     {%{"element" => %{"test_id" => "save"}}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "save", "state" => "enabled"})
     {%{}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "gone", "absent" => true})
@@ -189,11 +189,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "item-20", "timeout_ms" => 100})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
 
-    for {tool, arguments} <- [{"ui_wait_for", %{"role" => "banner"}}, {"ui_find", %{"role" => "banner"}}, {"ui_click", %{"target" => %{"role" => "banner"}}}] do
+    for {tool, arguments} <- [{"ui_wait_for", %{"role" => "pane"}}, {"ui_find", %{"role" => "pane"}}, {"ui_click", %{"target" => %{"role" => "pane"}}}] do
       {%{"error" => %{"code" => "invalid_params", "detail" => refusal}}, false, _state} = call!(state, tool, arguments)
-      assert refusal =~ ~s|#/role: "banner" is not one of button, link, |
+      assert refusal =~ ~s|#/role: "pane" is not one of button, link, |
       assert refusal =~ "A landmark (banner, navigation, main, "
     end
+
+    # A web page's own role name reaches the adapter as the listed role its elements are shown under.
+    before = length(FakeAdapter.calls(fake))
+    {_found, _success, state} = call!(state, "ui_find", %{"role" => "radio", "name" => "Share"})
+    {_clicked, _success, _state} = call!(state, "ui_click", %{"target" => %{"role" => "banner"}})
+    finds = for {"find", locator} <- fake |> FakeAdapter.calls() |> Enum.drop(before), do: locator
+    assert finds == [%{"role" => "other", "name" => "Share"}, %{"role" => "group"}]
 
     {%{"element" => %{"test_id" => "save"}}, true, _state} = call!(state, "ui_wait_for", %{"test_id" => "save", "timeout_ms" => "soon"})
 
@@ -520,8 +527,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # An adapter that cannot switch has an app no one switched.
     fixed = FakeAdapter.capabilities(%{"ui_appearance" => %{"status" => "unsupported", "reason" => "the platform has one"}})
     {fake, state} = started(context, web("Web"), capabilities: fixed)
-    {%{"reused" => true}, true, _state} = call!(state, "ui_start_app")
+    {%{"reused" => true}, true, state} = call!(state, "ui_start_app")
     refute "appearance" in methods(fake)
+
+    # Its route opens in the appearance it has, whichever the call names.
+    {_opened, true, _state} = call!(state, "ui_open", %{"route" => "/", "appearance" => "dark"})
+    refute "appearance" in methods(fake)
+    assert List.last(methods(fake)) == "open"
   end
 
   test "a reused app's logs are this start's alone: what it and its environment logged before are an earlier step's", context do
@@ -1308,8 +1320,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     before = length(FakeAdapter.calls(fakes["App"]))
     {%{"window" => %{"width" => 2460, "height" => 1360}}, true, state} = call!(state, "ui_open", %{"route" => "/other", "window" => "desktop", "appearance" => "dark"})
-    asked = fakes["App"] |> FakeAdapter.calls() |> Enum.drop(before) |> Enum.reject(&(elem(&1, 0) == "look"))
+    route_calls = fakes["App"] |> FakeAdapter.calls() |> Enum.drop(before)
+    asked = Enum.reject(route_calls, &(elem(&1, 0) == "look"))
     assert [{"resize", %{"width" => 2460, "height" => 1360}}, {"appearance", %{"mode" => "dark"}}, {"open", %{"location" => "/other"}}] = asked
+    # The page the route leaves need not follow the platform's switch: no picture of it is waited on.
+    assert [{"appearance", _dark}, {"open", _route}] = Enum.take(route_calls, -2)
 
     before = length(FakeAdapter.calls(fakes["App"]))
     {opened, true, state} = call!(state, "ui_open", %{"route" => "/"})

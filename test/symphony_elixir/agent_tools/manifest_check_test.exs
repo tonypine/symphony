@@ -140,6 +140,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert {true, %{"in_use" => %{"by_this_run" => true}}} = call(%{"show" => "check"}, workspace: ctx.workspace, manifest: same)
     assert {true, %{"in_use" => %{"by_this_run" => false, "note" => note}}} = call(%{}, workspace: ctx.workspace, manifest: other)
     assert note =~ "use the manifest the run started with"
+    assert note =~ "but for the test runners it adds"
   end
 
   test "a manifest with no toolchain derives its map alone, each step empty", ctx do

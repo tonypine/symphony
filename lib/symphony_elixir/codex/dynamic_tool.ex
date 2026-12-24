@@ -11,6 +11,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     Linear,
     ListTests,
     ManifestCheck,
+    ManifestWriteEntry,
     RunChecks,
     RunEndToEndTests,
     RunTests,
@@ -593,6 +594,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # (`SymphonyElixir.AgentTools.ManifestCheck`): a read tool, so every run kind has it.
   @tool_schemas @tool_schemas ++ [ManifestCheck.tool_spec()]
 
+  # Adds or replaces an entry of that manifest (`SymphonyElixir.AgentTools.ManifestWriteEntry`): a coding
+  # run's tool, never the reviewer's, the Conductor's or QA's, since it writes in the workspace.
+  @tool_schemas @tool_schemas ++ [ManifestWriteEntry.tool_spec()]
+
   # The infrastructure module's tools (`SymphonyElixir.AgentTools.Infrastructure`), scoped to the
   # repository of the run's ticket: a coding run's tools, never the reviewer's, the Conductor's or QA's,
   # since one of them saves.
@@ -650,11 +655,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_get_failed_run_log" => [],
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
     "github_ci_runs" => CiRuns.arguments(),
-    "run_tests" => ["files", "tests", "repeat"],
+    "run_tests" => ["files", "tests", "repeat", "runner"],
     "list_tests" => ["files"],
     "run_e2e_tests" => ["scenario", "tests"],
     "run_checks" => [],
     "manifest_check" => ["show"],
+    "manifest_write_entry" => ["section", "name", "entry"],
     "review_verdict" => Verdict.tool_arguments(),
     "qa_verdict" => QaVerdict.tool_arguments()
   }
@@ -850,6 +856,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("infrastructure_" <> _rest = tool, context, args, _opts), do: InfrastructureTools.call(tool, context, args)
   defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
   defp execute_tool("manifest_check", context, args, _opts), do: ManifestCheck.run(context, args)
+  defp execute_tool("manifest_write_entry", context, args, _opts), do: ManifestWriteEntry.run(context, args)
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
   defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
   defp execute_tool(@services_tool, context, args, opts), do: Services.read(context, args, opts)
@@ -1213,6 +1220,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:run_e2e_tests, error}), do: %{"error" => error}
   defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
   defp tool_error_payload({:manifest_check, error}), do: %{"error" => error}
+  defp tool_error_payload({:manifest_write_entry, error}), do: %{"error" => error}
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
   defp tool_error_payload({:services, error}), do: %{"error" => error}
   defp tool_error_payload({:ci_runs, error}), do: %{"error" => error}

@@ -1205,9 +1205,21 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {{:ok, _forward}, state} <- brought_forward(state, entry),
          state = left_catalog_entry(state, entry.product),
          {{:ok, sized}, state} <- if(size, do: open_at(state, entry, %{}, size), else: {{:ok, %{}}, state}),
-         {{:ok, _switched}, state} <- in_appearance(state, entry, appearance),
+         {{:ok, _switched}, state} <- route_appearance(state, entry, appearance),
          {{:ok, opened}, state} <- request(state, entry, "open", %{"location" => route}) do
       {{:ok, Map.merge(opened, sized)}, state}
+    end
+  end
+
+  # The route's page is drawn anew in the appearance its call names: the platform's switch alone. The page
+  # it leaves need not follow that switch (one whose address carries its appearance never does), so
+  # nothing waits for it to draw again.
+  defp route_appearance(state, _entry, nil), do: {{:ok, %{}}, state}
+
+  defp route_appearance(state, entry, mode) do
+    case Capabilities.status(entry.capabilities, "ui_appearance") do
+      {:unsupported, _reason} -> {{:ok, %{}}, state}
+      _switched -> set_platform_appearance(state, entry, %{"mode" => mode})
     end
   end
 
@@ -2723,7 +2735,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @role %{
     "type" => "string",
     "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other),
-    "description" => "A landmark (banner, navigation, main, region) is a group; an element with none of these roles is other."
+    "description" =>
+      "A landmark (banner, navigation, main, region) is a group; an element with none of these roles is other. A web page's own role name (radio, figure, img, a landmark) is taken as the role it is listed under."
   }
   @target %{
     "type" => "object",

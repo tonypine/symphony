@@ -557,6 +557,18 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert read.("SYMPHONY_RUN_TOKEN") == nil
     assert read.(unset) == nil
     assert Mcp.secret_reader(@spec_map).("PATH") == nil
+    assert "value-of-#{repository_secret}" in Mcp.secret_values(spec)
+  end
+
+  test "a service the change declares in its workspace's manifest is one the run's services tool reads as declared", context do
+    document = %{"version" => 7, "status" => "empty"}
+    file = Path.join(context.workspace, ".symphony/manifest.yml")
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "version: 7\nstatus: empty\nservices:\n  - {name: nats, version: \"2.10\", required_by: [{stage: tests}], source: compose.yml}\n")
+    options = [report_buffer: context.buffer, workspace: context.workspace, run_services: [home: Path.join(context.workspace, "home")]]
+    %{call: call} = Mcp.session_options(Map.put(@spec_map, "manifest", document), "code", options)[:runner_tools]
+    assert %{"success" => true, "output" => output} = call.("services", %{})
+    assert %{"services" => [%{"service" => "nats", "image" => "nats:2.10", "declared" => true}]} = Jason.decode!(output)
   end
 
   test "a forwarded tool's MCP result comes back as the tool's output", context do

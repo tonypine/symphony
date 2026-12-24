@@ -92,6 +92,24 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
              for(%{"type" => "service.started", "payload" => p} <- ReportBuffer.journal(buffer), do: {p["service"], p["image"], p["by"]})
   end
 
+  test "a service the change declares in the workspace's manifest is read and starts as it is declared", %{options: options, root: root} do
+    manifest = fn services -> "version: 7\nstatus: empty\nservices:\n" <> services end
+    entry = fn name, version -> "  - {name: #{name}, version: \"#{version}\", required_by: [{stage: tests}], source: compose.yml}\n" end
+    {:ok, started} = RepoManifest.parse(manifest.(entry.("redis", "7")))
+    workspace = Path.join(root, "workspace")
+    options = Keyword.merge(options, manifest: started, workspace: workspace)
+    image = fn -> decode(RunServices.call("services", nil, "run-1", %{"service" => "nats"}, options)) |> Map.take(["image", "declared"]) end
+
+    # With no manifest there, the run's own is the catalogue.
+    assert image.() == %{"image" => "nats:latest", "declared" => false}
+    File.mkdir_p!(Path.join(workspace, ".symphony"))
+    File.write!(Path.join(workspace, ".symphony/manifest.yml"), manifest.(entry.("redis", "7") <> entry.("nats", "2.10")))
+    assert image.() == %{"image" => "nats:2.10", "declared" => true}
+    assert %{"success" => true} = RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "nats"}, options)
+    assert_received {:added, "/agent.sock", [%{name: "nats", image: "nats:2.10"}], "run-1"}
+    assert [%{service: %{name: "nats"}, by: "agent"}] = RunServices.listed(options)
+  end
+
   test "the services started for a run before its walk become its list, in place of an earlier run's", %{options: options, home: home} do
     assert RunServices.running(home) == []
     postgres = %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432}

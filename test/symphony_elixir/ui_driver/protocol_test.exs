@@ -187,6 +187,14 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       assert ["#/target: Expected exactly one of the schemata to match" <> _] = refusal.("click", %{"target" => %{"point" => 3}})
     end
 
+    test "names an element by the listed role a web page's own role name is shown under, wherever a call names one" do
+      asked = %{"role" => "radio", "name" => "Share", "within" => "1.2"}
+      assert Protocol.with_listed_roles(asked) == %{asked | "role" => "other"}
+      assert Protocol.with_listed_roles(%{"target" => %{"role" => "img"}}) == %{"target" => %{"role" => "image"}}
+      assert Protocol.with_listed_roles(%{"role" => "pane"}) == %{"role" => "pane"}
+      assert Protocol.with_listed_roles(nil) == nil
+    end
+
     test "refuses a role outside the list with the roles, and the one to use for a landmark or none of them" do
       assert {:error, [refusal]} = Protocol.validate_params("find", %{"role" => "banner"})
       assert refusal =~ ~s|#/role: "banner" is not one of button, link, |

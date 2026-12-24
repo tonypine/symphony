@@ -1654,9 +1654,10 @@ service runs beside the sandbox until the run ends, its address is in the enviro
 commands (`REDIS_URL`, `DATABASE_URL`, ...), and the ticket's record shows it (`service.started`).
 The Conductor attaches the services a ticket's plan needs when it plans the ticket; the ticket's
 runs then start with them already running.
-The services share half the run's CPU and memory, evenly, and a process limit each, each at
-least 0.1 CPU and 64 MB (a slot too small for them starts none); the sandbox keeps the other half
-while they run and gets its whole slot back after, even when a service never started. A missing
+Each service holds half a CPU and 512 MB of the run's slot and a process limit; too many for that
+share half the slot evenly, each at least 0.1 CPU and 64 MB (a slot too small for them starts
+none). The sandbox keeps what they leave, at least half the slot, while they run and gets its
+whole slot back after, even when a service never started. A missing
 image is pulled first (up to 10 minutes) and the run waits up to 3 minutes for each to run, to be
 healthy when its image declares a healthcheck, and to answer on the port it listens on inside its
 container: its image's own for a service Symphony names (`5432`, `6379`, ...), else the service's
@@ -4433,6 +4434,16 @@ the results name the test for certain, the `file` and `name` that `tests` takes 
 `exit_status` and its last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
+For a new kind of test file, which no test runner of the manifest takes, the call may carry how to run it:
+`runner`, one entry of `toolchain.tests` (`name`, `test_files`, `run`, `tool`, `source`, and any other field an
+entry has). It is checked as the manifest is, and its problems are returned (`not_accepted`). The file runs with
+it as with any other runner, without the secrets the entry names. Once a test passed or failed, Symphony writes
+the entry to the workspace's `.symphony/manifest.yml`, so later calls and later runs have it; when the runner
+gave no result (its command is not found, it broke before the tests or ran out of time), nothing is written. The
+answer's `manifest` says which, with the entry as written. A runner whose tool Symphony has no reader for gives
+its result by its exit status, so any failure but a missing tool counts as a failed test. `runner` is refused
+when every file has a runner already (`runner_not_needed`), or when its name is taken.
+
 A file or a test runs again whenever something its result rests on changed since its last run, with
 no count: any file of the workspace git does not ignore, uncommitted and untracked ones included, or a
 service the run started. A commit changes no file. With nothing changed it is refused
@@ -4624,7 +4635,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   rules apply once it is written as version 7.
 - `in_use`: whether this run's steps and tools already use this manifest. They use the manifest the
   run started with, so a manifest the run changed takes effect for the runs that start after it is
-  on the base branch.
+  on the base branch. The test runners it adds are the exception, which `run_tests` and `list_tests`
+  read at once, and its services, which `start_service` does.
 
 `show: "format"` returns the manifest's reference (`docs/design/repo-manifest/README.md`) and
 `show: "schema"` its JSON schema (`priv/manifest.schema.json`); neither needs a workspace, so a run
@@ -4633,6 +4645,23 @@ in any repository, and the Conductor, can read them.
 When `run_checks` finds no entry for the changed files, or `run_tests` is given a file no runner
 takes, the answer says what the tool looked for, what the manifest has (the fast entries or the
 runners, with their globs), what entry would run, and names `manifest_check`.
+
+### The `manifest_write_entry` tool
+
+A coding run (not the reviewer, not QA) adds or replaces an entry of `.symphony/manifest.yml` with
+`manifest_write_entry`, or edits the file by hand. It takes `section` (`toolchain.tests`,
+`toolchain.runtimes` or `services`), the entry's `name` (a runtime's key) and `entry`, its fields as the
+manifest has them. An entry of that name is replaced whole; a new one goes after the last.
+
+Symphony changes only the lines of the entry: comments, order and layout stay. It reads the result with
+its own loader before it writes it. A result it refuses is not written, and the answer lists the
+problems (`errors`, as `manifest_check`'s). A file it cannot edit without losing something (a comment
+inside the lines to replace, an anchor, a link) is left as it was, and the answer says to edit it by hand.
+
+The answer has the `entry` as written, says that the file is part of the ticket's change, and what the
+entry means to this run (`in_this_run`): `run_tests` runs a new test runner's files from its next call, while
+one the run started with stays as it was; `start_service` starts the service as declared; a runtime is
+installed with `runtime_add`, or by the next command that needs it when it is on the allow list below.
 
 ### The `run_checks` tool
 
@@ -4675,8 +4704,8 @@ list: `python`, `python3`, `pip`, `pip3` (python), `node`, `npm`, `npx` (node), 
 `python3` of its own, for the scripts it writes; it is on that shell's PATH alone, so a
 repository whose commands need Python still gets the one it pins. The program the
 command starts is looked for before it runs; one a script calls is found by the shell's "not found"
-after it ran, and the command runs once more. The version is the one the repository pins (its
-`mise.toml` `[tools]`, `.tool-versions`, `.python-version`, `.nvmrc` or `.node-version`; a version
+after it ran, and the command runs once more. The version is the one the repository pins (the
+change's manifest, its `mise.toml` `[tools]`, `.tool-versions`, `.python-version`, `.nvmrc` or `.node-version`; a version
 number, never an alias), else the latest, recorded as the version installed. The install takes the
 command's time: what is left runs it, and an install that used it all leaves the command unrun, to
 be tried at the next call. Each runtime is tried once in the run: one the host cannot install is

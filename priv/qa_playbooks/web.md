@@ -19,7 +19,9 @@ and dark (step 5); (c) the console check (step 6).
 1. Run `{{tool:ui_start_app}}` with `window`, the size the page opens at: one the product declares, or
    `{"width": ..., "height": ...}` in px, the design's when it names one; there is no default. Then `{{tool:ui_open}}` with the
    place the step starts from (`place`, and its `params`; `{{tool:ui_places}}` lists them), or, when the
-   product declares none, with the route (`route: "/"` for the home page; a route also takes the `window` and the `appearance` to open it in, when a step needs another size or the other appearance). A page that does not load (connection refused, a 500, a blank body) is a failing step;
+   product declares none, with the route (`route: "/"` for the home page; a route also takes the `window` and the `appearance` to open it in, when a step needs another size or the other appearance). A step about the gallery opens each
+   component's state as a catalog entry (`component`, `state`, `window`, `appearance`; `{{tool:ui_catalog_list}}` lists them), never by a
+   route written by hand: the entry is drawn in the appearance asked, and the other appearance is the same call with the other value. A page that does not load (connection refused, a 500, a blank body) is a failing step;
    quote what `{{tool:ui_look}}` or `{{tool:ui_logs}}` shows.
 2. Follow the ticket's `## User walkthrough` step by step. When there is no walkthrough, open each
    page the change touches (from the acceptance criteria and the changed files) and use the

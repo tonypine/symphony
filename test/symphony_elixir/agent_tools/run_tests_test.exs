@@ -1008,6 +1008,183 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert_received {:ran, "mix test test/a_test.exs"}
   end
 
+  @added_runner """
+  version: 6
+  status: mapped
+  facts_hash: abcdef12
+  products:
+    - name: web
+      kind: frontend
+      platform: web
+      path: apps/web
+      source: src
+  toolchain:
+    host: linux
+    runtimes: {node: "22"}
+    install:
+      - run: pnpm install --frozen-lockfile
+        source: src
+    tests:
+      - name: exunit
+        tool: exunit
+        run: mix test --changed-by-the-run {files}
+        test_files: ["test/**/*_test.exs"]
+        source: src
+      - name: gallery
+        tool: playwright
+        run: pnpm exec playwright test {files}
+        test_files: ["gallery/**/*.spec.ts"]
+        secrets: [GALLERY_TOKEN]
+        source: src
+  """
+
+  test "a runner the change adds to the workspace's manifest runs its files in the run that adds it", ctx do
+    write!(ctx.workspace, "gallery/states.spec.ts")
+    parent = self()
+
+    runner = fn command, _dir, env, _timeout_ms ->
+      send(parent, {:ran, command, env})
+      {:ok, {"1 passed\n", 0}}
+    end
+
+    session = session(ctx, test_command_runner: runner, secrets: fn name -> {:ok, "secret-of-" <> name} end)
+    # The run started with a manifest that has no runner for the file.
+    assert {false, %{"error" => %{"reason" => "invalid_files"}}} = call(%{"files" => ["gallery/states.spec.ts"]}, session)
+
+    File.mkdir_p!(Path.join(ctx.workspace, ".symphony"))
+    File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), @added_runner)
+    assert {true, _result} = call(%{"files" => ["gallery/states.spec.ts"]}, session)
+    assert_received {:ran, command, env}
+    assert command =~ "pnpm exec playwright test gallery/states.spec.ts"
+    # It names no secret of its own.
+    refute Enum.any?(env, fn {_name, value} -> value == "secret-of-GALLERY_TOKEN" end)
+
+    # A runner the run started with is run as it started, whatever the workspace's manifest says of it now.
+    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session)
+    assert_received {:ran, command, _env}
+    refute command =~ "--changed-by-the-run"
+
+    # A manifest that does not parse adds none.
+    File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), "version: [")
+    assert {false, %{"error" => %{"reason" => "invalid_files"}}} = call(%{"files" => ["gallery/states.spec.ts"]}, session)
+  end
+
+  describe "a call that gives the runner of a new kind of test file" do
+    @spec_file "gallery/states.spec.ts"
+    @gallery %{"name" => "gallery", "test_files" => ["gallery/**/*.spec.ts"], "run" => "pnpm exec playwright test {files}", "tool" => "playwright", "secrets" => ["GALLERY_TOKEN"], "source" => "src"}
+    @new_kind %{"files" => [@spec_file], "runner" => @gallery}
+    @without_gallery @added_runner |> String.split("    - name: gallery\n") |> hd()
+
+    setup ctx do
+      write!(ctx.workspace, @spec_file)
+      write!(ctx.workspace, ".symphony/manifest.yml")
+      File.write!(manifest_file(ctx), @without_gallery)
+      :ok
+    end
+
+    defp manifest_file(ctx), do: Path.join(ctx.workspace, ".symphony/manifest.yml")
+
+    test "runs the file, passed or failed, and writes the runner to the workspace's manifest for later calls", ctx do
+      for status <- [0, 1] do
+        File.write!(manifest_file(ctx), @without_gallery)
+        :ok = RunStore.clear()
+        :ok = put_ticket_record(@issue_id, @repo_key)
+        ends!("1 test", status)
+
+        assert {true, %{"passed" => passed, "ran" => [@spec_file], "manifest" => written}} =
+                 call(@new_kind, session(ctx))
+
+        assert passed == 1 - status
+        assert_received {:ran, "pnpm exec playwright test gallery/states.spec.ts"}
+        assert [%{files: [@spec_file]}] = recorded()
+        assert %{"written" => true, "path" => ".symphony/manifest.yml", "entry" => "- name: gallery\n" <> _fields, "message" => message} = written
+        assert message =~ "is part of this ticket's change: commit it with the change and name it in the pull request."
+        assert File.read!(manifest_file(ctx)) == @without_gallery <> (written["entry"] |> String.split("\n") |> Enum.map_join(&"    #{&1}\n"))
+      end
+
+      # The next call has the runner, and needs none.
+      assert {true, result} = call(%{"files" => [@spec_file]}, session(ctx))
+      refute Map.has_key?(result, "manifest")
+      assert {false, %{"error" => %{"reason" => "runner_not_needed", "message" => message}}} = call(@new_kind, session(ctx))
+      assert message =~ "gallery/states.spec.ts is run by gallery (`pnpm exec playwright test {files}`)"
+      assert message =~ "{{tool:manifest_write_entry}}"
+    end
+
+    test "writes nothing when the runner gave no test result, and says so", ctx do
+      results = [{:ok, {"sh: pnpm: not found", 127}}, {:timeout, "starting"}, {:error, :enoent}]
+
+      for result <- results do
+        runner = fn _command, _dir, _env, _timeout_ms -> result end
+
+        assert {true, %{"ran" => false, "errors" => [_why], "manifest" => %{"written" => false, "message" => message}}} =
+                 call(@new_kind, session(ctx, test_command_runner: runner))
+
+        assert message =~ "gave no test result (see `errors`), so nothing was written to .symphony/manifest.yml"
+        assert File.read!(manifest_file(ctx)) == @without_gallery
+      end
+
+      # Nor when a step before the tests failed, which counts as a failed test and is none of the runner's.
+      ends!("no seed", 1)
+      seeded = Map.put(@gallery, "before", [%{"run" => "pnpm seed", "source" => "src"}])
+      assert {true, %{"failed" => 1, "manifest" => %{"written" => false}}} = call(%{"files" => [@spec_file], "runner" => seeded}, session(ctx))
+      assert_received {:ran, "pnpm seed"}
+    end
+
+    test "writes a runner whose command broke after tests passed, and one whose earlier repeat passed", ctx do
+      write!(ctx.workspace, "more/a_test.exs")
+      more = %{"name" => "more", "test_files" => ["more/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "src"}
+      File.write!(Path.join(ctx.workspace, "more/a_test.exs"), "defmodule ATest do\n  test \"a\", do: :ok\nend\n")
+      ends!("2 tests, 0 failures\n", 1)
+      assert {true, %{"passed" => 2, "failed" => 1, "manifest" => %{"written" => true}}} = call(%{"files" => ["more/a_test.exs"], "runner" => more}, session(ctx))
+
+      calls = :counters.new(1, [])
+
+      second_times_out = fn _command, _dir, _env, _timeout_ms ->
+        :counters.add(calls, 1, 1)
+        if :counters.get(calls, 1) == 1, do: {:ok, {"ok", 0}}, else: {:timeout, ""}
+      end
+
+      assert {true, %{"repeats_passed" => 1, "manifest" => %{"written" => true}}} =
+               call(%{"files" => [@spec_file], "runner" => @gallery, "repeat" => 3}, session(ctx, test_command_runner: second_times_out))
+    end
+
+    test "says why when the file changed under it and the runner cannot be written any more", ctx do
+      runner = fn _command, _dir, _env, _timeout_ms ->
+        File.rm!(manifest_file(ctx))
+        {:ok, {"ok", 0}}
+      end
+
+      assert {true, %{"passed" => 1, "manifest" => %{"written" => false, "message" => message}}} =
+               call(@new_kind, session(ctx, test_command_runner: runner))
+
+      assert message =~ "no such file or directory"
+    end
+
+    test "refuses a runner the manifest would refuse, one of a taken name and one that does not take the file, and runs nothing", ctx do
+      refused = fn runner, files ->
+        assert {false, %{"error" => error}} = call(%{"files" => files, "runner" => runner}, session(ctx))
+        error
+      end
+
+      assert %{"reason" => "not_accepted", "errors" => [_ | _] = errors} = refused.(Map.put(@gallery, "command", "x"), [@spec_file])
+      assert Enum.all?(errors, &(&1["at"] =~ "#/toolchain/tests/1"))
+      assert %{"reason" => "invalid_runner", "message" => message} = refused.(%{@gallery | "name" => "exunit"}, [@spec_file])
+      assert message =~ "has a test runner named exunit already"
+      assert %{"reason" => "invalid_runner", "message" => message} = refused.(%{@gallery | "test_files" => ["other/**"]}, [@spec_file])
+      assert message =~ ~s|`test_files` (other/**) do not match "gallery/states.spec.ts"|
+      assert %{"reason" => "invalid_runner"} = refused.(Map.delete(@gallery, "name"), [@spec_file])
+      assert %{"reason" => "invalid_runner"} = refused.("playwright", [@spec_file])
+
+      # An end-to-end suite's file stays the suite's.
+      suite = %Scenario{id: "gallery", covers: ["app"], tool: "playwright", run: "pnpm e2e", test_files: ["gallery/**"]}
+      with_suite = session(ctx, manifest: %{@manifest | scenarios: [suite]})
+      assert {false, %{"error" => %{"message" => message}}} = call(@new_kind, with_suite)
+      assert message =~ "is a file of an end-to-end suite"
+      refute_received {:ran, _command}
+      assert File.read!(manifest_file(ctx)) == @without_gallery
+    end
+  end
+
   test "it refuses what it cannot run, naming why", ctx do
     refused = fn args, opts ->
       assert {false, %{"error" => %{"reason" => reason, "message" => message}}} = call(args, opts)
@@ -1026,13 +1203,16 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "a `toolchain.tests` entry whose `test_files` globs match the file"
 
     assert message =~
-             "The manifest's runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
+             "The runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
+
+    assert message =~ "Call {{tool:run_tests}} again with the same files and `runner`, how to run them"
+    assert message =~ "by hand or with {{tool:manifest_write_entry}}, under a name no runner has: the next call of this tool reads it and runs the file."
 
     assert message =~ "Call {{tool:manifest_check}}"
 
     no_runners = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}]}
     assert {"invalid_files", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: no_runners))
-    assert message =~ "The manifest's runners: none (`toolchain.tests` is empty)."
+    assert message =~ "The runners: none (`toolchain.tests` is empty)."
 
     # A file of an end-to-end suite is the suite's to run, never a runner's.
     suite = %Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test", dir: "app", test_files: ["app/UITests/**"]}

@@ -378,7 +378,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     local = McpServer.local_tool_names()
     forwarded = McpServer.forwarded_tool_names()
 
-    assert local == ["run_checks", "run_tests", "list_tests", "manifest_check", "run_e2e_tests"]
+    assert local == ["run_checks", "run_tests", "list_tests", "manifest_check", "manifest_write_entry", "run_e2e_tests"]
     assert Enum.all?(~w(linear_add_comment linear_write_review_brief ticket_record ticket_events ticket_plan ticket_repo infrastructure_status github_get_pull_request), &(&1 in forwarded))
     assert "github_create_pull_request" in forwarded
     refute Enum.any?(~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file run_tests code_search code_read), &(&1 in forwarded))

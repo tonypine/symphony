@@ -197,6 +197,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   def handle_call({:call, _method, _params, _timeout_ms}, _from, %{gone: error} = state) when error != nil, do: {:reply, {:error, error}, state}
 
   def handle_call({:call, method, params, timeout_ms}, from, state) do
+    params = Protocol.with_listed_roles(params)
+
     case Protocol.validate_params(method, params) do
       :ok -> send_request(method, params, timeout_ms, from, state)
       {:error, problems} -> {:reply, {:error, %{code: :invalid_params, detail: Enum.join(problems, "; ")}}, state}

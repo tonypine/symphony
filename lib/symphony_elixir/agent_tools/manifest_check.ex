@@ -20,7 +20,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       line or workflow), the `products` (their app environment's commands, services and builds,
       their UI adapter) and the `services`. `in_use` says whether the run's tools and steps already use this manifest: they use
       the one the run started with (the session's `manifest`), so a manifest the run changed takes
-      effect for the runs that start after it reaches the base branch.
+      effect for the runs that start after it reaches the base branch, but for the test runners it adds,
+      which `run_tests` and `list_tests` read at once, and its services, which `start_service` does.
     * `format`: the manifest's reference (`docs/design/repo-manifest/README.md`), as text.
     * `schema`: its JSON schema (`priv/manifest.schema.json`), which the loader validates against.
 
@@ -138,7 +139,9 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
 
   # A problem is `<place>: <what is wrong>` (`SymphonyElixir.RepoManifest.Schema`), the place a JSON
   # pointer into the document, or `yaml` for text that does not parse.
-  defp error_json(problem) do
+  @doc "A problem of `SymphonyElixir.RepoManifest.parse/2` as the answer lists it: its place (`at`) and what is wrong there (`problem`)."
+  @spec error_json(String.t()) :: %{String.t() => String.t()}
+  def error_json(problem) do
     [what | at] = problem |> String.split(": ", parts: 2) |> Enum.reverse()
     %{"at" => List.first(at, "#"), "problem" => what}
   end
@@ -151,7 +154,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "by_this_run" => false,
       "note" =>
         "This run's steps, {{tool:run_checks}} and {{tool:run_tests}} use the manifest the run started with, which differs from the workspace's. " <>
-          "The workspace's takes effect for the runs that start after it is on the base branch."
+          "The workspace's takes effect for the runs that start after it is on the base branch, but for the test runners it adds, " <>
+          "which {{tool:run_tests}} reads at once, and its services, which {{tool:start_service}} does."
     }
   end
 
