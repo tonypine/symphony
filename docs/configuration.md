@@ -3152,7 +3152,8 @@ exactly as before.
   with one status note that says so. An ask the store refuses stops the turn until it can be recorded.
 - The turn differs from the others. It runs in the ticket's workspace, which Symphony creates as the
   run would and the run then reuses, with read-only tools: it can read and search the code and
-  cannot change it. It is not held to one model turn, and it may take `grooming_timeout_ms`. When
+  cannot change it. It can open the files attached to the ticket, and so can the plan's reviewer. It is
+  not held to one model turn, and it may take `grooming_timeout_ms`. When
   the workspace cannot be made, or the run is on another host (`worker.ssh_hosts`), it runs in an
   empty folder and plans from the facts alone. Its prompt is `priv/conductor/grooming_prompt.md`.
 - Before it plans, the turn traces the path the change lives on, from what feeds it to who sees the
