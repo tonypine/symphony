@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
           {%{kept_for_github: 3}, "Can't keep more for GitHub jobs than it takes."},
           {%{heavy_steps: 0}, "At least one build or test step must run at a time."},
           {%{place_reserve_mb: 0}, "Each ticket or job needs memory."},
-          {%{place_max_mb: 1024}, "The most each may use can't be less than what is reserved for it."}
+          {%{place_max_mb: 1024}, "The most a GitHub job may use can't be less than what is reserved for each."}
         ] do
       assert VmLimits.check(struct!(limits, changes), @eleven, :linux) == {:error, [sentence]}
     end

@@ -751,8 +751,16 @@ from that event (`HostVm.status/1`, the host's `status`): "Takes no work: Stop i
 nothing is deployed to it, another VM of its Mac is not stopped, and it has no other status. The app leaves it out of the
 Runs tab's VMs that take work. A Linux VM takes both.
 
-On a Linux VM with limits a run's container reserves `place_reserve_mb` and may use `place_max_mb`, with no swap. A process
-killed for memory is told on the ticket (`out_of_memory`).
+On a Linux VM with limits a run's container may use every core of the VM, which the kernel shares among the containers
+that compete, and the memory the VM has for its tickets' sandboxes (`HostMemory.sandboxes_room_mb/3`: what the VM has, less
+what its environments are promised, 1 GB for the system, `free_memory_floor_mb` and `place_reserve_mb` for each GitHub job
+it takes), with no swap; `place_reserve_mb` of it is the run's own whatever the others use. A run alone has all of that
+room. While several run, the VM's agent holds each to its part (`host_agent/internal/agent/memoryshare.go`,
+`capacity.FairShares`): a run that needs little (what it and its services use, 512 MB to grow in, never less than its
+reserve) has an even part, one that already uses more keeps what it needs, and a run that ends gives its part back at the
+agent's next reading of its runs. `place_max_mb` is the most a GitHub job may use, and what a run gets on a VM whose memory
+its agent has not said. A process killed for memory is told on the ticket (`out_of_memory`), with the part its run was held
+to.
 
 A heavy step (the build, tests and end-to-end steps, `run_tests`, `run_e2e_tests`, a failed check run again, an Android
 session) waits for its turn on the agent (`POST /run/heavy-step` on the socket of the run's sandbox,
