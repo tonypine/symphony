@@ -42,10 +42,8 @@ const OutputBytes = 4000
 // line and in no log.
 type Start struct {
 	ID, Repository, Configuration string
-	// MemoryMB is the most it may use, 0 for no limit, CPUs the CPUs, 0 for no limit, and DiskGB its disks
-	// (disks.go).
+	// MemoryMB is the most it may use, 0 for no limit, and DiskGB its disks (disks.go).
 	MemoryMB int
-	CPUs     float64
 	DiskGB   int
 }
 
@@ -86,9 +84,8 @@ type Runners struct {
 	Machine Machine
 	// Configure fetches a runner's configuration from Symphony (channel.Client.GitHubRunnerConfiguration).
 	Configure func(ctx context.Context, id string) (string, error)
-	// MemoryMB is the most memory a runner may use, CPUs the most CPUs, and DiskGB the most disk.
+	// MemoryMB is the most memory a runner may use, and DiskGB the most disk.
 	MemoryMB func() int
-	CPUs     func() float64
 	DiskGB   func() int
 	// Changed asks for a report now.
 	Changed func()
@@ -190,7 +187,7 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 	err := r.Machine.Ready(ctx)
 	if err == nil {
 		// Asked for last: it works once, and a runner GitHub waits for and that never comes is in the way.
-		start := Start{ID: id, Repository: repository, MemoryMB: r.MemoryMB(), CPUs: r.CPUs(), DiskGB: r.DiskGB()}
+		start := Start{ID: id, Repository: repository, MemoryMB: r.MemoryMB(), DiskGB: r.DiskGB()}
 		err = r.startConfigured(ctx, start)
 	}
 	// Whether it was stopped is read in the lock that ends the start: a stop after it finds no start and removes the runner

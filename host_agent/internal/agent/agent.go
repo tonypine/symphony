@@ -331,7 +331,7 @@ func (a *Agent) Start(ctx context.Context) error {
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: changed,
 	}
 	if a.GitHubJobs != nil {
-		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}
+		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,6 +130,9 @@ type Runs struct {
 	going        map[string]string
 	goingRead    bool
 	goingChanges int
+	// shareMu guards share, the parts of the host's memory its sandboxes are held to (memoryshare.go).
+	shareMu sync.Mutex
+	share   memoryShare
 	// stopped are the runs this agent stopped, guarded by startingMu: their runner is read at once, whatever the
 	// start's grace.
 	stopped map[string]bool
@@ -348,6 +350,8 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		}
 		env[name] = value
 	}
+	// The sandboxes other runs are going in make room, and this one is made with its part.
+	r.shareMemory(ctx, &spec)
 	endCreate := sandbox.BeginStep(ctx, sandbox.StepCreateSandbox)
 	box, err := r.Sandboxes.Create(ctx, spec)
 	endCreate(err)
@@ -838,14 +842,6 @@ func (r *Runs) PlaceMaxMB() int {
 	return 0
 }
 
-// PlaceCPUs is the most CPUs a GitHub job may use, its place's share of the host's, 0 while Symphony set no limits.
-func (r *Runs) PlaceCPUs() float64 {
-	if limits := r.limits.Load(); limits != nil {
-		return limits.PlaceCPUs(runtime.NumCPU())
-	}
-	return 0
-}
-
 // PlaceDiskGB is the most disk a GitHub job may use, its place's share of the host's less what the rest of the host needs;
 // that of a host of one place while Symphony set no limits, as a job may start before they came.
 func (r *Runs) PlaceDiskGB() int {
@@ -1026,6 +1022,7 @@ func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifes
 		reported = append(reported, run)
 	}
 	r.keepRead(going, gone, starting, changes)
+	r.shareMemoryAgain(ctx)
 	return reported, len(going)
 }
 
@@ -1082,6 +1079,7 @@ func (r *Runs) Restore(ctx context.Context) {
 		if err == nil {
 			var spec sandbox.Spec
 			if spec, err = sandbox.ParseSpec(data); err == nil {
+				r.restoreMemoryRoom(spec)
 				_, err = r.Sandboxes.Create(ctx, spec)
 			}
 		}

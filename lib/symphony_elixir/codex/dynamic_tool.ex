@@ -796,6 +796,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       run_kind: run_kind(opts),
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
       workspace: Keyword.get(opts, :workspace),
+      workspace_head: Keyword.get(opts, :workspace_head),
       manifest: Keyword.get(opts, :manifest),
       # A workspace tool runs its commands on this machine.
       host: Keyword.get_lazy(opts, :host, &MachinePlatform.current/0),

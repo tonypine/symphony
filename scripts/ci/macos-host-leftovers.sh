@@ -4,7 +4,8 @@
 # control folder (/var/run/symphony), its state folder (/var/db/symphony-agent/sandboxes), its UI
 # sessions' evidence (/var/db/symphony-ui-evidence/<ticket>), a file in
 # /private/tmp of a user that no longer exists (Claude Code's /tmp/claude-<uid> among them), an
-# egress proxy listener on the agent's ports (47200-47455), a running symphony-agent, or what its
+# egress proxy listener on the agent's ports (47200-47455), a running symphony-agent (but the one that reads the
+# VM's usage for its Mac), or what its
 # provision-operator made for a person's SSH sessions: the user symphony-operator, its home, its
 # sudoers file and its part of sshd's configuration, or the record of a Remote Login it did not put
 # back (macos-host-remote-login.sh), which is put back here at once, with --remove or without.
@@ -44,7 +45,7 @@ remove=0
 delete_user="${LEFTOVERS_DELETE_USER:-sudo -n /usr/sbin/sysadminctl -deleteUser}"
 delete_group="${LEFTOVERS_DELETE_GROUP:-sudo -n /usr/bin/dscl . -delete}"
 remove_path="${LEFTOVERS_REMOVE_PATH:-sudo -n rm -rf}"
-stop_agents="${LEFTOVERS_STOP_AGENTS:-sudo -n pkill -f /opt/symphony/symphony-agent}"
+stop_agents="${LEFTOVERS_STOP_AGENTS:-sudo -n kill}"
 # Lists the folders only root lists (the agent makes the state folder's parent 0700 and the
 # evidence root 0711); the override is for this script's own test.
 as_root="${LEFTOVERS_AS_ROOT-sudo -n}"
@@ -57,11 +58,14 @@ leftover() {
   found=1
 }
 
-# The agent first, so it makes nothing new while the rest goes.
-agents="$($list_agents 2>/dev/null)"
+# The agent first, so it makes nothing new while the rest goes. The program that reads this VM's usage for the Mac it
+# is on (`symphony-agent read-usage`, which the Mac's agent keeps running in each of its VMs) is the machine's own, and
+# no sandbox's: it is neither a leftover nor stopped.
+agents="$($list_agents 2>/dev/null | grep -v ' read-usage$')"
 if [ -n "$agents" ]; then
   leftover "a running host agent: $agents"
-  [ "$remove" -eq 1 ] && { $stop_agents >/dev/null 2>&1; sleep 2; }
+  # shellcheck disable=SC2046 # one argument for each process
+  [ "$remove" -eq 1 ] && { $stop_agents $(printf '%s\n' "$agents" | awk '{print $1}') >/dev/null 2>&1; sleep 2; }
 fi
 # Before its user goes: the SSH access group lists the operator by ID too, and only its user tells which.
 if [ -e "$remote_login_record" ]; then

@@ -578,6 +578,26 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert ReportBuffer.remembered(context.buffer) == []
   end
 
+  test "a record is sent with the head of the run's workspace, and without one from a folder that has none", context do
+    forwarding = start_client(context, tool_result(~s({"event":{"id":"event-1"}})))
+    workspace = Path.join(context.workspace, "clone")
+    File.mkdir_p!(workspace)
+    note = %{"type" => "note", "payload" => %{"text" => "x"}}
+
+    assert %{"success" => true} = Mcp.forward_tool("ticket_record", note, Map.put(forwarding, :workspace, workspace))
+    assert_received {:request, "POST", "/run-api/run-1/tools/ticket_record", sent}
+    refute Map.has_key?(sent, "workspace_head")
+
+    git = fn args -> System.cmd("git", ["-C", workspace, "-c", "user.name=t", "-c", "user.email=t@example.com" | args], stderr_to_stdout: true) end
+    git.(["init", "-q"])
+    git.(["commit", "-q", "--allow-empty", "-m", "start"])
+    {head, 0} = git.(["rev-parse", "HEAD"])
+
+    assert %{"success" => true} = Mcp.forward_tool("ticket_record", note, Map.put(forwarding, :workspace, workspace))
+    assert_received {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"workspace_head" => sent_head}}
+    assert sent_head == String.trim(head)
+  end
+
   test "an event the ledger tool recorded is remembered in the report buffer", context do
     event = %{"id" => "event-1", "type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => "passed"}}
     output = Jason.encode!(%{"event" => event})

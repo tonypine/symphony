@@ -191,6 +191,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       asked = %{"role" => "radio", "name" => "Share", "within" => "1.2"}
       assert Protocol.with_listed_roles(asked) == %{asked | "role" => "other"}
       assert Protocol.with_listed_roles(%{"target" => %{"role" => "img"}}) == %{"target" => %{"role" => "image"}}
+      assert Protocol.with_listed_roles(%{"role" => "tooltip"}) == %{"role" => "other"}
       assert Protocol.with_listed_roles(%{"role" => "pane"}) == %{"role" => "pane"}
       assert Protocol.with_listed_roles(nil) == nil
     end

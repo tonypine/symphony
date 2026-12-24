@@ -8,7 +8,9 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   - `kept_for_github`: the places tickets never take. A ticket that waits for an answer keeps its place, so a GitHub job
     would otherwise wait as long;
   - `heavy_steps`: how many builds, test runs and the like run at the same time;
-  - `place_reserve_mb` and `place_max_mb`: the memory a place is counted with, and the most it may use;
+  - `place_reserve_mb` and `place_max_mb`: the memory a place is counted with, which a ticket's run keeps whatever
+    the others use, and the most a GitHub job may use. A ticket's run may use all the VM has for its tickets
+    (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`), shared while several run;
   - `free_memory_floor_mb`: the memory that stays free when work starts.
 
   They hold from the moment they are set: Symphony places by them (`SymphonyElixir.RemoteRuns.Places`), and the VM's
@@ -154,7 +156,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
             {limits.kept_for_github > limits.github_jobs, "Can't keep more for GitHub jobs than it takes."},
             {limits.places > 0 and limits.heavy_steps == 0, "At least one build or test step must run at a time."},
             {limits.place_reserve_mb == 0, "Each ticket or job needs memory."},
-            {limits.place_max_mb < limits.place_reserve_mb, "The most each may use can't be less than what is reserved for it."},
+            {limits.place_max_mb < limits.place_reserve_mb, "The most a GitHub job may use can't be less than what is reserved for each."},
             {memory_mb(size) != nil and needed_mb(limits) > memory_mb(size), too_little_memory(limits, size)}
           ],
           do: error
@@ -188,6 +190,6 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   defp label(:kept_for_github), do: "What is kept for GitHub jobs"
   defp label(:heavy_steps), do: "Builds and test steps at once"
   defp label(:place_reserve_mb), do: "The memory reserved for each"
-  defp label(:place_max_mb), do: "The most memory each may use"
+  defp label(:place_max_mb), do: "The most memory a GitHub job may use"
   defp label(:free_memory_floor_mb), do: "The memory left free"
 end
