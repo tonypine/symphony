@@ -22,9 +22,11 @@ exit 0 unless defined $command && !ref $command;
 $command =~ s/<<-?\s*\\?(['"]?)([\w-]+)\1(.*?)\n.*?^\s*\2\s*$/$3/gms;
 # An escaped character, a quoted string or a comment, whichever comes first.
 $command =~ s/\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*/Q/gs;
+# The flags gh takes before a subcommand as well as after it, each with its value.
+my $flags = qr/(?:[ \t]+(?:(?:-R|--repo|--hostname)(?:[ \t]+|=)|-R)[^\s;&|()]+)*/;
 my @subcommands;
 push @subcommands, join " ", grep { defined } $1, $2
-  while $command =~ /(?:^|[;&|\n]|(?<!=)\()\s*(?:\w+=\S*\s+)*(?:env\s+|command\s+|exec\s+)?ghe?(?=\s|$)(?:[ \t]+([a-z-]+))?(?:[ \t]+([a-z-]+))?/g;
+  while $command =~ /(?:^|[;&|\n]|(?<!=)\()\s*(?:\w+=\S*\s+)*(?:env\s+|command\s+|exec\s+)?ghe?(?=\s|$)$flags(?:[ \t]+([a-z][a-z-]*))?$flags(?:[ \t]+([a-z][a-z-]*))?/g;
 exit 0 unless @subcommands;
 
 my $tools = eval {

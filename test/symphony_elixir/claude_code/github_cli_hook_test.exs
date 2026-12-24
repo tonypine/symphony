@@ -42,6 +42,11 @@ defmodule SymphonyElixir.ClaudeCode.GitHubCliHookTest do
           "gh run list" => ~w(github_ci_runs github_ci_log),
           "cd /work; gh run list --workflow e2e.yml --branch main -L 8 2>&1 | head -12; grep -n x y" => ~w(github_ci_runs github_ci_log),
           "echo $(gh pr list)" => ~w(github_get_pull_request),
+          "gh -R owner/repo pr view 24" => ~w(github_get_pull_request github_list_pr_comments github_list_pr_reviews),
+          "gh --hostname github.com --repo=owner/repo run view 7 --log" => ~w(github_ci_runs github_ci_log),
+          ~s(gh --repo "$REPO" pr checks) => ~w(github_get_pr_checks github_ci_runs github_ci_log),
+          "gh -Rowner/repo pr list" => ~w(github_get_pull_request),
+          "gh pr -R owner/repo list" => ~w(github_get_pull_request),
           "gh run list; gh run list && gh pr list" => ~w(github_ci_runs github_ci_log github_get_pull_request)
         } do
       assert {said, 2} = call(script, root, command), command
@@ -54,7 +59,7 @@ defmodule SymphonyElixir.ClaudeCode.GitHubCliHookTest do
     assert "github_get_pull_request" in had
     refute "github_create_pull_request" in had
 
-    for command <- ["true && GH_HOST=x gh api user", "ls | env gh", "ghe status", "gh pr create --fill", "gh -R a/b pr view", "gh pr diff"] do
+    for command <- ["true && GH_HOST=x gh api user", "ls | env gh", "ghe status", "gh pr create --fill", "gh -R a/b api user", "gh -R", "gh --version", "gh pr diff"] do
       assert {said, 2} = call(script, root, command), command
       assert tools_named(said) == had, command
     end
