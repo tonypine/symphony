@@ -28,7 +28,7 @@ defmodule Mix.Tasks.UiAdapters.ConformanceTest do
   test "runs the conformance suite against the adapter's folder", %{directory: directory, folder: folder} do
     Conformance.run(["web-fake", "--adapters-directory", directory])
 
-    assert_receive {:ran, ["test/ui_adapters/conformance", "--include", "ui_adapter_conformance", "--seed", "0", "--max-cases", "1"]}
+    assert_receive {:ran, ["test/ui_adapters/conformance", "--include", "ui_adapter_conformance", "--seed", "0", "--max-cases", "1", "--slowest", "25"]}
     assert System.get_env("UI_ADAPTER") == "web-fake"
     assert System.get_env("UI_ADAPTER_DIRECTORY") == folder
     assert System.get_env("UI_ADAPTER_FIXTURE") == "main"

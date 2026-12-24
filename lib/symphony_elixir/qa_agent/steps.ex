@@ -1870,9 +1870,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp with_effort(profile, nil), do: profile
   defp with_effort(profile, effort), do: %{profile | effort: effort}
 
-  # An orchestrated step's start names where its prompt comes from.
+  # An orchestrated step's start names where its prompt comes from: the app's playbook, which a command-line one beside
+  # it only adds to.
   defp prompt_ref(state, %Step{mode: "orchestrated", id: id}) do
-    kind = state.job.playbooks |> List.first(%{}) |> Map.get(:kind)
+    kind = Map.get(app_playbook(state.job) || List.first(state.job.playbooks, %{}), :kind)
     %{prompt_ref: "phases.qa.playbooks.#{kind}.steps.#{id}"}
   end
 

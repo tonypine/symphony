@@ -161,7 +161,7 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
 
   test "an adapter that does not tell which place shows fails the places case" do
     fixture = put_in(FixtureApp.fixture(), ["places", "other", "proof"], %{"test_id" => "title", "report" => %{"path" => "/elsewhere"}})
-    assert_raise ExUnit.AssertionError, fn -> Cases.places(Map.put(context(), :fixture, fixture)) end
+    assert_raise ExUnit.AssertionError, fn -> Cases.places(Map.merge(context(), %{fixture: fixture, place_shown_within_ms: 300})) end
   end
 
   test "an adapter that answers a click it did not do on a button built again fails the rebuilt element case" do

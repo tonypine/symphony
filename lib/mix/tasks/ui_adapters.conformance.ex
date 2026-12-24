@@ -50,7 +50,7 @@ defmodule Mix.Tasks.UiAdapters.Conformance do
       System.put_env(%{"UI_PRODUCT" => Keyword.get(opts, :product, ""), "UI_SKIPPED_TOOLS" => Keyword.get(opts, :skip, "")})
       # Tests swap the runner; `mix test` runs the suite, which the test helper otherwise excludes.
       runner = Application.get_env(:symphony_elixir, :ui_adapters_conformance_runner, &Mix.Task.run("test", &1))
-      runner.([@suite, "--include", tag, "--seed", "0", "--max-cases", "1"])
+      runner.([@suite, "--include", tag, "--seed", "0", "--max-cases", "1", "--slowest", "25"])
     else
       {:error, message} -> Mix.raise("ui_adapters.conformance: " <> message)
     end

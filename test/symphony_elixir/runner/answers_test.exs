@@ -99,6 +99,28 @@ defmodule SymphonyElixir.Runner.AnswersTest do
     assert {:ok, %{"text" => "odd"}} = Answers.await("q-11", server: server)
   end
 
+  # The run resumes on an answer its spec holds, and prepares its workspace first.
+  test "an answer taken back before the walk took it from its spec is waited on again", %{server: server} do
+    first = %{"question_id" => "q-1", "delivery_id" => "q-1", "text" => "Use A"}
+    notice = %{"question_id" => "q-1", "delivery_id" => "q-1:1:back", "taken_back" => true}
+    other = %{"question_id" => "q-2", "delivery_id" => "q-2", "text" => "Green"}
+
+    Answers.deliver("q-1", notice, server)
+    :ok = Answers.took([first, other], server)
+    assert Answers.current([first, other], server) == [notice, other]
+    again = %{"question_id" => "q-1", "delivery_id" => "q-1:1", "text" => "Use B"}
+    waiting = Task.async(fn -> Answers.await("q-1", server: server) end)
+    eventually_waiting(server, "q-1")
+    Answers.deliver("q-1", again, server)
+    assert Task.await(waiting) == {:ok, again}
+    assert Answers.current([first, other], server) == [again, other]
+    assert Answers.corrections(server) == []
+
+    # A spec written since holds the answer given again: the older notice is not its.
+    :ok = Answers.took([again], server)
+    assert Answers.current([again], server) == [again]
+  end
+
   test "a wait with a timeout gives up", %{server: server} do
     assert Answers.await("q-4", server: server, timeout: 20) == {:error, :timeout}
   end

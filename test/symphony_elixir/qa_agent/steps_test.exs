@@ -748,6 +748,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert again.prompt =~ "on the command line"
       assert again.prompt =~ "bin/symphony check --again"
       refute again.prompt =~ "The playbook's rules for the command line"
+
+      # The app's playbook is the one whose steps run, whichever is named first.
+      assert Enum.find(events("step.started"), &(&1.payload.step_id == "plan")).payload.prompt_ref == "phases.qa.playbooks.macos_app.steps.plan"
     end
 
     test "a brief that names the command line on a pass without the cli playbook is walked in the app", ctx do

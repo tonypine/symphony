@@ -449,10 +449,8 @@ jobs:
 
       - name: Run coverage partition
         env:
-          MIX_TEST_PARTITION: ${{ matrix.partition }}
-        run: |
-          set -o pipefail
-          time mix test --cover --partitions 4 2>&1 | tee "$RUNNER_TEMP/test.log"
+          MACHINE: ${{ matrix.partition }}
+        run: time scripts/ci/coverage-parts.sh "$MACHINE" 4 "$RUNNER_TEMP/test.log"
 
       # Shard 1 saves the test build for this commit; the other shards compile the same files.
       - name: Save deps and build
@@ -473,7 +471,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: coverage-${{ matrix.partition }}
-          path: cover/${{ matrix.partition }}.coverdata
+          path: cover/*.coverdata
           if-no-files-found: error
           retention-days: 1
 
@@ -536,7 +534,10 @@ jobs:
 
       # Names the uncovered lines of every module below 100%, as log lines and annotations. On a
       # pull request, a module it doesn't touch and main had at 100% is a warning, not a failure.
+      # In the test environment, whose build is the one restored: any other compiles every module again.
       - name: Enforce coverage threshold
+        env:
+          MIX_ENV: test
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             time mix coverage.report --annotate --base HEAD^1 --baseline main-baseline.json --write-baseline coverage-baseline.json
