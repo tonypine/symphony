@@ -2393,7 +2393,7 @@ defmodule SymphonyElixir.Conductor do
   # needs `conductor.watch.allow_stop` and a question asked with it, which paused the ticket: then
   # the run ends through the run-stop path.
   defp steer(%{watch: watch} = plan, answer, held, _run_id) do
-    steer_run(answer.steer, plan, watch)
+    steer_run(answer, plan, watch)
     stop_run(answer.stop, held, plan, watch)
   end
 
@@ -2405,15 +2405,13 @@ defmodule SymphonyElixir.Conductor do
     :ok
   end
 
-  defp steer_run(nil, _plan, _watch), do: :ok
+  # A plan the turn wrote goes to the coding run it watches, whether or not the answer carries a steer.
+  defp steer_run(answer, plan, %{run: run, trigger: trigger}) do
+    version = if Map.get(answer, :plan), do: TicketPlan.current(plan.issue_id).version
 
-  defp steer_run(%{message: text, when: moment}, plan, %{run: run, trigger: trigger}) do
-    steer = %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}
-    steer = Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})
-
-    case Steer.deliver(run, steer) do
-      :ok -> :ok
-      {:refused, why} -> not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
+    with %{} = steer <- Steer.with_plan(answer.steer, version, run, %{trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}),
+         {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})) do
+      not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
     end
 
     :ok

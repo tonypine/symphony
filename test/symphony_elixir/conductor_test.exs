@@ -1903,6 +1903,50 @@ defmodule SymphonyElixir.ConductorTest do
       assert :ets.lookup(:symphony_conductor_steer, {:queue, run_id}) == []
     end
 
+    test "a plan the turn wrote goes to the coding run it watches, so the run's code is written from it", ctx do
+      checks = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+
+      host_id = "hst_watch_#{System.unique_integer([:positive])}"
+      run_id = ctx.run.run_id
+      run = %{ctx.run | run_profile: %{kind: :implementation, model: "m", harness: "claude"}}
+      put_dispatch("default", ctx.issue_id, kind: :implementation, run_id: run_id)
+      ticket = %{repo_key: "default", issue_id: ctx.issue_id}
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, ticket: ticket})
+      on_exit(fn -> RunStore.delete_run_spec(run_id) end)
+      {:ok, []} = Control.connect(host_id, nil)
+
+      rewritten = fn statement ->
+        %{
+          "reason" => "The images are built and signed.",
+          "shape" => "single",
+          "layers" => ["engine"],
+          "summary" => "The gate signs the images.",
+          "text" => "Approach: sign them.",
+          "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => statement, "type" => "test"}],
+          "size" => %{"tokens" => 2, "runs" => 2}
+        }
+      end
+
+      # With a steer of its own, then with the plan alone.
+      asked = %{"message" => "Sign them too.", "when" => "next_turn"}
+
+      for {steer, opening, statement} <- [{asked, "Sign them too.", "The gate signs."}, {nil, "The ticket's plan changed while you work.", "The gate signs twice."}] do
+        assert Conductor.watch(run, "step_failed", turn: turn(watch_answer(%{"plan" => rewritten.(statement), "steer" => steer}))) == :ok
+        version = SymphonyElixir.TicketPlan.current(ctx.issue_id).version
+        assert_receive {CommandStream, :command, %{id: id, type: "run.steer", run_id: ^run_id, text: text}}
+        assert String.starts_with?(text, opening)
+        assert text =~ "Plan version #{version}: The gate signs the images."
+        assert text =~ "- [c1] #{statement}"
+
+        assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == :rewritten
+        assert {:ok, _command} = Control.acknowledge(host_id, id)
+        assert %{payload: %{plan_version: ^version, delivered: %{how: "next_turn"}}} = List.last(steers(ctx.issue_id))
+        assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
+      end
+    end
+
     test "a steer for now interrupts the run's live Claude turn", ctx do
       :ets.insert(:symphony_conductor_steer, {{:turn, ctx.run.run_id}, self()})
       turn = turn(watch_answer(%{"steer" => %{"message" => "Stop retrying; read the error.", "when" => "now"}}))

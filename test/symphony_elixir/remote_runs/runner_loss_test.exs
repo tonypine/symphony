@@ -186,6 +186,18 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert finished("run-other") == []
   end
 
+  test "a run.stop that cannot be queued is logged, and the run ends all the same", %{host_id: host_id} do
+    run!("run-1", host_id)
+
+    log =
+      capture_log(fn ->
+        assert RunnerLoss.runner_unreached(host_id, "run-1", "The runner could not reach Symphony", command_stream: :no_command_stream) == :ok
+      end)
+
+    assert [%{payload: %{outcome: "lost"}}] = finished("run-1")
+    assert log =~ "Lost run run-1 on host #{host_id} was not sent run.stop"
+  end
+
   test "a run.start declined for good ends its run lost, marked as a start its host refused", %{host_id: host_id} do
     run!("run-1", host_id)
     {:ok, command_id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1"})
@@ -362,6 +374,15 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     # Ended already: nothing more is recorded.
     capture_log(fn -> assert RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) == :ended end)
     assert length(finished("run-1")) == 1
+
+    # A host that never reported is silent since Symphony's start, and one without a name reads by its id.
+    run!("run-never", host_id)
+    unknown = %{last_reported_at: nil, enrolled_at: nil, name: nil}
+    {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, unknown, now), do: {:ok, host, []} end)
+    assert RunnerLoss.stop_unheard(host_id, "run-never", now: now, since: DateTime.add(now, -1, :minute)) == :heard
+    assert RunnerLoss.stop_unheard(host_id, "run-never", now: now, since: DateTime.add(now, -1, :hour)) == :ended
+    assert [%{payload: %{error: "Stopped while host " <> named}}] = finished("run-never")
+    assert String.starts_with?(named, host_id)
 
     # Dispatcher's stop asks too: a host that reported within the window hears the stop, so the run waits for it.
     run!("run-2", host_id)

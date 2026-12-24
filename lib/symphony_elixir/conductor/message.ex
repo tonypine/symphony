@@ -113,9 +113,6 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
-  @coding_kinds ["implementation", "rework", "review_feedback"]
-  @steer_max 5_500
-  @plan_changed "The ticket's plan changed while you work. The plan below replaces the one you were working from: work from this version, and its checks, from now on."
   @grooming "grooming"
   @child_junction "child_message"
   @finished "This ticket is finished, so nothing on it changes any more. Reply to the message. If it asks for more work, " <>
@@ -603,24 +600,14 @@ defmodule SymphonyElixir.Conductor.Message do
   # A steer the run can't take (a run on a host that ended, or whose host declines it later) is said
   # on the ticket as not done.
   defp deliver(asked, version, run, plan, run_id) do
-    with %{} = steer <- steer_to(asked, version, coding_run?(run), plan),
+    ticket = %{trigger: @junction, repo_key: plan.repo_key, issue_id: plan.issue_id}
+
+    with %{} = steer <- Steer.with_plan(asked, version, run, ticket),
          {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: @junction, run_id: run_id})) do
       Tree.not_done(plan.repo_key, plan.issue_id, @junction, run_id, ["`steer` was not delivered: #{why}"])
     end
 
     :ok
-  end
-
-  defp steer_to(nil, version, true, plan) when is_integer(version), do: queued(plan, @plan_changed, "next_turn", version)
-  defp steer_to(%{message: text, when: moment}, version, true, plan) when is_integer(version), do: queued(plan, text, moment, version)
-  defp steer_to(%{message: text, when: moment}, _version, _coding, plan), do: queued(plan, text, moment, nil)
-  defp steer_to(nil, _version, _coding, _plan), do: nil
-
-  defp queued(plan, text, moment, nil), do: %{text: text, when: moment, trigger: @junction, repo_key: plan.repo_key, issue_id: plan.issue_id}
-
-  defp queued(plan, text, moment, version) do
-    text = Facts.fit(text <> "\n\n" <> plan_text(plan.issue_id), @steer_max)
-    plan |> queued(text, moment, nil) |> Map.put(:plan_version, version)
   end
 
   defp instruct(nil, _plan, _run_id), do: :ok
@@ -629,16 +616,6 @@ defmodule SymphonyElixir.Conductor.Message do
     payload = %{junction: @junction, text: Facts.fit(text, Answer.instructions_max())}
     record(plan, "conductor.instructions", payload, run_id: run_id, idempotency: "conductor.instructions:#{run_id}")
   end
-
-  # What the run is told of the plan: its summary, text and checks, as the version it must work from.
-  defp plan_text(issue_id) do
-    plan = TicketPlan.current(issue_id)
-    checks = Enum.map_join(Map.get(plan, :checks, []), "\n", &"- [#{&1.id}] #{&1.statement}")
-    "Plan version #{plan.version}: #{plan.summary}\n\nChecks:\n#{checks}\n\n#{plan.text}"
-  end
-
-  defp coding_run?(%{run_profile: %{kind: kind}}), do: to_string(kind) in @coding_kinds
-  defp coding_run?(_run), do: false
 
   defp working_run(issue_id, opts) do
     running = Keyword.get(opts, :running, fn id -> Enum.find(Watch.running_in(Orchestrator.snapshot()), &(&1.issue_id == id)) end)

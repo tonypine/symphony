@@ -544,7 +544,8 @@ defmodule SymphonyElixir.TicketJourney do
   wrote, which only corrects where a check is walked, and one a steer delivered to that run, which then
   worked from it: a `conductor.steer` of the run with a `delivered` and a `plan_version` at or after
   the version), nil otherwise. A rewrite that leaves the code checks as they were (the checks
-  QA alone proves, `owed_by_qa/1`, are not the code's) outdates nothing. A plan written before any
+  QA alone proves, `owed_by_qa/1`, are not the code's, nor is one handed to QA in the same words)
+  outdates nothing. A plan written before any
   coding run started is the one the code was written from; a hold counts with no coding run too.
   Read from the ticket's events, in their order (`seq`).
   """
@@ -599,15 +600,16 @@ defmodule SymphonyElixir.TicketJourney do
   # Whether the code checks of the newest plan differ from those of the version the code was written
   # from: the newest version at or before the newest coding run's start, or the one a steer delivered
   # to it, whichever is later (by order, `seq`). A check QA alone proves (`qa`, `design`) is no check the code step
-  # owes, so a rewrite of it leaves the code standing. With no version before the run, the code was
-  # written from none, and any plan is a change.
+  # owes, so a rewrite of it leaves the code standing, and so does one that hands a check the code owed
+  # to QA in the same words. With no version before the run, the code was written from none, and any
+  # plan is a change.
   defp code_checks_changed?(events, since, delivered) do
     plans = for %Event{type: "plan.written", seq: seq} = event <- events, is_integer(seq), do: event
     based = Enum.filter(plans, &(not later?(&1, since) or delivered?(&1, delivered)))
 
     case {Enum.max_by(based, & &1.seq, fn -> nil end), Enum.max_by(plans, & &1.seq)} do
       {nil, _newest} -> true
-      {base, newest} -> code_checks(base) != code_checks(newest)
+      {base, newest} -> Enum.reject(code_checks(base), &handed_to_qa?(&1, newest)) != code_checks(newest)
     end
   end
 
@@ -615,6 +617,10 @@ defmodule SymphonyElixir.TicketJourney do
     for check <- List.wrap(field(payload, :checks)),
         field(check, :proof) not in @qa_proofs,
         do: Map.new(@code_check_fields, &{&1, field(check, &1)})
+  end
+
+  defp handed_to_qa?(%{id: id, statement: statement}, %Event{payload: payload}) do
+    Enum.any?(List.wrap(field(payload, :checks)), &(field(&1, :proof) in @qa_proofs and field(&1, :id) == id and field(&1, :statement) == statement))
   end
 
   defp hold?(%Event{type: "conductor.instructions", payload: payload}), do: field(payload, :route) == "hold"
