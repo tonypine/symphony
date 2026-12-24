@@ -11,6 +11,8 @@ defmodule SymphonyElixir.Infrastructure.UsageFiles do
   which macOS writes of a program that passed a limit of processor or disk writes, for 30; both go as a new day's file begins.
   """
 
+  require Logger
+
   alias SymphonyElixir.Infrastructure.UsageMinute
   alias SymphonyElixir.Paths
 
@@ -69,16 +71,21 @@ defmodule SymphonyElixir.Infrastructure.UsageFiles do
   # A file that can't be removed is tried again the next day.
   defp drop_old(today) do
     first_day = today |> Date.add(1 - @details_days) |> Date.to_iso8601()
-    for path <- wildcard("*/*/*.jsonl.gz"), Path.basename(path) < first_day, do: File.rm(path)
+    for path <- wildcard("*/*/*.jsonl.gz"), Path.basename(path) < first_day, do: remove(path)
 
     first_moment = today |> Date.add(-@diagnostics_days) |> DateTime.new!(~T[00:00:00]) |> DateTime.to_unix()
 
     for path <- wildcard("*/*/diagnostics/*.diag"),
         {:ok, %{mtime: written}} when written < first_moment <- [File.stat(path, time: :posix)],
-        do: File.rm(path)
+        do: remove(path)
 
     # Only an empty folder goes: a ticket's VM is gone with its ticket.
     for folders <- ~w(*/*/diagnostics */* *), path <- wildcard(folders), do: File.rmdir(path)
+  end
+
+  defp remove(path) do
+    with {:error, reason} <- File.rm(path),
+         do: Logger.warning("vm_usage.old_file_not_removed path=#{path} reason=#{reason}")
   end
 
   defp wildcard(pattern), do: Paths.usage_dir() |> Path.join(pattern) |> Path.wildcard()

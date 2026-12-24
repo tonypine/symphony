@@ -16,8 +16,16 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
   @max_work_ids 50
   # The most minutes of one report: the agent sends 20.
   @max_minutes 40
+  # What a guest prints is a job's to write, as an administrator in its VM: a figure past these is not a reading, and is
+  # left out before any sum of them is made.
+  @max_figure 1_000_000_000
+  @max_cores 4096
+  @max_seconds_ago 7 * 86_400
+  # A minute swapped once this much was written to the swap in it.
+  @swapping_mb 16
   # An agent's clock this far from Symphony's is not read: its minutes are dated by how long ago they were.
   @clock_drift_seconds 120
+  @kept_offset_seconds 45
   @kinds ~w(ticket job)
   @owners ~w(work serving other)
   # A site that serves nobody uses some: under this many cores the VM has no work.
@@ -35,7 +43,7 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
   @doc "The minutes a host's report gave, oldest first."
   @spec read_report(term()) :: [t()]
   def read_report(listed) when is_list(listed),
-    do: listed |> Enum.take(@max_minutes) |> Enum.flat_map(&read/1) |> Enum.sort_by(& &1["minute"])
+    do: listed |> Enum.take(@max_minutes) |> Enum.flat_map(&read/1) |> Enum.sort_by(& &1["minute"], DateTime)
 
   def read_report(_none), do: []
 
@@ -43,8 +51,8 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
          %{"minute" => minute, "seconds_ago" => ago, "cores" => cores, "memory_mb" => memory_mb, "whole" => whole} =
            said
        )
-       when is_integer(ago) and ago >= 0 and is_integer(cores) and cores > 0 and is_integer(memory_mb) and
-              memory_mb >= 0 and is_list(whole) do
+       when is_integer(ago) and ago in 0..@max_seconds_ago and is_integer(cores) and cores in 1..@max_cores and
+              is_integer(memory_mb) and memory_mb in 0..@max_figure and is_list(whole) do
     with {:ok, minute} <- instant(minute), {:ok, named} <- vm(said) do
       [
         Map.merge(named, %{
@@ -104,7 +112,12 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
   defp used(said), do: Map.merge(%{"cpu_cores" => 0, "memory_mb" => 0}, numbers(said, @use))
 
   defp numbers(%{} = said, keys),
-    do: for({key, value} when is_number(value) and value >= 0 <- Map.take(said, keys), into: %{}, do: {key, value})
+    do:
+      for(
+        {key, value} when is_number(value) and value >= 0 and value <= @max_figure <- Map.take(said, keys),
+        into: %{},
+        do: {key, value}
+      )
 
   defp numbers(_other, _keys), do: %{}
 
@@ -113,15 +126,26 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
 
   defp text?(text), do: is_binary(text) and text != "" and byte_size(text) <= 200
 
-  @doc "When `minute` began, by Symphony's clock: a report came at `now`. The agent's own time stands unless its clock is wrong."
-  @spec began(t(), DateTime.t()) :: DateTime.t()
-  def began(%{"minute" => minute, "seconds_ago" => ago}, now) do
-    by_symphony = now |> DateTime.add(-ago) |> DateTime.to_unix()
+  @doc """
+  How far the agent's clock is behind Symphony's, in seconds of whole minutes, by the report of `minutes` that came at
+  `now`. `kept` is what the host's reports were dated by so far, and stands while the newest minute agrees with it: the
+  agent's own clock (0) within two minutes, another within 45 seconds. A clock a half minute off a minute would else be
+  rounded one way in a report and the other way in the next, and two minutes would be dated as one.
+  """
+  @spec clock_offset([t()], DateTime.t(), integer()) :: integer()
+  def clock_offset([], _now, kept), do: kept
 
-    if abs(by_symphony - DateTime.to_unix(minute)) <= @clock_drift_seconds,
-      do: minute,
-      else: DateTime.from_unix!(div(by_symphony + 30, 60) * 60)
+  def clock_offset(minutes, now, kept) do
+    %{"minute" => minute, "seconds_ago" => ago} = List.last(minutes)
+    behind = DateTime.to_unix(now) - ago - DateTime.to_unix(minute)
+    agrees_within = if kept == 0, do: @clock_drift_seconds, else: @kept_offset_seconds
+
+    if abs(behind - kept) <= agrees_within, do: kept, else: round(behind / 60) * 60
   end
+
+  @doc "When `minute` began, by Symphony's clock: the agent's own time, moved by the `offset` of its clock (`clock_offset/3`)."
+  @spec began(t(), integer()) :: DateTime.t()
+  def began(%{"minute" => minute}, offset), do: DateTime.add(minute, offset)
 
   @doc "The line of `minute`, which began at `began`: what was not read is left out."
   @spec line(t(), DateTime.t()) :: line()
@@ -184,9 +208,9 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
   @spec full?(line(), pos_integer()) :: boolean()
   def full?(line, cores), do: (line["cpu_cores"]["average"] || 0) >= @full * cores
 
-  @doc "Whether memory was written to the swap in `line`'s minutes."
+  @doc "Whether memory was written to the swap in `line`'s minutes: a few pages a system writes by itself are not it."
   @spec swapping?(line()) :: boolean()
-  def swapping?(line), do: (line["swapped_out_mb"] || 0) > 0
+  def swapping?(line), do: (line["swapped_out_mb"] || 0) >= @swapping_mb
 
   @doc "The highest `key` (`cpu_cores` or `memory_mb`) of `lines` and the minute it was in; nil when none says it."
   @spec highest([line()], String.t()) :: %{String.t() => term()} | nil

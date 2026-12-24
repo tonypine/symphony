@@ -97,6 +97,15 @@ func (r *Recorder) minuteAt(vm VM, now time.Time) *minute {
 	if r.open == nil {
 		r.open = map[VM]*minute{}
 	}
+	// A VM that stopped and started again within a minute goes on with that minute: Report holds it back until it is over.
+	if i := slices.IndexFunc(r.over, func(one *minute) bool {
+		return one.start.Equal(start) && one.said.VM == vm.Name && one.said.Kind == vm.Kind
+	}); i >= 0 {
+		running = r.over[i]
+		r.over = slices.Delete(r.over, i, i+1)
+		r.open[vm] = running
+		return running
+	}
 	running = &minute{start: start, said: manifest.UsageMinute{VM: vm.Name, Kind: vm.Kind, Minute: start.UTC().Format(time.RFC3339), Whole: []manifest.WholeReading{}}}
 	r.open[vm] = running
 	return running
@@ -147,11 +156,16 @@ type Sent struct {
 }
 
 // Report puts in report the oldest minutes that are over and the diagnostics kept. What it answers goes to Accepted once
-// Symphony took the report.
+// Symphony took the report. A minute a VM's stop ended early waits for its end by the clock: the VM may start again in it.
 func (r *Recorder) Report(report *manifest.Report, now time.Time) Sent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	sent := Sent{minutes: slices.Clone(r.over[:min(maxReported, len(r.over))]), diagnostics: slices.Clone(r.diagnostics)}
+	sent := Sent{diagnostics: slices.Clone(r.diagnostics)}
+	for _, one := range r.over {
+		if len(sent.minutes) < maxReported && !now.Round(0).Before(one.start.Add(time.Minute)) {
+			sent.minutes = append(sent.minutes, one)
+		}
+	}
 	for _, one := range sent.minutes {
 		said := one.said
 		said.SecondsAgo = max(0, int(now.Round(0).Sub(one.start).Seconds()))

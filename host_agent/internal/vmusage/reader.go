@@ -25,11 +25,13 @@ const (
 )
 
 // Reading is one reading of a machine or a VM: of the whole, or of its processes. Its seconds are the recorder's to say.
+// One with a Problem is no reading: it is what the reader in a VM could not read, for the Mac's log (Print).
 type Reading struct {
 	Cores     int                      `json:"cores"`
 	MemoryMB  int                      `json:"memory_mb"`
 	Whole     *manifest.WholeReading   `json:"whole,omitempty"`
 	Processes *manifest.ProcessReading `json:"processes,omitempty"`
+	Problem   string                   `json:"problem,omitempty"`
 }
 
 // Reader reads the machine it runs on.

@@ -76,8 +76,9 @@ defmodule SymphonyElixir.Infrastructure.UsageWarning do
 
   defp met?("other_busy", line, _cores), do: over?(line["other"]["cpu_cores"], @busy_cores)
 
+  # Whose use it was is known only where the processes were read: a site that serves is work no id says.
   defp met?("busy_without_work", line, _cores),
-    do: over?(line["cpu_cores"], @busy_cores) and not UsageMinute.working?(line)
+    do: line["other"] != nil and over?(line["cpu_cores"], @busy_cores) and not UsageMinute.working?(line)
 
   defp met?("cpu_full", line, cores), do: UsageMinute.full?(line, cores)
   defp met?("swapping", line, _cores), do: UsageMinute.swapping?(line)
@@ -143,6 +144,17 @@ defmodule SymphonyElixir.Infrastructure.UsageWarning do
         UsageHour.between(host_id, row.vm, from, now) == [],
         do: close(row, last_line(row, from), now)
   end
+
+  @doc """
+  Ends every warning of host `host_id` and its VMs, and answers them: the host reports no more (it is silent, or off), so
+  no minute comes that would end one. Each ends with the last minute kept. Runs inside a transaction.
+  """
+  @spec end_all(String.t(), DateTime.t()) :: [Entity.record()]
+  def end_all(host_id, now), do: for(row <- open(host_id), do: close(row, last_line(row, now), now))
+
+  @doc "Erases the warnings of host `host_id`, which is deleted. Runs inside a transaction."
+  @spec erase_of(String.t()) :: :ok
+  def erase_of(host_id), do: Store.erase(__MODULE__, &(&1.host_id == host_id))
 
   # A warning begins with a line, so there is one, unless it was kept too long ago.
   defp last_line(row, until) do

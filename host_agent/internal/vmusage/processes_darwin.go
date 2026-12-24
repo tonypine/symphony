@@ -22,9 +22,13 @@ func readProcesses(ctx context.Context, logger *log.Logger, taken func(manifest.
 		programs.Add(1)
 		go func() {
 			defer programs.Done()
+			// Why a sample did not read is logged once: top's figures stand for it, with no process that ended among them.
+			var unread sync.Once
 			keepRunning(ctx, logger, "powermetrics", startAgainAfter, func() error {
 				return Run(ctx, func(output io.Reader) error {
-					return readPowermetrics(output, func(coalitions []coalition) { processes.keepCoalitions(coalitions, time.Now()) })
+					return readPowermetrics(output, func(coalitions []coalition) { processes.keepCoalitions(coalitions, time.Now()) }, func(err error) {
+						unread.Do(func() { logger.Printf("vm usage: a sample of powermetrics did not read: %v", err) })
+					})
 				}, "/usr/bin/powermetrics", powermetricsArguments...)
 			})
 		}()

@@ -30,19 +30,28 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
   @spec max_hours() :: pos_integer()
   def max_hours, do: @max_hours
 
-  @doc "Keeps what the report of `host` that came at `now` says was used, `minutes`, and the `diagnostics` of its VMs that went. A file that can't be written is logged: the report is taken all the same."
+  @doc "Keeps what the report of `host` that came at `now` says was used, `minutes`, and the `diagnostics` of its VMs that went. Minutes or a file that can't be written are logged: the report is taken all the same."
   @spec after_report(Entity.record(), [UsageMinute.t()], [UsageFiles.diagnostic()], DateTime.t()) :: :ok
   def after_report(host, minutes, diagnostics, now) do
-    dated = Enum.map(minutes, &{&1, UsageMinute.began(&1, now)})
-    {:ok, kept, _events} = Store.write(fn -> keep(host, dated, now) end)
+    kept_offset = Map.get(host, :usage_clock_offset) || 0
+    offset = UsageMinute.clock_offset(minutes, now, kept_offset)
+    dated = Enum.map(minutes, &{&1, UsageMinute.began(&1, offset)})
 
-    for {minute, began} <- kept,
-        do: host.id |> UsageFiles.append(minute, began) |> log(host.id, minute["vm"], "readings")
+    case Store.write(fn -> keep(host, dated, offset != kept_offset && offset, now) end) do
+      {:ok, kept, _events} ->
+        for {minute, began} <- kept,
+            do: host.id |> UsageFiles.append(minute, began) |> log(host.id, minute["vm"], "readings")
+
+      {:error, reason} ->
+        Logger.warning("vm_usage.not_kept host_id=#{host.id} what=minutes count=#{length(minutes)} reason=#{inspect(reason)}")
+    end
 
     keep_diagnostics(host.id, diagnostics, now)
   end
 
-  defp keep(host, dated, now) do
+  # new_offset is the offset of the host's clock when it is another than the one kept, else false.
+  defp keep(host, dated, new_offset, now) do
+    if new_offset, do: {:ok, _host} = Store.update(Host, host.id, %{usage_clock_offset: new_offset}, now)
     warns? = Map.get(host, :kind) != "machine"
 
     {kept, changed} =
@@ -64,6 +73,18 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
     ended = if told_all?(dated, now), do: UsageWarning.end_unread(host.id, now), else: []
     {:ok, kept, Enum.map(changed ++ ended, &event("infrastructure.usage_warning", payload(&1), now))}
   end
+
+  @doc """
+  Ends the warnings of host `host_id`, recorded silent at `now`, and answers their events. Runs inside the transaction
+  that records the silence.
+  """
+  @spec host_silent(String.t(), DateTime.t()) :: [TicketEvents.Event.t()]
+  def host_silent(host_id, now),
+    do: for(row <- UsageWarning.end_all(host_id, now), do: event("infrastructure.usage_warning", payload(row), now))
+
+  @doc "Forgets the warnings of host `host_id`, which is deleted. Runs inside the transaction that deletes it."
+  @spec host_deleted(String.t()) :: :ok
+  def host_deleted(host_id), do: UsageWarning.erase_of(host_id)
 
   defp told_all?([], _now), do: true
 
@@ -249,7 +270,7 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
         minutes_swapped: swapped,
         minutes_full: full,
         suggested_cores: suggested_cores(last.cores, full * 10 >= worked, cpu),
-        suggested_memory_mb: suggested_memory_mb(last.memory_mb, swapped >= 5, memory)
+        suggested_memory_mb: suggested_memory_mb(last.memory_mb, swapped >= 5 and swapped * 50 >= worked, memory)
       }
     end
   end
@@ -263,7 +284,8 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
   defp suggested_cores(given, true, _highest), do: given + 2
   defp suggested_cores(given, false, highest), do: fewer(given, highest && ceil(highest["value"]) + 1)
 
-  # A half more when it swapped 5 minutes or more, else a quarter over the highest.
+  # A half more when it swapped in 5 minutes or more and a fiftieth of the minutes with work, else a quarter over the
+  # highest.
   defp suggested_memory_mb(given, true, _highest), do: whole_gb(given * 1.5)
   defp suggested_memory_mb(given, false, highest), do: fewer(given, highest && whole_gb(highest["value"] * 1.25))
 

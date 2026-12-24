@@ -1,6 +1,7 @@
 package vmusage
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -59,6 +60,21 @@ func TestAMinuteIsReportedOnceItIsOverUntilSymphonyTookIt(t *testing.T) {
 	recorder.Accepted(sent)
 	if left, _ := reported(recorder, nine.Add(130*time.Second)); len(left) != 1 || left[0].Minute != "2026-12-24T09:01:00Z" {
 		t.Fatalf("reported %+v", left)
+	}
+}
+
+func TestAVMThatStartsAgainWithinAMinuteGoesOnWithThatMinute(t *testing.T) {
+	recorder := &Recorder{}
+	recorder.Take(jobVM, whole(1), nine.Add(5*time.Second))
+	recorder.End(jobVM)
+	if minutes, _ := reported(recorder, nine.Add(20*time.Second)); len(minutes) != 0 {
+		t.Fatalf("reported %+v of a minute the VM may start again in", minutes)
+	}
+	recorder.Take(jobVM, whole(2), nine.Add(40*time.Second))
+	recorder.End(jobVM)
+	minutes, _ := reported(recorder, nine.Add(60*time.Second))
+	if len(minutes) != 1 || len(minutes[0].Whole) != 2 || minutes[0].Whole[0].Second != 5 || minutes[0].Whole[1].Second != 40 {
+		t.Fatalf("reported %+v", minutes)
 	}
 }
 
@@ -128,7 +144,8 @@ func TestAVMIsReadByOneReaderUntilItIsLeft(t *testing.T) {
 		}
 		long := strings.Repeat("n", 200)
 		many := strings.Repeat(`{"name":"`+long+`","cpu_cores":1,"memory_mb":1},`, 30)
-		printed := "not JSON\n{}\n" + `{"cores":8,"memory_mb":6144,"whole":{"second":999,"cpu_cores":2}}` + "\n" +
+		problem := `{"problem":"powermetrics ended, and is started again each 1m0s:\n  not permitted"}` + "\n"
+		printed := "not JSON\n{}\n" + problem + problem + `{"cores":8,"memory_mb":6144,"whole":{"second":999,"cpu_cores":2}}` + "\n" +
 			`{"cores":8,"memory_mb":6144,"processes":{"second":0,"other_most":[` + strings.TrimSuffix(many, ",") + `]}}` + "\n"
 		_ = read(strings.NewReader(printed))
 		<-ctx.Done()
@@ -144,7 +161,8 @@ func TestAVMIsReadByOneReaderUntilItIsLeft(t *testing.T) {
 	})
 	follower.Leave(jobVM)
 	follower.Leave(jobVM)
-	minutes, _ := reported(recorder, time.Now())
+	// The minute it was left in is said once it is over.
+	minutes, _ := reported(recorder, time.Now().Add(time.Minute))
 	last := minutes[len(minutes)-1]
 	if minutes[0].VM != "symphony-job-greet" || minutes[0].Kind != "job" || last.Cores != 8 || len(last.Processes) != 1 || len(last.Processes[0].OtherMost) != maxNamed || len(last.Processes[0].OtherMost[0].Name) != maxName {
 		t.Fatalf("reported %+v", minutes)
@@ -154,6 +172,16 @@ func TestAVMIsReadByOneReaderUntilItIsLeft(t *testing.T) {
 	}
 	if len(commands) != 3 || commands[0] != "tart exec symphony-job-greet read-usage" || strings.Count(logged.String(), "the guest does not answer") != 1 {
 		t.Fatalf("started %q, logged %s", commands, logged.String())
+	}
+	// What the reader in the VM could not read is in the Mac's log, each once, on one line.
+	for _, problem := range []string{
+		"the reader in symphony-job-greet: powermetrics ended, and is started again each 1m0s: not permitted\n",
+		"the reader in symphony-job-greet: it printed a line that is no reading\n",
+		"the reader in symphony-job-greet: it printed a reading of nothing\n",
+	} {
+		if strings.Count(logged.String(), problem) != 1 {
+			t.Fatalf("logged %s, not once %q", logged.String(), problem)
+		}
 	}
 }
 
@@ -192,19 +220,38 @@ func TestTheReadersLinesAreReadings(t *testing.T) {
 	output, printed := io.Pipe()
 	ended := make(chan error, 1)
 	go func() { ended <- Print(ctx, printed, log.New(io.Discard, "", 0)) }()
-	line := make([]byte, 4096)
-	n, err := output.Read(line)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// What this machine can't read comes as a problem, among the readings.
+	lines := bufio.NewScanner(output)
 	var reading Reading
-	if err := json.Unmarshal(line[:n], &reading); err != nil || reading.Cores < 1 || reading.MemoryMB < 1 || reading.Whole == nil || reading.Whole.MemoryMB == nil {
-		t.Fatalf("printed %s: %v", line[:n], err)
+	for lines.Scan() {
+		reading = Reading{}
+		if err := json.Unmarshal(lines.Bytes(), &reading); err != nil {
+			t.Fatalf("printed %s: %v", lines.Bytes(), err)
+		}
+		if reading.Whole != nil {
+			break
+		}
+	}
+	if reading.Cores < 1 || reading.MemoryMB < 1 || reading.Whole == nil || reading.Whole.MemoryMB == nil {
+		t.Fatalf("printed %+v: %v", reading, lines.Err())
 	}
 	// Nobody reads it any more: it ends.
 	output.CloseWithError(io.ErrClosedPipe)
 	if err := <-ended; !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("ended with %v", err)
+	}
+}
+
+func TestWhatAReaderCouldNotReadIsPrintedAsAProblem(t *testing.T) {
+	var out bytes.Buffer
+	failures := problems{&printer{encoder: json.NewEncoder(&out), cancel: func() {}}}
+	for _, line := range []string{"top ended, and is started again each 1m0s: not found\n", "\n"} {
+		if n, err := failures.Write([]byte(line)); err != nil || n != len(line) {
+			t.Fatalf("wrote %d, %v", n, err)
+		}
+	}
+	if out.String() != `{"cores":0,"memory_mb":0,"problem":"top ended, and is started again each 1m0s: not found"}`+"\n" {
+		t.Fatalf("printed %s", out.String())
 	}
 }
 

@@ -18,8 +18,8 @@ import (
 // DiagnosticsCommand is the command of the agent's program that prints a VM's diagnostics as JSON.
 const DiagnosticsCommand = "read-diagnostics"
 
-// diagnosticReports is where macOS writes a report of a program that passed a limit of processor or disk writes (.diag).
-const diagnosticReports = "/Library/Logs/DiagnosticReports"
+// DiagnosticReports is where macOS writes a report of a program that passed a limit of processor or disk writes (.diag).
+var DiagnosticReports = "/Library/Logs/DiagnosticReports"
 
 // The most diagnostics of a VM that are read, the last first, and the most of each.
 const (
@@ -29,7 +29,7 @@ const (
 
 // PrintDiagnostics is DiagnosticsCommand: the reports written since the VM started, as those before are the image's.
 func PrintDiagnostics(out io.Writer) error {
-	return printDiagnostics(out, diagnosticReports, bootTime())
+	return printDiagnostics(out, DiagnosticReports, bootTime())
 }
 
 func printDiagnostics(out io.Writer, folder string, since time.Time) error {

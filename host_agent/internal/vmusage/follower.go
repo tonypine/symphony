@@ -19,25 +19,54 @@ import (
 // closed.
 const ReadCommand = "read-usage"
 
-// Print is ReadCommand: it writes each reading of the machine it runs on to out, and ends when one can't be written.
+// Print is ReadCommand: it writes each reading of the machine it runs on to out, and ends when one can't be written. What
+// it could not read is written to out too, as a Reading with a Problem, beside logger: the Mac that follows a VM reads only
+// out while the reader runs, and a reader that reads less than it should is else seen nowhere.
 func Print(ctx context.Context, out io.Writer, logger *log.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	encoder := json.NewEncoder(out)
-	var failure error
-	Reader{Log: logger}.Run(ctx, func(reading Reading) {
-		if err := encoder.Encode(reading); err != nil && failure == nil {
-			failure = err
-			cancel()
-		}
-	})
-	return failure
+	printed := &printer{encoder: json.NewEncoder(out), cancel: cancel}
+	said := log.New(io.MultiWriter(logger.Writer(), problems{printed}), logger.Prefix(), logger.Flags())
+	Reader{Log: said}.Run(ctx, printed.print)
+	printed.mu.Lock()
+	defer printed.mu.Unlock()
+	return printed.failure
 }
 
-// maxLine is the most of a line of a VM's reader that is read, and maxNamed the most processes one names.
+// printer writes a reader's lines one at a time: its readings and its problems come from more than one goroutine.
+type printer struct {
+	mu      sync.Mutex
+	encoder *json.Encoder
+	cancel  context.CancelFunc
+	failure error
+}
+
+func (p *printer) print(reading Reading) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.encoder.Encode(reading); err != nil && p.failure == nil {
+		p.failure = err
+		p.cancel()
+	}
+}
+
+// problems prints each line logged to it as a Reading with a Problem.
+type problems struct{ printed *printer }
+
+func (p problems) Write(line []byte) (int, error) {
+	if problem := strings.TrimSpace(string(line)); problem != "" {
+		p.printed.print(Reading{Problem: problem})
+	}
+	return len(line), nil
+}
+
+// maxLine is the most of a line of a VM's reader that is read, and maxNamed the most processes one names. maxProblem is the
+// most of a problem that is logged, and maxProblems how many different ones of a VM are.
 const (
-	maxLine  = 64 << 10
-	maxNamed = 2 * othersNamed
+	maxLine     = 64 << 10
+	maxNamed    = 2 * othersNamed
+	maxProblem  = 300
+	maxProblems = 20
 )
 
 // Stream runs program with arguments until ctx ends, and gives its output to read.
@@ -59,6 +88,8 @@ type Follower struct {
 type following struct {
 	stop  context.CancelFunc
 	ended chan struct{}
+	// said are the problems of its reader that were logged, each once; under the follower's mu.
+	said map[string]bool
 }
 
 // NewFollower keeps what it reads in recorder.
@@ -136,7 +167,16 @@ func (f *Follower) take(vm VM, output io.Reader) error {
 	lines.Buffer(make([]byte, 4096), maxLine)
 	for lines.Scan() {
 		var reading Reading
-		if json.Unmarshal(lines.Bytes(), &reading) != nil || reading.Whole == nil && reading.Processes == nil {
+		if json.Unmarshal(lines.Bytes(), &reading) != nil {
+			f.say(vm, "it printed a line that is no reading")
+			continue
+		}
+		if reading.Problem != "" {
+			f.say(vm, reading.Problem)
+			continue
+		}
+		if reading.Whole == nil && reading.Processes == nil {
+			f.say(vm, "it printed a reading of nothing")
 			continue
 		}
 		if processes := reading.Processes; processes != nil {
@@ -149,6 +189,25 @@ func (f *Follower) take(vm VM, output io.Reader) error {
 		f.Recorder.Take(vm, reading, time.Now())
 	}
 	return lines.Err()
+}
+
+// say logs a problem of vm's reader, once while the VM is followed: a job is an administrator in its VM, so what it says is
+// bounded, and only so many different ones are logged.
+func (f *Follower) say(vm VM, problem string) {
+	problem = strings.Join(strings.Fields(strings.ToValidUTF8(problem[:min(maxProblem, len(problem))], "")), " ")
+	f.mu.Lock()
+	one := f.followed[vm]
+	known := one == nil || one.said[problem] || len(one.said) >= maxProblems
+	if !known {
+		if one.said == nil {
+			one.said = map[string]bool{}
+		}
+		one.said[problem] = true
+	}
+	f.mu.Unlock()
+	if !known {
+		f.Log.Printf("vm usage: the reader in %s: %s", vm.Name, problem)
+	}
 }
 
 // Run is Stream on this Mac.

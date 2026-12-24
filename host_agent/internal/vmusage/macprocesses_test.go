@@ -84,17 +84,29 @@ const powermetricsPrinted = `<?xml version="1.0" encoding="UTF-8"?>
 
 func coalitionsRead(t *testing.T, printed string) [][]coalition {
 	t.Helper()
-	var samples [][]coalition
-	if err := readPowermetrics(strings.NewReader(printed), func(sample []coalition) { samples = append(samples, sample) }); err != nil {
-		t.Fatal(err)
-	}
+	samples, _ := coalitionsAndUnread(t, printed)
 	return samples
 }
 
+func coalitionsAndUnread(t *testing.T, printed string) ([][]coalition, []error) {
+	t.Helper()
+	var samples [][]coalition
+	var unread []error
+	err := readPowermetrics(strings.NewReader(printed), func(sample []coalition) { samples = append(samples, sample) }, func(err error) { unread = append(unread, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return samples, unread
+}
+
 func TestPowermetricsSamplesAreReadOneByOne(t *testing.T) {
-	samples := coalitionsRead(t, powermetricsPrinted+"\x00"+powermetricsPrinted+"\x00<plist><dict></dict></plist>\x00<plist><dict><key>cut")
+	samples, unread := coalitionsAndUnread(t, powermetricsPrinted+"\x00"+powermetricsPrinted+"\x00<plist><dict></dict></plist>\x00<plist><dict><key>cut")
 	if len(samples) != 2 || len(samples[1]) != 3 {
 		t.Fatalf("samples %+v", samples)
+	}
+	// The one that says no coalition is told, for the log; the one that is cut is no sample yet.
+	if len(unread) != 1 {
+		t.Fatalf("unread %v", unread)
 	}
 	if job := samples[1][0]; job.name != "com.symphony.job.rnr_1" || job.cores != 3 || len(job.byPID) != 1 || job.byPID[201] != 2 {
 		t.Fatalf("the job used %+v", job)

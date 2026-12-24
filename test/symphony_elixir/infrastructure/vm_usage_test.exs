@@ -128,10 +128,53 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
              }
     end
 
-    test "are dated by the agent's clock, or by how long ago they were when it is wrong" do
+    test "are dated by the agent's clock, or by how far it is behind Symphony's when it is wrong" do
       [read] = UsageMinute.read_report([minute(0)])
-      assert UsageMinute.began(read, DateTime.add(@nine, 95)) == @nine
-      assert UsageMinute.began(read, ~U[2026-12-24 15:31:10Z]) == ~U[2026-12-24 15:30:00Z]
+      # The minute is said 60 seconds after it began: a report 95 seconds after nine is 35 seconds apart.
+      assert UsageMinute.clock_offset([read], DateTime.add(@nine, 95), 0) == 0
+      assert UsageMinute.clock_offset([], @nine, 180) == 180
+      assert UsageMinute.clock_offset([read], ~U[2026-12-24 15:31:10Z], 0) == 23_400
+      assert UsageMinute.began(read, 23_400) == ~U[2026-12-24 15:30:00Z]
+      # A clock two and a half minutes behind is not rounded one way in a report and the other way in the next.
+      assert UsageMinute.clock_offset([read], DateTime.add(@nine, 60 + 151), 0) == 180
+      assert UsageMinute.clock_offset([read], DateTime.add(@nine, 60 + 149), 180) == 180
+      # Set right again, it is the agent's own.
+      assert UsageMinute.clock_offset([read], DateTime.add(@nine, 62), 180) == 0
+    end
+
+    test "of a host whose clock is wrong are dated by one offset, kept on the host", %{vm: vm} do
+      for {at, behind} <- [{0, 151}, {1, 149}] do
+        host = Store.read(fn -> Store.get(Host, vm.id) end)
+        came = DateTime.add(after_nine(at + 1), behind)
+        :ok = VmUsage.after_report(host, UsageMinute.read_report([minute(at)]), [], came)
+      end
+
+      assert %{usage_clock_offset: 180} = Store.read(fn -> Store.get(Host, vm.id) end)
+
+      assert [%{"at" => "2026-12-24T09:03:00Z"}, %{"at" => "2026-12-24T09:04:00Z"}] =
+               page!(vm, nil, 1, after_nine(6)).points
+    end
+
+    test "hold no figure a guest made up, and come oldest first", %{vm: vm} do
+      wild = update_in(minute(0)["whole"], fn whole -> Enum.map(whole, &Map.put(&1, "cpu_cores", 1.0e308)) end)
+      [read] = UsageMinute.read_report([wild])
+      refute Enum.any?(read["whole"], &Map.has_key?(&1, "cpu_cores"))
+      assert UsageMinute.read_report([Map.put(minute(0), "seconds_ago", 10 ** 30)]) == []
+      assert UsageMinute.read_report([Map.put(minute(0), "cores", 5000)]) == []
+      :ok = VmUsage.after_report(vm, [read], [], after_nine(1))
+      assert [_line] = page!(vm, nil, 1, after_nine(1)).points
+
+      [january, february] = for at <- ~w(2027-01-31T23:59:00Z 2027-02-01T00:00:00Z), do: Map.put(minute(0), "minute", at)
+
+      assert [%{"minute" => ~U[2027-01-31 23:59:00Z]}, %{"minute" => ~U[2027-02-01 00:00:00Z]}] =
+               UsageMinute.read_report([february, january])
+    end
+
+    test "that can't be kept are logged, and the report is taken" do
+      gone = %{id: "hst_gone", kind: "host"}
+      late = UsageMinute.read_report([minute(0)])
+      log = capture_log(fn -> assert VmUsage.after_report(gone, late, [], after_nine(30)) == :ok end)
+      assert log =~ "vm_usage.not_kept host_id=hst_gone what=minutes count=1 reason="
     end
 
     test "make a line each: the average and the highest, whose use it was, and the others by name" do
@@ -213,6 +256,14 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
       log = capture_log(fn -> told!(vm, [0]) end)
       assert log =~ "vm_usage.not_kept host_id=#{vm.id} vm=itself what=readings reason="
       assert [_line] = page!(vm, nil, 1, after_nine(1)).points
+    end
+
+    test "an old file that can't be removed is logged", %{vm: vm} do
+      told!(vm, [0])
+      in_the_way = Path.join([page!(vm, nil, 1, after_nine(1)).readings_folder, "2026-12-01.jsonl.gz", "kept"])
+      File.mkdir_p!(in_the_way)
+      assert capture_log(fn -> told!(vm, [1440]) end) =~ "vm_usage.old_file_not_removed path="
+      assert File.exists?(in_the_way)
     end
 
     test "of a Mac holds its own and each of its VMs'", %{mac: mac} do
@@ -303,9 +354,9 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
     end
 
     test "comes of a full processor, of swapping and of a VM that works for no one", %{vm: vm} do
-      told!(vm, 0..8, %{cpu: 3.9, work: 3.5, swapped: 2})
+      told!(vm, 0..8, %{cpu: 3.9, work: 3.5, swapped: 20})
       assert warnings(vm) == ["swapping"]
-      told!(vm, [9], %{cpu: 3.9, work: 3.5, swapped: 2})
+      told!(vm, [9], %{cpu: 3.9, work: 3.5, swapped: 20})
       assert warnings(vm) == ["swapping", "cpu_full"]
       # The site it serves is work; with neither it nor a run, what the VM uses is for no one.
       told!(vm, 10..14, %{cpu: 1.2})
@@ -321,12 +372,36 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
       assert Enum.sort(UsageWarning.names()) ==
                Enum.sort(Enum.uniq(for %{payload: payload} <- events(), do: payload.warning) ++ ["other_busy"])
 
-      # A machine that says nothing of its processes has none to name.
+      # Processes that were read with none to name: the warning names none.
       told!(vm, [90])
-      told!(vm, 100..104, %{"processes" => [], cpu: 2})
+      idle = %{"cpu_cores" => 0, "memory_mb" => 0}
+      unnamed = %{"second" => 5, "work" => idle, "serving" => idle, "other" => %{"cpu_cores" => 2, "memory_mb" => 60}}
+      told!(vm, 100..104, %{"processes" => [unnamed], cpu: 2})
 
       assert %{sentence: "2.0 cores used with no work running", process: nil} =
-               vm.id |> VmUsage.warnings() |> List.last()
+               vm.id |> VmUsage.warnings() |> Enum.filter(&(&1.warning == "busy_without_work")) |> List.last()
+    end
+
+    test "of use with no work needs the processes read: a site that serves is work no id says", %{vm: vm} do
+      told!(vm, 0..4, %{"processes" => [], cpu: 2})
+      assert warnings(vm) == []
+      # A few pages a system writes to its swap by itself are no swapping.
+      refute UsageMinute.swapping?(%{"swapped_out_mb" => 15})
+      assert UsageMinute.swapping?(%{"swapped_out_mb" => 16})
+    end
+
+    test "ends when its host is silent, and goes with a host that is deleted", %{vm: vm} do
+      {:ok, _host} =
+        Store.write(fn -> with {:ok, host} <- Store.update(Host, vm.id, %{last_reported_at: DateTime.to_iso8601(@nine)}, @nine), do: {:ok, host, []} end) |> then(fn {:ok, host, []} -> {:ok, host} end)
+
+      told!(vm, 0..4, %{cpu: 1.2})
+      assert warnings(vm) == ["busy_without_work"]
+      :ok = Infrastructure.record_silent_hosts(after_nine(600))
+      assert warnings(vm) == []
+      assert [%{payload: %{until: "2026-12-24T09:05:00Z"}}] = Enum.filter(events(), & &1.payload[:until])
+      assert [_ended] = Store.read(fn -> Store.all(UsageWarning) end)
+      {:ok, :ok, []} = Store.write(fn -> {:ok, VmUsage.host_deleted(vm.id), []} end)
+      assert Store.read(fn -> Store.all(UsageWarning) end) == []
     end
 
     test "is of no physical machine: a person works on it", %{mac: mac} do
@@ -383,7 +458,7 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
     test "is said once enough work was seen, by the highest of the size it has now", %{mac: mac} do
       job = Map.merge(@job_vm, %{work_ids: ["rnr_1"], cpu: 1.5, memory: 3000})
       # Before it was given what it has now, it swapped: that says nothing of the size it has.
-      worked!(mac, 0..5, Map.merge(job, %{"memory_mb" => 4096, swapped: 9}))
+      worked!(mac, 0..5, Map.merge(job, %{"memory_mb" => 4096, swapped: 90}))
       worked!(mac, 6..9, job)
       assert page!(mac, "symphony-job-web", 1, after_nine(600)).advice == nil
 
@@ -403,10 +478,16 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
 
       assert advice.highest.memory_mb["value"] == 3000
 
-      worked!(mac, 11..12, Map.merge(job, %{cpu: 4, swapped: 2}))
+      # Swapped in five minutes of 305 with work: too few to say it needs more.
+      told!(mac, 660..664, Map.merge(job, %{swapped: 20}))
+
+      assert %{minutes_swapped: 5, suggested_memory_mb: 4096} =
+               page!(mac, "symphony-job-web", 1, after_nine(666)).advice
+
+      worked!(mac, 12..13, Map.merge(job, %{cpu: 4, swapped: 20}))
 
       assert %{suggested_cores: 6, suggested_memory_mb: 12_288} =
-               page!(mac, "symphony-job-web", 1, after_nine(780)).advice
+               page!(mac, "symphony-job-web", 1, after_nine(840)).advice
     end
 
     test "is what it has when nothing was read of it", %{vm: vm} do

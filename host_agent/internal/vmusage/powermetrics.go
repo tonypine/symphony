@@ -25,8 +25,8 @@ type coalition struct {
 	byPID map[int]float64
 }
 
-// readPowermetrics calls taken with the coalitions of each sample powermetrics prints.
-func readPowermetrics(from io.Reader, taken func([]coalition)) error {
+// readPowermetrics calls taken with the coalitions of each sample powermetrics prints, and unread with why one did not read.
+func readPowermetrics(from io.Reader, taken func([]coalition), unread func(error)) error {
 	scanner := bufio.NewScanner(from)
 	scanner.Buffer(make([]byte, 1<<20), maxPowermetricsSample)
 	scanner.Split(func(data []byte, atEnd bool) (int, []byte, error) {
@@ -41,6 +41,8 @@ func readPowermetrics(from io.Reader, taken func([]coalition)) error {
 		// One that does not read (a program may name itself anything) is left out, and top's figures stand for it.
 		if coalitions, err := parseCoalitions(scanner.Bytes()); err == nil {
 			taken(coalitions)
+		} else {
+			unread(err)
 		}
 	}
 	return scanner.Err()

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
@@ -93,6 +94,9 @@ type Runners struct {
 	Changed func()
 	Log     *log.Logger
 
+	// atWork is what AtWork answers: the runners starting and awaited, kept by noteAtWork.
+	atWork atomic.Pointer[[]string]
+
 	mu sync.Mutex
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
 	// memory, and stopped those
@@ -165,6 +169,7 @@ func (r *Runners) Handle(ctx context.Context, command commands.Command) error {
 		return nil
 	}
 	set(&r.starting, asked.RunnerID, true)
+	r.noteAtWork()
 	starting, cancel := context.WithCancel(ctx)
 	set(&r.cancels, asked.RunnerID, cancel)
 	go r.start(starting, asked.RunnerID, asked.Repository)
@@ -198,6 +203,7 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 		r.mu.Lock()
 	}
 	delete(r.starting, id)
+	r.noteAtWork()
 	r.finished++
 	r.cancels[id]()
 	delete(r.cancels, id)
@@ -365,12 +371,20 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 
 // AtWork are the runners that start or run, as the last report found them, with those that started and ended since.
 func (r *Runners) AtWork() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if ids := r.atWork.Load(); ids != nil {
+		return slices.Clone(*ids)
+	}
+	return []string{}
+}
+
+// noteAtWork keeps the runners at work for AtWork, which is asked while a VM's use is read and so never waits for r.mu:
+// a readiness check holds it while a job VM goes, and the going VM waits for its reading to end. r.mu is held.
+func (r *Runners) noteAtWork() {
 	ids := map[string]bool{}
 	maps.Copy(ids, r.starting)
 	maps.Copy(ids, r.awaited)
-	return slices.Sorted(maps.Keys(ids))
+	sorted := slices.Sorted(maps.Keys(ids))
+	r.atWork.Store(&sorted)
 }
 
 // awaitEnd has runner id's end reported at once, as its place is the next job's; r.mu is held. Every report asks, so one an
@@ -380,10 +394,12 @@ func (r *Runners) awaitEnd(ctx context.Context, id string) {
 		return
 	}
 	set(&r.awaited, id, true)
+	r.noteAtWork()
 	go func() {
 		err := r.Machine.AwaitEnd(ctx, id)
 		r.mu.Lock()
 		delete(r.awaited, id)
+		r.noteAtWork()
 		r.mu.Unlock()
 		if err == nil {
 			r.changed()

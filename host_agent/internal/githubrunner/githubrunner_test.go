@@ -28,9 +28,16 @@ type fakeMachine struct {
 	ready, prepare, fails, list error
 	removes                     error
 	wait                        chan struct{}
+	// whileReady, when set, runs inside Ready: what a job VM that goes during the check does.
+	whileReady func()
 }
 
-func (m *fakeMachine) Ready(context.Context) error { return m.ready }
+func (m *fakeMachine) Ready(context.Context) error {
+	if m.whileReady != nil {
+		m.whileReady()
+	}
+	return m.ready
+}
 
 func (m *fakeMachine) Prepare(context.Context) error {
 	m.prepared++
@@ -124,6 +131,32 @@ func awaited(t *testing.T, runners *Runners) []manifest.GitHubRunner {
 	}
 	t.Fatal("still starting")
 	return nil
+}
+
+// A job VM that goes during the readiness check waits for the reading of its use to end, and that reading asks which
+// runners are at work: the answer must not wait for the check.
+func TestTheRunnersAtWorkAreAnsweredWhileAReadinessCheckGoesOn(t *testing.T) {
+	runners, machine := newRunners()
+	machine.wait = make(chan struct{})
+	defer close(machine.wait)
+	ctx := context.Background()
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+		t.Fatal(err)
+	}
+	var atWork []string
+	machine.whileReady = func() {
+		answered := make(chan []string)
+		go func() { answered <- runners.AtWork() }()
+		select {
+		case atWork = <-answered:
+		case <-time.After(5 * time.Second):
+			t.Error("the runners at work waited for the readiness check")
+		}
+	}
+	runners.Readiness(ctx)
+	if !slices.Equal(atWork, []string{"rnr_1"}) {
+		t.Fatalf("at work %v", atWork)
+	}
 }
 
 func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {

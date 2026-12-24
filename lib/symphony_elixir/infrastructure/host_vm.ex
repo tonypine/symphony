@@ -116,7 +116,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, EnvironmentMove, Host, HostContents}
   alias SymphonyElixir.Infrastructure.{HostVmRemoval, HostVmReplace, HostVmReports, HostVmSettings}
   alias SymphonyElixir.Infrastructure.{Move, OperatorSession, Secret}
-  alias SymphonyElixir.Infrastructure.{Store, TicketVmSettings, VmCheck, VmLimits, VmSetUp}
+  alias SymphonyElixir.Infrastructure.{Store, TicketVmSettings, VmCheck, VmLimits, VmSetUp, VmUsage}
   alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, SandboxRemoval, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -1139,6 +1139,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          true <- previous.provider_account_id == machine.provider_account_id and not reporting?(previous, now),
          true <- said? or same_hardware?(previous, machine),
          true <- mine == nil or new?(mine) do
+      if mine, do: :ok = VmUsage.host_deleted(mine.id)
       if mine, do: :ok = Store.delete(Host, mine.id)
       # One a person stopped stays stopped, and one they delete is deleted.
       recovery = if Map.get(host, :stopped_by) || being_deleted?(host), do: host.recovery
