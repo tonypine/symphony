@@ -67,7 +67,8 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   defp run(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    unfinished = for module <- [Deploys, EnvironmentMove, EnvironmentRemoval], %{id: id} <- module.unfinished(), do: advance(module, id)
+    modules = [Deploys, EnvironmentMove, EnvironmentRemoval]
+    unfinished = for module <- modules, %{id: id} <- module.unfinished(), do: advance(module, id)
     host_ids = AddressKeeper.host_ids()
     state = host_ids |> Enum.reject(&checked_within?(state, &1, state.silent_interval_ms)) |> Enum.reduce(state, &check(&2, &1))
 
