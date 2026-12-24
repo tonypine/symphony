@@ -599,9 +599,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   const signature = (look) => JSON.stringify(look.texts.map((each) => [each.text, Math.round(each.frame.x), Math.round(each.frame.y)]));
 
+  // The system sends a scroll to what the pointer is over, and the pointer of a desktop nobody
+  // has used since it started is over nothing: it is put on the point first.
+  async function scrollAt(point, deltaX, deltaY) {
+    await execute("macos: hover", { x: point.x, y: point.y });
+    await execute("macos: scroll", { x: point.x, y: point.y, deltaX, deltaY });
+  }
+
   async function scrollBy(where, area, x, y) {
-    const at = where.point ? where.point : center(area.frame);
-    await execute("macos: scroll", { x: at.x, y: at.y, deltaX: -x, deltaY: -y });
+    await scrollAt(where.point ? where.point : center(area.frame), -x, -y);
   }
 
   async function scrollDelta(where, x, y) {
@@ -769,7 +775,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const distance = center(frameOf(node)).y - center(frame).y;
       if (tries >= REVEAL_TRIES || distance === 0 || Date.now() >= deadline) throw new AdapterError("timeout", `${handle} did not show after ${tries} scrolls`);
       const step = Math.sign(distance) * Math.min(Math.abs(distance), frame.height * 0.8);
-      await execute("macos: scroll", { ...center(frame), deltaX: 0, deltaY: -step });
+      await scrollAt(center(frame), 0, -step);
     }
   }
 
