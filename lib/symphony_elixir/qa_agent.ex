@@ -355,28 +355,39 @@ defmodule SymphonyElixir.QaAgent do
   @windowed_playbooks ~w(macos_app web)
 
   # The rules a session judges every page by, at the target or in its step's setting.
-  @page_checks PromptTerms.build!(
-                 "lib/symphony_elixir/qa_agent.ex: the page checks",
-                 """
-                 - On every page the walkthrough visits, call `{{tool:ui_app_status}}`: a hang (a layout loop) or a
-                   crash at this size is a {{status:fail}} naming the page and the window size. To let a page
-                   settle first (a wide window can collapse seconds after it opens), call `{{tool:ui_wait_for}}`. Never
-                   sleep in your shell.
-                 - What the app holds is read from the app: the page shown, the selection and the focus with
-                   `{{tool:ui_read}}` and `{{tool:ui_look}}` (`app_report: true`), the names of elements with `{{tool:ui_find}}`, and sizes, gaps
-                   and alignments of elements with `{{tool:ui_measure}}`. A picture is for how a thing looks, and names what it
-                   shows: `target: "window"`, the app as a user sees it, or `target: "crop"` with its region for
-                   a detail. `target: "screen"` is only for what is outside the window (the menu bar, another
-                   app). Evidence is a picture of the window or a crop.
-                 """,
-                 PromptTerms.terms()
-               )
+  @page_checks Map.new(~w(macos_app android_app web), fn kind ->
+                 {kind,
+                  PromptTerms.build!(
+                    "lib/symphony_elixir/qa_agent.ex: the page checks",
+                    """
+                    - On every page the walkthrough visits, call `{{tool:ui_app_status}}`: a hang (a layout loop) or a
+                      crash at this size is a {{status:fail}} naming the page and the window size. To let a page
+                      settle first (a wide window can collapse seconds after it opens), call `{{tool:ui_wait_for}}`. Never
+                      sleep in your shell.
+                    - What the app holds is read from the app: the page shown, the selection and the focus with
+                      `{{tool:ui_read}}` and `{{tool:ui_look}}`, the names of elements with `{{tool:ui_find}}`, and sizes, gaps
+                      and alignments of elements with `{{tool:ui_measure}}`. A picture is for how a thing looks.
+                    {{for:macos_app}}
+                    - The app's own report of its page, its selection and its focus is in `{{tool:ui_look}}` with
+                      `app_report: true`.
+                    {{end}}
+                    {{for:macos_app web}}
+                    - A picture names what it shows: `target: "window"`, the app as a user sees it, or
+                      `target: "crop"` with its region for a detail. Evidence is one of the two.
+                    {{end}}
+                    {{for:macos_app}}
+                    - `target: "screen"` is only for what is outside the window (the menu bar, another app).
+                    {{end}}
+                    """,
+                    PromptTerms.playbook_terms(kind)
+                  )}
+               end)
 
   defp opening_section(job) do
     kinds = Enum.map(job.playbooks, &Map.get(&1, :kind))
 
     cond do
-      "macos_app" in kinds -> opening_rules(job) <> @page_checks
+      "macos_app" in kinds -> opening_rules(job) <> page_checks(job)
       Enum.any?(kinds, &(&1 in @windowed_playbooks)) -> opening_rules(job)
       true -> ""
     end
@@ -406,8 +417,11 @@ defmodule SymphonyElixir.QaAgent do
   # A session Symphony launched in its step's setting is told that setting's size alone (its app
   # line): it gets what the driver gives the app and the page checks, never the QA target's size.
   defp setting_qa_mode_section(job) do
-    "\n" <> ([QaModeContract.section(job.playbooks), @page_checks] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n"))
+    "\n" <> ([QaModeContract.section(job.playbooks), page_checks(job)] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n"))
   end
+
+  # The checks of the playbook whose app the pass drives, in its platform's tools.
+  defp page_checks(job), do: Enum.find_value(job.playbooks, &Map.get(@page_checks, Map.get(&1, :kind)))
 
   # A change with nothing to judge on screen (TP-1119): the agent may answer `pass` with
   # `scope: none` once it built, launched and checked the app, and owes no target resize. When

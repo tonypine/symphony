@@ -444,9 +444,9 @@ public enum PhaseDefaults {
         "symphony:qa_pre_checks", "symphony:qa_build", "symphony:qa_places", "symphony:qa_launch", "symphony:qa_gallery", "symphony:qa_quit", "symphony:qa_attach",
     ]
 
-    /// The playbooks whose default is a step list (`@stepped_by_default`): `web` and `android_app` stay one agent session
-    /// until a real pass of each has been walked in steps.
-    public static let steppedByDefault: Set<QAPlaybookKind> = [.macosApp]
+    /// The playbooks whose default is a step list (`@stepped_by_default`): `android_app` stays one agent session until a
+    /// real pass of it has been walked in steps.
+    public static let steppedByDefault: Set<QAPlaybookKind> = [.macosApp, .web]
 
     /// A QA playbook's default list, as `Config.Schema.Phases.default_qa_steps/1` gives it: none for one whose pass is
     /// one agent session. Its orchestrated steps leave the prompt to Symphony (`priv/qa_steps/app/<id>.md`).

@@ -2134,7 +2134,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     defp prepares(context), do: context.prepares |> File.read!() |> String.split("\n", trim: true)
 
     defp coding_state(context, product, options) do
-      tree = fn _workspace -> {:ok, Agent.get(context.tree, & &1)} end
+      tree = fn _workspace ->
+        case Agent.get(context.tree, & &1) do
+          :unread -> {:error, "git answered nothing"}
+          tree -> {:ok, tree}
+        end
+      end
+
       options = [head_tree: tree, app_options: [records_dir: context.records]] ++ options
       new_state(context, [product], %{"Web" => fixture(context)}, options)
     end
@@ -2172,6 +2178,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       Agent.update(context.tree, fn _tree -> "tree-3" end)
       {%{"state" => "running", "rebuilt" => _rebuilt}, true, state} = call!(state, "ui_start_app")
       assert length(prepares(context)) == 3
+
+      # A workspace git cannot read for once counts as changed, so what opens is never an old build.
+      Agent.update(context.tree, fn _tree -> :unread end)
+      {%{"rebuilt" => _rebuilt}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+      assert length(prepares(context)) == 4
 
       # A stop forgets the tree: the next start is a plain one.
       {_stopped, true, state} = call!(state, "ui_stop_app")

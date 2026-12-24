@@ -293,7 +293,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert by_id["plan"].answer["screens"] == "list"
       refute Map.has_key?(by_id["plan"].answer, "gallery")
       assert Phases.qa_steps(system.phases, "cli") == []
-      assert Phases.qa_steps(system.phases, "web") == steps
+      assert system.phases |> Phases.qa_steps("web") |> Enum.map(& &1.id) == Enum.map(steps, & &1.id)
       assert Phases.qa_steps(system.phases, "android_app") == []
       assert "symphony:qa_build" in Phases.qa_commands()
       assert "symphony:qa_gallery" in Phases.qa_commands()

@@ -758,7 +758,7 @@ final class PhaseSettingsTests: XCTestCase {
 
     // MARK: QA's playbook lists and stepped passes
 
-    func testTheMacOSAppPlaybooksDefaultListIsSymphonysAndTheOthersHaveNone() {
+    func testTheMacOSAppAndWebPlaybooksDefaultListIsSymphonysAndTheOthersHaveNone() {
         let steps = PhaseDefaults.qaSteps(for: .macosApp)
         XCTAssertEqual(
             steps.map(\.stepID),
@@ -793,7 +793,8 @@ final class PhaseSettingsTests: XCTestCase {
         XCTAssertEqual(PhaseValidation.check(steps).reason(for: steps[3]), "An orchestrated step needs a prompt.")
 
         XCTAssertEqual(QAPlaybookKind.builtIn.map(\.promptFolder), ["priv/qa_steps/app", "priv/qa_steps/cli", "priv/qa_steps/app", "priv/qa_steps/app"])
-        for playbook in [QAPlaybookKind.cli, .web, .androidApp, QAPlaybookKind("tv_app")] {
+        XCTAssertEqual(PhaseDefaults.qaSteps(for: .web), steps)
+        for playbook in [QAPlaybookKind.cli, .androidApp, QAPlaybookKind("tv_app")] {
             XCTAssertEqual(PhaseSteps.defaults(for: .qaPlaybook(playbook)), PhaseSteps(steps: [], isDefault: true))
         }
         XCTAssertEqual(PhaseSettings()[.qaPlaybook(.macosApp)], PhaseSteps(steps: steps, isDefault: true))

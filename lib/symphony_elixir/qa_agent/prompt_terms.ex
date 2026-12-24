@@ -15,6 +15,9 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
     built text: the harness of the run that reads the prompt spells them
     (`SymphonyElixir.ToolNames.fill_markers/2`), as a prompt names every tool.
 
+  A text one platform alone needs stands between a line `{{for:<playbook> <playbook>}}` and a line
+  `{{end}}`: it is kept in the prompt of those playbooks and left out of the others'.
+
   A marker `build!/4` is told to keep (`keep:`) stays in the text, for the caller to fill at run
   time (the QA target's size, say). Any other marker is refused.
 
@@ -23,12 +26,15 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   - every `qa_*` and `ui_*` name must be a tool the runner serves, a tool Symphony serves itself
     (`qa_verdict`), or an answer a QA tool gives (`codes/0`); a name ending in `*` (`ui_*`) must
     start at least one of them;
+  - a prompt built for one playbook (`playbook_terms/1`) names no tool the platform's adapter
+    declares `unsupported` in its `capabilities.json`, and `{{tools}}` lists none: a website's QA is
+    never told to open the Mac's menu bar;
   - no window size (digits × digits) is written by hand: a size a prompt states comes from the QA
     target or the step's setting, which the text around the prompt renders. A quoted text (what the
     app shows, between double quotes) may hold one.
 
   `SymphonyElixir.QaAgent.StepPrompts` builds the step prompts with it,
-  `SymphonyElixir.QaAgent.Selection` the `macos_app` playbook, and `SymphonyElixir.QaAgent`,
+  `SymphonyElixir.QaAgent.Selection` the playbooks that drive an app, and `SymphonyElixir.QaAgent`,
   `SymphonyElixir.QaAgent.Steps` and `SymphonyElixir.QaModeContract` every text they add around
   them that names a QA tool or a step status (the verdict rules, QA's jobs, the device rule, the
   follow-up for a missing verdict, the QA mode the runner gives the app), all at compile time, so a
@@ -36,8 +42,21 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   """
 
   alias SymphonyElixir.QaAgent.{Steps, Verdict}
+  alias SymphonyElixir.RemoteRuns.QaProducts
   alias SymphonyElixir.Runner.UiTools
   alias SymphonyElixir.ToolNames
+  alias SymphonyElixir.UiDriver.Registry
+
+  # The platform each playbook that drives an app drives it on.
+  @playbook_platforms %{"macos_app" => "macos", "android_app" => "android", "web" => "web"}
+
+  # How a prompt asks for a variant of a tool that an adapter may lack.
+  @variant_words %{
+    "ui_look.app_report" => "app_report: true",
+    "ui_look.crop" => ~s(target: "crop"),
+    "ui_look.screen" => ~s(target: "screen"),
+    "ui_scroll.edge" => ~s(to: "bottom")
+  }
 
   # The answers a `ui_*` tool gives besides its result, which the prompts name for what a session
   # does when it sees one: a tool the product's adapter cannot run, and a host that lacks what the
@@ -48,6 +67,7 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   @tool_marker ~r/\{\{(?:tool|tool_family):[a-z0-9_]+\}\}/
   @qa_name ~r/\bqa_[a-z0-9_]*\*?/
   @quoted ~r/"[^"]*"/
+  @platform_block ~r/^\{\{for:([a-z_ ]+)\}\}\n(.*?)^\{\{end\}\}\n/ms
   @size ~r/\d+\s*×\s*\d+/u
 
   @type terms :: %{
@@ -55,7 +75,9 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
           required(:statuses) => [String.t()],
           required(:symphony_tools) => [String.t()],
           required(:codes) => [String.t()],
-          optional(:tool_prefix) => String.t()
+          optional(:tool_prefix) => String.t(),
+          optional(:playbook) => String.t(),
+          optional(:not_offered) => [String.t()]
         }
 
   @doc """
@@ -74,6 +96,17 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
     |> Map.put(:tool_prefix, Keyword.get(overrides, :tool_prefix, "ui_"))
   end
 
+  @doc """
+  The terms of the prompts of playbook `kind`: the built-in ones, with the tools its platform's
+  adapter does not offer (`not_offered`), which none of its prompts may name.
+  """
+  @spec playbook_terms(String.t()) :: terms()
+  def playbook_terms(kind) do
+    {:ok, %{name: adapter}} = @playbook_platforms |> Map.fetch!(kind) |> Registry.default_for()
+    not_offered = for %{tool: tool, status: :unsupported} <- QaProducts.gaps(adapter), do: tool
+    Map.merge(terms(), %{playbook: kind, not_offered: not_offered})
+  end
+
   @doc "The answers a `ui_*` tool gives besides its result, which a prompt may name."
   @spec codes() :: [String.t()]
   def codes, do: @codes
@@ -88,7 +121,9 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
     keep = Keyword.get(opts, :keep, [])
 
     source
+    |> keep_platform_blocks(name, terms)
     |> fill(name, terms, keep)
+    |> check_offered!(name, terms)
     |> check_names!(name, terms)
     |> check_sizes!(name)
   end
@@ -97,12 +132,47 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   @spec status_list([String.t()]) :: String.t()
   def status_list(statuses), do: or_list(statuses)
 
+  defp keep_platform_blocks(source, name, terms) do
+    kept =
+      Regex.replace(@platform_block, source, fn _whole, kinds, text ->
+        if terms[:playbook] in app_playbooks!(kinds, name), do: text, else: ""
+      end)
+
+    if kept =~ "{{for:", do: raise(ArgumentError, "#{name} opens a {{for:…}} text with no {{end}} line of its own"), else: kept
+  end
+
+  defp app_playbooks!(kinds, name) do
+    kinds = String.split(kinds)
+
+    case Enum.reject(kinds, &Map.has_key?(@playbook_platforms, &1)) do
+      [] -> kinds
+      [unknown | _] -> raise ArgumentError, "#{name} has a text for `#{unknown}`, which is not a playbook that drives an app"
+    end
+  end
+
+  defp check_offered!(text, name, terms) do
+    case Enum.find(Map.get(terms, :not_offered, []), &names_tool?(text, &1)) do
+      nil ->
+        text
+
+      tool ->
+        raise ArgumentError,
+              "#{name} names `#{tool}` to the `#{terms.playbook}` playbook, whose adapter does not offer it: keep that text for the playbooks that have it, between {{for:…}} and {{end}}"
+    end
+  end
+
+  defp names_tool?(text, tool) do
+    if String.contains?(tool, "."),
+      do: Map.has_key?(@variant_words, tool) and text =~ Map.fetch!(@variant_words, tool),
+      else: text =~ ToolNames.marker(tool)
+  end
+
   defp fill(source, name, terms, keep) do
     Regex.replace(@marker, source, fn whole, marker, word -> marker(marker, word, whole, name, terms, keep) end)
   end
 
   defp marker("statuses", "", _whole, _name, terms, _keep), do: or_list(terms.statuses)
-  defp marker("tools", "", _whole, _name, terms, _keep), do: Enum.map_join(terms.tools, ", ", &"`#{tool_marker(&1)}`")
+  defp marker("tools", "", _whole, _name, terms, _keep), do: Enum.map_join(terms.tools -- Map.get(terms, :not_offered, []), ", ", &"`#{tool_marker(&1)}`")
 
   # A tool, or a family of them, stays a marker: the run's harness spells it when the prompt is
   # given to its agent (`SymphonyElixir.ToolNames.fill_markers/2`).

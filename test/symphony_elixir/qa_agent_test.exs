@@ -752,10 +752,10 @@ defmodule SymphonyElixir.QaAgentTest do
       assert checked =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `{{tool:ui_wait_for}}`. Never sleep in your shell."
       refute checked =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert checked =~ "the page shown, the selection and the focus with `{{tool:ui_read}}` and `{{tool:ui_look}}` (`app_report: true`)"
+      assert checked =~ "the page shown, the selection and the focus with `{{tool:ui_read}}` and `{{tool:ui_look}}`"
       # A picture says what it shows, and evidence is of the window or a crop.
       assert checked =~ "`target: \"window\"`, the app as a user sees it, or `target: \"crop\"` with its region for a detail"
-      assert checked =~ "Evidence is a picture of the window or a crop."
+      assert checked =~ "Evidence is one of the two."
       assert checked =~ "sizes, gaps and alignments of elements with `{{tool:ui_measure}}`"
 
       unchecked = prompt.(%{playbooks: [macos_app]})

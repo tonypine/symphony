@@ -2,7 +2,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   @moduledoc """
   Symphony's own prompts for the agent steps of a stepped QA pass (`SymphonyElixir.QaAgent.Steps`),
   one file per step id: `priv/qa_steps/app/<step id>.md` for every playbook that drives an app
-  (`app_kinds/0`), whatever its platform, and `priv/qa_steps/cli/` for the command line. A QA
+  (`app_kinds/0`), with what one platform alone needs marked in it, and `priv/qa_steps/cli/` for the command line. A QA
   playbook's step list in `symphony.yml` (`phases.qa.playbooks.<kind>.steps`) takes the file of an
   orchestrated step that names no `prompt` of its own, and the playbook's default list
   (`SymphonyElixir.Config.Schema.Phases.default_qa_steps/1`) takes all of them.
@@ -16,7 +16,8 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   step statuses come from `SymphonyElixir.QaAgent.Steps.statuses/0` and the QA tools they list from
   the runner's `SymphonyElixir.Runner.UiTools`, and none writes a window size: the QA target and each step's
   setting are stated by the text Symphony adds around them (`SymphonyElixir.QaAgent.prompt_parts/3`
-  and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the runner does not serve, a
+  and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the runner does not serve or
+  the playbook's platform does not offer, a
   status outside the list or a size by hand does not compile.
   """
 
@@ -30,22 +31,21 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
     @external_resource file
   end
 
-  # The folders whose prompts are built from the terms' definitions, with the runner's `ui_*` tools.
-  @built_terms %{"app" => PromptTerms.terms()}
   # The playbooks that drive an app: one step list and one set of prompts for all of them.
   @app_kinds ~w(macos_app web android_app)
 
-  @prompts (for file <- @files, into: %{} do
+  @prompts (for file <- @files do
               folder = file |> Path.dirname() |> Path.basename()
+              id = Path.basename(file, ".md")
               text = File.read!(file)
               name = Path.relative_to(file, Path.dirname(Path.dirname(@source_root)))
+              build = &PromptTerms.build!(name, text, PromptTerms.playbook_terms(&1), keep: [QaEvidence.marker_name()])
 
-              {{folder, Path.basename(file, ".md")},
-               case Map.fetch(@built_terms, folder) do
-                 {:ok, terms} -> PromptTerms.build!(name, text, terms, keep: [QaEvidence.marker_name()])
-                 :error -> text
-               end}
+              # The app's prompts are built once for each playbook that drives one: each names its own
+              # platform's tools alone.
+              if folder == "app", do: Map.new(@app_kinds, &{{&1, id}, build.(&1)}), else: %{{folder, id} => text}
             end)
+           |> Enum.reduce(&Map.merge/2)
 
   # The plan's share of the `macos_app` playbook: from the element names ("QA names", which a Swift
   # test holds to the app's scheme) or, in a playbook without them, its servers and stand-ins,
@@ -59,7 +59,6 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
 
   @doc "Symphony's prompt for step `id` of playbook `kind`'s list, or nil when it has none."
   @spec prompt(String.t(), String.t()) :: String.t() | nil
-  def prompt(kind, id) when kind in @app_kinds and is_binary(id), do: Map.get(@prompts, {"app", id})
   def prompt(kind, id) when is_binary(kind) and is_binary(id), do: Map.get(@prompts, {kind, id})
 
   @doc "The playbook kinds that drive an app, whose passes walk one shared step list."

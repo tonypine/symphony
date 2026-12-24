@@ -80,7 +80,7 @@ Verdicts for this playbook:
   is a failing step, even when the tree shows every element: in `details` and `findings` name what
   differs from which screen of the design, with the picture that shows it.
 - The app crashing or leaving the foreground during the walkthrough is a failing step; quote what
-  `{{tool:ui_app_status}}` and `{{tool:ui_logs}}` returned.
+  `{{tool:ui_app_status}}` returned.
 - When a tool answers `environment_fault`, stop this playbook: mark each app step you could not
   check `blocked` with its message in `details`. Then continue with the steps of the other
   playbooks offered to you (such as `cli` or `web`) and report each of them as `pass` or `fail`.

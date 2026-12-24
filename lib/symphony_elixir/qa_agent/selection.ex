@@ -26,7 +26,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
 
   Built-in playbooks ship as `priv/qa_playbooks/<kind>.md`. `auto_review.playbooks`
   can turn a built-in off with `enabled: false` (a built-in has no `paths`: the map selects it), or add a new
-  kind with `paths` and `prompt`. The built-in `macos_app` playbook's text is built at compile
+  kind with `paths` and `prompt`. The text of each built-in playbook that drives an app is built at compile
   time by `SymphonyElixir.QaAgent.PromptTerms` (its statuses and QA tools from their one
   definition, no window size by hand); a repo's own `prompt` is used as it is.
 
@@ -71,13 +71,13 @@ defmodule SymphonyElixir.QaAgent.Selection do
   end
 
   # The built-ins whose text is built from the prompt terms' definitions.
-  @built_prompt_kinds ~w(macos_app)
+  @built_prompt_kinds ~w(macos_app android_app web)
 
   @built_in_prompts (for kind <- @built_in_kinds, into: %{} do
                        text = File.read!(Path.join(@source_root, kind <> ".md"))
 
                        if kind in @built_prompt_kinds,
-                         do: {kind, PromptTerms.build!("priv/qa_playbooks/#{kind}.md", text, PromptTerms.terms(), keep: [QaEvidence.marker_name()])},
+                         do: {kind, PromptTerms.build!("priv/qa_playbooks/#{kind}.md", text, PromptTerms.playbook_terms(kind), keep: [QaEvidence.marker_name()])},
                          else: {kind, text}
                      end)
 

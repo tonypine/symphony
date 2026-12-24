@@ -71,6 +71,40 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
     end
   end
 
+  describe "a playbook's prompts are its platform's" do
+    test "a text one platform needs is left out of the others', and an unclosed or unknown one is refused" do
+      source = "Look.\n{{for:macos_app}}\nOpen the menu bar.\n{{end}}\n{{for:macos_app web}}\nResize it.\n{{end}}\nJudge.\n"
+      assert build(source, Map.put(@terms, :playbook, "macos_app")) == "Look.\nOpen the menu bar.\nResize it.\nJudge.\n"
+      assert build(source, Map.put(@terms, :playbook, "web")) == "Look.\nResize it.\nJudge.\n"
+      assert build(source, Map.put(@terms, :playbook, "android_app")) == "Look.\nJudge.\n"
+
+      assert_raise ArgumentError, ~r/opens a \{\{for:…\}\} text with no \{\{end\}\} line/, fn -> build("{{for:web}}\nResize it.\n") end
+      assert_raise ArgumentError, ~r/has a text for `windows_app`/, fn -> build("{{for:windows_app}}\nResize it.\n{{end}}\n") end
+    end
+
+    test "a tool, or a way to call one, that the platform's adapter does not offer is refused, and not listed" do
+      web = PromptTerms.playbook_terms("web")
+      assert %{playbook: "web", not_offered: not_offered} = web
+      assert "ui_menu_bar" in not_offered
+
+      error = assert_raise ArgumentError, fn -> build("Open it with `{{tool:ui_menu_bar}}`.", web) end
+      assert error.message =~ "names `ui_menu_bar` to the `web` playbook, whose adapter does not offer it"
+      assert_raise ArgumentError, ~r/names `ui_look.screen` to the `web` playbook/, fn -> build(~s(Look with `target: "screen"`.), web) end
+      assert build(~s(Look with `target: "screen"`.), PromptTerms.playbook_terms("macos_app")) =~ "screen"
+
+      listed = build("{{tools}}", web)
+      assert listed =~ "ui_tabs"
+      refute listed =~ "ui_menu_bar"
+    end
+
+    test "a website's steps name its own tools: a dialog, a tab and the console, and nothing of a Mac's" do
+      walk = StepPrompts.prompt("web", "walk")
+      for named <- ~w(ui_dialog ui_tabs ui_logs), do: assert(walk =~ ToolNames.marker(named))
+      for id <- ~w(plan walk design_check review), of_a_mac <- ["AXPress", "status-bar", "raise another"], do: refute(StepPrompts.prompt("web", id) =~ of_a_mac)
+      assert StepPrompts.prompt("macos_app", "walk") =~ "AXPress"
+    end
+  end
+
   describe "a built prompt states the definitions" do
     test "the status list and the tool list come from the definitions: changing one changes the prompt" do
       source = "You have {{tools}}. Answer {{statuses}}; a harness fault is {{status:fail}}."
@@ -88,8 +122,8 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
       assert codes == PromptTerms.codes()
     end
 
-    test "the macOS step prompts and playbook are built: every tool the runner serves is listed, and no marker but the evidence folder's and the tools' is left" do
-      listed = Enum.map_join(UiTools.tool_names(), ", ", &"`{{tool:#{&1}}}`")
+    test "the macOS step prompts and playbook are built: every tool the runner serves a Mac app is listed, and no marker but the evidence folder's and the tools' is left" do
+      listed = Enum.map_join(UiTools.tool_names() -- PromptTerms.playbook_terms("macos_app").not_offered, ", ", &"`{{tool:#{&1}}}`")
       playbook = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}) |> Enum.find(&(&1.kind == "macos_app"))
 
       for {name, text} <- [{"walk", StepPrompts.prompt("macos_app", "walk")}, {"design_check", StepPrompts.prompt("macos_app", "design_check")}, {"playbook", playbook.prompt}] do

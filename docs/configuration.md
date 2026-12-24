@@ -4185,18 +4185,20 @@ The mechanical rules are the pass's as before: each turn's timeout (`auto_review
 `execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 
-The default `macos_app` list, used when
-`stepped` is on and the file doesn't set `phases.qa.playbooks.macos_app` (its prompts are
+`macos_app` and `web` walk the default list below when
+`stepped` is on and the file doesn't set `phases.qa.playbooks.<kind>` (its prompts are
 `priv/qa_steps/app/*.md`, each with only the playbook rules its step needs; the plan alone reads the
-playbook's screen rules). `web` and `android_app` have no default list yet: no real pass of either has
-been walked in steps, so theirs stays one agent session, which opens the app's places with the same
-`ui_open` and `ui_places`. The list below works for them as it is: give it under
-`phases.qa.playbooks.web.steps` (or `android_app`) to walk their passes in steps. Once a real pass of each
-is proved, the kind joins `@stepped_by_default` (`SymphonyElixir.Config.Schema.Phases`), and the Mac app's
+playbook's screen rules). Each playbook's prompts are its platform's: what one platform alone needs
+stands in the file between `{{for:<playbook>}}` and `{{end}}`, and a prompt that names a tool the
+platform's adapter does not offer does not compile. `android_app` has no default list yet: no real
+pass of it has been walked in steps, so it stays one agent session, which opens the app's places with
+the same `ui_open` and `ui_places`. The list works for it as it is: give it under
+`phases.qa.playbooks.android_app.steps` to walk its passes in steps. Once a real pass is proved, the
+kind joins `@stepped_by_default` (`SymphonyElixir.Config.Schema.Phases`), and the Mac app's
 `PhaseDefaults.steppedByDefault` with it. An app with no catalog of components skips the Gallery step. Each step
 that names a place is put there by code before its session, on every platform alike. The design check
 judges the QA target's appearance, and light and dark for `web` and `android_app`, as their playbooks ask. Those prompts and
-the built-in `macos_app` playbook are built when Symphony compiles: their step statuses and the QA
+the built-in playbooks that drive an app are built when Symphony compiles: their step statuses and the QA
 tools they list come from one definition each, and a prompt that names a QA tool the driver does not
 serve, a status outside the list or a window size by hand does not compile. The window size a session
 is told comes from the QA target or its step's setting:
