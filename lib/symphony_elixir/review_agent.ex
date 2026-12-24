@@ -959,7 +959,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   defp items_rule(_open_ids, harness) do
     """
-    Start by calling `#{ToolNames.call_name(harness, "ticket_items")}`: it gives the points recorded for this review. Answer each with `#{ToolNames.call_name(harness, "ticket_record")}` `item.answered` before your verdict, which is refused while one is open.
+    Start by calling `#{ToolNames.call_name(harness, "ticket_items")}`: it gives the points recorded for this review. Answer each with `#{ToolNames.call_name(harness, "ticket_record")}` `item.answered` before your verdict, which is refused while one is open. Never wait for the pull request's CI to answer one: say what the code shows and what CI shows now. Symphony reads CI itself, and merges only when it passes.
     """
   end
 

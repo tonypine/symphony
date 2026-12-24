@@ -59,6 +59,20 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
     assert Orchestrator.stop_for_conductor("MT-NONE") in [:unavailable, {:ok, %{stopped: false, issue_id: "MT-NONE"}}]
   end
 
+  test "a run a person's move of its ticket ended pauses nothing, so the ticket goes on in its new phase" do
+    issue = issue("stopped", "MT-STOP", "Todo")
+    tracked([issue])
+
+    state = running(orchestrator_state(), issue)
+    log = capture_log(fn -> send(self(), {:stopped, Orchestrator.handle_call({:stop_running, issue.id, by: :move}, {self(), make_ref()}, state)}) end)
+    assert_received {:stopped, {:reply, {:ok, %{stopped: true}}, state}}
+    assert log =~ "A person's move stopping running agent issue_id=stopped"
+
+    assert_receive {:tick, _token}
+    refute Pauses.paused?({:ticket, "default", "stopped"})
+    assert Orchestrator.should_dispatch_issue_for_test(issue, state)
+  end
+
   test "a stopped ticket still in Todo is paused on the Director's reason, skipped with its text, and the stop asks for a poll" do
     issue = issue("stopped", "MT-STOP", "Todo")
     tracked([issue])

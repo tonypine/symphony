@@ -16,7 +16,7 @@ defmodule SymphonyElixir.PrWatch do
 
   use Supervisor
 
-  alias SymphonyElixir.{CiFix, Config, IdlePark, LandingOrder, RunStore, TicketState}
+  alias SymphonyElixir.{CiFix, Config, IdlePark, LandingOrder, RunStore, TicketJourney, TicketState}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Repo, SilentWait}
 
@@ -199,14 +199,22 @@ defmodule SymphonyElixir.PrWatch do
   it: the next read says whether there is a conflict to fix. A fix pending on the head (decided, its
   run not ended) still starts its run. With no decision on it, a CI Fix run still starts. In every
   one of these phases a decision that waits for a slot (`waits_for_slot?/1`) holds the run back.
+  A review or QA run doesn't start either on a decision older than the plan the code is behind
+  (`SymphonyElixir.TicketJourney.outdated/1`): the watcher's next read sends the ticket to Rework (R9a).
   """
   @spec dispatch_reason(Issue.t(), map()) :: String.t() | nil
   def dispatch_reason(%Issue{} = issue, settings) do
     case gated_phase(issue.state, settings) do
       nil -> nil
-      phase -> gate(phase, watch(issue.id, repo_opts(issue)))
+      phase -> gate(phase, watch(issue.id, repo_opts(issue))) || outdated_gate(phase, issue)
     end
   end
+
+  defp outdated_gate(:review, %Issue{id: issue_id}) do
+    if TicketJourney.outdated(issue_id), do: "what is asked changed since the code was written; the PR watcher reads it first"
+  end
+
+  defp outdated_gate(_phase, _issue), do: nil
 
   defp gated_phase(state, settings) when is_binary(state) do
     cond do

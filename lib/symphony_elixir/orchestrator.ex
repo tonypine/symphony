@@ -1134,6 +1134,14 @@ defmodule SymphonyElixir.Orchestrator do
     state.poll_check_in_progress == true or already_due?
   end
 
+  defp stopper(:conductor), do: "The Conductor"
+  defp stopper(:move), do: "A person's move"
+  defp stopper(:person), do: "Operator"
+
+  defp stopped_error(:conductor), do: "The Conductor stopped the run."
+  defp stopped_error(:move), do: "You moved the ticket, so its run stopped."
+  defp stopped_error(:person), do: "You stopped the run."
+
   # Symphony's copy of a stopped ticket still reads the state it had until a poll reads Linear
   # again, so the stop pauses it (`SymphonyElixir.Pauses.stop/2`): the dispatcher skips it, and a
   # poll is asked for at once to confirm where it is. The pause is written here, so the next tick
@@ -4257,10 +4265,10 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A ticket held on its stored dependencies, or on the Conductor's turn on a blocker of it that ended.
+  # A ticket held on its stored dependencies, or on a turn of its Conductor that comes before its next run.
   defp blocker_gate(%Issue{} = issue, %State{} = state, terminal_states) do
     open_gate(depends_on_reason(issue, state.update_hold_cache), :depends_on) ||
-      open_gate(blocker_turn_reason(issue, state, terminal_states), :conductor_turn)
+      open_gate(blocker_turn_reason(issue, state, terminal_states) || owed_turn_reason(issue, state), :conductor_turn)
   end
 
   # A ticket owed the Conductor's turn on a blocker of it that ended (`Conductor.Tree.blocker_ended?/3`),
@@ -4269,6 +4277,13 @@ defmodule SymphonyElixir.Orchestrator do
   defp blocker_turn_reason(%Issue{id: issue_id} = issue, %State{tracker_tasks: tasks}, terminal_states) do
     in_flight? = Enum.any?(tasks, fn {_ref, context} -> context.kind == :tree_turn and context[:junction] == "sub_ticket_ended" and issue_id in context.issue_ids end)
     if in_flight? or ConductorTree.blocker_ended?(issue, terminal_states, []), do: "the Conductor reads the sub-ticket that ended before it runs again"
+  end
+
+  # A ticket whose Conductor reads a message, or is owed that turn, starts no run until the turn ended: what
+  # it reads may send the ticket elsewhere, and a run started beside it would work on what is about to change.
+  defp owed_turn_reason(%Issue{id: issue_id}, %State{} = state) do
+    if MapSet.member?(state.conductor_owed, issue_id) or tracker_task_in_flight?(state, :tree_turn, issue_id),
+      do: "the Conductor reads what was written to it before it runs again"
   end
 
   # A groomed ticket is also owed a turn for a person's message with no reply and for a new ask of
@@ -4297,7 +4312,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A turn on the ticket ended: one asked for meanwhile, or the next step of its Grooming, starts now;
   # one still owed waits for a poll. What the turn decided, or the ticket it held meanwhile
-  # (`blocker_turn_reason/3`), is dispatched at once.
+  # (`blocker_turn_reason/3`, `owed_turn_reason/2`), is dispatched at once.
   defp finish_tree_turn(%State{} = state, issue_id, result) do
     cond do
       MapSet.member?(state.conductor_owed, issue_id) -> tend_owed_turn(state, issue_id)
@@ -9670,7 +9685,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   @doc """
   Stops the ticket's live run, as an operator stop (the ticket is paused until a person unblocks it; one the
-  Conductor makes, `by: :conductor`, pauses nothing: `stop_for_conductor/1`),
+  Conductor makes, `by: :conductor`, pauses nothing: `stop_for_conductor/1`, nor does one of a person's move
+  of the ticket to another phase, `by: :move`),
   and answers `stopped: false` when no run works on it. With `free_slot: true` it is a person's Stop
   (`POST /api/v1/control/stop`): the ticket's slot is free in this call (`slot` in the answer), a
   ticket that holds a slot with no live run is stopped and paused the same way, a stopped
@@ -10128,23 +10144,22 @@ defmodule SymphonyElixir.Orchestrator do
       {issue_id, running_entry} ->
         session_id = running_entry_session_id(running_entry)
         repo_key = running_repo_key(state, running_entry)
-        conductor? = Keyword.get(opts, :by) == :conductor
-        who = if conductor?, do: "The Conductor", else: "Operator"
-        Logger.warning("#{who} stopping running agent issue_id=#{issue_id} issue_identifier=#{running_entry.identifier} session_id=#{session_id}")
+        by = Keyword.get(opts, :by, :person)
+        Logger.warning("#{stopper(by)} stopping running agent issue_id=#{issue_id} issue_identifier=#{running_entry.identifier} session_id=#{session_id}")
 
         # The ticket didn't end, so its workspace stays as it is, uncommitted changes included: the
         # next run continues in it (`SymphonyElixir.WorkspaceRemoval`).
         state =
           terminate_running_issue(state, issue_id,
             status: "stopped",
-            error: if(conductor?, do: "The Conductor stopped the run.", else: "You stopped the run."),
+            error: stopped_error(by),
             track_completed_run: true
           )
 
         state =
-          if conductor?,
-            do: request_cycle(state),
-            else: mark_operator_stop(state, issue_id, running_entry, repo_key)
+          if by == :person,
+            do: mark_operator_stop(state, issue_id, running_entry, repo_key),
+            else: request_cycle(state)
 
         {state, slot} =
           if free_slot?, do: free_stopped_slot(state, issue_id, running_entry.identifier), else: {state, %{}}

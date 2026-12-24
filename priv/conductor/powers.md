@@ -125,6 +125,9 @@ fetches its items with a tool and answers each with its evidence, and a Code Rev
 is refused while one of its items is open. A point for a review or QA goes here, never in
 `instructions`, which only the next coding run reads. The facts' `items` lists the ones already
 recorded and where each stands: never record one again.
+Never ask in one whether the pull request's CI ran, finished or passed, or for its run id or counts: the
+run would only wait for it. Symphony reads CI itself, and merges only when it passes. Ask what the
+code or the test does.
 
 Settling a question (`settle`). When the facts hold `open_questions` and something else has
 answered one of them since it was asked (a blocking ticket that ended Done fixed the fault QA

@@ -87,8 +87,8 @@ defmodule SymphonyElixir.DirectorMoves do
     "it looks stuck": its question is answered "Run it again"), and so does the wait on the
     Conductor reading a person's answer (`SymphonyElixir.Conductor.Message.reading_reason/1`);
     every other pause reason stays. A
-    move into `Backlog` or a closed phase stops a running turn as Stop does, without the stop's
-    pause. The refresh `finish/6` asks for starts a phase that dispatches at once. The ticket's
+    person's move stops a running turn as Stop does, without the stop's pause, as the turn works on
+    the phase the ticket left; the Conductor's does so into `Backlog` or a closed phase. The refresh `finish/6` asks for starts a phase that dispatches at once. The ticket's
     events get one `ticket.moved` with the note. A move to the phase the ticket is in answers
     `moved: false` and writes nothing; one to a phase the repo doesn't name, or of a ticket in no
     configured repository, is refused, and so is one into `Merging` or `Done` that the plan's open
@@ -1119,11 +1119,22 @@ defmodule SymphonyElixir.DirectorMoves do
     with :ok <- free_move_in_linear(issue, to_state) do
       release_loop(issue)
       if mover(opts) == @director, do: release_moved_stop(issue)
-      stopped? = stops_run?(to_state, settings) and stop_run(issue, opts)
+      stopped? = stop_moved_run(issue, to_state, settings, opts)
 
       TicketSignals.record_event(issue.repo_key, issue.id, "ticket.moved", %{from: issue.state, to: to_state, note: note, run_stopped: stopped?}, actor: mover(opts))
 
       finish(:move, issue, to_state, nil, opts, %{}, moved_by(opts))
+    end
+  end
+
+  # A person's move ends the run that works on the phase the ticket left; the Conductor's own move of a
+  # ticket ends one only into Backlog or a closed phase, as its turns stop a run themselves. A phase that
+  # dispatches starts its own run.
+  defp stop_moved_run(issue, to_state, settings, opts) do
+    cond do
+      stops_run?(to_state, settings) -> stop_run(issue, opts)
+      mover(opts) == @director -> match?({:ok, %{stopped: true}}, Orchestrator.stop_running(Keyword.get(opts, :orchestrator, Orchestrator), issue.id, by: :move))
+      true -> false
     end
   end
 

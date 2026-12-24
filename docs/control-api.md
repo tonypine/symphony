@@ -632,6 +632,9 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
   hangs under the newest, and each earlier one gets its own `conductor.update` ("Answered together
   with your later message, below.", `refs` the newest message). The turn reads every ask and the
   newest 20 messages with their replies.
+- No run of the ticket starts while a turn on its messages is owed or works: what the Conductor reads
+  may change the plan or send the ticket elsewhere. The ticket shows "Waiting on Symphony", and is
+  dispatched as the turn ends.
 - While no provider of `runs.conductor` can take a run (a paused provider, a usage limit), or
   Symphony or the repository is paused, the turn waits, still owed, and is not counted as failed.
 - On a ticket in Done or Canceled the Conductor may only reply, or have a new ticket created: in
