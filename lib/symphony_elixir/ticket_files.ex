@@ -24,8 +24,9 @@ defmodule SymphonyElixir.TicketFiles do
 
   A run on a host carries them in its spec (`to_spec/1`) and its runner puts them in a read-only folder
   beside the clone (`SymphonyElixir.Runner.TicketFiles`). Code Review, which runs on this Mac, has them
-  copied beside its workspace (`place/2`). `prompt_section/2` tells a run's agent which there are, where
-  and what each is for.
+  copied beside its workspace (`place/2`), as Grooming and the plan's reviewer have
+  (`SymphonyElixir.Conductor`). `prompt_section/2` tells a run's agent which there are, where and what
+  each is for.
   """
 
   require Logger

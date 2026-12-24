@@ -104,8 +104,8 @@ defmodule SymphonyElixir.Conductor do
   stops it as it stops any run. With `conductor.enabled` off, nothing here reads or writes anything.
 
   Grooming is the one turn that differs. It runs before a ticket's first run, in the ticket's
-  workspace with read-only tools (so it may read the code), for `conductor.grooming_timeout_ms`,
-  on its own prompt (`priv/conductor/grooming_prompt.md`) and facts (what was asked, recorded as
+  workspace with read-only tools (so it may read the code, and the files attached to the ticket),
+  for `conductor.grooming_timeout_ms`, on its own prompt (`priv/conductor/grooming_prompt.md`) and facts (what was asked, recorded as
   `ask.recorded` just before). Its answer holds the ticket's plan, which Symphony records as
   `plan.drafted`, or a question, which holds the ticket as any other. A fresh reviewer then traces
   the draft from end to end, Grooming drafts again while the trace leaves a major gap, and Symphony
@@ -187,6 +187,7 @@ defmodule SymphonyElixir.Conductor do
     RunStore,
     TicketChecks,
     TicketEvents,
+    TicketFiles,
     TicketItems,
     TicketPlan,
     TicketServices,
@@ -1809,8 +1810,14 @@ defmodule SymphonyElixir.Conductor do
     case Task.yield(task, plan.timeout_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, outcome} -> outcome
       {:exit, reason} -> {:error, {:crashed, reason}, 0}
-      nil -> {:error, :timeout, 0}
+      nil -> timed_out(plan, run_id)
     end
+  end
+
+  # A stopped turn never got to remove its own folder, which may hold the ticket's files.
+  defp timed_out(plan, run_id) do
+    File.rm_rf(scratch_folder(Config.settings_for_repo!(plan.repo_key), run_id))
+    {:error, :timeout, 0}
   end
 
   # What the answer of a turn is read for (`Answer.parse/2`). The Conductor has the same powers at
@@ -2599,15 +2606,17 @@ defmodule SymphonyElixir.Conductor do
   # and its repository; it carries no issue copy. A step of Grooming (`@reads_code`) runs
   # in the ticket's workspace when it has one, which is kept, with
   # Claude's own tools too, and is not held to one model turn, so it can read the code before it
-  # answers. The reviewer's reads the repository, its CI and its services with Symphony's tools, and not
-  # the ticket's record, which would tell it of the rounds before.
+  # answers. It finds the files attached to the ticket in the turn's own folder, and its prompt closes
+  # with where each one is (`TicketFiles.add_to_prompt/3`). The reviewer's reads the repository, its
+  # CI and its services with Symphony's tools, and not the ticket's record, which would tell it of the rounds before.
   defp harness_turn(plan, issue, run_id, prompt, agent_module) do
     settings = plan.repo_key |> Config.settings_for_repo!() |> Config.for_run(plan.run_profile)
     reads_code? = plan.junction in @reads_code
     max_turns = if reads_code?, do: settings.execution.max_turns, else: 1
     settings = %{settings | execution: %{settings.execution | turn_timeout_ms: plan.timeout_ms, max_turns: max_turns}}
     agent_module = agent_module || Launcher.module!(settings.execution.harness)
-    scratch = Path.join([Path.expand(settings.workspace.root), ".conductor", run_id])
+    scratch = scratch_folder(settings, run_id)
+    prompt = if reads_code?, do: TicketFiles.add_to_prompt(prompt, plan.issue_id, scratch), else: prompt
     folder = Map.get(plan, :workspace, scratch)
     File.mkdir_p!(folder)
     owner = self()
@@ -2630,6 +2639,9 @@ defmodule SymphonyElixir.Conductor do
       File.rm_rf(scratch)
     end
   end
+
+  # The folder of the turn `run_id` alone, removed when it ends.
+  defp scratch_folder(settings, run_id), do: Path.join([Path.expand(settings.workspace.root), ".conductor", run_id])
 
   defp session_turn(agent_module, session, prompt, issue, turn_opts) do
     result = agent_module.run_turn(session, PromptBuilder.for_harness(agent_module, prompt), issue, turn_opts)

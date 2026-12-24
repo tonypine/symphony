@@ -570,7 +570,9 @@ that is working keeps the files it started with.
 A run on a host finds them in a read-only folder beside its clone, `ticket-files-<issue id>`, each attachment
 a folder of its name, and its prompt lists them; a file that cannot be put there fails the run's setup (the
 step "Fetch the attached files"). A sub-ticket's runs have those of every ticket it is a part of too, its own
-in place of one of the same name. Code Review and a landing run, which work on the Mac, have copies in their run's temp folder. QA judges screens by them.
+in place of one of the same name. Code Review and a landing run, which work on the Mac, have copies in their run's temp folder. So do
+the Grooming turn that writes the ticket's plan and the reviewer that traces it; the Conductor's other turns read
+their names, what each is for and their paths. QA judges screens by them.
 The design files Symphony copied from the ticket's Linear issue are among them.
 
 `GET /api/v1/<issue_identifier>` lists the ticket's own under `files`: each `name`, `about` and its `files`
