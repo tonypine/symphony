@@ -154,6 +154,35 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Enum.map(Mcp.session_options(@spec_map, "code")[:runner_tools].specs, & &1["name"]) == ["runtime_add", "services", "start_service"]
   end
 
+  test "a coding run's session with its web app's sessions lists the ui_* tools and every coding tool, never qa_verdict, and refuses it", context do
+    forwarding = start_client(context, tool_result("ok"))
+    start_supervised!({McpServer, name: context.server})
+    web = %Product{name: "Web", kind: :frontend, platform: :web, ui: %Ui{target: %{base_url: "http://fixture.test"}}}
+    folders = [workspace: context.workspace, evidence_directory: Path.join(context.workspace, "coding-evidence")]
+    open_session = fn _product -> {:error, {"adapter_fault", "not opened"}} end
+    manifest = %RepoManifest{version: 6, products: [web]}
+    {:ok, pass} = UiSessions.start_link([manifest: manifest, open_session: open_session, verdict: false] ++ folders)
+
+    spec = Map.put(@spec_map, "kind", "implementation")
+    options = Mcp.session_options(spec, "code", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: pass])
+    assert options[:tool_scope] == nil
+    {:ok, session} = ToolSession.start(context.workspace, nil, "claude", options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    try do
+      names = socket |> request!(1, "tools/list") |> get_in(["result", "tools"]) |> Enum.map(& &1["name"])
+      assert "ui_start_app" in names and "ui_look" in names and "run_tests" in names and "ticket_record" in names
+      refute "qa_verdict" in names
+
+      response = request!(socket, 2, "tools/call", %{"name" => "qa_verdict", "arguments" => %{"verdict" => "pass"}})
+      assert response["result"]["isError"] == true
+      refute_received {:request, "POST", "/run-api/run-1/tools/qa_verdict", _body}
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+    end
+  end
+
   test "a picture asked for with no target, and a wait for nothing, reach the agent as a readable message", context do
     forwarding = start_client(context, tool_result("ok"))
     start_supervised!({McpServer, name: context.server})

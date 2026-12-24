@@ -46,6 +46,20 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   def adapter_name(_product), do: nil
 
+  @web_adapter "web-playwright"
+
+  @doc "The UI adapter that drives a web product, the one a coding run may use to look at its pages."
+  @spec web_adapter() :: String.t()
+  def web_adapter, do: @web_adapter
+
+  @doc """
+  The products of `manifest` a coding run may look at: those with an app environment that the web
+  adapter drives (`adapter_name/1` is `#{@web_adapter}`). A desktop or Android app is never one.
+  """
+  @spec web_products(RepoManifest.t()) :: [Product.t()]
+  def web_products(%RepoManifest{products: products}),
+    do: Enum.filter(products, &(match?(%Product{app: %Product.App{}}, &1) and adapter_name(&1) == @web_adapter))
+
   @doc "The gaps of the adapter `name` as this build embeds it; none for an adapter it does not know."
   @spec gaps(String.t()) :: [Capabilities.gap()]
   def gaps(name) do

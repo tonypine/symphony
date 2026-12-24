@@ -24,6 +24,13 @@ defmodule SymphonyElixir.Runner.QaEvidence do
   @spec folder(Path.t(), String.t() | nil) :: Path.t()
   def folder(workspace, issue_id), do: Prepare.beside_workspace(workspace, "qa-evidence-#{issue_id}")
 
+  @doc """
+  The folder a coding run's `ui_*` tools write in, in the clone `workspace` of `issue_id`: its own,
+  never the QA pass's, whose folder beside it keeps the logs of the commits' builds.
+  """
+  @spec coding_folder(Path.t(), String.t() | nil) :: Path.t()
+  def coding_folder(workspace, issue_id), do: Prepare.beside_workspace(workspace, "coding-evidence-#{issue_id}")
+
   @doc "The marker a prompt names the folder with, as `SymphonyElixir.QaAgent.PromptTerms` keeps it."
   @spec marker_name() :: String.t()
   def marker_name, do: @marker_name

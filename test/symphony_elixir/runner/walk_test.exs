@@ -1886,7 +1886,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     def add(socket, services, pass_id) do
       send(:walk_test, {:services_added, socket, services, pass_id})
-      :ok
+
+      cond do
+        Enum.any?(services, &(&1.name == "nosuch")) -> {:error, {:refused, 501, "no container runtime"}}
+        Enum.any?(services, &(&1.name == "unasked")) -> {:error, {:unreachable, "connection refused"}}
+        true -> :ok
+      end
     end
 
     def stop(socket, pass_id) do
@@ -2030,6 +2035,248 @@ defmodule SymphonyElixir.Runner.WalkTest do
     capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
     assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-3"}
     refute File.exists?(urls)
+  end
+
+  describe "a coding run that looks at its web app" do
+    @postgres %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    @redis %{"name" => "redis", "version" => "7", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    @window %{"window" => %{"width" => 1280, "height" => 800}}
+
+    # A manifest with a web product and a Mac app; the spec carries the web adapter, as the dispatcher gives it.
+    defp coding_spec(context, options \\ []) do
+      root = context.root
+      prepare = ~s(echo "$DATABASE_URL|$REDIS_URL" >> #{root}/prepares; ) <> Keyword.get(options, :prepare, "true")
+
+      app = %{
+        "prepare" => [%{"run" => prepare, "source" => "package.json"}],
+        "start" => %{"run" => "echo $$ > #{root}/server.pid; trap 'exit 0' TERM; while :; do sleep 0.1; done", "source" => "package.json"},
+        "foreground" => true,
+        "ready" => "test -f #{root}/server.pid",
+        "services" => Keyword.get(options, :needs, [])
+      }
+
+      web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "app" => app, "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+      mac = %{"name" => "Mac", "kind" => "frontend", "platform" => "macos", "path" => "macos", "source" => "Package.swift", "app" => %{"foreground" => true}}
+      services = Keyword.get(options, :services, [])
+      # A test command the agent's shell refuses, as any coding run's.
+      tests = [%{"name" => "suite", "tool" => "shell", "test_files" => ["README.md"], "run" => "suite test {files}", "source" => "test"}]
+      toolchain = %{"host" => "linux", "tests" => tests}
+      manifest = Map.merge(context.spec["manifest"], %{"version" => 6, "status" => "empty", "products" => [web, mac], "services" => services, "toolchain" => toolchain})
+      adapters = Keyword.get(options, :adapters, [%{"name" => "web-playwright", "tree" => "tree", "artifact" => nil}])
+      %{context.spec | "manifest" => manifest, "kind" => Keyword.get(options, :kind, "implementation")} |> Map.put("adapters", adapters)
+    end
+
+    defp coding_options(context, script) do
+      test = self()
+      folder = QaEvidence.coding_folder(context.workspace, context.spec["ticket"]["issue_id"])
+      fake = FixtureApp.start(evidence_directory: folder)
+
+      open_session = fn product ->
+        send(test, {:opened, product.name})
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+      end
+
+      walk_options(context, script)
+      # No build store: the commits' builds are none of these tests' business.
+      |> Keyword.merge(app_services: FakeAppServices, agent_socket: Path.join(context.root, "agent.sock"), commit_builds_options: [stored?: false])
+      |> Keyword.put(:ui_sessions_options, open_session: open_session, app_options: [records_dir: Path.join(context.root, "records"), added_runtimes: %{}])
+    end
+
+    defp coding_server_alive?(context) do
+      pid = context.root |> Path.join("server.pid") |> File.read!() |> String.trim()
+      match?({_output, 0}, System.cmd("kill", ["-0", "--", "-#{pid}"], stderr_to_stdout: true))
+    end
+
+    defp tool_output(result), do: Jason.decode!(result["output"])
+
+    test "two turns share one set of UI sessions: nothing starts before the first ui_* call, its services are added once, and the walk's end stops it all",
+         context do
+      Process.register(self(), :walk_test)
+      test = self()
+      socket = Path.join(context.root, "agent.sock")
+      attached = [%{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379}]
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call, specs: specs} = session.options[:runner_tools]
+          names = Enum.map(specs, & &1["name"])
+          assert "ui_start_app" in names and "ui_look" in names
+          refute "qa_verdict" in names
+          # The shell keeps its test-command wrappers, as any coding run's.
+          assert Map.has_key?(session.options[:extra_env], "BASH_ENV")
+          refute_received {:services_added, _socket, _services, _pass}
+          refute_received {:opened, _product}
+
+          # The Mac app is never this run's to drive; the web product is the one started unnamed.
+          assert %{"error" => %{"code" => "invalid_params", "detail" => refused}} = tool_output(call.("ui_start_app", Map.put(@window, "product", "Mac")))
+          assert refused =~ "web; Mac is not one of them"
+          assert %{"state" => "running"} = tool_output(call.("ui_start_app", @window))
+          assert %{"picture" => _picture} = tool_output(call.("ui_look", %{"target" => "window"}))
+          send(test, {:running, coding_server_alive?(context)})
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          assert %{"state" => "running", "reused" => true} = tool_output(call.("ui_start_app", @window))
+          refute_received {:services_added, _socket, _services, _pass}
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      spec = context |> coding_spec(needs: ["postgres", "redis"], services: [@postgres, @redis]) |> Map.put("services", attached)
+      assert Walk.run(spec, coding_options(context, script)) == {:done, :handed_off}
+
+      assert_received {:services_started, ^socket, [%{name: "redis"}], "run-1"}
+      assert_received {:opened, "web"}
+      # The attached redis kept running: only postgres was added, and the app got both.
+      assert_received {:services_added, ^socket, [%{name: "postgres", image: "postgres:16"}], "run-1"}
+      assert File.read!(Path.join(context.root, "prepares")) == "postgres://postgres@postgres:5432/postgres|redis://redis:6379\n"
+      assert_received {:running, true}
+      refute coding_server_alive?(context)
+      assert_received {:services_stopped, ^socket, "run-1"}
+      refute File.exists?(QaEvidence.coding_folder(context.workspace, "issue-1"))
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"} = finished} = List.last(journal)
+      refute Map.has_key?(finished, "qa")
+      notes = for %{"type" => "note", "payload" => %{"text" => text}} <- journal, do: text
+      assert Enum.any?(notes, &String.starts_with?(&1, "Coding run picture: "))
+      refute Enum.any?(notes, &(&1 =~ "QA"))
+      assert [{"postgres", "manifest"}] = for(%{"type" => "service.started", "payload" => p} <- journal, p["service"] == "postgres", do: {p["service"], p["by"]})
+    end
+
+    test "a build that fails is the tool's answer, with its output, and the run goes on with no fault reported", context do
+      Process.register(self(), :walk_test)
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          result = call.("ui_start_app", @window)
+          assert result["success"] == false
+          assert %{"error" => %{"code" => "build_failed", "detail" => detail}} = tool_output(result)
+          assert detail =~ "exited with status 3: the page does not compile"
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      spec = coding_spec(context, prepare: "echo the page does not compile; exit 3")
+      capture_log(fn -> assert Walk.run(spec, coding_options(context, script)) == {:done, :handed_off} end)
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"} = finished} = List.last(ReportBuffer.journal(context.names.buffer))
+      refute Map.has_key?(finished, "qa")
+    end
+
+    test "services the host could not start are the products' answer, and the run goes on with no fault reported", context do
+      Process.register(self(), :walk_test)
+
+      services_script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
+          assert detail =~ "the host could not start the app services nosuch (501): no container runtime"
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+      spec = coding_spec(context, needs: ["nosuch"], services: [nosuch])
+      capture_log(fn -> assert Walk.run(spec, coding_options(context, services_script)) == {:done, :handed_off} end)
+      assert_received {:services_added, _socket, [%{name: "nosuch"}], "run-1"}
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"} = finished} = List.last(ReportBuffer.journal(context.names.buffer))
+      refute Map.has_key?(finished, "qa")
+    end
+
+    test "a host agent that cannot be asked for the services is the products' answer too", context do
+      Process.register(self(), :walk_test)
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
+          assert detail =~ "the app services unasked could not be asked for: connection refused"
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      unasked = %{"name" => "unasked", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+      spec = coding_spec(context, needs: ["unasked"], services: [unasked])
+      capture_log(fn -> assert Walk.run(spec, coding_options(context, script)) == {:done, :handed_off} end)
+    end
+
+    test "a run that is stopped stops its app and services and removes its folder", context do
+      Process.register(self(), :walk_test)
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        assert %{"state" => "running"} = tool_output(session.options[:runner_tools].call.("ui_start_app", @window))
+        send(test, :working)
+        Process.sleep(:infinity)
+      end
+
+      spec = coding_spec(context, needs: ["postgres"], services: [@postgres])
+      task = Task.async(fn -> Walk.run(spec, coding_options(context, script)) end)
+      Agent.update(context.walker, fn _old -> task.pid end)
+      assert_receive :working, 10_000
+      assert coding_server_alive?(context)
+
+      capture_log(fn ->
+        send_line(context.control, %{type: "stop"})
+        assert Task.await(task, 10_000) == {:stopped, "code"}
+      end)
+
+      refute coding_server_alive?(context)
+      assert_received {:services_stopped, _socket, "run-1"}
+      refute File.exists?(QaEvidence.coding_folder(context.workspace, "issue-1"))
+    end
+
+    test "a run whose walk crashes stops its app and services and removes its folder", context do
+      Process.register(self(), :walk_test)
+
+      crashing = fn "code", _prompt, session, _turn_options ->
+        assert %{"state" => "running"} = tool_output(session.options[:runner_tools].call.("ui_start_app", @window))
+        exit(:harness_broke)
+      end
+
+      spec = coding_spec(context, needs: ["postgres"], services: [@postgres])
+      options = coding_options(context, crashing)
+
+      capture_log(fn ->
+        {walker, monitor} = spawn_monitor(fn -> Walk.run(spec, options) end)
+        assert_receive {:DOWN, ^monitor, :process, ^walker, :harness_broke}, 10_000
+      end)
+
+      refute coding_server_alive?(context)
+      assert_received {:services_stopped, _socket, "run-1"}
+      refute File.exists?(QaEvidence.coding_folder(context.workspace, "issue-1"))
+    end
+
+    defp assert_no_ui_tools(context, options) do
+      test = self()
+
+      script = fn step, _prompt, session, _turn_options ->
+        names = Enum.map(session.options[:runner_tools].specs, & &1["name"])
+        send(test, {:ui_tools, step, Enum.filter(names, &String.starts_with?(&1, "ui_"))})
+        record_step(session, step, %{outcome: "passed"})
+      end
+
+      assert Walk.run(coding_spec(context, options), coding_options(context, script)) == {:done, :handed_off}
+      assert_received {:ui_tools, "code", []}
+      refute_received {:ui_tools, _step, [_ | _]}
+      refute_received {:opened, _product}
+    end
+
+    test "a coding run whose spec carries no web adapter gets no ui_* tools", context do
+      assert_no_ui_tools(context, adapters: [])
+    end
+
+    test "a CI Fix run gets no ui_* tools, though its repository has a web product", context do
+      assert_no_ui_tools(context, kind: "ci_fix")
+    end
   end
 
   describe "a stepped QA pass" do

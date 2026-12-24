@@ -2058,6 +2058,118 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
   end
 
+  describe "a coding run's app" do
+    setup context do
+      {:ok, tree} = Agent.start_link(fn -> "tree-1" end)
+      root = Path.dirname(context.workspace)
+      %{tree: tree, prepares: Path.join(root, "prepares"), records: Path.join(root, "records")}
+    end
+
+    defp coding_app(context, extra \\ []) do
+      app = struct!(%App{prepare: [step("echo run:$WHO >> #{context.prepares}")], start: step("sleep 300"), foreground: true, ready: "true"}, extra)
+      web("Web", app: app)
+    end
+
+    defp prepares(context), do: context.prepares |> File.read!() |> String.split("\n", trim: true)
+
+    defp coding_state(context, product, options) do
+      tree = fn _workspace -> {:ok, Agent.get(context.tree, & &1)} end
+      options = [head_tree: tree, app_options: [records_dir: context.records]] ++ options
+      new_state(context, [product], %{"Web" => fixture(context)}, options)
+    end
+
+    test "starts its services at the first app start only, and builds the app again once the workspace changed since it started", context do
+      test = self()
+
+      start_services = fn ->
+        send(test, :services_started)
+        {nil, %{"WHO" => "service-env"}}
+      end
+
+      state = coding_state(context, coding_app(context), rebuild_on_change: true, start_services: start_services)
+      refute_received :services_started
+
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      assert_received :services_started
+      assert prepares(context) == ["run:service-env"]
+
+      # Nothing changed: the running app is used as it is.
+      {opened, true, state} = call!(state, "ui_open", %{"route" => "/"})
+      refute Map.has_key?(opened, "rebuilt")
+      assert prepares(context) == ["run:service-env"]
+
+      # An edit: the next open stops the app and its environment, builds and starts it again, then opens.
+      Agent.update(context.tree, fn _tree -> "tree-2" end)
+      {%{"rebuilt" => rebuilt}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+      assert rebuilt =~ "the workspace changed since the app started"
+      assert prepares(context) == ["run:service-env", "run:service-env"]
+      refute_received :services_started
+
+      {%{"state" => "running", "reused" => true}, true, state} = call!(state, "ui_start_app")
+      assert length(prepares(context)) == 2
+
+      Agent.update(context.tree, fn _tree -> "tree-3" end)
+      {%{"state" => "running", "rebuilt" => _rebuilt}, true, state} = call!(state, "ui_start_app")
+      assert length(prepares(context)) == 3
+
+      # A stop forgets the tree: the next start is a plain one.
+      {_stopped, true, state} = call!(state, "ui_stop_app")
+      assert state.rebuild.tree == nil
+      Agent.update(context.tree, fn _tree -> "tree-4" end)
+      {%{"state" => "running"} = started, true, state} = call!(state, "ui_start_app")
+      refute Map.has_key?(started, "rebuilt")
+      UiTools.close(state)
+    end
+
+    test "a build that fails after an edit is the tool's answer, and the next start after a fix builds again", context do
+      Agent.update(context.tree, fn _tree -> "tree-1" end)
+      state = coding_state(context, coding_app(context), rebuild_on_change: true)
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+
+      broken = coding_app(context, prepare: [step("echo broken; exit 4")])
+      state = %{state | manifest: manifest([broken])}
+      Agent.update(context.tree, fn _tree -> "tree-2" end)
+      {%{"error" => %{"code" => "build_failed", "detail" => detail}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
+      assert detail =~ "exited with status 4: broken"
+      assert state.environments == %{}
+
+      state = %{state | manifest: manifest([coding_app(context)])}
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      UiTools.close(state)
+    end
+
+    test "an open with no app started yet answers that none is, though the workspace changed", context do
+      state = coding_state(context, coding_app(context), rebuild_on_change: true)
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      Agent.update(context.tree, fn _tree -> "tree-2" end)
+      state = %{state | rebuild: %{state.rebuild | start: nil}}
+      {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
+
+      # A tree that cannot be read is no change, and a stop after an edit stops as any stop does.
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      Agent.update(context.tree, fn _tree -> "tree-3" end)
+      {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
+      UiTools.close(state)
+    end
+
+    test "a services fault is the answer of the products that need them, with the host's words", context do
+      product = coding_app(context, services: ["postgres"])
+      state = coding_state(context, product, rebuild_on_change: true, start_services: fn -> {"the host could not start the app services postgres (501): no runtime", %{}} end)
+      {%{"environment_fault" => %{"detail" => detail}}, true, _state} = call!(state, "ui_start_app")
+      assert detail =~ "need app.services the host did not start: the host could not start the app services postgres (501): no runtime"
+    end
+
+    test "a QA pass's app is used as it is after the workspace changed", context do
+      state = coding_state(context, coding_app(context), [])
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      Agent.update(context.tree, fn _tree -> "tree-2" end)
+      {opened, true, state} = call!(state, "ui_open", %{"route" => "/"})
+      refute Map.has_key?(opened, "rebuilt")
+      assert length(prepares(context)) == 1
+      UiTools.close(state)
+    end
+  end
+
   defp step(run), do: %{"run" => run, "source" => "test"}
 
   # A keeper whose command already exited with status 9.

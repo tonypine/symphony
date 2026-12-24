@@ -71,6 +71,7 @@ defmodule SymphonyElixir.Runner.Walk do
   require Logger
 
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
+  alias SymphonyElixir.AgentTools.WorkspaceState
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Harnesses.EventStream
@@ -78,7 +79,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.PromptBuilder
-  alias SymphonyElixir.RemoteRuns.{GitEndpoint, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{GitEndpoint, QaProducts, TicketContext}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
   alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
@@ -96,6 +97,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @activity_text_max 4_000
   @usage_keys ~w(input_tokens uncached_input_tokens cached_input_tokens cache_creation_input_tokens output_tokens total_tokens usage_series)a
   @prepare_step "prepare"
+  # The runs that write code, which may look at a web product's pages with the web adapter.
+  @coding_kinds ~w(implementation rework)
   @handoff_step "handoff"
   @push_refusals_max 2
   # The most of a failed install's output the agent is given.
@@ -124,9 +127,10 @@ defmodule SymphonyElixir.Runner.Walk do
   exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs, and the
   agent's `run_e2e_tests` tool some of their tests, `SymphonyElixir.AgentTools.RunEndToEndTests`),
   `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
-  which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
-  `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
-  default), `ui_sessions_options` (more options for a QA run's `UiSessions`, ahead of the
+  which relays a run's UI sessions the sandbox cannot open itself and starts its app services),
+  `app_services` (a module with `start/3`, `add/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
+  default), `ui_sessions_options` (more options for the `UiSessions` of a QA run, or of a coding run
+  whose spec carries the web adapter, ahead of the
   walk's own: a test's `open_session` or `app_options`), `commit_builds_options` (more options for
   `SymphonyElixir.Runner.CommitBuilds`, a test's), `run_services` (options for `SymphonyElixir.Runner.RunServices`, the sandbox user's
   `home` among them), `run_command`, `added_runtimes` and `install_runtime` (how a machine step's
@@ -205,7 +209,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # The pass ended and what it names is on the ticket, so its folder goes. A pass that can go on (its
   # run stopped, lost, or ended by a usage limit) keeps it, until the ticket's next pass clears it.
-  defp remove_evidence(%{ui_sessions: _ended, evidence_folder: folder} = context) when not is_map_key(context, :usage_limit), do: QaEvidence.remove(folder)
+  defp remove_evidence(%{kind: "qa", ui_sessions: _ended, evidence_folder: folder} = context) when not is_map_key(context, :usage_limit), do: QaEvidence.remove(folder)
   defp remove_evidence(_context), do: :ok
 
   # A QA pass drives each client on the platform of its pass.
@@ -377,6 +381,8 @@ defmodule SymphonyElixir.Runner.Walk do
     QaEvidence.remove_logs(context.evidence_folder)
   end
 
+  # A coding run's pictures are on the ticket, and no later run reads them: its folder goes at any end.
+  defp remove_private_files(%{kind: kind, coding_evidence_folder: folder}) when kind in @coding_kinds, do: QaEvidence.remove(folder)
   defp remove_private_files(_context), do: :ok
 
   defp end_task(%Task{pid: pid} = task) do
@@ -492,6 +498,7 @@ defmodule SymphonyElixir.Runner.Walk do
       session_options: Keyword.get(options, :session_options, []),
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       evidence_folder: evidence_folder,
+      coding_evidence_folder: QaEvidence.coding_folder(workspace, ticket["issue_id"]),
       ticket_files_folder: ticket_files_folder,
       prompt: spec |> prompt(evidence_folder) |> AttachedFiles.fill_marker(ticket_files_folder),
       path_unlocks: path_unlocks(spec["path_unlocks"]),
@@ -580,7 +587,89 @@ defmodule SymphonyElixir.Runner.Walk do
     Map.put(context, :ui_sessions, ui_sessions)
   end
 
+  # A coding run of a web product looks at its pages with the same tools: one set of UI sessions for
+  # the whole walk, which drives the manifest's web products alone, named. Nothing starts before the
+  # agent's first ask: its services then (`add_app_services/2`), and the app, built from the workspace
+  # as it is and built again once it changed. What its tools could not start is the agent's to fix,
+  # never the host's fault: its end reports no pass.
+  defp start_ui_sessions(%{kind: kind, walker: walker} = context) when kind in @coding_kinds do
+    case coding_subjects(context) do
+      [] -> context
+      subjects -> start_coding_ui_sessions(context, walker, subjects)
+    end
+  end
+
   defp start_ui_sessions(context), do: context
+
+  defp start_coding_ui_sessions(context, walker, subjects) do
+    context = Map.put(context, :heavy_asker, heavy_asker(context, hold_turn_clock(self(), context.run_id)))
+    folder = context.coding_evidence_folder
+    QaEvidence.clear(folder)
+
+    {:ok, ui_sessions} =
+      UiSessions.start(
+        context.ui_sessions_options ++
+          [
+            owner: walker,
+            announce: &send(walker, {__MODULE__, :ui_sessions, &1}),
+            manifest: context.manifest,
+            host: context.host,
+            subjects: subjects,
+            workspace: context.workspace,
+            evidence_directory: folder,
+            adapters: List.wrap(context.spec["adapters"]),
+            secrets: Mcp.secret_reader(context.spec),
+            toolchain: Prepare.toolchain(context.spec["manifest"]),
+            head_tree: &WorkspaceState.tree/1,
+            rebuild_on_change: true,
+            verdict: false,
+            start_services: fn -> add_app_services(context, subjects) end,
+            heavy_asker: context.heavy_asker
+          ] ++ pass_end(context)
+      )
+
+    Map.put(context, :ui_sessions, ui_sessions)
+  end
+
+  # The web products a coding run's spec carries the web adapter for, by name: never none, which
+  # the UI sessions would read as every product.
+  defp coding_subjects(context) do
+    if Enum.any?(List.wrap(context.spec["adapters"]), &(&1["name"] == QaProducts.web_adapter())),
+      do: context.manifest |> QaProducts.web_products() |> Enum.map(& &1.name),
+      else: []
+  end
+
+  # The services a coding run's web products need (theirs and those of what they connect to), added
+  # beside those already running, which keep running: the walker is told first, so the run's end
+  # removes them. Answers why the host could not start them (nil when it did) and the connection
+  # variables of every service the run has.
+  defp add_app_services(context, subjects) do
+    running = RunServices.listed(context.run_services)
+    missing = context.manifest |> AppServices.needed(subjects) |> Enum.reject(fn service -> Enum.any?(running, &(&1.service.name == service.name)) end)
+    fault = add_missing_services(context, missing)
+    running = if fault, do: running, else: running ++ Enum.map(missing, &%{service: &1, by: "manifest"})
+    if fault == nil and missing != [], do: RunServices.provisioned(running, context.run_services)
+    {fault, Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))}
+  end
+
+  defp add_missing_services(_context, []), do: nil
+
+  defp add_missing_services(context, services) do
+    context.services_asked.()
+
+    case context.app_services.add(context.agent_socket, services, context.run_id) do
+      :ok ->
+        nil
+
+      {:error, refusal} ->
+        detail = services_refusal(services, refusal)
+        Logger.warning("Runner walk of run #{context.run_id} could not add its app services: #{detail}")
+        detail
+    end
+  end
+
+  defp services_refusal(services, {:refused, status, body}), do: "the host could not start the app services #{Enum.map_join(services, ", ", & &1.name)} (#{status}): #{body}"
+  defp services_refusal(services, {:unreachable, detail}), do: "the app services #{Enum.map_join(services, ", ", & &1.name)} could not be asked for: #{detail}"
 
   # A run that writes code has each commit's builds made while it goes on, for the QA pass after it.
   defp start_commit_builds(%{kind: "qa"} = context), do: context
@@ -1039,7 +1128,7 @@ defmodule SymphonyElixir.Runner.Walk do
           agent_socket: context.agent_socket,
           workspace: context.workspace,
           host: context.host,
-          evidence_folder: if(context.kind == "qa", do: context.evidence_folder),
+          evidence_folder: evidence_folder(context),
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks,
@@ -1117,6 +1206,11 @@ defmodule SymphonyElixir.Runner.Walk do
     message = if is_map(info) and is_binary(info[:message]), do: " (#{info.message})", else: ""
     "Started a new session: saved session #{session_id} could not be resumed#{message}."
   end
+
+  # The folder the agent may attach files from: a QA pass's, or a coding run's when it looks at its app.
+  defp evidence_folder(%{kind: "qa"} = context), do: context.evidence_folder
+  defp evidence_folder(%{ui_sessions: _sessions} = context), do: context.coding_evidence_folder
+  defp evidence_folder(_context), do: nil
 
   # An agent that has `run_tests` runs no test in its shell: the repository's test commands are
   # refused there (`TestCommandWrappers`). The runner's own commands never get this environment.

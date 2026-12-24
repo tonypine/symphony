@@ -97,6 +97,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @base_commits_wait_ms 10_000
   # How long a read of Symphony's address waits for the Tailscale CLI (`read_symphony_url/1`).
   @symphony_url_wait_ms 5_000
+  # The runs that write code: on a web product they may look at what they change (`adapters/3`).
+  @coding_kinds [:implementation, :rework]
+  @look_section """
+  ## Look at what you changed
+
+  This repository has a web product, and this run has the same screen tools a QA pass has. Before you hand off, look at what \
+  your change shows on screen: start the app with {{tool:ui_start_app}}, open the page you changed with {{tool:ui_open}}, \
+  and look at it with {{tool:ui_look}}. The app is built from your workspace as it is, and built again when your code \
+  changed since it started. Look once per change, when it is ready, not after every edit, and fix what you see. A failed \
+  build or a service that did not start is the tool's answer, with its output: fix it and look again. Stop the app with \
+  {{tool:ui_stop_app}} when you are done. Each picture is on the ticket's history as the tool takes it: never record it again.
+
+  These pictures are not a QA result: QA checks the change on its own after the handoff.
+  """
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
   @typedoc "How the placed host reported it stands with the pinned Claude Code; nil when it reported nothing of it."
@@ -1105,6 +1119,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # The run is given the manifest of its host's platform (`RepoManifest.for_platform/2`): the host
   # installs the spec's runtimes and the runner runs its commands, whatever other platforms need.
   defp spec(ticket, kind, place, caches, opts) do
+    adapters = adapters(kind, place.manifest, place.host_kind)
+
     ticket
     |> RunSpec.build(kind, RepoManifest.for_platform(place.manifest, place.host_kind),
       run_id: opts[:run_id],
@@ -1118,7 +1134,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
-      prompt: kind |> prompt(opts[:prompt], place.manifest, Keyword.get(opts, :agent, %{})) |> behind_base_note(place),
+      prompt: kind |> prompt(opts[:prompt], place.manifest, Keyword.get(opts, :agent, %{}), adapters) |> behind_base_note(place),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
@@ -1128,7 +1144,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
-      adapters: adapters(kind, place.manifest),
+      adapters: adapters,
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
       qa_steps: Keyword.get(opts, :qa_steps, []),
@@ -1152,14 +1168,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # harness of the run's agent calls each by (the one the run names, else the runner's own), so the
   # run's spec and whatever shows its prompt hold what the agent read. Its evidence folder stays a
   # marker, which only the runner can fill.
-  defp prompt(:qa, prompt, manifest, agent) when is_binary(prompt) do
+  defp prompt(:qa, prompt, manifest, agent, _adapters) when is_binary(prompt) do
     [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
     |> ToolNames.fill_markers(Map.get(agent, :harness) || RunnerMcp.runner_harness())
   end
 
-  defp prompt(_kind, prompt, _manifest, _agent), do: prompt
+  # A coding run that has the web adapter is told to look at what it changed before it hands off,
+  # each tool named as its agent's harness calls it.
+  defp prompt(kind, prompt, _manifest, agent, adapters) when kind in @coding_kinds and is_binary(prompt) do
+    if QaProducts.web_adapter() in adapters,
+      do: (String.trim_trailing(prompt) <> "\n\n" <> @look_section) |> ToolNames.fill_markers(Map.get(agent, :harness) || RunnerMcp.runner_harness()),
+      else: prompt
+  end
+
+  defp prompt(_kind, prompt, _manifest, _agent, _adapters), do: prompt
 
   # A ticket's branch behind the base that git could not merge it with is run as it is: its agent
   # merges the base in and resolves the conflicts.
@@ -1179,14 +1203,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # A QA run drives every product with an app environment through its UI adapter: the one its
   # manifest names (`ui.adapter`), else its platform's default.
-  defp adapters(:qa, %RepoManifest{products: products}) do
+  defp adapters(:qa, %RepoManifest{products: products}, _host_kind) do
     products
     |> Enum.filter(&match?(%Product{app: %Product.App{}}, &1))
     |> Enum.flat_map(&List.wrap(QaProducts.adapter_name(&1)))
     |> Enum.uniq()
   end
 
-  defp adapters(_kind, _manifest), do: []
+  # A coding run on a Linux host looks at the web products it changes through the web adapter alone:
+  # never a desktop or an emulator adapter, and none on a macOS host, which starts no app services.
+  defp adapters(kind, %RepoManifest{} = manifest, :linux) when kind in @coding_kinds do
+    if QaProducts.web_products(manifest) == [], do: [], else: [QaProducts.web_adapter()]
+  end
+
+  defp adapters(_kind, _manifest, _host_kind), do: []
 
   defp host_of(run_id) do
     case RunStore.get_run_spec(run_id) do

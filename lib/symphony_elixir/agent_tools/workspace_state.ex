@@ -18,14 +18,27 @@ defmodule SymphonyElixir.AgentTools.WorkspaceState do
   """
   @spec read(Path.t(), non_neg_integer()) :: String.t() | nil
   def read(workspace, services_started) do
+    case tree(workspace) do
+      {:ok, tree} -> digest(tree, services_started)
+      {:error, _unreadable} -> nil
+    end
+  end
+
+  @doc """
+  The tree a commit of every file of the `workspace` would have, committed, uncommitted and untracked
+  ones, without those git ignores: `HEAD^{tree}` on a clean checkout. `{:error, why}` when git cannot
+  read it (a folder that is no checkout of its own) or a submodule has changes of its own.
+  """
+  @spec tree(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def tree(workspace) do
     scratch = Path.join(System.tmp_dir!(), "symphony-workspace-state-#{System.pid()}-#{System.unique_integer([:positive])}")
 
     try do
       File.mkdir_p!(scratch)
 
       case tree(workspace, scratch) do
-        {:ok, tree} -> digest(tree, services_started)
-        {:error, _unreadable} -> nil
+        {:ok, tree} -> {:ok, tree}
+        {:error, why} -> {:error, "the workspace's tree could not be read: #{String.trim(why)}"}
       end
     after
       File.rm_rf(scratch)
@@ -36,7 +49,7 @@ defmodule SymphonyElixir.AgentTools.WorkspaceState do
 
   defp tree(workspace, scratch) do
     # `--show-prefix` is empty at a checkout's root alone.
-    with {:ok, ""} <- git(workspace, ["rev-parse", "--show-prefix"]),
+    with {:ok, ""} <- root_prefix(git(workspace, ["rev-parse", "--show-prefix"])),
          {:ok, index} <- git(workspace, ["rev-parse", "--git-path", "index"]),
          {:ok, objects} <- git(workspace, ["rev-parse", "--git-path", "objects"]) do
       env = [
@@ -52,6 +65,10 @@ defmodule SymphonyElixir.AgentTools.WorkspaceState do
            do: git(workspace, ["write-tree"], env)
     end
   end
+
+  defp root_prefix({:ok, ""} = root), do: root
+  defp root_prefix({:ok, _prefix}), do: {:error, "the folder is inside a checkout, not its root"}
+  defp root_prefix(error), do: error
 
   # The index's copy spares git the files it knows are unchanged; a new checkout has none. It keeps the
   # index's own time: git reads again a file as new as its index, whose edit may have left its size and
