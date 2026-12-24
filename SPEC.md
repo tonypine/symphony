@@ -684,7 +684,9 @@ carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass 
 the change, `rework` at any turn), and at any turn `ticket`, a linked ticket
 Symphony filed through the self-heal lane's filer for a problem that is not this ticket's to solve, which
 holds the ticket when it `blocks` it, filed as its sub-ticket so it runs through its slot (at most `conductor.max_filed_tickets`, 2, per ticket, never from a
-ticket the Conductor filed; `docs/configuration.md#conductor`); a
+ticket the Conductor filed; `docs/configuration.md#conductor`); at any turn, Grooming included, it
+may make its ticket wait for other open tickets, each a stored dependency, and a ticket that rests on
+what they deliver MUST start by itself once they are done, with nobody asked; a
 question the Conductor asks goes through the decision path, pauses the ticket and holds the run it
 came before, and each of its options names the action a pick makes from a closed list (`continue`,
 `rerun`, `rework` with a finding, `back_to_review`, which moves a ticket in Rework to Code Review

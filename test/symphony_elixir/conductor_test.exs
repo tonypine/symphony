@@ -281,6 +281,7 @@ defmodule SymphonyElixir.ConductorTest do
       refusals = [
         {%{"route" => ticket_route()}, [settings: %{@on | file_tickets: false}], "wanted to file a ticket to fix it first"},
         {%{"move" => %{"stage" => "Nowhere", "reason" => "It is fixed there."}}, [], "wanted to move the ticket to Nowhere"},
+        {%{"wait_for" => %{"tickets" => ["NONE-1"], "reason" => "It is fixed there."}}, [], "wanted the ticket to wait for NONE-1"},
         {%{"ask_person" => acting_question()}, [], "its question could not be asked"}
       ]
 

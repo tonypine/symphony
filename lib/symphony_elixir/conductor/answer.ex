@@ -166,6 +166,13 @@ defmodule SymphonyElixir.Conductor.Answer do
       blank or missing stage or reason) is refused with why, as a malformed `route` is, since it
       decides a move.
 
+    * `wait_for` (every turn's, at every junction): null, or `{"tickets": [...], "reason": ...}` to
+      make the ticket wait for other tickets, by identifier, until they are done
+      (`SymphonyElixir.Conductor.WaitFor`): the identifiers trimmed, each once, and the reason, a
+      non-blank string, cut to 1,000 characters. One that misses its shape is refused with why.
+      Beside it Grooming's `plan` is not read and may be null: the ticket is planned once those
+      tickets are done.
+
   A text an agent builds from or Symphony matches (a plan's `text`, its checks, a sub-ticket's `ask`
   and `key`, a new ticket's `ask`, the `answers` to a trace's gaps) is never cut: one over its limit
   refuses the answer, with the field and the limit, so the turn writes it again (a `tree` operation
@@ -269,6 +276,7 @@ defmodule SymphonyElixir.Conductor.Answer do
           prove: [proof()],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
+          wait_for: %{tickets: [String.t()], reason: String.t()} | nil,
           resume: boolean()
         }
 
@@ -379,7 +387,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   def parse(text, opts \\ []) when is_binary(text) do
     with {:ok, %{} = answer} <- decode(text),
          {:ok, read} <- answer |> reads(opts) |> all_read() do
-      unread = Map.new(~w(instructions update ask_person steer stop route move plan new_ticket)a, &{&1, nil})
+      unread = Map.new(~w(instructions update ask_person steer stop route move wait_for plan new_ticket)a, &{&1, nil})
       message? = Keyword.get(opts, :message, false) == true and is_nil(Map.get(read, :ask_person))
 
       flags = %{
@@ -396,6 +404,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp reads(answer, opts) do
     message = Keyword.get(opts, :message, false)
     asked = ask_person(Map.get(answer, "ask_person"))
+    waits = wait_for(Map.get(answer, "wait_for"))
 
     [
       instructions: instructions(Map.get(answer, "instructions")),
@@ -406,13 +415,18 @@ defmodule SymphonyElixir.Conductor.Answer do
       stop: stop(Map.get(answer, "stop")),
       route: route(Map.get(answer, "route"), Keyword.get(opts, :route, false)),
       move: move(Map.get(answer, "move")),
+      wait_for: waits,
       answers: if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: {:ok, []}),
       items: if(Keyword.get(opts, :items, false), do: items(Map.get(answer, "items")), else: {:ok, []}),
       new_ticket: if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket")), else: {:ok, nil}),
       tree: if(Keyword.get(opts, :tree, false), do: operations(Map.get(answer, "tree")), else: {:ok, []}),
-      plan: answered_plan(answer, asked, opts)
+      plan: if(waits_unplanned?(waits, opts), do: {:ok, nil}, else: answered_plan(answer, asked, opts))
     ]
   end
+
+  # Grooming plans on the code the tickets it waits for leave, so not before they are done.
+  defp waits_unplanned?({:ok, nil}, _opts), do: false
+  defp waits_unplanned?(_waits, opts), do: Keyword.get(opts, :plan, false) == true
 
   # A question, one Symphony cannot read included, leaves the plan unread: the person answers first.
   defp answered_plan(_answer, {:error, _why}, _opts), do: {:ok, nil}
@@ -1229,6 +1243,20 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp move(_move), do: {:error, "`move` must be null or `{\"stage\": ..., \"reason\": ...}`, both strings"}
+
+  # The tickets the ticket waits for, read at every junction. As a move, it decides whether the
+  # ticket goes on, so one that misses its shape refuses the answer.
+  defp wait_for(nil), do: {:ok, nil}
+
+  defp wait_for(%{"tickets" => tickets, "reason" => reason}) when is_list(tickets) and is_binary(reason) do
+    cond do
+      names(tickets) == [] -> {:error, "`wait_for.tickets` names no ticket"}
+      String.trim(reason) == "" -> {:error, "`wait_for.reason` is blank"}
+      true -> {:ok, %{tickets: names(tickets), reason: fit(String.trim(reason), @reason_max, "wait_for.reason")}}
+    end
+  end
+
+  defp wait_for(_wait), do: {:error, "`wait_for` must be null or `{\"tickets\": [\"<identifier>\", ...], \"reason\": ...}`"}
 
   # Read as given: `Filing` names what a ticket route misses, so the turn's message is still kept.
   defp ticket_route(route) do

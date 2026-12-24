@@ -762,6 +762,28 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
   end
 
+  describe "the wait for other tickets" do
+    defp waiting(wait, opts \\ []), do: Answer.parse(Jason.encode!(%{"instructions" => "Go on.", "update" => "It waits.", "wait_for" => wait}), opts)
+
+    test "is read at every junction, each identifier once, and beside it Grooming needs no plan" do
+      wait = %{"tickets" => [" MA-16 ", "MA-17", "MA-16"], "reason" => " It needs the articles table. "}
+      wanted = %{tickets: ["MA-16", "MA-17"], reason: "It needs the articles table."}
+
+      for opts <- [[], [plan: true], [watch: true], [message: true, tree: true], [tree: true]] do
+        assert {:ok, %{wait_for: ^wanted, plan: nil}} = waiting(wait, opts), inspect(opts)
+      end
+
+      assert {:ok, %{wait_for: nil}} = waiting(nil)
+      assert {:error, "the answer holds neither a `plan`" <> _rest} = waiting(nil, plan: true)
+    end
+
+    test "refuses the answer when it misses its shape" do
+      assert {:error, "`wait_for.tickets` names no ticket"} = waiting(%{"tickets" => [" "], "reason" => "It needs them."})
+      assert {:error, "`wait_for.reason` is blank"} = waiting(%{"tickets" => ["MA-16"], "reason" => " "})
+      assert {:error, "`wait_for` must be null or" <> _shape} = waiting("MA-16")
+    end
+  end
+
   describe "the move (TP-1656)" do
     defp moving(move, opts), do: Answer.parse(Jason.encode!(%{"instructions" => "Go on.", "update" => "I moved it.", "move" => move}), opts)
 
