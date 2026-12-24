@@ -1097,7 +1097,7 @@ func TestAStartSymphonySendsWaitsForTheMacsOwnSpentJobVM(t *testing.T) {
 	runners := &githubrunner.Runners{
 		Machine:   m,
 		Configure: func(context.Context, string) (string, error) { return secret, nil },
-		MemoryMB:  func() int { return 0 }, CPUs: func() float64 { return 0 }, DiskGB: func() int { return 0 },
+		MemoryMB:  func() int { return 0 }, DiskGB: func() int { return 0 },
 		Changed: func() { changes <- struct{}{} },
 		Log:     log.New(io.Discard, "", 0),
 	}

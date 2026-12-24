@@ -21,7 +21,7 @@ import (
 var oneSlot = Settings{CPUs: 6, MemoryMB: 4096, Slots: 1, CacheGB: 1}
 
 func start(id, repository string) githubrunner.Start {
-	return githubrunner.Start{ID: id, Repository: repository, Configuration: secret, MemoryMB: 1, CPUs: 1, DiskGB: 1}
+	return githubrunner.Start{ID: id, Repository: repository, Configuration: secret, MemoryMB: 1, DiskGB: 1}
 }
 
 // listed is runner id as List says it stands.

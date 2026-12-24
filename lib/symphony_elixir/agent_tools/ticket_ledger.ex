@@ -88,6 +88,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
           optional(:workspace) => Path.t() | nil,
+          optional(:workspace_head) => String.t() | nil,
           optional(:run_id) => String.t() | nil,
           optional(:run_kind) => String.t() | nil,
           optional(:agent_tmp_dir) => Path.t() | nil,
@@ -791,10 +792,11 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     end
   end
 
+  # A run in a sandbox has its workspace there: its runner reads the head and sends it with the call.
   defp head(context) do
     case Map.get(context, :workspace) do
       workspace when is_binary(workspace) -> WorkspaceHead.read(workspace, nil)
-      _none -> nil
+      _none -> Map.get(context, :workspace_head)
     end
   end
 

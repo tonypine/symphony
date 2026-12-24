@@ -212,19 +212,8 @@ func (s appServices) startBeside(ctx context.Context, running []string, fresh, a
 		return err
 	}
 	if count := len(running) + len(fresh); len(fresh) > 0 {
-		share, err := s.serviceLimits(count)
+		share, err := s.size(ctx, running, count)
 		if err != nil {
-			return err
-		}
-		for _, name := range running {
-			if _, err := run(ctx, nil, nil, append([]string{"update"}, append(limitArgs(share), serviceContainer(s.ticket, name))...)...); err != nil {
-				return fmt.Errorf("sizing app service %s beside the new ones: %w", name, err)
-			}
-		}
-		if err := s.limitSandbox(ctx, sandbox.Limits{
-			CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - share.MemoryMB*count,
-			MemoryReservationMB: s.limits.MemoryReservationMB - share.MemoryReservationMB*count,
-		}); err != nil {
 			return err
 		}
 		for _, service := range fresh {
@@ -241,6 +230,62 @@ func (s appServices) startBeside(ctx context.Context, running []string, fresh, a
 		}
 	}
 	return nil
+}
+
+// size holds the running services named to their part of the slot, as count services share it, and the sandbox to the
+// rest; it answers a service's part.
+func (s appServices) size(ctx context.Context, running []string, count int) (sandbox.Limits, error) {
+	share, err := s.serviceLimits(count)
+	if err != nil {
+		return share, err
+	}
+	for _, name := range running {
+		if _, err := run(ctx, nil, nil, append([]string{"update"}, append(limitArgs(share), serviceContainer(s.ticket, name))...)...); err != nil {
+			return share, fmt.Errorf("sizing app service %s: %w", name, err)
+		}
+	}
+	return share, s.limitSandbox(ctx, sandbox.Limits{
+		CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - share.MemoryMB*count,
+		MemoryReservationMB: s.limits.MemoryReservationMB - share.MemoryReservationMB*count,
+	})
+}
+
+// resize holds the sandbox and the services it runs to the slot as it is now: the sandbox to all of it when it runs
+// none.
+func (s appServices) resize(ctx context.Context) error {
+	names, err := s.runningNames(ctx)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return s.limitSandbox(ctx, s.limits)
+	}
+	_, err = s.size(ctx, names, len(names))
+	return err
+}
+
+// servicesMemoryMB is what the services the sandbox runs hold of its slot together, in MB.
+func (s appServices) servicesMemoryMB(ctx context.Context) (int, error) {
+	names, err := s.runningNames(ctx)
+	if err != nil || len(names) == 0 {
+		return 0, err
+	}
+	share, err := s.serviceLimits(len(names))
+	return share.MemoryMB * len(names), err
+}
+
+// runningNames are the names of the ticket's service containers, in order.
+func (s appServices) runningNames(ctx context.Context) ([]string, error) {
+	running, err := s.running(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(running))
+	for name := range running {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // running are the ticket's service containers: each service's name and the image it runs.

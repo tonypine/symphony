@@ -237,6 +237,19 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert TicketEvents.query(@other_issue_id, types: ["note"]) == []
   end
 
+  test "a record is on the head its runner read in the sandbox, and on none when what it sent is no commit" do
+    head = String.duplicate("a1", 20)
+    note = %{"type" => "note", "payload" => %{"text" => "x"}}
+
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "ticket_record", Map.put(note, "workspace_head", head))
+    assert %{"event" => %{"head_sha" => ^head}} = output(result)
+
+    for not_a_commit <- ["main", 7] do
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "ticket_record", Map.put(note, "workspace_head", not_a_commit))
+      assert %{"event" => %{"head_sha" => nil}} = output(result)
+    end
+  end
+
   test "the files a run attaches arrive as bytes, are kept with the event, and leave no file behind" do
     root = Path.join(System.tmp_dir!(), "forwarded-artifacts-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(root) end)

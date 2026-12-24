@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.MachinePlatform
-  alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
+  alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace, WorkspaceHead}
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.Runner.{MissingRuntimes, Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes}
@@ -324,13 +324,23 @@ defmodule SymphonyElixir.Runner.Mcp do
   defp forward_ledger(%{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
     with {:ok, files} <- artifact_files(paths, forwarding),
          :ok <- one_request(files, paths) do
-      forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+      forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files) |> on_workspace_head(forwarding), forwarding)
     else
       {:error, path, why} -> artifact_refusal(path, why)
     end
   end
 
-  defp forward_ledger(arguments, forwarding), do: forward(@ledger_tool, arguments, forwarding)
+  defp forward_ledger(arguments, forwarding), do: forward(@ledger_tool, on_workspace_head(arguments, forwarding), forwarding)
+
+  # The event is recorded on the workspace's head, which only this side can read.
+  defp on_workspace_head(arguments, %{workspace: workspace}) when is_binary(workspace) do
+    case WorkspaceHead.read(workspace, nil) do
+      nil -> arguments
+      head -> Map.put(arguments, "workspace_head", head)
+    end
+  end
+
+  defp on_workspace_head(arguments, _forwarding), do: arguments
 
   defp forward(name, arguments, forwarding) do
     case RunApiClient.call_tool(name, arguments, forwarding.run_api) do

@@ -799,7 +799,7 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
     /// In GB.
     public static let memory: [Row] = [
         Row(label: "Reserved for each", value: \.placeReserveMb, range: 1...64),
-        Row(label: "Most each may use", value: \.placeMaxMb, range: 1...64),
+        Row(label: "Most a GitHub job may use", value: \.placeMaxMb, range: 1...64),
         Row(label: "Always left free on the VM", value: \.freeMemoryFloorMb, range: 0...64),
     ]
     public static let memorySumLabel = "Needed"

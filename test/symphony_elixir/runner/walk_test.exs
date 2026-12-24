@@ -3403,7 +3403,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
   defp forwarded_ticket_tool(tool, body) do
     case Application.get_env(:symphony_elixir, :walk_test_ledger) do
       %{issue_id: issue_id, run_kind: run_kind} ->
-        response = DynamicTool.execute(tool, body, issue_id: issue_id, run_id: "run-1", run_kind: run_kind)
+        # As Symphony's side takes it: the workspace's head the runner read is the session's, never an argument.
+        {workspace_head, body} = Map.pop(body, "workspace_head")
+        session = [issue_id: issue_id, run_id: "run-1", run_kind: run_kind, workspace_head: workspace_head]
+        response = DynamicTool.execute(tool, body, session)
         %{"content" => [%{"type" => "text", "text" => response["output"]}], "isError" => not response["success"]}
 
       nil when tool == "ticket_items" ->

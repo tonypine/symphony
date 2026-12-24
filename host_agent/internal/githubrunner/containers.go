@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,7 +154,7 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 	}
 	volumes := "symphony-github-" + start.Repository + "-" + strconv.Itoa(place)
 	mounts := []string{"--mount", "type=volume,src=" + volumes + "-docker,dst=/var/lib/docker",
-		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache"}
+		"--mount", "type=volume,src=" + volumes + "-cache,dst=" + cacheMount}
 	if !c.WithoutDisks {
 		if mounts, err = c.attachDisks(ctx, start.ID, volumes, start.DiskGB); err != nil {
 			return fmt.Errorf("its disks: %w", err)
@@ -170,13 +169,14 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		"--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
 		// The image has GitHub's program print its whole trace too, which buries what it says and rolls it out of the log.
 		"--env", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"}, mounts...)
+	// Its memory is limited and its CPUs are not: a job may use every core, and the kernel shares them evenly among the
+	// containers that compete.
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)
 	}
-	if start.CPUs > 0 {
-		// Docker refuses more than nine decimals: a hundredth is plenty.
-		args = append(args, "--cpus", strconv.FormatFloat(math.Floor(start.CPUs*100)/100, 'f', -1, 64))
+	for _, variable := range cacheVariables {
+		args = append(args, "--env", variable.name+"="+cacheMount+"/"+variable.folder)
 	}
 	args = append(append(args, c.Options...), image())
 	program := c.Program

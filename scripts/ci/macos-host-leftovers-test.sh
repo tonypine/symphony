@@ -100,6 +100,22 @@ export LEFTOVERS_LIST_AGENTS="echo 42 /opt/symphony/symphony-agent"
 expect "a running agent fails" 1 "a running host agent"
 
 setup
+export LEFTOVERS_LIST_AGENTS="printf 575\040/usr/bin/sudo\040-n\040/opt/symphony/symphony-agent\040read-usage\n577\040/opt/symphony/symphony-agent\040read-usage\n"
+expect "the VM's usage reader is no leftover" 0 "nothing of a sandbox is left"
+
+setup
+export LEFTOVERS_LIST_AGENTS="printf 577\040/opt/symphony/symphony-agent\040read-usage\n42\040/opt/symphony/symphony-agent\040run\n"
+printf 'echo "$@" > "%s"\n' "$scratch/stopped" > "$scratch/stop.sh"
+export LEFTOVERS_STOP_AGENTS="sh $scratch/stop.sh"
+expect "--remove stops the agent and leaves the usage reader" 1 "a running host agent: 42 /opt/symphony/symphony-agent run" --remove
+if [ "$(cat "$scratch/stopped" 2>/dev/null)" != "42" ]; then
+  echo "FAIL --remove stopped: $(cat "$scratch/stopped" 2>/dev/null)"
+  failures=$((failures + 1))
+else
+  echo "ok   --remove stops only the agent"
+fi
+
+setup
 mkdir -p "$scratch/root/Users/symphony-run-SY-1" "$scratch/root/sy/1a2b3c4d" "$scratch/root/evidence/SY-1/pass" \
   "$scratch/root/evidence/SY-2" "$scratch/root/evidence/SY-3" "$scratch/root/evidence/SY-4"
 mkdir "$scratch/root/Users/symphony-operator"

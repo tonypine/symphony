@@ -121,7 +121,6 @@ func newRunners() (*Runners, *fakeMachine) {
 		Machine:   machine,
 		Configure: func(_ context.Context, id string) (string, error) { return "jit-" + id, nil },
 		MemoryMB:  func() int { return 4096 },
-		CPUs:      func() float64 { return 2 },
 		DiskGB:    func() int { return 30 },
 		Log:       log.New(io.Discard, "", 0),
 	}, machine
@@ -210,7 +209,7 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil || len(machine.started) != 1 {
 		t.Fatalf("err = %v, started %+v", err, machine.started)
 	}
-	if want := (Start{ID: "rnr_1", Repository: "web", Configuration: "jit-rnr_1", MemoryMB: 4096, CPUs: 2, DiskGB: 30}); machine.started[0] != want || machine.prepared != 1 {
+	if want := (Start{ID: "rnr_1", Repository: "web", Configuration: "jit-rnr_1", MemoryMB: 4096, DiskGB: 30}); machine.started[0] != want || machine.prepared != 1 {
 		t.Fatalf("started %+v", machine.started)
 	}
 	if err := runners.HoldForUpdate(ctx); err == nil {
