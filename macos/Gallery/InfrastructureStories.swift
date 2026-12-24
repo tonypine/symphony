@@ -214,6 +214,147 @@ func infrastructureJobVMSheet(changed: Bool = false, refused: String? = nil) -> 
         .background(DesignTokens.Surface.window.color)
 }
 
+/// Owned with `change` made to the Mac of the `infrastructure-vms` fixture, its ticket's run a QA pass to watch when `watched`.
+@MainActor
+func infrastructureMacPage(watched: Bool = false, _ change: (inout InfrastructureHost) -> Void = { _ in }) -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts
+    let mac = hosts.hosts.firstIndex { $0.macosVMs != nil }!
+    change(&hosts.hosts[mac])
+    let runs = page.runs.map { runs in
+        InfrastructureRuns(
+            running: runs.running.map { run in
+                guard watched, run.hostId == hosts.hosts[mac].id, let ticket = run.issueId else { return run }
+                return InfrastructureRuns.Run(
+                    id: "SY-64-qa-1", by: run.by, name: run.name, what: "QA", title: run.title, repository: run.repository, hostId: run.hostId,
+                    vm: run.vm, step: "QA", stepSeconds: run.stepSeconds, usualSeconds: nil, slow: false, totalSeconds: run.totalSeconds, steps: run.steps,
+                    issueId: ticket, system: run.system
+                )
+            },
+            waiting: runs.waiting
+        )
+    }
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now, runs: runs)
+}
+
+/// Its story, taller than a window: every row is in the picture.
+let infrastructureMacVMsChanging = "infrastructure-page-mac-vms-changing"
+
+/// The Mac's VMs in every state but on, one with a size of its own, one that did not start and one that could not be deleted,
+/// while the Mac makes a copy of its image; and a host VM being deleted, and one whose deletion failed.
+@MainActor
+func infrastructureMacVMsChangingPage() -> InfrastructurePage {
+    let ticketVM = { (ticket: String, title: String, state: InfrastructureMacVM.State, failed: String?) in
+        InfrastructureMacVM(
+            name: "symphony-ticket-\(ticket)", kind: .ticket, key: "symphony-\(ticket)", state: state, since: infrastructureNow, cpu: 6, memoryMb: 8_192,
+            failed: failed, repository: "symphony", ticket: InfrastructureMacVM.Ticket(issueId: ticket, identifier: ticket, title: title),
+            delete: InfrastructureErasure(holds: "unknown", title: "Delete \(ticket)'s VM on studio-mac?", message: "", digest: "d")
+        )
+    }
+    var larger = ticketVM("SY-70", "Attach files to tickets", .off, nil)
+    (larger.cpu, larger.memoryMb) = (8, 12_288)
+    let page = infrastructureMacPage { mac in
+        mac.macosVMs = [
+            ticketVM("SY-66", "A run's steps beside their usual time", .making, nil), ticketVM("SY-68", "Sort the queue by age", .starting, nil), larger,
+            ticketVM("SY-71", "Watch a VM's screen while a run uses it, in its own window beside the page", .deleting, nil),
+            ticketVM("SY-73", "Keep a stopped run's workspace", .off, "The VM did not start: it has no address after 5 minutes."),
+            ticketVM("SY-74", "Rename a host", .deleting, "The VM could not be deleted: its disk is in use."),
+            InfrastructureMacVM(name: "symphony-job-symphony", kind: .job, key: "symphony", state: .starting, cpu: 8, memoryMb: 6_144, repository: "symphony"),
+        ]
+        mac.macosImage?.copy = InfrastructureMacImage.Copy(state: "making")
+    }
+    var hosts = page.hosts.hosts.filter { $0.system == .macos }
+    hosts[1].status = InfrastructurePage.deleteFailed
+    hosts[1].stepFailed = "The VM could not be deleted: its disk is in use."
+    var second = hosts[1]
+    (second.id, second.name, second.status, second.stepFailed) = ("hst_01M8X8G", "macos-2", InfrastructurePage.deletingVM, nil)
+    return InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts + [second]), now: page.now, runs: page.runs)
+}
+
+/// The Mac once its first VM was deleted, with nothing on it, and its image's copy failed.
+@MainActor
+func infrastructureFirstVMDeletedPage() -> InfrastructurePage {
+    let page = infrastructureMacPage { mac in
+        mac.firstVMDeleted = true
+        mac.macosVMs = []
+        mac.macosImage?.copy = InfrastructureMacImage.Copy(state: "failed", failed: "The image could not be fetched: 503 Service Unavailable")
+    }
+    let hosts = InfrastructureHosts(hosts: page.hosts.hosts.filter { $0.machineID == nil || $0.system != .macos })
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now, runs: page.runs)
+}
+
+/// The Mac while its agent is older than its VMs' rows: Job VM… is in its machine's More.
+@MainActor
+func infrastructureOlderAgentPage() -> InfrastructurePage {
+    infrastructureMacPage { mac in
+        (mac.macosVMs, mac.macosImage) = (nil, nil)
+        mac.jobVMFence = InfrastructureJobVMFence(state: .installed, version: "0.26.0", sha256: galleryFenceDigest)
+    }
+}
+
+/// Edit… on the Mac's Ticket VMs, as it opens, or refused for the memory chosen.
+@MainActor
+func infrastructureTicketVMSheet(memoryGB: Int? = nil, refused: String? = nil) -> some View {
+    var draft = InfrastructureTicketVMDraft(machine: infrastructureMacPage().hosts.hosts.first { $0.macosVMs != nil }!)!
+    if let memoryGB { draft.chosen = draft.chosen.setting(memoryGB: memoryGB) }
+    if let refused { draft.phase = .refused(refused, .memory) }
+    return InfrastructureTicketVMSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})
+        .background(DesignTokens.Surface.window.color)
+}
+
+/// A host VM's More, open on Delete…, and one where it is off.
+@MainActor
+func infrastructureVMMore() -> some View {
+    let more = { (highlighted: Int, refusal: String?) in
+        VStack(alignment: .trailing, spacing: DesignTokens.Menu.gap) {
+            MenuControlFace(.menu(title: InfrastructurePage.moreTitle, glyph: "ellipsis"), state: .rest, open: true, reduceMotion: false).fixedSize()
+            MenuList(
+                items: [
+                    MenuItem(InfrastructurePage.renameTitle) {}, MenuItem(InfrastructurePage.vmSettingsTitle) {},
+                    MenuItem(InfrastructurePage.workLimitsTitle) {}, .separator,
+                    MenuItem(InfrastructurePage.replaceHostTitle, destructive: true) {},
+                    MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) {},
+                    MenuItem(InfrastructurePage.deleteTitle, destructive: true, disabledReason: refusal) {},
+                ],
+                highlighted: highlighted
+            )
+        }
+    }
+    return HStack(alignment: .top, spacing: DesignTokens.Space.s6) {
+        more(6, nil)
+        more(0, "symphony-host has a run on it: delete it once the run ended.")
+    }
+    .padding(DesignTokens.Space.s6)
+    .background(DesignTokens.Surface.window.color)
+}
+
+/// What the system's confirmation of Delete… holds: for a host VM, for a ticket's VM, and for one with nothing to add.
+@MainActor
+func infrastructureDeleteConfirmations() -> some View {
+    let vm = galleryInfrastructurePage("infrastructure-vms").hosts.hosts.first { $0.name == "web" }!.delete!
+    let ticket = InfrastructureErasure(
+        holds: "unknown", title: "Delete SY-64's VM on studio-mac?", message: "What SY-64 did in it and never pushed is deleted with it.", digest: "8f0c")
+    let job = InfrastructureErasure(holds: "unknown", title: "Delete symphony's job VM on studio-mac?", message: "", digest: "9a1b")
+    return HStack(alignment: .top, spacing: DesignTokens.Space.s5) {
+        ForEach([vm, ticket, job], id: \.digest) { erasure in
+            VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
+                Text(erasure.title).textStyle(.sentence)
+                if !erasure.message.isEmpty { Text(erasure.message).textStyle(.body) }
+                HStack(spacing: DesignTokens.Space.s2) {
+                    Spacer()
+                    Button("Cancel") {}.directorButton(.quiet)
+                    Button(InfrastructurePage.deleteAction) {}.directorButton(.destructiveFilled)
+                }
+            }
+            .foregroundStyle(DesignTokens.TextColor.primary.color)
+            .padding(DesignTokens.Space.s5)
+            .frame(width: 320, alignment: .leading)
+        }
+    }
+    .padding(DesignTokens.Space.s6)
+    .background(DesignTokens.Surface.window.color)
+}
+
 /// This Mac's machine's More, open: Rename…, Install the network fence… while its fetched fence waits, and Job VM….
 @MainActor
 func infrastructureMachineMore(fenceReady: Bool = true) -> some View {
@@ -320,6 +461,11 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-check-refused", galleryInfrastructurePage(), "pac_01M8X6C", nil),
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
     ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
+    ("infrastructure-page-mac-vms-none", infrastructureMacPage { $0.macosVMs = [] }, "pac_owned", nil),
+    ("infrastructure-page-mac-vms-on", infrastructureMacPage(watched: true), "pac_owned", nil),
+    (infrastructureMacVMsChanging, infrastructureMacVMsChangingPage(), "pac_owned", nil),
+    ("infrastructure-page-mac-first-vm-deleted", infrastructureFirstVMDeletedPage(), "pac_owned", nil),
+    ("infrastructure-page-mac-older-agent", infrastructureOlderAgentPage(), "pac_owned", nil),
     ("infrastructure-page-long-names", infrastructureLongNamesPage(), "pac_owned", nil),
     ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
     ("infrastructure-page-desktop", infrastructureDesktopPage(), "pac_owned", nil),

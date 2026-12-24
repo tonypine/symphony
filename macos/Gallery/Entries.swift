@@ -325,11 +325,12 @@ let galleryEntries: [GalleryEntry] = [
         id: "providers", title: "Factory › Providers", kind: .screen, prefixes: ["providers-page"],
         files: ["SymphonyBarUI/ProvidersPageView.swift", "SymphonyBar/ProvidersPageContent.swift", "SymphonyBarCore/ProvidersPage.swift"]),
     GalleryEntry(
-        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-runs", "infrastructure-add-", "infrastructure-vm-settings", "infrastructure-work-limits", "infrastructure-new-vm", "infrastructure-job-vm", "infrastructure-machine-more", "infrastructure-rename"],
+        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-runs", "infrastructure-add-", "infrastructure-vm-settings", "infrastructure-work-limits", "infrastructure-new-vm", "infrastructure-job-vm", "infrastructure-ticket-vms", "infrastructure-vm-more", "infrastructure-vm-delete", "infrastructure-machine-more", "infrastructure-rename"],
         files: [
             "SymphonyBarUI/InfrastructurePageView.swift", "SymphonyBar/InfrastructureContent.swift", "SymphonyBarCore/InfrastructurePage.swift",
             "SymphonyBarCore/Infrastructure.swift", "SymphonyBarUI/InfrastructureRunsView.swift", "SymphonyBarCore/InfrastructureRuns.swift",
-            "SymphonyBarCore/InfrastructureFenceInstall.swift", "SymphonyBarUI/DesignSystem/HostLabelView.swift", "SymphonyBarCore/HostLabel.swift",
+            "SymphonyBarCore/InfrastructureFenceInstall.swift", "SymphonyBarUI/InfrastructureMacVMsView.swift", "SymphonyBarCore/InfrastructureMacVMs.swift",
+            "SymphonyBarUI/DesignSystem/HostLabelView.swift", "SymphonyBarCore/HostLabel.swift",
         ]),
     GalleryEntry(
         id: "vm-sessions", title: "Settings › Infrastructure › Shell and Watch", kind: .screen, prefixes: ["vm-shell", "vm-watch"],
