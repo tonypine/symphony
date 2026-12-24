@@ -2327,6 +2327,24 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"click", %{"target" => %{"handle" => "1:save"}}} = fake |> FakeAdapter.calls() |> List.last()
   end
 
+  test "a find by role alone answers that there is none, and a name nothing has is not found", context do
+    {fake, state} = started(context)
+
+    {found, true, state} = call!(state, "ui_find", %{"role" => "image"})
+    assert found == %{"elements" => [], "none" => "No element of the role image is on the screen."}
+
+    {%{"elements" => [], "none" => none}, true, state} = call!(state, "ui_find", %{"role" => "image", "within" => "1:items"})
+    assert none == ~s|No element of the role image. Only 1:items was searched, which is {"name":"Items","role":"list","test_id":"items"}: leave `within` out to search the whole screen.|
+    refute "look" in methods(fake)
+
+    # What was never searched holds nobody's none.
+    {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, state} = call!(state, "ui_find", %{"role" => "image", "within" => "nothing"})
+    assert detail == "nothing is not a handle"
+
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_find", %{"role" => "image", "name" => "Map"})
+    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_click", %{"target" => %{"role" => "image"}})
+  end
+
   test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
     {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})

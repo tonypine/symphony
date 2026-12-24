@@ -1276,7 +1276,27 @@ defmodule SymphonyElixir.Runner.UiTools do
          do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown}}, state}
   end
 
-  defp find_told(state, entry, locator), do: state |> act(entry, "find", locator, nil) |> with_nearest_names(entry, locator)
+  # Asked by role alone, which elements there are is the question, and that there are none is its answer:
+  # the same list as when there are some, empty. A name, a test id or a text says one is expected.
+  defp find_told(state, entry, locator) do
+    case act(state, entry, "find", locator, nil) do
+      {{:error, "not_found", _detail}, _state} = not_found when not is_map_key(locator, "name") and not is_map_key(locator, "test_id") and not is_map_key(locator, "text") ->
+        none_of_role(not_found, entry, locator)
+
+      answer ->
+        with_nearest_names(answer, entry, locator)
+    end
+  end
+
+  # A handle that names no element is said as the adapter says it: nothing was searched.
+  defp none_of_role({_not_found, state} = answer, entry, %{"role" => role, "within" => handle}) do
+    case request(state, entry, "read", %{"handle" => handle}) do
+      {{:ok, %{"element" => element}}, state} -> {{:ok, %{"elements" => [], "none" => "No element of the role #{role}. #{NearestNames.describe_searched(handle, element)}"}}, state}
+      {_not_read, state} -> put_elem(answer, 1, state)
+    end
+  end
+
+  defp none_of_role({_not_found, state}, _entry, %{"role" => role}), do: {{:ok, %{"elements" => [], "none" => "No element of the role #{role} is on the screen."}}, state}
 
   # The app as it runs, in the place's launch settings, then the place: opened and proved by the code
   # every platform shares, over the adapter's own calls.
@@ -3016,7 +3036,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name).",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). With a role alone, none is an answer: elements is empty.",
         @locator
       )
 

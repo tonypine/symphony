@@ -91,6 +91,13 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     for {name, place} <- Enum.sort(places), texts = [name | for(field <- @named_fields, is_binary(place.proof[field]), do: place.proof[field])], Enum.any?(texts, &(plain(&1) in asked)), do: name
   end
 
+  @doc "Which `element` a search `within` its `handle` was kept to, as the sentence an answer that found nothing in it ends with."
+  @spec describe_searched(String.t(), element()) :: String.t()
+  def describe_searched(handle, element) do
+    said = element |> Map.take(~w(role name test_id)) |> Enum.reject(fn {_field, value} -> value in [nil, ""] end) |> Map.new()
+    "Only #{handle} was searched, which is #{Jason.encode!(said)}: leave `within` out to search the whole screen."
+  end
+
   @doc "Both, as the sentences a tool's error ends with; empty when there is nothing to say."
   @spec describe(Places.locator(), element() | nil, %{optional(String.t()) => Places.place()}) :: String.t()
   def describe(locator, tree, places) do
