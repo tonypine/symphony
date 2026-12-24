@@ -316,26 +316,6 @@ jobs:
           rm -rf "$RUNNER_TEMP/update-ui-tests"
           time xcodebuild build-for-testing -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -quiet QA_FIXTURE_SUFFIX=.test-host
 
-      # The end-to-end tests a ticket's run takes on its Mac host (.symphony/manifest.yml, products[].e2e), so one that fails
-      # there fails here first: before the merge, and on main before a release.
-      - name: Run the app's end-to-end tests
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.e2e && steps.e2e-tests.outcome == 'success' }}
-        shell: bash scripts/ci/desktop-step.sh --wait 30 --limit 15 --env CLEAN -- bash -e {0}
-        timeout-minutes: 45
-        run: |
-          cd macos
-          rm -rf "$RUNNER_TEMP/e2e-tests.xcresult"
-          time xcodebuild test-without-building -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests -only-testing:SymphonyE2ETests/RepoInfrastructureTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -resultBundlePath "$RUNNER_TEMP/e2e-tests.xcresult"
-
-      - name: Upload the end-to-end tests' results
-        if: ${{ failure() && inputs.e2e }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: e2e-tests
-          path: ${{ runner.temp }}/e2e-tests.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
-
       # The app's named places (.symphony/manifest.yml, `ui.macos.places`): the pages, tickets and sheets a QA pass is put
       # on. Compiled here, as the check runs it, so the desktop is held for the check alone.
       - name: Read the app's places the change reaches
@@ -364,6 +344,27 @@ jobs:
           sh scripts/ci/mac-ui-adapter.sh check
           sh scripts/ci/mac-ui-adapter.sh pack "$RUNNER_TEMP/adapters"
           time make -C macos qa-app PREBUILT_EXECUTABLE=.build/ci/SymphonyBar
+
+      # After what the places need is ready: another job may hold the desktop meanwhile, and the wait is then put to use.
+      # The end-to-end tests a ticket's run takes on its Mac host (.symphony/manifest.yml, products[].e2e), so one that fails
+      # there fails here first: before the merge, and on main before a release.
+      - name: Run the app's end-to-end tests
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.e2e && steps.e2e-tests.outcome == 'success' }}
+        shell: bash scripts/ci/desktop-step.sh --wait 30 --limit 15 --env CLEAN -- bash -e {0}
+        timeout-minutes: 45
+        run: |
+          cd macos
+          rm -rf "$RUNNER_TEMP/e2e-tests.xcresult"
+          time xcodebuild test-without-building -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests -only-testing:SymphonyE2ETests/RepoInfrastructureTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -resultBundlePath "$RUNNER_TEMP/e2e-tests.xcresult"
+
+      - name: Upload the end-to-end tests' results
+        if: ${{ failure() && inputs.e2e }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: e2e-tests
+          path: ${{ runner.temp }}/e2e-tests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
 
       # Each place opened from another one and proved on the screen, as a QA walk step's app is put on it. It names each
       # that failed and why. The app is the step's above (--built), so the desktop is held for the places alone.
