@@ -61,6 +61,10 @@ type machineVM struct {
 	// settings is what Symphony last said of the VM's settings: at pairing, in a report's answer, in the answer to a
 	// change, with vm.create; nil before it has said anything.
 	settings *channel.VMSettings
+	// deletions counts the deletions of the VM that are going or wait their turn; cancelChange ends the change of it that is
+	// going (interrupt), nil before the first.
+	deletions    int
+	cancelChange context.CancelFunc
 }
 
 // isFirst is whether the VM is the machine's first, whose state the status page, the tray and the installer's window
@@ -105,7 +109,7 @@ func (v *machineVM) keepSettings(settings *channel.VMSettings) {
 		v.agent.Board.SawSettings(settings)
 	}
 	if retry {
-		v.agent.wakeUp()
+		v.agent.WakeUp()
 	}
 }
 
@@ -142,9 +146,18 @@ func (v *machineVM) currentSettings() (hostvm.Settings, error) {
 // backoff (countFailedCreation).
 func (v *machineVM) prepare(ctx context.Context) error {
 	err := v.makeOrKeep(ctx)
+	if v.isDeleted() {
+		// Asked before or while it was prepared: whatever that came to, nothing more is made of it.
+		err = errDeletedVM
+	}
 	v.agent.machine.mu.Lock()
 	defer v.agent.machine.mu.Unlock()
 	v.prepared = err == nil
+	if errors.Is(err, errDeletedVM) {
+		v.lastError = ""
+		v.sawError("")
+		return err
+	}
 	if errors.Is(err, errNoSettingsYet) {
 		// Prepared again at the next pass, or at once when the settings are chosen.
 		v.nextPrepare, v.lastError = time.Time{}, ""
@@ -257,6 +270,9 @@ var errStopped = errors.New("the host VM is stopped: start it first")
 var errAnotherPairingsVM = errors.New("the host VM on this machine was not made for this pairing and may hold an environment's data, so it is kept: Recreate… beside this machine in Symphony's settings erases it and makes a new one")
 
 func (v *machineVM) makeOrKeep(ctx context.Context) error {
+	if err := v.refuseDeleted(); err != nil {
+		return err
+	}
 	machineID := v.agent.machineID()
 	if machineID == "" {
 		return errNoMachineID
@@ -375,11 +391,13 @@ func (v *machineVM) keepWholeVM(ctx context.Context, state hostvm.State, machine
 // which it hands over: it is released when the preparation ends. The agent's stop waits for it.
 func (v *machineVM) prepareBeside(ctx context.Context) {
 	v.agent.machine.work.Add(1)
+	ctx, done := v.interruptible(ctx)
 	go func() {
 		defer v.agent.machine.work.Done()
 		_ = v.prepare(ctx)
+		done()
 		v.changing.Unlock()
-		v.agent.wakeUp()
+		v.agent.WakeUp()
 	}()
 }
 
@@ -473,6 +491,7 @@ func (v *machineVM) look(ctx context.Context) (hostVM manifest.HostVM, foreign h
 	if v.owned && foreign == (hostvm.Owner{}) {
 		hostVM.HostID = v.hostID
 	}
+	hostVM.Deleting = v.deletions > 0
 	hostVM.LastCommand = v.lastCommand
 	hostVM.EarlierFailures = slices.Clone(v.earlierFailures)
 	v.agent.machine.mu.Unlock()
@@ -535,7 +554,7 @@ func (v *machineVM) adopt(ctx context.Context, foreign hostvm.Owner, hostVM *cha
 	v.prepared, v.nextPrepare = false, time.Time{}
 	v.agent.machine.mu.Unlock()
 	v.record("Kept the host VM through a new pairing", "")
-	v.agent.wakeUp()
+	v.agent.WakeUp()
 }
 
 // removeSeedOnceEnrolled notes when Symphony's answer shows the host reported after the VM was
@@ -584,9 +603,12 @@ func (v *machineVM) removeSeedOnceEnrolled(ctx context.Context, hostVM *channel.
 }
 
 func (v *machineVM) change(ctx context.Context, step, stepID, reason string, settings channel.Settings) {
-	var err error
+	ctx, ended := v.interruptible(ctx)
+	defer ended()
+	err := v.refuseDeleted()
 	var done string
 	switch {
+	case err != nil:
 	case v.isMadeByHand(ctx):
 		err = errMadeByHand
 	case step == "vm.restart":

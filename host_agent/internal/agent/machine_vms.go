@@ -39,12 +39,15 @@ func (a *Agent) firstVM() *machineVM {
 	return first
 }
 
-// vms are the machine's VMs, the first one first.
+// vms are the machine's VMs, the first one first unless a person deleted it.
 func (a *Agent) vms() []*machineVM {
-	first := a.firstVM()
+	vms := []*machineVM{}
+	if !a.isVMGone(hostvm.FirstName) {
+		vms = append(vms, a.firstVM())
+	}
 	a.machine.mu.Lock()
 	defer a.machine.mu.Unlock()
-	return append([]*machineVM{first}, a.machine.others...)
+	return append(vms, a.machine.others...)
 }
 
 // openKnownVMs opens the VMs the machine holds beside the first, as their folders say: they are kept, reported and
@@ -60,6 +63,9 @@ func (a *Agent) openKnownVMs() {
 		return
 	}
 	for _, name := range names {
+		if a.isVMGone(name) {
+			continue
+		}
 		if _, err := a.openVM(name, "", ""); err != nil {
 			a.Log.Print(err)
 			a.Board.Record(err.Error(), "")
@@ -68,14 +74,14 @@ func (a *Agent) openKnownVMs() {
 }
 
 // openAnsweredVMs opens the VMs Symphony says the machine has and this agent does not know yet. Each is prepared at the
-// next pass.
+// next pass. One a person deletes, or deleted, is not among them.
 func (a *Agent) openAnsweredVMs(answer channel.ReportAnswer) {
 	a.machine.mu.Lock()
 	// One Symphony no longer asks for is no making that failed.
 	maps.DeleteFunc(a.machine.unopened, func(name string, _ unopenedVM) bool { return answeredVM(answer, name) == nil })
 	a.machine.mu.Unlock()
 	for _, vm := range answer.HostVMs {
-		if vm.Name == hostvm.FirstName || a.knownVM(vm.Name) != nil {
+		if vm.Name == hostvm.FirstName || vm.Deleting || a.knownVM(vm.Name) != nil || errors.Is(a.readmitName(vm.Name, vm.HostID), errDeletedVM) {
 			continue
 		}
 		opened, err := a.openVM(vm.Name, vm.Address, vm.HostID)
@@ -185,7 +191,7 @@ func (a *Agent) vmOf(ctx context.Context, step string, body vmCommand) (*machine
 		}
 		return vm, nil
 	}
-	if body.Name == "" && !body.isNamed && len(vms) == 1 {
+	if body.Name == "" && !body.isNamed && len(vms) == 1 && vms[0].isFirst() {
 		return vms[0], nil
 	}
 	return nil, fmt.Errorf("this machine has no host VM %s (host %s)", body.Name, body.HostID)
@@ -194,6 +200,9 @@ func (a *Agent) vmOf(ctx context.Context, step string, body vmCommand) (*machine
 func (a *Agent) vmToCreate(body vmCommand) (*machineVM, error) {
 	if body.Size == nil {
 		return nil, errors.New("vm.create carries no size")
+	}
+	if err := a.readmitName(body.Name, body.HostID); err != nil {
+		return nil, err
 	}
 	vm, err := a.openVM(body.Name, body.Address, body.HostID)
 	if err != nil {
@@ -241,33 +250,28 @@ func (a *Agent) holdMachineForUpdate(ctx context.Context, waiting []string) erro
 	a.machine.mu.Lock()
 	a.machine.updating = true
 	a.machine.mu.Unlock()
-	vms := a.vms()
-	for i, vm := range vms {
+	for _, vm := range a.vms() {
 		if !vm.changing.TryLock() {
-			a.releaseHeld(vms[:i])
+			a.releaseMachine()
 			return commands.Decline(vm.label("a change of the host VM is going"))
 		}
+		a.machine.held = append(a.machine.held, vm)
 	}
 	return a.vmSessions.HoldForUpdate()
 }
 
 // releaseMachine gives back what holdMachineForUpdate took.
-func (a *Agent) releaseMachine() { a.releaseHeld(a.vms()) }
-
-func (a *Agent) releaseHeld(vms []*machineVM) {
-	a.release(vms)
+func (a *Agent) releaseMachine() {
+	for _, vm := range a.machine.held {
+		vm.changing.Unlock()
+	}
+	a.machine.held = nil
+	a.machine.mu.Lock()
+	a.machine.updating = false
+	a.machine.mu.Unlock()
 	if a.githubRunners != nil {
 		a.githubRunners.ReleaseUpdateHold()
 	}
 	a.runs.ReleaseUpdateHold()
 	a.vmSessions.ReleaseUpdateHold()
-}
-
-func (a *Agent) release(held []*machineVM) {
-	for _, vm := range held {
-		vm.changing.Unlock()
-	}
-	a.machine.mu.Lock()
-	defer a.machine.mu.Unlock()
-	a.machine.updating = false
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
@@ -35,7 +36,7 @@ func TestARunOnAMacWithNoPlaceLeftIsDeclinedAsFull(t *testing.T) {
 	defer proxy.Close()
 	jobs := jobvm.New(t.TempDir(), "tart", "image", logger)
 	jobs.Run = macWithTwoVMs{}
-	driver := ticketVMs(jobs, proxy, t.TempDir(), "agent", "", logger)
+	driver := ticketVMs(jobs, nil, nil, proxy, t.TempDir(), "agent", "", logger)
 	_, err := driver.Place(context.Background(), ticketvm.NamePrefix+"greet-1")
 	var declined *commands.Declined
 	if !errors.As(err, &declined) || declined.Code != commands.DeclinedFull || !strings.Contains(declined.Reason, "two macOS VMs") {
@@ -43,6 +44,21 @@ func TestARunOnAMacWithNoPlaceLeftIsDeclinedAsFull(t *testing.T) {
 	}
 	if places, err := driver.PlacesHere(context.Background()); err != nil || places != 0 {
 		t.Fatalf("%d places, %v", places, err)
+	}
+}
+
+// A ticket's VM is made with what Symphony says, and with what the Mac can give under a Symphony that says nothing of it.
+func TestATicketsVMIsMadeWithWhatSymphonySays(t *testing.T) {
+	jobs := jobvm.New(t.TempDir(), "tart", "image", log.New(&bytes.Buffer{}, "", 0))
+	jobs.MacCores, jobs.MacMemoryMB = func() int { return 12 }, func() int { return 32768 }
+	var said *channel.TicketVMSettings
+	driver := ticketVMs(jobs, func() *channel.TicketVMSettings { return said }, nil, nil, "", "agent", "", nil)
+	if got := driver.Size(); got != (ticketvm.Size{CPUs: 6, MemoryMB: 8192}) {
+		t.Fatalf("said nothing: %+v", got)
+	}
+	said = &channel.TicketVMSettings{CPU: 3, MemoryMB: 6144}
+	if got := driver.Size(); got != (ticketvm.Size{CPUs: 3, MemoryMB: 6144}) {
+		t.Fatalf("said %+v: %+v", said, got)
 	}
 }
 
