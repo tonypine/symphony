@@ -65,12 +65,12 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	// The two services hold half the slot between them; the sandbox gives that half up first.
 	want := "run -d --name symphony-svc-formbricks-SY-1-postgres --label symphony.ticket=formbricks-SY-1 --label symphony.service=postgres " +
 		"--network symphony-sbx-formbricks-SY-1-net --network-alias postgres --security-opt no-new-privileges " +
-		"--cpus 0.5 --memory 1024m --pids-limit 2048 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16"
-	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 1024m --pids-limit 2048 redis:latest") {
+		"--cpus 0.5 --memory 512m --pids-limit 2048 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16"
+	if len(started) != 2 || started[0] != want || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 512m --pids-limit 2048 redis:latest") {
 		t.Fatalf("started %q", started)
 	}
 	// Start first clears what an earlier pass left, which gives the sandbox its whole slot.
-	if updates := f.linesStarting(t, "update "); len(updates) != 2 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[1] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+	if updates := f.linesStarting(t, "update "); len(updates) != 2 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[1] != "update --cpus 1 --memory 3072m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
 	}
 	if got := f.runningServices(t); len(got) != 2 {
@@ -100,9 +100,9 @@ func TestAppServicesRunOnTheSandboxsNetworkAtTheirNamesAndGoWithIt(t *testing.T)
 	if got := f.runningServices(t); len(got) != 1 || got[0] != "symphony-svc-formbricks-SY-1-redis" {
 		t.Fatalf("running %v", got)
 	}
-	// The old services gone, the sandbox has its slot back; then gives up the one service's half.
+	// The old services gone, the sandbox has its slot back; then gives up the one service's part.
 	updates := f.linesStarting(t, "update ")
-	if len(updates) != 4 || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[3] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+	if len(updates) != 4 || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" || updates[3] != "update --cpus 1.5 --memory 3584m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
 	}
 
@@ -262,15 +262,25 @@ func TestAServiceWhosePortNeverAnswersIsNamedWithItsPort(t *testing.T) {
 	}
 }
 
-func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlotAndASlotTooSmallStartsNone(t *testing.T) {
+func TestAServiceHoldsASmallPartOfTheSlotManyShareHalfOfItAndASlotTooSmallStartsNone(t *testing.T) {
+	// One database costs the sandbox half a CPU and 512 MB, not half its slot.
+	one, err := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096}}.serviceLimits(1)
+	if err != nil || one != (sandbox.Limits{CPUs: 0.5, MemoryMB: 512}) {
+		t.Fatalf("limits of one %+v %v", one, err)
+	}
 	three, err := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096}}.serviceLimits(3)
-	if err != nil || three != (sandbox.Limits{CPUs: 0.33, MemoryMB: 682}) {
+	if err != nil || three != (sandbox.Limits{CPUs: 0.33, MemoryMB: 512}) {
 		t.Fatalf("limits %+v %v", three, err)
+	}
+	// Too many for that share half of the slot evenly, so the sandbox keeps the other half.
+	six, err := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096}}.serviceLimits(6)
+	if err != nil || six != (sandbox.Limits{CPUs: 0.16, MemoryMB: 341}) {
+		t.Fatalf("limits of six %+v %v", six, err)
 	}
 
 	f := setup(t)
 	reserving := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096, MemoryReservationMB: 2048}}
-	if two, err := reserving.serviceLimits(2); err != nil || two != (sandbox.Limits{CPUs: 0.5, MemoryMB: 1024, MemoryReservationMB: 512}) {
+	if two, err := reserving.serviceLimits(2); err != nil || two != (sandbox.Limits{CPUs: 0.5, MemoryMB: 512, MemoryReservationMB: 512}) {
 		t.Fatalf("a part of each of two services beside a reservation: %+v %v", two, err)
 	}
 	tiny := appServices{ticket: "formbricks-SY-1", limits: sandbox.Limits{CPUs: 0.5, MemoryMB: 4096}, images: testImages}
@@ -295,7 +305,7 @@ func TestAStartThatFailsBeforeItsFirstServiceRunsGivesTheSandboxItsSlotBackOnSto
 		t.Fatal(err)
 	}
 	updates := f.linesStarting(t, "update ")
-	if len(updates) != 3 || updates[1] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
+	if len(updates) != 3 || updates[1] != "update --cpus 1.5 --memory 3584m symphony-sbx-formbricks-SY-1" || updates[2] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sandbox sized %q", updates)
 	}
 }
@@ -348,12 +358,12 @@ func TestAServiceIsAddedBesideTheRunningOnesWhichKeepRunning(t *testing.T) {
 	if removed := f.linesStarting(t, "rm -f"); len(removed) != 0 {
 		t.Fatalf("an add removed a service: %q", removed)
 	}
-	// The two share the services' half: postgres gives up half of its part, the sandbox keeps its own.
+	// Each holds its own part: postgres keeps what it had, and the sandbox gives up the new one's.
 	updates := f.linesStarting(t, "update ")
-	if len(updates) != 4 || updates[2] != "update --cpus 0.5 --memory 1024m symphony-svc-formbricks-SY-1-postgres" || updates[3] != "update --cpus 1 --memory 2048m symphony-sbx-formbricks-SY-1" {
+	if len(updates) != 4 || updates[2] != "update --cpus 0.5 --memory 512m symphony-svc-formbricks-SY-1-postgres" || updates[3] != "update --cpus 1 --memory 3072m symphony-sbx-formbricks-SY-1" {
 		t.Fatalf("sized %q", updates)
 	}
-	if started := f.linesStarting(t, "run -d "); len(started) != 2 || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 1024m --pids-limit 2048 redis:7-alpine") {
+	if started := f.linesStarting(t, "run -d "); len(started) != 2 || !strings.HasSuffix(started[1], "--network-alias redis --security-opt no-new-privileges --cpus 0.5 --memory 512m --pids-limit 2048 redis:7-alpine") {
 		t.Fatalf("started %q", started)
 	}
 

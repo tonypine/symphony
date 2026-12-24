@@ -1654,9 +1654,10 @@ service runs beside the sandbox until the run ends, its address is in the enviro
 commands (`REDIS_URL`, `DATABASE_URL`, ...), and the ticket's record shows it (`service.started`).
 The Conductor attaches the services a ticket's plan needs when it plans the ticket; the ticket's
 runs then start with them already running.
-The services share half the run's CPU and memory, evenly, and a process limit each, each at
-least 0.1 CPU and 64 MB (a slot too small for them starts none); the sandbox keeps the other half
-while they run and gets its whole slot back after, even when a service never started. A missing
+Each service holds half a CPU and 512 MB of the run's slot and a process limit; too many for that
+share half the slot evenly, each at least 0.1 CPU and 64 MB (a slot too small for them starts
+none). The sandbox keeps what they leave, at least half the slot, while they run and gets its
+whole slot back after, even when a service never started. A missing
 image is pulled first (up to 10 minutes) and the run waits up to 3 minutes for each to run, to be
 healthy when its image declares a healthcheck, and to answer on the port it listens on inside its
 container: its image's own for a service Symphony names (`5432`, `6379`, ...), else the service's

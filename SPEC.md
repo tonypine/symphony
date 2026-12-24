@@ -2556,9 +2556,10 @@ its spec (`services`, their images named in `app_service_images`), and the runne
 before the walk, so the agent finds them running. The Conductor reads a ticket's services with a
 tool of its own scope, `services`: for all or the one named, the same details and whether each is
 `attached`; `running` there means started in the ticket's newest run on a host that has not ended. A missing image is pulled first, within
-10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
-`--memory`, and `--pids-limit`), each at least 0.1 CPU and 64 MB (a slot too small for its
-services starts none, naming why), and the sandbox is held to the other half while they run. Once
+10 minutes. Each service holds half a CPU and 512 MB of the run's slot (`--cpus`, `--memory`, and
+`--pids-limit`); too many for that share half the slot evenly, each at least 0.1 CPU and 64 MB (a
+slot too small for its services starts none, naming why). The sandbox is held to what they leave,
+at least half the slot, while they run. Once
 they are removed, and whenever the host agent finds a sandbox it made before whose runner is not
 running, the sandbox gets its whole slot back, even when no service ever ran; removing a sandbox
 removes its services and changes no limits. The walk waits, within 3 minutes, until each is
