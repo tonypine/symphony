@@ -133,7 +133,6 @@ public struct InfrastructureRunsView: View {
             DataTableColumn(InfrastructureRuns.nameColumn, width: .share(1.2), sortable: false, measuredAs: .rowTitle, text: { $0.label.text }) { vm in
                 HostLabelView(vm.label, style: .rowTitle)
             },
-            DataTableColumn(InfrastructurePage.systemColumn, sortable: false) { $0.label.system?.word ?? "" },
             DataTableColumn(InfrastructureRuns.symphonyRunsColumn, sortable: false) { $0.symphonyRuns },
             DataTableColumn(InfrastructureRuns.githubJobsColumn, sortable: false) { $0.githubJobs },
             DataTableColumn(InfrastructureRuns.stateColumn, width: .share(1.6), sortable: false, text: { $0.state }) { vm in

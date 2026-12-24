@@ -67,7 +67,6 @@ public struct InfrastructurePage: Equatable {
     }
 
     public static let readyWord = "Ready"
-    public static let systemColumn = "System"
 
     /// A VM's dot in the Runs tab: as its row's on the Machines tab.
     static func runsDot(_ host: InfrastructureHost) -> DesignTokens.Status {
