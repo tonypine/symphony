@@ -5753,7 +5753,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   reports Symphony has refused for as long (it could not store them, the Run API's `503`, or their
   apply raised, its `500`; kept in memory since the first refusal with none taken after it) ends `lost` at the same poll, so its
   ticket is not held by a run that cannot report its end. Silence counts
-  from Symphony's own start at the latest, since a host cannot report while Symphony is down. A stop
+  from Symphony's own start at the latest, since a host cannot report while Symphony is down, and
+  from the last time Symphony did not answer at its own public address, asked before a silence ends a
+  run: while the internet is out at Symphony's side every host is silent, and their runs go on. A stop
   of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
   back, its runner's revoked token stops it. A run ended `lost` for its host's silence is also sent
   `run.stop` on the host's command stream, so a runner that outlived the silence (a network
@@ -8319,7 +8321,8 @@ Minimum endpoints:
     `message` junction): there no run is given the message, the Conductor's turn starts at once, in
     any state of the ticket and without taking a slot, and its reply is a `conductor.update`
     (`junction: "message"`) whose `parent` is the message. A ticket that has no plan and never ran
-    (with the `grooming` junction on, not finished, no question open) is groomed first, outside any
+    (with the `grooming` junction on, not finished, no question open, every ticket it depends on done:
+    until then the message waits for the Grooming of its first dispatch) is groomed first, outside any
     dispatch, and the message is answered once its plan exists; its first run then works from that
     plan and is not given the message. Its steps are the same loop a dispatch takes (Section 4.1.11),
     each starting at once after the one before; the message stays owed, is in the facts of each of

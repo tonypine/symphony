@@ -7,7 +7,9 @@ defmodule SymphonyElixir.Conductor.Message do
 
   A message is the Conductor's when the Conductor and its `message` junction are on and the ticket
   is groomed, or can be groomed now (`due?/2`): it has no plan, no run but the Conductor's ever
-  started on it, the `grooming` junction is on, it is not finished and no question holds it. Such
+  started on it, the `grooming` junction is on, it is not finished, no question holds it and every
+  ticket it depends on is done: a plan rests on what those leave in the code. Until they are, the
+  message waits on the ticket, and the Grooming of its first dispatch reads it. Such
   a ticket is groomed first, outside any dispatch (`SymphonyElixir.Conductor.groom_now/3`), and
   the message is answered once its plan exists, so the plan its first run works from holds what
   the message asked. Then no run is given the message (`SymphonyElixir.Messages.prepend_unread/4`).
@@ -104,6 +106,7 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.{Conductor, Config, DirectorMoves, Messages, Orchestrator, Pauses, Questions}
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Steer, Tree, Watch}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.RunQuestions
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
@@ -163,7 +166,8 @@ defmodule SymphonyElixir.Conductor.Message do
   @doc """
   Whether the ticket `issue_id`, which has no plan, can be groomed now for a message, outside any
   dispatch: the `grooming` junction is on in `settings`, Symphony holds the ticket's record, the
-  ticket is not finished, no question of it is open (the person's answer comes first) and Grooming
+  ticket is not finished, no question of it is open (the person's answer comes first), none of its
+  dependencies is open (`SymphonyElixir.Dispatch.DependsOn.open_for/1`) and Grooming
   is due before its first run (`SymphonyElixir.Conductor.Grooming.due?/2`: no plan, no run of its
   own, a try left).
   """
@@ -173,7 +177,8 @@ defmodule SymphonyElixir.Conductor.Message do
          %{} = record <- RunStore.get_ticket_state(issue_id),
          record = TicketState.normalize(record),
          false <- finished?(record),
-         [] <- Questions.open({:ticket, record.repo_key, issue_id}) do
+         [] <- Questions.open({:ticket, record.repo_key, issue_id}),
+         [] <- DependsOn.open_for(issue_id) do
       Grooming.due?(:implementation, Facts.read_events(issue_id))
     else
       _not_now -> false
