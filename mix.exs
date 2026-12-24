@@ -15,6 +15,8 @@ defmodule SymphonyElixir.MixProject do
       cover_changed: [
         covering_tests: %{
           "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs"],
+          # The first prompt of a ticket Symphony holds no record of is built in the agent runner's workspace tests.
+          "lib/symphony_elixir/first_turn_prompt.ex" => ["test/symphony_elixir/core_agent_runner_workspace_test.exs"],
           # The changed answers a run starts with (record_corrections/3) are recorded in the agent runner's tests.
           "lib/symphony_elixir/phase_steps.ex" => ["test/symphony_elixir/agent_runner_test.exs"],
           # A run's end is decided in the tests of the runs that end: the agent runner's, and a finished run's.

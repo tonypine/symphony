@@ -758,6 +758,9 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     {:ok, _question} = Questions.ask({:ticket, repo_key, "2"}, decision_request("Which base?"), request: true)
     {:ok, _pause} = SymphonyElixir.Pauses.set({:ticket, repo_key, "2"}, SymphonyElixir.SelfHeal.environment_reason("dev_server"))
 
+    # A WORKFLOW.md that does not render holds the ticket's runs, not what the watcher does to its PR.
+    capture_log(fn -> :ok = SymphonyElixir.WorkflowRenderHold.hold(repo_key, %{id: "3"}, %{error: "unknown variable `x`"}) end)
+
     :ok = RunStore.put_run(%{repo_key: repo_key, run_id: "run-3", issue_id: "3", status: "running"})
     :ok = RunStore.put_run(%{repo_key: "other-repo", run_id: "run-other", issue_id: "1", status: "running"})
 
