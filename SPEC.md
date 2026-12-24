@@ -8321,7 +8321,8 @@ Minimum endpoints:
     `message` junction): there no run is given the message, the Conductor's turn starts at once, in
     any state of the ticket and without taking a slot, and its reply is a `conductor.update`
     (`junction: "message"`) whose `parent` is the message. A ticket that has no plan and never ran
-    (with the `grooming` junction on, not finished, no question open) is groomed first, outside any
+    (with the `grooming` junction on, not finished, no question open, every ticket it depends on done:
+    until then the message waits for the Grooming of its first dispatch) is groomed first, outside any
     dispatch, and the message is answered once its plan exists; its first run then works from that
     plan and is not given the message. Its steps are the same loop a dispatch takes (Section 4.1.11),
     each starting at once after the one before; the message stays owed, is in the facts of each of
