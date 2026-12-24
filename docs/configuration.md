@@ -827,6 +827,11 @@ execution:
   Symphony only writes plain directories in the folder, never through a link, and when the folder
   itself is not a plain directory the run gets neither the env nor the write access. Hooks and SSH
   workers keep their own env.
+  A local agent's shell also has a `python3` of its own, the version a host's sandbox has, first on
+  its PATH. Symphony downloads it before the first session that has a shell, checks it and keeps it
+  beside that folder, in `~/Library/Caches/symphony/tools`, which no agent may write. Hooks, SSH workers and
+  the commands Symphony runs itself don't have it. When it can't be installed, the session runs
+  with the machine's own and the log says why (`agent_python.unavailable`).
 - `permissions.outer_sandbox`: optional outer sandbox wrapper, currently used for Codex SRT.
 
 **Concurrency and turns:**
@@ -4652,7 +4657,7 @@ added during the run (`runtime_add`'s, and the ones below), read at each command
 program is missing gets its runtime before it answers, when the program is on Symphony's allow
 list: `python`, `python3`, `pip`, `pip3` (python), `node`, `npm`, `npx` (node), `go`, `deno` and
 `bun`, runtimes a host fills its cache with by downloading a published build. The agent's shell has a
-`python3` of its own on a host, for the scripts it writes; it is on that shell's PATH alone, so a
+`python3` of its own, for the scripts it writes; it is on that shell's PATH alone, so a
 repository whose commands need Python still gets the one it pins. The program the
 command starts is looked for before it runs; one a script calls is found by the shell's "not found"
 after it ran, and the command runs once more. The version is the one the repository pins (its
