@@ -1422,6 +1422,9 @@ func TestTheRunnersRootsAreSymphonysBundleWhenItHasACA(t *testing.T) {
 		t.Fatalf("a CA: %s", got)
 	}
 	// Under /private/etc, which every sandbox's profile reads.
+	if !slices.Contains(systemReads("/r", "/m"), resolve(agentToolsFolder)) {
+		t.Error("a sandbox can't read the agent's Python")
+	}
 	if !slices.Contains(systemReads("/r", "/m"), resolve("/private/etc")) {
 		t.Fatal("the bundle's folder is not read by sandboxes")
 	}

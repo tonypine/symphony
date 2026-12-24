@@ -751,8 +751,9 @@ tickets_part() {
     || { log "STAGE FAILED: the host agent delivered the changed answer to the runner"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   touch "$work/signals/answer-changed"
   stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "passed")] | length > 0'
-  # The fixture's test calls python3, which neither its manifest nor the run image has: run_tests
-  # installed it through the host (the version .python-version pins) and ran the test again.
+  # The scripted agent's shell ran its own python3 first (reply 4's command, which commits nothing without
+  # it). The fixture's test calls python3 too, which its manifest does not declare and the PATH of what
+  # Symphony runs does not have: run_tests installed it through the host (the version .python-version pins) and ran the test again.
   stage "python installed for run_tests" '[.. | objects | select(.type? == "runtime.added" and .payload.runtime? == "python@3.12")] | length > 0'
   # The resumed Write, with the grant the answer gave, landed (no tool error); and the happy path has
   # no tool error: run_tests (reply 5) answered without one.

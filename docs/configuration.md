@@ -4653,7 +4653,9 @@ On a host, `run_tests` and `run_checks` run each command with the manifest's run
 added during the run (`runtime_add`'s, and the ones below), read at each command. A command whose
 program is missing gets its runtime before it answers, when the program is on Symphony's allow
 list: `python`, `python3`, `pip`, `pip3` (python), `node`, `npm`, `npx` (node), `go`, `deno` and
-`bun`, runtimes a host fills its cache with by downloading a published build. The program the
+`bun`, runtimes a host fills its cache with by downloading a published build. The agent's shell has a
+`python3` of its own on a host, for the scripts it writes; it is on that shell's PATH alone, so a
+repository whose commands need Python still gets the one it pins. The program the
 command starts is looked for before it runs; one a script calls is found by the shell's "not found"
 after it ran, and the command runs once more. The version is the one the repository pins (its
 `mise.toml` `[tools]`, `.tool-versions`, `.python-version`, `.nvmrc` or `.node-version`; a version

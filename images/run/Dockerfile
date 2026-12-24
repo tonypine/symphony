@@ -15,6 +15,10 @@
 # image, and a host pulls it from ghcr itself with the pull credential Symphony hands over for the
 # run. A repository's own runtimes come from its manifest through mise at prepare.
 #
+# The agent has a Python of its own for the scripts it writes, in /opt/symphony/agent-tools and off
+# the PATH below: on it, the repository's tests would find this one and hide that the repository
+# declares none. Only the agent's shell has the folder (`SymphonyElixir.Runner.Runtimes`).
+#
 #   docker build images/run
 #
 # BASE is Docker Hub's image; our own builds pass the copy of it on ghcr.io (scripts/base-image.sh),
@@ -31,6 +35,12 @@ ARG TARGETARCH
 ARG MISE_VERSION=2026.12.5
 ARG MISE_SHA256_AMD64=144e9d71401f86e975375a1b466e8ee419f2e0c3f7a5d5d217e436545e1cc624
 ARG MISE_SHA256_ARM64=6a229559d0f862ab0d336bea6878fe969b4833c3ee334506fb1c9b20c65365c6
+# The latest stable CPython, from python-build-standalone's releases. A Mac's VMs get the same one
+# (host_agent/internal/sandbox/macuser/vmsetup.go; a test holds the two together).
+ARG PYTHON_VERSION=3.15.3
+ARG PYTHON_RELEASE=20261215
+ARG PYTHON_SHA256_AMD64=8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5
+ARG PYTHON_SHA256_ARM64=f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d
 ARG NODE_VERSION=24
 ARG PNPM_VERSION=12.26.0
 ARG ANDROID_CMDLINE_TOOLS_VERSION=11076708
@@ -48,8 +58,8 @@ ENV LANG=C.UTF-8 \
 # libatomic1 for runtimes from the host's runtime cache that link against it (aqua's pnpm); a C
 # compiler and the C library's headers for what builds C code: cgo (`go test -race`) and the native
 # parts of a package (an Elixir NIF, a Python extension); ssh and ssh-keygen, and jq, for what a
-# repository's tests and scripts call. No python: a repository declares its own, and a run installs
-# one it lacks (`SymphonyElixir.Runner.MissingRuntimes`).
+# repository's tests and scripts call. No python on the PATH: a repository declares its own, and a
+# run installs one it lacks (`SymphonyElixir.Runner.MissingRuntimes`). The agent's own is below.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git libssl3 libncurses6 libstdc++6 libatomic1 zlib1g xz-utils bzip2 unzip procps \
@@ -113,6 +123,22 @@ RUN set -eu; \
     curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mise_arch}"; \
     echo "$sum  /usr/local/bin/mise" | sha256sum -c -; \
     chmod 0755 /usr/local/bin/mise
+
+# The agent's own Python (see the top), root's, which every sandbox reads and none writes.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) python_arch=x86_64; sum="$PYTHON_SHA256_AMD64" ;; \
+      arm64) python_arch=aarch64; sum="$PYTHON_SHA256_ARM64" ;; \
+      *) echo "no Python for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/python.tar.gz \
+      "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RELEASE}/cpython-${PYTHON_VERSION}+${PYTHON_RELEASE}-${python_arch}-unknown-linux-gnu-install_only_stripped.tar.gz"; \
+    echo "$sum  /tmp/python.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/symphony/agent-tools; \
+    tar -xzf /tmp/python.tar.gz -C /opt/symphony/agent-tools --no-same-owner; \
+    rm /tmp/python.tar.gz; \
+    /opt/symphony/agent-tools/python/bin/python3 -I -c 'import json, sqlite3, ssl'; \
+    if command -v python3 python; then echo "a python is on the default PATH" >&2; exit 1; fi
 
 RUN useradd --create-home --uid 1000 --shell /bin/sh runner \
  && mkdir -p /opt/mise/config /work \

@@ -9,7 +9,7 @@ defmodule SymphonyElixir.RunnerTest do
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket}
+  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket, Runtimes}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, SecretRedaction, Steers}
   alias SymphonyElixir.Runner.{UiSessions, Walk}
 
@@ -38,7 +38,7 @@ defmodule SymphonyElixir.RunnerTest do
   end
 
   defp options(context, plug \\ fn conn -> Req.Test.json(conn, %{"applied_through" => 0}) end) do
-    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1, set_tool_homes: fn -> :ok end]
+    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1, set_tool_homes: fn -> :ok end, write_agent_env: fn -> :ok end]
   end
 
   # A walk at its code step until the host agent stops it.
@@ -86,6 +86,19 @@ defmodule SymphonyElixir.RunnerTest do
     wait_for(fn -> File.exists?(context.socket) end)
     send_line(context.socket, ~s({"type":"stop"}))
     assert Task.await(task) == {:ended, :stopped}
+  end
+
+  test "the agent's env file is written before the walk starts, and a run without it does not start", context do
+    home = Path.join(context.root, "home")
+    walk = fn _spec -> {:failed, "code", File.read!(Runtimes.env_file(home))} end
+    options = Keyword.merge(options(context), walk: walk, write_agent_env: fn -> Runtimes.write_env_file(home) end)
+    assert Runner.run(argv(context), options) == {:ended, {:walked, {:failed, "code", Runtimes.env_script(%{}, %{})}}}
+
+    write_spec(context.spec)
+    no_folder = Path.join(context.root, "file")
+    File.write!(no_folder, "")
+    unwritten = Keyword.put(options, :write_agent_env, fn -> Runtimes.write_env_file(no_folder) end)
+    assert {:error, "the agent's runtimes could not be written: " <> _reason} = Runner.run(argv(context), unwritten)
   end
 
   test "a walk that ends ends the run, once its reports reached Symphony", context do

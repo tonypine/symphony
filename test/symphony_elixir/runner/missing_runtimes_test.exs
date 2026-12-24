@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.MissingRuntimesTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.Runner.MissingRuntimes
+  alias SymphonyElixir.Runner.{MissingRuntimes, Runtimes}
 
   setup do
     workspace = Path.join(System.tmp_dir!(), "missing-runtimes-#{System.unique_integer([:positive])}")
@@ -53,6 +53,36 @@ defmodule SymphonyElixir.Runner.MissingRuntimesTest do
     assert runner.("python3 -m unittest", ctx.workspace, %{}, 1_000) == {:ok, {"OK\n", 0}}
     refute_received {:installed, _tool, _version}
     refute_received {:ran, "command -v python3"}
+  end
+
+  test "a Python only the agent's shell has is still missing for a command of the repository's", ctx do
+    test = self()
+    # The run image: the agent's Python in its folder, and a PATH with no other.
+    [bin, agent_python] = folders = for name <- ["bin", "agent-python"], do: Path.join(ctx.workspace, name)
+    Enum.each(folders, &File.mkdir_p!/1)
+    File.write!(Path.join(agent_python, "python3"), "#!/bin/sh\necho the agent python\n")
+    File.chmod!(Path.join(agent_python, "python3"), 0o755)
+    shell = fn command -> System.cmd("/bin/sh", ["-c", command], env: [{"PATH", bin}], stderr_to_stdout: true) end
+
+    home = Path.join(ctx.workspace, "home")
+    assert Runtimes.write_env_file(home) == :ok
+    env_file = Runtimes.env_file(home)
+    File.write!(env_file, env_file |> File.read!() |> String.replace(Runtimes.agent_python_folder(), agent_python))
+    assert shell.(~s(. "#{env_file}" && python3 -c 1)) == {"the agent python\n", 0}
+
+    {runner, _attempts} =
+      MissingRuntimes.workspace_runner(nil,
+        workspace: ctx.workspace,
+        run_command: fn command, _directory, nil, _env, _timeout_ms -> {:ok, shell.(command)} end,
+        added_runtimes: fn -> Runtimes.added(home) end,
+        install: fn {tool, version}, _timeout_ms -> send(test, {:installed, tool, version}) && {:error, "no host"} end
+      )
+
+    for program <- ["python3", "python"] do
+      assert {:ok, {_not_found, 127}} = runner.("#{program} -m unittest", ctx.workspace, %{}, 5_000)
+    end
+
+    assert_received {:installed, "python", "latest"}
   end
 
   test "a program a script calls is installed after its shell says it is not found, and the command runs once more", ctx do
