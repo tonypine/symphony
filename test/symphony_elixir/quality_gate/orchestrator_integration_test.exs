@@ -871,7 +871,8 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     state = :sys.get_state(pid)
 
     cond do
-      state.cycle_deferred and is_nil(state.repo_poll_task_ref) ->
+      # Remembered by the cycle that found the task in flight, or by the one that started it and is still open.
+      (state.cycle_deferred or state.cycle_requested) and is_nil(state.repo_poll_task_ref) ->
         :ok
 
       System.monotonic_time(:millisecond) > deadline_ms ->

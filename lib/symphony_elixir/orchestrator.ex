@@ -688,6 +688,7 @@ defmodule SymphonyElixir.Orchestrator do
       state
       |> Map.put(:repo_poll_task_ref, nil)
       |> apply_repo_poll_task_result(result)
+      |> run_deferred_cycle()
 
     notify_dashboard()
     {:noreply, state}
@@ -761,6 +762,7 @@ defmodule SymphonyElixir.Orchestrator do
           state
           |> Map.put(:repo_poll_task_ref, nil)
           |> finish_poll_cycle(now_ms)
+          |> run_deferred_cycle()
 
         notify_dashboard()
         {:noreply, state}
@@ -1097,7 +1099,7 @@ defmodule SymphonyElixir.Orchestrator do
     if poll_tick_coalesced?(state, System.monotonic_time(:millisecond)), do: state, else: schedule_tick(state, 0)
   end
 
-  # A cycle that found a gate or readiness task in flight ended without scoring or dispatching, and
+  # A cycle that found a poll, gate or readiness task in flight ended without scoring or dispatching, and
   # that task read its candidates before whatever asked for the cycle (a Question answered, a pause
   # lifted). The cycle runs when the task ends, so the change does not wait for the repo's next poll.
   defp run_deferred_cycle(%State{cycle_deferred: true} = state), do: request_cycle(%{state | cycle_deferred: false})
@@ -1794,8 +1796,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp tool_failure_signature_text(_signature), do: "unknown"
 
+  # A poll still reading took its records before whatever asked for this cycle: another runs once it ends.
   defp start_repo_poll_task(%State{repo_poll_task_ref: ref} = state, _now_ms) when is_reference(ref),
-    do: {:skip, state}
+    do: {:skip, %{state | cycle_deferred: true}}
 
   defp start_repo_poll_task(%State{} = state, now_ms) do
     state = reconcile_stalled_running_issues(state)
