@@ -2198,6 +2198,8 @@ Every size, frame and distance the tools take or answer is in px, the unit the a
 Mac's point, a browser's CSS px, Android's dp), so a design's value is compared as it is. Density is
 apart: a picture keeps the screen's full resolution, its `frame` is in px, and `pixel_density` and
 `picture_size` say what the file holds (a 1440×900 window on a screen of density 2 is a 2880×1800 file).
+A crop too small to read is drawn magnified where the platform can (web): with enough pixels a px for its
+longer side to reach about 400 pixels, at most 16 a px, which `pixel_density` says.
 
 Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
 product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and

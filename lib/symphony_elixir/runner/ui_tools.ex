@@ -97,6 +97,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
   @locator_fields ~w(role name test_id text within)
+  # The pixels the longer side of a crop's picture should have, for a detail of a few px to be read in it, and
+  # the most pixels a px is drawn with for that.
+  @readable_crop_pixels 400
+  @most_crop_density 16
   @element_states ~w(enabled selected focused expanded checked visible)
   @wait_fields ~w(state absent timeout_ms)
   # The params a passed-through tool takes a target in, and the tools that act on the app, which
@@ -2506,8 +2510,15 @@ defmodule SymphonyElixir.Runner.UiTools do
     arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
-  # A look whose answer goes to an agent, with its picture: it alone asks for a preview.
-  defp shown_look_params(arguments), do: arguments |> look_params() |> Map.put("preview", true)
+  # A look whose answer goes to an agent, with its picture: it alone asks for a preview, and for a small
+  # crop drawn large enough to read.
+  defp shown_look_params(arguments), do: arguments |> look_params() |> Map.put("preview", true) |> Map.merge(crop_magnified(arguments))
+
+  # A whole number of pixels a px, so that what is measured on the picture is easily told in px.
+  defp crop_magnified(%{"target" => "crop", "crop" => %{"width" => width, "height" => height}}),
+    do: %{"least_pixel_density" => (@readable_crop_pixels / max(width, height)) |> ceil() |> min(@most_crop_density)}
+
+  defp crop_magnified(_arguments), do: %{}
 
   # A look with what is shown in its tree, kept as evidence.
   defp take_look(state, entry, params) do
@@ -3055,7 +3066,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_look",
         "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree holds what is shown, with the fields that say something, and is cut to a few levels unless full is true. " <>
-          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. " <>
+          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. A small crop comes magnified. " <>
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},

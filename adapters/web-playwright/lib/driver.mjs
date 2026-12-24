@@ -25,6 +25,7 @@ import { describeObstacle, inPageClickObstacle } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
+import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
@@ -192,7 +193,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function makeCurrent(tab) {
     page = tab;
     generation += 1;
-    await tab.setViewportSize(viewport);
+    await setWindowSize(viewport);
     await tab.emulateMedia(media);
   }
 
@@ -386,13 +387,35 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   }
 
+  function pictureName(prefix) {
+    pictures += 1;
+    return `${prefix}-${process.pid}-${pictures}.png`;
+  }
+
   async function picture(prefix, options, tab = running(), density = PIXEL_DENSITY) {
     await mkdir(evidenceDirectory, { recursive: true });
-    pictures += 1;
-    const name = `${prefix}-${process.pid}-${pictures}.png`;
+    const name = pictureName(prefix);
     const png = await tab.screenshot({ timeout: ACTION_TIMEOUT_MS, ...options });
     await writeFile(join(evidenceDirectory, name), withDensity(png, density));
     return name;
+  }
+
+  async function setWindowSize(size) {
+    await page.setViewportSize(size);
+    await keepMagnifierSized(page, metrics(size));
+    viewport = size;
+  }
+
+  const metrics = ({ width, height }) => ({ width, height, deviceScaleFactor: PIXEL_DENSITY });
+
+  // A region at more pixels a px than the screen has. The file says the screen's own density, so that a
+  // viewer shows it magnified too.
+  async function magnifiedPicture(frame, density) {
+    const name = pictureName("look");
+    const { png, size } = await answered(captureMagnified(running(), frame, density, metrics(viewport)));
+    await mkdir(evidenceDirectory, { recursive: true });
+    await writeFile(join(evidenceDirectory, name), withDensity(png, PIXEL_DENSITY));
+    return { picture: name, picture_size: size };
   }
 
   async function closeBrowser() {
@@ -415,8 +438,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     const address = entryAddress(catalog, entry);
     await known(catalog, baseUrl, fetchPage, entry);
     if (size) {
-      await page.setViewportSize(size);
-      viewport = size;
+      await setWindowSize(size);
     }
     if (entry.appearance) {
       media = { ...media, colorScheme: entry.appearance };
@@ -666,11 +688,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     // window is the page as its visitor sees it, the viewport; there is no screen around it
     // (capabilities.json). crop is cut to the viewport, so the frame is what the picture shows.
-    async look({ target: pictured, within, depth, crop, preview }) {
+    async look({ target: pictured, within, depth, crop, preview, least_pixel_density: leastDensity = 0 }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
+      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(frame, leastDensity)), frame, pixel_density: leastDensity, tree: toWire(tree) };
       const shot = pictured === "crop" ? { clip: frame } : {};
       const inPictures = (length) => Math.max(1, Math.round(length * density));
       const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
@@ -773,8 +796,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     async resize({ width, height }) {
-      await running().setViewportSize({ width, height });
-      viewport = { width, height };
+      running();
+      await setWindowSize({ width, height });
       return { width, height };
     },
 

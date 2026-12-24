@@ -90,7 +90,10 @@ to `registry.yml`.
   apart: a look's picture keeps the screen's full resolution, `pixel_density` says how many of the
   screen's pixels one px takes, and `picture_size` is the file's own. Only when the
   look asks for one (`preview`), and its picture is over 1568 pixels a side, the answer's `preview` may
-  name a second file of the same frame at one pixel a px: the one the agent is shown. A driver that works in the
+  name a second file of the same frame at one pixel a px: the one the agent is shown. A crop's look may ask
+  for a `least_pixel_density` above the screen's, for a detail of a few px to be read: a platform that can
+  draw the region at that density does, never stretching the picture it has, and any other answers its
+  picture as it is. A driver that works in the
   screen's pixels converts at its wire and nowhere else (android-appium's `lib/layout_px.mjs`).
 - A picture shows its `target`, always given: `window` (the app's window, with the sheets, popovers
   and menus open on it), `crop` (the region in `crop`, at full resolution) or `screen` (everything).

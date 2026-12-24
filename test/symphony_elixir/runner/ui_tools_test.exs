@@ -2492,6 +2492,29 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert [{"key", %{"key" => "Tab"}}, {"look", %{"target" => "crop", "crop" => ^region, "depth" => 4}}] = fake |> FakeAdapter.calls() |> Enum.take(-2)
   end
 
+  test "a small crop is asked for with enough pixels a px to be read, and answered as the adapter could draw it", context do
+    {fake, state} = started(context)
+
+    density = fn width, height, tool, arguments ->
+      crop = %{"x" => 176, "y" => 6, "width" => width, "height" => height}
+      {answer, true, _state} = call!(state, tool, Map.put(arguments, "crop", crop))
+      # This adapter magnifies nothing: its picture is answered with the density it has.
+      assert %{"pixel_density" => 1, "frame" => ^crop} = answer["view"] || answer
+      fake |> FakeAdapter.calls() |> List.last() |> elem(1) |> Map.fetch!("least_pixel_density")
+    end
+
+    look = &density.(&1, &2, "ui_look", %{"target" => "crop"})
+    assert look.(24, 30) == 14
+    assert look.(40, 24) == 10
+    assert look.(5.1, 12) == 16
+    assert look.(400, 100) == 1
+    assert look.(1000, 700) == 1
+    assert density.(24, 30, "ui_key", %{"key" => "Tab", "look" => "crop"}) == 14
+
+    {_look, true, _state} = call!(state, "ui_look", %{"target" => "window"})
+    refute fake |> FakeAdapter.calls() |> List.last() |> elem(1) |> is_map_key("least_pixel_density")
+  end
+
   test "ui_wait_for and ui_find called with nothing to look for name the calls that work", context do
     {fake, state} = started(context)
     before = methods(fake)

@@ -847,6 +847,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
         assert abs(cut_width / density - width) <= 2 and abs(cut_height / density - height) <= 2,
                "Save's frame cut out of the picture is #{cut_width}x#{cut_height} at a density of #{density}, not its #{width}x#{height}"
+
+        # Asked for more pixels a px than its screen has, an adapter draws them or answers what it has, and says which.
+        asked = %{"target" => "crop", "depth" => 1, "least_pixel_density" => 16, "crop" => %{"x" => x, "y" => y, "width" => 10, "height" => 10}}
+        %{"picture_size" => %{"width" => magnified_width}, "pixel_density" => magnified, "frame" => frame} = call!(session, "look", asked)
+        assert magnified in [density, 16] and abs(magnified_width / magnified - frame["width"]) <= 1
       end
 
       status = find!(session, %{"test_id" => "status"})
