@@ -1004,6 +1004,22 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert [%{payload: %{tests_not_run: ^not_run}}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
   end
 
+  test "it refuses a Playwright test this run left to CI with the same words as the test steps' note, and runs the others", ctx do
+    e2e = %{"name" => "e2e", "tool" => "exit_status", "run" => "npx playwright test", "test_files" => ["e2e/**/*.spec.ts"]}
+    manifest = %{@manifest | toolchains: [%Toolchain{host: :linux, tests: [@exunit, e2e]}]}
+    write!(ctx.workspace, "e2e/home.spec.ts")
+    why = "the repository's root package installs Playwright 1.65.0, and the only browser here is for Playwright 1.66.1, so the Playwright tests of the test entry \"e2e\" are left to CI."
+    :persistent_term.put(SymphonyElixir.Runner.PlaywrightBrowser, [{e2e, why}])
+    on_exit(fn -> :persistent_term.erase(SymphonyElixir.Runner.PlaywrightBrowser) end)
+
+    assert {false, %{"error" => %{"reason" => "left_to_ci", "message" => message}}} = call(%{"files" => ["test/a_test.exs", "e2e/home.spec.ts"]}, session(ctx, manifest: manifest))
+    assert message == ~s("e2e/home.spec.ts" is not run here: ) <> why
+    assert RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]) == []
+    {_passed, result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: manifest))
+    refute Map.has_key?(result, "error")
+    assert_received {:ran, "mix test test/a_test.exs"}
+  end
+
   test "it refuses what it cannot run, naming why", ctx do
     refused = fn args, opts ->
       assert {false, %{"error" => %{"reason" => reason, "message" => message}}} = call(args, opts)

@@ -89,4 +89,18 @@ defmodule SymphonyElixir.Runner.ToolHomesTest do
   test "no agent temp folder env when the folder can't be made", %{tmp_dir: tmp_dir} do
     assert ToolHomes.agent_tmp_env(Path.join([tmp_dir, "missing", "deeper"])) == %{}
   end
+
+  test "put sets a variable the run learns later in the runner's environment and lets it through to every command" do
+    passed = :persistent_term.get(AgentEnv, [])
+
+    on_exit(fn ->
+      System.delete_env("SYMPHONY_TOOL_HOMES_PUT_TEST")
+      :persistent_term.put(AgentEnv, passed)
+    end)
+
+    assert ToolHomes.put(%{}) == :ok
+    assert ToolHomes.put(%{"SYMPHONY_TOOL_HOMES_PUT_TEST" => "/browsers"}) == :ok
+    assert System.get_env("SYMPHONY_TOOL_HOMES_PUT_TEST") == "/browsers"
+    assert {~c"SYMPHONY_TOOL_HOMES_PUT_TEST", ~c"/browsers"} in AgentEnv.build(System.get_env())
+  end
 end

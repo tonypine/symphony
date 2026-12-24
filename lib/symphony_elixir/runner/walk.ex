@@ -82,7 +82,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, QaProducts, TicketContext}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
-  alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
+  alias SymphonyElixir.Runner.{KnownFacts, PlaywrightBrowser, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
   alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers, TicketFiles}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
@@ -172,6 +172,7 @@ defmodule SymphonyElixir.Runner.Walk do
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
              {:ok, context} <- prepared(prepare.(spec, options), context),
+             context = playwright_browser(context, manifest, options),
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
@@ -434,6 +435,20 @@ defmodule SymphonyElixir.Runner.Walk do
       harness -> {:failed, @prepare_step, "The runner runs Claude Code only, and the run's agent is #{harness}: set runs.#{spec["kind"]}.harness to claude."}
     end
   end
+
+  # A coding run on a web product runs the repository's Playwright tests with the web adapter's headless
+  # Chromium, which its host fetched (the spec's `browser_adapter`): once the dependencies are installed,
+  # every later command is pointed at it when a package's Playwright is its version, the agent is told
+  # what it serves, and the test entries it cannot serve are left to CI, each with a note. Option
+  # `playwright_browser`: `PlaywrightBrowser.check/4`'s options, a test's.
+  defp playwright_browser(%{spec: %{"browser_adapter" => %{} = adapter}} = context, manifest, options) do
+    check = PlaywrightBrowser.check(adapter, manifest, context.workspace, Keyword.get(options, :playwright_browser, []))
+    :ok = PlaywrightBrowser.apply(check)
+    for note <- PlaywrightBrowser.notes(check), do: RemoteSink.record_event(context, "note", %{text: note}, [])
+    %{context | prompt: (context.prompt || "") <> PlaywrightBrowser.words(check)} |> Map.put(:playwright_browser, check)
+  end
+
+  defp playwright_browser(context, _manifest, _options), do: context
 
   defp prepared(:ok, context), do: {:ok, context}
 
@@ -830,7 +845,13 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp walk_machine(steps, step, context) do
-    machine_context = Map.merge(context, %{changes: PhaseSteps.changes(context), on_step: &machine_notice(context, &1)})
+    # The test steps run without the Playwright tests the run's browser cannot serve (`PlaywrightBrowser`).
+    machine_context =
+      Map.merge(context, %{
+        changes: PhaseSteps.changes(context),
+        on_step: &machine_notice(context, &1),
+        manifest: PlaywrightBrowser.without_left_to_ci(context.manifest, context[:playwright_browser])
+      })
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
       {:turn, next_step, carry} ->

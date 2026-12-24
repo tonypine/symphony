@@ -213,6 +213,10 @@ defmodule SymphonyElixir.TestRunner do
 
   defp runner_of(toolchain, file), do: Enum.find(toolchain.tests, &matches?(file, &1["test_files"]))
 
+  @doc "The entry of the toolchain's `tests` whose `test_files` take `file` (the first), on any host; nil when none."
+  @spec entry_of(Toolchain.t(), String.t()) :: map() | nil
+  def entry_of(%Toolchain{} = toolchain, file), do: runner_of(toolchain, file)
+
   @doc """
   Runs only some tests of some files: `picked` is each file (relative to the workspace) with those of
   its tests (`t:SymphonyElixir.TestRunner.Adapter.test/0`, as `tests_in/3` gives them) to run, one command a
