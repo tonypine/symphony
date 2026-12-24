@@ -687,6 +687,64 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemovalTest do
     end
   end
 
+  describe "a person's deletion of a ticket's VM on one host" do
+    defp find_host(id), do: Enum.find(Infrastructure.list_hosts(), &(&1.id == id))
+    defp reasons(issue_id), do: issue_id |> TicketEvents.query(types: ["run.removed"]) |> Enum.map(& &1.payload.reason)
+
+    test "removes the open ticket's sandbox there, for the run reported and the last one sent, and nothing of it elsewhere", %{saved_work_root: root} do
+      mac = host!("macos")
+      other = host!("macos")
+      open!("t30")
+      dispatched!("t30", "t30-10-1", other)
+      dispatched!("t30", "t30-20-1", mac)
+      report!(mac, sandboxes: ["default-t30"], runs: [gone("t30-20-1")])
+      dispatched!("t30", "t30-30-1", mac)
+      finished!("t30", "t30-30-1")
+      saved!(root, "t30")
+
+      assert SandboxRemoval.remove_from_host("default-t30", find_host(mac)) == :ok
+      asked = [{"run.stop", "t30-20-1"}, {"run.remove", "t30-20-1"}, {"run.stop", "t30-30-1"}, {"run.remove", "t30-30-1"}]
+      assert commands(mac) == asked
+      assert commands(other) == []
+      assert reasons("t30") == ["vm_deleted", "vm_deleted"]
+      assert %{"run_id" => "t30-10-1"} = SavedWork.latest(@repo, "t30")
+
+      # Lost with a restart of Symphony, the host's next report has it asked again, though the ticket is open.
+      :ok = CommandStream.withdraw(mac, "run.stop")
+      :ok = CommandStream.withdraw(mac, "run.remove")
+      report!(mac, sandboxes: ["default-t30"], runs: [gone("t30-30-1")])
+      assert {"run.remove", "t30-30-1"} in commands(mac)
+
+      # Asked again by the person, both go out again and are recorded once.
+      assert SandboxRemoval.remove_from_host("default-t30", find_host(mac)) == :ok
+      assert length(reasons("t30")) == 2
+    end
+
+    test "of a pull request's run names that run alone" do
+      mac = host!("macos")
+      assert SandboxRemoval.remove_from_host("run-pr-default-7-10-1", find_host(mac)) == :ok
+      assert commands(mac) == [{"run.stop", "pr-default-7-10-1"}, {"run.remove", "pr-default-7-10-1"}]
+    end
+
+    test "says why when it can't: a name it does not know, no run known there, what it can't read" do
+      mac = host!("macos")
+      open!("t31")
+      assert SandboxRemoval.remove_from_host("elsewhere-9", find_host(mac)) == {:error, :unknown_ticket}
+      assert SandboxRemoval.remove_from_host("default-t31", find_host(mac)) == {:error, :no_run_known}
+      remove = fn -> SandboxRemoval.remove_from_host("default-t31", find_host(mac)) end
+      assert {:error, {:run_specs, _reason}} = run_specs_unreadable(remove)
+      assert commands(mac) == []
+    end
+
+    test "a sandbox's name gives its ticket or its pull request" do
+      open!("t32")
+      :ok = RunStore.update_ticket_state("t32", %{issue_identifier: "SY-32", title: "The run queue"})
+      assert SandboxRemoval.find_ticket("default-t32") == %{repo_key: @repo, issue_id: "t32", identifier: "SY-32", title: "The run queue"}
+      assert SandboxRemoval.find_ticket("run-pr-default-7-10-1") == %{repo_key: @repo, issue_id: "pr:default:7", identifier: "default #7", title: nil}
+      for unknown <- ["default-none", "elsewhere-t32", "run-odd"], do: assert(SandboxRemoval.find_ticket(unknown) == nil)
+    end
+  end
+
   describe "Symphony's start" do
     test "checks each host's stored last report, in a task of its own, and passes over a host that never reported" do
       host = host!("linux")

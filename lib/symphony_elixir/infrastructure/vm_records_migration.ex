@@ -31,5 +31,5 @@ defmodule SymphonyElixir.Infrastructure.VmRecordsMigration do
     if Enum.any?(fields, fn {field, value} -> Map.get(host, field) != value end), do: {:ok, _host} = Store.update(Host, host.id, fields, at)
   end
 
-  defp stop_ended?(host), do: Map.get(host, :stopped_by) != nil and not match?(%{"step" => "stop"}, Map.get(host, :recovery))
+  defp stop_ended?(host), do: Map.get(host, :stopped_by) != nil and not match?(%{"step" => step} when step in ["stop", "delete"], Map.get(host, :recovery))
 end

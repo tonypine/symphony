@@ -8,10 +8,11 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure, SavedEnvironments}
+  alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure, SavedEnvironments, TicketEvents}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.Infrastructure.{Entity, Environment, Host, HostManifest, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Environment, Host, HostManifest, Store}
+  alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixirWeb.Plugs.AgentCredential
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -605,6 +606,91 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "name_the_vm"}} = change.(%{}) |> json_response(422)
       assert %{"error" => %{"code" => "unknown_host"}} = change.(%{host_id: "hst_another_machines"}) |> json_response(422)
       assert %{"vm_settings" => %{"current" => %{"memory_gb" => 8}}} = change.(%{host_id: second_id}) |> json_response(200)
+    end
+
+    # A Mac's VMs from the page to the machine and back, over the HTTP both sides speak. The agent is these reports,
+    # which the Go agent's own tests emit as the contract has them; that agent's side of each step is tested there.
+    test "a Mac's ticket VM takes the size a person set and is deleted; its first VM is deleted and stays gone past a restart of either side" do
+      :ok = put_ticket_record("01MA098SYBNEAD3PP5SMV4CQD6", "default")
+      %{"token" => token} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
+      %{"host_id" => mac, "agent_credential" => credential} = post_json("/agent/enrol", %{token: token, name: "example-mac", kind: "machine"}) |> json_response(200)
+      ticket_vm = "mac_report.json" |> contract() |> Map.fetch!("macos_vms") |> hd() |> Map.merge(%{"name" => "symphony-ticket-default-01MA", "key" => "default-01MA098SYBNEAD3PP5SMV4CQD6"})
+      report = "mac_report.json" |> contract() |> Map.merge(%{"first_vm_deleted" => false, "macos_vms" => []})
+      say = fn said -> post_json("/agent/report", Map.merge(report, said), credential) |> json_response(200) end
+      host = fn id -> build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200) |> Map.fetch!("hosts") |> Enum.find(&(&1["id"] == id)) end
+
+      control = fn method, path, body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> control_token())
+        |> put_req_header("content-type", "application/json")
+        |> Phoenix.ConnTest.dispatch(@endpoint, method, "/api/v1/control/infrastructure/hosts/" <> path, Jason.encode!(body))
+        |> json_response(200)
+      end
+
+      # The template: what the agent would take, then what a person sets, in the answer to its next report.
+      assert %{"ticket_vm" => %{"cpu" => 6, "memory_mb" => 8192}, "first_vm_deleted" => false} = say.(%{})
+      control.(:put, mac <> "/ticket_vm", %{cpu: 4, memory_mb: 12_288})
+      assert %{"ticket_vm" => %{"cpu" => 4, "memory_mb" => 12_288}} = say.(%{})
+
+      # A ticket's VM appears, and goes when a person deletes it.
+      made = Map.merge(ticket_vm, %{"cpu" => 4, "memory_mb" => 12_288})
+      say.(%{"macos_vms" => [made]})
+      assert %{"macos_vms" => [%{"cpu" => 4, "repository" => "default", "delete" => %{"digest" => digest}}], "macos_image" => %{"copy" => %{"failed" => "the disk is full"}}} = host.(mac)
+
+      {:ok, _event} =
+        TicketEvents.record("default", "01MA098SYBNEAD3PP5SMV4CQD6", "run.dispatched", %{run_id: "01MA098SYBNEAD3PP5SMV4CQD6-1-1", host_id: mac, kind: "implementation"},
+          run_id: "01MA098SYBNEAD3PP5SMV4CQD6-1-1"
+        )
+
+      control.(:delete, mac <> "/macos_vms/" <> made["name"], %{by: "Tony", confirmed: digest})
+      assert {:ok, [%{type: "run.stop"}, %{type: "run.remove"}]} = CommandStream.connect(mac, nil)
+      assert %{"macos_vms" => [%{"deleting" => %{"by" => "Tony"}}]} = host.(mac)
+      say.(%{})
+      assert %{"macos_vms" => []} = host.(mac)
+
+      # The first VM: made, off by a person, deleted by them.
+      %{"host_id" => first} = post_json("/agent/host_vm/enrolment", %{platform: "macos", making: "create"}, credential) |> json_response(200)
+      off = %{"host_id" => first, "name" => "symphony-host", "state" => "Off", "stopped" => true}
+      say.(%{"host_vms" => [off]})
+      assert %{"delete" => %{"title" => "Delete symphony-host on example-mac?", "refused" => nil, "digest" => digest}} = host.(first)
+      control.(:delete, first, %{by: "Tony", confirmed: digest})
+
+      # Symphony restarts before the Mac heard: what was asked is in its store, and is asked again.
+      :ok = CommandStream.withdraw(mac, "vm.delete", first)
+      restart_store()
+      {:ok, _pending} = Control.connect(mac, nil)
+      assert_receive {CommandStream, :command, %{type: "vm.delete", host_id: ^first, step_id: step_id}}
+      assert %{"host_vms" => [%{"host_id" => ^first, "deleting" => true}]} = say.(%{"host_vms" => [Map.put(off, "deleting", true)]})
+      assert %{"status" => "Deleting VM"} = host.(first)
+
+      gone = %{"host_id" => first, "name" => "symphony-host", "state" => "Deleted", "deleted" => true, "last_command" => %{"type" => "vm.delete", "ok" => true, "step_id" => step_id}}
+      say.(%{"host_vms" => [gone], "first_vm_deleted" => true})
+      assert Enum.any?(1..300, fn _ -> host.(first) == nil || (Process.sleep(10) && false) end)
+
+      # No restart of Symphony, no agent that lost what it kept and none from before deletions brings it back.
+      restart_store()
+      assert %{"first_vm_deleted_at" => "20" <> _at, "status" => nil} = host.(mac)
+      assert %{"first_vm_deleted" => true, "host_vms" => [], "host_vm" => nil, "vm_settings" => nil} = say.(%{})
+      say.(%{"host_vm" => %{"state" => "Missing"}, "host_vms" => nil, "deletes_vms" => nil, "first_vm_deleted" => nil, "macos_vms" => nil})
+
+      for asked <- [%{}, %{making: "create"}, %{making: "create", name: "symphony-host"}] do
+        assert %{"error" => %{"code" => "keep_host_vm", "message" => message}} = post_json("/agent/host_vm/enrolment", asked, credential) |> json_response(409)
+        assert message == "The first VM of example-mac was deleted, and is not made again: add a VM instead."
+      end
+
+      assert host.(first) == nil
+    end
+
+    # Symphony starts again on what it stored.
+    defp restart_store do
+      case Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) do
+        :ok ->
+          {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore)
+
+        {:error, :not_found} ->
+          if pid = Process.whereis(RunStore), do: GenServer.stop(pid)
+          {:ok, _pid} = GenServer.start(RunStore, [], name: RunStore)
+      end
     end
 
     test "only a machine has a host VM", %{} do

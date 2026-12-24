@@ -41,6 +41,8 @@ type fakeVM struct {
 	hardwareErr error
 	// hold, when set, keeps a restart going until it is closed.
 	hold chan struct{}
+	// holdDelete, when set, keeps a deletion going until it is closed.
+	holdDelete chan struct{}
 	// platform is what the VM runs: empty as a Windows machine's tests leave it, macos as a Mac's.
 	platform string
 	// address is the guest's address the VM reports.
@@ -161,6 +163,22 @@ func (f *fakeVM) Recreate(_ context.Context, provisioning hostvm.Provisioning, s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.exists, f.state, f.userData, f.settings, f.owner, f.unfinished = true, "Running", provisioning.Identity, settings, owner, false
+	return nil
+}
+func (f *fakeVM) Delete(ctx context.Context) error {
+	if f.holdDelete != nil {
+		select {
+		case <-f.holdDelete:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := f.call("delete"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.exists, f.state, f.owner, f.unfinished, f.leftDisk, f.stopped = false, "", hyperv.Owner{}, false, "", false
 	return nil
 }
 

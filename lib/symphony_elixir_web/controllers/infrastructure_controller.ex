@@ -26,6 +26,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/:id/replace            {by?, "confirmed": digest} -> {"host": host}: a person replaces a host VM (`HostVmReplace`) once confirmed with the digest the hosts read gives (`replace`: title, message, digest, action; `action` empty when refused, with why); 409 `replace_changed` when what it does changed, 422 `replace_refused`
       PUT  /api/v1/control/infrastructure/hosts/:id/limits             any of {places, tickets, github_jobs, kept_for_github, heavy_steps, place_reserve_mb, place_max_mb, free_memory_floor_mb} -> {"host": host}: how much work host `id` takes at once
       PUT  /api/v1/control/infrastructure/hosts/:id/job_vm             any of {cpu, memory_mb, slots} -> {"host": host}: what the Mac `id`'s job VM, which runs GitHub's macOS jobs, is made with: `slots` at once, cores and memory from the next one on (`JobVmSettings`); 422 `not_a_mac`, `invalid_settings`
+      PUT  /api/v1/control/infrastructure/hosts/:id/ticket_vm          any of {cpu, memory_mb} -> {"host": host}: what the Mac `id`'s ticket VMs are made with, from the next one on (`TicketVmSettings`); 422 `makes_no_ticket_vms`, `no_machine_facts`, `agent_updating`, `invalid_settings`
+      DELETE /api/v1/control/infrastructure/hosts/:id/macos_vms/:name  {by?, "confirmed": digest} -> {"host": host}: a person deletes the VM `name` the Mac `id` made for a ticket or for GitHub's jobs (`MacosVms`), once confirmed with the digest the hosts read gives (`macos_vms[].delete`); 409 `delete_changed`, 422 `delete_refused` with why, `unknown_vm`
+      DELETE /api/v1/control/infrastructure/hosts/:id                  {by?, "confirmed": digest} -> {"host": host}: a person deletes host VM `id` for good through its machine, and its row stays until the machine says it is gone; confirmed with the digest the hosts read gives (`delete`: title, message, digest, refused); 409 `delete_changed`, 422 `delete_refused` with why
       POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
       POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
       PUT  /api/v1/control/infrastructure/hosts/:id/name               {name, by?} -> {"host": host}: the name a person gives a machine or a VM (`DirectorMoves.rename_host/3`)
@@ -64,6 +67,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   A host VM also carries `vm_settings_limits`: what its settings may be beside its machine's other VMs
   (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before the machine says what it has; a machine carries its
   first VM's, and `new_vm`: what one more VM on it is offered (`SymphonyElixir.Infrastructure.HostVm.new_vm/1`), `refused` in words. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
+  A Mac carries what it makes its VMs with, set or not (`ticket_vm`, `job_vm`), the VMs it made on demand (`macos_vms`, each with
+  its ticket or repository and what deleting it asks: `SymphonyElixir.Infrastructure.MacosVms.views/1`) and the saved copy it makes them
+  from (`macos_image`); each nil for a machine that is no Mac, or whose agent has not said it.
   A host carries `sites`, the environments live on it: `name`, `memory_mb` (what its services may use) and `data_bytes`
   (what its data held when the agent last measured it, nil before).
   A macOS host whose desktop is in use carries `desktop`: the `holder` of the turn and who is `waiting` for the next, each with its `name`
@@ -93,8 +99,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     HostsListener,
     HostsTls,
     JobVmSettings,
+    MacosVms,
     Payload,
     RunRecords,
+    TicketVmSettings,
     Versions,
     VmLimits
   }
@@ -150,7 +158,12 @@ defmodule SymphonyElixirWeb.InfrastructureController do
         |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
         |> Map.merge(%{
           "vm_limits" => work_limits(host),
+          "job_vm" => Infrastructure.job_vm_settings(host.id),
+          "ticket_vm" => Infrastructure.ticket_vm_settings(host.id),
           system: Infrastructure.host_system(host, listed),
+          macos_vms: MacosVms.views(host),
+          macos_image: MacosVms.image(host),
+          delete: Infrastructure.delete_offer(host),
           vm_settings_limits: vm_settings_limits(host),
           new_vm: new_vm(host),
           sites: Infrastructure.sites_on_host(host),
@@ -300,6 +313,15 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  # A person's change of what a Mac's ticket VMs are made with, a Director move too.
+  @spec change_ticket_vm(Conn.t(), map()) :: Conn.t()
+  def change_ticket_vm(conn, %{"id" => id} = params) do
+    with {:ok, host} <- DirectorMoves.change_ticket_vm(id, Map.take(params, Enum.map(TicketVmSettings.fields(), &Atom.to_string/1))) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
   # A person's change of how much work a host takes, a Director move too.
   @spec change_host_limits(Conn.t(), map()) :: Conn.t()
   def change_host_limits(conn, %{"id" => id} = params) do
@@ -367,6 +389,25 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     with {:ok, by} <- optional(params, "by"),
          {:ok, name} <- optional(params, "name"),
          {:ok, host} <- DirectorMoves.rename_host(id, name || "", by: by) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  # A person's Delete of a host VM, and of a VM a Mac made on demand, confirmed with the digest of what they were shown.
+  @spec delete_host(Conn.t(), map()) :: Conn.t()
+  def delete_host(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, host} <- DirectorMoves.delete_host(id, by: by, confirmed: params["confirmed"]) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec delete_macos_vm(Conn.t(), map()) :: Conn.t()
+  def delete_macos_vm(conn, %{"id" => id, "name" => name} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, host} <- DirectorMoves.delete_macos_vm(id, name, by: by, confirmed: params["confirmed"]) do
       {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)
@@ -687,6 +728,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({:account_in_use, _users}), do: 409
   defp status({:recreate_erases, _erasure}), do: 409
   defp status({:replace_changed, _offer}), do: 409
+  defp status({:delete_changed, _deletion}), do: 409
   defp status({:stop_takes_offline, _outage}), do: 409
   defp status(:switch_running), do: 409
   defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated, :environment_removing, :no_undo_to_end], do: 409

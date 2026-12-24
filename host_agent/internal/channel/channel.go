@@ -557,6 +557,17 @@ type ReportAnswer struct {
 	// those with a runner Symphony has not ended on it, or macOS jobs queued or running. nil from a Symphony that says
 	// nothing of it; an empty list keeps none.
 	JobVMKeep []string `json:"job_vm_keep"`
+	// TicketVM is what a Mac's machine makes its ticket VMs with; nil from a Symphony that says nothing of it, and to any
+	// other agent.
+	TicketVM *TicketVMSettings `json:"ticket_vm"`
+	// FirstVMDeleted: a person deleted the machine's first VM, which is never made again.
+	FirstVMDeleted bool `json:"first_vm_deleted"`
+}
+
+// TicketVMSettings are the cores and the memory a Mac's ticket VM is made with.
+type TicketVMSettings struct {
+	CPU      int `json:"cpu"`
+	MemoryMB int `json:"memory_mb"`
 }
 
 // JobVMSettings are a Mac's job VM's cores, memory, the runners it runs at once and its cache disk's size; zero for any
@@ -594,6 +605,8 @@ type HostVMAnswer struct {
 	HostVMSummary
 	Address    string      `json:"address"`
 	VMSettings *VMSettings `json:"vm_settings"`
+	// Deleting: a person deletes the VM for good: it is not made, and its deletion comes as vm.delete.
+	Deleting bool `json:"deleting"`
 }
 
 // What a VM holds (Erasure.Holds).

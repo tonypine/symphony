@@ -43,6 +43,10 @@ func TestSummary(t *testing.T) {
 		{func(s *Snapshot) { s.WaitingForPairing, s.SymphonyReachable = true, false }, Amber, "Not paired yet"},
 		{func(s *Snapshot) { s.VM, s.Settings = VM{}, &channel.VMSettings{} }, Amber, "Choose the host VM's settings"},
 		{func(s *Snapshot) { s.VM, s.Settings = VM{}, &channel.VMSettings{Current: &channel.Settings{}} }, Amber, "No host VM yet"},
+		{func(s *Snapshot) { s.FirstVMDeleted, s.VM, s.HostVM = true, VM{}, nil }, Green, "No host VM"},
+		{func(s *Snapshot) {
+			s.FirstVMDeleted, s.VM, s.HostVM, s.OtherVMs = true, VM{}, nil, []OtherVM{{Name: "ios", HostVM: &HostVM{Status: "Making VM"}}}
+		}, Amber, "ios: Making VM"},
 	}
 	for _, c := range cases {
 		snapshot := up
@@ -52,6 +56,27 @@ func TestSummary(t *testing.T) {
 		if light, line := Summary(snapshot); light != c.light || line != c.line {
 			t.Errorf("got %s %q, want %s %q", light, line, c.light, c.line)
 		}
+	}
+}
+
+// A VM that was deleted for good is on the page no more, whatever was last known of it.
+func TestTheBoardForgetsADeletedVM(t *testing.T) {
+	b := board()
+	b.Reported(nil, &HostVM{HostID: "hst_1"})
+	b.SawVM(VM{Exists: true, State: "Running"})
+	b.SawVMError("the disk is in use")
+	b.SawOtherVM("ios", VM{Exists: true})
+	b.SawOtherVM("linux", VM{Exists: true})
+	b.FirstVMDeleted()
+	b.OtherVMDeleted("ios")
+	s := b.Snapshot()
+	if !s.FirstVMDeleted || s.VM.Exists || s.HostVM != nil || s.VMError != "" || len(s.OtherVMs) != 1 || s.OtherVMs[0].Name != "linux" {
+		t.Fatalf("snapshot = %+v", s)
+	}
+	page := httptest.NewRecorder()
+	b.Handler().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+Address+"/", nil))
+	if !strings.Contains(page.Body.String(), `<span class="label">Host VM</span><span class="value">deleted</span>`) {
+		t.Fatalf("page:\n%s", page.Body)
 	}
 }
 

@@ -410,7 +410,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
     test "the Mac app changes what a Mac's job VM is made with, read back with the host" do
       %{mac: mac} = job_vm_machines!()
-      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == nil
+      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == %{"cpu" => 8, "memory_mb" => 6144, "slots" => 1}
 
       assert %{"host" => %{"id" => ^mac, "job_vm" => %{"cpu" => 8, "memory_mb" => 8192, "slots" => 2}}} =
                mac |> put_job_vm(%{memory_mb: 8192, slots: 2}) |> json_response(200)
@@ -445,7 +445,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         assert %{"error" => %{"code" => "invalid_settings", "message" => ^sentence}} = mac |> put_job_vm(body) |> json_response(422)
       end
 
-      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == nil
+      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == %{"cpu" => 8, "memory_mb" => 6144, "slots" => 1}
       refute Enum.any?(Infrastructure.events(), &(&1.type in ["person.action", "infrastructure.job_vm_changed"]))
     end
 
@@ -482,6 +482,113 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert {:ok, %{job_vm: %{"slots" => 3}}} = DirectorMoves.change_job_vm(mac, %{"slots" => 3}, audit_log: [dir: tmp_dir])
       {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
       assert [%{"move" => "change_job_vm", "host_id" => ^mac, "host" => "tony-mac"}] = Enum.to_list(stream)
+    end
+
+    defp write(method, path, body, token \\ control_token()) do
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("content-type", "application/json")
+      |> Phoenix.ConnTest.dispatch(@endpoint, method, "/api/v1/control/infrastructure/hosts/" <> path, Jason.encode!(body))
+    end
+
+    defp read_host!(id), do: Enum.find(read!("hosts")["hosts"], &(&1["id"] == id))
+
+    # A 12 core, 32 GB Mac whose agent lists its VMs, with a host VM beside them.
+    defp mac_with_vms! do
+      %{mac: mac, pc: pc} = job_vm_machines!()
+      vm = Entity.new(Host, %{name: "macos-2", kind: "host", machine_id: mac, vm_name: "macos-2", provider_account_id: "pac_owned"}, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, vm), []} end)
+      job_vm = %{"name" => "symphony-job-web", "kind" => "job", "key" => "web", "state" => "on", "made_at" => "2026-12-24T02:49:10Z"}
+      capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0}
+      hosts = [%{host_id: vm.id, name: "macos-2", state: "Off"}]
+      report = %{status: "live", machine: %{vcpu: 12, ram_gb: 32}, agent_arch: "darwin-arm64", capacity: capacity}
+      listed = %{deletes_vms: true, host_vms: hosts, macos_vms: [job_vm]}
+      {:ok, _} = Infrastructure.report_host(mac, Map.merge(report, listed))
+      %{mac: mac, pc: pc, vm: vm.id}
+    end
+
+    @tag :tmp_dir
+    test "the Mac app changes what a Mac's ticket VMs are made with, read back with the host, a Director move", %{tmp_dir: tmp_dir} do
+      %{mac: mac, pc: pc} = mac_with_vms!()
+      assert %{"ticket_vm" => %{"cpu" => 6, "memory_mb" => 8192}, "vm_limits" => %{"tickets" => tickets}} = read_host!(mac)
+      assert read_host!(pc)["ticket_vm"] == nil
+
+      changed = %{"cpu" => 8, "memory_mb" => 12_288}
+      assert %{"host" => %{"id" => ^mac, "ticket_vm" => ^changed}} = :put |> write(mac <> "/ticket_vm", changed) |> json_response(200)
+      assert read_host!(mac)["ticket_vm"] == changed
+      assert [%{payload: %{action: "change_ticket_vm", host_id: ^mac}}] = Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))
+      assert [%{payload: %{host_id: ^mac, cpu: 8, memory_mb: 12_288}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.ticket_vm_changed"))
+
+      assert %{"error" => %{"code" => "makes_no_ticket_vms", "message" => "Only a Mac makes ticket VMs."}} = :put |> write(pc <> "/ticket_vm", changed) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_host"}} = :put |> write("hst_none/ticket_vm", changed) |> json_response(422)
+      assert %{"error" => %{"code" => "invalid_settings", "message" => message}} = :put |> write(mac <> "/ticket_vm", %{cpu: 13}) |> json_response(422)
+      assert message == "A ticket VM can't have more cores than this Mac: it has 12."
+      assert :put |> write(mac <> "/ticket_vm", changed, "wrong") |> json_response(401)
+
+      # Two at once have to fit: a larger VM takes one at a time, and then stands in the way of a second.
+      together = "Two ticket VMs at once would take 40 GB of memory, and the Mac can give 28 GB: lower their memory, or run one at a time."
+      assert %{"host" => _host} = :put |> write(mac <> "/limits", %{tickets: 1, places: 1}) |> json_response(200)
+      assert %{"host" => _host} = :put |> write(mac <> "/ticket_vm", %{memory_mb: 20_480}) |> json_response(200)
+      assert tickets >= 1
+      refused = :put |> write(mac <> "/limits", %{tickets: 2, places: 2}) |> json_response(422)
+      assert %{"error" => %{"code" => "invalid_settings", "message" => ^together}} = refused
+      assert %{"host" => _host} = :put |> write(mac <> "/ticket_vm", %{memory_mb: 8192}) |> json_response(200)
+      assert %{"host" => %{"vm_limits" => %{"tickets" => 2}}} = :put |> write(mac <> "/limits", %{tickets: 2, places: 2}) |> json_response(200)
+
+      assert {:error, :makes_no_ticket_vms} = DirectorMoves.change_ticket_vm(pc, %{"cpu" => 2}, audit_log: [dir: tmp_dir])
+      assert {:ok, _host} = DirectorMoves.change_ticket_vm(mac, %{"cpu" => 2}, audit_log: [dir: tmp_dir])
+      {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert [%{"move" => "change_ticket_vm", "host_id" => ^mac}] = Enum.to_list(stream)
+    end
+
+    test "a Mac that takes runs and has not said what it has takes more of them at once" do
+      %{mac: mac} = job_vm_machines!()
+      capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0}
+      {:ok, _} = Infrastructure.report_host(mac, %{status: "live", agent_arch: "darwin-arm64", capacity: capacity})
+
+      for tickets <- [1, 2] do
+        assert %{"host" => _host} = :put |> write(mac <> "/limits", %{tickets: tickets, places: tickets}) |> json_response(200)
+      end
+    end
+
+    test "a size for ticket VMs waits for a Mac that says what it has, and for an agent that takes one" do
+      %{mac: mac} = job_vm_machines!()
+      settings = %{memory_mb: 16_384}
+      assert read_host!(mac)["ticket_vm"] == nil
+      assert %{"error" => %{"code" => "no_machine_facts"}} = :put |> write(mac <> "/ticket_vm", settings) |> json_response(422)
+
+      report = %{status: "live", machine: %{vcpu: 12, ram_gb: 32}, agent_arch: "darwin-arm64"}
+      {:ok, _} = Infrastructure.report_host(mac, report)
+      assert read_host!(mac)["ticket_vm"] == nil
+      assert %{"error" => %{"code" => "agent_updating", "message" => message}} = :put |> write(mac <> "/ticket_vm", settings) |> json_response(422)
+      assert message == "The agent on tony-mac is being updated: try again in a few minutes."
+
+      # It has not said that it takes runs, so nobody could say one at a time: the size has to fit two.
+      {:ok, _} = Infrastructure.report_host(mac, Map.put(report, :deletes_vms, true))
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "Two ticket VMs at once" <> _}} = :put |> write(mac <> "/ticket_vm", settings) |> json_response(422)
+      assert %{"host" => %{"ticket_vm" => %{"memory_mb" => 12_288}}} = :put |> write(mac <> "/ticket_vm", %{memory_mb: 12_288}) |> json_response(200)
+    end
+
+    test "a person deletes a VM a Mac made on demand, and a host VM, confirmed with what the hosts read shows" do
+      %{mac: mac, vm: vm} = mac_with_vms!()
+      assert %{"macos_vms" => [%{"name" => "symphony-job-web", "delete" => %{"digest" => digest, "refused" => nil}}], "macos_image" => nil, "delete" => nil} = read_host!(mac)
+      path = mac <> "/macos_vms/symphony-job-web"
+      assert %{"error" => %{"code" => "delete_changed", "message" => "What Delete does changed: Delete web's job VM on tony-mac?"}} = :delete |> write(path, %{}) |> json_response(409)
+      assert %{"error" => %{"code" => "invalid_field"}} = :delete |> write(path, %{by: 3, confirmed: digest}) |> json_response(422)
+      assert %{"host" => %{"id" => ^mac}} = :delete |> write(path, %{by: "Tony", confirmed: digest}) |> json_response(200)
+      assert %{"macos_vms" => [%{"deleting" => %{"by" => "Tony"}, "delete" => %{"refused" => "It is being deleted."}}]} = read_host!(mac)
+      assert %{"error" => %{"code" => "delete_refused", "message" => "It is being deleted."}} = :delete |> write(path, %{confirmed: digest}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_vm"}} = :delete |> write(mac <> "/macos_vms/macos-2", %{}) |> json_response(422)
+
+      assert %{"delete" => %{"title" => "Delete macos-2 on tony-mac?", "digest" => digest, "refused" => nil}} = read_host!(vm)
+      assert %{"error" => %{"code" => "delete_changed"}} = :delete |> write(vm, %{}) |> json_response(409)
+      assert %{"error" => %{"code" => "invalid_field"}} = :delete |> write(vm, %{by: 3, confirmed: digest}) |> json_response(422)
+      deleting = :delete |> write(vm, %{by: "Tony", confirmed: digest}) |> json_response(200)
+      assert %{"host" => %{"recovery" => %{"step" => "delete", "person" => "Tony"}}} = deleting
+      assert %{"status" => "Deleting VM", "delete" => %{"refused" => "It is being deleted."}, "stop" => nil, "recreate" => nil} = read_host!(vm)
+      assert %{"error" => %{"code" => "vm_being_deleted", "message" => "macos-2 is being deleted."}} = "/hosts/#{vm}/restart" |> control(%{}) |> json_response(422)
+      assert %{"error" => %{"code" => "no_machine"}} = :delete |> write(mac, %{}) |> json_response(422)
+      for route <- [vm, path], do: assert(:delete |> write(route, %{}, "wrong") |> json_response(401))
     end
 
     test "adds a VM to a machine, as the hosts read offers it" do

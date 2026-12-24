@@ -80,6 +80,7 @@ type Tools struct {
 	Taskpolicy  string
 	SandboxExec string
 	Xcodebuild  string
+	SwVers      string
 	Swift       string
 	// Defaults, Createhomedir and Dseditgroup keep the desktop user (desktopuser.go).
 	Defaults      string
@@ -131,6 +132,7 @@ func SystemTools() Tools {
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",
 		Xcodebuild:    xcodebuildPath,
+		SwVers:        "/usr/bin/sw_vers",
 		Swift:         "/usr/bin/swift",
 		Defaults:      "/usr/bin/defaults",
 		Createhomedir: "/usr/sbin/createhomedir",

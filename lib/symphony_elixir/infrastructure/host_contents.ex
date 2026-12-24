@@ -18,6 +18,8 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   A person confirms an erasure by its `digest`, which changes with what the VM holds, each volume by name: a
   confirmation is of what was shown and of nothing else.
 
+  Deleting a VM for good erases the same, and says besides which tickets' work goes with it (`deletion/2`).
+
   Stopping a VM erases nothing and takes the same offline (`outage/2`): said and confirmed the same way, with a digest of
   its own, so the one never confirms the other.
   """
@@ -55,6 +57,9 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
           at: DateTime.t(),
           now: DateTime.t()
         }
+
+  @typedoc "What deleting a host VM asks a person: the words they read, the digest that confirms them, and why it can't be deleted now (`refused`, nil when it can)."
+  @type deletion :: %{title: String.t(), message: String.t(), digest: String.t(), refused: String.t() | nil}
 
   @doc """
   What a report taken at `now` says lives on its host (`contents`), as `last_report` keeps it: dated by
@@ -152,6 +157,38 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
       cause: cause
     }
   end
+
+  @doc "What deleting host VM `host` for good erases, by what its agent last reported, `facts` and the `tickets` that worked on it."
+  @spec deletion(%{required(:name) => String.t(), optional(atom()) => term()}, map()) :: deletion()
+  def deletion(host, %{tickets: tickets} = facts) do
+    {holds, known, _cause} = held((Map.get(host, :last_report) || %{})["contents"], facts)
+
+    %{
+      title: "Delete #{host.name} on #{facts.machine}?",
+      message: Enum.join([deletion_message(holds, known, facts) | unpushed(tickets)], "\n\n"),
+      digest: digest({:delete, holds, Enum.sort(tickets)}, known, facts),
+      refused: nil
+    }
+  end
+
+  defp deletion_message("nothing", _known, _facts), do: "The VM and its disk are deleted."
+
+  defp deletion_message(_not_known, known, facts) do
+    unknown = "Symphony can't tell what is on this VM. The VM and its disk are deleted, data included."
+
+    case {known, lines(known, facts.environments)} do
+      {nil, _names} -> unknown
+      {%{"read_at" => read_at}, []} -> unknown <> "\n\nLast known, #{time(read_at)}: nothing."
+      {%{"read_at" => read_at}, lines} -> Enum.join([unknown, "", "Last known, #{time(read_at)}:" | lines], "\n")
+    end
+  end
+
+  defp unpushed([]), do: []
+  defp unpushed(tickets), do: ["What these tickets did on it and never pushed is deleted with it: #{tickets |> Enum.sort() |> Enum.join(", ")}."]
+
+  @doc "What `host`'s agent last said lives on it, with the `environments` Symphony has there: a line for each."
+  @spec listed(map(), [Entity.record()]) :: String.t()
+  def listed(host, environments), do: (Map.get(host, :last_report) || %{})["contents"] |> last_known() |> lines(environments) |> Enum.join("\n")
 
   defp outage_message("nothing", _known, _facts), do: ""
   defp outage_message("something", known, facts), do: Enum.join(["These go offline until it starts again:" | lines(known, facts.environments)], "\n")

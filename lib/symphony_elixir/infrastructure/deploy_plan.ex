@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     DatabaseMigrations,
     HostMemory,
     HostProjects,
+    HostVm,
     Registry,
     RepositoryHistory,
     Store,
@@ -108,6 +109,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     report = Map.get(host, :last_report) || %{}
 
     cond do
+      HostVm.being_deleted?(host) -> refuse("#{host.name} is being deleted: choose another.", "environment")
       Map.get(host, :stopped_by) != nil -> refuse("#{host.name} is stopped: start it first.")
       silent?(host) -> refuse(silence(host))
       why = VmCheck.refusal(host) -> refuse(why)

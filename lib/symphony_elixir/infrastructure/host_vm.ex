@@ -92,7 +92,21 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   `recovery` is the step `create` until its agent first reports. `named_vm.create` tells the machine at once, and the
   answer to each of its reports names the VM (`views/1`), so it is made whatever becomes of the command; a making that
   fails is tried again by the machine's agent. Until the machine asked to make it there is no VM (`unmade?/1`): its
-  silence is no reason to recover it, and nothing but its size can be changed.
+  silence is no reason to recover it, and nothing but its size can be changed, or the VM deleted.
+
+  A person deletes a VM for good with `delete/5`: the step `delete` on its row, `vm.delete` to its machine's agent. From
+  then on (`being_deleted?/1`) nothing else is done to it or put on it, whatever its machine or its own agent says. The
+  row stays until the machine says the VM is gone: how the command ended, or `deleted` in what it reports of the VM. A VM
+  that is only missing from a report is not taken for deleted. The row then says when (`recovery["gone_at"]`) and
+  `SymphonyElixir.Infrastructure.HostVmRemoval` takes away what was only the VM's and, last, the row. What failed, on the
+  machine or there, is `recovery["failed"]`, and a person may ask again. The step is one that is `kept` too, which the
+  version before this one leaves alone.
+
+  A deleted VM never comes back by itself. Any but a machine's first is made only by the step of its row, which is gone.
+  The first is made by the agent when it finds none, so its machine keeps `first_vm_deleted_at` from then on: `enrol/2`
+  refuses to have it made, and the agent hears it with every report's answer and keeps it too. A machine paired again
+  learns it from its agent, or from the row of its earlier pairing, on the same hardware. A VM of any other name can be
+  added to it.
   """
 
   require Logger
@@ -100,9 +114,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, EnvironmentMove, Host, HostContents}
-  alias SymphonyElixir.Infrastructure.{HostVmReplace, HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
-  alias SymphonyElixir.Infrastructure.{VmCheck, VmLimits, VmSetUp}
-  alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, UnclosedPasses}
+  alias SymphonyElixir.Infrastructure.{HostVmRemoval, HostVmReplace, HostVmReports, HostVmSettings}
+  alias SymphonyElixir.Infrastructure.{Move, OperatorSession, Secret}
+  alias SymphonyElixir.Infrastructure.{Store, TicketVmSettings, VmCheck, VmLimits, VmSetUp}
+  alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, SandboxRemoval, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
   # The first VM's name on the machine and its host's name in Symphony.
@@ -122,7 +137,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @settings_deadline_seconds 900
   @size_fields ~w(cpu_cores memory_gb disk_gb)
   # The steps a machine's agent takes for a VM and has not said it took: a later one takes their place.
-  @steps ~w(create restart recreate stop start)
+  @steps ~w(create restart recreate stop start delete)
   # What the machine's agent takes for a VM's name: it is a folder's and the hypervisor's too.
   @vm_name ~r/\A[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?\z/
   # The fixed addresses of a Windows machine's VMs on its own switch: the first one's is .10.
@@ -200,6 +215,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   # Why the machine's VM is kept; nil when it may be erased, or there is none.
+  defp kept_for(%{recovery: %{"step" => "delete"}} = host, _making, _step_id, _now), do: "#{host.name} is being deleted: it is not made again."
   defp kept_for(_host, "create", _step_id, _now), do: nil
 
   # What a person confirmed is judged as of then. Symphony's own step has no one who saw it: as of now.
@@ -271,14 +287,28 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp asked_child(machine, children, nil, name, now) do
+    case name && Enum.find(children, &(vm_name(&1) == name)) do
+      nil when name in [nil, @first_name] -> asked_first(machine, children, name, now)
+      nil -> {:error, :name_the_vm}
+      host -> {:ok, host, []}
+    end
+  end
+
+  defp asked_first(machine, children, name, now) do
     cond do
-      host = name && Enum.find(children, &(vm_name(&1) == name)) -> {:ok, host, []}
-      name not in [nil, @first_name] -> {:error, :name_the_vm}
+      first_vm_deleted?(machine) and first_child(machine.id) == nil -> {:error, {:keep_host_vm, first_vm_stays_deleted(machine)}}
       children == [] -> add_child(machine, now)
       name == nil and match?([_only], children) and first?(hd(children)) -> {:ok, hd(children), []}
       true -> {:error, :name_the_vm}
     end
   end
+
+  # What the machine's own agent reads when it asks to make the first VM again, and a person who changes its size.
+  defp first_vm_stays_deleted(machine), do: "The first VM of #{machine.name} was deleted, and is not made again: add a VM instead."
+
+  @doc "Whether a person deleted the first VM of `machine`, so no one makes it again."
+  @spec first_vm_deleted?(map()) :: boolean()
+  def first_vm_deleted?(machine), do: Map.get(machine, :first_vm_deleted_at) != nil
 
   # The SSH access a Mac's old VM reported is not the one this script makes, nor is any its agent
   # still reports. Read again here: a report may have come since.
@@ -323,14 +353,26 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @spec decide(map(), map(), DateTime.t()) :: decision()
   def decide(machine, host, %DateTime{} = now) do
     cond do
-      unmade?(host) -> :none
-      Map.get(host, :stopped_by) != nil or not known_to_agent?(machine, host) -> :none
+      left_alone?(machine, host) -> :none
       not reporting?(machine, now) or foreign(machine, host) != nil -> :none
       at_work_on?(machine, host) -> :none
       not silent?(host, machine, now) -> :none
       true -> next_step(Map.get(host, :recovery), machine, now)
     end
   end
+
+  # Being deleted or gone, never made, stopped by a person, or one the machine's agent does not know.
+  defp left_alone?(machine, host) do
+    being_deleted?(host) or deleted_there?(machine, host) or unmade?(host) or Map.get(host, :stopped_by) != nil or
+      not known_to_agent?(machine, host)
+  end
+
+  @doc "Whether a person asked to delete the host VM `host`: from then until its row goes, a deletion that failed too."
+  @spec being_deleted?(map()) :: boolean()
+  def being_deleted?(host), do: match?(%{"step" => "delete"}, Map.get(host, :recovery))
+
+  # The machine deleted the VM and says so: it keeps that, whatever becomes of Symphony's record.
+  defp deleted_there?(machine, host), do: (HostVmReports.of_host(machine, host) || %{})["deleted"] == true
 
   # The machine applies the VM's size, or makes the VM.
   defp at_work_on?(machine, host), do: sent_unsettled?(Map.get(host, :vm_size_change)) or being_made?(machine, host)
@@ -376,7 +418,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp sent_unsettled?(_change), do: false
 
   @doc """
-  The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Stopping host", then
+  The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Deleting VM" or "Delete failed" for
+  a VM a person deletes; "Stopping host", then
   "Stopped by " and who, for a VM a person stopped; "Machine offline" for a silent machine, and for a silent host VM of one; "Silent after restart" for a host VM
   kept because more than runs lives on it; "Restart failed" or "Recreate
   failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
@@ -387,6 +430,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @spec status(map(), map() | nil, DateTime.t()) :: String.t() | nil
   def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: no_macos_job_status(machine), else: "Machine offline")
 
+  def status(%{recovery: %{"step" => "delete"} = recovery}, _machine, _now), do: if(is_map_key(recovery, "failed"), do: "Delete failed", else: "Deleting VM")
   def status(%{stopped_by: %{"by" => by}} = host, _machine, _now), do: stop_status(Map.get(host, :recovery)) || "Stopped by #{by}"
 
   def status(host, %{} = machine, now) do
@@ -512,27 +556,28 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   @doc """
-  What the agent of machine `machine_id` reads of every VM it holds, with each report: `summary/1`'s of each, with its fixed `address` (nil for the first one's and a Mac's) and its `vm_settings`
-  (`settings_view/1`).
+  What the agent of machine `machine_id` reads of every VM it holds, with each report: `summary/1`'s of each, with its
+  fixed `address` (nil for the first one's and a Mac's), its `vm_settings` (`settings_view/1`) and whether it is being
+  deleted (`deleting`), so that its agent neither keeps nor makes it.
   """
   @spec views(String.t()) :: [map()]
   def views(machine_id) when is_binary(machine_id) do
     for host <- Store.read(fn -> children(machine_id) end),
-        do: host |> host_summary() |> Map.merge(%{address: Map.get(host, :vm_address), vm_settings: settings_view(host)})
+        do: host |> host_summary() |> Map.merge(%{address: Map.get(host, :vm_address), vm_settings: settings_view(host), deleting: being_deleted?(host)})
   end
 
   @doc """
   What a recreate of host VM `host` erases (`SymphonyElixir.Infrastructure.HostContents.erasure/2`), or of
   the VM a machine holds that is another pairing's; nil for any other host, which nothing recreates, and for a VM not
-  made yet.
+  made yet or being deleted.
   """
   @spec erasure(Entity.record()) :: HostContents.erasure() | nil
-  def erasure(%{machine_id: machine_id} = host) when is_binary(machine_id), do: if(not unmade?(host), do: Store.read(fn -> erasure_now(host) end))
+  def erasure(%{machine_id: machine_id} = host) when is_binary(machine_id), do: if(not unmade?(host) and not being_deleted?(host), do: Store.read(fn -> erasure_now(host) end))
 
   def erasure(%{kind: "machine"} = machine) do
     Store.read(fn ->
       unrecorded = %{id: nil, name: @first_name, vm_name: @first_name, machine_id: machine.id}
-      if foreign(machine, unrecorded) != nil and first_child(machine.id) == nil, do: erasure_now(unrecorded)
+      if foreign(machine, unrecorded) != nil and first_child(machine.id) == nil and not first_vm_deleted?(machine), do: erasure_now(unrecorded)
     end)
   end
 
@@ -542,10 +587,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp erasure_at(host, at, now), do: HostContents.erasure(host, contents_facts(host, at, now))
 
-  @doc "What stopping host VM `host` takes offline (`SymphonyElixir.Infrastructure.HostContents.outage/2`); nil for any other host, and for one that is stopped or not made yet."
+  @doc "What stopping host VM `host` takes offline (`SymphonyElixir.Infrastructure.HostContents.outage/2`); nil for any other host, and for one that is stopped, being deleted or not made yet."
   @spec outage(Entity.record()) :: HostContents.erasure() | nil
   def outage(%{machine_id: machine_id} = host) when is_binary(machine_id),
-    do: if(Map.get(host, :stopped_by) == nil and not unmade?(host), do: Store.read(fn -> outage_at(host, DateTime.utc_now()) end))
+    do: if(Map.get(host, :stopped_by) == nil and not unmade?(host) and not being_deleted?(host), do: Store.read(fn -> outage_at(host, DateTime.utc_now()) end))
 
   def outage(_host), do: nil
 
@@ -652,12 +697,12 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   it has (`current`, nil before the VM is made), the change waiting or being applied (`wanted`, nil for none), the
   change's failure (`failed`, nil for none), the values each field may take (`limits`, `min` and `max`) and what a
   new VM is offered (`suggested`). A machine that has a VM answers for its first one. Nil before the machine said
-  what it has, and for a host of no machine.
+  what it has, for a host of no machine, and for a machine whose first VM was deleted.
   """
   @spec settings_view(map()) :: map() | nil
   def settings_view(host), do: Store.read(fn -> host |> sized_or_first() |> view() end)
 
-  defp sized_or_first(%{kind: "machine"} = machine), do: first_child(machine.id) || machine
+  defp sized_or_first(%{kind: "machine"} = machine), do: first_child(machine.id) || if(first_vm_deleted?(machine), do: nil, else: machine)
   defp sized_or_first(%{machine_id: machine_id} = host) when is_binary(machine_id), do: host
   defp sized_or_first(_host), do: nil
 
@@ -713,12 +758,23 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp record_limits(host, _host_id, params, now, events) do
     with %VmLimits{} = limits <- VmLimits.of(host) || {:error, :takes_no_runs},
          {:ok, wanted} <- valid(VmLimits.change(limits, params)),
-         :ok <- valid(VmLimits.check(wanted, memory_of(host), system_of(host))) do
+         :ok <- valid(VmLimits.check(wanted, memory_of(host), system_of(host))),
+         :ok <- valid(ticket_vms_fit(host, limits, wanted)) do
       fields = VmLimits.to_map(wanted)
       {:ok, host} = Store.update(Host, host.id, %{vm_limits: fields}, now)
       {:ok, host, [event("infrastructure.host_limits_changed", Map.put(atom_keys(fields), :host_id, host.id), now) | events]}
     end
   end
+
+  # A Mac makes a VM for each ticket: more of them at once have to leave it its memory.
+  defp ticket_vms_fit(%{kind: "machine"} = machine, limits, wanted) when wanted.tickets > limits.tickets do
+    case {TicketVmSettings.of(machine), TicketVmSettings.mac(machine)} do
+      {%TicketVmSettings{} = settings, %{} = mac} -> TicketVmSettings.check_at_once(settings, mac, wanted.tickets)
+      _not_said -> :ok
+    end
+  end
+
+  defp ticket_vms_fit(_host, _limits, _wanted), do: :ok
 
   @doc "The memory `host` has, as a size: what it was given, else what its agent reports of it."
   @spec memory_of(map()) :: VmLimits.size()
@@ -752,7 +808,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   # What can be asked of a VM: of one nobody stopped, through an agent that knows it. A machine with no VM has nothing
   # to stop.
-  defp commandable(%{kind: "machine"}), do: :ok
+  defp commandable(%{kind: "machine"} = machine), do: if(first_vm_deleted?(machine), do: {:error, {:first_vm_deleted, first_vm_stays_deleted(machine)}}, else: :ok)
+  defp commandable(%{recovery: %{"step" => "delete"}} = host), do: {:error, {:vm_being_deleted, host.name}}
   defp commandable(%{stopped_by: %{"by" => _by}} = host), do: {:error, {:vm_stopped, host.name}}
 
   defp commandable(host) do
@@ -790,10 +847,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   Whether placement puts no new run on the host VM `host`: it drains for a change of its size, from the change until
-  it is settled or failed, sent or not, since `vm.reconfigure` stops the VM; or a person stopped it.
+  it is settled or failed, sent or not, since `vm.reconfigure` stops the VM; or a person stopped it, or deletes it.
   """
   @spec draining?(map()) :: boolean()
-  def draining?(host), do: Map.get(host, :stopped_by) != nil or waiting?(Map.get(host, :vm_size_change)) or HostVmReplace.draining?(host)
+  def draining?(host), do: being_deleted?(host) or Map.get(host, :stopped_by) != nil or waiting?(Map.get(host, :vm_size_change)) or HostVmReplace.draining?(host)
 
   defp waiting?(%{"wanted" => _wanted} = change), do: not is_map_key(change, "failed")
   defp waiting?(_change), do: false
@@ -841,7 +898,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   Sends again what machine `machine_id` was sent for its VMs and has not said it took, when its stream connects: a
-  change of size, a making, a stop, a start. The command lives in memory on both sides, so a restart of Symphony, the
+  change of size, a making, a stop, a start, a deletion. The command lives in memory on both sides, so a restart of Symphony, the
   agent or the machine would lose it. The command stream keeps one of a command still waiting; the agent does nothing
   to a VM that has the size, or is stopped or runs, already. Nothing for any other host.
   """
@@ -861,10 +918,14 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp unsettled?(%{recovery: %{"step" => "create"}} = host), do: Map.get(host, :vm_made) == nil and not is_map_key(host.recovery, "failed")
-  defp unsettled?(row), do: power_unsettled?(Map.get(row, :recovery))
+  defp unsettled?(row), do: power_unsettled?(Map.get(row, :recovery)) or awaits_machines_delete?(row)
 
   defp power_unsettled?(%{"step" => step} = recovery) when step in ["stop", "start"], do: not is_map_key(recovery, "failed") and not is_map_key(recovery, "done")
   defp power_unsettled?(_recovery), do: false
+
+  # Asked, and its machine has said neither that the VM is gone nor why it could not delete it.
+  defp awaits_machines_delete?(%{recovery: %{"step" => "delete"} = recovery}), do: not is_map_key(recovery, "failed") and not is_map_key(recovery, "gone_at")
+  defp awaits_machines_delete?(_host), do: false
 
   @doc """
   Records what a machine's agent declined (an agent that does not know the command) as failed with `why`: the change
@@ -907,9 +968,43 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp decide_and_record(machine, entries, now) do
     {_hosts, attached} = attach_known_vms(machine, now, false)
+    machine = keep_first_vm_deleted(machine, now)
+    :ok = take_deleted_vms(machine, now)
     {:ok, rows} = sized(machine.id)
     {decided, events} = rows |> Enum.map(&after_report_of(&1, machine, said_of(entries, vm_of(&1)), now)) |> Enum.unzip()
     {:ok, Enum.reject(decided, &is_nil/1), attached ++ Enum.concat(events)}
+  end
+
+  # A machine paired again is a new row: that its first VM was deleted is what its agent kept of it, or the row of an
+  # earlier pairing on the same hardware.
+  defp keep_first_vm_deleted(machine, now) do
+    if not first_vm_deleted?(machine) and first_child(machine.id) == nil and (HostVmReports.first_vm_deleted?(machine) or deleted_before_pairing?(machine)) do
+      {:ok, machine} = Store.update(Host, machine.id, first_vm_deleted(now), now)
+      machine
+    else
+      machine
+    end
+  end
+
+  defp deleted_before_pairing?(machine), do: Enum.any?(Store.all(Host), &(&1.id != machine.id and first_vm_deleted?(&1) and same_hardware?(&1, machine)))
+
+  @doc """
+  What a machine's row holds from when its first VM was deleted: when, and no size for it, so that an agent from before
+  deletions, which hears its settings alone, has none to make it with.
+  """
+  @spec first_vm_deleted(DateTime.t()) :: map()
+  def first_vm_deleted(now), do: %{first_vm_deleted_at: DateTime.to_iso8601(now), vm_settings: nil, vm_settings_change: nil}
+
+  # A VM deleted while its machine was paired again: the new pairing's agent says it is gone, of a row of the old one.
+  defp take_deleted_vms(machine, now) do
+    for %{"deleted" => true, "host_id" => host_id} <- HostVmReports.vms(machine),
+        %{machine_id: previous_id} = host when previous_id != machine.id <- [Store.get(Host, host_id)],
+        being_deleted?(host),
+        %{} = previous <- [Store.get(Host, previous_id)],
+        same_hardware?(previous, machine),
+        do: {:ok, _host} = Store.update(Host, host_id, %{machine_id: machine.id}, now)
+
+    :ok
   end
 
   # A first boot is counted from the last report that said the VM was still being made.
@@ -938,12 +1033,35 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     {sized, events ++ settled ++ failed}
   end
 
+  # Nothing but the machine's word on the deletion is taken of a VM a person deletes.
+  defp recover_after_report(%{recovery: %{"step" => "delete"}} = host, machine, command, now, settled) do
+    {host, events} = host |> record_gone(machine, command, now) |> record_failure(command, now)
+    told? = (HostVmReports.of_host(machine, host) || %{})["deleting"] == true
+    {if((awaits_machines_delete?(host) and not told?) or gone?(host), do: host), settled ++ events}
+  end
+
   defp recover_after_report(host, machine, command, now, settled) do
     host = host |> record_being_made(machine, now) |> record_made(command, now) |> record_stopped(machine, command, now)
     {host, failed} = record_failure(host, command, now)
     {:ok, decided, events} = record_decision(host, decide(machine, host, now), now)
     {decided || stop_overtaken(host, machine, command), settled ++ failed ++ events}
   end
+
+  # Said by how the command of this step ended, or by the machine's own record of the VM: never by a report without it.
+  defp record_gone(%{recovery: %{"id" => id} = recovery} = host, machine, command, now) when not is_map_key(recovery, "gone_at") do
+    if match?(%{type: "vm.delete", ok: true, step_id: ^id}, command) or deleted_there?(machine, host) do
+      {:ok, host} = Store.update(Host, host.id, %{recovery: recovery |> Map.delete("failed") |> Map.put("gone_at", DateTime.to_iso8601(now))}, now)
+      host
+    else
+      host
+    end
+  end
+
+  defp record_gone(host, _machine, _command, _now), do: host
+
+  # The machine deleted it, and what Symphony keeps of it is still to be taken away.
+  defp gone?(%{recovery: %{"step" => "delete", "gone_at" => _at} = recovery}), do: not is_map_key(recovery, "failed")
+  defp gone?(_host), do: false
 
   # A start the machine ran after the stop that took its place left the VM running: the machine's agent says how its
   # last command ended only, so the stop's own outcome is lost. The stop is sent again; a VM stopped already ignores it.
@@ -1022,8 +1140,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          true <- said? or same_hardware?(previous, machine),
          true <- mine == nil or new?(mine) do
       if mine, do: :ok = Store.delete(Host, mine.id)
-      # One a person stopped stays stopped.
-      recovery = if Map.get(host, :stopped_by), do: host.recovery
+      # One a person stopped stays stopped, and one they delete is deleted.
+      recovery = if Map.get(host, :stopped_by) || being_deleted?(host), do: host.recovery
       {:ok, host} = Store.update(Host, host.id, %{machine_id: machine.id, recovery: recovery}, now)
       {:ok, host} = put_size(host, %{vm_size: size(host) || Map.get(previous, :vm_settings), vm_size_change: nil}, now)
       attached = %{host_id: host.id, machine_id: machine.id, previous_machine_id: previous_id, name: host.name}
@@ -1156,6 +1274,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     {:ok, host, [event("infrastructure.host_vm_recovery", payload, now) | events]}
   end
 
+  # A VM its machine deleted leaves Symphony's part to do. The machine hears a deletion again at each report that says
+  # nothing of it: the command stream keeps one of a command still waiting, and the agent deletes a VM once.
+  defp carry_out(%{recovery: %{"step" => "delete"}} = host) do
+    if gone?(host) do
+      HostVmRemoval.start(host.id)
+    else
+      Enum.each(@steps -- ["delete"], &withdraw(host, &1))
+      withdraw(host, "reconfigure")
+      send_command(host, "delete", %{step_id: host.recovery["id"], reason: host.recovery["reason"]})
+    end
+  end
+
   # Once the host's step is recorded it is sent, in place of any the machine has not taken for that VM.
   defp carry_out(%{recovery: %{"step" => step, "id" => step_id, "reason" => reason}} = host) do
     Enum.each(@steps, &withdraw(host, &1))
@@ -1178,7 +1308,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   on its stream. Its siblings and their records are left as they are. Refused: a name the machine's agent can't use
   (`:vm_name_invalid`) or that a VM there has (`{:vm_name_taken, name}`), a size that does not fit beside the other VMs
   or work that does not fit the size (`{:invalid_settings, reasons}`), a third macOS VM beside two that run
-  (`:two_macos_vms`), before the machine has its first VM (`{:no_first_vm, machine_name}`), and when the machine's agent
+  (`:two_macos_vms`), before the machine has its first VM (`{:no_first_vm, machine_name}`), unless a person deleted it, and when the machine's agent
   can't tell VMs apart (`{:one_vm_agent, machine_name}`) or has not said what it has (`:no_machine_facts`).
   """
   @spec create(String.t(), wanted_vm(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
@@ -1216,7 +1346,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     running = for host <- children(machine.id), Map.get(host, :stopped_by) == nil, do: host
 
     cond do
-      first_child(machine.id) == nil -> {:error, {:no_first_vm, machine.name}}
+      first_child(machine.id) == nil and not first_vm_deleted?(machine) -> {:error, {:no_first_vm, machine.name}}
       not HostVmReports.tells_vms_apart?(machine) -> {:error, {:one_vm_agent, machine.name}}
       true -> HostVmSettings.check_running(system_of(machine) == :macos, length(running))
     end
@@ -1232,9 +1362,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     if mac?, do: :macos, else: :linux
   end
 
-  # A VM the machine holds that Symphony has no record of, as another pairing's, has its name too.
+  # A VM the machine holds that Symphony has no record of, as another pairing's, has its name too, not one it deleted.
   defp free_name(machine, name) do
-    taken = Enum.map(children(machine.id), &vm_name/1) ++ Enum.map(HostVmReports.vms(machine), & &1["name"])
+    taken = Enum.map(children(machine.id), &vm_name/1) ++ for(vm <- HostVmReports.vms(machine), vm["deleted"] != true, do: vm["name"])
 
     cond do
       not (is_binary(name) and name =~ @vm_name) -> {:error, :vm_name_invalid}
@@ -1309,8 +1439,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          :ok <- knows_stops(machine_of(host)),
          :ok <- if(sent_unsettled?(Map.get(host, :vm_size_change)), do: {:error, :settings_being_applied}, else: :ok),
          :ok <- if(match?(%{"allowed_at" => _at}, host.recovery), do: {:error, :vm_being_made}, else: :ok),
-         :ok <- no_runs(host),
-         :ok <- no_github_jobs(host),
+         :ok <- no_runs(host, "stop"),
+         :ok <- no_github_jobs(host, "stop"),
          :ok <- no_deploy(host),
          :ok <- no_move(host),
          :ok <- confirmed_outage(outage_at(host, now), confirmed) do
@@ -1323,18 +1453,19 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp knows_stops(machine), do: if(HostVmReports.tells_vms_apart?(machine), do: :ok, else: {:error, {:agent_too_old, machine.name}})
 
-  defp no_runs(host) do
+  # What a person asks of a VM (`act`: stop, delete) waits for the work on it.
+  defp no_runs(host, act) do
     case length(Enum.uniq(run_ids_on(host.id) ++ Places.reserved_on(host.id))) do
       0 -> :ok
-      1 -> {:error, {:runs_on_vm, "#{host.name} has a run on it: stop it once the run ended."}}
-      runs -> {:error, {:runs_on_vm, "#{host.name} has #{runs} runs on it: stop it once they ended."}}
+      1 -> {:error, {:runs_on_vm, "#{host.name} has a run on it: #{act} it once the run ended."}}
+      runs -> {:error, {:runs_on_vm, "#{host.name} has #{runs} runs on it: #{act} it once they ended."}}
     end
   end
 
-  defp no_github_jobs(host) do
+  defp no_github_jobs(host, act) do
     case runs_and_jobs_on(host.id) do
       {:ok, 0} -> :ok
-      {:ok, _jobs} -> {:error, {:runs_on_vm, "#{host.name} has a GitHub job on it: stop it once the job ended."}}
+      {:ok, _jobs} -> {:error, {:runs_on_vm, "#{host.name} has a GitHub job on it: #{act} it once the job ended."}}
       {:error, _reason} -> {:error, {:runs_on_vm, "Symphony could not read its GitHub runners, so it can't tell whether #{host.name} has a GitHub job on it."}}
     end
   end
@@ -1364,6 +1495,125 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   @doc """
+  What Delete… of `host` asks a person (`SymphonyElixir.Infrastructure.HostContents.deletion/2`), or why it can't be
+  deleted now (`refused`); nil for a host that is no machine's VM.
+  """
+  @spec deletion(Entity.record()) :: HostContents.deletion() | nil
+  def deletion(%{machine_id: machine_id} = host) when is_binary(machine_id) do
+    under_way? = being_deleted?(host) and not is_map_key(host.recovery, "failed")
+    refused = if under_way?, do: {:error, {:delete_refused, "It is being deleted."}}, else: :ok
+
+    Store.read(fn ->
+      with :ok <- refused, :ok <- deletable(host) do
+        deletion_at(host, DateTime.utc_now())
+      else
+        {:error, {:delete_refused, sentence}} -> %{title: "#{host.name} can't be deleted", message: "", digest: "", refused: sentence}
+      end
+    end)
+  end
+
+  def deletion(_host), do: nil
+
+  defp deletion_at(host, now), do: HostContents.deletion(host, host |> contents_facts(now, now) |> Map.put(:tickets, tickets_worked_on(host)))
+
+  # The tickets whose sandboxes its agent last said it holds: work of theirs that was never pushed goes with it.
+  defp tickets_worked_on(host) do
+    for name <- get_in(host, [:last_report, "capacity", "sandboxes"]) || [] do
+      case SandboxRemoval.find_ticket(name) do
+        %{identifier: identifier} when is_binary(identifier) -> identifier
+        _unknown -> name
+      end
+    end
+  end
+
+  @doc """
+  Deletes host VM `host_id` for good as `by` (a person's name) asks, with `events` in the same transaction: the step on
+  its row and its ledger, then `vm.delete` on its machine's stream (see the moduledoc). Asked again while it goes on it
+  changes nothing; after a failure it tries again. Refused (`{:delete_refused, sentence}`): while the VM holds a site, a
+  site's data, a run or a GitHub job, while a deploy goes on there or a site moves to or from it, while it is replaced or
+  its size is applied, for one another pairing of its machine made, and when its machine's agent is from before
+  deletions. `{:delete_changed, deletion}` unless `confirmed` is the digest of what the person was shown (`deletion/1`).
+  """
+  @spec delete(String.t(), String.t(), DateTime.t(), [TicketEvents.Event.t()], String.t() | nil) :: {:ok, Entity.record()} | {:error, term()}
+  def delete(host_id, by, %DateTime{} = now, events, confirmed) when is_binary(host_id) and is_binary(by) do
+    # Placement picks under the same lock: a run is either seen here, or sees the VM being deleted.
+    written = Placement.exclusively(fn -> Store.write(fn -> record_delete(Store.get(Host, host_id), host_id, by, now, events, confirmed) end) end)
+
+    with {:ok, {host, asked?}, _events} <- written do
+      if asked? do
+        withdraw(host, "delete")
+        carry_out(host)
+      end
+
+      {:ok, host}
+    end
+  end
+
+  defp record_delete(nil, host_id, _by, _now, _events, _confirmed), do: {:error, {:unknown_host, host_id}}
+
+  defp record_delete(%{recovery: %{"step" => "delete"} = recovery} = host, _host_id, _by, _now, _events, _confirmed) when not is_map_key(recovery, "failed"),
+    do: {:ok, {host, false}, []}
+
+  defp record_delete(%{machine_id: machine_id} = host, _host_id, by, now, events, confirmed) when is_binary(machine_id) do
+    with :ok <- deletable(host),
+         :ok <- confirmed_deletion(deletion_at(host, now), confirmed) do
+      sentence = "Deleted by #{by}."
+      # What its machine did already is not asked of it again.
+      gone = if being_deleted?(host), do: Map.take(host.recovery, ["gone_at"]), else: %{}
+      # `kept` too: the version before this one neither restarts nor recreates a VM that is.
+      recovery = :delete |> new_step("director", sentence, now) |> Map.merge(%{"kept" => sentence, "person" => by}) |> Map.merge(gone)
+      {:ok, host, events} = record_recovery(host, %{recovery: recovery}, now, events)
+      {:ok, {host, true}, events}
+    end
+  end
+
+  defp record_delete(_host, _host_id, _by, _now, _events, _confirmed), do: {:error, :no_machine}
+
+  defp confirmed_deletion(%{digest: confirmed}, confirmed), do: :ok
+  defp confirmed_deletion(deletion, _not_shown), do: {:error, {:delete_changed, deletion}}
+
+  # Whether the VM can be deleted now, else why not. Runs inside a transaction.
+  defp deletable(host) do
+    machine = machine_of(host)
+
+    refusals = [
+      fn -> if not HostVmReports.deletes_vms?(machine), do: "The agent on #{machine.name} is being updated: try again in a few minutes." end,
+      fn -> if foreign(machine, host) != nil, do: "#{host.name} was made by another pairing of #{machine.name}: Symphony leaves it alone." end,
+      fn -> if HostVmReplace.draining?(host), do: "#{host.name} is being replaced: delete it once the replace ended." end,
+      fn -> if sent_unsettled?(Map.get(host, :vm_size_change)), do: "#{host.name} is applying its settings: delete it once it has." end,
+      fn -> if not is_list(RunStore.list_run_specs()), do: "Symphony could not read its runs, so it can't tell whether one is on #{host.name}." end,
+      fn -> sentence_of(no_runs(host, "delete")) end,
+      fn -> sentence_of(no_github_jobs(host, "delete")) end,
+      fn -> sentence_of(no_deploy(host)) end,
+      fn -> sentence_of(no_move(host)) end,
+      fn -> holds_site(host) end
+    ]
+
+    case Enum.find_value(refusals, & &1.()) do
+      nil -> :ok
+      sentence -> {:error, {:delete_refused, sentence}}
+    end
+  end
+
+  defp sentence_of(:ok), do: nil
+  defp sentence_of({:error, {_code, sentence}}), do: sentence
+
+  # What Symphony put there, by its own records, and what the VM's agent says is there now, whoever put it there. What a
+  # VM that is off last held is not known, and is what the person confirms.
+  defp holds_site(host) do
+    now = DateTime.utc_now()
+    %{environments: environments} = facts = contents_facts(host, now, now)
+
+    cond do
+      environments != [] or HostContents.outage(host, facts).holds == "something" -> "A site or its data is on it. Move it first.\n" <> HostContents.listed(host, environments)
+      Enum.any?(Store.all(Move), &copy_on?(&1, host.id)) -> "The old copy of a site's data is still on it. Remove it first."
+      true -> nil
+    end
+  end
+
+  defp copy_on?(move, host_id), do: move.from_host_id == host_id and move.old_copy in ["kept", "removing"]
+
+  @doc """
   Starts host VM `host_id`, which a person stopped, as `by` asks, with `events` in the same transaction. It has as long
   to boot and report as a restarted one. Refused for a VM no one stopped (`{:vm_not_stopped, name}`) and for a third macOS
   VM beside two that run (`:two_macos_vms`).
@@ -1371,6 +1621,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @spec start(String.t(), String.t(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
   def start(host_id, by, %DateTime{} = now, events) when is_binary(host_id) and is_binary(by),
     do: carried_out(Store.write(fn -> record_start(Store.get(Host, host_id), host_id, by, now, events) end))
+
+  defp record_start(%{recovery: %{"step" => "delete"}} = host, _host_id, _by, _now, _events), do: {:error, {:vm_being_deleted, host.name}}
 
   defp record_start(%{stopped_by: %{"by" => _who}} = host, _host_id, by, now, events) do
     running = for sibling <- siblings(host), Map.get(sibling, :stopped_by) == nil, do: sibling
@@ -1405,9 +1657,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   does not say when it started), and at any report when the step was only for its silence: one Symphony
   decided, a recreate only until it was allowed (`enrol/2`), or a VM kept after its restart; or a making or a start, which is done.
   A VM a person stopped stays stopped whatever its agent says on its way down: only an agent that started after its
-  machine said it was off ends that, since someone started the VM by hand.
+  machine said it was off ends that, since someone started the VM by hand. One a person deletes is deleted, whatever it says.
   """
   @spec end_recovery(map(), String.t() | nil, DateTime.t()) :: {map(), [TicketEvents.Event.t()]}
+  def end_recovery(%{recovery: %{"step" => "delete"}}, _agent_started_at, _now), do: {%{}, []}
+
   def end_recovery(%{recovery: %{"step" => "stop"} = recovery} = host, agent_started_at, now) do
     if is_binary(recovery["done"]) and agent_started_at != nil and compare(agent_started_at, recovery["done"]) == :gt,
       do: recovered(host, %{recovery: nil, stopped_by: nil}, now),

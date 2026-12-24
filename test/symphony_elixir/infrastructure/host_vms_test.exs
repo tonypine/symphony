@@ -707,6 +707,297 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
     end
   end
 
+  describe "a VM a person deletes" do
+    setup context do
+      reports!(context.machine, both(context))
+      :ok
+    end
+
+    # A report of an agent that deletes VMs; `more` is what it says of the machine itself.
+    defp reports!(machine, vms, more \\ %{}) do
+      vms = for {host, said} <- vms, do: Map.merge(%{"host_id" => host.id, "name" => host.vm_name, "state" => "Running"}, said)
+      report = %{"status" => "live", "machine" => @facts, "agent_arch" => "windows-amd64", "host_vms" => vms, "deletes_vms" => true}
+      {:ok, machine} = Infrastructure.report_host(machine.id, Map.merge(report, more))
+      machine
+    end
+
+    defp delete!(host) do
+      {:ok, host} = DirectorMoves.delete_host(host.id, by: "Tony", confirmed: Infrastructure.delete_offer(get(host)).digest)
+      host
+    end
+
+    defp deleted_there(host, step_id), do: {host, %{"state" => "Deleted", "deleted" => true, "last_command" => %{"type" => "vm.delete", "ok" => true, "step_id" => step_id}}}
+
+    # What Symphony keeps of it goes in a task of its own.
+    defp gone!(host), do: assert(wait_until(fn -> get(host) == nil end))
+    defp wait_until(met?), do: Enum.find_value(1..300, fn _ -> met?.() || (Process.sleep(10) && nil) end)
+
+    test "goes through its machine, and its row stays until the machine says it is gone", %{machine: machine, first: first, second: second} do
+      assert %{title: "Delete android on example-pc?", message: "The VM and its disk are deleted.", digest: digest, refused: nil} = Infrastructure.delete_offer(get(second))
+      # A yes is to what was shown, and to a deletion.
+      for confirmed <- [nil, "old", Infrastructure.recreate_erasure(get(second)).digest] do
+        assert {:error, {:delete_changed, %{digest: ^digest}} = reason} = Infrastructure.delete_host_vm(second.id, "Tony", [], confirmed)
+        assert Infrastructure.refusal_message(reason) == "What Delete does changed: Delete android on example-pc?\nThe VM and its disk are deleted."
+      end
+
+      assert commands() == []
+      second_id = second.id
+      assert %{recovery: %{"step" => "delete", "person" => "Tony", "id" => step_id, "kept" => "Deleted by Tony."}} = delete!(second)
+      assert [%{type: "named_vm.delete", host_id: ^second_id, name: "android", step_id: ^step_id, reason: "Deleted by Tony."}] = commands()
+      assert Infrastructure.host_status(get(second)) == "Deleting VM"
+      assert Infrastructure.host_draining?(get(second))
+      assert %{refused: "It is being deleted."} = Infrastructure.delete_offer(get(second))
+      assert {nil, nil} = {Infrastructure.recreate_erasure(get(second)), Infrastructure.stop_outage(get(second))}
+      assert %{deleting: true} = Enum.find(Infrastructure.host_vm_views(machine.id), &(&1.name == "android"))
+
+      # Asked twice it is one deletion, and nothing else is done to it.
+      assert {:ok, %{recovery: %{"id" => ^step_id}}} = Infrastructure.delete_host_vm(second.id, "Tony", [], nil)
+
+      for {:error, reason} <- [
+            Infrastructure.recover_host_vm(second.id, :restart, "director"),
+            Infrastructure.recover_host_vm(second.id, :recreate, "director"),
+            Infrastructure.stop_host_vm(second.id, "Tony", nil),
+            Infrastructure.start_host_vm(second.id, "Tony"),
+            Infrastructure.change_host_vm_settings(second.id, %{@size | "cpu_cores" => 6}, "mac_app")
+          ] do
+        assert Infrastructure.refusal_message(reason) == "android is being deleted."
+      end
+
+      assert {:error, {:keep_host_vm, "android is being deleted: it is not made again."}} = Infrastructure.enrol_host_vm(machine.id, making: "create", host_id: second.id)
+
+      # Its own agent's last words, and its silence, bring nothing back. A machine that says it is at it is not asked;
+      # one that says nothing of it did not hear it: a VM only missing from a report is not taken for deleted.
+      {:ok, _} = Infrastructure.report_host(second.id, %{"status" => "live", "agent_started_at" => before_now(-5)})
+      silent!(second)
+      assert commands() == []
+      reports!(machine, [{first, %{}}, {second, %{"deleting" => true}}])
+      {:ok, _} = CommandStream.ack(machine.id, pending_id(machine))
+      reports!(machine, [{first, %{}}, {second, %{"deleting" => true}}])
+      assert commands() == []
+      reports!(machine, [{first, %{}}])
+      assert [%{type: "named_vm.delete", step_id: ^step_id}] = commands()
+      {:ok, _} = CommandStream.ack(machine.id, pending_id(machine))
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert [%{type: "named_vm.delete", step_id: ^step_id}] = commands()
+
+      reports!(machine, [{first, %{}}, deleted_there(second, step_id)])
+      gone!(second)
+      assert get(first).recovery == nil
+      assert get(machine).first_vm_deleted_at == nil
+      assert [%{name: "symphony-host"}] = Infrastructure.host_vm_views(machine.id)
+      # The machine says it once more, of a host Symphony has no more.
+      reports!(machine, [{first, %{}}, deleted_there(second, step_id)])
+      assert get(second) == nil
+
+      titles = Enum.map(Infrastructure.events(), & &1.summary.title)
+      for title <- ["The Director deleted a host VM", "Host delete asked by you", "Host VM deleted"], do: assert(title in titles)
+
+      # Its name is free for another.
+      assert {:ok, %{vm_name: "android"}} = Infrastructure.create_vm(machine.id, %{name: "android", size: %{@size | "memory_gb" => 5}, limits: %{}})
+    end
+
+    defp pending_id(machine) do
+      {:ok, [%{id: id}]} = CommandStream.connect(machine.id, nil)
+      id
+    end
+
+    test "says what failed in the machine's words, and is asked again", %{machine: machine, first: first, second: second} do
+      %{recovery: %{"id" => step_id}} = delete!(second)
+      failed = %{"last_command" => %{"type" => "vm.delete", "ok" => false, "error" => "the disk is in use by backup.exe", "step_id" => step_id}}
+      reports!(machine, [{first, %{}}, {second, failed}])
+      assert %{"failed" => "the disk is in use by backup.exe"} = get(second).recovery
+      assert Infrastructure.host_status(get(second)) == "Delete failed"
+      assert "Host delete failed" in Enum.map(Infrastructure.events(), & &1.summary.title)
+
+      # Nothing is asked again by itself, and nothing else is done to it.
+      _sent = commands()
+      silent!(second)
+      reports!(machine, [{first, %{}}, {second, %{}}])
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert commands() == []
+      assert {:error, {:vm_being_deleted, "android"}} = Infrastructure.start_host_vm(second.id, "Tony")
+
+      assert %{recovery: %{"id" => again} = recovery} = delete!(second)
+      assert again != step_id
+      refute is_map_key(recovery, "failed")
+      assert [%{type: "named_vm.delete", step_id: ^again}] = commands()
+      # How the first try ended says nothing of this one; that the machine has it no more does, whatever was said.
+      reports!(machine, [{first, %{}}, {second, failed}])
+      refute is_map_key(get(second).recovery, "failed")
+      reports!(machine, [{first, %{}}, {second, %{"deleted" => true}}])
+      gone!(second)
+    end
+
+    test "is declined by an agent that can't, in its words", %{machine: machine, second: second} do
+      delete!(second)
+      [%{id: id}] = commands()
+      {:ok, _} = Control.decline(machine.id, id, "the VM was made by hand: Symphony leaves it alone")
+      assert %{"step" => "delete", "failed" => "the VM was made by hand: Symphony leaves it alone"} = get(second).recovery
+    end
+
+    test "the first one stays gone: no agent and no new pairing has it made again", %{machine: machine, first: first, second: second} do
+      set!(machine, %{hardware_id: "board-1", vm_settings: @size})
+      %{recovery: %{"id" => step_id}} = delete!(first)
+      assert [%{type: "vm.delete", name: "symphony-host"}] = commands()
+      reports!(machine, [deleted_there(first, step_id), {second, %{}}])
+      gone!(first)
+      assert %{first_vm_deleted_at: at, vm_settings: nil, vm_settings_change: nil} = get(machine)
+      assert is_binary(at)
+
+      # The agent asks for a VM where it finds none, whichever way, and is told no.
+      sentence = "The first VM of example-pc was deleted, and is not made again: add a VM instead."
+      for opts <- [[making: "create"], [making: "create", name: "symphony-host"], []], do: assert({:error, {:keep_host_vm, ^sentence}} = Infrastructure.enrol_host_vm(machine.id, opts))
+      # An agent from before deletions hears no size to make one with.
+      assert Infrastructure.host_vm_settings(machine.id) == nil
+      assert Infrastructure.host_vm_summary(machine.id) == nil
+      foreign = %{"name" => "symphony-host", "state" => "Foreign", "owner_machine_id" => "hst_old", "owner_host_id" => "hst_gone"}
+      {:ok, _} = Infrastructure.report_host(machine.id, %{"status" => "live", "machine" => @facts, "host_vms" => [foreign], "deletes_vms" => true})
+      assert Infrastructure.recreate_erasure(get(machine)) == nil
+
+      # Paired again it is a new row: the row of the earlier pairing says it, or what the agent kept.
+      set!(machine, %{last_reported_at: before_now(900)})
+
+      for said <- [%{"hardware_id" => "board-1"}, %{"hardware_id" => "board-2", "first_vm_deleted" => true}] do
+        paired = insert!(%{name: "example-pc", kind: "machine", last_report: @facts})
+        reports!(paired, [], said)
+        assert HostVm.first_vm_deleted?(get(paired))
+        assert {:error, {:keep_host_vm, _sentence}} = Infrastructure.enrol_host_vm(paired.id, making: "create")
+      end
+
+      other = insert!(%{name: "other-pc", kind: "machine", last_report: @facts})
+      reports!(other, [], %{"hardware_id" => "board-3"})
+      refute HostVm.first_vm_deleted?(get(other))
+    end
+
+    test "after its first one is gone a machine still takes another a person adds", %{machine: machine, first: first, second: second} do
+      for host <- [first, second] do
+        %{recovery: %{"id" => step_id}} = delete!(host)
+        reports!(machine, [deleted_there(host, step_id)])
+        gone!(host)
+      end
+
+      _sent = commands()
+      assert {:error, reason} = Infrastructure.change_host_vm_settings(machine.id, @size, "mac_app")
+      assert Infrastructure.refusal_message(reason) == "The first VM of example-pc was deleted, and is not made again: add a VM instead."
+      assert %{refused: nil} = Infrastructure.new_vm(get(machine))
+      assert {:ok, %{id: id}} = Infrastructure.create_vm(machine.id, %{name: "web", size: @size, limits: %{}})
+      assert [%{type: "named_vm.create", host_id: ^id, name: "web"}] = commands()
+      assert {:ok, %{host: %{id: ^id}}} = Infrastructure.enrol_host_vm(machine.id, making: "create", host_id: id)
+    end
+
+    test "deleted while its machine is paired again is the new pairing's to finish", %{machine: machine, first: first, second: second} do
+      set!(machine, %{hardware_id: "board-1"})
+      %{recovery: recovery} = delete!(first)
+      delete!(second)
+      set!(machine, %{last_reported_at: before_now(900)})
+      paired = insert!(%{name: "example-pc", kind: "machine", last_report: @facts})
+
+      # One is still there, the old pairing's; the other its agent deleted before it was paired again.
+      foreign = {second, %{"host_id" => nil, "state" => "Foreign", "owner_machine_id" => machine.id, "owner_host_id" => second.id}}
+      reports!(paired, [foreign, {first, %{"state" => "Deleted", "deleted" => true}}], %{"hardware_id" => "board-1", "first_vm_deleted" => true})
+      gone!(first)
+      assert recovery["step"] == "delete"
+      assert HostVm.first_vm_deleted?(get(paired))
+      # Attached with its deletion, not as a VM to bring back.
+      paired_id = paired.id
+      assert %{machine_id: ^paired_id, recovery: %{"step" => "delete"}} = get(second)
+    end
+
+    test "is refused while it holds something, each in one sentence", %{machine: machine, first: first, second: second} do
+      refused = fn host ->
+        assert %{title: title, refused: sentence, digest: "", message: ""} = Infrastructure.delete_offer(get(host))
+        assert title == "#{host.name} can't be deleted"
+        assert {:error, {:delete_refused, ^sentence} = reason} = Infrastructure.delete_host_vm(host.id, "Tony", [], "")
+        assert Infrastructure.refusal_message(reason) == sentence
+        sentence
+      end
+
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: first.id})
+      assert refused.(first) == "symphony-host has a run on it: delete it once the run ended."
+      :ok = RunStore.delete_run_spec("run-1")
+
+      deploy = store!(Deploy, %{host_id: first.id, environment_id: "env_1", state: "running"})
+      assert refused.(first) =~ "A deploy is going on"
+      change!(Deploy, deploy, %{finished_at: before_now(0)})
+
+      move = store!(Move, %{from_host_id: first.id, to_host_id: second.id, environment_id: "env_1", state: "running", stage: "copy"})
+      for host <- [first, second], do: assert(refused.(host) == "A site is moving to or from #{host.name}: wait for its move to end.")
+      change!(Move, move, %{state: "done", stage: "done", old_copy: "kept"})
+      assert refused.(first) == "The old copy of a site's data is still on it. Remove it first."
+      assert %{refused: nil} = Infrastructure.delete_offer(get(second))
+      change!(Move, move, %{old_copy: "removed"})
+
+      set!(first, %{vm_size_change: %{"wanted" => @size, "sent_at" => before_now(10)}})
+      assert refused.(first) == "symphony-host is applying its settings: delete it once it has."
+      set!(first, %{vm_size_change: nil, vm_replace: %{"stage" => "copy", "by" => "Tony"}})
+      assert refused.(first) == "symphony-host is being replaced: delete it once the replace ended."
+      set!(first, %{vm_replace: nil})
+
+      environment = store!(Environment, %{repository_id: "example-site", name: "production", host_id: first.id})
+      assert refused.(first) == "A site or its data is on it. Move it first.\nexample-site-production"
+      # Off, and its agent silent for days, Symphony's own record of the site is enough.
+      set!(first, %{last_report: %{}, last_reported_at: before_now(400_000), stopped_by: %{"by" => "Tony"}})
+      assert refused.(first) =~ "A site or its data is on it."
+      change!(Environment, environment, %{host_id: second.id})
+
+      # What someone put there by hand is a site too.
+      by_hand = %{"projects" => [%{"name" => "cycle-dev", "containers" => 2, "volumes" => ["data"]}], "read_at" => before_now(0)}
+      set!(second, %{last_report: %{"contents" => by_hand}})
+      assert refused.(second) =~ "cycle-dev: 2 containers, 1 volume"
+
+      reports!(machine, [{first, %{"state" => "Foreign", "host_id" => nil, "owner_machine_id" => "hst_other", "owner_host_id" => "hst_theirs"}}, {second, %{}}])
+      assert refused.(first) == "symphony-host was made by another pairing of example-pc: Symphony leaves it alone."
+
+      # An agent from before deletions is sent none.
+      report!(machine, [{first, %{}}, {second, %{}}])
+      assert refused.(first) == "The agent on example-pc is being updated: try again in a few minutes."
+      _started = commands()
+      assert commands() == []
+
+      assert Infrastructure.delete_offer(get(machine)) == nil
+      assert {:error, :no_machine} = Infrastructure.delete_host_vm(machine.id, "Tony", [], nil)
+      assert {:error, {:unknown_host, "hst_none"}} = DirectorMoves.delete_host("hst_none", by: "Tony")
+    end
+
+    defp store!(entity, fields) do
+      row = Entity.new(entity, fields, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(entity, row), []} end)
+      row
+    end
+
+    defp change!(entity, row, changes),
+      do: {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(entity, row.id, changes, DateTime.utc_now()), do: {:ok, row, []}) end)
+
+    test "that is off may go when Symphony has no site there: the person reads what is not known, and whose work goes", %{machine: machine, first: first} = context do
+      set!(first, %{last_report: %{}, stopped_by: %{"by" => "Tony"}, recovery: %{"step" => "stop", "done" => before_now(60)}})
+      unknown = "Symphony can't tell what is on this VM. The VM and its disk are deleted, data included."
+      assert %{refused: nil, message: ^unknown} = Infrastructure.delete_offer(get(first))
+
+      unread = run_specs_unreadable(fn -> Infrastructure.delete_offer(get(first)) end)
+      assert unread.refused == "Symphony could not read its runs, so it can't tell whether one is on #{first.name}."
+
+      :ok = put_ticket_record("t1", "default")
+      :ok = RunStore.update_ticket_state("t1", %{issue_identifier: "SY-1"})
+      known = %{"error" => "docker: timeout", "last_known" => %{"projects" => [%{"name" => "by-hand", "containers" => 1}], "read_at" => "2026-12-20T10:00:00Z"}}
+      set!(first, %{last_report: %{"contents" => known, "capacity" => %{"sandboxes" => ["default-t1", "unknown-t2"]}}})
+      assert %{refused: nil, message: message, digest: digest} = Infrastructure.delete_offer(get(first))
+      assert message =~ unknown <> "\n\nLast known, "
+      assert message =~ ":\nby-hand: 1 container\n\nWhat these tickets did on it and never pushed is deleted with it: "
+      assert message =~ "SY-1, unknown-t2."
+
+      nothing = %{"error" => "docker: timeout", "last_known" => %{"projects" => [], "read_at" => "2026-12-20T10:00:00Z"}}
+      set!(first, %{last_report: %{"contents" => nothing}})
+      assert Infrastructure.delete_offer(get(first)).message =~ ~r/Last known, .*: nothing\.\z/
+      assert {:error, {:delete_changed, _deletion}} = Infrastructure.delete_host_vm(first.id, "Tony", [], digest)
+
+      # A VM that is off is deleted as any other; that it was stopped is not lost if the deletion fails.
+      assert %{stopped_by: %{"by" => "Tony"}} = delete!(first)
+      assert Infrastructure.host_status(get(first)) == "Deleting VM"
+      reports!(machine, both(context, %{"state" => "Off", "stopped" => true}))
+      assert %{"step" => "delete"} = get(first).recovery
+    end
+  end
+
   describe "a new pairing" do
     test "gets each of the hardware's VMs back, a stopped one still stopped", %{machine: old, first: first, second: second} do
       set!(old, %{hardware_id: "board-1", last_reported_at: before_now(900)})

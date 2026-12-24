@@ -406,6 +406,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def host_enrolled(host_id, hostname, server \\ __MODULE__) when is_binary(host_id) and is_binary(hostname),
     do: GenServer.cast(server, {:host_enrolled, host_id, hostname})
 
+  @doc "Host `host_id` was deleted: an old address no longer waits for it."
+  @spec host_removed(String.t(), GenServer.server()) :: :ok
+  def host_removed(host_id, server \\ __MODULE__) when is_binary(host_id), do: GenServer.cast(server, {:host_removed, host_id})
+
   @doc "A host's agent declined `agent.address`, saying `why`: the active address names it."
   @spec host_declined(String.t(), String.t(), GenServer.server()) :: :ok
   def host_declined(host_id, why, server \\ __MODULE__) when is_binary(host_id) and is_binary(why),
@@ -508,6 +512,11 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   def handle_cast({:run_ended, run_id}, state) do
     if waited_for_left?("runs", run_id, nil), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
+  end
+
+  def handle_cast({:host_removed, host_id}, state) do
+    state = %{state | reached: Map.delete(state.reached, host_id)}
+    if waited_for_left?("hosts", host_id, nil), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
   end
 
   def handle_cast({:host_declined, host_id, why}, state) do

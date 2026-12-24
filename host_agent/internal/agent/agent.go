@@ -288,7 +288,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	// A machine reports from its pass, which a wake runs at once; a host from its heartbeat.
 	changed := a.askReport
 	if a.VM != nil {
-		changed = a.wakeUp
+		changed = a.WakeUp
 	}
 	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: changed, Log: a.Log}
 	a.runs = &Runs{

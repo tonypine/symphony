@@ -957,6 +957,11 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     cut = DeployWorld.start!(%{world | environment_id: revision.environment_id})
     assert DeployWorld.advance(cut) == :ended
     assert %{deploys: [], networks: []} = elem(Infrastructure.manifest_for_host(twin.id), 1)
+    assert DeployWorld.host(%{host: twin}).tunnel == %{"making" => name, "account_id" => "a1", "domain_provider_account_id" => world.account.id}
+    # One whose making a version before this one began names no domain account.
+    {:ok, _twin, []} =
+      Store.write(fn -> with({:ok, host} <- Store.update(Infrastructure.Host, twin.id, %{tunnel: %{"making" => name, "account_id" => "a1"}}, DateTime.utc_now()), do: {:ok, host, []}) end)
+
     DeployWorld.refuse(world, "POST", "/accounts/a1/cfd_tunnel", nil)
     DeployWorld.change(world, &put_in(&1, [:tunnels, "tuny"], name))
     again = DeployWorld.start!(%{world | environment_id: revision.environment_id})

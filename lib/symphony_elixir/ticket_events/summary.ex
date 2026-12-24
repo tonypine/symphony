@@ -567,6 +567,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.job_vm_changed", payload, _event),
     do: {"Job VM settings changed", ["#{count(payload, :cpu)} cores · #{count(payload, :memory_mb)} MB · #{count(payload, :slots)} jobs at once"]}
 
+  defp summary("infrastructure.ticket_vm_changed", payload, _event), do: {"Ticket VM settings changed", ["#{count(payload, :cpu)} cores · #{count(payload, :memory_mb)} MB"]}
+
+  defp summary("infrastructure.macos_vms_changed", payload, _event) do
+    case {text(payload, :name), text(payload, :error)} do
+      {nil, _error} -> {"A Mac's VMs changed", []}
+      {name, nil} -> {"Delete of a Mac's VM asked by you", [name]}
+      {name, error} -> {"A Mac's VM was not deleted", [name, error]}
+    end
+  end
+
+  defp summary("infrastructure.host_vm_deleted", payload, _event), do: {"Host VM deleted", [text(payload, :name)]}
   defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
   defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
@@ -886,6 +897,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("change_host_limits", _to), do: "The Director changed how much work the host takes"
   defp person_action("change_job_vm", _to), do: "The Director changed the Mac's job VM"
+  defp person_action("change_ticket_vm", _to), do: "The Director changed the Mac's ticket VMs"
+  defp person_action("delete_host", _to), do: "The Director deleted a host VM"
+  defp person_action("delete_macos_vm", _to), do: "The Director deleted a VM of a Mac"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")
   defp person_action("remove_dependency", on), do: "The Director removed the ticket's dependency on " <> (on || "a ticket")
@@ -1133,6 +1147,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"
   defp host_vm_step_title("recreate", _by), do: "Host recreate asked by Symphony"
   defp host_vm_step_title("stop", _by), do: "Host stop asked by you"
+  defp host_vm_step_title("delete", _by), do: "Host delete asked by you"
   defp host_vm_step_title("start", _by), do: "Host start asked by you"
   defp host_vm_step_title(_step, "director"), do: "Host restart asked by you"
   defp host_vm_step_title(_step, _by), do: "Host restart asked by Symphony"
@@ -1140,6 +1155,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp host_vm_failure_title("create"), do: "Making the VM failed"
   defp host_vm_failure_title("recreate"), do: "Host recreate failed"
   defp host_vm_failure_title("stop"), do: "Host stop failed"
+  defp host_vm_failure_title("delete"), do: "Host delete failed"
   defp host_vm_failure_title("start"), do: "Host start failed"
   defp host_vm_failure_title(_step), do: "Host restart failed"
 

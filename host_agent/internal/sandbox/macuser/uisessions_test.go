@@ -596,6 +596,20 @@ func TestAMacHostOffersItsXcodeDesktopUserNodeAndRecordedGrants(t *testing.T) {
 	}
 }
 
+func TestTheMacSaysItsMacosVersion(t *testing.T) {
+	f := newFixture(t)
+	f.driver.Tools.SwVers = filepath.Join(t.TempDir(), "sw_vers")
+	if _, err := f.driver.MacosVersion(); err == nil || !strings.Contains(err.Error(), "macOS did not say its version") {
+		t.Fatalf("%v", err)
+	}
+	if err := os.WriteFile(f.driver.Tools.SwVers, []byte("#!/bin/sh\n[ \"$1\" = -productVersion ] && echo 26.2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if version, err := f.driver.MacosVersion(); err != nil || version != "26.2" {
+		t.Fatalf("%q %v", version, err)
+	}
+}
+
 // registry serves the macOS adapter's artifact the way ghcr.io does: a token, an index naming a
 // darwin/arm64 image, its manifest and its layer.
 func registry(t *testing.T, layer []byte, platform string) *httptest.Server {

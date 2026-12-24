@@ -116,6 +116,7 @@ func (m *Machine) jobCopyReady(vms map[string]string) error {
 		return fmt.Errorf("This Mac could not make its job VM's copy, and tries again at %s: %w", m.copying.failedAt.Add(m.CopyRetry).Format("15:04"), m.copying.failure)
 	}
 	m.copying.making = true
+	m.tellChanged()
 	ctx := m.background
 	if ctx == nil {
 		ctx = context.Background()
@@ -133,6 +134,7 @@ func (m *Machine) jobCopyThere(vms map[string]string) bool {
 // madeJobCopy keeps how a making ended, err. One that found two macOS VMs running is no failed making: nothing of it is
 // kept, and the next look asks again at once, not CopyRetry later.
 func (m *Machine) madeJobCopy(err error) {
+	defer m.tellChanged()
 	m.copying.mu.Lock()
 	defer m.copying.mu.Unlock()
 	m.copying.making = false

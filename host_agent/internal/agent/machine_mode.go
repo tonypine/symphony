@@ -65,6 +65,10 @@ type machineState struct {
 	unopened map[string]unopenedVM
 	// updating is set while an agent.update holds the machine: no VM is opened meanwhile.
 	updating bool
+	// held are the VMs whose change lock an agent.update holds; only its goroutine reads them.
+	held []*machineVM
+	// deleted is what the machine keeps of the VMs a person deleted (deletedVMs).
+	deleted state.DeletedVMs
 	// paired is closed once a pairing code was traded (Pair); pairing is held while one is.
 	paired  chan struct{}
 	pairing sync.Mutex
@@ -76,6 +80,8 @@ type machineState struct {
 	wake chan struct{}
 	// jobVM is what Symphony last said of a Mac's job VM; nil until it said anything.
 	jobVM *channel.JobVMSettings
+	// ticketVM is what Symphony last said a Mac's ticket VMs are made with; nil until it said anything.
+	ticketVM *channel.TicketVMSettings
 }
 
 // RunMachine is a machine's agent: it waits for a pairing code typed on its setup page (or enrols
@@ -121,8 +127,13 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	defer stream.Wait()
 	// The start prepares the VMs, beside the passes: a creation takes many minutes, and the machine
 	// reports all the while.
+	if a.isVMGone(hostvm.FirstName) {
+		a.Board.FirstVMDeleted()
+	}
 	for _, vm := range a.vms() {
-		if vm.changing.TryLock() {
+		if vm.isDeleted() {
+			vm.resumeDeletion(ctx)
+		} else if vm.changing.TryLock() {
 			vm.prepareBeside(ctx)
 		}
 	}
@@ -271,8 +282,8 @@ func (a *Agent) wakeSignal() chan struct{} {
 	return a.machine.wake
 }
 
-// wakeUp has the next pass run now; a wake already waiting is enough.
-func (a *Agent) wakeUp() {
+// WakeUp has the next pass run now; a wake already waiting is enough.
+func (a *Agent) WakeUp() {
 	select {
 	case a.wakeSignal() <- struct{}{}:
 	default:
@@ -317,17 +328,28 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		due := !vm.prepared && !time.Now().Before(vm.nextPrepare)
 		a.machine.mu.Unlock()
 		// A change in progress (a recreate, a creation) is not waited for: the pass reports meanwhile.
-		if due && vm.changing.TryLock() {
+		if due && !vm.isDeleted() && vm.changing.TryLock() {
 			vm.prepareBeside(ctx)
 		}
 	}
 
 	seen := make([]manifest.HostVM, len(vms))
 	foreign := make([]hostvm.Owner, len(vms))
+	var first *manifest.HostVM
+	reported := []manifest.HostVM{}
 	for i, vm := range vms {
 		seen[i], foreign[i] = vm.look(ctx)
+		if a.isVMGone(vm.name) {
+			// It went while it was looked at.
+			a.dropVM(vm)
+			continue
+		}
+		if vm.isFirst() {
+			first = &seen[i]
+		}
+		reported = append(reported, seen[i])
 	}
-	seen = append(seen, a.unopenedVMs()...)
+	reported = append(append(reported, a.goneVMs()...), a.unopenedVMs()...)
 	figures := a.Machine.Read()
 	report := manifest.Report{
 		Status:         manifest.StatusLive,
@@ -335,8 +357,10 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		Machine:        manifest.Machine(figures),
 		AgentVersion:   a.Version,
 		AgentStartedAt: a.StartedAt.UTC().Format(time.RFC3339),
-		HostVM:         &seen[0],
-		HostVMs:        seen,
+		HostVM:         first,
+		HostVMs:        &reported,
+		DeletesVMs:     true,
+		FirstVMDeleted: a.isVMGone(hostvm.FirstName),
 		HardwareID:     a.hardwareID(ctx),
 		Error:          a.vmErrors(vms),
 	}
@@ -351,6 +375,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	if fence, ok := a.GitHubJobs.(fenced); ok {
 		report.JobVMFence = fence.Fence(ctx)
 	}
+	a.putMacosVMs(ctx, &report)
 	a.putBuild(&report)
 	answer, err := a.client.Report(ctx, report)
 	if err != nil {
@@ -370,16 +395,22 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		a.githubRunners.Taken(ctx, report.GitHubRunners)
 	}
 	a.keepJobVMSettings(answer.JobVM)
-	vms[0].heard(ctx, seen[0], foreign[0], answer.HostVM, answer.VMSettings)
-	for i, vm := range vms[1:] {
-		var summary *channel.HostVMSummary
-		var settings *channel.VMSettings
-		if found := answeredVM(answer, vm.name); found != nil {
-			summary, settings = &found.HostVMSummary, found.VMSettings
+	a.keepTicketVMSettings(answer.TicketVM)
+	for i, vm := range vms {
+		if vm.isDeleted() {
+			continue
 		}
-		a.Board.HeardOfOtherVM(vm.name, (*status.HostVM)(summary))
-		vm.heard(ctx, seen[i+1], foreign[i+1], summary, settings)
+		summary, settings := answer.HostVM, answer.VMSettings
+		if !vm.isFirst() {
+			summary, settings = nil, nil
+			if found := answeredVM(answer, vm.name); found != nil {
+				summary, settings = &found.HostVMSummary, found.VMSettings
+			}
+			a.Board.HeardOfOtherVM(vm.name, (*status.HostVM)(summary))
+		}
+		vm.heard(ctx, seen[i], foreign[i], summary, settings)
 	}
+	a.settleDeletions(ctx, answer)
 	a.openAnsweredVMs(answer)
 	a.keepSetupProgram(ctx, answer.InstallerSHA256)
 }
@@ -389,6 +420,24 @@ func (a *Agent) JobVMSettings() *channel.JobVMSettings {
 	a.machine.mu.Lock()
 	defer a.machine.mu.Unlock()
 	return a.machine.jobVM
+}
+
+// TicketVMSettings is what Symphony last said the machine's ticket VMs are made with (package ticketvm); nil before it said
+// anything.
+func (a *Agent) TicketVMSettings() *channel.TicketVMSettings {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.ticketVM
+}
+
+// keepTicketVMSettings keeps what a report's answer said of the ticket VMs; an answer that says nothing leaves the last.
+func (a *Agent) keepTicketVMSettings(settings *channel.TicketVMSettings) {
+	if settings == nil {
+		return
+	}
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.ticketVM = settings
 }
 
 // resized is a machine's GitHub jobs that are told when Symphony said other settings of the job VM
@@ -455,12 +504,12 @@ func (a *Agent) hardwareID(ctx context.Context) string {
 }
 
 // HandleVM takes one command of the machine's stream: one for a VM (vm.create, vm.restart, vm.stop, vm.start,
-// vm.recreate, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes, in the order they came,
+// vm.recreate, vm.delete, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes, in the order they came,
 // one change of a VM at a time, with Symphony's reason on the status page; or agent.update (Update), declined while a
 // change of a VM is going or a GitHub job runs; or agent.address (MoveAddress); or github_runner.start and
 // github_runner.stop, for a Mac's job VMs (githubrunner.Runners.Handle: a stop that says "untrusted", its job having run
 // code that is not its repository's, has the job VM spent and its cache disk deleted with it, jobvm.Machine.Distrust),
-// and job_vm.keep (keepJobVMs). Symphony sends named_vm.* for any VM but the
+// and job_vm.keep (keepJobVMs) and job_vm.delete (deleteJobVM). Symphony sends named_vm.* for any VM but the
 // first: an agent that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when
 // taken; how it ended goes to Symphony with the next report. A run's commands go to its runs (Runs.Handle) on a Mac, whose
 // tickets' VMs are its sandboxes; any other machine refuses them, as every machine does any other command.
@@ -477,6 +526,8 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		return a.githubRunners.Handle(ctx, command)
 	case commandJobVMKeep:
 		return a.keepJobVMs(command)
+	case commandJobVMDelete:
+		return a.deleteJobVM(command)
 	case vmsession.Type:
 		if !a.takesVMSessions() {
 			return commands.Decline("no session opens on this machine: it takes no runs")
@@ -488,13 +539,16 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	}
 	step, isNamed := strings.CutPrefix(command.Type, "named_")
 	switch step {
-	case "vm.create", "vm.restart", "vm.stop", "vm.start", "vm.recreate", "vm.reconfigure":
+	case "vm.create", "vm.restart", "vm.stop", "vm.start", "vm.recreate", "vm.reconfigure", commandVMDelete:
 	default:
 		return fmt.Errorf("a machine takes no %s", command.Type)
 	}
 	var body vmCommand
 	_ = json.Unmarshal(command.Data, &body)
 	body.isNamed = isNamed
+	if step == commandVMDelete {
+		return a.takeDeletion(ctx, body)
+	}
 	vm, err := a.vmOf(ctx, step, body)
 	if err != nil {
 		return commands.Decline(err.Error())
@@ -507,7 +561,7 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		defer a.machine.work.Done()
 		// The pass is woken once the change is over and changing is free: it reports what the
 		// change did, and makes a VM it left missing at once when new settings made that due.
-		defer a.wakeUp()
+		defer a.WakeUp()
 		// A stop sent right after a start is carried out after it, not before.
 		if before != nil {
 			<-before

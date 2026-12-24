@@ -18,12 +18,13 @@ var erasing = map[string]struct {
 	places int
 	why    string
 }{
-	"internal/hyperv/hyperv.go":                       {8, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
-	"internal/tart/tart.go":                           {3, "a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
+	"internal/hyperv/hyperv.go":                       {9, "Delete runs only from machineVM.delete, for a VM a person deleted in Symphony, and takes that VM's own; Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
+	"internal/tart/tart.go":                           {4, "Delete, as hyperv.go; a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
 	"internal/jobvm/jobcopy.go":                       {4, "the job copy's making VM and a job copy its making note says is not whole, and the older job copies, all by the prefixes no host VM's name can have; the set-up's copy is only cloned from"},
 	"internal/jobvm/vm.go":                            {2, "a Mac's job VM, by the prefix no host VM's name can have, once its repository's last runner is removed, or as it is made and fails, or left stopped or silent by an earlier agent; its clone goes over no VM, as tart refuses a name that is there. It holds no environment: GitHub jobs only, whose cache disk stays"},
 	"internal/sandbox/ticketvm/ticketvm.go":           {2, "a ticket's VM, by the prefix no host VM's name can have, once Symphony removes the ticket's sandbox; its clone goes over no VM, as tart refuses a name that is there. It holds no environment: a ticket's workspace only"},
 	"internal/tart/copies.go":                         {3, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have; and Create's clone, which goes over a VM only with the making's note (as hyperv.go)"},
+	"internal/hostvm/fleet.go":                        {1, "the machine's own folder of a VM a person deleted, once its driver removed it (RemoveFiles)"},
 	"internal/hyperv/copies.go":                       {2, "as tart/copies.go: files of the images folder with the copies' prefix"},
 	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
 	"internal/installui/worker_windows.go":            {2, "the uninstall's folders, after the VM's removal was agreed"},
@@ -110,5 +111,26 @@ func TestOnlyTheAgentsTwoPathsRecreateTheVM(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("%d calls of Recreate, 2 known (make for a VM never finished, recreate for a step of Symphony's): each needs its yes", calls)
+	}
+}
+
+// One place deletes a host VM for good: a person's vm.delete, kept on the machine's disk before.
+func TestOnlyAPersonsDeletionDeletesTheVM(t *testing.T) {
+	sources, err := filepath.Glob(filepath.Join("..", "agent", "*.go"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("the agent's sources: %d, %v", len(sources), err)
+	}
+	calls := map[string]int{}
+	for _, source := range sources {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(string(data), "driver.Delete("); count > 0 && !strings.HasSuffix(source, "_test.go") {
+			calls[filepath.Base(source)] = count
+		}
+	}
+	if len(calls) != 1 || calls["machine_deletion.go"] != 1 {
+		t.Fatalf("calls of Delete: %v", calls)
 	}
 }

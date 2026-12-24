@@ -165,6 +165,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["pc has not said which platform it runs: check again in a minute."]
     set_host!(world, %{stopped_by: %{"by" => "Tony"}})
     assert refused(world) == ["pc is stopped: start it first."]
+    set_host!(world, %{recovery: %{"step" => "delete"}})
+    assert refused(world) == ["pc is being deleted: choose another."]
+    set_host!(world, %{recovery: nil})
     set_host!(world, %{stopped_by: nil})
     set_host!(world, %{last_report: Map.put(report, "capacity", %{"platform" => "linux-arm64"})})
     assert Enum.all?(refused(world), &(&1 =~ "not for linux-arm64"))

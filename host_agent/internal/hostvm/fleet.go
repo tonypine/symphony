@@ -28,6 +28,9 @@ type VM interface {
 	Stop(ctx context.Context) error
 	Start(ctx context.Context) error
 	Recreate(ctx context.Context, provisioning Provisioning, settings Settings, owner Owner) error
+	// Delete removes the VM for good, whatever it holds: its disk, its files here, what starts it and the address kept for
+	// it. What the machine's VMs share stays. One that is gone, in part or whole, is no error.
+	Delete(ctx context.Context) error
 	SetOwner(ctx context.Context, owner Owner) error
 	Finished() error
 	// Hardware is which hardware the machine is, the same through a new pairing.
@@ -94,6 +97,21 @@ func Made(folder, name string) bool {
 		}
 	}
 	return false
+}
+
+// RemoveFiles removes what the machine keeps in dir of the VM called name, once the hypervisor has it no more: the folder
+// of a VM beside the first (FolderOf); of the first, whose folder is the machine's, only files.
+func RemoveFiles(dir, name string, files ...string) error {
+	if name != FirstName {
+		return os.RemoveAll(dir)
+	}
+	var failed error
+	for _, file := range append(files, StopIn(dir, name).Path, MakingIn(dir, name).Path) {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
 }
 
 // Stop is the file that is there while the VM is stopped on purpose: the agent leaves such a VM as it is.

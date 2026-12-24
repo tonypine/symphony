@@ -2,6 +2,7 @@ package hyperv
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,75 @@ func TestStopKeepsTheVMOffUntilStart(t *testing.T) {
 func TestADuplicateSwitchsRemovalReconnectsEveryVMOnIt(t *testing.T) {
 	if !strings.Contains(removeDuplicateSwitches, "Get-VM | Get-VMNetworkAdapter") || !strings.Contains(removeDuplicateSwitches, "$switches.Id -contains $_.SwitchId") {
 		t.Fatal("a VM on a removed switch is left on none")
+	}
+}
+
+// A deletion takes the VM, its disks and all the machine keeps of it, its address with it; the image, the set-up's copy
+// and the network, which the machine's others share, stay.
+func TestDeleteTakesTheVMAndWhatTheMachineKeepsOfItAlone(t *testing.T) {
+	for _, name := range []string{"symphony-host", "android"} {
+		run := &fakeRunner{}
+		first, _ := testVM(t, run)
+		opened, err := Fleet{First: first}.Open("android", "192.168.231.11")
+		if err != nil {
+			t.Fatal(err)
+		}
+		android := opened.(*VM)
+		deleted, other := first, android
+		if name == "android" {
+			deleted, other = android, first
+		}
+		shared := filepath.Join(first.Dir, "images", "noble.vhdx")
+		files := func(vm *VM) []string {
+			return []string{filepath.Join(vm.seedDir(), "user-data"), vm.stop().Path, vm.making().Path}
+		}
+		for _, file := range append(append(files(first), files(android)...), shared, android.addressPath()) {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte("192.168.231.11"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := deleted.Delete(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		script := run.all()
+		for _, want := range []string{"$_.Name -eq " + quote(name) + " }", "Stop-VM -VM $_ -TurnOff -Force", "Remove-VM -VM $_ -Force", quote(deleted.seedDisk()),
+			"if (Test-Path -Path " + quote(deleted.disk()) + ") { throw"} {
+			if !strings.Contains(script, want) {
+				t.Fatalf("missing %q in\n%s", want, script)
+			}
+		}
+		if len(run.scripts) != 1 || strings.Contains(script, quote(other.disk())) || strings.Contains(script, "Switch") {
+			t.Fatalf("scripts:\n%s", script)
+		}
+		for _, gone := range files(deleted) {
+			if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s: %v", gone, err)
+			}
+		}
+		for _, kept := range append(files(other), shared) {
+			if _, err := os.Stat(kept); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := os.Stat(android.Dir); (err != nil) != (name == "android") {
+			t.Fatalf("android's folder: %v", err)
+		}
+		if err := deleted.Delete(context.Background()); err != nil {
+			t.Fatalf("asked again: %v", err)
+		}
+		run.fail = "Remove-VM"
+		if err := deleted.Delete(context.Background()); err == nil || !strings.Contains(err.Error(), "deleting the host VM: refused") {
+			t.Fatalf("%v", err)
+		}
+	}
+}
+
+func TestADeletionThatLeavesAFileSaysSo(t *testing.T) {
+	vm, _ := testVM(t, &fakeRunner{})
+	if err := os.MkdirAll(filepath.Join(vm.stop().Path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.Delete(context.Background()); err == nil || !strings.Contains(err.Error(), "deleting the host VM") {
+		t.Fatalf("%v", err)
 	}
 }

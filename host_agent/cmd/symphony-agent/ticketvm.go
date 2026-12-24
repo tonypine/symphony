@@ -94,11 +94,14 @@ func serveTicketVM(args []string) error {
 }
 
 // printVMCapabilities is `symphony-agent vm-capabilities`, run as root in the VM the tickets' VMs are cloned from: what each
-// of them offers a run, as JSON.
+// of them offers a run and the macOS it runs, as JSON.
 func printVMCapabilities(out io.Writer) error {
 	screen := macuser.New(nil, &desktop.Jobs{Lock: &desktop.Lock{Path: desktop.DefaultLockPath, Holder: "symphony-agent"}}, "", log.New(os.Stderr, "", 0))
 	offered, err := screen.VMCapabilities()
 	if err != nil {
+		return err
+	}
+	if offered[jobvm.MacosVersionKey], err = screen.MacosVersion(); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(offered)

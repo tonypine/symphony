@@ -172,10 +172,12 @@ defmodule SymphonyElixir.Infrastructure.VmRecordsMigrationTest do
     restart_symphony_store()
     assert %{vm_size: ^wanted, vm_size_change: nil, stopped_by: nil} = hosts()[vm.id]
 
-    # One that is still stopped stays so.
-    update!(vm, %{stopped_by: %{"by" => "Tony"}, recovery: %{"step" => "stop", "kept" => "Stopped by Tony."}})
-    restart_symphony_store()
-    assert %{stopped_by: %{"by" => "Tony"}} = hosts()[vm.id]
+    # One that is still stopped stays so, and one that was stopped when a person deleted it.
+    for recovery <- [%{"step" => "stop", "kept" => "Stopped by Tony."}, %{"step" => "delete", "kept" => "Deleted by Tony."}] do
+      update!(vm, %{stopped_by: %{"by" => "Tony"}, recovery: recovery})
+      restart_symphony_store()
+      assert %{stopped_by: %{"by" => "Tony"}, recovery: ^recovery} = hosts()[vm.id]
+    end
   end
 
   test "another VM of the machine is left as it is" do

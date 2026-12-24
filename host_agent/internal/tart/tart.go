@@ -673,6 +673,30 @@ func (v *VM) Recreate(ctx context.Context, provisioning hostvm.Provisioning, set
 	return v.Create(ctx, provisioning, settings, owner)
 }
 
+// Delete stops the VM and removes it, its launchd job and its files here. The set-up's copy stays, for the Mac's others.
+func (v *VM) Delete(ctx context.Context) error {
+	v.stopVM(ctx)
+	exists, err := v.exists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if _, err := v.Run.Run(ctx, "", v.Tart, "delete", v.Name); err != nil {
+			return fmt.Errorf("deleting the host VM: %w", err)
+		}
+	}
+	if v.stop().Noted() {
+		// launchd keeps the word of a stop by the job's label, which a later VM of the name has.
+		if err := v.setJobEnabled(ctx, true); err != nil {
+			return fmt.Errorf("deleting the host VM: %w", err)
+		}
+	}
+	if err := errors.Join(removeIfThere(v.jobPath()), hostvm.RemoveFiles(v.Dir, v.Name, v.ownerPath(), v.runLog())); err != nil {
+		return fmt.Errorf("deleting the host VM: %w", err)
+	}
+	return nil
+}
+
 // Reconfigure gives the VM settings: it stops the VM, sets its cores and memory, grows its disk when
 // settings' is larger, and starts it again, whatever failed on the way. A disk smaller than the VM's
 // is refused before anything is touched (hostvm.ErrDiskShrink). Once the VM runs, a grown disk is
