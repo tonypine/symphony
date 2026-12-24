@@ -83,7 +83,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       e2e = entry("e2e", "npx playwright test")
       check = PlaywrightBrowser.check(@adapter, manifest([e2e]), workspace, [adapters_root: adapters] ++ @ok_probe)
 
-      assert check.verdicts == %{"." => :matching}
+      assert check.by_package == %{"." => :matching}
       assert PlaywrightBrowser.env(check) == %{"PLAYWRIGHT_BROWSERS_PATH" => browsers}
       assert PlaywrightBrowser.left_to_ci(check) == []
       assert PlaywrightBrowser.notes(check) == []
@@ -107,7 +107,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       refute File.exists?(Path.join(workspace, "node_modules/playwright-core"))
       check = PlaywrightBrowser.check(@adapter, manifest([]), workspace, [adapters_root: adapters] ++ @ok_probe)
 
-      assert check.verdicts == %{"apps/site" => :matching}
+      assert check.by_package == %{"apps/site" => :matching}
       assert PlaywrightBrowser.env(check) == %{"PLAYWRIGHT_BROWSERS_PATH" => browsers}
     end
 
@@ -118,7 +118,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       unit = entry("unit", "npx vitest run", %{"test_files" => ["src/**/*.test.ts"]})
       check = PlaywrightBrowser.check(@adapter, manifest([e2e, unit]), workspace, [adapters_root: adapters] ++ @ok_probe)
 
-      assert check.verdicts == %{"." => {:differing, "1.65.0"}}
+      assert check.by_package == %{"." => {:differing, "1.65.0"}}
       assert PlaywrightBrowser.env(check) == %{}
       assert [{^e2e, why}] = PlaywrightBrowser.left_to_ci(check)
       assert why == ~s(the repository's root package installs Playwright 1.65.0, and the only browser here is for Playwright 1.66.1, so the Playwright tests of the test entry "e2e" are left to CI.)
@@ -145,7 +145,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       admin = entry("admin e2e", "pnpm -C apps/admin test:e2e")
       check = PlaywrightBrowser.check(@adapter, manifest([site, admin]), workspace, [adapters_root: adapters] ++ @ok_probe)
 
-      assert check.verdicts == %{"apps/site" => :matching, "apps/admin" => {:differing, "1.60.0"}}
+      assert check.by_package == %{"apps/site" => :matching, "apps/admin" => {:differing, "1.60.0"}}
       assert PlaywrightBrowser.env(check) == %{"PLAYWRIGHT_BROWSERS_PATH" => browsers}
       assert [{^admin, why}] = PlaywrightBrowser.left_to_ci(check)
       assert why =~ "the package in apps/admin installs Playwright 1.60.0, and the only browser here is for Playwright 1.66.1"
@@ -159,7 +159,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       e2e = entry("e2e", "npx playwright test")
       check = PlaywrightBrowser.check(@adapter, manifest([e2e]), workspace, adapters_root: adapters, probe: fn _path, _ms -> flunk("probed") end)
 
-      assert check.verdicts == %{}
+      assert check.by_package == %{}
       assert PlaywrightBrowser.env(check) == %{}
       assert PlaywrightBrowser.left_to_ci(check) == []
       assert PlaywrightBrowser.words(check) == ""
@@ -182,7 +182,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       docs = entry("docs e2e", "npx playwright test", %{"dir" => "apps/docs"})
       check = PlaywrightBrowser.check(@adapter, manifest([docs]), workspace, [adapters_root: adapters] ++ @ok_probe)
 
-      assert check.verdicts == %{"tools" => :matching}
+      assert check.by_package == %{"tools" => :matching}
       refute Enum.any?(check.packages, &(&1.dir in ["broken", "a/b/c/d/e/f/g"]))
       assert PlaywrightBrowser.left_to_ci(check) == []
       assert PlaywrightBrowser.check(@adapter, nil, workspace, [adapters_root: adapters] ++ @ok_probe).left_to_ci == []
@@ -220,7 +220,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       File.rm!(Path.join(adapters, "web-playwright-#{@tree}/node_modules/playwright-core/package.json"))
       check = PlaywrightBrowser.check(@adapter, manifest([]), workspace, [adapters_root: adapters] ++ @ok_probe)
       assert check.available == {:error, "the web QA adapter's Playwright version could not be read"}
-      assert check.verdicts == %{"." => {:differing, "1.66.1"}}
+      assert check.by_package == %{"." => {:differing, "1.66.1"}}
     end
   end
 

@@ -65,7 +65,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
           available: :ok | {:error, String.t()},
           adapter_version: String.t() | nil,
           packages: [package()],
-          verdicts: %{String.t() => verdict()},
+          by_package: %{String.t() => verdict()},
           left_to_ci: [{map(), String.t()}]
         }
 
@@ -80,15 +80,15 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     browsers_path = Path.join([folder, "node_modules", "playwright-core", ".local-browsers"])
     adapter_version = folder |> Path.join("node_modules/playwright-core/package.json") |> version()
     packages = packages(workspace)
-    verdicts = verdicts(packages, workspace, adapter_version)
-    available = if verdicts == %{}, do: :ok, else: available(browsers_path, adapter_version, Keyword.get(opts, :probe, &probe/2))
+    by_package = by_package(packages, workspace, adapter_version)
+    available = if by_package == %{}, do: :ok, else: available(browsers_path, adapter_version, Keyword.get(opts, :probe, &probe/2))
 
     check = %{
       browsers_path: browsers_path,
       available: available,
       adapter_version: adapter_version,
       packages: packages,
-      verdicts: verdicts,
+      by_package: by_package,
       left_to_ci: []
     }
 
@@ -97,8 +97,8 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   @doc "The variables the run's commands get: `PLAYWRIGHT_BROWSERS_PATH` when the browser is available and a package matches."
   @spec env(t()) :: %{String.t() => String.t()}
-  def env(%{available: :ok, verdicts: verdicts, browsers_path: path}) do
-    if :matching in Map.values(verdicts), do: %{@variable => path}, else: %{}
+  def env(%{available: :ok, by_package: by_package, browsers_path: path}) do
+    if :matching in Map.values(by_package), do: %{@variable => path}, else: %{}
   end
 
   def env(_check), do: %{}
@@ -153,7 +153,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   which packages' Playwright tests are left to CI.
   """
   @spec words(t()) :: String.t()
-  def words(%{verdicts: verdicts}) when verdicts == %{}, do: ""
+  def words(%{by_package: by_package}) when by_package == %{}, do: ""
 
   def words(check) do
     adapter = check.adapter_version || "unknown"
@@ -174,7 +174,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   defp verdict_lines(check) do
     differing =
-      for {dir, {:differing, version}} <- Enum.sort(check.verdicts),
+      for {dir, {:differing, version}} <- Enum.sort(check.by_package),
           do: "- #{package_words(dir)} installs Playwright #{version}, and the browser here is for Playwright #{check.adapter_version}: its Playwright tests are left to CI."
 
     set =
@@ -297,7 +297,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   defp symlink?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
 
   # Each Playwright package's verdict, by its folder; one with nothing installed has none.
-  defp verdicts(packages, workspace, adapter_version) do
+  defp by_package(packages, workspace, adapter_version) do
     for %{playwright?: true} = package <- packages,
         version = installed_version(Path.join(workspace, package.dir), package.declared),
         version != nil,
@@ -363,7 +363,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   # The test entries of the manifest that run Playwright for a package with a verdict that leaves them
   # to CI: one that differs, or any when the browser is unavailable.
-  defp left(%{verdicts: verdicts}, _manifest, _workspace) when verdicts == %{}, do: []
+  defp left(%{by_package: by_package}, _manifest, _workspace) when by_package == %{}, do: []
   defp left(_check, nil, _workspace), do: []
 
   defp left(check, %RepoManifest{toolchains: toolchains}, _workspace) do
@@ -371,7 +371,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     for toolchain <- toolchains,
         entry <- toolchain.tests,
         {:ok, dir} <- [playwright_entry(entry, check.packages)],
-        why = left_why(check, Map.get(check.verdicts, dir), dir, entry),
+        why = left_why(check, Map.get(check.by_package, dir), dir, entry),
         why != nil,
         uniq: true,
         do: {entry, why}

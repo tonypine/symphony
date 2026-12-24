@@ -33,7 +33,7 @@ defmodule SymphonyElixir.UiAdapters.PlaywrightBrowserTest do
     check = PlaywrightBrowser.check(spec_adapter, nil, workspace, adapters_root: root)
     assert check.available == :ok
     assert check.adapter_version == "1.66.1"
-    assert check.verdicts |> Map.values() |> Enum.all?(&(&1 == :matching)), inspect(check.verdicts)
+    assert check.by_package |> Map.values() |> Enum.all?(&(&1 == :matching)), inspect(check.by_package)
     env = PlaywrightBrowser.env(check)
     assert env["PLAYWRIGHT_BROWSERS_PATH"] == Path.join([root, "web-playwright-conformance", "node_modules", "playwright-core", ".local-browsers"])
 
