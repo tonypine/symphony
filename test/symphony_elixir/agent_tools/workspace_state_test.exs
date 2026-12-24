@@ -61,4 +61,36 @@ defmodule SymphonyElixir.AgentTools.WorkspaceStateTest do
     File.write!(Path.join(checkout, "new.ex"), "untracked")
     assert WorkspaceState.read(ctx.workspace, 0) == nil
   end
+
+  test "the tree is HEAD's on a clean checkout, and an uncommitted edit or an untracked file each change it; an ignored file does not", ctx do
+    {head_tree, 0} = System.cmd("git", ["rev-parse", "HEAD^{tree}"], cd: ctx.workspace)
+    assert WorkspaceState.tree(ctx.workspace) == {:ok, String.trim(head_tree)}
+
+    File.write!(Path.join(ctx.workspace, ".gitignore"), "out/\n")
+    commit!(ctx.workspace)
+    {:ok, clean} = WorkspaceState.tree(ctx.workspace)
+    File.mkdir_p!(Path.join(ctx.workspace, "out"))
+    File.write!(Path.join(ctx.workspace, "out/built.html"), "built")
+    assert WorkspaceState.tree(ctx.workspace) == {:ok, clean}
+
+    File.write!(Path.join(ctx.workspace, "a.ex"), "edited")
+    {:ok, edited} = WorkspaceState.tree(ctx.workspace)
+    assert edited != clean
+
+    File.write!(Path.join(ctx.workspace, "new.ex"), "new")
+    {:ok, untracked} = WorkspaceState.tree(ctx.workspace)
+    assert untracked not in [clean, edited]
+  end
+
+  test "a folder inside a checkout, or none, has no tree", ctx do
+    inside = Path.join(ctx.workspace, "sub")
+    File.mkdir_p!(inside)
+    assert {:error, "the workspace's tree could not be read: the folder is inside a checkout, not its root"} = WorkspaceState.tree(inside)
+    assert WorkspaceState.read(inside, 0) == nil
+
+    outside = Path.join(System.tmp_dir!(), "no-checkout-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf(outside) end)
+    assert {:error, "the workspace's tree could not be read: " <> _why} = WorkspaceState.tree(outside)
+  end
 end

@@ -86,9 +86,10 @@ defmodule SymphonyElixir.Runner.Mcp do
   with the `model` and `effort` the spec's `agent` names (`run_profile`), and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
   environment as it starts. `run_tests` and `run_checks` run their commands with the manifest's
   runtimes and the agent's environment, as the walk's machine steps do (`test_command_runner` and
-  `checks_command_runner`, `SymphonyElixir.Runner.Prepare.command_runner/2`). In a QA run, the runner also answers the `ui_*` QA tools itself
-  (`runner_tools`, `SymphonyElixir.Runner.UiTools`) through the pass's `ui_sessions`
-  (`SymphonyElixir.Runner.UiSessions`). Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
+  `checks_command_runner`, `SymphonyElixir.Runner.Prepare.command_runner/2`). In a QA run, and in a coding run that
+  looks at its web app, the runner also answers the `ui_*` tools itself (`runner_tools`,
+  `SymphonyElixir.Runner.UiTools`) through the run's `ui_sessions` (`SymphonyElixir.Runner.UiSessions`),
+  which list `qa_verdict` for a QA run alone; a coding run keeps its scope, and its shell its test-command wrappers. Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
   through the `agent_socket`, in the `workspace`, and `services` and `start_service`
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
@@ -179,7 +180,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`), `services` and
-  # `start_service` (`SymphonyElixir.Runner.RunServices`); a QA run the `ui_*` tools too.
+  # `start_service` (`SymphonyElixir.Runner.RunServices`); a run with UI sessions (a QA run, a
+  # coding run that looks at its web app) the `ui_*` tools too.
   defp runner_tools(options, spec, forwarding) do
     report_buffer = forwarding.report_buffer
     ui_sessions = Keyword.get(options, :ui_sessions)

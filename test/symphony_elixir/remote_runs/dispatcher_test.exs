@@ -1672,6 +1672,71 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
   end
 
+  @web_and_mac_apps {:yaml,
+                     """
+                     version: 6
+                     status: empty
+                     products:
+                       - {name: Web, kind: frontend, platform: web, path: web, source: package.json, app: {foreground: true}}
+                       - {name: Mac, kind: frontend, platform: macos, path: macos, source: Package.swift, app: {foreground: true}}
+                     """}
+
+  describe "a coding run's UI adapter" do
+    @tag manifest: "formbricks"
+    test "an implementation or rework run of a web product on a Linux host carries the web adapter alone, and its prompt says to look before the handoff" do
+      _host_id = host!("linux", 2, 0)
+
+      for {kind, run_id} <- [implementation: "run-impl", rework: "run-rework"] do
+        assert Dispatcher.dispatch(@ticket, kind, run_id: run_id, prompt: "Fix it.\n") == {:ok, run_id}
+        spec = RunStore.get_run_spec(run_id)
+        assert [%{name: "web-playwright"}] = spec.adapters
+        assert "Fix it.\n\n## Look at what you changed" <> section = spec.prompt
+        assert section =~ "mcp__symphony__ui_start_app"
+        assert section =~ "mcp__symphony__ui_look"
+        assert section =~ "not a QA result"
+        refute spec.prompt =~ "{{tool"
+        assert Dispatcher.finish(run_id) == :ok
+      end
+
+      codex = [run_id: "run-codex", prompt: "Fix it.\n", agent: %{harness: "codex"}]
+      assert Dispatcher.dispatch(@ticket, :implementation, codex) == {:ok, "run-codex"}
+      assert RunStore.get_run_spec("run-codex").prompt =~ "with ui_start_app"
+    end
+
+    @tag manifest: "formbricks"
+    test "CI Fix and review-feedback runs carry no adapter and no look section" do
+      _host_id = host!("linux", 2, 0)
+
+      for {kind, run_id} <- [ci_fix: "run-ci", review_feedback: "run-feedback"] do
+        assert Dispatcher.dispatch(@ticket, kind, run_id: run_id, prompt: "Fix it.\n") == {:ok, run_id}
+        assert %{adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec(run_id)
+        assert Dispatcher.finish(run_id) == :ok
+      end
+    end
+
+    @tag manifest: @android_app
+    test "a repository with no web product gives a coding run no adapter, never the emulator's" do
+      _host_id = host!("linux", 2, 0)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
+      assert %{adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec("run-1")
+    end
+
+    @tag manifest: @web_and_mac_apps
+    test "a repository with a web and a macOS product gives a coding run on Linux the web adapter alone, and one on a Mac none",
+         %{root: root, clone: clone} do
+      _web = ticket_branch!(root, clone, "auto/SY-1", fn seed -> File.mkdir_p!(Path.join(seed, "web")) && File.write!(Path.join(seed, "web/page.js"), "page\n") end)
+      linux = host!("linux", 2, 0)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
+      assert %{host_id: ^linux, adapters: [%{name: "web-playwright"}]} = RunStore.get_run_spec("run-1")
+
+      # The Mac app's change goes to the Mac, where the run gets no adapter and no look section.
+      _mac = ticket_branch!(root, clone, "auto/SY-2", fn seed -> File.mkdir_p!(Path.join(seed, "macos")) && File.write!(Path.join(seed, "macos/App.swift"), "app\n") end)
+      mac = host!("macos", 2, 0)
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :implementation, run_id: "run-2", prompt: "Fix it.\n") == {:ok, "run-2"}
+      assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec("run-2")
+    end
+  end
+
   defp restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
   defp restore_app_env(key, value), do: Application.put_env(:symphony_elixir, key, value)
 
