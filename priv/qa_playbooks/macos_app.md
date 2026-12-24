@@ -716,7 +716,7 @@ step you proved, judge what the app shows.
    `{{tool:ui_app_status}}`: a layout loop or a constraint crash in a large window shows there. A page
    where the app is not healthy (it exited, it hung, or it wrote a new crash report) fails the
    step: quote its problems, name the page and the window size, and list each one in
-   `findings`. When the app exits, call `{{tool:ui_app_status}}` again after `{{tool:ui_logs}}`:
+   `findings`. When the app exits, call `{{tool:ui_app_status}}` again:
    macOS writes the crash report a few seconds after the crash.
 3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items, buttons,
    Settings), using `{{tool:ui_find}}` or `{{tool:ui_look}}` to find elements and `{{tool:ui_click}}` to act:
@@ -771,7 +771,7 @@ step you proved, judge what the app shows.
    none, there is no window to size. Outside an epic review, a change with nothing on screen to
    judge owes no target resize either: start the app, check it shows its first window with
    `{{tool:ui_look}}` (`target: "window"`), and answer {{status:pass}} with `"scope": "none"` and the reason.
-9. Call `{{tool:ui_stop_app}}` when you are done. `{{tool:ui_logs}}` returns what the app wrote to its output; quote
+9. Call `{{tool:ui_stop_app}}` when you are done. When the app exited by itself, `{{tool:ui_app_status}}` names the log of its output; quote
    the lines that bear on a step in that step's `details`.
 
 Verdicts for this playbook:
@@ -794,5 +794,5 @@ Verdicts for this playbook:
   finding, quote the stack it returned (the frames from the app's own code down to where the main
   thread waits or spins) and the page, and name the report it saved.
 - The app hanging, crashing or exiting during the walkthrough or the design check is a failing
-  step naming the page and the window size; quote its last output (`{{tool:ui_logs}}`) and the
+  step naming the page and the window size; quote its last output (the log `{{tool:ui_app_status}}` names) and the
   `{{tool:ui_app_status}}` problems.

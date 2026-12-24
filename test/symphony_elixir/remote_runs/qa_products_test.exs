@@ -96,6 +96,12 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     unknown = %{manifest | products: [%{web | name: "Kiosk", ui: %RepoManifest.Product.Ui{adapter: "kiosk-unknown"}, catalogs: []}]}
     assert QaProducts.prompt_section(unknown) =~ "- **Kiosk**, driven by `kiosk-unknown`:\n  - Gaps: none.\n  - Catalog: none.\n"
 
+    # A Storybook served by an app of its own is used with the site not started.
+    refute section =~ "with no app started"
+    stories = %{Enum.find(manifest.products, &(&1.name == "web")) | name: "stories", kind: :catalog}
+    site = %{Enum.find(manifest.products, &(&1.name == "web")) | catalogs: [%RepoManifest.Product.Catalog{kind: :storybook, product: "stories"}]}
+    assert QaProducts.prompt_section(%{manifest | products: [site, stories]}) =~ "list and draw it, or open an entry, with no app started"
+
     # An app several catalogs show names them all, and the agent names the one it opens.
     catalogs = for product <- ["stories", "screens"], do: %RepoManifest.Product.Catalog{kind: :storybook, product: product}
     shown = %{manifest | products: [%{Enum.find(manifest.products, &(&1.name == "web")) | catalogs: catalogs}]}

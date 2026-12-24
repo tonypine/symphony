@@ -661,7 +661,11 @@ func (m *Machine) Remove(ctx context.Context, id string) error {
 	}()
 	whole := false
 	if vm != nil && kept.in(vm) && vm.uid != "" {
-		_, err := m.asRoot(ctx, vm.name, nil, removeScript, "remove", vm.uid, vm.jobs(), id, strconv.Itoa(kept.Slot))
+		within := m.RemoveWithin
+		if within == 0 {
+			within = defaultRemoveWithin
+		}
+		_, err := m.asRootWithin(ctx, within, vm.name, removeScript, "remove", vm.uid, vm.jobs(), id, strconv.Itoa(kept.Slot))
 		switch {
 		case err == nil:
 			m.heard(vm)

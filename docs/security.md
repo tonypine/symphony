@@ -623,8 +623,12 @@ The dev server is off by default. On the Symphony host it starts only when `veri
 is `true` and `verification.dev_server.start_cmd` is set. A QA pass runs on a host and starts the server the
 repository's manifest names, never on the Symphony host. A repo's `WORKFLOW.md` can set
 these, and its values override `symphony.yml`. To turn it off, leave `verification.enabled` unset (or `false`) in
-`symphony.yml` and in every repo's `WORKFLOW.md`, or remove `start_cmd` from them. Without a dev
-server, QA skips the `web` playbook ("needs `verification.dev_server`").
+`symphony.yml` and in every repo's `WORKFLOW.md`, or remove `start_cmd` from them.
+
+A run on a branch starts the apps the branch's own `.symphony/manifest.yml` names, in the run's
+sandbox, where the branch's code runs already. What the branch is held to stays its base's: its
+checks and scenarios, the secrets an app may be given (only names the base's manifest lists) and the
+registries a service's image may come from (Docker Hub, or an image the base declares).
 
 ### Tamper-evident audit log
 

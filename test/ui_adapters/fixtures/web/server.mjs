@@ -3,8 +3,8 @@
 //
 //   node test/ui_adapters/fixtures/web/server.mjs [port]
 //
-// It listens on 127.0.0.1 only (port 4173 by default), serves home.html at /, other.html at /other
-// the items the home view fetches at /api/items and takes the draft it posts at /api/drafts, and
+// It listens on 127.0.0.1 only (port 4173 by default), serves home.html at /, other.html at /other,
+// its Storybook's two stories and the one that fails at /iframe.html with their list at /index.json, the items the home view fetches at /api/items and takes the draft it posts at /api/drafts, and
 // prints its address once it listens.
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -13,7 +13,14 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.argv[2] ?? process.env.PORT ?? 4173);
-const pages = { "/": "home.html", "/other": "other.html" };
+const pages = { "/": "home.html", "/other": "other.html", "/iframe.html": "story.html" };
+const story = (id, title, name) => [id, { type: "story", id, title, name }];
+const stories = Object.fromEntries([
+  ["button--docs", { type: "docs", id: "button--docs", title: "Button", name: "Docs" }],
+  story("button--default", "Button", "Default"),
+  story("button--pressed", "Button", "Pressed"),
+  story("card--broken", "Card", "Broken"),
+]);
 
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, "http://fixture").pathname;
@@ -22,6 +29,9 @@ const server = createServer(async (request, response) => {
     const items = Array.from({ length: 30 }, (_, index) => ({ id: index + 1, name: `Item ${index + 1}` }));
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ items }));
+  } else if (path === "/index.json") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ v: 5, entries: stories }));
   } else if (path === "/api/drafts" && request.method === "POST") {
     request.resume();
     request.on("end", () => {

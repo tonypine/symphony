@@ -34,7 +34,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   never known here: no session at all, or an app in any settings. Whatever reads the catalog
   therefore stops what runs, starts the product at the QA target and stops it once
   it is done; no app runs after it. A catalog whose built program lists and draws it
-  (`SymphonyElixir.Runner.UiTools.catalog_program?/2`) is asked with no app started.
+  (`SymphonyElixir.Runner.UiTools.catalog_needs_no_app?/2`) is asked with no app started.
 
   `gallery_changes/1` compares the catalog of the change with its base's, as the Mac driver does:
   the base is the merge-base of the base branch on `origin` with `HEAD`, checked out beside the
@@ -54,7 +54,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
   (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `places_reached` (the places to check, by name: a function of the files the change changed and the base's
-  manifest, nil when it has none Symphony reads), `catalog_draw_args` (its catalog's `draw_args`), `catalog_program?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
+  manifest, nil when it has none Symphony reads), `catalog_draw_args` (its catalog's `draw_args`), `catalog_needs_no_app?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default), and `agent_socket` (the host agent's, which tells whether a person held the desktop).
@@ -97,7 +97,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         left_to_app: Keyword.get(options, :left_to_app, []),
         catalog_draw_args: Keyword.get(options, :catalog_draw_args, []),
         places_reached: Keyword.get(options, :places_reached, fn _files, _base -> [] end),
-        catalog_program?: Keyword.get(options, :catalog_program?, false),
+        catalog_needs_no_app?: Keyword.get(options, :catalog_needs_no_app?, false),
         catalog_appearances: Keyword.get_lazy(options, :catalog_appearances, fn -> List.wrap(options[:appearance]) end),
         workspace: Keyword.fetch!(options, :workspace),
         base_branch: Keyword.get(options, :base_branch, "main"),
@@ -361,7 +361,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # What answers of a catalog: its built program by itself, else the product's app, started at the QA
   # target (unkept, as the catalog's own start is).
-  defp start_for_catalog(%{catalog_program?: true}, _sessions), do: {:ok, :no_app_needed}
+  defp start_for_catalog(%{catalog_needs_no_app?: true}, _sessions), do: {:ok, :no_app_needed}
   defp start_for_catalog(%{left_to_app: []} = state, sessions), do: answer(UiSessions.call_tool_unkept(sessions, "ui_start_app", start_arguments(state)))
   defp start_for_catalog(state, sessions), do: answer(UiSessions.start_app(sessions, start_arguments(state)))
 
@@ -598,7 +598,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp draw_base(state, {checkout, manifest}, width) do
-    state = if manifest, do: %{state | catalog_program?: UiTools.catalog_program?(manifest, state.product)}, else: state
+    alone? = if manifest, do: UiTools.catalog_needs_no_app?(manifest, state.product), else: state.catalog_needs_no_app?
+    state = %{state | catalog_needs_no_app?: alone?}
 
     case state.open_base.(checkout, manifest) do
       {:ok, sessions} ->

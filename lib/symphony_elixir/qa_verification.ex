@@ -1268,6 +1268,14 @@ defmodule SymphonyElixir.QaVerification do
   defp unprovable?(%{unprovable: true}), do: true
   defp unprovable?(_outcome), do: false
 
+  # The repository's manifest at the head; nil when it has none that can be read.
+  defp manifest_at(clone, head, opts) do
+    case Keyword.get(opts, :read_manifest, &RepoManifest.read/2).(clone, head) do
+      {:ok, %RepoManifest{} = manifest} -> manifest
+      _none -> nil
+    end
+  end
+
   defp agent_job(issue, workspace, opts, settings, head, playbooks, proofs) do
     %{
       issue: issue,
@@ -1283,7 +1291,7 @@ defmodule SymphonyElixir.QaVerification do
       journey: journey(issue),
       proofs: proofs,
       unprovable: %{
-        unselected: QaPolicy.unselected_playbooks(settings, playbooks),
+        unselected: QaPolicy.unselected_playbooks(settings, playbooks, manifest: manifest_at(workspace, head, opts)),
         dev_server_ruled_out: SelfHeal.dev_server_ruled_out(settings, playbooks)
       }
     }

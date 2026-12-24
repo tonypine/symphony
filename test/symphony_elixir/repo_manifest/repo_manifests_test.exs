@@ -110,7 +110,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       # The gallery is an app of its own, which can be open beside Symphony.app, and draws with no app started.
       gallery = Enum.find(manifest.products, &(&1.name == "gallery"))
       assert %Product{kind: :catalog, ui: %Product.Ui{target: %{build: "gallery app", bundle_id: "com.tonypine.symphony.gallery"}}} = gallery
-      assert UiTools.catalog_program?(manifest, "mac-app")
+      assert UiTools.catalog_needs_no_app?(manifest, "mac-app")
 
       assert QaProducts.prompt_section(manifest) =~
                "**mac-app**, driven by `macos-appium`:\n  - `window`, the size it opens at, always named: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or"

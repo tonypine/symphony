@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   other than the Conductor's ever started or ended on it. A ticket
   that has a run or a plan is never groomed, so one in flight keeps the behaviour it had. The same
   turn also runs before any dispatch, as soon as a person writes a message on a ticket it is due
-  on (`SymphonyElixir.Conductor.groom_now/3`): the message is answered once the plan exists, and
+  on, once every ticket it depends on is done (`SymphonyElixir.Conductor.groom_now/3`): the message is answered once the plan exists, and
   the first dispatch then finds the plan written and grooms nothing.
 
   The turn does not write the plan: it writes a draft (`write_draft/4`), which a fresh reviewer

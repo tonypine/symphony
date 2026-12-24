@@ -8,6 +8,8 @@ defmodule SymphonyElixir.UiDriver.RegistryTest do
   test "web-playwright is the web platform's adapter, run by node from bin/adapter.mjs" do
     playwright = %{name: "web-playwright", platforms: ["web"], default_for: ["web"], runtime: "node", entry: "bin/adapter.mjs"}
 
+    # The first read of the registry: compiling the QA prompts in this process has done one already.
+    :persistent_term.erase({Registry, :entries})
     assert Registry.adapter("web-playwright") == {:ok, playwright}
     assert Registry.default_for("web") == {:ok, playwright}
     assert Registry.adapter("web-selenium") == {:error, :unknown_adapter}

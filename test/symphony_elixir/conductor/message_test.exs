@@ -1023,6 +1023,19 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       refute Message.due?(long.issue_id, settings: @on)
     end
 
+    test "a ticket that waits on another is not groomed for a message until that one is done", ctx do
+      first = ticket!("MSG-F#{ctx.n}", "msg-f-#{ctx.n}", %{description: "Store the sources."})
+      waits = ticket!("MSG-W#{ctx.n}", "msg-w-#{ctx.n}", %{description: "Write from the sources."})
+      :ok = RunStore.add_dependency(waits.issue_id, first.issue_id, :done)
+      say!(waits.issue_id)
+      refute Message.due?(waits.issue_id, settings: @on)
+
+      # The message is kept: it is owed as soon as the ticket can be planned.
+      ticket!(first.issue_identifier, first.issue_id, %{phase: "Done"})
+      assert Message.due?(waits.issue_id, settings: @on)
+      assert [%{type: "message.sent"}] = Message.owed(waits.issue_id, settings: @on).messages
+    end
+
     test "a finished ticket and one that ran without a plan are not groomed for a message", ctx do
       done = ticket!("MSG-D#{ctx.n}", "msg-d-#{ctx.n}", %{phase: "Done", description: "Keep it."})
       say!(done.issue_id)

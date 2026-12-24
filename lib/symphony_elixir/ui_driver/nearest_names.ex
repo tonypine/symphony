@@ -14,23 +14,32 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   # A text that holds the other one whole ("Save" in "Save a copy") is at least this alike.
   @containing_likeness 0.85
   @least_contained_length 3
+  # The most of an element's text an answer repeats; a whole one can be asked for as it is.
+  @most_text_told 300
 
   @type element :: %{String.t() => term()}
 
-  @doc "The at most five elements of `tree` named most like `locator`'s name, test id or text, nearest first, each its role, name and test id."
+  @doc "The at most five elements of `tree` named most like `locator`'s name, test id or text, nearest first, each its role, name and test id, and its text when it has no name or the text says more."
   @spec nearest(Places.locator(), element()) :: [element()]
   def nearest(locator, tree) do
     asked = for field <- @named_fields, is_binary(locator[field]), do: plain(locator[field])
 
     tree
     |> elements()
-    |> Enum.map(&{likeness(&1, asked), Map.take(&1, ~w(role name test_id))})
+    |> Enum.map(&{likeness(&1, asked), told(&1)})
     |> Enum.filter(fn {likeness, _element} -> likeness >= @least_likeness end)
     |> Enum.sort_by(&elem(&1, 0), :desc)
     |> Enum.map(fn {_likeness, element} -> element |> Enum.reject(fn {_field, value} -> value in [nil, ""] end) |> Map.new() end)
     |> Enum.uniq()
     |> Enum.take(@most)
   end
+
+  defp told(%{"text" => text, "name" => name} = element) when is_binary(text) and text != name,
+    do: element |> Map.take(~w(role name test_id)) |> Map.put("text", shortened(text))
+
+  defp told(element), do: Map.take(element, ~w(role name test_id))
+
+  defp shortened(text), do: if(String.length(text) > @most_text_told, do: String.slice(text, 0, @most_text_told) <> "…", else: text)
 
   defp elements(element), do: [element | Enum.flat_map(element["children"] || [], &elements/1)]
 

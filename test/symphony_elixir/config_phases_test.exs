@@ -263,7 +263,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
   end
 
   describe "QA's stepped passes" do
-    test "are off by default, and a file with no phases.qa has the macos_app default list, and no other app's" do
+    test "are off by default, and a file with no phases.qa has the default list for a macOS and a web app, and none for an Android one" do
       assert {:ok, system} = SystemSchema.parse(symphony(%{}))
 
       refute Phases.qa_stepped?(system.phases)
@@ -293,7 +293,8 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert by_id["plan"].answer["screens"] == "list"
       refute Map.has_key?(by_id["plan"].answer, "gallery")
       assert Phases.qa_steps(system.phases, "cli") == []
-      for kind <- ["web", "android_app"], do: assert(Phases.qa_steps(system.phases, kind) == [])
+      assert system.phases |> Phases.qa_steps("web") |> Enum.map(& &1.id) == Enum.map(steps, & &1.id)
+      assert Phases.qa_steps(system.phases, "android_app") == []
       assert "symphony:qa_build" in Phases.qa_commands()
       assert "symphony:qa_gallery" in Phases.qa_commands()
     end

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>The fixture's Storybook</title>
+    <style>
+      body { margin: 0; padding: 24px; font: 16px/24px sans-serif; background: #fff; color: #111; }
+      @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
+    </style>
+  </head>
+  <!-- One story as a Storybook's own page draws it: what it shows is the body's class. -->
+  <body class="sb-show-preparing-story">
+    <main id="storybook-root"></main>
+    <div id="error-message" hidden></div>
+    <script type="module">
+      const id = new URLSearchParams(location.search).get("id");
+      const [component, state] = id.split("--");
+      // A story draws a moment after its page loaded.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (state === "broken") {
+        document.getElementById("error-message").textContent = `${component} threw`;
+        document.body.className = "sb-show-errordisplay";
+      } else {
+        const appearance = () => (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.getElementById("storybook-root").innerHTML = `<button data-cy="story">${component} ${state}</button><p data-cy="appearance">appearance=${appearance()}</p>`;
+        document.body.className = "sb-show-main";
+      }
+    </script>
+  </body>
+</html>

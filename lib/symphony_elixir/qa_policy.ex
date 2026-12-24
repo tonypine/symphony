@@ -272,7 +272,8 @@ defmodule SymphonyElixir.QaPolicy do
 
   @doc """
   Every enabled playbook, the broad set a run falls back to when the diff cannot be read.
-  `selection` adds to the settings' selection options, as in `decision/4`.
+  `selection` adds to the settings' selection options, as in `decision/4`: the repository's
+  `manifest:` says which app playbooks it has.
   """
   @spec enabled_playbooks(map(), keyword()) :: [Selection.playbook()]
   def enabled_playbooks(settings, selection \\ []), do: Selection.playbooks(settings.auto_review, selection_opts(settings, selection))
@@ -282,10 +283,10 @@ defmodule SymphonyElixir.QaPolicy do
   diff, say. A walkthrough step only one of them could show is `unprovable` on that run
   (`SymphonyElixir.QaVerification`), and a `qa:<kind>` label on the ticket selects it.
   """
-  @spec unselected_playbooks(map(), [Selection.playbook()]) :: [String.t()]
-  def unselected_playbooks(settings, selected) do
+  @spec unselected_playbooks(map(), [Selection.playbook()], keyword()) :: [String.t()]
+  def unselected_playbooks(settings, selected, selection \\ []) do
     kinds = Enum.map(selected, & &1.kind)
-    for %{kind: kind} <- enabled_playbooks(settings), kind not in kinds, do: kind
+    for %{kind: kind} <- enabled_playbooks(settings, selection), kind not in kinds, do: kind
   end
 
   @doc """

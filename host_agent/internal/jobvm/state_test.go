@@ -315,6 +315,35 @@ func TestNoJobVMIsClonedOverOneThatIsLeft(t *testing.T) {
 	}
 }
 
+// A removal deletes all a job built, which takes longer than a short command has: the VM is kept for the next jobs.
+func TestARemovalThatTakesLongerThanAShortCommandKeepsTheJobVM(t *testing.T) {
+	w := newWorld(t)
+	m, logs := w.machine(Settings{Slots: 2})
+	keep(m, newClock(m), "greet")
+	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
+		t.Fatal(err)
+	}
+	m.AnswerWithin, m.RemoveWithin = 50*time.Millisecond, time.Minute
+	w.mu.Lock()
+	w.hold, w.holding, w.let = " remove ", make(chan string), make(chan struct{})
+	w.mu.Unlock()
+	removed := make(chan error, 1)
+	go func() { removed <- m.Remove(context.Background(), "rnr_1") }()
+	<-w.holding
+	time.Sleep(2 * m.AnswerWithin)
+	close(w.let)
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	m.AnswerWithin = time.Second
+	if _, there := listed(t, m, "rnr_1"); there {
+		t.Fatal("the runner is still held")
+	}
+	if record := keptOf(t, m, "greet"); record.State == stateSpent {
+		t.Fatalf("the VM is given up: %+v\n%s", record, logs.String())
+	}
+}
+
 // A removal that fails in a guest that answers, with whatever status, spends the VM as a leftover process does: the
 // runner is forgotten, the VM goes once none of its runners is left, whatever Symphony keeps, and the Mac is free for
 // another repository's jobs.

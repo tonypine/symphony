@@ -311,8 +311,12 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Steps.list(job(%{playbooks: [%{kind: "cli"}]}), qa_system: on) == []
       assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "macos_app"}]}), qa_system: on) == steps
       assert Steps.list(job(%{playbooks: [%{kind: "macos_app"}, %{kind: "web"}]}), qa_system: on) == []
-      # A web or an Android pass stays one session until the file gives it a list.
-      for kind <- ["web", "android_app"], do: assert(Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: kind}]}), qa_system: on) == [])
+      # A web pass walks the same steps as a macOS one, each worded for its own tools; an Android pass stays
+      # one session until the file gives it a list.
+      web_steps = Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "web"}]}), qa_system: on)
+      assert Enum.map(web_steps, & &1.id) == Enum.map(steps, & &1.id)
+      refute Enum.find(web_steps, &(&1.id == "walk")).prompt == Enum.find(steps, &(&1.id == "walk")).prompt
+      assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "android_app"}]}), qa_system: on) == []
       own = phases.(%Phases.QaPhase{stepped: true, playbooks: %{"web" => [:own]}})
       assert Steps.list(job(%{playbooks: [%{kind: "web"}]}), qa_system: own) == [:own]
       assert Steps.list(job(%{playbooks: [%{kind: "theirs"}]}), qa_system: on) == []
@@ -2530,7 +2534,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert walk =~ "in your step's setting: on its fixture or\n  the live server, in its appearance, with its window at its size."
       assert walk =~ "When the setting names a\n  place, Symphony has put the app on it and checked that it shows: start your step there."
       assert walk =~ "may not be on the page its launch opened: go to the page your step starts\n  from. Do not quit and relaunch it to reach that setting."
-      assert walk =~ "`{{tool:ui_appearance}}` (it answers once the app has redrawn) or `{{tool:ui_resize}}`, never a relaunch"
+      assert walk =~ "`{{tool:ui_appearance}}` (it answers once the app has redrawn), never a relaunch"
       refute walk =~ "on the default fixtures, at the QA target: in its"
       refute walk =~ "After each launch you make, call `qa_resize_window`"
       refute walk =~ "When the brief's `launch` asks\n  for something else"

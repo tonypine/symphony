@@ -47,7 +47,7 @@ in the code. Then answer:
     by their QA names, as the screen rules give them (`queue-row-TP-12`, `done-row-TP-12:title`):
     the walk turn lists them with `{{tool:ui_find}}`, brings one into view with `{{tool:ui_scroll}}` and measures a
     size, a gap or an alignment between two with `{{tool:ui_measure}}`, from the frames the app reports. The
-    page shown, a selection or a focus is read from the app's `app_state`. Other positions and order
+    page shown, a selection or a focus is read from what the app reports. Other positions and order
     come from `{{tool:ui_look}}`'s frames; a picture judges how a thing looks, of the window, or of a crop
     for a close look. Every size and distance you write is in px, as the design gives it;
   - `design`: the design reference to compare with (a Screens HTML file or image named below, or
@@ -59,8 +59,8 @@ in the code. Then answer:
   - `needs` (optional): what the step needs that a pass may lack, as a list of objects, each in one
     of three shapes: `{"kind": "tool", "name": "<tool name>"}` for a QA tool the step cannot be
     walked without (one the driver's tools, listed in the facts, do not include), `{"kind": "fixture_page", "fixture": "<directory>", "page":
-    "<page>"}` for a page of a committed fixture (the directory by its path in the checkout, such
-    as `macos/Tests/Fixtures/director-app/update-paused`, or by its name, such as `update-paused`),
+    "<page>"}` for a page of a committed fixture (the directory by its path in the checkout or by
+    its name, as the facts list it),
     `{"kind": "server"}` for the live server. Name
     every such need, including one the facts below say the pass lacks.
   Never invent a fixture or a stub: use the ones the rules and facts name.

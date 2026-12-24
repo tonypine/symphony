@@ -13,17 +13,26 @@ The running app:
   Use it as it is for the screens those fixtures show. When the plan's briefs
   name `api_fixtures` for a screen you judge, `{{tool:ui_stop_app}}` it and `{{tool:ui_start_app}}` with them and the
   screen's page as `page`, at the target's `window` and in its `appearance`. Open a screen that is one
-  of the app's places (listed below) with `{{tool:ui_open}}` (`place`, and its `params`). Open each changed window, let it settle (`{{tool:ui_wait_for}}` with an element it must show,
-  never a sleep in your shell; change focus once) and `{{tool:ui_look}}` it with `target: "window"`. The
+  of the app's places (listed below) with `{{tool:ui_open}}` (`place`, and its `params`). Open each changed
+  screen, let it settle (`{{tool:ui_wait_for}}` with an element it must show, never a sleep in your shell)
+  and take a `{{tool:ui_look}}` of it with `target: "window"`.
+{{for:macos_app}}
+- Change focus once before you judge a window: it can collapse seconds after it opens. The
   status-bar menu: `{{tool:ui_menu_bar}}`, `{{tool:ui_look}}` with `target: "screen"` (it hangs from the menu bar,
   outside the window) or a `crop` of it, then `{{tool:ui_key}}` `escape`.
+{{end}}
 - Judge one appearance and one size: the target's. Only when a brief's `also` names another
   appearance, switch the app that runs to it (`{{tool:ui_appearance}}`, which answers once the app has
-  redrawn) and judge the same screens there; only when it names another size, resize to it (`{{tool:ui_resize}}`, `width` and `height`) and judge
-  them there too. Name each screenshot with its appearance (`overview-dark`).
+  redrawn) and judge the same screens there. Name each screenshot with its appearance
+  (`overview-dark`).
+{{for:macos_app web}}
+- Only when a brief's `also` names another size, resize to it (`{{tool:ui_resize}}`, `width` and `height`)
+  and judge them there too.
+{{end}}
 - An app that does not follow a switch of the appearance (`{{tool:ui_appearance}}` says so, or a part of the
   window keeps the other one) is a {{status:fail}}: quote the tool's result, name the part.
 
+{{for:macos_app web}}
 The Component Gallery (the app's own views drawn from made-up inputs):
 
 - Symphony drew every entry of the gallery from the change's app and from its base's, at the QA
@@ -43,12 +52,13 @@ The Component Gallery (the app's own views drawn from made-up inputs):
 
 For a close look at a part of the app (an icon, a gap, a border, a "2x crop" the plan asks for),
 take a `{{tool:ui_look}}` with `target: "crop"` and its region (`crop`: `x`, `y`, `width`, `height`): it is
-at full resolution. `target: "window"` is the usual picture and the evidence; `target: "screen"` is
-only for what is outside the window. There is no default. For an alignment or a spacing the design
-states, measure it from the app where it names the elements: `{{tool:ui_measure}}` gives the sizes of
+at full resolution. `target: "window"` is the usual picture and the evidence. There is no default.
+
+{{end}}
+For an alignment or a spacing the design states, measure it from the app where it names the elements: `{{tool:ui_measure}}` gives the sizes of
 elements and the gaps between them (`{{tool:ui_find}}` lists them), and `{{tool:ui_look}}`'s frames give other
 positions and sizes. They are in px, as a design's values are: compare them as they are, and
-take them from frames, never by measuring the picture file. A picture is for how a thing looks. Never write image code or call `sips`.
+take them from frames, never by measuring the picture file. A picture is for how a thing looks. Never write image code.
 
 Judge each picture side by side with the design the plan names (the ticket's or the parent's
 Screens, else `docs/design/design-system.md`): layout, spacing, alignment, truncation, contrast,

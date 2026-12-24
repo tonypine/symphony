@@ -230,6 +230,19 @@ defmodule SymphonyElixir.Infrastructure.Address do
     Application.put_env(:symphony_elixir, :host_agent, config)
   end
 
+  @doc """
+  Whether Symphony answers at its active address as someone outside would find it, asked now
+  (`SymphonyElixir.Infrastructure.Reachability.check/1`): `:ok`, or the cause it does not. `:ok` too
+  with no active address, as the hosts then reach Symphony another way.
+  """
+  @spec answers_from_outside() :: :ok | {:error, String.t()}
+  def answers_from_outside do
+    case active() do
+      %{hostname: hostname} -> Reachability.check(hostname)
+      nil -> :ok
+    end
+  end
+
   @doc "The active address's record, or nil."
   @spec active() :: map() | nil
   def active do

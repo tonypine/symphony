@@ -37,7 +37,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   three, and past a host VM's restart and boot, so a VM its machine restarts or recreates is
   recovered, and its runs ended, by `SymphonyElixir.Infrastructure.HostVm` first). Silence is
   measured from Symphony's own start at the latest: a host could not report while Symphony was
-  down. Each such run is also sent `run.stop`, which its host hears first when it comes back, so a
+  down. Nor could it while Symphony did not answer at its own public address, the one its hosts report
+  to (the house's internet was out, the tunnel was down): before a silence ends a run Symphony asks
+  for itself there (`SymphonyElixir.Infrastructure.Address.answers_from_outside/0`), and when it does
+  not answer the run goes on, its runner keeping its reports for when it can deliver them, and
+  silence counts anew from that moment. Each such run is also sent `run.stop`, which its host hears first when it comes back, so a
   runner that outlived the silence frees its ticket's sandbox before the ticket's next run starts. A stop the host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1`
   on a host silent past Placement's window) ends its run `stopped` at once, or, while a batch of the
   run's reports is being applied, as soon as it is through, never holding up its caller (the
@@ -65,7 +69,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, VmLimits}
+  alias SymphonyElixir.Infrastructure.{Address, CommandStream, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
@@ -76,6 +80,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   @silent_run_seconds 600
   # The longest reason a run.finished keeps (its `error`), with room to spare.
   @reason_max 1_900
+  # When Symphony last found it did not answer at its own address: no host could report before it.
+  @unanswered_key {__MODULE__, :unanswered_at}
 
   @typedoc "A run a host reports, as `SymphonyElixir.Infrastructure.report_host/2` reads it."
   @type reported_run :: %{required(String.t()) => String.t() | boolean()}
@@ -155,7 +161,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   @doc """
   Ends lost every run on a host silent longer than `@silent_run_seconds` at `now`, and every run
   whose reports Symphony has refused for as long (see the moduledoc). Options: `since`, the
-  earliest time silence counts from (Symphony's start by default); `command_stream`, the server
+  earliest time silence counts from (Symphony's start by default, or the last time it did not answer
+  at its own address when that is later); `answers_from_outside`, what asks it there;
+  `command_stream`, the server
   each ended run's `run.stop` is queued on (`SymphonyElixir.Infrastructure.CommandStream`).
   """
   @spec after_silence(DateTime.t(), keyword()) :: :ok
@@ -163,7 +171,13 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     case RunStore.list_run_specs() do
       specs when is_list(specs) ->
         specs = for %{host_id: host_id, run_id: run_id} <- specs, is_binary(run_id), do: {run_id, host_id}
-        end_unheard_runs(specs, Keyword.get_lazy(opts, :since, &started_at/0), now, Keyword.get(opts, :command_stream, CommandStream))
+        since = Enum.max([Keyword.get_lazy(opts, :since, &started_at/0), :persistent_term.get(@unanswered_key, DateTime.from_unix!(0))], DateTime)
+        unheard = unheard_runs(specs, since, now)
+
+        if unheard == [] or hosts_can_reach_symphony?(now, opts),
+          do: end_unheard_runs(unheard, Keyword.get(opts, :command_stream, CommandStream))
+
+        after_refusals(Map.new(specs), now)
 
       # Symphony cannot tell which runs live: the next poll checks.
       {:error, reason} ->
@@ -171,20 +185,37 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
   end
 
-  defp end_unheard_runs(specs, since, now, command_stream) do
+  # Each run on a host silent past the window, with how long it has been.
+  defp unheard_runs(specs, since, now) do
     hosts = Map.new(hosts(), &{&1.id, &1})
 
     for {run_id, host_id} <- specs,
         %{} = host <- [hosts[host_id]],
         seconds = silent_seconds(host, since, now),
-        seconds > @silent_run_seconds do
+        seconds > @silent_run_seconds,
+        do: {run_id, host, seconds}
+  end
+
+  # A silence is the hosts' only while Symphony answers where they report to.
+  defp hosts_can_reach_symphony?(now, opts) do
+    case Keyword.get(opts, :answers_from_outside, &Address.answers_from_outside/0).() do
+      :ok ->
+        true
+
+      {:error, why} ->
+        :persistent_term.put(@unanswered_key, now)
+        Logger.warning("Hosts are silent and Symphony does not answer at its own address: their runs go on, and silence counts from now reason=#{why}")
+        false
+    end
+  end
+
+  defp end_unheard_runs(unheard, command_stream) do
+    for {run_id, %{id: host_id} = host, seconds} <- unheard do
       reason = "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach."
       # A run not ended is checked again at the next poll: one stop is sent, once it ends.
       if end_lost(run_id, host_id, reason, ended_because: "host_silent") == :ended,
         do: stop_when_heard(host_id, run_id, command_stream)
     end
-
-    after_refusals(Map.new(specs), now)
   end
 
   # A run whose reports Symphony keeps refusing cannot report its end: it ends lost. A refusal of a

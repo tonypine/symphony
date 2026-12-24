@@ -14,6 +14,7 @@ defmodule SymphonyElixir.EpicReviewTest do
   alias SymphonyElixir.RemoteRuns.HostRun
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SelfHeal
+  alias SymphonyElixir.TestSupport.QaMap
   alias SymphonyElixir.TicketChecks
   alias SymphonyElixir.TicketPlan
   alias SymphonyElixir.TicketSignals
@@ -540,6 +541,21 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert report =~ "- **ok** comments: no comment on the epic to account for"
       assert report =~ "1200 tokens"
       assert report =~ "- **pass** Open Settings (evidence: https://uploads.linear.test/s1.png)"
+    end
+
+    test "an epic of a website is reviewed as a website, by its manifest at the reviewed commit" do
+      agent_result(:pass, %{summary: "Every requirement is met.", steps: [@checked_row]})
+      map = QaMap.manifest()
+      website = %{map | parts: Enum.filter(map.parts, &(&1.id in ~w(web server))), products: Enum.filter(map.products, &(&1.name in ~w(web server)))}
+      auto_review = %{"playbooks" => %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}
+
+      read = fn @workspace, @sha -> {:ok, website} end
+
+      assert :ok = run(epic(), settings: settings!(%{"auto_review" => auto_review}), read_manifest: read)
+
+      assert_received {:qa_agent_run, job, %Schema{}, _agent_opts}
+      assert "web" in Enum.map(job.playbooks, & &1.kind)
+      refute "macos_app" in Enum.map(job.playbooks, & &1.kind)
     end
 
     test "a verdict from a run given no id names the id its QA agent ran as" do

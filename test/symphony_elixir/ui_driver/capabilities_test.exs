@@ -25,6 +25,8 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
   end
 
   test "loads a capabilities file" do
+    # The first read of a schema: compiling the QA prompts in this process has done one already.
+    :persistent_term.erase({Capabilities, :resolved})
     assert {:ok, capabilities} = Capabilities.load(write(macos_capabilities()))
     assert capabilities.adapter == "macos-appium"
     assert capabilities.protocol == Protocol.version()

@@ -127,11 +127,13 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false, "paths" => "bin/**"}}})
     end
 
-    test "the macos_app playbook runs only when its build command and app bundle are configured" do
+    test "the macos_app playbook runs when the manifest has a macOS app, or with none when its build command and app bundle are configured" do
       swift = ["macos/Sources/SymphonyBar/SettingsView.swift"]
 
       refute Enum.any?(Selection.playbooks(%{playbooks: %{}}), &(&1.kind == "macos_app"))
-      assert {:skip, _reason} = decide(issue(), swift, %{playbooks: %{}})
+      assert {:run, [%{kind: "macos_app"} = from_manifest]} = decide(issue(), swift, %{playbooks: %{}})
+      refute Map.has_key?(from_manifest, :build)
+      assert {:skip, _reason} = decide(issue(), swift, %{playbooks: %{"macos_app" => %{"enabled" => false}}})
       assert [] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app"}}})
 
       config = %{
@@ -189,7 +191,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [_cli, %{kind: "api", paths: []}] = Selection.playbooks(%{playbooks: %{"api" => %{"prompt" => "### Playbook: api"}}})
     end
 
-    test "the android_app playbook runs only when the repo names its build" do
+    test "the android_app playbook runs when the manifest has an Android app, or with none when the repo names its build" do
       kotlin = ["app/src/main/java/com/example/app/LoginActivity.kt"]
       android = %{"build" => "./gradlew :app:assembleDebug"}
       config = %{playbooks: %{"android_app" => android}}
@@ -213,7 +215,8 @@ defmodule SymphonyElixir.QaAgentTest do
         assert reason =~ "reaches no part of the map"
       end
 
-      assert {:skip, reason} = decide(issue(), kotlin, %{playbooks: %{}})
+      assert {:run, [%{kind: "android_app"}]} = decide(issue(), kotlin, %{playbooks: %{}})
+      assert {:skip, reason} = decide(issue(), kotlin, %{playbooks: %{"android_app" => %{"enabled" => false}}})
       assert reason == "the change reaches android on android, and no enabled QA playbook drives it"
 
       for missing <- [Map.delete(android, "build"), Map.put(android, "build", " ")] do
@@ -221,13 +224,13 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "the web playbook runs only when the verification dev server is configured" do
+    test "the web playbook runs when the manifest has a web app, or with none when the verification dev server is configured" do
       dashboard = ["lib/symphony_elixir_web/live/dashboard_live.ex", "priv/static/dashboard.css"]
 
       refute Enum.any?(Selection.playbooks(%{playbooks: %{}}), &(&1.kind == "web"))
-      assert {:skip, _reason} = decide(issue(), dashboard, %{playbooks: %{}})
+      assert Enum.any?(Selection.playbooks(%{playbooks: %{}}, dev_server?: true), &(&1.kind == "web"))
 
-      assert {:run, [%{kind: "web", prompt: prompt}]} = decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
+      assert {:run, [%{kind: "web", prompt: prompt}]} = decide(issue(), dashboard, %{playbooks: %{}})
       assert prompt =~ "### Playbook: web"
       assert prompt =~ "`{{tool:ui_start_app}}`"
       assert prompt =~ "`{{tool:ui_logs}}`"
@@ -285,7 +288,7 @@ defmodule SymphonyElixir.QaAgentTest do
     end
 
     test "a server change reaches the clients connected to it; a catalog alone gets the machine checks; an unmapped file runs every playbook" do
-      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app"}}}
+      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app"}, "android_app" => %{"enabled" => false}}}
       connected = [manifest: QaMap.connected(), dev_server?: true]
 
       mac_pass = %{part: "mac", platform: :macos, catalogs: ["gallery"]}
@@ -299,7 +302,8 @@ defmodule SymphonyElixir.QaAgentTest do
       assert reason == "the change reaches only the catalog gallery: the machine checks prove it builds and its stories render, and no client gets a QA pass"
 
       # The map did not place these changes: every playbook runs marked so, and none says what it reaches.
-      assert {:run, [%{unplaced: true}, %{kind: "macos_app", unplaced: true}] = unplaced, why} = decide(issue(), ["Makefile"], config)
+      assert {:run, unplaced, why} = decide(issue(), ["Makefile"], config)
+      assert [%{kind: "cli", unplaced: true}, %{kind: "macos_app", unplaced: true}, %{kind: "web", unplaced: true}] = unplaced
       assert why == "the manifest's map owns no part of Makefile, so Symphony cannot say what the change reaches and every enabled playbook runs"
       assert Selection.unplaced?(unplaced)
 
@@ -748,10 +752,10 @@ defmodule SymphonyElixir.QaAgentTest do
       assert checked =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `{{tool:ui_wait_for}}`. Never sleep in your shell."
       refute checked =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert checked =~ "the page shown, the selection and the focus with `{{tool:ui_read}}` and `{{tool:ui_look}}` (`app_report: true`)"
+      assert checked =~ "the page shown, the selection and the focus with `{{tool:ui_read}}` and `{{tool:ui_look}}`"
       # A picture says what it shows, and evidence is of the window or a crop.
       assert checked =~ "`target: \"window\"`, the app as a user sees it, or `target: \"crop\"` with its region for a detail"
-      assert checked =~ "Evidence is a picture of the window or a crop."
+      assert checked =~ "Evidence is one of the two."
       assert checked =~ "sizes, gaps and alignments of elements with `{{tool:ui_measure}}`"
 
       unchecked = prompt.(%{playbooks: [macos_app]})

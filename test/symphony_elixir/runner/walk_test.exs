@@ -2236,6 +2236,34 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute Map.has_key?(finished, "qa")
     end
 
+    test "the agent opens the app it added to its workspace's manifest, and a manifest it broke is the tools' answer", context do
+      Process.register(self(), :walk_test)
+      spec = coding_spec(context)
+      path = Path.join(context.workspace, ".symphony/manifest.yml")
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          File.mkdir_p!(Path.dirname(path))
+          [web, mac] = spec["manifest"]["products"]
+          docs = %{web | "name" => "Docs", "path" => "docs"}
+          File.write!(path, Jason.encode!(%{spec["manifest"] | "products" => [web, docs, mac]}))
+          assert %{"state" => "running"} = tool_output(call.("ui_start_app", Map.put(@window, "product", "docs")))
+
+          File.write!(path, "version: 7\nstatus: mapped\n")
+          assert %{"error" => %{"code" => "invalid_params", "detail" => detail}} = tool_output(call.("ui_open", %{"route" => "/"}))
+          assert detail =~ ".symphony/manifest.yml of the workspace is not a manifest Symphony takes: "
+          File.rm!(path)
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert Walk.run(spec, coding_options(context, script)) == {:done, :handed_off}
+      refute coding_server_alive?(context)
+    end
+
     test "services the host could not start are the products' answer, and the run goes on with no fault reported", context do
       Process.register(self(), :walk_test)
 

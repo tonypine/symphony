@@ -16,8 +16,11 @@ How to drive the app:
   otherwise open the page it needs.
 - When no element matches a name, the answer gives the nearest names on the screen, and the place
   the name belongs to when it is one. Use those before you search again.
-- Another appearance or size, as the brief's `also` names, is a change to the app that runs:
-  `{{tool:ui_appearance}}` (it answers once the app has redrawn) or `{{tool:ui_resize}}`, never a relaunch.
+- Another appearance, as the brief's `also` names, is a change to the app that runs:
+  `{{tool:ui_appearance}}` (it answers once the app has redrawn), never a relaunch.
+{{for:macos_app web}}
+- Another size is one too: `{{tool:ui_resize}}`.
+{{end}}
 - Relaunch only for what a setting cannot state, and for a step with no setting, what its brief's
   `launch` names. Then quit the app with `{{tool:ui_stop_app}}` and call
   `{{tool:ui_start_app}}` with those as its `settings` and the step's page as `page` (or a ticket's page as
@@ -28,13 +31,22 @@ How to drive the app:
 - Take element names from `{{tool:ui_find}}` (the app's own report: each named element, its frame and its
   parts' frames, and the app's state) and from the brief, never from a search of the code; bring a
   named element into view with `{{tool:ui_scroll}}`. Find other elements with `{{tool:ui_find}}` (`role`, `name`,
-  `text`) and act with `{{tool:ui_click}}`. When an element answers `unsupported`: select a table or outline
-  row with `{{tool:ui_select}}`; press a key or shortcut with `{{tool:ui_key}}` (`key`, `modifiers`); click any other
-  control with `{{tool:ui_click}}`; hover or right-click with `{{tool:ui_hover}}` or `{{tool:ui_context_menu}}` (judge a cursor
-  step by `{{tool:ui_hover}}`'s `cursor` and `cursor_element`, the cursor the app reports it set, never by
-  hover tint; an `unrecorded` cursor is a finding, not a block); reach rows below the fold with
-  `{{tool:ui_scroll}}` (`to: "bottom"`). Type into fields with `{{tool:ui_type}}`, with made-up values, never real
-  credentials. Open the status-bar menu only with `{{tool:ui_menu_bar}}`, never by pressing its item.
+  `text`) and act with `{{tool:ui_click}}`, a table's or a list's row included. Press a key or shortcut with
+  `{{tool:ui_key}}` (`key`, `modifiers`), and open a context menu with `{{tool:ui_context_menu}}`. Type into fields
+  with `{{tool:ui_type}}`, with made-up values, never real credentials.
+{{for:macos_app web}}
+- Hover with `{{tool:ui_hover}}`: judge a cursor step by its `cursor` and `cursor_element`, never by hover
+  tint; an `unrecorded` cursor is a finding, not a block.
+{{end}}
+{{for:macos_app}}
+- Reach rows below the fold with `{{tool:ui_scroll}}` (`to: "bottom"`). Open the status-bar menu only with
+  `{{tool:ui_menu_bar}}`, never by pressing its item.
+{{end}}
+{{for:web}}
+- Choose in a select with `{{tool:ui_select}}`, answer a dialog the page opens with `{{tool:ui_dialog}}` (every other
+  tool is refused while it is open), reach a tab a link opened with `{{tool:ui_tabs}}`, give a file input or a
+  drop zone files with `{{tool:ui_upload}}`, and go back with `{{tool:ui_open}}` and `back: true`.
+{{end}}
 - Drag and drop with `{{tool:ui_drag}}`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
   `y`); it presses, moves and releases as a mouse does. Then read the new
   order or position in a `{{tool:ui_look}}`.
@@ -45,29 +57,42 @@ How to drive the app:
   `{{tool:ui_app_status}}`.
 - A file the app must open: write it under `{{evidence_folder}}/` or `$TMPDIR`, call `{{tool:ui_write_workspace_file}}`, and
   give the app the `path` it returns. A git checkout: `{{tool:ui_write_workspace_file}}`.
+{{for:macos_app web}}
 - What the app sent or read from its API, POSTs and GETs alike: `{{tool:ui_requests}}` after the
   action, with `method` or `path` to narrow it.
+{{end}}
+{{for:macos_app}}
 - A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of
   another app, is a QA harness fault: answer {{status:blocked}}, quoting the tool's result.
 - When `{{tool:ui_look}}`, `{{tool:ui_scroll}}` or `{{tool:ui_key}}` times out, or `{{tool:ui_app_status}}` says the app hung, call
   `{{tool:ui_sample}}` at once (`seconds: 5`) and quote its stack.
+{{end}}
 
 How to judge:
 
-- Settle before you judge: call `{{tool:ui_wait_for}}` with an element the window must show after it opens,
-  change focus once (raise another window, then this one), call it again, then read `{{tool:ui_look}}`. A
-  window can open at the right size and collapse seconds later.
+- Settle before you judge: call `{{tool:ui_wait_for}}` with an element the page must show after it opens,
+  then read `{{tool:ui_look}}`.
+{{for:macos_app}}
+- A window can open at the right size and collapse seconds later: change focus once (raise another
+  window, then this one) and wait again before you read it.
+{{end}}
 - Where the app reports a value exactly, read it from the app: a size, a gap or an alignment between
-  named elements with `{{tool:ui_measure}}` (their `handles`), the page shown, the selection and the focus
-  from the app's report (`{{tool:ui_look}}` with `app_report: true`), other positions and order from
-  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks. For a close
-  look (a "2x crop"), or an alignment or a gap of something the app does not name, take a `{{tool:ui_look}}`
-  with `target: "crop"` and the region: it is at full resolution. Never write image code or call
-  `sips`.
+  named elements with `{{tool:ui_measure}}` (their `handles`), other positions and order from
+  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks. Never write
+  image code.
+{{for:macos_app}}
+- The page shown, the selection and the focus are in the app's report: `{{tool:ui_look}}` with
+  `app_report: true`.
+{{end}}
+{{for:macos_app web}}
 - A picture says what it shows; there is no default. `target: "window"` is the app as a user sees
-  it, with its open sheets and menus, and is the one for evidence; `target: "crop"` with `crop`
-  (`x`, `y`, `width`, `height`) is one region, for a detail; `target: "screen"` is only for what is
-  outside the window (the menu bar, another app).
+  it, with its open sheets, dialogs and menus, and is the one for evidence; `target: "crop"` with
+  `crop` (`x`, `y`, `width`, `height`) is one region at full resolution, for a close look (a "2x
+  crop"), or an alignment or a gap of something the app does not name.
+{{end}}
+{{for:macos_app}}
+- `target: "screen"` is only for what is outside the window (the menu bar, another app).
+{{end}}
 - Every size, frame and distance is in px, as a design's values are: compare them as they are. Take
   coordinates from frames, never by measuring the picture file.
 - Judge from the tree, not the window frame alone: the controls the step describes are there, with
@@ -76,16 +101,22 @@ How to judge:
 - One `{{tool:ui_look}}` per judgment, named as the brief's `screenshots` say. After an action that
   changes what is on screen, ask for the view it left with `look: "window"` on the action itself (or
   `look: "crop"` and the region) rather than a separate `{{tool:ui_look}}`.
-- Taking a picture records it: each `{{tool:ui_look}}` or `{{tool:ui_catalog_draw}}` picture is on the ticket's
+- Taking a picture records it: each picture a tool takes is on the ticket's
   history the moment it is taken, under this step, and the tool's `recorded` names its event and
   artifact. Never record it again with `{{tool:ticket_record}}`: name its path in your answer's `evidence`.
 - On each page the step visits, once it settled, call `{{tool:ui_app_status}}`: it says whether the app still
   runs, answers within 10 seconds and left no crash report. A layout loop or a crash in a large
-  window shows only there. When it says the app hung, call `{{tool:ui_sample}}` at once (`seconds: 5`) and
-  quote its stack. When the app exited, read `{{tool:ui_logs}}`, then call `{{tool:ui_app_status}}` again: macOS
-  writes the crash report a few seconds after the crash.
+  window shows only there.
+{{for:macos_app}}
+- When the app exited, call `{{tool:ui_app_status}}` again: macOS writes the crash report a few seconds
+  after the crash.
+{{end}}
+{{for:web}}
+- Before you answer, read `{{tool:ui_logs}}`: a console error the step's page raised is a finding, quoted
+  with the page it came from; a warning goes in `details`.
+{{end}}
 - The app hanging, crashing or exiting is a {{status:fail}} naming the page and the window size: quote its
-  last output (`{{tool:ui_stop_app}}` returns it) and `{{tool:ui_app_status}}`'s problems.
+  last output (the log `{{tool:ui_app_status}}` names) and the problems it lists.
 
 Do not edit files in the worktree, do not run the test suite, and do not call `{{tool:qa_verdict}}`: the
 review gives the verdict from your answer.
@@ -100,8 +131,7 @@ Answer with:
 - `expected`: what the brief said must be true.
 - `actual`: what you saw.
 - `details`: the actions you took, the environment, and the tool output that bears on it.
-- `evidence`: the screenshot paths under `{{evidence_folder}}/` (with any `{{tool:ui_look}}` picture and `{{tool:ui_sample}}`
-  report).
+- `evidence`: the paths under `{{evidence_folder}}/` of the pictures you took and of any report a tool saved.
 - `measures` (only when you measured something, such as a size from `{{tool:ui_measure}}`): one object per
   measured value, `{"name": what you measured, "value": the number, "unit": `px` for a length,
   "expected": the number the brief expects, when it gives one}`.
@@ -110,8 +140,9 @@ When you walk several steps in one session:
 
 - Reach the place once, as the briefs say, then judge each step in turn, in the order given. Do
   not relaunch the app or change its state between them unless a brief says to.
-- Judge each step on its own: its own screenshots, named as its brief says, and its own `evidence`
-  events, each caption naming that step's number. One step's failure is that step's {{status:fail}}; the
+- Judge each step on its own, with its own `evidence` events, each caption naming that step's number. A
+  screenshot already taken in this session serves every step it shows: take another only for what
+  none shows yet, and never open a screen or a component again to look at what you already have. One step's failure is that step's {{status:fail}}; the
   others keep their own status.
 - Answer with `results` in place of the fields above: one object per step, each with `step` (its
   number) and that step's `status`, `expected`, `actual`, `details`, `evidence` and `measures`. A step that

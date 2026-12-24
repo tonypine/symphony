@@ -2025,12 +2025,15 @@ a project's own server QA needs is described there. A `macos_app` pass counts as
 when the manifest's macOS product needs another product (`app.needs`). A playbook that still sets
 `dev_server` or `live` is refused (see [Renamed keys are migrated](#renamed-keys-are-migrated)).
 
-`verification.dev_server` starts the server for each agent run on Symphony's host (see
-[`verification`](#verification)) and, with `verification.enabled: true` and
-`verification.dev_server.start_cmd`, turns on the `web` playbook, whose pass runs on a host.
-Without what it needs the `web` playbook is off, and the `QA selection` log line says which one is
-missing: `` needs `verification.dev_server` `` without a start command, `` needs `verification.enabled` ``
-with verification off.
+The repository's `.symphony/manifest.yml` says which app playbooks it has: `macos_app`, `android_app`
+and `web`, each on when a part with an `app` (not a catalog) runs on that platform. Nothing in
+`symphony.yml` turns one on for a repository whose manifest has no such app: a website never gets a
+Mac app's instructions, and the `QA selection` log line says "the repository's manifest has no app on
+macos". `enabled: false` still turns one off. Only a repository with no manifest is read from the
+settings: `macos_app` needs `build` and `app`, `android_app` needs `build`, and `web` needs
+`verification.enabled: true` and `verification.dev_server.start_cmd`; the log line names the one
+missing. `verification.dev_server` also starts the server for each agent run on Symphony's host (see
+[`verification`](#verification)).
 
 The QA agent never stands in for the system under test: a stand-in it serves replaces only an
 outside service (a paid AI service, real credentials, a third-party API). When the project's own
@@ -2120,10 +2123,19 @@ sets both. See
 
 #### Web app QA
 
-The built-in `web` playbook tests a web app in a headless browser on a host. It is on when `verification.enabled` is true, `verification.dev_server.start_cmd` is set
-(see [`verification`](#verification)), and triggers on `lib/*_web/**`, `lib/*_web.ex`,
-`priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`, `.scss`, `.jsx`, `.tsx`, `.vue` and
-`.svelte` files (override with `paths`, or force it with a `qa:web` label).
+The built-in `web` playbook tests a web app in a headless browser on a host. It is on when the
+repository's manifest has a part with an `app` on `web`, and runs when the change reaches that part
+(force it with a `qa:web` label).
+
+A picture of a page, an element or a component is taken at twice the page's pixels, as on a Retina
+display, and its file says so (144 pixels an inch): a 1440x900 window's picture shows at 1440x900,
+sharp. No setting and no call chooses it.
+
+A `catalog` of kind `storybook` or `url` is a part with its own `app`. The runner starts it by itself
+when `ui_catalog_list`, `ui_catalog_draw` or `ui_open` with a component asks for it: the site does not
+have to run. `ui_catalog_list` answers the Storybook's components and states from its own index,
+`ui_catalog_draw` takes a list of `entries` and answers each one's picture or its error, and an
+address with `{appearance}` in its `url_template` is asked for it.
 
 A `web` pass runs on a host, never on the Mac. When the repository's `.symphony/manifest.yml`
 declares the product's `app` (how to build, start and check it), QA goes to a host
@@ -2597,7 +2609,7 @@ port range.
 
 `enabled: true` starts `dev_server` on the Symphony host before the
 first turn of every agent run on the Mac (Code Review, landing, the epic review's agent) on a port
-from `port_allocation.range`, and turns on the QA `web` playbook. A run on a host starts none: the
+from `port_allocation.range`. A run on a host starts none: the
 manifest's products' app environments stand in for it. With `enabled: false` no agent run starts a
 dev server or takes a port.
 
@@ -4173,18 +4185,20 @@ The mechanical rules are the pass's as before: each turn's timeout (`auto_review
 `execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 
-The default `macos_app` list, used when
-`stepped` is on and the file doesn't set `phases.qa.playbooks.macos_app` (its prompts are
+`macos_app` and `web` walk the default list below when
+`stepped` is on and the file doesn't set `phases.qa.playbooks.<kind>` (its prompts are
 `priv/qa_steps/app/*.md`, each with only the playbook rules its step needs; the plan alone reads the
-playbook's screen rules). `web` and `android_app` have no default list yet: no real pass of either has
-been walked in steps, so theirs stays one agent session, which opens the app's places with the same
-`ui_open` and `ui_places`. The list below works for them as it is: give it under
-`phases.qa.playbooks.web.steps` (or `android_app`) to walk their passes in steps. Once a real pass of each
-is proved, the kind joins `@stepped_by_default` (`SymphonyElixir.Config.Schema.Phases`), and the Mac app's
+playbook's screen rules). Each playbook's prompts are its platform's: what one platform alone needs
+stands in the file between `{{for:<playbook>}}` and `{{end}}`, and a prompt that names a tool the
+platform's adapter does not offer does not compile. `android_app` has no default list yet: no real
+pass of it has been walked in steps, so it stays one agent session, which opens the app's places with
+the same `ui_open` and `ui_places`. The list works for it as it is: give it under
+`phases.qa.playbooks.android_app.steps` to walk its passes in steps. Once a real pass is proved, the
+kind joins `@stepped_by_default` (`SymphonyElixir.Config.Schema.Phases`), and the Mac app's
 `PhaseDefaults.steppedByDefault` with it. An app with no catalog of components skips the Gallery step. Each step
 that names a place is put there by code before its session, on every platform alike. The design check
 judges the QA target's appearance, and light and dark for `web` and `android_app`, as their playbooks ask. Those prompts and
-the built-in `macos_app` playbook are built when Symphony compiles: their step statuses and the QA
+the built-in playbooks that drive an app are built when Symphony compiles: their step statuses and the QA
 tools they list come from one definition each, and a prompt that names a QA tool the driver does not
 serve, a status outside the list or a window size by hand does not compile. The window size a session
 is told comes from the QA target or its step's setting:

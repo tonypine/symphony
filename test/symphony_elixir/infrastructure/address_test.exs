@@ -185,6 +185,20 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert %{step: nil} = by_hostname(@dns)
   end
 
+  test "whether Symphony answers at its address is asked from outside; with no address, its hosts reach it another way", ctx do
+    assert Address.answers_from_outside() == :ok
+
+    assert switch(tailscale(ctx), ctx.deps) == :ok
+    before = Application.get_env(:symphony_elixir, :address, [])
+    on_exit(fn -> Application.put_env(:symphony_elixir, :address, before) end)
+    asked = self()
+    resolve = fn name -> send(asked, {:asked, name}) && [] end
+    Application.put_env(:symphony_elixir, :address, reachability: [resolve: resolve])
+
+    assert Address.answers_from_outside() == {:error, "No DNS record yet"}
+    assert_received {:asked, @dns}
+  end
+
   test "then Cloudflare: the tunnel, its ingress, one CNAME and the connector come up; once reachable the consumers move and Funnel goes off", ctx do
     Agent.update(ctx.consumers, &%{&1 | linear: {:ok, ["wh1"]}})
     :ok = switch(tailscale(ctx), ctx.deps)

@@ -268,6 +268,25 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     end)
   end
 
+  test "a silence while Symphony did not answer at its own address ends no run, and counts anew from then", %{host_id: host_id} do
+    on_exit(fn -> :persistent_term.erase({RunnerLoss, :unanswered_at}) end)
+    run!("run-1", host_id)
+    now = DateTime.utc_now()
+    silent_since!(host_id, DateTime.add(now, -11, :minute))
+    check = fn at, answer -> RunnerLoss.after_silence(at, since: DateTime.add(now, -1, :hour), answers_from_outside: fn -> answer end) end
+
+    # The house's internet is out: no host can report, whatever it runs.
+    log = capture_log(fn -> assert check.(now, {:error, "Timed out"}) == :ok end)
+    assert log =~ "Symphony does not answer at its own address: their runs go on"
+    assert finished("run-1") == []
+
+    # It is back: the host has its ten minutes again, and ends its runs only when it says nothing in them.
+    assert check.(DateTime.add(now, 9, :minute), :ok) == :ok
+    assert finished("run-1") == []
+    capture_log(fn -> assert check.(DateTime.add(now, 11, :minute), :ok) == :ok end)
+    assert [%{payload: %{outcome: "lost", ended_because: "host_silent"}}] = finished("run-1")
+  end
+
   test "a silence check with no task supervisor up (Symphony stopping) is skipped and logged" do
     assert :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, SymphonyElixir.TaskSupervisor)
     on_exit(fn -> Supervisor.restart_child(SymphonyElixir.Supervisor, SymphonyElixir.TaskSupervisor) end)

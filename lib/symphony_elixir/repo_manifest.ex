@@ -125,18 +125,87 @@ defmodule SymphonyElixir.RepoManifest do
   def manifest_path, do: @manifest_path
 
   @doc """
-  The manifest of `commit` in the clone at `clone_path`. A v5 one is upgraded with the end-to-end tests
-  the same commit declares (`macos/Tests/window-tests.json`), read only for a v5 manifest.
+  The manifest of `commit` (a commit, or a tree git wrote) in the clone at `clone_path`. A v5 one is
+  upgraded with the end-to-end tests the same commit declares (`macos/Tests/window-tests.json`), read
+  only for a v5 manifest.
   """
   @spec read(Path.t(), String.t()) ::
           {:ok, t} | {:error, :no_manifest | {:invalid, [String.t()]} | {:git, String.t()}}
   def read(clone_path, commit) do
-    with {:ok, _sha} <- git(clone_path, ["rev-parse", "--verify", "--quiet", "#{commit}^{commit}"]),
+    with {:ok, _sha} <- git(clone_path, ["rev-parse", "--verify", "--quiet", "#{commit}^{tree}"]),
          :ok <- presence(clone_path, commit, @manifest_path),
          {:ok, yaml} <- git(clone_path, ["show", "#{commit}:#{@manifest_path}"]),
          {:ok, document} <- decode(yaml) do
       load(document, fn -> read_v5_e2e_tests(clone_path, commit) end)
     end
+  end
+
+  # What a manifest says of the software itself: the branch's to say. The rest is what the branch is
+  # held to (its checks, its secrets, how it deploys).
+  @software_sections ~w(parts connections shared services)
+
+  @doc """
+  The manifest a run on a branch goes by: what the software is made of and how it starts (`parts` with
+  their `app`, `ui` and `catalog`, `connections`, `shared` and `services`) as `branch`, the manifest
+  of the tree the run works on, says it, and everything the branch is held to (the toolchain and its
+  checks, the scenarios, `ci`, `deploy`) as `rules`, its base's, says it. So an app the branch adds or
+  changes is the one that starts, and no branch turns its own checks off. Two things of the
+  branch's are taken only as far as the base goes: an app's `secrets`, those the base's manifest
+  lists somewhere, and a service whose image is on a registry other than Docker Hub, one the base
+  declares. A scenario of the base's covers the parts the branch says it does when a part it covered
+  is gone from the branch, and goes with the last of them.
+  """
+  @spec with_software_of(t, t) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
+  def with_software_of(%__MODULE__{raw: rules}, %__MODULE__{raw: branch}) do
+    part_ids = MapSet.new(branch["parts"] || [], & &1["id"])
+
+    rules
+    |> Map.drop(@software_sections)
+    |> Map.merge(Map.take(branch, @software_sections ++ ["upgraded_from"]))
+    |> update_list("parts", &allowed_secrets(&1, secret_names(rules)))
+    |> update_list("services", &Enum.filter(&1, fn service -> allowed_service?(service, rules) end))
+    |> update_list("scenarios", &covering_parts(&1, branch["scenarios"] || [], part_ids))
+    |> update_list("ci", &ci_of_parts(&1, part_ids))
+    |> from_document()
+  end
+
+  defp update_list(document, key, update), do: if(is_list(document[key]), do: Map.update!(document, key, update), else: document)
+
+  defp allowed_secrets(parts, allowed) do
+    Enum.map(parts, fn
+      %{"app" => %{"secrets" => names} = app} = part -> %{part | "app" => %{app | "secrets" => Enum.filter(names, &(&1 in allowed))}}
+      part -> part
+    end)
+  end
+
+  defp allowed_service?(%{"name" => name}, rules),
+    do: not other_registry?(name) or Enum.any?(rules["services"] || [], &(&1["name"] == name))
+
+  # An image's first segment names its registry when it looks like a host: ghcr.io/acme/queue.
+  defp other_registry?(image) do
+    case String.split(image, "/", parts: 2) do
+      [registry, _path] -> registry == "localhost" or String.contains?(registry, [".", ":"])
+      [_docker_hub] -> false
+    end
+  end
+
+  defp covering_parts(scenarios, branch_scenarios, part_ids) do
+    for scenario <- scenarios, covers = covers(scenario, branch_scenarios, part_ids), covers != [] do
+      %{scenario | "covers" => covers}
+    end
+  end
+
+  defp covers(%{"id" => id, "covers" => covers}, branch_scenarios, part_ids) do
+    held = Enum.filter(covers, fn covered -> covered |> String.split(">") |> Enum.all?(&MapSet.member?(part_ids, &1)) end)
+    said = Enum.find_value(branch_scenarios, [], &(&1["id"] == id && &1["covers"]))
+    if held != covers and said != [], do: said, else: held
+  end
+
+  defp ci_of_parts(entries, part_ids) do
+    Enum.map(entries, fn
+      %{"parts" => parts} = entry -> %{entry | "parts" => Enum.filter(parts, &MapSet.member?(part_ids, &1))}
+      entry -> entry
+    end)
   end
 
   @doc """

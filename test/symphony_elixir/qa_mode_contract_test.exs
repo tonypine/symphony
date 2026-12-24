@@ -2,7 +2,7 @@ defmodule SymphonyElixir.QaModeContractTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{QaModeContract, WorkflowPreview}
+  alias SymphonyElixir.{QaModeContract, RepoManifest, WorkflowPreview}
 
   @heading "QA mode, what the runner gives the app:"
   @macos_app %{"build" => "make app", "app" => "build/App.app"}
@@ -81,6 +81,15 @@ defmodule SymphonyElixir.QaModeContractTest do
 
     assert build.(settings: settings) =~ @heading
     refute build.(settings: settings, prompt_mode: :pr, pr_context: @pr) =~ @heading
+
+    # A repository whose manifest has no macOS app gets none, though this host's settings name one for another.
+    {:ok, website} =
+      RepoManifest.parse(
+        ~s(version: 7\nstatus: mapped\nfacts_hash: "0000000000000000"\ntoolchain: {host: linux}\nparts: [{id: site, kind: client, platforms: [web], paths: [src], delivery: deploy, source: package.json}]\n)
+      )
+
+    refute build.(settings: settings, repo_key: "site", read_manifest: fn "site" -> website end) =~ @heading
+    assert build.(settings: settings, repo_key: "app", read_manifest: fn "app" -> :unreadable end) =~ @heading
     refute build.(settings: %{execution: %{harness: "claude"}}) =~ @heading
     refute build.(agent_kind: "claude", repo_key: "missing-repo") =~ @heading
   end

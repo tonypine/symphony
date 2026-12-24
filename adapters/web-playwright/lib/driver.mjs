@@ -18,11 +18,13 @@
 // once selected. A dialog the page opens (alert, confirm, prompt) stays open until `dialog` answers
 // it, as it would for a person: the action that opened it answers at once, and every other call on
 // the page is refused, naming the dialog, until it is answered.
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
 import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
+import { withDensity } from "./picture_density.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
 
@@ -51,6 +53,12 @@ const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
+// The height a catalog entry is laid out in when it is drawn with no window; its picture is as tall
+// as what it draws.
+const DRAWN_ENTRY_HEIGHT = 900;
+// A picture's pixels to a CSS px each way, a Retina screen's: small text and hairlines stay sharp to who
+// judges them. Every size and frame stays in CSS px.
+const PIXEL_DENSITY = 2;
 
 // A URL's path, without its query.
 export function pathOf(url) {
@@ -80,7 +88,7 @@ function cutTo(viewport, region) {
   return { x, y, width, height };
 }
 
-export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, log = () => {} }) {
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, fetchPage = fetch, log = () => {} }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
   let stops = 0;
@@ -91,9 +99,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let generation = 0;
   let crashed = false;
   // The window's size and what the page is told of the system's appearance, which every tab and a
-  // relaunch keep, as a browser's window does; a start begins afresh. With no size named
-  // (viewport null) the page has the size of the browser's own window, which Playwright then leaves
-  // alone.
+  // relaunch keep, as a browser's window does; a start begins afresh. A start that names no size
+  // takes the browser's own window's (browserWindowSize), never Playwright's default.
   let viewport = null;
   let media = {};
   // The last action: when it ended, and how many tabs there were before it.
@@ -159,7 +166,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   // The page as it shows, without its caret; null when it does not draw in time (a busy page).
-  const pagePicture = () => Promise.race([page.screenshot({ timeout: SHOWN_WITHIN_MS }).catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
+  const pagePicture = () => Promise.race([page.screenshot({ timeout: SHOWN_WITHIN_MS, scale: "css" }).catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
 
   // The browser's tabs, once one the last action opened has had its time to show.
   async function openTabs() {
@@ -170,7 +177,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function makeCurrent(tab) {
     page = tab;
     generation += 1;
-    if (viewport) await tab.setViewportSize(viewport);
+    await tab.setViewportSize(viewport);
     await tab.emulateMedia(media);
   }
 
@@ -183,12 +190,25 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
+  // The size a page has in the browser's own window, read from a page Playwright leaves alone. It is
+  // then named like any other size: Playwright sets a density only on a page whose size it is given.
+  async function browserWindowSize() {
+    const unsized = await browser.newContext({ viewport: null });
+    try {
+      const blank = await unsized.newPage();
+      return await blank.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    } finally {
+      await unsized.close().catch(() => {});
+    }
+  }
+
   // A new context and page on the target: the test id attribute is set first, so no page ever
   // opens reading another.
   async function openApp() {
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
-    context = await browser.newContext({ baseURL: target.base_url, viewport, ...media });
+    viewport ??= await browserWindowSize();
+    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, ...media });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
     requests = [];
@@ -245,10 +265,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
-  async function go(location) {
+  async function go(location, tab = page) {
     let response;
     try {
-      response = await page.goto(location);
+      response = await tab.goto(location);
     } catch (error) {
       throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
     }
@@ -336,11 +356,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   }
 
-  async function picture(prefix, options) {
+  async function picture(prefix, options, tab = running()) {
     await mkdir(evidenceDirectory, { recursive: true });
     pictures += 1;
     const name = `${prefix}-${process.pid}-${pictures}.png`;
-    await running().screenshot({ path: join(evidenceDirectory, name), timeout: ACTION_TIMEOUT_MS, ...options });
+    const png = await tab.screenshot({ timeout: ACTION_TIMEOUT_MS, ...options });
+    await writeFile(join(evidenceDirectory, name), withDensity(png, PIXEL_DENSITY));
     return name;
   }
 
@@ -355,6 +376,56 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     } catch (error) {
       // A browser that had already gone is closed.
       if (closing.isConnected()) throw new AdapterError("adapter_fault", `the browser did not close: ${error?.message ?? error}`);
+    }
+  }
+
+  // A catalog entry in the window, at the size and in the appearance its call names.
+  async function openEntry({ window: size, ...entry }) {
+    const { catalog, base_url: baseUrl } = target;
+    const address = entryAddress(catalog, entry);
+    await known(catalog, baseUrl, fetchPage, entry);
+    if (size) {
+      await page.setViewportSize(size);
+      viewport = size;
+    }
+    if (entry.appearance) {
+      media = { ...media, colorScheme: entry.appearance };
+      await page.emulateMedia(media);
+    }
+    await go(address);
+    await storyDrawn(page, catalog, entry);
+  }
+
+  // Each entry drawn on a page of its own browser window, never one of the app's tabs: its picture,
+  // or why it was not drawn. What Symphony gave up on is not drawn further.
+  async function drawEntries(entries, width, signal) {
+    const { catalog, base_url: baseUrl } = target;
+    const listed = catalog?.kind === "storybook" ? await listEntries(catalog, baseUrl, fetchPage) : null;
+    const drawing = await browser.newContext({ baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY });
+    drawing.setDefaultTimeout(ACTION_TIMEOUT_MS);
+    try {
+      const tab = await drawing.newPage();
+      const drawn = [];
+      for (const entry of entries) {
+        if (signal?.aborted) throw new AdapterError("timeout", `Symphony gave up on the drawing after ${drawn.length} of ${entries.length} entries`);
+        drawn.push(await drawEntry(tab, catalog, listed, entry));
+      }
+      return drawn;
+    } finally {
+      await drawing.close().catch(() => {});
+    }
+  }
+
+  async function drawEntry(tab, catalog, listed, entry) {
+    try {
+      const address = entryAddress(catalog, entry);
+      if (listed) requireKnown(listed, entry);
+      await tab.emulateMedia({ ...media, colorScheme: entry.appearance });
+      await go(address, tab);
+      await storyDrawn(tab, catalog, entry);
+      return { pictures: [await picture("catalog", { fullPage: true }, tab)] };
+    } catch (error) {
+      return { error: { code: error?.code === "not_found" ? "not_found" : "adapter_fault", detail: String(error?.detail ?? error?.message ?? error) } };
     }
   }
 
@@ -428,8 +499,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return openApp();
     },
 
-    async open({ location, back }) {
+    async open({ location, back, component, ...entry }) {
       const live = running();
+      if (component !== undefined) {
+        await openEntry({ component, ...entry });
+        return {};
+      }
       if (back) {
         const before = live.url();
         const response = await live.goBack().catch((error) => {
@@ -550,8 +625,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async look({ target: pictured, within, depth, crop }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-      const shown = viewport ?? (await answered(page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))));
-      const frame = pictured === "crop" ? cutTo(shown, crop) : { x: 0, y: 0, ...shown };
+      const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
       const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
       const inPictures = (length) => Math.max(1, Math.round(length * density));
@@ -672,6 +746,16 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       requests = requests.filter((request) => !matches(request));
       const dropped = Math.max(selected.length - MAX_REQUESTS, 0);
       return { requests: selected.slice(dropped), dropped, root: 1 };
+    },
+
+    async catalog_list() {
+      running();
+      return { entries: await listEntries(target.catalog, target.base_url, fetchPage) };
+    },
+
+    async catalog_draw({ width, entries }, { signal } = {}) {
+      running();
+      return { drawn: await drawEntries(entries, width, signal) };
     },
 
     async logs() {

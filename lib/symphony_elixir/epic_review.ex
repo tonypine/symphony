@@ -88,6 +88,7 @@ defmodule SymphonyElixir.EpicReview do
     ErrorSentence,
     Handoff,
     QaVerification,
+    RepoManifest,
     SelfHeal,
     SubIssueWait,
     TicketChecks,
@@ -324,7 +325,7 @@ defmodule SymphonyElixir.EpicReview do
   end
 
   defp run_qa_agent(issue, workspace, context, settings, opts, checks, started_at) do
-    playbooks = playbooks(issue, settings)
+    playbooks = playbooks(issue, settings, manifest_at(workspace, context.sha, opts))
     job = agent_job(issue, workspace, context, settings, opts, playbooks)
     runtime = fn -> System.monotonic_time(:second) - started_at end
 
@@ -1112,8 +1113,15 @@ defmodule SymphonyElixir.EpicReview do
     end
   end
 
-  defp playbooks(issue, settings) do
-    playbooks = Selection.playbooks(settings.auto_review, Verification.selection_opts(settings))
+  defp manifest_at(workspace, sha, opts) do
+    case Keyword.get(opts, :read_manifest, &RepoManifest.read/2).(workspace, sha) do
+      {:ok, manifest} -> manifest
+      {:error, _none} -> nil
+    end
+  end
+
+  defp playbooks(issue, settings, manifest) do
+    playbooks = Selection.playbooks(settings.auto_review, [manifest: manifest] ++ Verification.selection_opts(settings))
     labels = labels(issue)
 
     case Enum.filter(playbooks, &((@label_prefix <> &1.kind) in labels)) do
