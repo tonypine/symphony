@@ -4596,8 +4596,8 @@ The repository's manifest (`.symphony/manifest.yml`) names the checks: the tool 
 changed file, in fix mode (an entry's `fix`, else its `check`), each from its `dir`, all within 5
 minutes. `{files}` is bound to the changed files in the entry's scope, `{sources}` to those that are
 no runner's test files; an entry whose command takes them never runs with none under its `dir`. Symphony keeps only the readers of each tool's output, picked by the
-entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `prettier`, `tsc`, else
-plain `file:line: message` lines), and adds the arguments its reader needs (`--reporter=json`,
+entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `dialyzer`, `prettier`,
+`tsc`, else plain `file:line: message` lines), and adds the arguments its reader needs (`--reporter=json`,
 `-f json`, `--format oneline`, `--pretty false`) after the command.
 
 It returns `formatted`, the files a fix rewrote (the changed files whose contents differ afterwards,

@@ -37,14 +37,14 @@ defmodule SymphonyElixir.StaticChecks do
   alias SymphonyElixir.{ProjectFiles, TestRunner, Workspace}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest.Toolchain
-  alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, EslintJson, MixCompile, MixFormat}
+  alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, Dialyzer, EslintJson, MixCompile, MixFormat}
   alias SymphonyElixir.StaticChecks.{OutputAdapter, PlainLines, Prettier, Tsc}
 
   @timeout_ms 300_000
   @fallback_lines 30
   @git_timeout_ms 30_000
   @boxes [:format, :lint, :types, :generated]
-  @adapters [BiomeJson, EslintJson, Credo, MixFormat, MixCompile, Prettier, Tsc, PlainLines]
+  @adapters [BiomeJson, EslintJson, Credo, MixFormat, MixCompile, Dialyzer, Prettier, Tsc, PlainLines]
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
 
   @typedoc "A box of the toolchain whose entries are static checks."

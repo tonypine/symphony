@@ -367,7 +367,7 @@
         },
         "tool": {
           "type": "string",
-          "description": "The tool's name as Symphony knows it, so it can read the output: biome, eslint, prettier, ruff, mypy, ty, tsc, credo, mix-format, mix-compile, swift, swiftlint, ktlint, android-lint, gradle, golangci-lint, clippy, rustfmt. Write the command as the repository runs it; Symphony adds the flags its reader needs. Any other tool: other."
+          "description": "The tool's name as Symphony knows it, so it can read the output: biome, eslint, prettier, ruff, mypy, ty, tsc, credo, mix-format, mix-compile, dialyzer, swift, swiftlint, ktlint, android-lint, gradle, golangci-lint, clippy, rustfmt. Write the command as the repository runs it; Symphony adds the flags its reader needs. Any other tool: other."
         },
         "env": {
           "type": "object",
