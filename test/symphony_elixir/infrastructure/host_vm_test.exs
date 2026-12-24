@@ -849,13 +849,17 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                  # The yes, behind `allow_making`.
                  {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id} = minted} <- Infrastructure.mint_enrolment_token(host.id, [{:valid_seconds, @token_seconds} | opts]),"},
                  # Every command for a VM, which it names: restart, stop and start keep the disk,
-                 # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
+                 # reconfigure only grows it; recreate erases nothing before the yes to its step_id. delete erases the
+                 # VM for good: a person's alone, confirmed by the digest of what they were shown (`HostVm.delete/5`),
+                 # and refused while the VM holds a site or its data.
                  {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
                  {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
                  # job_vm.keep: a Mac deletes a job VM no repository's jobs need. A job VM holds one repository's GitHub
                  # jobs and nothing a person put there; what is kept between jobs is its cache disk, on the Mac, which
                  # stays. It is never a host VM: the Mac's agent deletes only VMs it made as job VMs (`jobvm`).
                  {"github_runners.ex", "{:ok, _id} = CommandStream.send(mac_id, %{type: \"job_vm.keep\", host_id: mac_id, repositories: repositories})"},
+                 # job_vm.delete: the same VM, once a person asks and no job is in it, by the time it was made at.
+                 {"macos_vms.ex", "do: {:ok, _id} = CommandStream.send(machine_id, %{type: \"job_vm.delete\", host_id: machine_id, name: name, repository: repository, made_at: vm[\"made_at\"]})"},
                  # github_runner.start and github_runner.stop: a runner beside what the VM holds; on a Mac, a runner in
                  # the repository's job VM, which the Mac makes for it and deletes as above. A stop that says untrusted
                  # (the runner ran a fork's code) has the Mac delete that job VM once its runners are gone, whatever

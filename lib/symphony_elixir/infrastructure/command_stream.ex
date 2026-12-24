@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   A command is a map with a `type` (`run.start`, `run.stop`, `run.remove`, `run.steer`, `answer` or `question.ended`), the
   `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart`, `vm.recreate`, `vm.stop` or
-  `vm.start` with the `host_id` and `name` of the host VM it is for and the `reason`, or `vm.reconfigure` with that VM's
+  `vm.start` or `vm.delete` with the `host_id` and `name` of the host VM it is for and the `reason`, or `vm.reconfigure` with that VM's
   new `cpu_cores`, `memory_gb` and `disk_gb`, each as `named_vm.*` for any VM but the machine's first
   (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
   agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
@@ -18,7 +18,9 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   (`SymphonyElixir.Infrastructure.VmSession`), or
   `environments.changed`, what its manifest holds changed, or `host.read_projects` and `host.read_passwords`,
   a reading of it (`SymphonyElixir.Infrastructure.HostReading`), or `data.copy`, its side of a copy of a site's data to
-  another host (`SymphonyElixir.Infrastructure.DataCopy`). `send/3` gives it an id, keeps it, and hands it
+  another host (`SymphonyElixir.Infrastructure.DataCopy`), or, to a Mac, `job_vm.keep` with the `repositories` whose job VM
+  stays while idle (`SymphonyElixir.GitHubRunners`) and `job_vm.delete` with the `repository`, `name` and `made_at` of the
+  job VM a person deletes (`SymphonyElixir.Infrastructure.MacosVms`). `send/3` gives it an id, keeps it, and hands it
   to the host's stream at once when one is connected. `connect/3` makes the calling process the
   host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
   agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
@@ -39,9 +41,9 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   import Kernel, except: [send: 2]
 
   @run_types ~w(run.start run.stop run.remove run.steer answer question.ended)
-  @vm_types for prefix <- ~w(vm named_vm), step <- ~w(create restart recreate reconfigure stop start), do: "#{prefix}.#{step}"
+  @vm_types for prefix <- ~w(vm named_vm), step <- ~w(create restart recreate reconfigure stop start delete), do: "#{prefix}.#{step}"
   @host_types @vm_types ++
-                ~w(agent.update agent.address host.command session.open environments.changed host.read_projects host.read_passwords data.copy github_runner.start github_runner.stop job_vm.keep)
+                ~w(agent.update agent.address host.command session.open environments.changed host.read_projects host.read_passwords data.copy github_runner.start github_runner.stop job_vm.keep job_vm.delete)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{

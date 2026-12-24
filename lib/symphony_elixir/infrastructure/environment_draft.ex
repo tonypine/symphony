@@ -30,6 +30,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     EnvironmentServices,
     Host,
     HostMemory,
+    HostVm,
     Store
   }
 
@@ -394,9 +395,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     end
   end
 
-  # A machine runs its host VM, a Mac's VM runs no Linux containers, and one that never said its memory can't be counted
+  # A machine runs its host VM, a Mac's VM runs no Linux containers, a VM that is being deleted takes nothing more, and
+  # one that never said its memory can't be counted
   # on.
-  defp takes_environments?(host), do: host.kind != "machine" and get_in(host, [:last_report, "capacity", "host_kind"]) != "macos" and HostMemory.reported_mb(host) != nil
+  defp takes_environments?(host),
+    do: host.kind != "machine" and not HostVm.being_deleted?(host) and get_in(host, [:last_report, "capacity", "host_kind"]) != "macos" and HostMemory.reported_mb(host) != nil
 
   defp system(machine, host) do
     case get_in(machine || %{}, [:last_report, "vm_platform"]) || host.last_report["vm_platform"] do

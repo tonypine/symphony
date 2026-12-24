@@ -275,6 +275,35 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
+  @doc """
+  A person's Delete of host VM `host_id` (`SymphonyElixir.Infrastructure.delete_host_vm/4`), recorded as `recover_host/3` is.
+  `opts`: `:by`, the person's name, `:confirmed`, the digest of what they were shown, and `:audit_log`.
+  """
+  @spec delete_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def delete_host(host_id, opts) when is_binary(host_id) do
+    action = host_action("delete_host", host_id)
+
+    with {:ok, host} <- Infrastructure.delete_host_vm(host_id, person_name(opts), [action], opts[:confirmed]) do
+      record_host_audit("delete_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  A person's Delete of VM `name` of the Mac `machine_id`, a ticket's or a job VM
+  (`SymphonyElixir.Infrastructure.delete_macos_vm/5`), recorded as `delete_host/2` is, with its `opts`.
+  """
+  @spec delete_macos_vm(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def delete_macos_vm(machine_id, name, opts) when is_binary(machine_id) and is_binary(name) do
+    action = host_action("delete_macos_vm", machine_id)
+    deleted = Infrastructure.delete_macos_vm(machine_id, name, person_name(opts), [action], opts[:confirmed])
+
+    with {:ok, machine} <- deleted do
+      record_host_audit("delete_macos_vm", machine, opts)
+      {:ok, machine}
+    end
+  end
+
   @doc "A person's Start of host VM `host_id`, which they stopped, recorded as `stop_host/2` is. `opts`: `:by` and `:audit_log`."
   @spec start_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def start_host(host_id, opts) when is_binary(host_id) do
@@ -351,6 +380,18 @@ defmodule SymphonyElixir.DirectorMoves do
   def change_job_vm(host_id, settings, opts \\ []) when is_binary(host_id) and is_map(settings) do
     with {:ok, host} <- Infrastructure.change_job_vm(host_id, settings) do
       record_host_audit("change_job_vm", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  Changes what a Mac's ticket VMs are made with (`SymphonyElixir.Infrastructure.change_ticket_vm/2`), recorded as
+  `change_job_vm/3` is.
+  """
+  @spec change_ticket_vm(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def change_ticket_vm(host_id, settings, opts \\ []) when is_binary(host_id) and is_map(settings) do
+    with {:ok, host} <- Infrastructure.change_ticket_vm(host_id, settings) do
+      record_host_audit("change_ticket_vm", host, opts)
       {:ok, host}
     end
   end

@@ -631,6 +631,23 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       refute FakeTailscale.funnel?(ctx.tailscale)
     end
 
+    test "a host a person deleted is waited for no longer", ctx do
+      :ok = switch(tailscale(ctx), ctx.deps)
+      %{linux: linux, windows: windows} = ctx.hosts
+      for host <- [linux, windows], do: :ok = Address.host_reached(host.id, @dns, ctx.server)
+      assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
+      assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
+
+      # One it did not wait for changes nothing.
+      :ok = Address.host_removed(ctx.hosts.lan.id, ctx.server)
+      :ok = Address.host_removed(windows.id, ctx.server)
+      assert wait_until(fn -> match?(%{"waiting" => [%{"name" => "tp-linux-1"}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      refute is_map_key(:sys.get_state(ctx.server).reached, windows.id)
+      :ok = Address.host_removed(linux.id, ctx.server)
+      assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
+    end
+
     test "a host not heard from since Symphony restarted is moved by the address it last reached, or none kept", ctx do
       :ok = switch(tailscale(ctx), ctx.deps)
       %{linux: linux, windows: windows} = ctx.hosts

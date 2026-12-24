@@ -177,6 +177,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     row!(Host, world.host.id, %{machine_id: machine.id})
     mac = DeployWorld.host!("mac")
     row!(Host, mac.id, %{last_report: %{"ram_gb" => 16, "capacity" => %{"host_kind" => "macos"}}})
+    going = DeployWorld.host!("going")
+    row!(Host, going.id, %{machine_id: machine.id, recovery: %{"step" => "delete"}})
 
     assert %{hosts: [pc, short], fits: true, memory_mb: 2432} = check!(new(world))
     assert %{name: "pc", machine: "studio-pc", system: "windows", spec: "Linux VM, 8 cores", adds_mb: 2432, missing_mb: 0, selectable: true} = pc
