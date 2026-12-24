@@ -78,7 +78,7 @@ defmodule SymphonyElixir.Situation do
   require Logger
 
   alias SymphonyElixir.AgentProviders
-  alias SymphonyElixir.{CiWait, Config, PrDecision, Questions, RunStore, TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, Questions, RunStore, TicketEvents, TicketPullRequest, TicketState}
   alias SymphonyElixir.Conductor.{Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.{DependsOn, Order}
@@ -94,7 +94,7 @@ defmodule SymphonyElixir.Situation do
 
   # A retry that follows a run's normal end, or a wait on something that is not broken, is no retry
   # to a person: only a failure, or a usage limit, reads as `retrying`.
-  @quiet_retries [:continuation, :linear_wait, :ci_wait]
+  @quiet_retries [:continuation, :linear_wait, :ci_wait, :host_restart]
   @handed_off [:code_review, :qa, :merging, :ci_fix]
   @max_cause 300
   # The watcher's decisions a run carries out, which the orchestrator starts.
@@ -201,9 +201,10 @@ defmodule SymphonyElixir.Situation do
   @spec live_facts(map(), DateTime.t(), Schema.t() | nil) :: live_facts()
   def live_facts(snapshot, now \\ DateTime.utc_now(), settings \\ nil) do
     settings = settings || Config.settings!()
+    silent_hosts = silent_hosts(snapshot)
 
     %{
-      running: by_issue(snapshot, :running, &(&1 |> Map.take([:run_kind, :started_at, :step]) |> put_setting_up(&1))),
+      running: by_issue(snapshot, :running, &(&1 |> Map.take([:run_kind, :started_at, :step]) |> put_setting_up(&1) |> put_silent_host(&1, silent_hosts))),
       retrying: by_issue(snapshot, :retrying, &retry_facts(&1, now)),
       slot_waiting: by_issue(snapshot, :slot_waiting, &Map.take(&1, [:since, :reason, :ci_wait])),
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
@@ -214,6 +215,18 @@ defmodule SymphonyElixir.Situation do
       max_tries: settings.watchdog.dispatch_loop_runs,
       terminal_states: settings.tracker.terminal_states
     }
+  end
+
+  # The hosts of the running runs that stopped reporting (`SymphonyElixir.Infrastructure.record_silent_hosts/1`), by id:
+  # each one's name as a person reads it and when it last reported. Read only while a run is on a host.
+  defp silent_hosts(snapshot) do
+    host_ids = for %{host_run: %{host_id: host_id}} when is_binary(host_id) <- Map.get(snapshot, :running, []), uniq: true, do: host_id
+    hosts = if host_ids == [], do: [], else: Infrastructure.list_hosts()
+
+    for %{id: id, silent_at: silent_at, last_reported_at: reported_at} when is_binary(silent_at) <- List.wrap(hosts), id in host_ids, into: %{} do
+      {:ok, reported_at, _offset} = DateTime.from_iso8601(reported_at)
+      {id, %{name: Infrastructure.host_name(id), last_reported_at: reported_at}}
+    end
   end
 
   # The tickets the dispatch order leaves waiting in line (`SymphonyElixir.Dispatch.Order.place/1`),
@@ -1392,6 +1405,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp running_signature(nil), do: false
+  defp running_signature(%{silent_host: host}), do: {:silent_host, host}
   defp running_signature(%{setting_up: true}), do: :setting_up
   defp running_signature(_running), do: true
 
@@ -1479,6 +1493,19 @@ defmodule SymphonyElixir.Situation do
     |> List.last()
   end
 
+  # The run's host says nothing: its power or network is out. What became of the run is known when it reports
+  # again (`SymphonyElixir.RemoteRuns.RunnerLoss`), so its ticket waits for it.
+  defp working(%{silent_host: %{name: name, last_reported_at: reported_at}} = running, started, ctx) do
+    waiting = %{
+      word: "Waiting for #{name}",
+      cause: "#{name} has not reported since #{clock(reported_at)}: its power or its network is out.",
+      next: "The run goes on from where it stopped once #{name} reports again.",
+      since: reported_at
+    }
+
+    running |> Map.delete(:silent_host) |> working(started, ctx) |> Map.merge(waiting)
+  end
+
   defp working(running, started, ctx) do
     run_kind = run_kind(started, running)
     label = run_label(started, run_kind)
@@ -1531,6 +1558,11 @@ defmodule SymphonyElixir.Situation do
   # A host run setting up its sandbox (`SymphonyElixir.RemoteRuns.SetupSteps`) says so.
   defp put_setting_up(facts, %{host_run: %{setup: %{phase: "setting_up"}}}), do: Map.put(facts, :setting_up, true)
   defp put_setting_up(facts, _entry), do: facts
+
+  defp put_silent_host(facts, %{host_run: %{host_id: host_id}}, silent_hosts) when is_map_key(silent_hosts, host_id),
+    do: Map.put(facts, :silent_host, silent_hosts[host_id])
+
+  defp put_silent_host(facts, _entry, _silent_hosts), do: facts
 
   defp live_step(%{step: %{id: id} = step}) when is_binary(id), do: %{id: id, title: Map.get(step, :title), at: Map.get(step, :started_at)}
   defp live_step(_running), do: nil

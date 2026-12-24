@@ -389,18 +389,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
 
   def resume({:pull_request, _pull_request}, _ticket, _steps), do: nil
 
-  # The newest agent session the run that asked the question reported (`agent.event` of kind
-  # `session`, `SymphonyElixir.Runner.Walk`).
-  defp session_of(issue_id, %{run_id: run_id}) when is_binary(run_id) do
-    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["agent.event"], run_id: run_id, limit: :all), do: []
-
-    events
-    |> Enum.filter(&(&1.payload[:kind] == "session"))
-    |> Enum.map(&get_in(&1.payload, [:data, "session_id"]))
-    |> Enum.filter(&is_binary/1)
-    |> List.last()
-  end
-
+  # The session of the run that asked the question.
+  defp session_of(issue_id, %{run_id: run_id}) when is_binary(run_id), do: LocalSink.reported_session(issue_id, run_id)
   defp session_of(_issue_id, _asker), do: nil
 
   # The changed answers a ticket's run takes at its first turn (`Control.corrections/2`); a pull
@@ -448,7 +438,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   defp browser_adapter(name), do: adapter(name)
 
   defp context({:pull_request, _pull_request}, _ticket, _kind, _opts), do: TicketContext.empty()
-  defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))
+  defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: opts[:phase], host_id: opts[:host_id])
 
   @doc """
   The subject of a spec as kept (`encode/1`): `{:ticket, issue_id}` or `{:pull_request, ...}`. A spec

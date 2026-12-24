@@ -143,6 +143,25 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert other_phase.interrupted_run == nil and other_phase.artifacts == %{}
   end
 
+  test "a run its host's restart cut off rides along to a run on the same host, with the session it reported last", %{issue_id: issue_id, ticket: ticket} do
+    run = %{run_id: "run-cut", repo_key: @repo_key, issue_id: issue_id, issue_identifier: "SY-9", state: "In Progress", status: "failure", error: "Hst restarted under the run."}
+    :ok = RunStore.put_run(run)
+    record!(issue_id, "run.dispatched", %{run_id: "run-cut", host_id: "hst_pc", kind: "implementation"}, run_id: "run-cut")
+    record!(issue_id, "step.started", %{step_id: "code", title: "Write", mode: "delegated"}, run_id: "run-cut")
+    for session <- ["sess-1", "sess-2"], do: record!(issue_id, "agent.event", %{run_id: "run-cut", kind: "session", data: %{"session_id" => session}}, run_id: "run-cut")
+    gather = fn host_id -> TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress", host_id: host_id).interrupted_run end
+
+    # Ended for any other reason, it is a run that failed: the next one starts from the top.
+    assert gather.("hst_pc") == nil
+
+    record!(issue_id, "run.finished", %{run_id: "run-cut", outcome: "lost", ended_because: "host_restarted"}, run_id: "run-cut")
+    assert gather.("hst_pc") == %{run_id: "run-cut", session_id: "sess-2", state: "In Progress"}
+
+    # Its sandbox and its session are on that host alone.
+    assert gather.("hst_other") == nil
+    assert gather.(nil) == nil
+  end
+
   test "an interrupted run whose last step kept nothing carries no artifact, and one whose artifact is gone neither", %{issue_id: issue_id, ticket: ticket} do
     interrupted_run!(issue_id, %{})
     record!(issue_id, "step.started", %{step_id: "tests", title: "Tests", mode: "machine", command: "mix test"}, run_id: "run-gone")

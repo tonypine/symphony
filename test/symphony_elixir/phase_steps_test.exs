@@ -1981,11 +1981,11 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.restart_point(steps, gone) == nil
     end
 
-    test "a restarted turn's prompt says the run goes on after Symphony's restart" do
+    test "a restarted turn's prompt says the run was cut off and goes on" do
       [code | _rest] = steps()
       assert PhaseSteps.prompt_section(code, nil, %{restarted: :mid_step}, nil) =~ "while this step's turn was under way"
-      assert PhaseSteps.prompt_section(code, nil, %{restarted: :between_steps}, nil) =~ "between this run's steps"
-      refute PhaseSteps.prompt_section(code, nil, %{}, nil) =~ "Symphony restarted"
+      assert PhaseSteps.prompt_section(code, nil, %{restarted: :between_steps}, nil) =~ "cut off between its steps"
+      refute PhaseSteps.prompt_section(code, nil, %{}, nil) =~ "cut off"
     end
 
     test "a machine step's answer goes on past it, runs it again, or hands the person's words on" do

@@ -895,6 +895,24 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
   end
 
+  test "runs their host's restart cut off count no try and no dispatch, ask nobody, and are followed at once" do
+    :ok = RunStore.clear()
+    pid = start_orchestrator(:HostRestartUncounted)
+
+    for n <- 1..5 do
+      :ok = put_dispatch(@repo_key, @issue_id, %{kind: :implementation, run_id: "run-#{n}", state: "In Progress"})
+      send_down(pid, "run-#{n}", "In Progress", {:host_restarted, "Host symphony-host restarted while run run-#{n} worked on it."})
+      retry = :sys.get_state(pid).retry_attempts[@issue_id]
+      assert %{delay_type: :host_restart, attempt: 1, error: nil} = retry
+      assert retry.due_at_ms - System.monotonic_time(:millisecond) <= 1_000
+    end
+
+    assert ticket_dispatches(@issue_id) == []
+    ended = ticket_events(@repo_key, @issue_id, "run.ended")
+    assert Enum.map(ended, fn {_type, payload} -> {payload.exit, payload.counted} end) == List.duplicate({"cut off: its host restarted", false}, 5)
+    refute Pauses.paused?({:ticket, @repo_key, @issue_id})
+  end
+
   describe "an epic review waiting for CI" do
     @sha "26758a2471558f89fc0411dcf1f81aa82c0e1dc4"
     @runs [%{workflow_name: "release", url: "https://github.com/acme/app/actions/runs/1"}, %{workflow_name: "macos", url: nil, id: 2}]

@@ -5745,22 +5745,24 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   does, its runner sent `run.stop`. A
   declined `run.start` names the step that failed (`step`), recorded as that step's failure, and the
   run's loss reads "<step> failed: <reason>".
-- A host that stops reporting ends its runs: at each poll, every run on a host silent longer than
-  ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. A host's
-  agent reports whenever it has not for an interval, whatever its pass waits on (the manifest, an
-  apply pulling images with no bound): while an apply runs the host is reported `applying` that
-  manifest, else as its last pass left it, so only a host that cannot report is silent. A run whose
-  reports Symphony has refused for as long (it could not store them, the Run API's `503`, or their
-  apply raised, its `500`; kept in memory since the first refusal with none taken after it) ends `lost` at the same poll, so its
-  ticket is not held by a run that cannot report its end. Silence counts
-  from Symphony's own start at the latest, since a host cannot report while Symphony is down, and
-  from the last time Symphony did not answer at its own public address, asked before a silence ends a
-  run: while the internet is out at Symphony's side every host is silent, and their runs go on. A stop
-  of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
-  back, its runner's revoked token stops it. A run ended `lost` for its host's silence is also sent
-  `run.stop` on the host's command stream, so a runner that outlived the silence (a network
-  partition) frees its ticket's sandbox before the ticket's next `run.start`, which the stream
-  delivers after it. A stop that cannot be queued is logged and does not hold the poll's check.
+- A host that stops reporting ends none of its runs: its power or its network is out, or Symphony's
+  own is, and what became of a run is known when its host reports again. Until then the run's ticket
+  reads "Waiting for <host>", with when the host last reported, and keeps its slot. A host's agent
+  reports whenever it has not for an interval, whatever its pass waits on (the manifest, an apply
+  pulling images with no bound): while an apply runs the host is reported `applying` that manifest,
+  else as its last pass left it, so only a host that cannot report is silent. A run still alive when
+  its host reports again goes on: its runner kept its reports. A runner started before its machine's
+  last restart is reported at once as `runner_gone` and `host_restarted` (the agent marks each run's
+  start with the machine's boot), and its run ends `lost`, `ended_because: "host_restarted"`: it was
+  cut off, it did not fail. No failed try is counted, no `run_failed` goes out, the run counts towards
+  no dispatch loop and nobody is asked; the ticket's next run starts at once and, on the same host,
+  goes on at the step the restart stopped, in that step's session. On another host it starts from the
+  ticket's pushed or saved work, as any run placed anew. A host that never comes back is a person's to
+  say: a stop of a run on a host silent past placement's window ends the run `stopped` at once; if the
+  host comes back, its runner's revoked token stops it. A run whose reports Symphony has refused for
+  ten minutes (it could not store them, the Run API's `503`, or their apply raised, its `500`; kept in
+  memory since the first refusal with none taken after it) ends `lost` at the poll that finds it, so
+  its ticket is not held by a run that cannot report its end.
 - A host's silence and its host VM are events on the infrastructure stream, so a client showing
   them reads them again: at the poll that first finds a host silent past placement's window,
   `infrastructure.host_silent` (`host_id`, `last_reported_at`), recorded once (the host's

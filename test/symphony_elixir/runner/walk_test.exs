@@ -2577,7 +2577,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     spec = %{context.spec | "context" => ticket_context, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
 
     script = fn "code", prompt, session, _turn_options ->
-      assert prompt =~ "Symphony restarted"
+      assert prompt =~ "This run was cut off"
       record_step(session, "code", %{outcome: "passed"})
     end
 

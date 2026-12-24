@@ -103,6 +103,7 @@ defmodule SymphonyElixir.Orchestrator do
   @known_ends [
     :stopped,
     :host_held,
+    :host_restarted,
     :usage_limited,
     :model_api_unreachable,
     :linear_unavailable,
@@ -631,9 +632,9 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_info_message(:run_poll_cycle, state) do
     now_ms = System.monotonic_time(:millisecond)
     state = refresh_runtime_config(state)
-    # A host silent too long ends its runs at the poll: its silence is the state, and the poll the
-    # trigger that reads it (`SymphonyElixir.RemoteRuns.RunnerLoss.after_silence/2`).
-    :ok = RunnerLoss.start_silence_check()
+    # The poll reads what no event says: a host gone silent, and a run whose reports Symphony keeps
+    # refusing (`SymphonyElixir.RemoteRuns.RunnerLoss.start_poll_check/0`).
+    :ok = RunnerLoss.start_poll_check()
 
     case start_repo_poll_task(state, now_ms) do
       {:ok, task, state} ->
@@ -1379,6 +1380,26 @@ defmodule SymphonyElixir.Orchestrator do
 
       {:over, since} ->
         hold_ci_wait(state, issue_id, running_entry, repo_key, info, since, error)
+    end
+  end
+
+  # The run's host restarted under it (a power cut, a restart of its machine): the run was cut off, it did not
+  # fail. The attempt stays, no `run_failed` goes out and the run counts towards no dispatch loop; the host reports
+  # again, which is how Symphony knows, so the next run is dispatched at once and goes on from where this one
+  # stopped (`SymphonyElixir.PhaseSteps.restart_point/2`). A pull request's run has no ticket to go on with.
+  defp handle_abnormal_agent_exit(%State{} = state, issue_id, running_entry, session_id, {:host_restarted, _error} = reason) do
+    if pr_run_entry?(running_entry) do
+      handle_failed_agent_exit(state, issue_id, running_entry, session_id, reason)
+    else
+      persist_run_completion(running_entry, "host_restarted", run_end_sentence(running_entry, reason))
+      Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} was cut off by its host's restart; the next run goes on from where it stopped")
+
+      schedule_issue_retry(state, issue_id, retry_attempt(Map.get(running_entry, :retry_attempt)), %{
+        repo_key: running_entry_repo_key(running_entry),
+        identifier: running_entry.identifier,
+        title: running_entry_title(running_entry),
+        delay_type: :host_restart
+      })
     end
   end
 
@@ -6619,6 +6640,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp run_exit({:usage_limited, _info}, _repo_key, _issue_id, _head, _running_entry), do: "usage limit"
   defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head, _running_entry), do: "model API unreachable"
   defp run_exit({:workflow_unrenderable, %{error: error}}, _repo_key, _issue_id, _head, _running_entry), do: "held: its repository's WORKFLOW.md can't be rendered (#{error})"
+  defp run_exit({:host_restarted, _error}, _repo_key, _issue_id, _head, _running_entry), do: "cut off: its host restarted"
   defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head, _running_entry), do: "waiting for CI"
   defp run_exit({:budget_exhausted, %{limit: limit, tokens: tokens}}, _repo_key, _issue_id, _head, _running_entry), do: TokenBudget.exit_text(tokens.total_tokens, limit)
 
@@ -6655,7 +6677,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp failure?(_reason), do: true
 
-  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :workflow_unrenderable], do: true
+  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :workflow_unrenderable, :host_restarted], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
   defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true
@@ -7866,6 +7888,7 @@ defmodule SymphonyElixir.Orchestrator do
       :continuation when attempt == 1 -> @continuation_retry_delay_ms
       :linear_wait -> @linear_wait_retry_delay_ms
       :ci_wait -> @ci_wait_retry_delay_ms
+      :host_restart -> @continuation_retry_delay_ms
       :usage_limit -> Map.get(metadata, :usage_limit_delay_ms, 0)
       _delay_type -> failure_retry_delay(attempt)
     end
@@ -7877,6 +7900,8 @@ defmodule SymphonyElixir.Orchestrator do
   defp retry_delay_type(%{delay_type: "linear_wait"}), do: :linear_wait
   defp retry_delay_type(%{delay_type: :ci_wait}), do: :ci_wait
   defp retry_delay_type(%{delay_type: "ci_wait"}), do: :ci_wait
+  defp retry_delay_type(%{delay_type: :host_restart}), do: :host_restart
+  defp retry_delay_type(%{delay_type: "host_restart"}), do: :host_restart
   defp retry_delay_type(%{delay_type: :usage_limit}), do: :usage_limit
   defp retry_delay_type(%{delay_type: "usage_limit"}), do: :usage_limit
   defp retry_delay_type(_metadata), do: nil

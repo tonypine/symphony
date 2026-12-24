@@ -46,7 +46,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   for the runner to resend. Symphony keeps since when it refuses a run's reports (an `unavailable`
   answer, or an apply that raised or exited, which the Run API answers `500`)
   (`SymphonyElixir.RemoteRuns.RefusedReports`) until it takes them again, so a run it keeps
-  refusing is ended rather than held (`SymphonyElixir.RemoteRuns.RunnerLoss.after_silence/2`).
+  refusing is ended rather than held (`SymphonyElixir.RemoteRuns.RunnerLoss.after_refusals/1`).
 
   A batch that applied the run's `run.finished` ends the run's stay on its host
   (`SymphonyElixir.RemoteRuns.Dispatcher.finish/1`): its token is revoked, its spec and how far its

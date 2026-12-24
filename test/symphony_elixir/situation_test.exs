@@ -4,7 +4,7 @@ defmodule SymphonyElixir.SituationTest do
   alias SymphonyElixir.CiWait
   alias SymphonyElixir.EpicReview.MainCi
   alias SymphonyElixir.Inbox.{FromRecord, Item}
-  alias SymphonyElixir.{Pauses, Questions, Situation, TicketEvents, TicketPullRequest, TicketState, TransitionGuard}
+  alias SymphonyElixir.{Infrastructure, Pauses, Questions, Situation, TicketEvents, TicketPullRequest, TicketState, TransitionGuard}
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
@@ -1499,6 +1499,16 @@ defmodule SymphonyElixir.SituationTest do
       assert %{word: "Setting up sandbox"} = compute(record(), [], running)
     end
 
+    test "a run whose host stopped reporting waits for it, by its name, since it last reported" do
+      host = %{name: "symphony-host (living-room-pc)", last_reported_at: @at}
+      running = live(%{running: %{@id => %{run_kind: "implementation", started_at: @at, silent_host: host}}})
+
+      assert %{kind: "working", word: "Waiting for symphony-host (living-room-pc)", cause: cause, next: next, since: @at} = compute(record(), [], running)
+      assert cause == "symphony-host (living-room-pc) has not reported since #{Situation.clock(@at)}: its power or its network is out."
+      assert next == "The run goes on from where it stopped once symphony-host (living-room-pc) reports again."
+      assert {{:silent_host, ^host}, false, false, nil, nil, nil} = Situation.live_signature(running)[@id]
+    end
+
     test "a run the ledger ended is not the run now" do
       ended = event("run.ended", %{run_id: "run-3", exit: "normal"})
       running = live(%{running: %{@id => %{run_kind: nil, started_at: @at}}})
@@ -1623,6 +1633,15 @@ defmodule SymphonyElixir.SituationTest do
       facts_setting_up = Situation.live_facts(%{snapshot | running: [setting_up]}, @at)
       assert facts_setting_up.running["s"].setting_up == true
       assert {:setting_up, false, false, nil, nil, nil} = Situation.live_signature(facts_setting_up)["s"]
+
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "facts-host", agent_version: "0.1.4"})
+      {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}})
+      on_host = %{snapshot | running: [%{issue_id: "h", run_kind: "implementation", started_at: @at, host_run: %{host_id: host.id}}]}
+      refute Map.has_key?(Situation.live_facts(on_host, @at).running["h"], :silent_host)
+      :ok = Infrastructure.record_silent_hosts(DateTime.add(DateTime.utc_now(), 1, :hour))
+      assert %{name: "facts-host", last_reported_at: %DateTime{}} = Situation.live_facts(on_host, @at).running["h"].silent_host
+
       assert facts.retrying["b"] == %{attempt: 2, error: "boom", delay_type: nil, sign_in: nil, due_at: ~U[2026-10-30 09:01:00.000Z]}
       assert facts.retrying["c"].due_at == nil
       assert facts.slot_waiting["d"].reason == "work slots full"
