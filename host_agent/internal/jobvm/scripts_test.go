@@ -67,6 +67,39 @@ func TestTheListingReadsTheNamedRunnersAndTheEndOfTheirLogs(t *testing.T) {
 	}
 }
 
+// The cache disk is given to the desktop user and kept out of Spotlight's index; a disk Spotlight indexes still is given
+// all the same, and it is said.
+func TestTheCacheDiskIsGivenToTheUserAndLeftOutOfSpotlight(t *testing.T) {
+	for _, step := range []struct{ name, mdutil, said string }{
+		{"turned off", "exit 0", ""},
+		{"cannot be", "echo 'Error: unknown indexing state.'; exit 1", indexedStill + ": Error: unknown indexing state.\n"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			tools, disk := t.TempDir(), t.TempDir()
+			asked := filepath.Join(tools, "asked")
+			for name, script := range map[string]string{"chown": "", "mdutil": step.mdutil} {
+				text := "#!/bin/sh\necho \"" + name + " $*\" >> '" + asked + "'\n" + script + "\n"
+				if err := os.WriteFile(filepath.Join(tools, name), []byte(text), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", tools+":"+os.Getenv("PATH"))
+			said, err := Exec{}.Run(context.Background(), nil, "/bin/sh", "-c", cacheScript, "cache", "desktop", disk)
+			if err != nil || said != step.said {
+				t.Fatalf("said %q, %v", said, err)
+			}
+			got, _ := os.ReadFile(asked)
+			want := "chown desktop " + disk + "\nchown desktop " + disk + "/tools\nmdutil -i off " + disk + "\n"
+			if string(got) != want {
+				t.Fatalf("asked %q, want %q", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(disk, "tools")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // At the agent's start, every folder of the runners' the Mac did not record goes from the VM, whatever its name.
 func TestTheRunnersTheMacDidNotRecordAreRemoved(t *testing.T) {
 	jobs := t.TempDir()
