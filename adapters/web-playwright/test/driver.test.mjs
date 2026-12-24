@@ -332,8 +332,9 @@ function tabbedPlaywright() {
       handleOf(
         {},
         {
-          click: async () => {
-            calls.push(["click"]);
+          click: async ({ trial } = {}) => {
+            calls.push([trial ? "trial click" : "click"]);
+            if (trial) return undefined;
             tabs[0].listeners.dialog(dialog);
             return new Promise(() => {});
           },
@@ -345,10 +346,27 @@ function tabbedPlaywright() {
       handleOf(
         {},
         {
-          click: async () => {
+          click: async ({ trial } = {}) => {
+            if (trial) return undefined;
             tabs[0].listeners.dialog(chained);
             return new Promise(() => {});
           },
+        },
+      ),
+    ],
+    // A disabled button, whose click Playwright waits out.
+    [
+      6,
+      handleOf(
+        {},
+        {
+          click: async (options) => {
+            calls.push(["click", options]);
+            throw Object.assign(new Error("Timeout exceeded"), { name: "TimeoutError" });
+          },
+          boundingBox: async () => ({ x: 0, y: 0, width: 80, height: 20 }),
+          isVisible: async () => true,
+          isEnabled: async () => false,
         },
       ),
     ],
@@ -440,6 +458,13 @@ test("select chooses options by value or label, answering their values; an optio
   assert.deepEqual(await driver.select({ target: { handle: "0.3" }, values: ["s"] }), { selected: ["s"] });
   await assert.rejects(driver.select({ target: { handle: "0.3" }, values: ["Huge"] }), (error) => error.code === "not_found" && /Huge/.test(error.detail));
   await assert.rejects(driver.select({ target: { handle: "0.1" }, values: ["s"] }), (error) => error.code === "not_found" && /not a select/.test(error.detail));
+});
+
+test("a click Playwright finds impossible is refused from the element's own state, and only tried", async () => {
+  const { playwright, driver } = await startedTabbed();
+  await assert.rejects(driver.click({ target: { handle: "0.6" } }), (error) => error.code === "not_shown" && /^0\.6 is disabled, so nothing was clicked/.test(error.detail));
+  const clicks = playwright.calls.filter(([call]) => call === "click");
+  assert.deepEqual(clicks, [["click", { button: "left", trial: true, timeout: 1000 }]]);
 });
 
 test("a click that opens a dialog answers at once; the page is refused until the dialog is answered", async () => {

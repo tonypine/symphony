@@ -132,7 +132,7 @@ to `registry.yml`.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
   `app_crashed`, `not_shown`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.
-- An element an action is for that is hidden, or covered by another, is answered at once where the platform
+- An element an action is for that is hidden, disabled or covered by another is answered at once where the platform
   tells it, as `not_shown` with what covers it and what to do, never waited on until a `timeout`.
 - A missing OS permission grant answers `environment_fault` with `data.grant` naming it (and is listed
   in `requires` as `<what>-grant`). It never hangs, loops or fails a test.

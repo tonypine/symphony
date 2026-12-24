@@ -21,7 +21,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
-import { describeObstacle, inPageClickObstacle } from "./click_obstacle.mjs";
+import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
@@ -62,10 +62,9 @@ const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
-// How long an element has to come out from behind what covers or hides it: a sheet that fades out, a panel
+// How long Playwright waits for an element to be one it can act on: a sheet over it that fades out, a panel
 // that slides in.
 const REACHABLE_WITHIN_MS = 1_000;
-const REACHABLE_POLL_MS = 200;
 // The height a catalog entry is laid out in when it is drawn with no window; its picture is as tall
 // as what it draws.
 const DRAWN_ENTRY_HEIGHT = 900;
@@ -349,17 +348,35 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
   }
 
-  // Refuses a click that nothing would come of, once the element had its time to be reached.
-  async function requireReachable(node, handle) {
-    const until = Date.now() + REACHABLE_WITHIN_MS;
-    let obstacle = await answered(node.evaluate(inPageClickObstacle, {}));
-    while (obstacle && Date.now() < until) {
-      await pause(REACHABLE_POLL_MS);
-      obstacle = await answered(node.evaluate(inPageClickObstacle, {}));
+  // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
+  // to be shown, still, enabled and, for a pointer, not covered, and does nothing when it is not. What it
+  // found is then told from the element's own state.
+  async function withinReach(node, handle, { undone, pointer = false, edits = false }, action) {
+    try {
+      return await action({ timeout: REACHABLE_WITHIN_MS });
+    } catch (error) {
+      if (error?.name !== "TimeoutError") throw error;
+      // One that left the page meanwhile is stale.
+      await element(handle);
+      const { reason, hit } = await answered(obstacleTo(node, { pointer, edits }));
+      if (reason) throw new AdapterError("not_shown", describeObstacle(handle, reason, undone, hit));
+      throw new AdapterError("timeout", `${handle} is shown and nothing covers it, and it was not ready within ${REACHABLE_WITHIN_MS} ms, so nothing was ${undone}: it may still be moving, or the page is busy; try again`);
     }
-    if (!obstacle) return;
-    const hit = (await answered(node.evaluateHandle(inPageClickObstacle, { covering: true }))).asElement();
-    throw new AdapterError("not_shown", describeObstacle(handle, obstacle.reason, hit ? await describe(hit) : null));
+  }
+
+  async function obstacleTo(node, { pointer, edits }) {
+    const bound = { timeout: RESPONSIVE_WITHIN_MS };
+    const box = await node.boundingBox(bound);
+    if (box && (box.width === 0 || box.height === 0)) return { reason: "no_size" };
+    if (!box || !(await node.isVisible())) return { reason: "hidden" };
+    if (!(await node.isEnabled(bound))) return { reason: "disabled" };
+    if (edits && !(await node.isEditable(bound))) return { reason: "read_only" };
+    if (!pointer) return {};
+    const answer = await node.evaluateHandle(inPageElementHit, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    if ((await answer.jsonValue()) === null) return {};
+    const hit = (await answer.getProperty("element")).asElement();
+    if (!hit) return { reason: "off_screen" };
+    return { reason: (await (await answer.getProperty("holdsAsked")).jsonValue()) ? "passed_through" : "covered", hit: await describe(hit) };
   }
 
   // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
@@ -629,7 +646,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         }, values),
       );
       if (chosen.refused) throw new AdapterError("not_found", `${selectTarget.handle} cannot be chosen from: ${chosen.refused}`);
-      await acting(node.selectOption(chosen.values));
+      await acting(withinReach(node, selectTarget.handle, { undone: "chosen" }, (bound) => node.selectOption(chosen.values, bound)));
       return { selected: chosen.values };
     },
 
@@ -719,7 +736,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async click({ target: clickTarget, button = "left", count = 1 }) {
       if (clickTarget.handle) {
         const node = await element(clickTarget.handle);
-        await requireReachable(node, clickTarget.handle);
+        // Playwright's checks of a click, without the click.
+        await withinReach(node, clickTarget.handle, { undone: "clicked", pointer: true }, (bound) => node.click({ button, trial: true, ...bound }));
         return actingOnPage(() => node.click({ button, clickCount: count }));
       }
       const { mouse } = running();
@@ -731,7 +749,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const node = typeTarget?.handle ? await element(typeTarget.handle) : null;
       return actingOnPage(async () => {
         if (node) {
-          if (replace) await node.fill("");
+          if (replace) await withinReach(node, typeTarget.handle, { undone: "typed", edits: true }, (bound) => node.fill("", bound));
           else await node.focus();
         } else {
           if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);

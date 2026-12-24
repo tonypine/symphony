@@ -65,7 +65,7 @@
     "gap": { "number": -32004, "description": "The adapter declares this tool limited away or unsupported." },
     "environment_fault": { "number": -32005, "description": "The host lacks what the adapter needs, such as an OS grant; data.grant names a missing grant." },
     "app_crashed": { "number": -32006, "description": "The app is gone." },
-    "not_shown": { "number": -32007, "description": "The app answered that it did not show what it was asked for, and why; or the element an action is for is hidden, covered or off the screen, and what covers it." },
+    "not_shown": { "number": -32007, "description": "The app answered that it did not show what it was asked for, and why; or the element an action is for is hidden, covered, disabled or off the screen, and what covers it." },
     "invalid_params": { "number": -32602, "description": "The params do not match the method's definition." },
     "adapter_fault": { "number": -32603, "description": "The adapter itself failed." }
   },

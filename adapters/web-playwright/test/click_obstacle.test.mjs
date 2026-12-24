@@ -12,6 +12,7 @@ const { chromium, selectors } = await import("playwright");
 
 const PAGE = `<!doctype html><html><head><title>Clicks</title><style>
 body { margin: 0; height: 3000px } .at { position: absolute; left: 20px; width: 120px; height: 30px }
+@keyframes away { from { margin-left: 0 } to { margin-left: 90px } } [data-cy=moving] { animation: away 0.3s linear infinite alternate }
 .sheet { position: absolute; left: 0; top: 0; width: 300px; height: 90px; background: white }
 </style></head><body>
 <button class="at" style="top: 20px" data-cy="under">Under</button>
@@ -24,6 +25,10 @@ body { margin: 0; height: 3000px } .at { position: absolute; left: 20px; width: 
 <button class="at" style="left: -500px" data-cy="away">Away</button>
 <button class="at" style="top: 1500px" data-cy="below">Below</button>
 <div class="at" style="top: 260px" data-cy="host"></div>
+<button class="at" style="top: 420px" data-cy="off" disabled>Off</button>
+<input class="at" style="top: 460px; display: none" data-cy="hidden-field"><input class="at" style="top: 460px" data-cy="read-only" readonly value="kept">
+<select class="at" style="top: 500px" data-cy="size" disabled><option>Small</option><option>Large</option></select>
+<button class="at" style="top: 540px" data-cy="moving">Moving</button>
 <button class="at" style="top: 300px" data-cy="late">Late</button><div class="sheet" style="top: 290px" data-cy="fading"></div>
 <script>
 window.clicked = [];
@@ -45,17 +50,20 @@ async function started(t) {
 
 const handleOf = async (driver, testId) => (await driver.find({ test_id: testId })).elements[0].handle;
 
+// The refusal of an action on an element, which comes long before Playwright's own 15 seconds.
+async function refused(driver, testId, code, action) {
+  const handle = await handleOf(driver, testId);
+  const begun = Date.now();
+  const error = await action({ handle }).then(() => assert.fail(`${testId} was acted on`), (refusal) => refusal);
+  assert.ok(Date.now() - begun < 5_000, `${testId}: ${Date.now() - begun} ms`);
+  assert.equal(error.code, code, error.detail);
+  assert.ok(error.detail.includes(handle), error.detail);
+  return error.detail;
+}
+
 test("a click an element can't get is refused within seconds, with why and what covers it", async (t) => {
   const driver = await started(t);
-  const refusal = async (testId) => {
-    const handle = await handleOf(driver, testId);
-    const begun = Date.now();
-    const error = await driver.click({ target: { handle } }).then(() => assert.fail(`${testId} was clicked`), (refused) => refused);
-    assert.ok(Date.now() - begun < 5_000, `${testId}: ${Date.now() - begun} ms`);
-    assert.equal(error.code, "not_shown", error.detail);
-    assert.ok(error.detail.includes(handle), error.detail);
-    return error.detail;
-  };
+  const refusal = (testId, code = "not_shown") => refused(driver, testId, code, (target) => driver.click({ target }));
 
   const sheet = await handleOf(driver, "sheet");
   assert.match(await refusal("under"), new RegExp(`is covered by ${sheet.replace(".", "\\.")}, \\{"role":"dialog","name":"Cookies","test_id":"sheet"\\}`));
@@ -64,7 +72,18 @@ test("a click an element can't get is refused within seconds, with why and what 
   assert.match(await refusal("empty"), /has no size/);
   assert.match(await refusal("away"), /is outside the window/);
   assert.match(await refusal("inert"), /reaches .*"test_id":"holder".*, which holds it/);
+  assert.match(await refusal("off"), /is disabled, so nothing was clicked/);
+  assert.match(await refusal("moving", "timeout"), /nothing covers it.*may still be moving/);
   assert.equal((await driver.status()).report.title, "Clicks", "nothing was clicked");
+});
+
+test("a field that can't be emptied and a list that can't be chosen from are refused as soon, with why", async (t) => {
+  const driver = await started(t);
+  const replace = (target) => driver.type({ target, text: "new", replace: true });
+  assert.match(await refused(driver, "hidden-field", "not_shown", replace), /is hidden, so nothing was typed/);
+  assert.match(await refused(driver, "read-only", "not_shown", replace), /is read-only, so nothing was typed/);
+  assert.equal((await driver.find({ test_id: "read-only" })).elements[0].value, "kept");
+  assert.match(await refused(driver, "size", "not_shown", (target) => driver.select({ target, values: ["Large"] })), /is disabled, so nothing was chosen/);
 });
 
 test("an element a click reaches is clicked: below the window, in a shadow root, and once what covers it is gone", async (t) => {
