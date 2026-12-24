@@ -1054,10 +1054,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     for {arguments, why} <- [
           {%{"target" => target, "edge" => "bottom"}, "{{tool:ui_scroll}} takes no `edge`."},
-          {%{"target" => target}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{"target" => %{"point" => %{"x" => 1, "y" => 2}}, "x" => 0, "y" => 0}, "{{tool:ui_scroll}} was not told how far to scroll."},
           {%{"target" => target, "lines" => 3, "to" => "top"}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
-          {%{"target" => target, "reveal" => "1:save"}, "{{tool:ui_scroll}} takes no `target` with `reveal`"},
+          {%{"target" => target, "reveal" => "1:save", "lines" => 3}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"lines" => 3}, "`target` is missing: it is where to scroll."}
         ] do
       assert {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_scroll", arguments)
@@ -1068,12 +1069,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "scroll" in methods(fake)
   end
 
-  test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent, and zeros alone say no distance", context do
+  test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent", context do
     {fake, state} = started(context, web("Web"))
     {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
     target = %{"handle" => item["handle"]}
 
-    state =
+    _state =
       for {arguments, sent} <- [
             {%{"reveal" => item["handle"], "x" => 0, "y" => 0}, %{"reveal" => item["handle"]}},
             {%{"target" => target, "to" => "bottom", "lines" => 0, "y" => 0.0}, %{"target" => target, "to" => "bottom"}},
@@ -1085,9 +1086,31 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
           assert {"scroll", ^sent} = fake |> FakeAdapter.calls() |> List.last()
           state
       end
+  end
 
-    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => target, "x" => 0, "y" => 0, "lines" => 0})
-    assert detail =~ "was not told how far to scroll"
+  test "a scroll that names an element and no distance brings it into view, and says what it made of a `target`", context do
+    {fake, state} = started(context, web("Web"))
+    {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
+    handle = item["handle"]
+    not_needed = "`reveal` brings its element into view by itself: `target` was not needed and not used."
+    revealed = "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+
+    state =
+      for {arguments, answer} <- [
+            {%{"reveal" => handle, "target" => %{"name" => "No such row", "role" => "other"}}, %{"note" => not_needed}},
+            {%{"reveal" => Jason.encode!(%{handle: handle}), "target" => %{"handle" => "1:save"}}, %{"note" => not_needed}},
+            {%{"reveal" => handle, "target" => handle}, %{}},
+            {%{"target" => %{"test_id" => "item-20"}}, %{"note" => revealed}},
+            {%{"target" => handle, "x" => 0, "y" => 0, "lines" => 0}, %{"note" => revealed}}
+          ],
+          reduce: state do
+        state ->
+          {^answer, true, state} = call!(state, "ui_scroll", arguments)
+          assert {"scroll", %{"reveal" => handle}} == fake |> FakeAdapter.calls() |> List.last()
+          state
+      end
+
+    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "nowhere"}})
   end
 
   test "ui_install accepts only a build of app.builds, built in the sandbox once per HEAD tree", context do

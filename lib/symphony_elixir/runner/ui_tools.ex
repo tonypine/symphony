@@ -112,8 +112,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
   @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
   @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
-                  "`x` or `y` or both, in px; `to`, top or bottom. Or `reveal` alone, a handle to bring into view. " <>
+                  "`x` or `y` or both, in px; `to`, top or bottom. Or `target` alone, or `reveal` with a handle, to bring that element into view. " <>
                   ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"target":{"test_id":"items"},"to":"bottom"}.|
+  @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+  @target_not_needed "`reveal` brings its element into view by itself: `target` was not needed and not used."
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
   # The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
@@ -682,16 +684,23 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp run(tool, arguments, state) when tool in @acting_tools do
-    action = Map.drop(arguments, ~w(look crop))
-    action = if tool == "ui_scroll", do: without_zero_distances(action), else: action
+  defp run("ui_scroll", arguments, state) do
+    action = arguments |> Map.drop(~w(look crop)) |> without_zero_distances()
 
-    with {:ok, picture} <- UiPictureTarget.read(tool, "look", arguments),
-         nil <- if(tool == "ui_scroll", do: scroll_problem(action)) do
-      pass_through(tool, action, picture, state)
+    with {:ok, picture} <- UiPictureTarget.read("ui_scroll", "look", arguments),
+         nil <- scroll_problem(action) do
+      {action, note} = without_needless_target(action)
+      "ui_scroll" |> pass_through(action, picture, state) |> with_note(note)
     else
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
       problem -> {{:error, "invalid_params", problem}, state}
+    end
+  end
+
+  defp run(tool, arguments, state) when tool in @acting_tools do
+    case UiPictureTarget.read(tool, "look", arguments) do
+      {:ok, picture} -> pass_through(tool, Map.drop(arguments, ~w(look crop)), picture, state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
     end
   end
 
@@ -936,6 +945,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A distance of 0 says nothing of how to scroll: it is as if it was not given.
   defp without_zero_distances(arguments), do: Map.reject(arguments, fn {field, value} -> field in ~w(x y lines) and value == 0 end)
 
+  # Revealing an element scrolls every container that holds it, so a target beside it adds nothing, and is
+  # said to when it is not that same element's handle. A target alone is an element to reveal, which is
+  # sent as one once it is found (`sent_params/2`).
+  defp without_needless_target(%{"reveal" => handle, "target" => target} = action),
+    do: {Map.delete(action, "target"), if(target != %{"handle" => handle}, do: @target_not_needed)}
+
+  defp without_needless_target(action), do: {action, if(Map.keys(action) == ["target"], do: @target_revealed)}
+
+  defp with_note({{:ok, result}, state}, note) when is_binary(note), do: {{:ok, Map.put(result, "note", note)}, state}
+  defp with_note(answer, _note), do: answer
+
   # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
   # (protocol.schema.json, scroll_params).
   defp scroll_problem(arguments) do
@@ -944,7 +964,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     problem =
       case {Map.keys(arguments) -- ["target" | List.flatten(@scroll_ways)], ways} do
         {[_ | _] = unknown, _ways} -> "{{tool:ui_scroll}} takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
-        {[], []} -> "{{tool:ui_scroll}} was not told how far to scroll."
+        {[], []} -> unscrolled_problem(arguments["target"])
         {[], [_one, _other | _more]} -> "{{tool:ui_scroll}} takes one way to scroll a call, and was given #{length(ways)}."
         {[], [way]} -> scroll_way_problem(way, arguments)
       end
@@ -952,7 +972,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     if problem, do: "#{problem} #{@scroll_usage}"
   end
 
-  defp scroll_way_problem(["reveal"], %{"target" => _target}), do: "{{tool:ui_scroll}} takes no `target` with `reveal`: the element is the handle to show."
+  # A point names no element to bring into view.
+  defp unscrolled_problem(%{} = target) when not is_map_key(target, "point"), do: nil
+  defp unscrolled_problem(_point_or_none), do: "{{tool:ui_scroll}} was not told how far to scroll."
+
   defp scroll_way_problem(["reveal"], _arguments), do: nil
   defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
   defp scroll_way_problem(_way, %{"target" => _target}), do: nil
@@ -1551,7 +1574,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, matched, state} <- located_targets(state, entry, arguments),
          state = altered_by(state, entry, method, arguments),
-         acted = state |> request(entry, method, params) |> keep_report(entry),
+         acted = state |> request(entry, method, sent_params(method, params)) |> keep_report(entry),
          {{:ok, result}, state} <- after_action(acted, entry, method, arguments) do
       result = if matched == %{}, do: result, else: Map.put(result, "matched_names", matched)
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
@@ -1560,6 +1583,10 @@ defmodule SymphonyElixir.Runner.UiTools do
       failed -> failed
     end
   end
+
+  # The element of a scroll that names no more is the one to bring into view.
+  defp sent_params("scroll", %{"target" => %{"handle" => handle}} = params) when map_size(params) == 1, do: %{"reveal" => handle}
+  defp sent_params(_method, params), do: params
 
   # A resize's answer is the size the window has from then on.
   defp after_action({{:ok, size} = answer, state}, entry, "resize", _arguments), do: {answer, sized(state, entry, size)}
@@ -3146,7 +3173,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "ui_scroll",
         "Scroll at a target by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
-          "or until the element `reveal` names is shown.",
+          "or until an element is shown: `target` alone, or `reveal`, its handle.",
         %{
           "target" => @target,
           "x" => %{"type" => "number"},
