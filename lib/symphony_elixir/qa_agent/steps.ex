@@ -588,8 +588,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp forget_pass(state), do: state.services.delete_pass(state.context)
 
-  # A pass whose last run a restart stopped, Symphony's or its host's (`PassServices.restart_interrupted?/2`), on the same
-  # commit and list, goes on at the step after the last one that ended, with the results of the
+  # A pass whose last run a restart stopped, Symphony's or its host's (`PassServices.restart_interrupted?/2`),
+  # on the same commit and list, goes on at the step after the last one that ended, with the results of the
   # steps already done; the step the restart stopped mid-step runs again, and no step that ended does.
   # The app the earlier run launched is gone with its QA session, so the build and launch steps run
   # again first when the next step drives the app. Its evidence folder is the ticket's, so its files are

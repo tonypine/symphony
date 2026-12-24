@@ -78,7 +78,8 @@ defmodule SymphonyElixir.Situation do
   require Logger
 
   alias SymphonyElixir.AgentProviders
-  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, Questions, RunStore, TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, Questions, RunStore}
+  alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketState}
   alias SymphonyElixir.Conductor.{Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.{DependsOn, Order}

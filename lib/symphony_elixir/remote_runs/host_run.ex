@@ -512,7 +512,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   # The host filled up after the place was picked: the ticket waits for one, as it would have before the pick.
   defp result(_host_id, :host_full), do: {:error, {:host_held, :no_free_slot}}
 
-  # Its host's restart cut the run off (a power cut): it did not fail, and the ticket's next run goes on from where it stopped.
+  # Its host's restart cut the run off (a power cut): it did not fail, and the ticket's next run goes on from there.
   defp result(_host_id, {:host_restarted, error}), do: {:error, {:host_restarted, error}}
   defp result(_host_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
   defp result(_host_id, {:held, reason}), do: {:error, reason}
