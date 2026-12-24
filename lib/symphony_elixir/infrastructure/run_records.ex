@@ -104,7 +104,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
       host = hosts[spec.host_id]
       events = run_events(spec.ticket.issue_id, spec.run_id)
       steps = steps(spec, events, Map.get(usual, {spec.ticket.repo_key, host_kind(host)}, %{}), now)
-      now_step = Enum.find(steps, &(&1.state == "now")) || Enum.find(steps, &(&1.state == "next")) || List.last(steps)
+      now_step = current_step(steps)
 
       %{
         id: spec.run_id,
@@ -128,6 +128,9 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
       }
     end
   end
+
+  # The step under way, else the next to come, else the last one done.
+  defp current_step(steps), do: Enum.find(steps, &(&1.state == "now")) || Enum.find(steps, &(&1.state == "next")) || List.last(steps)
 
   defp run_events(issue_id, run_id), do: List.wrap(TicketEvents.query(issue_id, types: @step_types, run_id: run_id, limit: :all))
 
