@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions, Situation}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Pauses, Questions, Situation}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, RunnerBuild, RunnerTarball, Secret, Store}
@@ -12,7 +12,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{BasePush, Control, Dispatcher, GitEndpoint, Placement, Report}
   alias SymphonyElixir.RemoteRuns.{RunSpec, RunToken, SavedWork}
-  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource, WorkflowStore}
+  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowRenderHold, WorkflowSource, WorkflowStore}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -1343,6 +1343,79 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert File.read!(WorkflowSource.read_path(repo)) == "Work the ticket.\n"
       assert {:workflow_parse_error, _reason} = WorkflowSource.ref_error(repo)
       assert {:ok, %{prompt: "Work the ticket."}} = Config.workflow_for_repo("web")
+    end
+
+    test "a WORKFLOW.md pushed to the base whose prompt does not render leaves dispatch on the last good one", %{root: root} do
+      _host_id = host!("linux", 2, 0)
+      {:ok, repo} = Config.repo("web")
+
+      log = capture_log(fn -> deliver_workflow!(root, "Work the ticket in {{ run.phase }}.\n") end)
+
+      assert log =~ "keeping last known good workflow"
+      assert WorkflowSource.ref_error(repo) == {:workflow_unrenderable, "unknown variable `run.phase`"}
+
+      prompt = FirstTurnPrompt.build(%Issue{issue() | repo_key: "web"}, repo_key: "web")
+      assert prompt =~ "Work the ticket."
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: prompt) == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").prompt == prompt
+    end
+
+    test "a ticket held for a WORKFLOW.md that does not render is dispatched once the fix is pushed", %{root: root} do
+      _host_id = host!("linux", 2, 0)
+      {:ok, repo} = Config.repo("web")
+      issue = %Issue{issue() | repo_key: "web"}
+      # The last good workflow, taken by an earlier Symphony that still knew the name.
+      File.write!(WorkflowSource.read_path(repo), "Work the ticket in {{ run.phase }}.\n")
+      Cache.clear()
+
+      # The run ends as it renders its prompt, and the orchestrator holds the ticket.
+      capture_log(fn ->
+        reason = catch_exit(FirstTurnPrompt.build(issue, repo_key: "web"))
+        assert {:workflow_unrenderable, %{error: "unknown variable `run.phase`"}} = reason
+        state = end_run!(issue, reason)
+        refute Map.has_key?(state.retry_attempts, @issue_id)
+        refute MapSet.member?(state.claimed, @issue_id)
+      end)
+
+      assert {:ok, %{reasons: [%{text: "The WORKFLOW.md of web can't be rendered: unknown variable `run.phase`"}]}} = Pauses.get({:ticket, "web", @issue_id})
+      refute Orchestrator.should_dispatch_issue_for_test(issue, polled_state())
+      # A cycle on the same workflow and build keeps the hold.
+      assert WorkflowRenderHold.resolve([issue], "web") == :ok
+      refute Orchestrator.should_dispatch_issue_for_test(issue, polled_state())
+
+      capture_log(fn -> deliver_workflow!(root, "Work the ticket as {{ run.kind }}.\n") end)
+
+      assert Pauses.get({:ticket, "web", @issue_id}) == {:ok, nil}
+      assert Orchestrator.should_dispatch_issue_for_test(issue, polled_state())
+      prompt = FirstTurnPrompt.build(issue, repo_key: "web")
+      assert prompt =~ "Work the ticket as "
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", prompt: prompt) == {:ok, "run-2"}
+    end
+
+    # Pushes `content` as the base's WORKFLOW.md and delivers the push: Symphony has read it.
+    defp deliver_workflow!(root, content) do
+      test_pid = self()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: push_workflow!(root, content)}
+      assert BasePush.delivered(push, refresh: &send(test_pid, {:refresh, &1})) == ["web"]
+      assert_receive {:refresh, "web"}, 5_000
+    end
+
+    # An orchestrator whose run on `issue` ends for `reason`: its state after that.
+    defp end_run!(issue, reason) do
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
+      pid = start_supervised!({Orchestrator, name: __MODULE__.Orchestrator})
+      ref = make_ref()
+      running = %{pid: self(), ref: ref, repo_key: "web", identifier: issue.identifier, issue: issue}
+      running = Map.put(running, :started_at, DateTime.utc_now())
+      :sys.replace_state(pid, &%{&1 | running: %{issue.id => running}, claimed: MapSet.new([issue.id]), retry_attempts: %{}})
+      send(pid, {:DOWN, ref, :process, self(), reason})
+      :sys.get_state(pid)
+    end
+
+    # What a cycle's poll of the repository gives the dispatch gate.
+    defp polled_state do
+      {result, _state} = Orchestrator.run_repo_poll_task_for_test(%Orchestrator.State{}, [%{name: "web"}], 0, fn -> [] end)
+      Map.merge(%Orchestrator.State{}, Map.take(result, [:base_commits, :symphony_url]))
     end
 
     @tag manifest: nil

@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.WorkflowPreviewTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.WorkflowPreview
+  alias SymphonyElixir.{Workflow, WorkflowPreview}
 
   defp write!(contents) do
     path = Path.join(System.tmp_dir!(), "workflow_preview_#{System.unique_integer([:positive])}.md")
@@ -51,6 +51,49 @@ defmodule SymphonyElixir.WorkflowPreviewTest do
 
     assert {:error, message} = WorkflowPreview.render(file: path)
     assert message =~ "not_a_real_partial"
+  end
+
+  describe "render_faults/2" do
+    test "finds none in this repository's WORKFLOW.md, the default playbook, or a prompt that names all a run can have" do
+      {:ok, ours} = Workflow.load(Path.expand("../../WORKFLOW.md", __DIR__))
+      assert WorkflowPreview.render_faults(ours, "symphony") == []
+
+      for prompt <- [
+            ~s({% render "playbook" %}),
+            "",
+            "{{ attempt }} {{ agent.kind }} {{ run.kind }} {{ issue.parent.title }} {{ issue.linked_issues[0].relation }}",
+            # Data only some runs have, named where the prompt has checked for it.
+            "{% if pr_conflict %}{{ pr_conflict.head_ref }}{% endif %}{% if ci_failure %}{{ ci_failure.log_excerpt }}{% endif %}",
+            "{% for comment in reviewer_comments %}{{ comment.author }} {{ comment.path }}{% endfor %}",
+            ~s(---\nprompts:\n  pr: "{{ pr.title }} {{ pr.head_ref }}"\n---\nWork)
+          ] do
+        assert faults(prompt) == [], prompt
+      end
+    end
+
+    test "names each unknown variable, filter and partial, once" do
+      assert faults("{{ run.phase }} {{ issue.foo }} {{ run.phase }}") == ["unknown variable `run.phase`", "unknown variable `issue.foo`"]
+      assert faults("{{ 'x' | nofilter }}") == ["unknown filter `nofilter`"]
+      assert faults(~s({% render "nope" %})) == ["unknown playbook partial `nope`"]
+      assert faults(~s({{ old }}{% render "nope" %})) == ["unknown variable `old`", "unknown playbook partial `nope`"]
+      # A filter given too many arguments renders, so it is told only beside what does not.
+      assert faults("{{ 'x' | upcase: 1, 2 }}") == []
+      assert ["unknown variable `old`", arity] = faults("{{ old }}{{ 'x' | upcase: 1, 2 }}")
+      assert arity =~ "wrong number of arguments"
+      assert faults("One\n{% foo %}\n") == ["Unexpected tag 'foo', line 2: {% foo %}"]
+    end
+
+    test "finds a name only one kind of run, with or without the step list, or a pull request's prompt reads" do
+      assert faults(~s({% if run.kind == "rework" %}{{ old }}{% endif %})) == ["unknown variable `old`"]
+      assert faults("{% if ci_failure %}{{ ci_failure.old }}{% endif %}") == ["unknown variable `ci_failure.old`"]
+      assert faults("{% if run.step_runner %}{{ on }}{% else %}{{ off }}{% endif %}") == ["unknown variable `on`", "unknown variable `off`"]
+      assert faults(~s(---\nprompts:\n  pr: "{{ pr.old }}"\n---\nWork)) == ["unknown variable `pr.old`"]
+    end
+
+    defp faults(content) do
+      {:ok, workflow} = Workflow.parse_repo_workflow(content)
+      WorkflowPreview.render_faults(workflow, "web")
+    end
   end
 
   test "returns a friendly error when the file is missing" do

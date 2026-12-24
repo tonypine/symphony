@@ -59,7 +59,9 @@ defmodule SymphonyElixir.Situation do
   on Symphony or, for a run that goes to a host's sandbox, on every host of its kind ("Host full").
   Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", one whose manifest on the base
   branch Symphony refuses "Invalid manifest" with the loader's problems as its cause, and one no
-  enrolled host takes `paused_by_rule` "No host for linux" (or "macos").
+  enrolled host takes `paused_by_rule` "No host for linux" (or "macos"). A ticket held because its
+  repository's `WORKFLOW.md` does not render (`SymphonyElixir.WorkflowRenderHold`) reads
+  `paused_by_rule` "Invalid WORKFLOW.md", with what is unknown in it as its cause.
   A dispatch skip reads `paused_by_rule` only when the orchestrator names the rule behind it (its
   entry's `rule`); any other skip is told by the gate that closed (its entry's `gate`), never by the
   slot: a run already on it, a claim in flight ("Starting"), Linear's relations or a plan being
@@ -83,7 +85,7 @@ defmodule SymphonyElixir.Situation do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.{SilentWait, StalledRun}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
-  alias SymphonyElixir.WaiverRequests
+  alias SymphonyElixir.{WaiverRequests, WorkflowRenderHold}
 
   @kinds ~w(waiting_on_you retrying blocked_by_ticket waiting_on_sub_tickets waiting_for_provider paused_by_rule waiting_for_ci waiting_for_build waiting_for_slot working done cancelled unknown)
   # The order a ticket's kind is picked in: a live run reads as working over any hold still on the
@@ -731,7 +733,7 @@ defmodule SymphonyElixir.Situation do
     case {stalled_reason(ctx), rule_reason(ctx)} do
       {%{} = stalled, _reason} -> not_started(stalled)
       {nil, nil} -> paused_without_reason(ctx)
-      {nil, reason} -> base("paused_by_rule", "Paused", sentence(reason.text), lifts(reason), reason.set_at, reason.waits_on)
+      {nil, reason} -> base("paused_by_rule", rule_word(reason), sentence(reason.text), lifts(reason), reason.set_at, reason.waits_on)
     end
   end
 
@@ -1255,7 +1257,14 @@ defmodule SymphonyElixir.Situation do
   defp phase_of_ticket(identifier, tickets), do: tickets |> listed() |> Enum.find_value(&(&1.issue_identifier == identifier && &1.phase))
 
   defp lifts(%{waits_on: %{action: action}}) when is_binary(action), do: "Starts when you #{action} it."
-  defp lifts(_reason), do: "Starts when that clears."
+
+  defp lifts(reason) do
+    if WorkflowRenderHold.reason?(reason),
+      do: "It starts once a push to its repository's base branch fixes it, or a Symphony update does.",
+      else: "Starts when that clears."
+  end
+
+  defp rule_word(reason), do: if(WorkflowRenderHold.reason?(reason), do: "Invalid WORKFLOW.md", else: "Paused")
 
   defp paused_without_reason(%{phase: "backlog"} = ctx) do
     base("paused_by_rule", "Paused", "It is in Backlog.", "Starts when you move it to Todo.", ctx.record.phase_at)

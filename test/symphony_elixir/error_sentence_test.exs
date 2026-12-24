@@ -79,6 +79,7 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       {{:ci_pending, %{sha: "abc", runs: []}}, "The run ended to wait for CI, which was still running."},
       {{:ci_pending, %{sha: "8f89fc0411dc", runs: [%{workflow_name: "macos"}, %{workflow_name: nil}]}}, "The run ended to wait for CI, still running: macos, a workflow."},
       {{:instructions_behind, %{commit: "abc"}}, "The run's instructions need a newer Symphony build, so it waits for that build."},
+      {{:workflow_unrenderable, %{error: "unknown variable `run.phase`", rendering: "ab12"}}, "The repository's WORKFLOW.md can't be rendered: unknown variable `run.phase`."},
       {{:linear_unavailable, {:http, 503}}, "Linear could not be reached."},
       {{:setup_block, {:verification_failed, :health_timeout}}, "The verification dev server did not pass its health check in time."},
       {{:setup_block, {:verification_failed, {:dev_server_build_failed, 127}}}, "The verification dev server's build ran a command the sandbox does not have."},

@@ -461,7 +461,13 @@ repositories:
     ref, and the copy holds the expanded text (see [playbook](playbook.md#the-whole-playbook-in-one-line)). If the file is
     missing or invalid on the ref, Symphony logs an error and keeps the last good workflow, and
     `GET /api/v1/repos` reports the workflow as `missing` or `invalid` with that error until the
-    ref loads again.
+    ref loads again. A file whose prompt does not render is invalid too: each time it reads the ref,
+    Symphony renders the ticket prompt (and `prompts.pr`, when set) for a sample ticket, as a run
+    does, and the error names each variable, filter or playbook partial it does not know.
+    A prompt that needs a newer Symphony build is not reported as broken: the repository's tickets
+    wait for that build. If the workflow in use stops rendering, because an update removed
+    a name it uses, a run that starts holds its ticket ("Invalid WORKFLOW.md") with no retry, until
+    a fix is pushed to the base branch or Symphony is updated again.
     Until the ref has been read once (for example a local-only checkout with no `origin`
     remote, or an `origin` whose default branch is not `HEAD`, `main` or `master` while
     `base_branch` is unset), Symphony logs a warning and reads `workflow` from disk instead, then

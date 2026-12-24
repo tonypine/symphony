@@ -162,6 +162,10 @@ defmodule SymphonyElixir.Repo.Status do
   defp ref_status({:workflow_ref_not_found, _refs}), do: :missing
   defp ref_status(_reason), do: :invalid
 
+  # No run takes one that can't be rendered: runs keep the last that could be, or are held when there is none.
+  defp workflow_error({:workflow_ref_error, {:workflow_unrenderable, faults}}),
+    do: "WORKFLOW.md on the base branch can't be rendered, so no run takes it: #{faults}"
+
   defp workflow_error({:workflow_ref_error, reason}),
     do: "WORKFLOW.md on the base branch does not load, so Symphony keeps the last good workflow: #{ref_error(reason)}"
 

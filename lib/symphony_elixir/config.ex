@@ -1285,6 +1285,8 @@ defmodule SymphonyElixir.Config do
 
   def format_error({:workflow_parse_error, raw_reason}), do: "Failed to parse WORKFLOW.md: #{format_parse_reason(raw_reason)}"
 
+  def format_error({:workflow_unrenderable, faults}), do: "its prompt can't be rendered: #{faults}"
+
   def format_error({:unknown_repo_key, repo_key}), do: "Unknown Symphony repo key: #{repo_key}"
 
   def format_error(:symphony_file_not_a_map), do: "Failed to parse symphony.yml: file must decode to a map"

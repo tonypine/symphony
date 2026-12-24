@@ -3,7 +3,7 @@ defmodule SymphonyElixir.InstructionsHoldTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{BuildInfo, InstructionsHold, Pauses}
+  alias SymphonyElixir.{BuildInfo, InstructionsHold, Pauses, WorkflowRenderHold}
 
   @repo_key "default"
   @build_sha "e44298c8123456789abcdef0123456789abcdef0"
@@ -266,21 +266,26 @@ defmodule SymphonyElixir.InstructionsHoldTest do
       end)
     end
 
-    test "fails as before on a current build, a failed check, or another error" do
-      write_workflow_file!(Workflow.workflow_file_path(), prompt: "Step: {{ run.no_such_variable }}")
+    test "exits as the repository's WORKFLOW.md's fault on a current build or a failed check, naming what is unknown" do
+      write_workflow_file!(Workflow.workflow_file_path(), prompt: "Step: {{ run.no_such_variable }} {{ issue.nope }}")
+      rendering = WorkflowRenderHold.current_rendering(@repo_key)
 
       for result <- [{:ok, nil}, {:error, :github_down}] do
-        assert_raise Solid.RenderError, fn ->
-          first_turn_prompt(repo_key: @repo_key, instructions_check: fn _key -> result end)
-        end
+        capture_log(fn ->
+          assert catch_exit(first_turn_prompt(repo_key: @repo_key, instructions_check: fn _key -> result end)) ==
+                   {:workflow_unrenderable, %{error: "unknown variable `run.no_such_variable`; unknown variable `issue.nope`", rendering: rendering}}
+        end)
       end
 
       write_workflow_file!(Workflow.workflow_file_path(), prompt: ~s(Step: {% render "no_such_partial" %}))
 
-      assert_raise RuntimeError, ~r/template_render_error/, fn ->
-        FirstTurnPrompt.build(render_issue(), instructions_check: fn _key -> {:ok, nil} end)
-      end
+      capture_log(fn ->
+        assert {:workflow_unrenderable, %{error: "unknown playbook partial `no_such_partial`"}} =
+                 catch_exit(first_turn_prompt(instructions_check: fn _key -> {:ok, nil} end))
+      end)
+    end
 
+    test "raises an error that is not the template's" do
       assert_raise RuntimeError, ~r/workflow_unavailable/, fn ->
         first_turn_prompt(workflow: {:error, :boom}, instructions_check: fn _key -> flunk("not a render error") end)
       end
