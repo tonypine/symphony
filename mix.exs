@@ -61,6 +61,8 @@ defmodule SymphonyElixir.MixProject do
             "test/symphony_elixir/infrastructure/agent_channel_test.exs",
             "test/symphony_elixir/infrastructure_test.exs"
           ],
+          # What a hand-off says of a proof that does not hold is read in the tests of the hand-off's own hold.
+          "lib/symphony_elixir/ticket_journey.ex" => ["test/symphony_elixir/checks_hold_test.exs"],
           # A steer a host never took is recorded where the run's API hears of it.
           "lib/symphony_elixir/conductor/steer.ex" => ["test/symphony_elixir_web/run_api_test.exs"],
           # GitHub's report on a waiting run is decided from the watcher's ingest, which its tests drive.

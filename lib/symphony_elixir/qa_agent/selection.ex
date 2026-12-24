@@ -217,8 +217,9 @@ defmodule SymphonyElixir.QaAgent.Selection do
     end
   end
 
-  @doc "A QA pass as the person reads it: its client and the platform it is driven on."
-  @spec pass_name(Reach.qa_pass()) :: String.t()
+  @doc "A QA pass as the person reads it: its client and the platform it is driven on; nil for the pass of the playbooks that name none."
+  @spec pass_name(Reach.qa_pass() | %{part: String.t(), platform: String.t() | nil} | nil) :: String.t()
+  def pass_name(nil), do: "the other playbooks"
   def pass_name(%{part: part, platform: nil}), do: part
   def pass_name(%{part: part, platform: platform}), do: "#{part} on #{platform}"
 

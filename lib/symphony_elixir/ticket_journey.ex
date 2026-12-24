@@ -423,11 +423,18 @@ defmodule SymphonyElixir.TicketJourney do
   # A step number is the pass's own plan step, so it names only a check QA walks: a check a test,
   # CI or an attachment proves is never proved through `Step N`.
   defp names_check?(%{name: name}, %{id: check_id} = check, number) when is_binary(name) do
-    Regex.match?(~r/(?<![\w-])#{Regex.escape(check_id)}(?![\w-])/u, name) or
+    names_id?(name, check_id) or
       (qa_walks?(check) and PlanCheck.names_step?(name, %{number: number, check_id: check_id}))
   end
 
   defp names_check?(_result, _check, _number), do: false
+
+  defp names_id?(name, check_id), do: Regex.match?(~r/(?<![\w-])#{Regex.escape(check_id)}(?![\w-])/u, name)
+
+  @doc "Whether a verdict's step `name` stands for `step`: it holds the id of the step's check, or names the step (`PlanCheck.names_step?/2`)."
+  @spec names_step?(String.t(), step()) :: boolean()
+  def names_step?(name, %{check_id: check_id} = step) when is_binary(check_id), do: names_id?(name, check_id) or PlanCheck.names_step?(name, step)
+  def names_step?(name, step), do: PlanCheck.names_step?(name, step)
 
   defp passed?(%{status: status}), do: to_string(status) == "pass"
 

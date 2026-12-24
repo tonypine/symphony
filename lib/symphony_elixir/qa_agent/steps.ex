@@ -86,6 +86,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   them (`qa_gallery`, once the build step built it), and, in its screen rules, the element names
   (the playbook's "QA names").
 
+  On a ticket QA judged before, the plan, the design check and the review are given what the earlier passes
+  decided (`SymphonyElixir.QaAgent.EarlierPasses`), and a walk its step's share in the brief (`earlier`).
+
   **Each session's app**: before every agent step that drives the app (a walk, a recheck, the
   design check), Symphony gives it the app in the step's setting. The app stays open from one step to
   the next: one that runs on the same build in the same launch settings is handed on, its window and
@@ -159,7 +162,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
-  alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
+  alias SymphonyElixir.QaAgent.{EarlierPasses, PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places}
   alias SymphonyElixir.Runner.{QaEvidence, SecretRedaction}
@@ -2008,6 +2011,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     [
       state.services.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode, :unprovable]),
       plan_facts(state),
+      earlier_passes(state, :plan),
       command_line_plan(state),
       screen_rules(state)
     ]
@@ -2020,6 +2024,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
+      earlier_passes(state, :review),
       catalog_apps_fact(state),
       around_text(@around_texts, :review_answer, path: answer_path(state, %Step{id: @review}))
     ]
@@ -2041,10 +2046,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
+  # What the ticket's earlier QA passes decided, as each session reads it; "" on its first.
+  defp earlier_passes(state, reader), do: EarlierPasses.section(Map.get(state.job, :earlier_passes), reader)
+
   defp walk_context(state, %{target: target, brief: brief}) do
     [
       target_text(target),
       if(brief, do: "Your brief, from the lead QA agent:\n" <> json(brief), else: "The plan gave no brief for this step: walk it from its text and the ticket."),
+      earlier_passes(state, :walk),
       surface_lines(state, brief)
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2061,7 +2070,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
         "screen and an app state. Reach the place once, then judge each step in turn, with its own `evidence` events, each naming its step. " <>
         "A screenshot already taken in this session serves every step it shows: take another only for what none shows.",
       Enum.map_join(walked, "\n\n", &target_text(&1.target)),
-      "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief)),
+      "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief), @fact_bytes * 2),
+      earlier_passes(state, :walk),
       surface_lines(state, hd(walked).brief),
       "Answer with `results`: one object per step above, each with `step` (its number), `status`, `expected`, `actual`, `details` and " <>
         "`evidence`, judged on its own: one step's failure never changes another's status. Symphony refuses an answer that misses a step or " <>
@@ -2139,6 +2149,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
       gallery_pictures(state.gallery),
       "The plan's briefs, for the screens and fixtures to use:\n" <> json(Map.get(plan, "walk", [])),
+      earlier_passes(state, :design_check),
       state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode, :conductor])
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2447,9 +2458,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  defp json(value) do
+  defp json(value, bytes \\ @fact_bytes) do
     text = Jason.encode!(value, pretty: true)
-    if byte_size(text) > @fact_bytes, do: String.slice(text, 0, @fact_bytes) <> "\n…", else: text
+    if byte_size(text) > bytes, do: String.slice(text, 0, bytes) <> "\n…", else: text
   end
 
   defp tail(output) when byte_size(output) > 2_000, do: "…" <> SecretRedaction.last_characters(output, 2_000)

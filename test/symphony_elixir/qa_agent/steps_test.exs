@@ -724,6 +724,37 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert turns["walk_2"] =~ "bin/symphony check"
       refute turns["walk_2"] =~ "Symphony launched it"
       refute turns["walk_2"] =~ "in the app, as a person"
+
+      # A ticket's first pass is told of no earlier one.
+      for {_id, prompt} <- turns, do: refute(prompt =~ "had QA passes before")
+    end
+
+    test "on a ticket QA judged before, each session is given what the earlier passes decided or its brief's share, app and command line", ctx do
+      ruled = "Links 24px apart, the prototype has 22.4px: a remark."
+      [app, cli] = plan_with_cli().walk
+      walk = [Map.put(app, :earlier, ruled), cli]
+      recheck = %{recheck: [Map.put(cli, :earlier, "The exit status was 0.")]}
+      answers(%{"plan" => [{:write, %{plan_with_cli() | walk: walk}}], "review" => [{:write, recheck}, {:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{playbooks: @both, earlier_passes: "The last verdict: fail, on head abc."})
+      turns = Map.new(turns(), &{&1.id, &1.prompt})
+
+      assert turns["plan"] =~ "Give the brief of each step they ruled on or a rework changed an `earlier`"
+
+      for id <- ["plan", "design_check", "review"] do
+        assert turns[id] =~ "<earlier_qa_passes>\nThe last verdict: fail, on head abc.\n</earlier_qa_passes>"
+      end
+
+      assert turns["review"] =~ "An earlier ruling stands unless this pass measured something different, or the files changed since touch it."
+      assert turns["review"] =~ "still a\n  defect when it is real"
+      assert turns["walk_1"] =~ ruled
+      assert turns["recheck_1_1"] =~ "The exit status was 0."
+
+      for id <- ["walk_1", "walk_2", "recheck_1_1"] do
+        assert turns[id] =~ "Your brief's `earlier`, when it has one, says what they ruled on the step"
+        assert turns[id] =~ "Recheck first each finding a rework answered."
+        refute turns[id] =~ "<earlier_qa_passes>"
+      end
     end
 
     test "a command-line step runs even when the app did not launch", ctx do
@@ -1075,14 +1106,17 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     defp journey(numbers), do: %{journey: %{source: "the ticket", text: "1.", steps: walkthrough(numbers)}}
 
     test "walks the checks the plan groups in one session, and a check outside any group in its own, each with its own result", ctx do
+      # Three briefs that each carry what earlier passes ruled reach the session whole.
+      briefs = update_in(group_plan([{1, "settings"}, {2, "settings"}, {3, "settings"}, {4, nil}]), [:walk, Access.all()], &Map.put(&1, :earlier, String.duplicate("Ruled. ", 600)))
+
       answers(%{
-        "plan" => [{:write, group_plan([{1, "settings"}, {2, "settings"}, {3, "settings"}, {4, nil}])}],
+        "plan" => [{:write, briefs}],
         "walk_1_2_3" => [{:writes, "row-1.png", {:write, %{results: [result(1, "pass"), result(2, "fail"), result(3, "pass")]}}}],
         "walk_4" => [{:write, FakeAgent.pass_answer()}],
         "review" => [{:verdict, @pass}]
       })
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, journey([1, 2, 3, 4]))
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, Map.put(journey([1, 2, 3, 4]), :earlier_passes, "The last verdict: fail."))
       turns = turns()
       assert Enum.map(turns, & &1.id) == ["plan", "walk_1_2_3", "walk_4", "design_check", "review"]
 
@@ -1091,6 +1125,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       for number <- 1..3, do: assert(group.prompt =~ "Step #{number}: open page #{number}.")
       refute group.prompt =~ "Step 4: open page 4."
       assert group.prompt =~ ~s("expect": "Row 3 shows")
+      assert group.prompt =~ "Your brief's `earlier`, when it has one"
       assert group.prompt =~ "Answer with `results`: one object per step above"
       assert group.prompt =~ "`results` (list)"
       assert group.session[:run_profile].model == "claude-small"

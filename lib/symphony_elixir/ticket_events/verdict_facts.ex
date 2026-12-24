@@ -9,7 +9,7 @@ defmodule SymphonyElixir.TicketEvents.VerdictFacts do
   part of the verdict in the catalog's shape, with an empty value left out. The verdict tools refuse
   what does not fit, so nothing they accepted is dropped here.
 
-  `findings/1` and `qa_findings/1` read a stored event's payload back: its typed fields, and for an
+  `findings/1`, `qa_findings/1` and `qa_steps/1` read a stored event's payload back: its typed fields, and for an
   event stored before them, the findings its open `details` kept (a round's `missed_findings`, or a
   deepening's `findings`), in the same shape.
   """
@@ -70,6 +70,10 @@ defmodule SymphonyElixir.TicketEvents.VerdictFacts do
     do: payload |> field(:qa_findings) |> list() |> Enum.filter(&is_map/1) |> Enum.map(&qa_finding/1)
 
   def qa_findings(_payload), do: []
+
+  @doc "A QA verdict payload's `steps`, each in the typed shape; `[]` when it has none."
+  @spec qa_steps(map()) :: [map()]
+  def qa_steps(payload) when is_map(payload), do: payload |> field(:steps) |> list() |> Enum.map(&qa_step/1)
 
   defp review_finding(finding) do
     @review_finding_keys
