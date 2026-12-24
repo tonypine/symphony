@@ -520,8 +520,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # An adapter that cannot switch has an app no one switched.
     fixed = FakeAdapter.capabilities(%{"ui_appearance" => %{"status" => "unsupported", "reason" => "the platform has one"}})
     {fake, state} = started(context, web("Web"), capabilities: fixed)
-    {%{"reused" => true}, true, _state} = call!(state, "ui_start_app")
+    {%{"reused" => true}, true, state} = call!(state, "ui_start_app")
     refute "appearance" in methods(fake)
+
+    # Its route opens in the appearance it has, whichever the call names.
+    {_opened, true, _state} = call!(state, "ui_open", %{"route" => "/", "appearance" => "dark"})
+    refute "appearance" in methods(fake)
+    assert List.last(methods(fake)) == "open"
   end
 
   test "a reused app's logs are this start's alone: what it and its environment logged before are an earlier step's", context do
@@ -1308,8 +1313,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     before = length(FakeAdapter.calls(fakes["App"]))
     {%{"window" => %{"width" => 2460, "height" => 1360}}, true, state} = call!(state, "ui_open", %{"route" => "/other", "window" => "desktop", "appearance" => "dark"})
-    asked = fakes["App"] |> FakeAdapter.calls() |> Enum.drop(before) |> Enum.reject(&(elem(&1, 0) == "look"))
+    route_calls = fakes["App"] |> FakeAdapter.calls() |> Enum.drop(before)
+    asked = Enum.reject(route_calls, &(elem(&1, 0) == "look"))
     assert [{"resize", %{"width" => 2460, "height" => 1360}}, {"appearance", %{"mode" => "dark"}}, {"open", %{"location" => "/other"}}] = asked
+    # The page the route leaves need not follow the platform's switch: no picture of it is waited on.
+    assert [{"appearance", _dark}, {"open", _route}] = Enum.take(route_calls, -2)
 
     before = length(FakeAdapter.calls(fakes["App"]))
     {opened, true, state} = call!(state, "ui_open", %{"route" => "/"})
