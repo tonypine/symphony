@@ -879,8 +879,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       end
 
       later = System.monotonic_time(:millisecond) + 60_000
-      state = %{orchestrator_state() | tracker_tasks: %{ref => reading}, poll_check_in_progress: false, next_poll_due_at_ms: later}
-      assert {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, state)
+      working = %{working | poll_check_in_progress: false, next_poll_due_at_ms: later}
+      assert {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, working)
       assert state.next_poll_due_at_ms <= System.monotonic_time(:millisecond)
       assert Orchestrator.should_dispatch_issue_for_test(ticket, state)
     end
