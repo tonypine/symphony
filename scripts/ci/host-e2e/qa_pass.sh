@@ -33,17 +33,17 @@ qa_pass() {
   stage "QA: the picture on the ticket" '[.. | strings | select(test("^QA picture: .+\\.png$"))] | length > 0'
   stage "QA: the adapter's log on the ticket" '[.. | strings | select(. == "QA report: adapter.log")] | length > 0'
   # An adapter that went away, a page that did not open: each is a tool's error.
-  $requests answered "$work/logs/model-requests.jsonl" "$qa_walk" 9 \
+  $requests answered "$work/logs/model-requests.jsonl" "$qa_walk" 10 \
     || { log "STAGE FAILED: QA: every tool of the walk answered"; exit 1; }
   log "stage passed: QA: every tool of the walk answered"
   # A search that finds nothing is no error: what the walk was told holds the row of the database, the second page's
-  # heading and the size the site declares.
+  # heading and the size the walk gave the window.
   for told in '"name":"Hello from the database"' '"name":"About the greeting"' '"height":900,"width":1440'; do
     jq -e -s --arg walk "$qa_walk" --arg told "$told" \
       'any(.[]; .script == $walk and ((.last_tool_result // "") | tostring | contains($told)))' "$work/logs/model-requests.jsonl" >/dev/null \
       || { log "STAGE FAILED: QA: the walk was never told $told"; exit 1; }
   done
-  log "stage passed: QA: both pages read, at the size the site declares"
+  log "stage passed: QA: both pages read, at the size asked"
   qa_leaves_nothing_running
   log "the QA pass took $(($(date +%s) - qa_began)) s"
 }

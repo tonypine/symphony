@@ -26,8 +26,6 @@ products:
       services: [postgres]
       env: {PORT: "4800"}
     ui:
-      window_sizes:
-        minimum: {width: 1440, height: 900}
       target:
         base_url: "http://127.0.0.1:4800"
 services:

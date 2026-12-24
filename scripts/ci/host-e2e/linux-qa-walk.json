@@ -2,6 +2,16 @@
   [
     {
       "type": "tool_use",
+      "name": "mcp__symphony__ui_resize",
+      "input": {
+        "width": 1440,
+        "height": 900
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
       "name": "mcp__symphony__ui_open",
       "input": {
         "route": "/"
