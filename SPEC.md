@@ -5787,6 +5787,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   something else than the last one of what holds the host's desktop, or of whose turn it is there and
   who waits, records `infrastructure.host_desktop_changed` (`host_id`, `held_by` while something left
   there holds it, and `turn`, the ticket that has it).
+- What a VM uses is told by its host's reports a minute at a time, and a warning of it that begins or ends records
+  `infrastructure.usage_warning` (`host_id`, `vm` for one a Mac made, `warning`, `process`, `value`, `sentence`, `since`, and
+  `until` once it ended): `other_busy`, `busy_without_work`, `cpu_full` or `swapping`. It stops and changes nothing. The
+  diagnostics macOS wrote in a job VM are kept before it is deleted: `infrastructure.vm_diagnostics_kept` (`host_id`, `vm`,
+  `names`).
 - A GitHub job whose runner broke runs again once, after its workflow run is read (a release's asks a person first). One whose
   workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,

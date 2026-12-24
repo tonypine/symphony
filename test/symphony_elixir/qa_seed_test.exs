@@ -6,7 +6,7 @@ defmodule SymphonyElixir.QaSeedTest do
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Infrastructure, Orchestrator, Paths, Pauses}
   alias SymphonyElixir.Conductor.PlanTrace
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload, VmUsage}
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.TicketEvents.Journal
@@ -402,7 +402,7 @@ defmodule SymphonyElixir.QaSeedTest do
     assert [%{id: "hst_qa_br_se1", provider_account_id: "pac_qa_magalu"}] = Infrastructure.list_hosts()
     # A second load changes nothing.
     assert QaSeed.load(dir, now: @now) == :ok
-    assert [_host] = Infrastructure.list_hosts()
+    assert [host] = Infrastructure.list_hosts()
 
     assert [preview, production] = "symphony" |> Infrastructure.environments() |> Enum.sort_by(& &1.environment.name)
     assert %{"status" => "draft", "live" => nil, "current_revision" => %{"addresses" => %{"site" => %{"name" => "preview.symphony-qa.dev"}}}, "memory_mb" => 2048} = Payload.environment(preview)
@@ -413,6 +413,12 @@ defmodule SymphonyElixir.QaSeedTest do
     AddressKeeper.keep("hst_qa_br_se1", @now)
     DeployRunner.handle_info(:run, :sys.get_state(DeployRunner))
     assert {:ok, %{live: %{id: "dep_qa_1_live"}}} = Infrastructure.environment("env_qa_production")
+
+    # What the host used comes with a warning that stands.
+    assert [%{warning: "other_busy", process: "apt-check"}] = VmUsage.warnings("hst_qa_br_se1")
+    assert [%{vm: nil, cpu: %{now: 1.45, highest: 1.6}}] = VmUsage.last_day(host, @now)
+    bad_usage = &Map.put(&1, "usage", [%{"host" => "hst_none", "minute" => %{}, "minutes" => 1, "minutes_ago" => 0}])
+    assert {:error, {{:usage, "hst_none"}, :unknown_host}} = QaSeed.load(seed_copy(repo_key, bad_usage))
 
     # A row the tables can't take stops the load with the reason.
     bad_rows = &Map.put(&1, "infrastructure", %{"hosts" => ["not a row"]})

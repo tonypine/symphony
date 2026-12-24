@@ -378,6 +378,12 @@ struct InfrastructureDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
                 if let failure = host.failure { InfrastructureFailureLine(hostID: host.id, why: failure, inVM: host.hostVM, hasIcon: host.label.system != nil) }
+                if host.usage != nil || !host.usageWarnings.isEmpty {
+                    InfrastructureUsageLines(name: host.id, usage: host.usage, warnings: host.usageWarnings) {
+                        InfrastructureHostLead(inVM: host.hostVM, hasIcon: host.label.system != nil)
+                    }
+                    .underHostLine()
+                }
                 if let desktop = host.desktop {
                     InfrastructureHostDetailLine(glyph: "display", name: InfrastructurePage.desktopTitle, value: desktop, inVM: host.hostVM)
                         .qaName("infrastructure-desktop-" + QAElementNames.slug(host.id))
@@ -422,11 +428,18 @@ struct InfrastructureFailureLine: View {
 
     var body: some View {
         InfrastructureFailureText(why: why, inVM: inVM, hasIcon: hasIcon)
-            .padding(.horizontal, DesignTokens.SettingsRow.horizontalPadding)
-            .padding(.bottom, DesignTokens.SettingsRow.verticalPadding)
-            // The host's line ends with its own padding: the text is as close under it as under a live VM's.
-            .padding(.top, DesignTokens.Space.s1 - DesignTokens.SettingsRow.verticalPadding)
+            .underHostLine()
             .qaName("infrastructure-failure-" + QAElementNames.slug(hostID))
+    }
+}
+
+private extension View {
+    /// Its place in the group right under a host's line, which ends with its own padding: as close under it as under a live
+    /// VM's.
+    func underHostLine() -> some View {
+        padding(.horizontal, DesignTokens.SettingsRow.horizontalPadding)
+            .padding(.bottom, DesignTokens.SettingsRow.verticalPadding)
+            .padding(.top, DesignTokens.Space.s1 - DesignTokens.SettingsRow.verticalPadding)
     }
 }
 

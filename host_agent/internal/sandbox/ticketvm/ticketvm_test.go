@@ -15,12 +15,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/vmsession"
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 // mac is tart and launchctl on a Mac and the VMs they run, held in memory, with the server in each VM.
@@ -272,8 +274,20 @@ const greet1 = NamePrefix + "greet-1"
 func TestATicketsVMIsMadeOnceOnOnlyWhileARunGoesOnAndGoneWithTheTicket(t *testing.T) {
 	m := newMac(t)
 	d := m.agent(t.TempDir())
+	d.Usage = vmusage.NewFollower(&vmusage.Recorder{}, d.Log)
+	var readers, readings atomic.Int32
+	d.Usage.Stream = func(ctx context.Context, _ func(io.Reader) error, _ string, arguments ...string) error {
+		if strings.Join(arguments, " ") != "exec "+greet1+" /usr/bin/sudo -n "+guestProgram+" read-usage" {
+			t.Errorf("read by %q", arguments)
+		}
+		readers.Add(1)
+		readings.Add(1)
+		<-ctx.Done()
+		readings.Add(-1)
+		return ctx.Err()
+	}
 	ends := make(chan struct{}, 2)
-	for range 2 {
+	for turn := range 2 {
 		box, err := d.Create(ctx, specOf("1", "example.com"))
 		if err != nil {
 			t.Fatal(err)
@@ -287,6 +301,7 @@ func TestATicketsVMIsMadeOnceOnOnlyWhileARunGoesOnAndGoneWithTheTicket(t *testin
 		if _, ended := d.RunnerEnd(box); ended {
 			t.Fatal("a runner that runs is said to have ended")
 		}
+		eventually(t, "what the VM uses is read", func() bool { return int(readers.Load()) == turn+1 && readings.Load() == 1 })
 		watch := vmsession.Opening{Kind: "watch", Cols: 1, Rows: 1}
 		if _, err := d.OpenSession(ctx, box, watch); err == nil || err.Error() != "the VM was asked for a watch" {
 			t.Fatalf("a session in the VM that runs: %v", err)
@@ -297,6 +312,7 @@ func TestATicketsVMIsMadeOnceOnOnlyWhileARunGoesOnAndGoneWithTheTicket(t *testin
 			t.Fatalf("end %+v, %t", end, ended)
 		}
 		eventually(t, "the VM is off", func() bool { return m.state(greet1) == "stopped" })
+		eventually(t, "it is read no more", func() bool { return readings.Load() == 0 })
 		eventually(t, "it reads stopped", func() bool { state, _ := d.Health(ctx, box); return state == sandbox.StateStopped })
 		if _, err := d.OpenSession(ctx, box, watch); !errors.Is(err, errNotRunning) {
 			t.Fatalf("a session in a VM that is off: %v", err)

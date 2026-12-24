@@ -267,6 +267,8 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 
 func figure(value float64) *float64 { return &value }
 
+func megabytes(value int) *int { return &value }
+
 // How much is in use is left out when it was not read: a zero would say the host is idle.
 func TestAFigureNotReadIsLeftOut(t *testing.T) {
 	body, err := json.Marshal(Machine{VCPU: 8})
@@ -306,6 +308,21 @@ func TestAMacsReportEncodesAsTheContractMacReport(t *testing.T) {
 		}},
 		MacosImage: &MacosImage{Reference: "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c46", MacosVersion: "26.2", XcodeVersion: "26.6", DiskGB: 77,
 			Copy: MacosCopy{State: MacosCopyFailed, Failed: "the disk is full"}},
+		UsageMinutes: []UsageMinute{{
+			Minute: "2026-12-24T02:50:00Z", SecondsAgo: 95, Cores: 12, MemoryMB: 32768,
+			Whole: []WholeReading{{Second: 1, CPUCores: figure(0.4), MemoryMB: megabytes(9120)}},
+		}, {
+			VM: "symphony-job-greet", Kind: MacosVMForJobs, Minute: "2026-12-24T02:50:00Z", SecondsAgo: 95, Cores: 8, MemoryMB: 6144, WorkIDs: []string{"rnr_1"},
+			Whole: []WholeReading{
+				{CPUCores: figure(5.25), MemoryMB: megabytes(4210), SwapMB: megabytes(0), SwappedOutMB: figure(0), DiskFreeGB: figure(31.5)},
+				{Second: 1, CPUCores: figure(6.5), MemoryMB: megabytes(4300), SwapMB: megabytes(12), SwappedOutMB: figure(32.5), DiskFreeGB: figure(31.25)},
+			},
+			Processes: []ProcessReading{{
+				Second: 5, Work: Use{CPUCores: 3.5, MemoryMB: 2900}, Serving: Use{CPUCores: 0.5, MemoryMB: 640}, Other: Use{CPUCores: 1.5, MemoryMB: 510},
+				OtherMost: []ProcessUse{{Name: "mds_stores", Use: Use{CPUCores: 1.25, MemoryMB: 180}}},
+			}},
+		}},
+		VMDiagnostics: []VMDiagnostic{{VM: "symphony-job-greet", Name: "mds_stores_2026-12-24-024500_job.diag", Text: "Event: cpu usage"}},
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {

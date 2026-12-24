@@ -295,6 +295,10 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var delete: InfrastructureErasure?
     /// Why the host VM can't be deleted now; nil when it can, or Delete… isn't offered.
     public var deleteRefusal: String?
+    /// What it and each VM its Mac made used over the last day; empty from an agent, or a Symphony, older than the reading.
+    public var usage: [InfrastructureUsage]
+    /// The warnings of what they use that stand, oldest first.
+    public var usageWarnings: [InfrastructureUsageWarning]
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -308,7 +312,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil,
         jobVM: InfrastructureJobVMSettings? = nil, jobVMFence: InfrastructureJobVMFence? = nil,
         ticketVM: InfrastructureTicketVMSettings? = nil, macosVMs: [InfrastructureMacVM]? = nil, macosImage: InfrastructureMacImage? = nil,
-        firstVMDeleted: Bool = false, delete: InfrastructureErasure? = nil, deleteRefusal: String? = nil
+        firstVMDeleted: Bool = false, delete: InfrastructureErasure? = nil, deleteRefusal: String? = nil,
+        usage: [InfrastructureUsage] = [], usageWarnings: [InfrastructureUsageWarning] = []
     ) {
         self.id = id
         self.name = name
@@ -352,6 +357,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.firstVMDeleted = firstVMDeleted
         self.delete = delete
         self.deleteRefusal = deleteRefusal
+        self.usage = usage
+        self.usageWarnings = usageWarnings
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -413,7 +420,8 @@ public struct InfrastructureHosts: Equatable {
                 desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed,
                 jobVM: host.jobVm, jobVMFence: host.lastReport?.jobVmFence.flatMap { $0.state == .unknown ? nil : $0 },
                 ticketVM: host.ticketVm, macosVMs: host.macosVms?.compactMap(\.vm), macosImage: host.macosImage,
-                firstVMDeleted: host.firstVmDeletedAt != nil, delete: host.delete?.confirmation, deleteRefusal: host.delete?.refused
+                firstVMDeleted: host.firstVmDeletedAt != nil, delete: host.delete?.confirmation, deleteRefusal: host.delete?.refused,
+                usage: (host.usage ?? []).map(\.usage), usageWarnings: (host.usageWarnings ?? []).map(\.warning)
             )
         })
     }
@@ -515,6 +523,8 @@ public struct InfrastructureHosts: Equatable {
             let macosImage: InfrastructureMacImage?
             let firstVmDeletedAt: String?
             let delete: Delete?
+            let usage: [InfrastructureUsage.Payload]?
+            let usageWarnings: [InfrastructureUsageWarning.Payload]?
         }
 
         /// What Delete… asks, or why it is refused.

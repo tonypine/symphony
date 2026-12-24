@@ -1919,6 +1919,21 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # A warning of what a VM uses began, or ended (`until`): `SymphonyElixir.Infrastructure.UsageWarning`.
+    "infrastructure.usage_warning" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, warning: {:enum, ~w(other_busy busy_without_work cpu_full swapping)}, sentence: :string, since: :string],
+      optional: [vm: :string, process: :string, value: :number, until: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.vm_diagnostics_kept" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, vm: :string, names: {:list, :string}],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_heard_again" => %{
       writers: [:machine],
       run_kinds: [],

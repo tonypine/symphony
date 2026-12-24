@@ -61,6 +61,8 @@ defmodule SymphonyElixir.RunStore do
     :symphony_infrastructure_runners,
     :symphony_infrastructure_published_images,
     :symphony_infrastructure_service_usage,
+    :symphony_infrastructure_usage_hours,
+    :symphony_infrastructure_usage_warnings,
     :symphony_infrastructure_host_manifests,
     :symphony_infrastructure_host_reports,
     :symphony_infrastructure_secrets,

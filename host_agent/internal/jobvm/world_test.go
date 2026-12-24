@@ -25,6 +25,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/tart"
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 // world is tart, launchctl, hdiutil and diskutil on a Mac, and the job VMs they run, held in memory: it records every
@@ -315,6 +316,8 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 	case line == "/usr/bin/sudo -n "+agentProgram+" "+CapabilitiesCommand:
 		vm.recipe = append(vm.recipe, CapabilitiesCommand)
 		return "a grant could not be read\n" + `{"xcode":"27.1","node":"22","macos-version":"26.2"}` + "\n", nil
+	case line == "/usr/bin/sudo -n "+agentProgram+" "+vmusage.DiagnosticsCommand:
+		return `[{"name":"mds_1.diag","text":"CPU limit"}]`, nil
 	case len(command) > 5 && command[0] == "/bin/sh" && command[3] == "fence":
 		said := w.fence
 		for _, address := range command[6:] {

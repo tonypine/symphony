@@ -30,6 +30,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/vmsession"
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 const (
@@ -80,6 +81,8 @@ type Driver struct {
 	Size func() Size
 	// Changed, when set, is told that a VM was made, started, stopped or went: the Mac's report is due.
 	Changed func()
+	// Usage, when set, reads what each VM uses while it runs.
+	Usage *vmusage.Follower
 	// FreeDiskGB is the Mac's free disk; a VM is made or started only above DiskFloorGB.
 	FreeDiskGB  func() (float64, error)
 	DiskFloorGB float64
@@ -360,6 +363,9 @@ func (d *Driver) open(ctx context.Context, known *ticket, name string, allowlist
 	if err := d.serve(ctx, name, "http://"+proxy); err != nil {
 		return fmt.Errorf("the ticket's VM could not be readied: %w", err)
 	}
+	if d.Usage != nil {
+		d.Usage.Follow(vmusage.VM{Name: name, Kind: manifest.MacosVMForTicket}, d.Tart, "exec", name, "/usr/bin/sudo", "-n", guestProgram, vmusage.ReadCommand)
+	}
 	return nil
 }
 
@@ -554,7 +560,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 }
 
 func (d *Driver) delete(ctx context.Context, known *ticket, name string) error {
-	d.close(known)
+	d.close(known, name)
 	d.stopNow(ctx, name)
 	state, err := d.vmState(ctx, name)
 	if err != nil {
@@ -573,8 +579,11 @@ func (d *Driver) delete(ctx context.Context, known *ticket, name string) error {
 	return nil
 }
 
-// close takes the VM's way out away and forgets its server.
-func (d *Driver) close(known *ticket) {
+// close takes the VM's way out away, forgets its server and ends the reading of what it uses.
+func (d *Driver) close(known *ticket, name string) {
+	if d.Usage != nil {
+		d.Usage.Leave(vmusage.VM{Name: name, Kind: manifest.MacosVMForTicket})
+	}
 	known.mu.Lock()
 	guest, address := known.guest, known.address
 	known.guest, known.address, known.ran = nil, "", false
@@ -589,7 +598,7 @@ func (d *Driver) close(known *ticket) {
 
 // turnOff shuts the VM down, so its disk is whole for the next run; one that does not within StopWithin is stopped.
 func (d *Driver) turnOff(ctx context.Context, known *ticket, name string) {
-	d.close(known)
+	d.close(known, name)
 	// The guest goes away under the command: its error says nothing.
 	_, _ = d.Run.Run(ctx, nil, d.Tart, "exec", name, "/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
 	if err := d.await(ctx, d.StopWithin, func() error {
