@@ -19,6 +19,9 @@ defmodule SymphonyElixir.WorkflowPreview do
   prompt below it is that kind's: its managed context says what the run records with the ticket
   tools, and a kind whose list runs the checks gets the instructions that leave them to it
   (`PromptBuilder.prompt_run/1`).
+
+  `render_faults/2` is the same sample as a check: `SymphonyElixir.WorkflowSource` asks it whether a
+  `WORKFLOW.md` renders before runs take it.
   """
 
   alias SymphonyElixir.{Config, Linear.Issue, PromptBuilder, RepoManifest, StepList, Workflow}
@@ -194,6 +197,126 @@ defmodule SymphonyElixir.WorkflowPreview do
 
   defp load_error_message(file, reason) do
     "Could not load workflow file `#{file}`: #{inspect(reason)}"
+  end
+
+  @doc """
+  What the prompts of `workflow` name that Symphony does not know, one line each
+  (`PromptBuilder.template_faults/3`), none when every one renders. The ticket prompt is rendered for
+  the sample ticket as an implementation's first run, with nothing pending, and as each other coding
+  kind's, with everything a run can have pending (review comments, red CI, a merge conflict), each
+  with the step list on and off; a pull request prompt of the workflow's own (`prompts.pr`), for a
+  sample pull request. The agent is the one `repo_key`'s runs of that kind start.
+
+  The sample ticket has every field a ticket can have, and only a run that never has a value goes
+  without it, so a template that renders for some real run has no fault here for lack of data.
+  """
+  @spec render_faults(Workflow.loaded_workflow(), String.t()) :: [String.t()]
+  def render_faults(workflow, repo_key) when is_binary(repo_key) do
+    issue = %{full_sample_issue() | repo_key: repo_key}
+
+    repo_key
+    |> sample_runs()
+    |> Enum.flat_map(&PromptBuilder.template_faults(workflow, issue, [repo_key: repo_key] ++ &1))
+    |> Enum.uniq()
+  end
+
+  defp sample_runs(repo_key) do
+    settings = repo_settings(repo_key)
+
+    ticket_runs =
+      for kind <- StepList.kinds(), step_runner <- [true, false] do
+        [run_kind: kind, step_runner: step_runner, agent_kind: harness(settings, kind)] ++ sample_pending(kind)
+      end
+
+    pull_request_agent = harness(settings, :implementation)
+    pull_request_run = [prompt_mode: :pr, run_kind: :implementation, agent_kind: pull_request_agent]
+
+    [pull_request_run ++ [pr_context: sample_pull_request()] | ticket_runs]
+  end
+
+  defp repo_settings(repo_key) do
+    case Config.settings_for_repo(repo_key) do
+      {:ok, settings} -> settings
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp harness(nil, _kind), do: nil
+  defp harness(settings, kind), do: Config.run(settings, kind).harness
+
+  # An implementation's first run starts with nothing pending.
+  defp sample_pending(:implementation), do: []
+
+  defp sample_pending(_kind) do
+    [
+      attempt: 2,
+      reviewer_comments: [
+        %{
+          id: "1",
+          kind: "review_comment",
+          author: "sam",
+          body: "Batch the rows.",
+          url: "https://github.com/your-org/your-repo/pull/1#discussion_r1",
+          path: "lib/export.ex",
+          line: 12,
+          created_at: ~U[2026-01-05 09:00:00Z],
+          updated_at: ~U[2026-01-05 09:00:00Z]
+        }
+      ],
+      ci_failure: %{
+        failed_checks: [%{name: "test", conclusion: "failure", run_id: "1"}],
+        commit_sha: "4f1c2a9e7b3d5f60a1c8e2d4b6f8a0c3e5d7f9b1",
+        log_excerpt: "1 test failed",
+        earlier_failures: [%{check: "test", error: "1 test failed", head_sha: "a0c3e5d7f9b14f1c2a9e7b3d5f60a1c8e2d4b6f8"}]
+      },
+      pr_conflict: %{
+        pr_url: "https://github.com/your-org/your-repo/pull/1",
+        pr_title: "Sample: improve the export pipeline",
+        pr_number: 1,
+        head_ref: "abc-123-improve-export-pipeline",
+        head_sha: "4f1c2a9e7b3d5f60a1c8e2d4b6f8a0c3e5d7f9b1",
+        base_ref: "main",
+        base_sha: "e5d7f9b14f1c2a9e7b3d5f60a1c8e2d4b6f8a0c3",
+        mergeable: "CONFLICTING",
+        merge_state_status: "DIRTY",
+        conflict_key: "4f1c2a9e:e5d7f9b1",
+        observed_at: ~U[2026-01-05 09:00:00Z]
+      }
+    ]
+  end
+
+  # The fields a pull request run's context holds (`SymphonyElixir.PrRun`).
+  defp sample_pull_request do
+    %{
+      number: 1,
+      url: "https://github.com/your-org/your-repo/pull/1",
+      title: "Sample: improve the export pipeline",
+      body: "Exports run faster.",
+      state: "OPEN",
+      head_ref: "abc-123-improve-export-pipeline",
+      head_sha: "4f1c2a9e7b3d5f60a1c8e2d4b6f8a0c3e5d7f9b1",
+      base_ref: "main",
+      intent: "Review it"
+    }
+  end
+
+  # The sample ticket with every field a ticket may lack, and no other: a template that names one real tickets
+  # do not have fails here as it would in a run.
+  @spec full_sample_issue() :: Issue.t()
+  defp full_sample_issue do
+    linked = %{identifier: "ABC-100", title: "Exports", state: "Done"}
+
+    %{
+      sample_issue()
+      | team: %{key: "ABC", name: "Your team"},
+        project: %{id: "project_sample", name: "Exports", slug_id: "exports", url: "https://linear.app/your-org/project/exports"},
+        assignee_id: "user_sample",
+        parent: %{identifier: "ABC-100", title: "Exports", done: 1, total: 2, children: ["completed", "started"]},
+        sub_issues: [%{id: "issue_sample_0002", identifier: "ABC-101", state: "Done"}],
+        linked_issues: [Map.put(linked, :relation, "related")],
+        created_at: ~U[2026-01-05 09:00:00Z],
+        updated_at: ~U[2026-01-05 09:00:00Z]
+    }
   end
 
   @doc "Deterministic synthetic issue used for previews."

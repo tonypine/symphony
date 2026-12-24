@@ -190,6 +190,7 @@ defmodule SymphonyElixir.ErrorSentence do
 
   defp sentence({:ci_pending, _info}, _context), do: "The run ended to wait for CI, which was still running."
   defp sentence({:instructions_behind, _behind}, _context), do: "The run's instructions need a newer Symphony build, so it waits for that build."
+  defp sentence({:workflow_unrenderable, %{error: error}}, _context), do: "The repository's WORKFLOW.md can't be rendered: #{error}."
   defp sentence({:linear_unavailable, _reason}, _context), do: "Linear could not be reached."
 
   defp sentence({:gh_failed, _args, _status, output}, _context) when is_binary(output) do

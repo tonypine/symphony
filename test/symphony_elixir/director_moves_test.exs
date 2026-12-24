@@ -3346,7 +3346,10 @@ defmodule SymphonyElixir.DirectorMovesTest do
   defp pr(state), do: %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: state, labels: []}
 
   defp audit_records do
-    {:ok, stream} = AuditLog.query(event_type: "director_move")
+    :ok = AuditLog.Writer.flush()
+    # From yesterday on: the entry may have been written just before midnight UTC.
+    today = Date.utc_today()
+    {:ok, stream} = AuditLog.query(event_type: "director_move", from: Date.add(today, -1), to: today)
     Enum.to_list(stream)
   end
 

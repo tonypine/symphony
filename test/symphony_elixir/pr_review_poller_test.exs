@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.PrReviewPollerTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AuditLog.Writer, as: AuditLogWriter
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, TicketObservation, TicketPlan, TicketPullRequest, TicketState}
   alias SymphonyElixir.Notifications.Event
@@ -4018,7 +4019,10 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   end
 
   defp audit_event?(event_type, poller, status) do
-    {:ok, events} = SymphonyElixir.AuditLog.query(event_type: event_type)
+    :ok = AuditLogWriter.flush()
+    # From yesterday on: the entry may have been written just before midnight UTC.
+    today = Date.utc_today()
+    {:ok, events} = SymphonyElixir.AuditLog.query(event_type: event_type, from: Date.add(today, -1), to: today)
 
     Enum.any?(events, fn event ->
       event["poller"] == poller and event["status"] == status

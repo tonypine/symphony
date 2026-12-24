@@ -681,6 +681,18 @@ defmodule SymphonyElixir.SituationTest do
       assert %{cause: "The usage limit is reached.", next: "Starts when that clears."} = compute(record(%{pause: pause(reasons)}))
     end
 
+    test "a ticket held for its repository's WORKFLOW.md names what is unknown in it, and what starts it" do
+      text = "The WORKFLOW.md of web can't be rendered: unknown variable `run.phase`"
+      reasons = [%{kind: :environment, waits_on: %{condition: "workflow_render:ab12"}, text: text}]
+
+      assert %{
+               kind: "paused_by_rule",
+               word: "Invalid WORKFLOW.md",
+               cause: "The WORKFLOW.md of web can't be rendered: unknown variable `run.phase`.",
+               next: "It starts once a push to its repository's base branch fixes it, or a Symphony update does."
+             } = compute(record(%{pause: pause(reasons)}))
+    end
+
     test "Backlog waits for a person's move" do
       assert %{kind: "paused_by_rule", cause: "It is in Backlog.", next: "Starts when you move it to Todo."} = compute(record(%{phase: "Backlog"}))
     end

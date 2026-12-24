@@ -5,6 +5,12 @@ defmodule SymphonyElixir.PromptBuilderTest do
   alias SymphonyElixir.{DecisionRequest, Decisions, Messages, RunKind, TicketEvents, TicketState, WorkflowPreview}
   alias SymphonyElixir.TicketEvents.Brief
 
+  test "a check of a template that fails for another reason than the template finds no fault, and logs it" do
+    {:ok, workflow} = Workflow.parse_repo_workflow("Kind: {{ run.kind }}")
+    log = capture_log(fn -> assert PromptBuilder.template_faults(workflow, nil, repo_key: "default") == [] end)
+    assert log =~ "Could not check that a workflow's prompt renders"
+  end
+
   test "prompt builder uses PR prompt branch for PR runs" do
     write_workflow_file!(
       Workflow.workflow_file_path(),

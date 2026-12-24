@@ -69,6 +69,7 @@ defmodule SymphonyElixir.Orchestrator do
     UsageLimit,
     UsageReadings,
     Verification,
+    WorkflowRenderHold,
     Workspace,
     WorkspaceHead,
     WorkspaceRebuild,
@@ -107,6 +108,7 @@ defmodule SymphonyElixir.Orchestrator do
     :linear_unavailable,
     :ci_pending,
     :instructions_behind,
+    :workflow_unrenderable,
     :budget_exhausted
   ]
   # The `exit` of a run that handed its work off.
@@ -688,6 +690,7 @@ defmodule SymphonyElixir.Orchestrator do
       state
       |> Map.put(:repo_poll_task_ref, nil)
       |> apply_repo_poll_task_result(result)
+      |> run_deferred_cycle()
 
     notify_dashboard()
     {:noreply, state}
@@ -761,6 +764,7 @@ defmodule SymphonyElixir.Orchestrator do
           state
           |> Map.put(:repo_poll_task_ref, nil)
           |> finish_poll_cycle(now_ms)
+          |> run_deferred_cycle()
 
         notify_dashboard()
         {:noreply, state}
@@ -1097,10 +1101,16 @@ defmodule SymphonyElixir.Orchestrator do
     if poll_tick_coalesced?(state, System.monotonic_time(:millisecond)), do: state, else: schedule_tick(state, 0)
   end
 
-  # A cycle that found a gate or readiness task in flight ended without scoring or dispatching, and
+  # A cycle that found a poll, gate or readiness task in flight ended without scoring or dispatching, and
   # that task read its candidates before whatever asked for the cycle (a Question answered, a pause
   # lifted). The cycle runs when the task ends, so the change does not wait for the repo's next poll.
-  defp run_deferred_cycle(%State{cycle_deferred: true} = state), do: request_cycle(%{state | cycle_deferred: false})
+  # It waits for the last of those tasks: one still in flight would only defer it again, at once and over again.
+  defp run_deferred_cycle(%State{cycle_deferred: true} = state) do
+    if quality_gate_task_in_flight?(state) or dispatch_readiness_task_in_flight?(state),
+      do: state,
+      else: request_cycle(%{state | cycle_deferred: false})
+  end
+
   defp run_deferred_cycle(%State{} = state), do: state
 
   # Polls now unless a poll is already running or due; true when it was.
@@ -1384,6 +1394,25 @@ defmodule SymphonyElixir.Orchestrator do
       :ok ->
         persist_run_completion(running_entry, "waiting_for_update", run_end_sentence(running_entry, reason))
         Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} could not render its instructions on a build behind main; holding for the update")
+        release_issue_claim(state, issue_id)
+
+      {:error, _reason} ->
+        handle_failed_agent_exit(state, issue_id, running_entry, session_id, reason)
+    end
+  end
+
+  # The repository's `WORKFLOW.md` does not render on the running build
+  # (`SymphonyElixir.WorkflowRenderHold`): trying again changes nothing, so the ticket is held until the
+  # workflow or the build is another, with no retry and no failed attempt. A pull request's run has no
+  # ticket to hold, so it fails, as does a run whose hold the store can't write.
+  defp handle_abnormal_agent_exit(%State{} = state, issue_id, running_entry, session_id, {:workflow_unrenderable, %{} = fault} = reason) do
+    repo_key = running_entry_repo_key(running_entry) || sole_repo_key()
+    ticket = if not pr_run_entry?(running_entry), do: %{id: issue_id, identifier: running_entry.identifier}
+
+    case WorkflowRenderHold.hold(repo_key, ticket, fault) do
+      :ok ->
+        persist_run_completion(running_entry, "waiting_for_workflow", run_end_sentence(running_entry, reason))
+        Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} could not render its repository's WORKFLOW.md; holding until it changes")
         release_issue_claim(state, issue_id)
 
       {:error, _reason} ->
@@ -1794,8 +1823,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp tool_failure_signature_text(_signature), do: "unknown"
 
+  # A poll still reading took its records before whatever asked for this cycle: another runs once it ends.
   defp start_repo_poll_task(%State{repo_poll_task_ref: ref} = state, _now_ms) when is_reference(ref),
-    do: {:skip, state}
+    do: {:skip, %{state | cycle_deferred: true}}
 
   defp start_repo_poll_task(%State{} = state, now_ms) do
     state = reconcile_stalled_running_issues(state)
@@ -2015,6 +2045,9 @@ defmodule SymphonyElixir.Orchestrator do
     # Every ticket of the build's repository waits while the build is behind its base branch on the
     # files the prompt rendering must agree with, `skip-update-hold` or not.
     _behind = InstructionsHold.resolve(issues, repo_name, build: build)
+    # A ticket whose repository's WORKFLOW.md did not render goes on once the workflow or the build is
+    # another: the first cycle after an update finds the build changed.
+    :ok = WorkflowRenderHold.resolve(issues, repo_name)
     # A red workflow on main turns green once its fix ticket is terminal, or the release build kept
     # since passed the gate.
     :ok = MainWorkflows.reconcile(issues, repo_name)
@@ -6585,6 +6618,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp run_exit({:host_held, hold}, _repo_key, _issue_id, _head, _running_entry), do: "held: #{HostHold.describe(hold)}"
   defp run_exit({:usage_limited, _info}, _repo_key, _issue_id, _head, _running_entry), do: "usage limit"
   defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head, _running_entry), do: "model API unreachable"
+  defp run_exit({:workflow_unrenderable, %{error: error}}, _repo_key, _issue_id, _head, _running_entry), do: "held: its repository's WORKFLOW.md can't be rendered (#{error})"
   defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head, _running_entry), do: "waiting for CI"
   defp run_exit({:budget_exhausted, %{limit: limit, tokens: tokens}}, _repo_key, _issue_id, _head, _running_entry), do: TokenBudget.exit_text(tokens.total_tokens, limit)
 
@@ -6621,7 +6655,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp failure?(_reason), do: true
 
-  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
+  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :workflow_unrenderable], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
   defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true

@@ -411,6 +411,38 @@ defmodule SymphonyElixir.OrchestratorTest do
     Process.cancel_timer(idle.tick_timer_ref)
   end
 
+  test "a cycle asked for while a poll still reads runs once that poll ends, however it ends" do
+    answered = fn ref -> {ref, {:repo_poll_result, :unreadable}} end
+    crashed = fn ref -> {:DOWN, ref, :process, self(), :killed} end
+
+    for poll_end <- [answered, crashed] do
+      ref = make_ref()
+      # The next poll is far away, and the poll in flight read its records before the change that asks.
+      state = %{orchestrator_state(1) | poll_interval_ms: 60_000, repo_poll_task_ref: ref}
+
+      capture_log(fn ->
+        {:noreply, state} = Orchestrator.handle_info(:run_poll_cycle, state)
+        assert state.cycle_deferred
+
+        {:noreply, state} = Orchestrator.handle_info(poll_end.(ref), state)
+        refute state.cycle_deferred
+        assert state.next_poll_due_at_ms <= System.monotonic_time(:millisecond)
+        assert_receive {:tick, token}
+        assert token == state.tick_token
+      end)
+
+      # With the gate's task in flight it waits for that task's end: a cycle at once would only be deferred again.
+      gated = %{state | quality_gate_tasks: %{make_ref() => :poll}}
+
+      capture_log(fn ->
+        {:noreply, gated} = Orchestrator.handle_info(:run_poll_cycle, gated)
+        {:noreply, gated} = Orchestrator.handle_info(poll_end.(ref), gated)
+        assert gated.cycle_deferred
+        assert gated.next_poll_due_at_ms > System.monotonic_time(:millisecond)
+      end)
+    end
+  end
+
   defp issue(id, identifier, state) do
     %Issue{id: id, identifier: identifier, title: "Ticket #{identifier}", description: "Do it", state: state, priority: 3, labels: [], url: "https://example.org/#{identifier}"}
   end

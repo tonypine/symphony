@@ -24,7 +24,9 @@ defmodule SymphonyElixir.InstructionsHold do
 
   A run whose first prompt fails to render asks `check/2`: when the build is behind, the run
   exits as `{:instructions_behind, behind}` and the orchestrator holds the ticket (`hold/3`) instead
-  of retrying it; on a current build the failure is a plain failure.
+  of retrying it; on a current build the fault is the repository's `WORKFLOW.md`'s
+  (`SymphonyElixir.WorkflowRenderHold`). `SymphonyElixir.WorkflowSource` asks it too before it refuses
+  a `WORKFLOW.md` that does not render: one the build is behind on is taken, as it is not broken.
   """
 
   require Logger

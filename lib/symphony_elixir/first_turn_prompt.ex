@@ -12,14 +12,18 @@ defmodule SymphonyElixir.FirstTurnPrompt do
   Instructions that fail to render while the running build is behind its base branch on the files
   the rendering must agree with were written for the build that has them: the caller exits as
   `{:instructions_behind, behind}`, which the orchestrator holds for the update instead of retrying
-  (`SymphonyElixir.InstructionsHold`). On a current build, or when the compare fails, the error
-  stays the run's failure. `opts[:instructions_check]` replaces `InstructionsHold.check/1`.
+  (`SymphonyElixir.InstructionsHold`). On a current build, or when the compare fails, the fault is the
+  repository's `WORKFLOW.md`'s: the caller exits as `{:workflow_unrenderable, fault}`, which names
+  what is unknown, and the orchestrator holds the ticket until the workflow or the build changes
+  (`SymphonyElixir.WorkflowRenderHold`). Any other error is raised, and stays the run's failure.
+  `opts[:instructions_check]` replaces `InstructionsHold.check/1`.
   """
 
   require Logger
 
   alias SymphonyElixir.{Decisions, InstructionsHold, PromptBuilder, PrReviewPoller, PrWatch, RunStore}
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.WorkflowRenderHold
 
   # Fallback when settings are unavailable; the effective value comes from
   # `agent.codex_stdio_prompt_soft_limit` (see Config.Schema.Execution).
@@ -35,8 +39,11 @@ defmodule SymphonyElixir.FirstTurnPrompt do
   def build(issue, opts) do
     prompt_opts = opts |> put_prompt_context(issue) |> put_open_pr_overlap(issue)
 
+    # Read before the prompt renders: a workflow that changes meanwhile releases the hold it leaves.
+    rendering = WorkflowRenderHold.current_rendering(Keyword.get(opts, :repo_key))
+
     issue
-    |> render_prompt(prompt_opts)
+    |> render_prompt(prompt_opts, rendering)
     |> compact_codex_prompt(issue, prompt_opts)
   end
 
@@ -56,30 +63,31 @@ defmodule SymphonyElixir.FirstTurnPrompt do
     |> Keyword.put_new_lazy(:decisions, fn -> Decisions.stored(issue, repo_key: Keyword.get(opts, :repo_key)) end)
   end
 
-  defp render_prompt(issue, opts) do
+  defp render_prompt(issue, opts, rendering) do
     PromptBuilder.build_prompt(issue, opts)
   rescue
     error ->
-      if render_error?(error) do
-        check = Keyword.get(opts, :instructions_check, &InstructionsHold.check/1)
-
-        case check.(Keyword.get(opts, :repo_key)) do
-          {:ok, %{commit: _commit} = behind} ->
-            message = Exception.message(error)
-            Logger.warning("Instructions did not render on a build behind main for #{issue_context(issue)}: #{message}")
-            exit({:instructions_behind, Map.put(behind, :error, String.slice(message, 0, 500))})
-
-          _current_or_unknown ->
-            reraise error, __STACKTRACE__
-        end
-      else
-        reraise error, __STACKTRACE__
+      case PromptBuilder.render_faults(error) do
+        [] -> reraise error, __STACKTRACE__
+        faults -> exit(unrendered(issue, opts, rendering, error, faults))
       end
   end
 
-  defp render_error?(%Solid.RenderError{}), do: true
-  defp render_error?(%RuntimeError{message: "template_" <> _rest}), do: true
-  defp render_error?(_error), do: false
+  defp unrendered(issue, opts, rendering, error, faults) do
+    check = Keyword.get(opts, :instructions_check, &InstructionsHold.check/1)
+
+    case check.(Keyword.get(opts, :repo_key)) do
+      {:ok, %{commit: _commit} = behind} ->
+        message = Exception.message(error)
+        Logger.warning("Instructions did not render on a build behind main for #{issue_context(issue)}: #{message}")
+        {:instructions_behind, Map.put(behind, :error, String.slice(message, 0, 500))}
+
+      _current_or_unknown ->
+        message = faults |> Enum.join("; ") |> String.slice(0, 500)
+        Logger.warning("The repository's WORKFLOW.md did not render for #{issue_context(issue)}: #{message}")
+        {:workflow_unrenderable, %{error: message, rendering: rendering}}
+    end
+  end
 
   defp compact_codex_prompt(prompt, issue, opts) when is_binary(prompt) do
     limit = codex_stdio_prompt_soft_limit(opts)
