@@ -4087,7 +4087,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built from a checkout of its own, as its own manifest says) each draw every entry and state, in one run of the gallery,
+  built from a checkout of its own, as its own manifest says, once its toolchain's `install` and `prepare` ran there) each draw every entry and state, in one run of the gallery,
   each named its width, the QA target's, and its appearance, the QA target's (light and dark for `web` and
   `android_app`, and every one the app declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed

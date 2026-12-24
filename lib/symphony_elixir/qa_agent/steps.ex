@@ -709,7 +709,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # What the pass's own commands print reaches the review with the step's end.
   defp kept(run) do
     fn context ->
-      {:ok, {output, _status}} = result = run.(context)
+      result = run.(context)
+      {output, _status} = elem(result, 1)
       Process.put(@output_key, String.trim(output))
       result
     end
@@ -737,9 +738,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp build(state) do
     case tool(state, "qa_build", %{}) do
       {:ok, %{"exit_status" => 0} = result} -> {:ok, {Map.get(result, "output", "") <> "\n", 0}}
-      {:ok, %{"exit_status" => status} = result} -> {:ok, {ended_by_reason(Map.get(result, "output", "") <> "\n"), status}}
+      {:ok, %{"exit_status" => status} = result} -> failed_with(Map.get(result, "output", "") <> "\n", status)
       {:ok, result} -> {:ok, {Jason.encode!(result) <> "\n", 0}}
-      {:error, error} -> {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+      {:error, error} -> error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -753,7 +754,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       output = "Launched: #{Jason.encode!(launched)}\nqa_check_app: #{Jason.encode!(health)}\n"
       {:ok, {output, if(health["healthy"] == true, do: 0, else: 1)}}
     else
-      {:error, error} -> {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+      {:error, error} -> error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -768,7 +769,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         {:ok, {opened <> Enum.map_join(failed, "", &"- `#{&1["place"]}` failed: #{&1["problem"]}\n"), if(failed == [], do: 0, else: 1)}}
 
       {:error, error} ->
-        {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+        error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -795,7 +796,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         {:ok, {gallery_output(changes) <> record_pictures(state, changes), 0}}
 
       {:error, error} ->
-        {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+        error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -1066,11 +1067,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp tool_error(other), do: "#{inspect(other)}\n"
 
   # A failed step's reason is the last line it printed (`PhaseSteps.failure_reason/1`): an error of several lines, such
-  # as one that quotes an app's log, says what failed in its first, which comes again at its end.
-  defp ended_by_reason(output) do
-    case String.split(output, "\n", trim: true) do
-      [reason, _next | _others] -> String.trim_trailing(output) <> "\n" <> reason <> "\n"
-      _one_line -> output
+  # as one that quotes a command's output, says what failed in its first and why at its end, so it says its own.
+  defp failed_with(output, status) do
+    case StepPayload.failed_command(output) do
+      said when said == %{} -> {:ok, {output, status}}
+      said -> {:ok, {output, status}, said}
     end
   end
 

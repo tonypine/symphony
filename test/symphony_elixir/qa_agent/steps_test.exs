@@ -877,14 +877,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
   end
 
-  test "a machine step whose error has several lines ends with the one that says what failed", ctx do
+  test "a machine step whose error has several lines says what failed and the end of what its command printed", ctx do
     log = "the base's catalog could not be drawn (code: exit 1\nat server.js:3\n)."
     Application.put_env(:symphony_elixir, :qa_steps_test_gallery, {:error, {:qa_tool, "qa_gallery_failed", log}})
     answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
     assert {:ok, _result} = run(ctx)
     gallery = Enum.find(events("step.completed"), &(&1.payload.step_id == "gallery")).payload
     assert gallery.outcome == "failed"
-    assert gallery.reason =~ "the base's catalog could not be drawn (code: exit 1"
+    assert gallery.reason == "qa_gallery_failed: the base's catalog could not be drawn (code: exit 1 at server.js:3 )."
+    assert gallery.reason_detail == "qa_gallery_failed: the base's catalog could not be drawn (code: exit 1\nat server.js:3\n)."
 
     tools = Application.get_env(:symphony_elixir, @tools)
     Application.put_env(:symphony_elixir, @tools, %{tools | "qa_build" => {:ok, %{"exit_status" => 1, "output" => "the build failed: exit 65\n}\n"}}})
