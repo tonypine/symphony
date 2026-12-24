@@ -291,8 +291,7 @@ final class PlanPanelTests: XCTestCase {
             entries.map(\.title),
             [
                 "Plan changed: The button keeps the word Release", "Ask recorded", "You wrote: \u{201C}Keep the button word Release.\u{201D}",
-                "Check c6 waived", "Check c5 proved against the design", "Check c2 proved by a test", "Check c1 proved by a test",
-                "Update", "Plan written", "Ask recorded",
+                "Check c6 waived", "Update", "Plan written", "Ask recorded",
             ]
         )
         let message = try XCTUnwrap(entries.first { $0.kind == .message })

@@ -669,7 +669,7 @@ public struct RunGroupModel: Equatable, Identifiable {
         let live = state == .running
         var (steps, spans) = stepsAndSpans(events, live: live, runNow: runNow, reference: reference)
         let outside = placeScreenshots(events, in: &steps, spans: spans)
-        let outsideFacts = placeFacts(events, in: &steps, spans: spans)
+        let outsideFacts = placeFacts(events, in: &steps, spans: spans, runKind: run.runKind)
         var group = RunGroupModel(
             id: run.runID,
             title: TicketEventsPayload.runTitle(kind: run.runKind, number: run.runNumber),
@@ -784,10 +784,12 @@ public struct RunGroupModel: Equatable, Identifiable {
     /// The facts the run's events carry (`RunFact.facts`), each in the step it was recorded in, else returned as the
     /// run's own: a step's completion's in the step it completes, any other's in the newest step whose span holds when
     /// it was recorded.
-    static func placeFacts(_ events: [TicketEventsPayload.Event], in steps: inout [RunStep], spans: [Int: StepSpan]) -> [RunFact] {
+    static func placeFacts(
+        _ events: [TicketEventsPayload.Event], in steps: inout [RunStep], spans: [Int: StepSpan], runKind: String? = nil
+    ) -> [RunFact] {
         var outside: [RunFact] = []
         for event in events {
-            let facts = RunFact.facts(event)
+            let facts = RunFact.facts(event, runKind: runKind)
             guard !facts.isEmpty else { continue }
             var index: Int?
             if event.type == "step.completed", let stepID = event.payload.stepID?.trimmingWhitespace().nonEmpty {

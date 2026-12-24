@@ -156,12 +156,15 @@ final class RunFactsTests: XCTestCase {
             RunFact(id: "e3", date: at, kind: .evidence(counts: [.init(step: "12", count: 1)], measures: [TicketMeasure(name: "Width", value: 2.5, unit: "")], pictures: [])),
             RunFact(id: "a1", date: at, kind: .answer([RunFact.Mark(title: "Step 6", state: .blocked)], measures: [])),
             RunFact(id: "a2", date: at, kind: .answer([RunFact.Mark(title: "Step 12", state: .blocked)], measures: [])),
-            RunFact(id: "p1", date: nil, kind: .provedChecks(test: "a_test.exs", checkIDs: ["c1"])),
-            RunFact(id: "p2", date: nil, kind: .provedChecks(test: "a_test.exs", checkIDs: ["c2", "c1"])),
-            RunFact(id: "p3", date: nil, kind: .provedChecks(test: "b_test.exs", checkIDs: ["c3"])),
+            RunFact(id: "p1", date: nil, kind: .provedChecks([TicketProvedCheck(checkID: "c1", proof: "a_test.exs")])),
+            RunFact(id: "p2", date: nil, kind: .provedChecks([TicketProvedCheck(checkID: "c2", proof: "a_test.exs"), TicketProvedCheck(checkID: "c1", proof: "a_test.exs")])),
+            RunFact(id: "p3", date: nil, kind: .provedChecks([TicketProvedCheck(checkID: "c3", proof: "b_test.exs")])),
+            RunFact(id: "n1", date: nil, kind: .notes(["First\nwith more"])),
+            RunFact(id: "n2", date: nil, kind: .notes(["Second"])),
+            RunFact(id: "v1", date: nil, kind: .events(["Service started"])),
         ]
         let drawn = RunConversation.entries([], facts: facts, live: true, timeZone: Self.utc)
-        XCTAssertEqual(drawn.count, 4)
+        XCTAssertEqual(drawn.count, 5)
         XCTAssertEqual(drawn[0].fact?.kind, .evidence(
             counts: [.init(step: "6", count: 2), .init(step: "12", count: 1)], measures: [TicketMeasure(name: "Width", value: 2.5, unit: "")], pictures: [shot]
         ))
@@ -169,11 +172,15 @@ final class RunFactsTests: XCTestCase {
         XCTAssertEqual(drawn[0].fact?.pictures, [shot])
         XCTAssertEqual(drawn[1].fact?.kind, .answer([RunFact.Mark(title: "Step 6", state: .blocked), RunFact.Mark(title: "Step 12", state: .blocked)], measures: []))
         XCTAssertEqual(drawn[1].fact?.pictures, [])
-        // The checks one test proves are listed under it; another test's under it.
-        XCTAssertEqual(drawn[2].fact?.kind, .provedChecks(test: "a_test.exs", checkIDs: ["c1", "c2"]))
-        XCTAssertEqual(drawn[3].fact?.kind, .provedChecks(test: "b_test.exs", checkIDs: ["c3"]))
+        // Every proved check is in one group, a line for each test with its checks; the notes are another, the events another.
+        let groups = drawn[2...].compactMap { $0.fact.flatMap { RunFactGroup($0.kind) } }
+        XCTAssertEqual(groups.map(\.count), ["3 checks proved", "2 notes", "1 event"])
+        XCTAssertEqual(groups.map(\.gist), ["c1, c2, c3", "First", "Service started"])
+        XCTAssertEqual(groups[0].rows, [.init(text: "a_test.exs", checkIDs: ["c1", "c2"]), .init(text: "b_test.exs", checkIDs: ["c3"])])
+        XCTAssertEqual(groups[1].rows.map(\.text), ["First\nwith more", "Second"])
+        XCTAssertNil(RunFactGroup(.answer([], measures: [])))
         XCTAssertNil(drawn[3].minute)
-        XCTAssertEqual(drawn.map(\.working), [false, false, false, true])
+        XCTAssertEqual(drawn.map(\.working), [false, false, false, false, true])
         XCTAssertEqual(TicketMeasure(name: "Width", value: 2.5, unit: "").valueText, "2.5")
         XCTAssertNil(TicketMeasure(name: "Width", value: 2.5, unit: "").expectedText)
         XCTAssertEqual(TicketMeasure(name: "Gap", value: 4, unit: "", expected: 8).text, "Gap 4, expected 8")
@@ -192,7 +199,9 @@ final class RunFactsTests: XCTestCase {
         guard case let .testResult(result) = drawn[0].fact?.kind else { return XCTFail("the test result is not drawn") }
         XCTAssertEqual(result.text, "41 passed, 1 failed, 2 skipped · 1 min 35 s")
         XCTAssertTrue(result.isRed)
-        XCTAssertEqual(drawn[1].fact?.kind, .provedChecks(test: "test/web_shop/filter_test.exs: keeps the filter after a relaunch", checkIDs: ["c1"]))
+        XCTAssertEqual(drawn[1].fact?.kind, .provedChecks([
+            TicketProvedCheck(checkID: "c1", proof: "test/web_shop/filter_test.exs: keeps the filter after a relaunch"),
+        ]))
         guard case let .changes(changes) = drawn[2].fact?.kind else { return XCTFail("the changes are not drawn") }
         XCTAssertEqual(changes.files.map { ActionGist.fileName($0.path) }, ["filter.ex", "settings.ex", "tab.ex"])
         XCTAssertEqual(changes.commits.map(\.shortSHA), ["c0ffee1", "bbb2222"])
@@ -225,7 +234,7 @@ final class RunFactsTests: XCTestCase {
         ]
         let events = [
             TicketEventsPayload.Event(
-                id: "n1", seq: 1, at: "2026-10-18T10:03:30Z", type: "note", runID: "r", parent: nil, actor: nil, summary: nil,
+                id: "n1", seq: 1, at: "2026-10-18T10:03:30Z", type: "run.prepared", runID: "r", parent: nil, actor: nil, summary: nil,
                 payload: TicketEventsPayload.Payload(text: "Committed and ran the tests"), artifacts: []
             ),
             TicketEventsPayload.Event(
@@ -233,7 +242,7 @@ final class RunFactsTests: XCTestCase {
                 payload: TicketEventsPayload.Payload(outcome: "passed", stepID: "code"), artifacts: []
             ),
         ]
-        let facts = events.flatMap(RunFact.facts)
+        let facts = events.flatMap { RunFact.facts($0) }
         XCTAssertEqual(facts, [])
         let drawn = entries(session, facts)
         XCTAssertFalse(drawn.contains { $0.kind == .fact })

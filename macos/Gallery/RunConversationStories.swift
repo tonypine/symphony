@@ -400,13 +400,24 @@ private let storyChanges = RunChanges(
     commitCount: 3
 )
 
+private let storyProvedChecks = [
+    TicketProvedCheck(checkID: "c1", proof: "test/web_shop/filter_test.exs: keeps the filter after a relaunch"),
+    TicketProvedCheck(checkID: "c4", proof: "test/web_shop/filter_test.exs: keeps the filter after a relaunch"),
+    TicketProvedCheck(checkID: "c5", proof: "A search that found nothing"),
+]
+private let storyEvents = ["Service started · postgres:17-alpine", "Branch pushed to GitHub · auto/SHOP-12"]
+private let storyNotes = [
+    "Choices: the filter is kept in the settings, so a second window opens with it.\n\nThe menu keeps its own width.",
+    "The first check run failed on a missing package; it is in the image now.",
+]
+
 @MainActor
 let runFactStories: [ComponentStory] = {
     func story(_ id: String, height: CGFloat, _ draw: @escaping @MainActor () -> AnyView) -> ComponentStory {
         ComponentStory(component: "run-conversation", id: id, title: "Run conversation", width: runConversationStoryWidth, height: height, draw: draw)
     }
-    func fact(_ kind: RunFact.Kind) -> AnyView {
-        AnyView(ConversationFact(fact: RunFact(id: "story", date: nil, kind: kind)).frame(width: runConversationStoryWidth, alignment: .leading))
+    func fact(_ kind: RunFact.Kind, open: Bool = false) -> AnyView {
+        AnyView(ConversationFact(fact: RunFact(id: "story", date: nil, kind: kind), open: open).frame(width: runConversationStoryWidth, alignment: .leading))
     }
     let measures = [
         TicketMeasure(name: "Window width", value: 1440, unit: "pt", expected: 1440),
@@ -434,11 +445,16 @@ let runFactStories: [ComponentStory] = {
         story("fact-test-result", height: 28) { fact(.testResult(TicketTestResult(passed: 41, failed: 1, skipped: 2, durationMs: 95_000))) },
         story("fact-test-result-green", height: 28) { fact(.testResult(TicketTestResult(passed: 12, failed: 0, durationMs: 41_000))) },
         story("fact-proved-checks", height: 32) {
-            fact(.provedChecks(test: "test/web_shop/filter_test.exs: keeps the filter after a relaunch", checkIDs: ["c1", "c4"]))
+            fact(.provedChecks(storyProvedChecks))
         },
+        story("fact-proved-checks-open", height: 120) { fact(.provedChecks(storyProvedChecks), open: true) },
+        story("fact-notes", height: 32) { fact(.notes(storyNotes)) },
+        story("fact-notes-open", height: 160) { fact(.notes(storyNotes), open: true) },
+        story("fact-events", height: 32) { fact(.events(storyEvents)) },
+        story("fact-events-open", height: 80) { fact(.events(storyEvents), open: true) },
         story("fact-changes", height: 80) { fact(.changes(storyChanges)) },
-        story("qa-walk-facts", height: 1100) { factsSceneStory(factsAPI, "QA run 1") },
-        story("review-finished-facts", height: 700) { factsSceneStory(reviewConversationAPI, "Code Review run 1") },
-        story("implementation-facts", height: 200) { factsSceneStory(factsAPI, "Implementation run 1") },
+        story("qa-walk-facts", height: 1100) { factsSceneStory(factsAPI, "QA #1") },
+        story("review-finished-facts", height: 700) { factsSceneStory(reviewConversationAPI, "Code review #1") },
+        story("implementation-facts", height: 200) { factsSceneStory(factsAPI, "Code #1") },
     ]
 }()

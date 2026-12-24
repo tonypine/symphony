@@ -59,16 +59,14 @@ final class TimelineQuietTests: XCTestCase {
         XCTAssertEqual(all.mechanicalCount, 6)
         let folded = all.showing(allEvents: false)
         XCTAssertEqual(titles(folded), [
-            "Note added", "Paused: deploy freeze", "Paused: waiting on your answer", "Sent back to Rework by QA", "Reran the failed checks",
+            "Paused: deploy freeze", "Paused: waiting on your answer", "Sent back to Rework by QA", "Reran the failed checks",
         ])
         XCTAssertEqual(folded.mechanicalCount, 0)
         XCTAssertEqual(all.showing(allEvents: true), all)
-        XCTAssertEqual(titles(all).count, 11)
+        XCTAssertEqual(titles(all).count, 10)
 
-        // A run's note reads whole, every line of it, by the run.
-        guard case let .entry(note)? = folded.items.first(where: { $0.run == nil }) else { return XCTFail("The note is the newest entry") }
-        XCTAssertEqual(note.detail, "QA plan:\n1. Open the page.\n2. Walk step 2.")
-        XCTAssertEqual(note.actor, "QA #2")
+        // A run's note is no line of the timeline: its run holds it, whole.
+        XCTAssertEqual(folded.items.compactMap(\.run).first?.facts.map(\.kind), [.notes(["QA plan:\n1. Open the page.\n2. Walk step 2."])])
         XCTAssertEqual(TimelineModel.showAllEvents, "Show all events")
     }
 
