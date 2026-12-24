@@ -152,6 +152,24 @@ func TestWithRootTheEndedProcessesOfAJobAreItsOwn(t *testing.T) {
 	}
 }
 
+// What the system says of processes that came and went within the sample, with no group left, is nobody's: it is no
+// work the reader can name, and no reason to say something else is busy.
+func TestWhatEndedWithItsWholeGroupIsNobodys(t *testing.T) {
+	now := time.Now()
+	macs := macProcesses{agent: 100, pathOf: noPath}
+	read := coalitionsRead(t, powermetricsPrinted)[0]
+	macs.keepCoalitions(append(read, coalition{name: "DEAD_TASKS_COALITION", cores: 3.1, byPID: map[int]float64{}}), now)
+	reading := macs.reading(topSample(t), now)
+	if reading.Work.CPUCores != 3 || math.Abs(reading.Other.CPUCores-1.5) > 0.001 {
+		t.Fatalf("reading %+v", reading)
+	}
+	for _, named := range reading.OtherMost {
+		if named.Name == "DEAD_TASKS_COALITION" {
+			t.Fatalf("most %+v", reading.OtherMost)
+		}
+	}
+}
+
 // A process's path is asked once, and again when another took its pid.
 func TestAProcessIsNamedByItsPath(t *testing.T) {
 	asked := 0

@@ -388,9 +388,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert [%{payload: %{outcome: "lost", ended_because: "host_recreated"}}] =
                TicketEvents.query("issue-lost", types: ["run.finished"], run_id: "run-lost-ticket", limit: :all)
 
-      # The recreated VM's agent reports: the recovery is over.
+      # The recreated VM's agent reports: the recovery is over, and so is what a replace of the erased VM stopped on.
+      set!(host, %{vm_replace: %{"stage" => "save", "stopped" => "SY-1's work could not be saved"}})
       {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "agent_started_at" => DateTime.to_iso8601(DateTime.utc_now())})
-      assert get(host).recovery == nil
+      assert %{recovery: nil, vm_replace: nil} = get(host)
       assert "infrastructure.host_recovered" in event_types()
       assert Infrastructure.host_status(get(host)) == nil
     end
