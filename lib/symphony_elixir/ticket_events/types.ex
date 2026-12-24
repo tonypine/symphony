@@ -384,8 +384,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @host_vm_steps ~w(create restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits change_job_vm)
+  @host_vm_steps ~w(create restart recreate stop start delete)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits change_job_vm change_ticket_vm delete_host delete_macos_vm)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -765,7 +765,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, host_id: :string],
-      optional: [reason: {:enum, ~w(ticket_ended start_over run_ended)}] ++ @signal,
+      optional: [reason: {:enum, ~w(ticket_ended start_over run_ended vm_deleted)}] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     "run.prepared" => %{
@@ -1848,6 +1848,28 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer, slots: :non_neg_integer],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.ticket_vm_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # A Mac's ticket VMs, job VMs or saved copy changed, or a person asked to delete one (`name`).
+    "infrastructure.macos_vms_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string],
+      optional: [name: :string, asked_by: :string, error: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_deleted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, name: :string],
       optional: @signal,
       idempotency: :writer
     },

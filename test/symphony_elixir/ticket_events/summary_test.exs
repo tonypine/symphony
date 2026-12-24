@@ -278,6 +278,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_limits_changed", @host_limits, [], %{title: "Host limits changed", detail: "5 places · 4 tickets · 2 GitHub jobs"}},
     {"infrastructure.job_vm_changed", %{host_id: "hst_1", cpu: 8, memory_mb: 6144, slots: 2}, [], %{title: "Job VM settings changed", detail: "8 cores · 6144 MB · 2 jobs at once"}},
+    {"infrastructure.ticket_vm_changed", %{host_id: "hst_1", cpu: 4, memory_mb: 12_288}, [], %{title: "Ticket VM settings changed", detail: "4 cores · 12288 MB"}},
+    {"infrastructure.macos_vms_changed", %{host_id: "hst_1"}, [], %{title: "A Mac's VMs changed", detail: nil}},
+    {"infrastructure.host_vm_deleted", %{host_id: "hst_2", machine_id: "hst_1", name: "macos-2"}, [], %{title: "Host VM deleted", detail: "macos-2"}},
     {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
@@ -658,6 +661,17 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       assert render("person.action", %{action: "change_host_limits", host_id: "hst_1"}).title == "The Director changed how much work the host takes"
       assert render("person.action", %{action: "change_job_vm", host_id: "hst_1"}).title == "The Director changed the Mac's job VM"
+      assert render("person.action", %{action: "change_ticket_vm", host_id: "hst_1"}).title == "The Director changed the Mac's ticket VMs"
+      assert render("person.action", %{action: "delete_host", host_id: "hst_2"}).title == "The Director deleted a host VM"
+      assert render("person.action", %{action: "delete_macos_vm", host_id: "hst_1"}).title == "The Director deleted a VM of a Mac"
+
+      assert render("infrastructure.macos_vms_changed", %{host_id: "hst_1", name: "symphony-job-web", asked_by: "Tony"}) == %{title: "Delete of a Mac's VM asked by you", detail: "symphony-job-web"}
+
+      assert render("infrastructure.macos_vms_changed", %{host_id: "hst_1", name: "symphony-job-web", error: "a job runs in it"}) ==
+               %{title: "A Mac's VM was not deleted", detail: "symphony-job-web · a job runs in it"}
+
+      assert render("infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "delete", by: "director", reason: "Deleted by Tony."}).title == "Host delete asked by you"
+      assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "delete", error: "the disk is in use"}).title == "Host delete failed"
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
                %{title: "Host restart failed", detail: "Start-VM failed"}
@@ -1063,6 +1077,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_limits_changed", @host_limits},
       {"infrastructure.job_vm_changed", %{host_id: "hst_1", cpu: 8, memory_mb: 6144, slots: 2}},
+      {"infrastructure.ticket_vm_changed", %{host_id: "hst_1", cpu: 4, memory_mb: 12_288}},
+      {"infrastructure.macos_vms_changed", %{host_id: "hst_1", name: "symphony-job-web", asked_by: "Tony"}},
+      {"infrastructure.host_vm_deleted", %{host_id: "hst_2", machine_id: "hst_1", name: "macos-2"}},
       {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
       {"infrastructure.operator_session_started", %{host_id: "hst_2", session_id: "ssh_1", person: "tony", command: "interactive"}},
