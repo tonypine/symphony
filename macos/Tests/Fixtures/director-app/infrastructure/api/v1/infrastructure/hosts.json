@@ -52,7 +52,9 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "usage": [],
+      "usage_warnings": []
     },
     {
       "id": "hst_01M8X6P",
@@ -97,7 +99,9 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "usage": [],
+      "usage_warnings": []
     },
     {
       "id": "hst_01M8X6M",
@@ -148,7 +152,9 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "usage": [],
+      "usage_warnings": []
     },
     {
       "id": "hst_01M8X7A",
@@ -252,7 +258,9 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "usage": [],
+      "usage_warnings": []
     },
     {
       "id": "hst_01M8X7C",
@@ -349,7 +357,9 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "usage": [],
+      "usage_warnings": []
     }
   ]
 }

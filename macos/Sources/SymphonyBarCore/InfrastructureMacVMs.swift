@@ -196,6 +196,9 @@ extension InfrastructurePage {
         public let watch: InfrastructureRuns.Run?
         public let delete: InfrastructureErasure?
         public let deleteRefusal: String?
+        /// What it used over the last day; nil when nothing was read of it.
+        public let usage: UsageRow?
+        public let usageWarnings: [UsageWarningRow]
 
         /// "on for 24 min", "Making", "Off".
         public func trail(now: Date) -> String {
@@ -256,7 +259,8 @@ extension InfrastructurePage {
             name: (vm.kind == .ticket ? vm.ticket?.identifier : vm.repository) ?? vm.key, title: vm.ticket?.title, size: size,
             state: deleting ? Self.deletingWord : toBeDeleted ? Self.deleteFailed : Self.word(vm.state), onSince: vm.isOn ? vm.since : nil,
             dot: deleting ? .working : vm.failed != nil ? .problem : Self.dot(vm.state), deleting: deleting, failure: vm.failed,
-            watch: vm.isOn ? watchableRun(in: vm, on: host) : nil, delete: deleting ? nil : vm.delete, deleteRefusal: deleting ? nil : vm.deleteRefusal
+            watch: vm.isOn ? watchableRun(in: vm, on: host) : nil, delete: deleting ? nil : vm.delete, deleteRefusal: deleting ? nil : vm.deleteRefusal,
+            usage: usageRow(of: vm.name, on: host), usageWarnings: usageWarningRows(of: vm.name, on: host)
         )
     }
 

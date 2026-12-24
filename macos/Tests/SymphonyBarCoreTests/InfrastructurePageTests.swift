@@ -187,6 +187,40 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(older.detail("pac_owned")?.hosts.first { $0.id == "hst_01M8X8A" }?.vmSettings, "VM 4 of 28 GB")
     }
 
+    /// What a host and each VM its Mac made used over the last day is on a line under it, as high as what it has, with the
+    /// warnings that stand; one nothing was read of has neither.
+    func testAHostAndAMacsVMsShowTheirDayAndTheirWarnings() throws {
+        let page = try page("infrastructure-vms")
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        let mac = try XCTUnwrap(rows.first { $0.name == "studio-mac" })
+        let cpu = try XCTUnwrap(mac.usage?.cpu)
+        XCTAssertEqual(cpu.nowText, "3.1 of 12 cores")
+        XCTAssertEqual(cpu.peakHelp, "Highest 9.6 cores, 14 h 15 min ago")
+        XCTAssertEqual(try XCTUnwrap(cpu.line.map(\.y).max()), 0.8, accuracy: 0.001)
+        XCTAssertEqual(mac.usage?.memory?.nowText, "21 GB of 32 GB")
+        XCTAssertEqual(mac.usageWarnings, [], "its job VM's warning is the VM's")
+
+        let job = try XCTUnwrap(mac.macVMs?.ciJobsVM?.vms.first)
+        XCTAssertEqual(job.usage?.cpu?.nowText, "6.9 of 8 cores")
+        XCTAssertEqual(job.usageWarnings, [InfrastructurePage.UsageWarningRow(sentence: "1.4 cores used beside the work, most by mds_stores", since: "13 min ago")])
+        XCTAssertEqual(mac.macVMs?.ticketVMs.vms.first?.usageWarnings, [])
+
+        let unread = try XCTUnwrap(rows.first { $0.name == "android" })
+        XCTAssertNil(unread.usage)
+        XCTAssertEqual(unread.usageWarnings, [])
+
+        // A silent host's day stays, with nothing for now; a VM of which only the memory was read has that alone.
+        var hosts = page.hosts
+        let index = try XCTUnwrap(hosts.hosts.firstIndex { $0.name == "android" })
+        hosts.hosts[index].usage = [InfrastructureUsage(cores: 1, memoryMB: 512, cpu: nil, memory: ServiceUsage(now: nil, highest: 300))]
+        let read = try XCTUnwrap(InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now).detail("pac_owned")?.hosts.first { $0.name == "android" })
+        XCTAssertNil(read.usage?.cpu)
+        XCTAssertNil(read.usage?.memory?.nowText)
+        XCTAssertEqual(read.usage?.memory?.peakHelp, "Highest 300 MB")
+        hosts.hosts[index].usage = [InfrastructureUsage(cores: 1, memoryMB: 512, cpu: nil, memory: nil)]
+        XCTAssertNil(InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now).detail("pac_owned")?.hosts.first { $0.name == "android" }?.usage)
+    }
+
     /// Watch and Shell open their windows on the run's VM by its name, a Mac's watched live.
     func testWatchAndShellOpenTheirWindowsOnTheRunsVM() async throws {
         let settings = settings("infrastructure-vms")

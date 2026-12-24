@@ -165,7 +165,7 @@ public struct EnvironmentDetail: Equatable {
         )
     }
 
-    private struct Payload: Decodable {
+    struct Payload: Decodable {
         struct Environment: Decodable {
             let id: String
         }
