@@ -65,6 +65,16 @@ type MemoryKills interface {
 	MemoryKilledAt(ctx context.Context, sandbox Sandbox) int
 }
 
+// MemoryShares is a driver whose sandboxes share the host's memory: one alone may use all the host has for sandboxes
+// (Limits.MemoryMB of a spec that reserves), and while several run each is held to its part of it.
+type MemoryShares interface {
+	// MemoryNeededMB is the least the sandbox can be held to now, in MB: what it and its app services use and a margin
+	// to grow in, never less than its reserve. False for a sandbox it can't be read of: one not made yet, or stopped.
+	MemoryNeededMB(ctx context.Context, sandbox Sandbox) (int, bool)
+	// HoldMemory holds the sandbox, its app services included, to memoryMB from now on.
+	HoldMemory(ctx context.Context, sandbox Sandbox, memoryMB int) error
+}
+
 // RunnerEnd is how a runner's process ended: its exit status as the system says it ("exit status
 // 1", "signal: killed") and the end of what it printed, standard output and error (OutputTail).
 type RunnerEnd struct {
@@ -282,7 +292,9 @@ type Ticket struct {
 }
 
 // Limits are a sandbox's share of the host: the most it may use, and MemoryReservationMB, the memory it keeps when the
-// host runs short; zero from a Symphony that reserves none.
+// host runs short; zero from a Symphony that reserves none. From one that reserves, MemoryMB is what the host has for
+// its sandboxes together and CPUs every core of it: a sandbox alone has all of it, the system splits the CPUs between
+// the sandboxes that compete, and the agent holds each to its part of the memory while several run (MemoryShares).
 type Limits struct {
 	CPUs                float64 `json:"cpus"`
 	MemoryMB            int     `json:"memory_mb"`

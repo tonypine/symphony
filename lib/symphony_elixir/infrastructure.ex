@@ -1023,6 +1023,23 @@ defmodule SymphonyElixir.Infrastructure do
   @spec host_vm_limits(String.t()) :: VmLimits.t() | nil
   def host_vm_limits(host_id) when is_binary(host_id), do: VmLimits.read(Store.read(fn -> Store.get(Host, host_id) end))
 
+  @doc """
+  What a ticket's sandbox on host `host_id` may use: `cpus`, every core the host's agent reported, and `memory_mb`, the
+  room the host has for its tickets' sandboxes (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`). Each
+  is nil while it is not known: before the agent's report, and for the memory on a host no person set limits on.
+  """
+  @spec host_sandbox_room(String.t()) :: %{cpus: pos_integer() | nil, memory_mb: non_neg_integer() | nil}
+  def host_sandbox_room(host_id) when is_binary(host_id) do
+    Store.read(fn ->
+      host = Store.get(Host, host_id)
+      limits = VmLimits.read(host)
+      %{cpus: reported_cpus(host), memory_mb: limits && HostMemory.sandboxes_room_mb(host, limits, HostMemory.promises(host_id))}
+    end)
+  end
+
+  defp reported_cpus(%{last_report: %{"vcpu" => cpus}}) when is_number(cpus) and cpus >= 1, do: trunc(cpus)
+  defp reported_cpus(_host), do: nil
+
   defp settings_fields(settings) do
     for field <- ~w(cpu_cores memory_gb disk_gb)a, value = attr(settings, field), is_integer(value) and value >= 0, into: %{}, do: {field, value}
   end

@@ -152,7 +152,10 @@ ps)
   *) cat "$state/services" ;;
   esac
   exit 0 ;;
-update) exit 0 ;;
+update)
+  # An update fails while $state/update-fails exists.
+  [ -f "$state/update-fails" ] && { echo "Error response from daemon: cannot update" >&2; exit 1; }
+  exit 0 ;;
 exec)
   case "$*" in
   *"/dev/tcp/"*)
@@ -202,6 +205,9 @@ exec)
     # The end of an adapter's processes prints those that still run.
     cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
   *" kill "*) exit 0 ;;
+  *"/memory.current "*"/memory.stat")
+    # What the sandbox holds of the host's memory and what it is made of, in $state/memory-use.
+    cat "$state/memory-use" 2> /dev/null; exit $? ;;
   *"/memory.events")
     # The sandbox's count of what its memory limit did, in $state/memory-events.
     cat "$state/memory-events" 2> /dev/null; exit $? ;;

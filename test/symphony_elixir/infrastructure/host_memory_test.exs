@@ -101,6 +101,19 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     assert %{tickets: 0, left_mb: 1224, missing_mb: 0} = HostMemory.fit(host, neighbour, 1000)
   end
 
+  test "the room a host has for its tickets' sandboxes is what the promises, the system, the free floor and the GitHub jobs leave", %{host: host} do
+    limits = VmLimits.default(:linux, %{"memory_gb" => 20})
+    assert limits.github_jobs > 0
+    kept_mb = 1024 + limits.free_memory_floor_mb + limits.github_jobs * limits.place_reserve_mb
+    assert HostMemory.sandboxes_room_mb(host, limits, []) == 20_480 - kept_mb
+
+    SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: ["site"]})
+    promised = promises(host)
+    assert HostMemory.sandboxes_room_mb(host, limits, promised) == 20_480 - kept_mb - HostMemory.reserved_mb(promised)
+    assert HostMemory.sandboxes_room_mb(host, limits, [%{environment_id: "env_1", label: "shop, production", memory_mb: 30_000}]) == 0
+    assert HostMemory.sandboxes_room_mb(%{last_report: nil}, limits, []) == nil
+  end
+
   test "a host that never said its memory takes what its agent says", %{host: host} do
     silent = reporting!(host, %{}, 3)
     assert HostMemory.reported_mb(silent) == nil

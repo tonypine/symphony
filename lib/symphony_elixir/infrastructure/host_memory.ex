@@ -18,6 +18,9 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   # What a ticket's sandbox is counted with: the agent counts one for each 4 GB.
   @ticket_memory_mb 4096
 
+  # What the system, Docker and the host's agent use, which no limit holds: no ticket's sandbox is sized into it.
+  @system_memory_mb 1024
+
   @typedoc "An environment and the most memory it may use, in MB."
   @type promise :: %{environment_id: String.t(), label: String.t(), memory_mb: non_neg_integer()}
 
@@ -73,6 +76,20 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   @spec reserved_mb([promise()]) :: non_neg_integer()
   def reserved_mb([]), do: 0
   def reserved_mb(promises), do: Compose.connector_memory_mb() + (promises |> Enum.map(& &1.memory_mb) |> Enum.sum())
+
+  @doc """
+  The memory the tickets' sandboxes on `host`, which works by `limits`, may use together beside `promises`, in MB:
+  what the host has, less what is promised, what the system uses, the floor it keeps free and the reserve of each
+  GitHub job it takes. A ticket alone on the host may use all of it; the host's agent shares it between those that
+  run at once. Nil before the host's agent reported its memory.
+  """
+  @spec sandboxes_room_mb(map(), VmLimits.t(), [promise()]) :: non_neg_integer() | nil
+  def sandboxes_room_mb(host, limits, promises) do
+    with reported_mb when is_integer(reported_mb) <- reported_mb(host) do
+      kept_mb = reserved_mb(promises) + @system_memory_mb + limits.free_memory_floor_mb + limits.github_jobs * limits.place_reserve_mb
+      max(reported_mb - kept_mb, 0)
+    end
+  end
 
   @doc "What a ticket on `host` is counted with, in MB."
   @spec ticket_memory_mb(map()) :: pos_integer()

@@ -1,6 +1,9 @@
 package capacity
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestSlotsAreTheSmallestOfTheMaximumTheCPUsAndTheMemory(t *testing.T) {
 	cases := []struct {
@@ -90,5 +93,27 @@ func TestAPlaceTakesItsShareOfTheDiskLessTheReserve(t *testing.T) {
 func TestHalfTheReserveStaysFree(t *testing.T) {
 	if small, large := DiskFloorGB(80), DiskFloorGB(200); small != 10 || large != 25 {
 		t.Fatalf("%v GB of 80, %v of 200", small, large)
+	}
+}
+
+func TestSandboxesShareTheRoomFairlyOverTheirFloors(t *testing.T) {
+	cases := []struct {
+		name   string
+		room   int
+		floors []int
+		want   []int
+	}{
+		{"one alone has the whole room", 8000, []int{2000}, []int{8000}},
+		{"two that need little have half each", 8000, []int{3000, 2000}, []int{4000, 4000}},
+		{"one that needs more than half keeps it, the other has the rest", 8000, []int{5500, 2000}, []int{5500, 2500}},
+		{"three: the largest keeps its need, the others level", 9000, []int{2000, 5000, 1000}, []int{2000, 5000, 2000}},
+		{"floors that fill the room are the shares", 6000, []int{4000, 2000}, []int{4000, 2000}},
+		{"a room the floors do not fit in gives each its floor", 5000, []int{4000, 2000}, []int{4000, 2000}},
+		{"none", 8000, nil, nil},
+	}
+	for _, c := range cases {
+		if got := FairShares(c.room, c.floors); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

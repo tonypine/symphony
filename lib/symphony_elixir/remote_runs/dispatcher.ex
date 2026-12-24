@@ -248,7 +248,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
         run_id: run_id,
         api_url: api_url,
         base_branch: Config.base_branch(repo_key),
-        limits: sandbox_limits(vm_limits),
+        limits: sandbox_limits(host_id),
         image: image,
         runner_tree: runner.tree,
         claude_code_version: claude_code.version
@@ -1150,7 +1150,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       merge_base: place.behind_base == :merges,
       branch: branch(ticket, opts),
       base_branch: place.base_branch,
-      limits: Keyword.get_lazy(opts, :limits, fn -> sandbox_limits(place.vm_limits) end),
+      limits: Keyword.get_lazy(opts, :limits, fn -> sandbox_limits(place.host_id) end),
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
@@ -1174,9 +1174,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end
 
-  # What a sandbox gets of a host nobody set limits on is what its agent's slot is sized for.
-  defp sandbox_limits(nil), do: @default_limits
-  defp sandbox_limits(limits), do: %{@default_limits | memory_mb: limits.place_max_mb} |> Map.put(:memory_reservation_mb, limits.place_reserve_mb)
+  # A sandbox may use every core of its host: the system splits them between the sandboxes that compete.
+  # Its memory is the room the host has for its tickets' sandboxes, of which its reserve is its own
+  # whatever the others use: the host's agent shares the room between the sandboxes that run at once.
+  # On a host nobody set limits on, or whose agent said nothing of its size yet, it gets what the
+  # agent's slot is sized for.
+  defp sandbox_limits(host_id) do
+    room = Infrastructure.host_sandbox_room(host_id)
+    cpus = room.cpus || @default_limits.cpus
+
+    case Infrastructure.host_vm_limits(host_id) do
+      nil -> %{@default_limits | cpus: cpus}
+      limits -> %{cpus: cpus, memory_mb: max(room.memory_mb || limits.place_max_mb, limits.place_reserve_mb), memory_reservation_mb: limits.place_reserve_mb}
+    end
+  end
 
   # A Linux host runs the run in this build's run image, base tools only; on a macOS host the host
   # VM's image plays its part. Both start the runner tarball they fetched from Symphony.
