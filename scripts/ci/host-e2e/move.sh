@@ -1,4 +1,4 @@
-# Sourced by scripts/ci/linux-host-e2e.sh, after deploys.sh: the site it left live moves to a second host with its
+# Sourced by scripts/ci/linux-host-e2e.sh, after deploys.sh: the site it left live (deployed_site) moves to a second host with its
 # data. That host is a container with a Docker of its own (the `docker` image of images/base/images.txt), in which
 # this build's agent runs, enrolled as any host is.
 #
@@ -107,8 +107,8 @@ second_host() {
   printf '%s' "$enrolment" | jq -rj .agent_url | on_second sh -c 'cat >/etc/symphony-agent/url'
   if printf '%s' "$enrolment" | jq -e .ca_pem >/dev/null; then printf '%s' "$enrolment" | jq -r .ca_pem; else sudo cat /etc/symphony-agent/ca.pem; fi \
     | on_second sh -c 'cat >/etc/symphony-agent/ca.pem'
-  # The build Symphony serves since serve_next_agent: it would update an older one, whose exit nothing in there restarts.
-  on_second sh -c 'cat >/usr/local/bin/symphony-agent && chmod 0755 /usr/local/bin/symphony-agent' <"$work/symphony-agent-next"
+  # The build Symphony serves: it would update another one, whose exit nothing in there restarts.
+  on_second sh -c 'cat >/usr/local/bin/symphony-agent && chmod 0755 /usr/local/bin/symphony-agent' <"$served_agent"
   sudo docker exec -d symphony-e2e-sites-1 sh -c 'exec /usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >>/var/log/symphony-agent.log 2>&1'
 
   second() { curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r --arg host "$host" '[.hosts[] | select(.id != $host and .last_report != null) | .id] | first // empty'; }
@@ -119,6 +119,8 @@ second_host() {
 }
 
 move_site() {
+  # Not the site's: it stays (host_contents makes the same one).
+  sudo docker volume create e2e-by-hand >/dev/null
   second_host
   expected="site four, api four: $notes"
   old_database="$(shop_container shop-production postgres)" old_cache="$(shop_container shop-production redis)"

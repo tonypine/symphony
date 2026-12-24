@@ -5,6 +5,8 @@
 #
 #   sh scripts/ci/host-e2e-gate.sh <changes result> <job result> <job name>
 #
+# The job runs once for each part of the scenario, named `<job name> (<part>)`; its result is theirs together.
+#
 # A job that reads `cancelled` while the run is not cancelled either never ran or ran and stopped.
 # One that never got a runner was superseded: a newer run took its place in the queue of its
 # concurrency group (one pending job per group). One that ran on a runner timed out or was stopped.
@@ -28,7 +30,7 @@ case "$result" in
 esac
 
 runner="$($gh_command api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
-  --jq ".jobs[] | select(.name == \"$job\") | .runner_name // \"\"")" || {
+  --jq "[.jobs[] | select((.name | startswith(\"$job\")) and .conclusion == \"cancelled\") | .runner_name // \"\" | select(. != \"\")] | join(\", \")")" || {
   echo "$job was cancelled, and which runner it had could not be read: the gate fails"
   exit 1
 }

@@ -11,7 +11,8 @@
 #
 # Then a second environment of the repository, from nothing to nothing beside the first: created from the manifest,
 # deployed, deployed again with a migration, rolled back with that migration undone, a deploy that fails, removed.
-# The first one's containers, volumes and address are the same before and after.
+# The first one's containers, volumes and address are the same before and after. In a part of its own the first is
+# `deployed_site`'s: taken over, and deployed once.
 
 shop_registry=127.0.0.1:5001
 shop_host=shop.e2e.test
@@ -127,7 +128,8 @@ shop_state() {
   shop_environment | jq -S .
 }
 
-deploys() {
+# A site put up on the host by hand, its address at Cloudflare, and the environment that is to take it over.
+site_by_hand() {
   log "stage: the site put up by hand"
   for base in postgres:postgres:17-alpine redis:redis:7-alpine; do
     sudo docker tag "$("$repo/scripts/base-image.sh" pull "${base%%:*}" "linux/$(dpkg --print-architecture)")" "${base#*:}"
@@ -135,6 +137,7 @@ deploys() {
   # cloudflared's place is taken before anything could pull it.
   connector="$(sed -n 's/^ *image: \(cloudflare.*\)/\1/p' "$repo/test/fixtures/deploy_e2e/by-hand/app.yml")"
   grep -qF "\"$connector\"" "$repo/lib/symphony_elixir/infrastructure/compose.ex" || shop_failed "Symphony runs another cloudflared than $connector"
+  shop_connector="$connector"
   sudo docker build -q -t "$connector" "$repo/test/fixtures/deploy_e2e/connector" >>"$work/logs/shop-images.log" 2>&1 \
     || { tail -20 "$work/logs/shop-images.log" >&2; shop_failed "the connector's image"; }
   shop_images by-hand by-hand "select 1"
@@ -172,6 +175,48 @@ deploys() {
   notes="migrated by by-hand, kept"
   shop_says "site by-hand, api by-hand: $notes"
 
+  control POST infrastructure/image_pull_credential -d '{"username":"e2e-puller","token":"e2e-registry-stand-in"}' >/dev/null
+  environment="$(control POST infrastructure/environments -d "{\"repository_id\":\"shop\",\"name\":\"production\",\"host_id\":\"$host\",
+    \"services\":{\"site\":{}},\"addresses\":{\"site\":{\"subdomain\":\"shop\",\"domain\":\"e2e.test\",\"account_id\":\"$account\"}},\"takes_over\":true}" | jq -r .revision.environment_id)"
+}
+
+# The adoption that was read last is confirmed.
+take_over() {
+  log "stage: the adoption"
+  digest="$(printf '%s' "$reading" | jq -r .adoption.digest)"
+  adopted="$(shop_call POST adoption -d "{\"project\":\"shop-by-hand\",\"confirmed\":\"$digest\",\"by\":\"e2e\"}")"
+  printf '%s' "$adopted" | jq -e '.deploy | .kind == "adopted" and .state == "running"' >/dev/null || shop_failed "the adoption: $adopted"
+  shop_stage "taken over: healthy, with Symphony's connector" \
+    '.status == "live" and .live.kind == "adopted" and .health.site == "healthy" and .health.postgres == "healthy"' '.status == "failed"'
+  for _ in $(seq 60); do [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] && break; sleep 1; done
+  [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] || shop_failed "Symphony's connector does not run"
+  shop_says "site by-hand, api by-hand: $notes"
+  host_live "with a site taken over"
+}
+
+# Deploys version $1, which becomes the live one, and sets `live_deploy`.
+deploy_live() {
+  shop_publish "$1" "select 1"
+  live_deploy="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  shop_stage "the deploy of version $1 is live" ".live.id == \"$live_deploy\" and .status == \"live\"" ".deploy.id == \"$live_deploy\" and .status == \"failed\""
+  notes="$notes, migrated by $1"
+  shop_says "site $1, api $1: $notes"
+}
+
+# The site as `deploys` leaves it, without what it checks on the way: taken over, and version four live.
+deployed_site() {
+  site_by_hand
+  reading="$(shop_call GET "adoption?project=shop-by-hand")"
+  take_over
+  deploy_live four
+}
+
+# How many versions of the site have containers on the first host.
+running() { sudo docker ps -a --filter "label=com.docker.compose.project" --format '{{.Label "com.docker.compose.project"}}' | grep '^shop-production-' | sort -u | wc -l; }
+
+deploys() {
+  site_by_hand
+
   # Asked all along: every answer that is not the site's is written down.
   : >"$work/logs/shop-down"
   (while [ ! -e "$work/shop-watched" ]; do
@@ -180,10 +225,6 @@ deploys() {
     sleep 0.2
   done) &
   echo $! >"$work/shop-watch.pid"
-
-  control POST infrastructure/image_pull_credential -d '{"username":"e2e-puller","token":"e2e-registry-stand-in"}' >/dev/null
-  environment="$(control POST infrastructure/environments -d "{\"repository_id\":\"shop\",\"name\":\"production\",\"host_id\":\"$host\",
-    \"services\":{\"site\":{}},\"addresses\":{\"site\":{\"subdomain\":\"shop\",\"domain\":\"e2e.test\",\"account_id\":\"$account\"}},\"takes_over\":true}" | jq -r .revision.environment_id)"
 
   log "stage: the dry run of the adoption changes nothing"
   shop_state >"$work/shop-before"
@@ -198,16 +239,7 @@ deploys() {
   diff "$work/shop-before" "$work/shop-after" >&2 || shop_failed "the dry run changed something"
   log "stage passed: the dry run of the adoption changes nothing"
 
-  log "stage: the adoption"
-  digest="$(printf '%s' "$reading" | jq -r .adoption.digest)"
-  adopted="$(shop_call POST adoption -d "{\"project\":\"shop-by-hand\",\"confirmed\":\"$digest\",\"by\":\"e2e\"}")"
-  printf '%s' "$adopted" | jq -e '.deploy | .kind == "adopted" and .state == "running"' >/dev/null || shop_failed "the adoption: $adopted"
-  shop_stage "taken over: healthy, with Symphony's connector" \
-    '.status == "live" and .live.kind == "adopted" and .health.site == "healthy" and .health.postgres == "healthy"' '.status == "failed"'
-  for _ in $(seq 60); do [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] && break; sleep 1; done
-  [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] || shop_failed "Symphony's connector does not run"
-  shop_says "site by-hand, api by-hand: $notes"
-  host_live "with a site taken over"
+  take_over
 
   log "stage: the first deploy"
   shop_publish one "select 1"
@@ -240,7 +272,6 @@ deploys() {
   shop_stage "the failed migration is told, and the second version stays" \
     ".deploy.id == \"$third\" and .deploy.state == \"failed\" and (.deploy.cause | test(\"migration ended\")) and (.deploy.output | test(\"broken\")) and .live.id == \"$second\"" \
     ".live.id == \"$third\""
-  running() { sudo docker ps -a --filter "label=com.docker.compose.project" --format '{{.Label "com.docker.compose.project"}}' | grep '^shop-production-' | sort -u | wc -l; }
   for _ in $(seq 60); do [ "$(running)" = 1 ] && break; sleep 1; done
   [ "$(running)" = 1 ] || shop_failed "the failed version left containers"
   shop_says "site two, api two: $notes"
@@ -303,21 +334,19 @@ deploys() {
   reported || { curl -fsS "$engine/api/v1/infrastructure/hosts" >&2; shop_failed "the broken version is not told, or hides the connector"; }
   ! shop_ask >/dev/null 2>&1 || shop_failed "the site answers with its api broken"
   log "stage passed: the live version breaks"
-  shop_publish four "select 1"
-  fourth="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
-  shop_stage "the deploy that fixes it is live" ".live.id == \"$fourth\" and .status == \"live\"" ".deploy.id == \"$fourth\" and .status == \"failed\""
-  notes="$notes, migrated by four"
-  shop_says "site four, api four: $notes"
+  deploy_live four
 
   log "stage: a restart of Docker"
   sudo systemctl restart docker
   for _ in $(seq 120); do shop_ask >/dev/null 2>&1 && break; sleep 1; done
-  shop_stage "the site is healthy after Docker's restart" ".live.id == \"$fourth\" and ([.health[]] | length) == 4 and all(.health[]; . == \"healthy\")"
+  shop_stage "the site is healthy after Docker's restart" ".live.id == \"$live_deploy\" and ([.health[]] | length) == 4 and all(.health[]; . == \"healthy\")"
   shop_says "site four, api four: $notes"
 
-  second_environment
+  what_held
+}
 
-  # What held through all of it.
+# What held through every deploy, and that no secret of the site's is where it must not be.
+what_held() {
   [ "$(shop_container shop-production postgres)" = "$database" ] || shop_failed "the database's container was made again"
   for volume in $volumes; do sudo docker volume inspect "$volume" >/dev/null || shop_failed "the volume $volume is gone"; done
   [ "$(curl -fsS "$cloudflare/_stub/state" | jq '.tunnels | length')" = "$tunnels" ] || shop_failed "a tunnel was made"

@@ -2,9 +2,12 @@
 # The linux-host-e2e job (.github/workflows/linux-host-e2e.yml), on a GitHub-hosted ubuntu runner
 # that is itself the host (no nested VM, no Mac app):
 #
-#   scripts/ci/linux-host-e2e.sh <work dir>             the run
-#   scripts/ci/linux-host-e2e.sh --teardown <work dir>  stops and removes what the run installed,
-#                                                       then fails on any sandbox left behind
+#   scripts/ci/linux-host-e2e.sh [--part <part>] <work dir>  the run, or one part of it
+#   scripts/ci/linux-host-e2e.sh --teardown <work dir>       stops and removes what the run installed,
+#                                                            then fails on any sandbox left behind
+#
+# The parts, which CI runs at the same time, a machine each: `tickets` (5 below), `site` (the GitHub job, 6 and 7) and
+# `environments` (a second environment beside a deployed site, and 8). Each does 1 to 4 first.
 #
 # The path:
 #   1. build the PR's engine release (make release, which carries the Linux host agents and, from
@@ -91,7 +94,8 @@ owner_repo=e2e/greet
 . "$repo/scripts/ci/host-e2e/move.sh"
 
 usage() {
-  echo "usage: scripts/ci/linux-host-e2e.sh [--teardown] <work dir>" >&2
+  echo "usage: scripts/ci/linux-host-e2e.sh [--part tickets|site|environments] <work dir>" >&2
+  echo "       scripts/ci/linux-host-e2e.sh --teardown <work dir>" >&2
   exit 2
 }
 
@@ -284,7 +288,6 @@ host_commands() {
   began="$(date +%s)"
   failed() { log "STAGE FAILED: commands on the host: $1"; cat "$work/logs/host-command.err" >&2 || true; sudo tail -20 /var/log/symphony-agent.log >&2; exit 1; }
   errors="$work/logs/host-command.err"
-  host="$(curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r '[.hosts[] | select(.last_report.capacity? != null) | .id] | first')"
   # The stream connects beside the first report.
   for _ in $(seq 30); do host_ssh "$host" -- true </dev/null >/dev/null 2>"$errors" && break; sleep 1; done
   echo "from stdin" >"$work/stdin"
@@ -455,20 +458,53 @@ teardown() {
   log "teardown clean: no sandbox container, network, volume or network monitor left"
 }
 
+# The run image of this tree, which the host finds here: the one published for its folder's tree when there is one
+# (run-image.yml), or built here, as for a change of images/run that is not published yet.
+run_image() {
+  image="ghcr.io/tonypine/symphony-run:$(git -C "$repo" rev-parse HEAD:images/run)"
+  {
+    sudo docker image inspect "$image" >/dev/null 2>&1 && return
+    docker pull --quiet "$image" && return
+    base="$("$repo/scripts/base-image.sh" pull debian "linux/$(dpkg --print-architecture)")" \
+      && sudo docker build -t "$image" --build-arg "BASE=$base" --build-arg "TARGETARCH=$(dpkg --print-architecture)" "$repo/images/run"
+  } >"$work/logs/run-image-build.log" 2>&1
+}
+
+# The image the agent builds a GitHub job's container from is over 1 GB: it is here before the job is. The agent pulls
+# it when this did not.
+github_runner_image() {
+  docker pull --quiet "$(sed -n 's/^FROM //p' "$repo/host_agent/internal/githubrunner/Dockerfile")" >"$work/logs/github-runner-image.log" 2>&1 || true
+}
+
+# Whether this run is to do $1: one part of the scenario, or all of it, one after the other, with no --part.
+takes() { [ -z "$part" ] || [ "$part" = "$1" ]; }
+
 run() {
   work="$1"
   mkdir -p "$work/logs" "$work/state" "$work/bin" "$work/origins" "$work/workspaces"
 
-  # 1. The release, with the host agents and this tree's runner (release.yml builds them the same way).
+  # 1. The release, with the host agents and this tree's runner (release.yml builds them the same way). What the
+  # tickets alone need, and their images, is built beside it.
+  if takes tickets; then
+    run_image & run_image_pid=$!
+  fi
+  if takes site; then github_runner_image & fi
   if [ -z "${E2E_RELEASE:-}" ]; then
-    (cd "$repo" && make host-agent >"$work/logs/host-agent-build.log" 2>&1)
-    "$repo/scripts/build-runner.sh" "linux-$(dpkg --print-architecture)" "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1 \
-      || { log "the runner did not build:"; tail -20 "$work/logs/build-runner.log" >&2; exit 1; }
-    (cd "$repo" && MIX_ENV=prod make release >"$work/logs/release-build.log" 2>&1)
+    # The runner's own build is in a container, from the tree git holds: it shares no folder with the release's.
+    if takes tickets; then
+      "$repo/scripts/build-runner.sh" "linux-$(dpkg --print-architecture)" "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1 & runner_pid=$!
+    fi
+    (cd "$repo" && MIX_ENV=prod make release >"$work/logs/release-build.log" 2>&1) \
+      || { log "the release did not build:"; tail -40 "$work/logs/release-build.log" >&2; exit 1; }
+    log "the release is built"
+    if takes tickets; then
+      wait "$runner_pid" || { log "the runner did not build:"; tail -20 "$work/logs/build-runner.log" >&2; exit 1; }
+      log "the runner is built"
+    fi
     release="$repo/_build/prod/rel/symphony"
     runners="$(echo "$release"/lib/symphony_elixir-*/priv)/runner"
     mkdir -p "$runners"
-    cp "$work"/runner-dist/symphony-runner-*.tar.gz "$runners/"
+    if takes tickets; then cp "$work"/runner-dist/symphony-runner-*.tar.gz "$runners/"; fi
   else
     release="$E2E_RELEASE"
   fi
@@ -485,11 +521,13 @@ run() {
   # The fixture's page test: its @playwright/test installed here with no browser (the coding run uses
   # the web QA adapter's Chromium), and committed to the scenario's origin only, since the sandbox
   # gets what the origin holds through Symphony's git endpoint. Never committed to Symphony's repository.
-  (cd "$work/checkout" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 mise exec node@22 -- npm ci --no-audit --no-fund >"$work/logs/fixture-npm.log" 2>&1) \
-    || { log "installing the fixture's page test failed:"; tail -30 "$work/logs/fixture-npm.log" >&2; exit 1; }
-  web_adapter_cache
+  if takes tickets; then
+    (cd "$work/checkout" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 mise exec node@22 -- npm ci --no-audit --no-fund >"$work/logs/fixture-npm.log" 2>&1) \
+      || { log "installing the fixture's page test failed:"; tail -30 "$work/logs/fixture-npm.log" >&2; exit 1; }
+    web_adapter_cache
+    git -C "$work/checkout" add -f node_modules
+  fi
   git -C "$work/checkout" add -A
-  git -C "$work/checkout" add -f node_modules
   git -C "$work/checkout" -c user.name=e2e -c user.email=e2e@example.test commit -qm "chore: the fixture repository"
   git -C "$work/checkout" push -q origin HEAD:main
   # Symphony's own clone of it (`workspace.source`), made here from the bare origin, so it never
@@ -505,13 +543,10 @@ run() {
   gh_url="$(wait_line "$work/logs/github.log" 's/^github stub on \(http[^ ]*\).*/\1/p' "$(cat "$work/github.pid")")"
   cp "$repo/test/support/stubs/fake-gh" "$work/bin/gh"
 
-  # The run image of this tree, built here: the host finds it and pulls nothing.
-  image="ghcr.io/tonypine/symphony-run:$(git -C "$repo" rev-parse HEAD:images/run)"
-  base="$("$repo/scripts/base-image.sh" pull debian "linux/$(dpkg --print-architecture)")"
-  sudo docker image inspect "$image" >/dev/null 2>&1 \
-    || sudo docker build -t "$image" --build-arg "BASE=$base" --build-arg "TARGETARCH=$(dpkg --print-architecture)" "$repo/images/run" \
-      >"$work/logs/run-image-build.log" 2>&1 \
-    || { log "the run image did not build:"; tail -20 "$work/logs/run-image-build.log" >&2; exit 1; }
+  if takes tickets; then
+    wait "$run_image_pid" || { log "the run image did not build:"; tail -20 "$work/logs/run-image-build.log" >&2; exit 1; }
+    log "the run image is here"
+  fi
 
   # 3. A headless Symphony.
   (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/state/control_token")
@@ -629,14 +664,40 @@ YAML
   curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.vm_check?.state == "passed")] | length > 0' >/dev/null \
     || { log "STAGE FAILED: the new VM's checks"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "stage passed: the new VM's checks"
+  host="$(curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r '[.hosts[] | select(.last_report.capacity? != null) | .id] | first')"
+  served_agent="$work/symphony-agent"
+  if takes tickets; then tickets_part; fi
+  if takes site; then
+    # The restart of Symphony in the switch of its address is between the two.
+    github_job_runs_and_breaks
+    cloudflare_stand_in
+    switch_address
+    github_job_runs_again
+    deploys
+  fi
+  if takes environments; then
+    if [ "$part" = environments ]; then
+      cloudflare_stand_in
+      address_up two
+      deployed_site
+    fi
+    second_environment
+    what_held
+    move_site
+  fi
+}
+
+# 5. What a person and the tickets do on the host.
+tickets_part() {
   host_commands
   vm_shell
   host_contents
 
-  # 5. The ticket, stage by stage. Symphony serves another agent build than the host runs, as right
+  # The ticket, stage by stage. Symphony serves another agent build than the host runs, as right
   # after an app update: the agent is stopped first, so no update can go before the ticket is filed
   # (well inside the 180 s after which a silent host takes no run).
   next_build="$(serve_next_agent)"
+  served_agent="$work/symphony-agent-next"
   ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.$qa_walkthrough\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
   printf '%s' "$ticket" >"$work/ticket"
   log "filed $ticket"
@@ -734,11 +795,6 @@ YAML
   done
 
   heavy_steps_take_turns
-  github_job_runs_and_breaks
-  switch_address
-  github_job_runs_again
-  deploys
-  move_site
 }
 
 # What holds the Cloudflare stand-in's ports (the edge 443, DNS 15353, the tunnel edge 7844), and the
@@ -754,7 +810,7 @@ stand_in_ports() {
 }
 
 # 6. Symphony's address through Cloudflare, every part of Cloudflare stood in (see the top).
-switch_address() {
+cloudflare_stand_in() {
   # The edge's certificate, for every name of the zone, under Symphony's own authority, which the
   # agent and the outside check trust.
   openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj "/CN=e2e.test" \
@@ -784,9 +840,16 @@ switch_address() {
     -d '{"kind":"domain","provider_id":"dpv_cloudflare","name":"e2e","credentials":{"api_token":"e2e-stand-in"},"require_accepted_check":true}' \
     | jq -r .account.id)"
   log "Cloudflare account $account"
+}
 
-  control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"one\"}" >/dev/null
-  address_stage "one.e2e.test up, checked from outside" '.[0].active.hostname == "one.e2e.test" and .[0].active.checks.reachable == true'
+# Symphony at $1.e2e.test, from outside.
+address_up() {
+  control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"$1\"}" >/dev/null
+  address_stage "$1.e2e.test up, checked from outside" ".[0].active.hostname == \"$1.e2e.test\" and .[0].active.checks.reachable == true"
+}
+
+switch_address() {
+  address_up one
   address_stage "cloudflared dialled the stand-in edge, not Cloudflare" '.[1].dialled == true'
   off_cloudflare
 
@@ -833,7 +896,14 @@ switch_address() {
   log "the address moved to two.e2e.test through a restart; the host followed; one.e2e.test is gone"
 }
 
+part=""
 [ $# -ge 1 ] || usage
+if [ "$1" = --part ]; then
+  [ $# -eq 3 ] || usage
+  part="$2"
+  case "$part" in tickets | site | environments) ;; *) usage ;; esac
+  shift 2
+fi
 case "$1" in
   --teardown)
     [ $# -eq 2 ] || usage
