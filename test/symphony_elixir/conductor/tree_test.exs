@@ -582,8 +582,11 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Tree.due(parent, @terminal, conductor: @off) == :close
       assert Tree.due(parent, @terminal, conductor: %{@on | junctions: ["grooming"]}) == :close
       assert Tree.due(parent, @terminal) == :close
-      # No sub-ticket is left under it at all: nothing to check.
-      assert Tree.due(%{parent | sub_issues: []}, @terminal, conductor: @on) == :close
+      # With no sub-ticket at all and nothing merged, nothing was delivered: it never closes by itself.
+      none = %{parent | sub_issues: []}
+      assert Tree.due(none, @terminal, conductor: @on) == :final_check
+      assert Tree.due(none, @terminal, conductor: @off) == nil
+      refute SubIssueWait.close?(none, @terminal, Config.settings!())
 
       settings = Config.settings!()
       assert SubIssueWait.close?(parent, @terminal, settings)
@@ -607,6 +610,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       :ok = RunStore.delete_merged_wait(ctx.issue_id)
       merged!(ctx.issue_id)
       assert Tree.due(parent, @terminal, conductor: @on) == :final_check
+      assert Tree.due(%{parent | sub_issues: []}, @terminal, conductor: @on) == :close
       merged!(ctx.issue_id, "closed")
       assert Tree.due(parent, @terminal, conductor: @on) == nil
     end
@@ -831,6 +835,18 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       refute_received {:memory_tracker_state_update, _parent, "Done"}
       capture_log(fn -> assert final(ctx, {:error, :boom, 3}) == :ok end)
       assert List.last(status_notes(ctx.issue_id)) == "The final check did not finish (failed). Symphony tries once more."
+    end
+
+    test "done on a ticket with no sub-tickets and nothing merged asks the person, and never closes it (MA-21)", ctx do
+      subs!(ctx, [])
+      {:ok, parent} = TicketRecord.fetch(ctx.issue_id)
+
+      assert final(%{ctx | parent: parent}, answered(%{"done" => true, "tree" => []})) == :ok
+
+      assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
+      assert question =~ "it has no sub-tickets and no merged pull request, so nothing was delivered"
+      refute_received {:memory_tracker_state_update, _parent, "Done"}
+      assert %{phase: @waiting} = RunStore.get_ticket_state(ctx.issue_id)
     end
 
     test "not done with nothing to add asks the person at once", ctx do
@@ -1366,6 +1382,9 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Tree.fit("default", second.issue_id, split) == split
       single = Tree.fit("default", third.issue_id, split)
       assert %{shape: "single"} = single
+      # A split written after Grooming is refused there, for the Conductor to correct.
+      assert {:error, why} = Tree.split_plan(%{plan: split, tree: []}, third.issue_id)
+      assert why =~ "the ticket can't be split: it is 3 levels below its root ticket"
       refute Map.has_key?(single, :sub_tickets)
       assert ["The plan split this ticket into sub-tickets, but it is 3 levels below its root ticket, so it is built as one ticket."] = status_notes(third.issue_id)
       assert Tree.fit("default", third.issue_id, single) == single
@@ -1681,6 +1700,52 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     end
   end
 
+  describe "split_plan/2" do
+    defp split_answer(plan, tree \\ []), do: %{plan: plan, tree: tree}
+    defp new_part(title, extra \\ %{}), do: Map.merge(%{op: "add", title: title, ask: "Build #{title}.", after: [], reason: "One part."}, extra)
+
+    test "takes the sub-tickets the plan lists and the ones the tree adds, each in its place", ctx do
+      adds = [new_part("The list", %{key: "list", after: ["base"], repo: "web"}), new_part("The engine", %{before: "list"}), new_part("The docs")]
+      listed = [%{key: "base", title: "The base", ask: "Build it."}]
+      answer = split_answer(%{shape: "split", sub_tickets: listed}, adds)
+      assert {:ok, %{tree: [], plan: plan}} = Tree.split_plan(answer, ctx.issue_id)
+
+      assert plan.sub_tickets == [
+               %{key: "base", title: "The base", ask: "Build it."},
+               %{key: "s3", title: "The engine", ask: "Build The engine.", after: []},
+               %{key: "list", title: "The list", ask: "Build The list.", after: ["base"], repo: "web"},
+               %{key: "s4", title: "The docs", ask: "Build The docs.", after: []}
+             ]
+    end
+
+    test "keeps the sub-tickets of a split no dispatch carried out yet, and adds to them", ctx do
+      write!(ctx)
+      refute Tree.split_made?(ctx.issue_id)
+      answer = split_answer(%{shape: "split"}, [new_part("The docs")])
+      assert {:ok, %{plan: %{sub_tickets: listed}}} = Tree.split_plan(answer, ctx.issue_id)
+      assert [%{key: "s1"}, %{key: "s2"}, %{key: "s3", title: "The docs"}] = listed
+    end
+
+    test "leaves an answer that splits nothing as it is, and refuses a single plan that lists sub-tickets", ctx do
+      for answer <- [split_answer(nil), split_answer(%{shape: "single"}, [new_part("The docs")])],
+          do: assert(Tree.split_plan(answer, ctx.issue_id) == {:ok, answer})
+
+      assert {:error, "`plan.shape` is `single`" <> _} = Tree.split_plan(split_answer(%{shape: "single", sub_tickets: [%{key: "s1"}]}), ctx.issue_id)
+      assert Tree.split_made?(ctx.issue_id)
+    end
+
+    test "says what is wrong with a split that can't be made", ctx do
+      split = fn plan, tree -> Tree.split_plan(split_answer(Map.put(plan, :shape, "split"), tree), ctx.issue_id) end
+      assert {:error, "`plan.shape` is `split`, but the answer creates no sub-ticket: give an `add`" <> _} = split.(%{}, [])
+
+      assert {:error, "the ticket has no sub-tickets, so MT-8, MT-9 can't be changed or kept" <> _} =
+               split.(%{sub_tickets: [%{key: "s1", identifier: "MT-8"}]}, [%{op: "stop", ticket: "MT-9", reason: "Stop."}])
+
+      merged!(ctx.issue_id, "open")
+      assert {:error, "the ticket has a pull request, so it can't be split" <> _} = split.(%{}, [new_part("The docs")])
+    end
+  end
+
   describe "one form on every turn on a ticket with sub-tickets (TP-1621)" do
     @form "../../../priv/conductor/sub_tickets_form.md" |> Path.expand(__DIR__) |> File.read!() |> String.replace("{{plan_rule}}", Facts.plan_rule())
 
@@ -1839,16 +1904,16 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert length(TicketPlan.versions(ctx.issue_id)) == 7
       assert intervened("c2") == ["stopped", "stopped", "stopped"]
 
-      # On a ticket with no sub-tickets the same junction reads no tree, and its prompt holds no form.
+      # A ticket whose sub-tickets are gone is told the form too: it has none to stop, which is said.
       subs!(ctx, [])
       assert Conductor.run(junction_plan(ctx, "after_coding"), ctx.parent, [turn: turn_answering(%{"instructions" => "Go on.", "tree" => [op("stop", "MT-2", %{})]})] ++ ctx.opts) == :ok
       assert_received {:turn, "after_coding", prompt}
-      refute prompt =~ "Changing the sub-tickets and the plan."
+      assert prompt =~ @form
       refute_received {:stopped, "MT-2"}
       assert length(TicketPlan.versions(ctx.issue_id)) == 7
     end
 
-    test "the prompt of every turn on such a ticket states the form, in the same words; Grooming and a ticket without them do not" do
+    test "the prompt of every turn on such a ticket states the form, in the same words, and so does a ticket's without them; Grooming's does not" do
       junctions = ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run)
       family = %{sub_tickets: [%{identifier: "MT-2", state: "Todo"}]}
 
@@ -1859,7 +1924,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
         refute prompt =~ "{{"
       end
 
-      for junction <- ~w(message after_coding during_run), do: refute(Conductor.prompt(junction, %{sub_tickets: []}, nil, nil) =~ "Changing the sub-tickets")
+      # A ticket is split on this form, so it is told before it has any sub-ticket (MA-21).
+      for junction <- ~w(message after_coding during_run), do: assert(Conductor.prompt(junction, %{sub_tickets: []}, nil, nil) =~ @form)
       refute Conductor.prompt("grooming", family, nil, nil) =~ "Changing the sub-tickets"
       assert @form =~ ~s({"op": "reorder", "ticket": <identifier>, "before": <identifier>, "reason": ...})
       assert @form =~ ~s({"op": "depend", "ticket": <identifier>, "after": [<identifiers>], "reason": ...})

@@ -742,7 +742,12 @@ open questions what ended answered), and
 their answer's `tree` operations and `done` are carried out by Symphony; every turn on a ticket with
 sub-tickets, whatever its junction, reads one form that adds, rewrites, cancels, stops, reorders
 and sets the dependencies of the sub-tickets that have not ended and writes the parent's plan again
-without listing them, and what Symphony refused or did not carry out of an answer reaches the next
+without listing them; on a ticket with no sub-tickets and no pull request the same form splits it, a
+plan of shape `split` with one `add` for each part, which Symphony MUST carry out in the turn as it
+does Grooming's; an answer with an operation Symphony can't read, or a `split` that creates no
+sub-ticket, MUST go back to the Conductor with no part of it carried out; a ticket MUST NOT be moved
+to `Waiting on sub-tickets` while it has no sub-ticket or its split is half made, and one there with
+no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused or did not carry out of an answer reaches the next
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
 `conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
@@ -4189,7 +4194,7 @@ States and owners:
 | `Merging` | Machine | QA pass, or an approve that skipped QA (with manual review on, after its confirmation), never while a check of the plan the merge waits on is open | Merged → `Done`, or `Waiting on sub-tickets` while started sub-tickets are open; red head or conflict → `CI Fix`; the plan holds the merge → `Rework` |
 | `Rework` | Agent | A rework verdict; a QA fail; a substantive CI Fix; a plan change | The handoff → `Code Review`; every finding of a QA fail answered on the unchanged head → `QA` |
 | `CI Fix` | Agent (mechanical lane) | A red head or a conflict in `Code Review`, `QA`, `Merging` or `Rework` | A green head → the recorded origin, approvals carried (none once a plan version was written after the code: → `Rework`); substantive → `Rework`; access needed → `Needs Decision` hold |
-| `Waiting on sub-tickets` | Machine | A grooming split; a merge with started sub-tickets open | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
+| `Waiting on sub-tickets` | Machine | A split; a merge with started sub-tickets open; a move of a ticket that has sub-tickets | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
 | `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Resolves the checks of the epic's plan on the record; pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
 | `Done` | — | A merge; an epic review pass | — |
 

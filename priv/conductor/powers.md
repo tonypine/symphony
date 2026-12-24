@@ -154,9 +154,9 @@ later run starts with them running. Your `{{tool:services}}` tool reads them: wh
 what is attached, what is running. After a run that lacked a service, attach it and send the ticket
 back (`route`).
 
-The sub-tickets (`tree`). On a ticket that has sub-tickets you can add, rewrite, cancel, stop,
-reorder and re-link them, in the form given with the facts when it has any. On a ticket without
-sub-tickets, new work is filed with the ticket route.
+The sub-tickets (`tree`). You can split a ticket that has no pull request into sub-tickets, and add,
+rewrite, cancel, stop, reorder and re-link the ones it has, in the form Changing the sub-tickets
+and the plan gives. New work that is not part of this ticket is filed with the ticket route.
 
 A working run (`steer`, `stop`). When a run is working on the ticket now (the facts hold `live`, or
 `standing` says so), `steer` gives it a message: `next_turn` puts it at the top of the run's next

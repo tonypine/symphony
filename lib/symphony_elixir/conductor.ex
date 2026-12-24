@@ -127,7 +127,9 @@ defmodule SymphonyElixir.Conductor do
   its prompt holds the one text that says it (`priv/conductor/sub_tickets_form.md`), its `tree` is
   carried out as at `sub_ticket_ended`, and its `plan`, when it has one, is the plan's next version
   with the sub-tickets kept by Symphony (`Message.write_plan/4`); a plan that lists them anyway is
-  read as the same changes (`Tree.intent/2`). What Symphony refused of a turn's answer, or did not
+  read as the same changes (`Tree.intent/2`). On a ticket with no sub-tickets the same form splits
+  it: a plan of shape `split` with the sub-tickets its `tree` adds (`Tree.split_plan/2`) is carried
+  out in the turn as Grooming's split is (`Grooming.split/3`). What Symphony refused of a turn's answer, or did not
   carry out, is said on the ticket in a status note and named in the turn's reply, and the next turn
   reads it in its facts (`earlier_tries`).
 
@@ -1317,7 +1319,7 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp gated_turn(%{junction: junction, issue_id: issue_id} = plan, issue, opts) do
-    # A ticket with sub-tickets: every turn on it but Grooming reads the one form that changes them.
+    # On a ticket with sub-tickets a plan keeps its list of them; on one with none it may split it.
     plan = Map.put_new_lazy(plan, :family, fn -> junction != @grooming and Tree.family?(issue_id) end)
     audited(plan, issue, &run_gated_turn(plan, issue, &1, opts))
   end
@@ -1570,7 +1572,7 @@ defmodule SymphonyElixir.Conductor do
     |> String.replace("{{powers}}", @powers)
     |> String.replace("{{plan_form}}", @plan_form)
     |> with_what_gets_tested()
-    |> String.replace("{{sub_tickets_form}}", form(junction, facts))
+    |> String.replace("{{sub_tickets_form}}", form(junction))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
     |> with_tool_names(harness)
@@ -1610,11 +1612,10 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  # Every turn on a ticket with sub-tickets is told the one form that changes them, in the same words.
-  defp form(@grooming, _facts), do: ""
-  defp form(junction, _facts) when junction in @tree_junctions, do: @form
-  defp form(_junction, %{sub_tickets: [_ | _]}), do: @form
-  defp form(_junction, _facts), do: ""
+  # Every turn but Grooming is told the one form that splits a ticket and changes its sub-tickets, in
+  # the same words: each of them may do both.
+  defp form(@grooming), do: ""
+  defp form(_junction), do: @form
 
   defp prompt_text("during_run"), do: @watch_prompt
   defp prompt_text(@grooming), do: @grooming_prompt
@@ -1818,11 +1819,10 @@ defmodule SymphonyElixir.Conductor do
   # Every other turn may write the plan again.
   defp plan_read(_plan), do: :optional
 
-  # Grooming's plan lists the sub-tickets a split creates; on a ticket with sub-tickets a plan that
-  # lists them is read as changes to them (`Tree.intent/2`); elsewhere the list is Symphony's alone.
+  # Grooming's plan lists the sub-tickets a split creates; a later plan that lists them is read as
+  # changes to them (`Tree.intent/2`), or as the split of a ticket with none (`Tree.split_plan/2`).
   defp sub_tickets_read(%{junction: @grooming}), do: :required
-  defp sub_tickets_read(%{family: true}), do: :kept
-  defp sub_tickets_read(_plan), do: :ignored
+  defp sub_tickets_read(_plan), do: :kept
 
   # Whether the turn's answer may change the ticket's sub-tickets (`tree`): every turn but
   # Grooming, whose plan lists the sub-tickets a split creates.
@@ -1833,9 +1833,16 @@ defmodule SymphonyElixir.Conductor do
   defp reply_read(_plan), do: false
 
   # A plan that lists the sub-tickets anyway is read as the same changes as `tree` (`Tree.intent/2`).
+  # On a ticket with none, a plan of shape `split` takes the ones the answer adds, as Grooming's does.
+  defp limited({:ok, answer, tokens}, %{junction: @grooming} = plan), do: {:ok, Message.limited(answer, plan), tokens}
+
+  defp limited({:ok, answer, tokens}, %{family: true} = plan), do: {:ok, answer |> Message.limited(plan) |> Tree.intent(plan.issue_id), tokens}
+
   defp limited({:ok, answer, tokens}, plan) do
-    answer = Message.limited(answer, plan)
-    {:ok, if(Map.get(plan, :family) == true, do: Tree.intent(answer, plan.issue_id), else: answer), tokens}
+    case answer |> Message.limited(plan) |> Tree.split_plan(plan.issue_id) do
+      {:ok, answer} -> {:ok, answer, tokens}
+      {:error, why} -> {:error, {:plan_refused, why}, tokens}
+    end
   end
 
   defp limited(outcome, _plan), do: outcome
@@ -1865,8 +1872,6 @@ defmodule SymphonyElixir.Conductor do
     settle(answer, plan, issue)
     # What a draft says to the person and the services it asks for wait until it is published.
     unless drafted?(answer, plan), do: attach_services(Map.get(answer, :services), plan, issue, run_id)
-    # What the answer's `tree` left out is said on the ticket, as what Symphony could not carry out is.
-    if answer.dropped != [], do: Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, answer.dropped)
     # A ticket that blocks this one holds it as a question does; only a question lets a watch stop the run.
     held = if holds?(filed), do: :held, else: tend_tree(answer, plan, issue, run_id, asked, opts)
     # A sub-ticket Symphony refused because the ticket reached a bound: the person is asked, once.
@@ -2072,6 +2077,13 @@ defmodule SymphonyElixir.Conductor do
 
   defp tend_tree(_answer, _plan, _issue, _run_id, asked, _opts), do: asked
 
+  # A split written now is carried out now, as Grooming's is at the ticket's first dispatch: every
+  # sub-ticket is created and the ticket waits on them, or the next dispatch goes on from what was
+  # made. A ticket in another stage (Backlog) is split when it is dispatched.
+  defp tree_turn(%{plan: %{shape: "split", sub_tickets: [_ | _]}}, plan, %Issue{state: state} = issue, run_id, opts) do
+    if String.downcase(state) in ["todo", "in progress"], do: split_now(plan, issue, run_id, opts), else: :ok
+  end
+
   defp tree_turn(answer, %{junction: junction} = plan, issue, run_id, opts) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
     ctx = %{issue: issue, repo_key: plan.repo_key, run_id: run_id, junction: junction, conductor: settings}
@@ -2080,6 +2092,19 @@ defmodule SymphonyElixir.Conductor do
          :held <- ask_person(request, plan, issue, run_id) do
       Tree.asked(plan.repo_key, plan.issue_id, kind)
       :held
+    end
+  end
+
+  # `:moved` once the ticket left for its next dispatch: it waits on its sub-tickets, or its split is
+  # tried again there.
+  defp split_now(plan, issue, run_id, opts) do
+    case Grooming.split(plan.repo_key, issue, Keyword.take(opts, [:tracker, :repo, :routed_teams, :creation])) do
+      :ok ->
+        :moved
+
+      {:error, why} ->
+        not_carried(plan, run_id, "the split into sub-tickets (#{why})")
+        if split_failed(plan, issue, why) == :held, do: :held, else: :moved
     end
   end
 

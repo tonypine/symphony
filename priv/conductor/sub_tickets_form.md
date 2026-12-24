@@ -1,17 +1,24 @@
-Changing the sub-tickets and the plan. This ticket has sub-tickets (`sub_tickets` in the facts),
-and on this turn, as on every turn you get on it, you may change them and write this ticket's plan
+Changing the sub-tickets and the plan. On this turn, as on every turn you get on a ticket, you may
+split it into sub-tickets, change the ones it has (`sub_tickets` in the facts) and write its plan
 again, as a person can with the Director: one form, read the same way on every turn.
+
+To split a ticket that has no sub-tickets and no pull request, give both in one answer: its `plan`
+with `"shape": "split"`, and one `add` in `tree` for each part, in the order they are built.
+Symphony creates them all, moves the ticket to wait on them and starts no run on it, so give no
+`move`. Grooming does not run again on a ticket that has a plan: only these operations create the
+sub-tickets, whatever the plan's text says.
 
 `tree`: a list of at most 10 operations, carried out in order, each with a `reason` (one or two
 sentences in plain words, at most 1000 characters). Each is recorded on the sub-ticket it touches,
 with your reason, for the person to read, and together they give this ticket's plan a new version.
-An operation without a reason, or one that misses a field, is left out; you and the person are told.
+An operation without a `reason`, or one that misses a field, refuses your whole answer: Symphony
+says which, and you answer again.
 - `{"op": "add", "title": ..., "ask": ..., "after": [<identifiers>], "before": <identifier>, "key": <a name>, "repo": ..., "reason": ...}`:
   a new sub-ticket. Write the `ask` as a complete request for someone who has read nothing else: it
   gets its own Grooming. `after` names the sub-tickets whose merged code it builds on; leave it out
   when there is none. `before` puts it in front of that sub-ticket in the queue; without it, it goes
   last. `key` is a name the later operations of this answer may use for it in place of an
-  identifier. `repo` only when it belongs to another repository.
+  identifier, `after` and `before` included. `repo` only when it belongs to another repository.
 - `{"op": "rewrite", "ticket": <identifier>, "ask": ..., "stop": true or false, "reason": ...}`: a
   sub-ticket keeps its place but is asked for something else, whatever it was asked before. The new
   `ask` is complete, not a correction of the old one. `"stop": true` stops its working run first;

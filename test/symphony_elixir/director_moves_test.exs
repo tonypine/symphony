@@ -3051,6 +3051,25 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert %{phase: "QA", phase_owner: :symphony} = RunStore.get_ticket_state("pr")
     end
 
+    test "a ticket with no sub-tickets can't be moved to wait on them (MA-21)", %{opts: opts} do
+      owned("repo-director", "Todo")
+      SubIssueWait.reset_for_test("Waiting on sub-tickets")
+
+      assert DirectorMoves.move(:move, "MOT-40", %{to: "Waiting on sub-tickets"}, opts) ==
+               {:error, {:conflict, "MOT-40 has no sub-tickets, so it can't move to Waiting on sub-tickets"}}
+
+      assert %{phase: "Todo"} = RunStore.get_ticket_state("pr")
+      refute_received {:memory_tracker_state_update, _id, _state}
+
+      # With one it waits on it.
+      child = %{issue_identifier: "MOT-41", phase: "Todo", parent: %{identifier: "MOT-40"}}
+      :ok = RunStore.put_ticket_state(TicketState.new("repo-director", "waits-child", child))
+      on_exit(fn -> RunStore.delete_ticket_state("waits-child") end)
+
+      assert {:ok, %{to_state: "Waiting on sub-tickets", moved: true}} =
+               DirectorMoves.move(:move, "MOT-40", %{to: "Waiting on sub-tickets"}, opts)
+    end
+
     test "a move to the phase it is in answers without writing anything", %{opts: opts} do
       owned("repo-director", "Code Review")
 

@@ -415,10 +415,10 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert {:error, "`answers` lists 101 entries" <> _} = reply.(List.duplicate(%{"gap" => "g1", "answer" => "a"}, 101))
     end
 
-    test "an ask over its limit leaves its operation out, and refuses a new ticket and a kept sub-ticket" do
+    test "an ask over its limit refuses an operation, a new ticket and a kept sub-ticket" do
       long = String.duplicate("a", 20_001)
       ops = [%{"op" => "rewrite", "ticket" => "TP-1", "ask" => long, "reason" => "x"}]
-      assert {:ok, %{tree: [], dropped: ["tree[1] was left out: `tree[1].ask` holds 20001 characters" <> _]}} = Answer.parse(json(%{"tree" => ops}), tree: true)
+      assert {:error, "`tree[1]`: `tree[1].ask` holds 20001 characters" <> _} = Answer.parse(json(%{"tree" => ops}), tree: true)
 
       new = %{"title" => "One", "ask" => long}
       assert {:error, "`new_ticket.ask` holds 20001 characters" <> _} = Answer.parse(json(%{"new_ticket" => new}), new_ticket: true)
@@ -516,11 +516,11 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
                %{op: "stop", ticket: "TP-6", reason: "It builds on TP-3."}
              ]
 
-      assert {:ok, %{done: false, tree: []}} = tree(%{"done" => "yes", "tree" => "none"})
+      assert {:ok, %{done: false, tree: []}} = tree(%{"done" => "yes", "tree" => []})
       assert {:ok, %{done: false, tree: []}} = tree(%{})
     end
 
-    test "an operation that misses its shape or its reason is dropped and logged, and at most ten are kept" do
+    test "an operation that misses its shape or its reason refuses the answer, naming each one, and so do more than ten" do
       malformed = [
         "cancel TP-3",
         %{"op" => "merge", "ticket" => "TP-3", "reason" => "Why not."},
@@ -533,31 +533,23 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
         %{"op" => "stop", "ticket" => "TP-6", "reason" => "It is kept."}
       ]
 
-      {result, log} = with_log(fn -> tree(%{"tree" => malformed}) end)
-      assert {:ok, %{tree: [%{op: "stop", ticket: "TP-6"}], dropped: dropped}} = result
+      # Every one is named, in words the Conductor can act on, and the good one is not carried out alone.
+      assert {:error, why} = tree(%{"tree" => malformed})
 
-      assert log =~ "tree[1] was left out"
-      assert log =~ "tree[8] was left out"
-      refute log =~ "tree[9]"
-
-      # Why each was left out is kept, in words the next turn can act on.
-      assert dropped == [
-               "tree[1] was left out: an operation must be an object",
-               ~s(tree[2] was left out: `op` must be one of add, cancel, rewrite, stop, reorder, depend, not "merge"),
-               "tree[3] was left out: it needs a `reason`, a non-blank string",
-               "tree[4] was left out: it needs the `ticket` it is about",
-               "tree[5] was left out: an `add` needs a `title` and an `ask`",
-               "tree[6] was left out: an `add` needs a `title` and an `ask`",
-               "tree[7] was left out: a `rewrite` needs the `ticket` and its new `ask`",
-               "tree[8] was left out: a `rewrite` needs the `ticket` and its new `ask`"
+      assert String.split(why, "; ") == [
+               "`tree[1]`: an operation must be an object",
+               ~s(`tree[2]`: `op` must be one of add, cancel, rewrite, stop, reorder, depend, not "merge"),
+               "`tree[3]`: it needs a `reason`, a non-blank string",
+               "`tree[4]`: it needs the `ticket` it is about",
+               "`tree[5]`: an `add` needs a `title` and an `ask`",
+               "`tree[6]`: an `add` needs a `title` and an `ask`",
+               "`tree[7]`: a `rewrite` needs the `ticket` and its new `ask`",
+               "`tree[8]`: a `rewrite` needs the `ticket` and its new `ask`"
              ]
 
       many = for n <- 1..12, do: %{"op" => "stop", "ticket" => "TP-#{n}", "reason" => "Stop."}
-      assert {{:ok, %{tree: kept, dropped: over}}, _log} = with_log(fn -> tree(%{"tree" => many}) end)
-      assert length(kept) == 10
-      assert over == ["the stop of TP-11 was left out: an answer holds at most 10 operations", "the stop of TP-12 was left out: an answer holds at most 10 operations"]
-
-      assert {{:ok, %{tree: [], dropped: ["`tree` was left out: it must be a list of operations"]}}, _log} = with_log(fn -> tree(%{"tree" => "none"}) end)
+      assert tree(%{"tree" => many}) == {:error, "`tree` lists 12 operations, and an answer holds at most 10"}
+      assert tree(%{"tree" => "none"}) == {:error, "`tree` must be a list of operations"}
     end
 
     test "reorder, depend and an add's place and key are read, each with what it takes (TP-1621)" do
@@ -569,7 +561,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
         %{"op" => "depend", "ticket" => "TP-5", "after" => [], "reason" => "It waits on nothing now."}
       ]
 
-      assert {:ok, %{tree: tree, dropped: []}} = tree(%{"tree" => operations})
+      assert {:ok, %{tree: tree}} = tree(%{"tree" => operations})
 
       assert tree == [
                %{op: "add", title: "The base", ask: "Build the base.", after: [], before: "TP-2", key: "base", reason: "It goes first."},
@@ -588,17 +580,16 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
         %{"op" => "depend", "after" => ["TP-3"], "reason" => "No ticket."}
       ]
 
-      {{:ok, %{tree: [], dropped: dropped}}, log} = with_log(fn -> tree(%{"tree" => malformed}) end)
-      assert log =~ "tree[6] was left out"
+      {:error, why} = tree(%{"tree" => malformed})
       reorder = ~s[a `reorder` needs either `before`, the sub-ticket it goes in front of, or `to`, "first" or "last", not both]
 
-      assert dropped == [
-               "tree[1] was left out: " <> reorder,
-               "tree[2] was left out: " <> reorder,
-               "tree[3] was left out: " <> reorder,
-               "tree[4] was left out: a `reorder` needs the `ticket` it moves",
-               "tree[5] was left out: a `depend` needs `after`: the complete list of sub-tickets it waits on, `[]` for none",
-               "tree[6] was left out: a `depend` needs the `ticket` and the list it waits `after`"
+      assert String.split(why, "; ") == [
+               "`tree[1]`: " <> reorder,
+               "`tree[2]`: " <> reorder,
+               "`tree[3]`: " <> reorder,
+               "`tree[4]`: a `reorder` needs the `ticket` it moves",
+               "`tree[5]`: a `depend` needs `after`: the complete list of sub-tickets it waits on, `[]` for none",
+               "`tree[6]`: a `depend` needs the `ticket` and the list it waits `after`"
              ]
     end
 
@@ -640,11 +631,6 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert why =~ "`plan.sub_tickets[2]` names no `identifier`, so it would be a new sub-ticket, and a new one needs a `title` and an `ask`."
       assert why =~ "leave `plan.sub_tickets` out and change the sub-tickets with `tree` operations"
       assert {:error, "`plan.sub_tickets[1]` must be an object"} = kept.(%{"sub_tickets" => ["TP-1607"]})
-
-      # Where the list is Symphony's alone, it is not read at all.
-      ignored = Answer.parse(Jason.encode!(%{"update" => "Done.", "plan" => Map.put(plan, "sub_tickets", [%{"title" => "x"}])}), plan: :optional, sub_tickets: :ignored)
-      assert {:ok, %{plan: read}} = ignored
-      refute Map.has_key?(read, :sub_tickets)
 
       # Grooming's split still lists its sub-tickets, each complete.
       assert {:error, "`plan.sub_tickets` must list at least one entry"} = Answer.parse(Jason.encode!(%{"plan" => plan}), plan: true)

@@ -617,8 +617,8 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
 - Information a run needs is passed to the working run (`conductor.steer`, `trigger: "message"`) or,
   when none works or steering is off, recorded as `conductor.instructions` for the next run. A run
   whose work the message makes wrong is stopped (`conductor.intervention`, `action: "stopped"`).
-- On a ticket with sub-tickets the answer may change them (the tree operations), and it may waive a
-  check nobody can prove (`check.waived`).
+- The answer may split a ticket that has no pull request into sub-tickets and change the ones it has
+  (the tree operations), and it may waive a check nobody can prove (`check.waived`).
 - A turn that fails, times out or answers something Symphony cannot read is counted on the message
   in a status note, and the message stays owed its turn: the next poll tries again. After 3 failed
   tries Symphony leaves its own reply under the message: "The Conductor could not read this message

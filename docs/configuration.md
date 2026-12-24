@@ -3234,9 +3234,17 @@ exactly as before.
   sub-ticket does not hold it). Either close moves Symphony's record with Linear, under the
   ticket's repo key; a ticket read with no repo key is not moved and is tried again on the next
   poll.
-- **One form on every turn.** Every Conductor turn on a ticket with sub-tickets (a person's
+  A ticket there with no sub-ticket at all and nothing merged delivered nothing, so it never closes
+  by itself: its final check runs, and one that passes asks the person.
+- **A split after Grooming.** Grooming does not run again on a ticket that has a plan, so any later
+  turn may split one that has no sub-tickets and no pull request: a `plan` of shape `split` with one
+  `add` in `tree` for each part. It is carried out in the turn as Grooming's split is, retries
+  included. A `split` that creates no sub-ticket, or a `single` plan that lists some, goes back to the
+  Conductor. A ticket can't be moved to `Waiting on sub-tickets` while it has none, or while part of
+  its split does not exist yet.
+- **One form on every turn.** Every Conductor turn (a person's
   message, a message on a sub-ticket, a sub-ticket ending, the final check, a watch turn, any other
-  junction such a ticket reaches; Grooming aside) is told the same form, in the same words
+  junction; Grooming aside) is told the same form, in the same words
   (`priv/conductor/sub_tickets_form.md`), and its answer is read and carried out the same way. It
   may hold `tree` operations, at most 10, each with a `reason`: `add` (`title`, `ask`, `after`,
   `repo`, `before`: the sub-ticket it goes in front of in the queue, `key`: a name later operations
@@ -3254,8 +3262,9 @@ exactly as before.
   `tree`. A plan that lists them anyway is read as the same changes: an entry with an `identifier`
   keeps that sub-ticket (with a new `ask` when it gives one, and the `after` it gives), one without
   is a new sub-ticket and needs a `title` and an `ask`, and the order of the entries is the order
-  wanted. An operation left out of the answer (it misses a field or its reason) or one that can't be
-  carried out is said on the ticket in a status note, named in the turn's reply, and read by the next
+  wanted. An operation Symphony can't read (it misses a field or its reason) refuses the whole
+  answer, which goes back to the Conductor in the same turn naming each one, and nothing of it is
+  carried out. One that can't be carried out is said on the ticket in a status note, named in the turn's reply, and read by the next
   turn in its facts (`earlier_tries`), as is the reason Symphony refused a whole answer.
 - **`sub_ticket_ended`.** Each sub-ticket that ends while others are open owes the parent one turn.
   Its facts are the tree (the parent's plan and checks; each sub-ticket's state, plan summary,

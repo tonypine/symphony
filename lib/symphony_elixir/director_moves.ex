@@ -156,6 +156,7 @@ defmodule SymphonyElixir.DirectorMoves do
     RunStore,
     SignInHold,
     StateMachine,
+    SubIssueWait,
     TicketEvents,
     TicketMoves,
     TicketPlan,
@@ -169,7 +170,7 @@ defmodule SymphonyElixir.DirectorMoves do
   }
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
-  alias SymphonyElixir.Conductor.PlanTrace
+  alias SymphonyElixir.Conductor.{PlanTrace, Tree}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.GitHub.PullRequest
@@ -1028,10 +1029,26 @@ defmodule SymphonyElixir.DirectorMoves do
   defp free_move(issue, to, note, opts) do
     settings = Config.settings!()
 
-    with {:ok, to_state} <- repo_phase(issue, to, settings) do
-      if same_state?(issue.state, to_state),
-        do: {:ok, unmoved(issue)},
-        else: make_free_move(issue, to_state, note, settings, opts)
+    with {:ok, to_state} <- repo_phase(issue, to, settings),
+         {:moves?, true} <- {:moves?, not same_state?(issue.state, to_state)},
+         :ok <- waits_on_sub_tickets(issue, to_state, settings) do
+      make_free_move(issue, to_state, note, settings, opts)
+    else
+      {:moves?, false} -> {:ok, unmoved(issue)}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  # A ticket waits on its sub-tickets only when it has them all: with none, it would close with
+  # nothing built, and one whose split is half made would close without the rest (MA-21).
+  defp waits_on_sub_tickets(%Issue{} = issue, to_state, settings) do
+    waiting = SubIssueWait.state(settings)
+
+    cond do
+      is_nil(waiting) or not same_state?(to_state, waiting) -> :ok
+      issue.sub_issues in [[], nil] -> conflict("#{issue.identifier} has no sub-tickets, so it can't move to #{to_state}")
+      not Tree.split_made?(issue.id) -> conflict("#{issue.identifier}'s plan splits it into sub-tickets that don't all exist yet, so it can't move to #{to_state}")
+      true -> :ok
     end
   end
 
