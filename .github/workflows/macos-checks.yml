@@ -351,17 +351,18 @@ jobs:
           echo "places=$places" | tee -a "$GITHUB_OUTPUT"
 
       # The app is driven through the macOS UI adapter, as QA drives it: packed as a host runs it. The app around the
-      # executable the build above left.
+      # executable the build above left, asked for before node is on the PATH: a build is stored by the tools it finds there,
+      # so after it the app would be compiled again.
       - name: Prepare what opens the app's places
         id: places-pieces
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && steps.places.outputs.places != '' }}
         run: |
+          bash scripts/ci/build.sh app
           mise install -q node@22
           export PATH="$(mise where node@22)/bin:$PATH"
           echo "$(mise where node@22)/bin" >> "$GITHUB_PATH"
           sh scripts/ci/mac-ui-adapter.sh check
           sh scripts/ci/mac-ui-adapter.sh pack "$RUNNER_TEMP/adapters"
-          bash scripts/ci/build.sh app
           time make -C macos qa-app PREBUILT_EXECUTABLE=.build/ci/SymphonyBar
 
       # Each place opened from another one and proved on the screen, as a QA walk step's app is put on it. It names each
