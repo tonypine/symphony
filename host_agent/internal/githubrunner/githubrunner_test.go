@@ -141,9 +141,15 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 	if err := runners.HoldForUpdate(ctx); err == nil {
 		t.Fatal("updated over a start")
 	}
+	if atWork := runners.AtWork(); !slices.Equal(atWork, []string{"rnr_1"}) {
+		t.Fatalf("at work %v", atWork)
+	}
 	close(machine.wait)
 	if reported := awaited(t, runners); len(reported) != 1 || reported[0].State != manifest.GitHubRunnerRunning {
 		t.Fatalf("reported %+v", reported)
+	}
+	if atWork := runners.AtWork(); !slices.Equal(atWork, []string{"rnr_1"}) {
+		t.Fatalf("at work %v", atWork)
 	}
 	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil || len(machine.started) != 1 {
 		t.Fatalf("err = %v, started %+v", err, machine.started)

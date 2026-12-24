@@ -15,6 +15,7 @@ import (
 	"log"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -360,6 +361,16 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 		}
 	}
 	return reported
+}
+
+// AtWork are the runners that start or run, as the last report found them, with those that started and ended since.
+func (r *Runners) AtWork() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := map[string]bool{}
+	maps.Copy(ids, r.starting)
+	maps.Copy(ids, r.awaited)
+	return slices.Sorted(maps.Keys(ids))
 }
 
 // awaitEnd has runner id's end reported at once, as its place is the next job's; r.mu is held. Every report asks, so one an

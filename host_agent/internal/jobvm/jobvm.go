@@ -53,6 +53,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/tart"
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 const (
@@ -176,6 +177,8 @@ type Machine struct {
 
 	// Changed, when set, is told that a job VM was made, started, or went, or the job copy did: the Mac's report is due.
 	Changed func()
+	// Usage, when set, reads what each job VM uses while it runs, and keeps the diagnostics of one that goes (usage.go).
+	Usage *vmusage.Follower
 
 	// background is the agent's life, which the job copy is made in; started is when this machine began, which KeepFor
 	// counts from until Symphony answers.
@@ -966,6 +969,7 @@ func (m *Machine) discard(ctx context.Context, name, why string) error {
 	if kept.Repository == "" {
 		kept.Repository = strings.TrimPrefix(name, NamePrefix)
 	}
+	passedItsChecks := kept.State == stateReady || kept.State == stateSpent
 	if kept.State != stateDeleting {
 		kept.Since = m.timeNow()
 	}
@@ -973,6 +977,10 @@ func (m *Machine) discard(ctx context.Context, name, why string) error {
 	noted := m.writeVMRecord(name, kept)
 	m.tellChanged()
 	defer m.tellChanged()
+	m.leaveUsage(name)
+	if passedItsChecks {
+		m.keepDiagnostics(ctx, name)
+	}
 	err := m.destroy(ctx, name)
 	if err != nil {
 		err = errors.Join(err, noted)

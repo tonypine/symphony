@@ -36,6 +36,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/usage"
 	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 	"github.com/tonypine/symphony/host_agent/internal/vmsession"
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 // Agent is one machine's agent.
@@ -78,7 +79,9 @@ type Agent struct {
 	EnvironmentsOff bool
 	// Usage reads what the services of the host's environments use; nil on a host that is not Linux.
 	Usage *usage.Meter
-	Log   *log.Logger
+	// VMUsage keeps what this host or machine, and each VM a Mac made, uses by minute until a report took it; nil keeps none.
+	VMUsage *vmusage.Recorder
+	Log     *log.Logger
 	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
 	// (VM) and takes no run itself; empty for a host's.
 	Kind string
@@ -209,6 +212,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
 	}
 	defer a.readUsage(ctx)()
+	defer a.recordVMUsage(ctx)()
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
 	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
 	a.runs.Restore(ctx)
@@ -625,7 +629,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		report.GitHubRunner = a.githubRunners.Readiness(ctx)
 		report.GitHubRunners = a.githubRunners.Reported(ctx)
 	}
-	usageAccepted := a.putUsage(&report)
+	usageAccepted, vmUsageAccepted := a.putUsage(&report), a.putVMUsage(&report)
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.putBuild(&report)
@@ -639,6 +643,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		a.githubRunners.Taken(ctx, report.GitHubRunners)
 	}
 	usageAccepted()
+	vmUsageAccepted()
 	a.runsReported(answer)
 }
 

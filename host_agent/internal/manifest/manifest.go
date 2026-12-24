@@ -326,7 +326,11 @@ type Report struct {
 	Stopping *[]string `json:"stopping,omitempty"`
 	// Usage is nil when it could not be read, and on a host that runs no environments.
 	Usage *Usage `json:"usage,omitempty"`
-	Error string `json:"error,omitempty"`
+	// UsageMinutes are the minutes no accepted report held yet of the host or machine itself and of the VMs a Mac made, and
+	// VMDiagnostics what macOS wrote in job VMs that went since.
+	UsageMinutes  []UsageMinute  `json:"usage_minutes,omitempty"`
+	VMDiagnostics []VMDiagnostic `json:"vm_diagnostics,omitempty"`
+	Error         string         `json:"error,omitempty"`
 }
 
 // The states of a GitHubRunner.

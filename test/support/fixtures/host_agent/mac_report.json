@@ -49,5 +49,39 @@
       "failed": "the disk is full"
     }
   },
-  "github_runners": null
+  "github_runners": null,
+  "usage_minutes": [
+    {
+      "minute": "2026-12-24T02:50:00Z",
+      "seconds_ago": 95,
+      "cores": 12,
+      "memory_mb": 32768,
+      "whole": [{"second": 1, "cpu_cores": 0.4, "memory_mb": 9120}]
+    },
+    {
+      "vm": "symphony-job-greet",
+      "kind": "job",
+      "minute": "2026-12-24T02:50:00Z",
+      "seconds_ago": 95,
+      "cores": 8,
+      "memory_mb": 6144,
+      "work_ids": ["rnr_1"],
+      "whole": [
+        {"second": 0, "cpu_cores": 5.25, "memory_mb": 4210, "swap_mb": 0, "swapped_out_mb": 0, "disk_free_gb": 31.5},
+        {"second": 1, "cpu_cores": 6.5, "memory_mb": 4300, "swap_mb": 12, "swapped_out_mb": 12.5, "disk_free_gb": 31.25}
+      ],
+      "processes": [
+        {
+          "second": 5,
+          "work": {"cpu_cores": 3.5, "memory_mb": 2900},
+          "serving": {"cpu_cores": 0.5, "memory_mb": 640},
+          "other": {"cpu_cores": 1.5, "memory_mb": 510},
+          "other_most": [{"name": "mds_stores", "cpu_cores": 1.25, "memory_mb": 180}]
+        }
+      ]
+    }
+  ],
+  "vm_diagnostics": [
+    {"vm": "symphony-job-greet", "name": "mds_stores_2026-12-24-024500_job.diag", "text": "Event: cpu usage"}
+  ]
 }

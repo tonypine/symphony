@@ -200,14 +200,20 @@ func ParseStat(r io.Reader) (CPUTimes, bool) {
 	return CPUTimes{}, false
 }
 
-// CPUPercent is the share of time not idle between two readings; false when no time passed between them, or the host
-// counts from zero again.
+// CPUPercent is BusyShare in percent.
 func CPUPercent(before, after CPUTimes) (float64, bool) {
+	busy, ok := BusyShare(before, after)
+	return round(100 * busy), ok
+}
+
+// BusyShare is the share, 0 to 1, of time not idle between two readings; false when no time passed between them, or the host
+// counts from zero again.
+func BusyShare(before, after CPUTimes) (float64, bool) {
 	if after.Total <= before.Total || after.Idle < before.Idle || after.Idle-before.Idle > after.Total-before.Total {
 		return 0, false
 	}
 	busy := float64((after.Total - before.Total) - (after.Idle - before.Idle))
-	return round(100 * busy / float64(after.Total-before.Total)), true
+	return busy / float64(after.Total-before.Total), true
 }
 
 func round(value float64) float64 { return math.Round(value*10) / 10 }

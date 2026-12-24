@@ -244,6 +244,7 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 		return nil, err
 	}
 	m.tellChanged()
+	m.followUsage(name)
 	return vm, nil
 }
 
@@ -655,6 +656,7 @@ func (m *Machine) recoverLeftovers(ctx context.Context) error {
 				break
 			}
 			taken = vm
+			m.followUsage(name)
 			continue
 		}
 		for id, runner := range records {

@@ -5,6 +5,8 @@ import (
 	"log"
 	"strings"
 	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 func TestOnlyALinuxHostWithALocalDaemonReadsUsage(t *testing.T) {
@@ -17,5 +19,12 @@ func TestOnlyALinuxHostWithALocalDaemonReadsUsage(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "tcp://192.0.2.1:2375")
 	if usageMeter("linux", logger) != nil || !strings.Contains(logs.String(), "is not a Unix socket") {
 		t.Fatalf("logs %s", logs.String())
+	}
+}
+
+func TestAVMPrintsItsDiagnosticsForTheMac(t *testing.T) {
+	var out bytes.Buffer
+	if err := printFromVM(vmusage.DiagnosticsCommand, &out, &out); err != nil || !strings.HasPrefix(out.String(), "[") {
+		t.Fatalf("printed %.200s, %v", out.String(), err)
 	}
 }
