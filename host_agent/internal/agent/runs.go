@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -839,14 +838,6 @@ func (r *Runs) SetLimits(limits *capacity.Limits) {
 func (r *Runs) PlaceMaxMB() int {
 	if limits := r.limits.Load(); limits != nil {
 		return limits.PlaceMaxMB
-	}
-	return 0
-}
-
-// PlaceCPUs is the most CPUs a GitHub job may use, its place's share of the host's, 0 while Symphony set no limits.
-func (r *Runs) PlaceCPUs() float64 {
-	if limits := r.limits.Load(); limits != nil {
-		return limits.PlaceCPUs(runtime.NumCPU())
 	}
 	return 0
 }

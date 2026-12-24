@@ -32,11 +32,29 @@ const leastDiskGB = 5
 // defaultDisks is the folder of the jobs' disks.
 const defaultDisks = "/var/lib/symphony/github-disks"
 
+// cacheMount is where a job's cache disk is in its container.
+const cacheMount = "/opt/cache"
+
+// cacheVariables are the variables of a job's container that have its tools keep what the repository's next jobs can use
+// on the cache disk, each with its folder there. GitHub's runner hands its own environment on to a job's steps.
+var cacheVariables = []struct{ name, folder string }{
+	// GitHub's set-up actions: start.sh makes the folder.
+	{"RUNNER_TOOL_CACHE", "tools"}, {"AGENT_TOOLSDIRECTORY", "tools"},
+	// Playwright's browsers, Go's builds, pip and the other tools that follow the XDG rule.
+	{"XDG_CACHE_HOME", "xdg"},
+	{"npm_config_cache", "npm"},
+	// pnpm 10 reads its settings from npm_config_ variables alone.
+	{"npm_config_store_dir", "pnpm-store"},
+	{"TURBO_CACHE_DIR", "turbo"},
+	// symphony-build's (package buildstore).
+	{"SYMPHONY_BUILD_STORE", "builds"}, {"SYMPHONY_BUILD_KEPT", "build-folders"},
+}
+
 // diskParts are a job's disks, where they are mounted in its container, and the quarters of its place's share each takes.
 var diskParts = []struct {
 	name, mountedAt string
 	quarters        int64
-}{{"docker", "/var/lib/docker", 3}, {"cache", "/opt/cache", 1}}
+}{{"docker", "/var/lib/docker", 3}, {"cache", cacheMount, 1}}
 
 func (c *Containers) disks() string {
 	if c.Disks != "" {

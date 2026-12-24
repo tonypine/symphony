@@ -32,14 +32,6 @@ type Limits struct {
 // TicketPlaces are the places tickets may take together.
 func (l Limits) TicketPlaces() int { return max(0, min(l.Tickets, l.Places-l.KeptForGitHub)) }
 
-// PlaceCPUs is a place's share of a host's cpus, at least one, 0 while no places are set.
-func (l Limits) PlaceCPUs(cpus int) float64 {
-	if l.Places <= 0 {
-		return 0
-	}
-	return max(1, float64(cpus)/float64(l.Places))
-}
-
 // FairShares splits roomMB of memory between sandboxes that each need at least their floor (floorsMB): what the floors
 // leave goes to the smallest shares first, so sandboxes that need little end with equal shares and one that needs more
 // keeps what it needs. One sandbox has the whole room. A room the floors do not fit in gives each its floor.

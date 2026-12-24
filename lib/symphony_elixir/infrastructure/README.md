@@ -798,12 +798,15 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   that moment, and lists its runners in every report. One it no longer lists is gone. The configuration works once, and is
   never stored, logged or on a command line.
 - On Linux (`host_agent/internal/githubrunner/`) a job is a container under Sysbox with a Docker of its own, on a network that
-  reaches the internet and neither the VM nor any private network. It is held to its place's memory, its place's share of the
-  VM's CPUs and 8192 processes, as tickets run beside it. Its Docker and caches are each an ext4 file system in a sparse file
+  reaches the internet and neither the VM nor any private network. It is held to its place's memory and to 8192
+  processes, as tickets run beside it, and to no part of the VM's CPUs: a job may use every core, and the kernel shares them
+  among the containers that compete. Its Docker and caches are each an ext4 file system in a sparse file
   of the VM's (`/var/lib/symphony/github-disks`, three quarters and one quarter of the job's disk), on a loop device a volume
   of the runner's mounts (`githubrunner/disks.go`). A job's disk is its place's share of the VM's less a reserve for the rest
   of the VM, 20 GB or a quarter of a larger disk: 60 GB of 80 with one place, 30 GB with two. The files stay for the
-  repository's next job in the place, and count: all of them full may not pass the disk less the reserve, nor leave less
+  repository's next job in the place, and the job's environment points its tools at the cache one (`cacheVariables` in
+  `disks.go`: GitHub's tool cache, `XDG_CACHE_HOME`, npm's cache, pnpm's store, turbo's cache, `symphony-build`'s builds).
+  They count: all of them full may not pass the disk less the reserve, nor leave less
   free than half of it. A start first removes the files of jobs that ended, those unused longest first, then gives the job
   less, and under 5 GB it is refused and the runner says why. The volumes and loop devices go with the runner, and the
   agent's start removes those a crash left. What a job writes elsewhere in its container, its work folder and `/tmp` among

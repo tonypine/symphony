@@ -15,17 +15,22 @@ if ! docker info > /dev/null 2>&1; then
 fi
 # The caches are kept for the repository's next jobs, and what a week of them left unused is not.
 docker system prune --all --force --filter until=168h > /dev/null 2>&1
-mkdir -p /opt/cache/tools
-chown runner:runner /opt/cache /opt/cache/tools
+# Where they are, the container's environment says (cacheVariables in disks.go).
+cache="$(dirname "$RUNNER_TOOL_CACHE")"
+# Nothing on the cache disk is needed: its tools make it again. One four fifths full starts empty, so that no job fails
+# for a cache that grew until the disk was full.
+used="$(df --output=pcent "$cache" 2> /dev/null | tail -n 1 | tr -dc 0-9)"
+if [ "${used:-0}" -ge 80 ]; then
+  find "$cache" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf {} +
+fi
+mkdir -p "$RUNNER_TOOL_CACHE"
+chown runner:runner "$cache" "$RUNNER_TOOL_CACHE"
 # GitHub's program reads it from its environment, and its jobs' steps do not inherit it. It stays in the program's starting
 # environment, which a process of the same user can read (/proc/<pid>/environ): it registers the runner once, at the start,
 # and is worth nothing after.
 export ACTIONS_RUNNER_INPUT_JITCONFIG="$configuration"
-export HOME=/home/runner USER=runner RUNNER_TOOL_CACHE=/opt/cache/tools AGENT_TOOLSDIRECTORY=/opt/cache/tools
+export HOME=/home/runner USER=runner
 # What setup actions read to know the system.
 export ImageOS=ubuntu24
-export npm_config_cache=/opt/cache/npm XDG_CACHE_HOME=/opt/cache/xdg
-# symphony-build's (package buildstore).
-export SYMPHONY_BUILD_STORE=/opt/cache/builds SYMPHONY_BUILD_KEPT=/opt/cache/build-folders
 cd /home/runner || exit 71
 exec setpriv --reuid=runner --regid=runner --init-groups "$@"

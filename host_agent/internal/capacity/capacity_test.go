@@ -50,24 +50,6 @@ func TestTicketPlacesLeaveTheOnesKeptForGitHub(t *testing.T) {
 	}
 }
 
-func TestAPlaceTakesItsShareOfTheCPUs(t *testing.T) {
-	cases := []struct {
-		limits Limits
-		cpus   int
-		want   float64
-	}{
-		{Limits{Places: 4}, 8, 2},
-		{Limits{Places: 3}, 8, 8.0 / 3},
-		{Limits{Places: 8}, 4, 1},
-		{Limits{}, 8, 0},
-	}
-	for _, c := range cases {
-		if got := c.limits.PlaceCPUs(c.cpus); got != c.want {
-			t.Errorf("%+v of %d CPUs: %v, want %v", c.limits, c.cpus, got, c.want)
-		}
-	}
-}
-
 // The places share what is left of the disk once the rest of the VM has its reserve: 20 GB, or a quarter of a larger disk.
 func TestAPlaceTakesItsShareOfTheDiskLessTheReserve(t *testing.T) {
 	cases := []struct {
