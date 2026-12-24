@@ -1065,7 +1065,7 @@ struct InfrastructureVMSizeRows: View {
 
     var body: some View {
         SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
-            NumberField(value: $size.cpuCores, in: limits.cpuCores, unit: "cores", size: .small)
+            NumberField(value: $size.cpuCores, in: limits.cpuCores, unitRoom: "GB", size: .small)
                 .controlLabel("Cores")
         }
         SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
@@ -1191,7 +1191,7 @@ struct InfrastructureWorkLimitsGroups: View {
                 SettingsRow(row.label, error: error(row)) {
                     NumberField(
                         value: Binding(get: { limits[keyPath: row.value] }, set: { limits = limits.setting(row.value, to: $0, ticketsOnly: !showsMemory) }),
-                        in: row.range, size: .small
+                        in: row.range, unitRoom: showsMemory ? "GB" : nil, size: .small
                     )
                     .controlLabel(row.label)
                 }

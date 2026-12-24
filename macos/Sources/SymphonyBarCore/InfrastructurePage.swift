@@ -758,7 +758,7 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     public var chosen: InfrastructureVMSettings
     public var phase: Phase = .editing
 
-    public static let cpuLabel = "CPU"
+    public static let cpuLabel = "Cores"
     public static let memoryLabel = "Memory"
     public static let diskLabel = "Disk"
     public static let saveTitle = "Save"
