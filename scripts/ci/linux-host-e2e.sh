@@ -540,8 +540,16 @@ repositories:
 workspaces:
   root: $work/workspaces
   clones_root: $work/clones
+# A QA pass starts once the watcher read the ticket's pull request, ready for review and with no check failed. No
+# pull request is merged: the scenario ends at the verdict.
 pull_requests:
+  enabled: true
   poll_interval_ms: 2000
+  auto_merge: false
+  checks:
+    enabled: true
+github:
+  open_pull_requests_as_draft: false
 execution:
   harnesses:
     claude:
