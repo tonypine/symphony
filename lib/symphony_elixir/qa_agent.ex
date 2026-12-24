@@ -533,11 +533,14 @@ defmodule SymphonyElixir.QaAgent do
     You are the QA agent in Symphony's QA state.
 
     The executor agent opened a PR for this Linear issue and CI is green. Test the change the way a
-    user would and report what happened. You are in #{checkout(job)} checked out at the PR head
+    user would and report what happened.#{pull_request_line(job)} You are in #{checkout(job)} checked out at the PR head
     `#{job.sha}`. Do not edit tracked files, commit, push, open PRs, move the issue, or post
     comments: Symphony moves the issue and writes the QA report from your verdict.\
     """
   end
+
+  defp pull_request_line(%{pr_url: pr_url}) when is_binary(pr_url), do: " The PR is #{pr_url}."
+  defp pull_request_line(_job), do: ""
 
   # QA tests behaviour, not the code: CI already ran the full suite (QA starts only on green CI),
   # and re-running it in the sandbox takes many times longer and loads the shared host. A run with

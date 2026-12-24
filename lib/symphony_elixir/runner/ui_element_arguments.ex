@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.UiElementArguments do
   which is a handle, a point or a locator, or by a handle alone (`within`, `handle`, `handles`, `reveal`).
 
   A handle written where a target goes, and one written as a target's `{handle}` where a handle goes, say
-  which element they mean and are taken. Anything else that names none is refused here, before any schema reads
+  which element they mean and are taken, as is the JSON of either in a string. Anything else that names none is refused here, before any schema reads
   it, so the agent reads what is wrong and what a call takes. A number is never read as a handle: 9.10 and 9.1
   are one number and two handles.
   """
@@ -51,7 +51,13 @@ defmodule SymphonyElixir.Runner.UiElementArguments do
     end)
   end
 
-  defp read_handle(handle, _param) when is_binary(handle), do: {:ok, handle}
+  defp read_handle(handle, param) when is_binary(handle) do
+    case Jason.decode(handle) do
+      {:ok, %{} = target} -> read_handle(target, param)
+      _handle -> {:ok, handle}
+    end
+  end
+
   defp read_handle(%{"handle" => handle} = target, _param) when is_binary(handle) and map_size(target) == 1, do: {:ok, handle}
   defp read_handle(other, param), do: {:error, "`#{param}` is #{told(other)}. #{@handle_usage}"}
 
@@ -66,7 +72,12 @@ defmodule SymphonyElixir.Runner.UiElementArguments do
 
   defp read_handles(other, param), do: with({:ok, handle} <- read_handle(other, param), do: {:ok, [handle]})
 
-  defp read_target(handle, _param) when is_binary(handle), do: {:ok, %{"handle" => handle}}
+  defp read_target(handle, param) when is_binary(handle) do
+    case Jason.decode(handle) do
+      {:ok, %{} = target} -> read_target(target, param)
+      _handle -> {:ok, %{"handle" => handle}}
+    end
+  end
 
   defp read_target(%{"handle" => handle} = target, param) do
     cond do

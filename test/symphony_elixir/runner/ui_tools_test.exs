@@ -211,6 +211,51 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "app_crashed"}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "save"})
   end
 
+  test "ui_wait_for answers what is there under another role than `other` or `text`, saying its role, and waits for a role that says a kind", context do
+    {_fake, state} = started(context)
+
+    for {arguments, test_id, note} <- [
+          {%{"role" => "other", "name" => "Drop files"}, "drop", "Its role is group, not other."},
+          {%{"role" => "text", "text" => "Save", "state" => "enabled"}, "save", "Its role is button, not text."}
+        ] do
+      {%{"element" => %{"test_id" => ^test_id}, "note" => ^note}, true, _state} = call!(state, "ui_wait_for", arguments)
+    end
+
+    # The role asked for is taken when it is there, and nothing is said of it.
+    {found, true, state} = call!(state, "ui_wait_for", %{"role" => "other", "name" => "Attach"})
+    refute Map.has_key?(found, "note")
+
+    for arguments <- [
+          %{"role" => "heading", "name" => "Save"},
+          # A web page's own role is a kind, though its elements are shown as `other`.
+          %{"role" => "radio", "name" => "Save"},
+          # Item 20 is in the tree but not visible.
+          %{"role" => "text", "name" => "Item 20"},
+          %{"role" => "text", "text" => "Not there yet"},
+          %{"role" => "text", "within" => "1:save"}
+        ] do
+      {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_wait_for", Map.put(arguments, "timeout_ms", 100))
+    end
+  end
+
+  test "ui_wait_for takes what was asked for as `other` or `text` as gone once it is under no role, and names what is left", context do
+    {_fake, state} = started(context)
+    wait = &call!(state, "ui_wait_for", Map.merge(%{"absent" => true, "timeout_ms" => 100}, &1))
+
+    for {arguments, left} <- [
+          {%{"role" => "text", "text" => "Save"}, ~s|{"name":"Save","role":"button","test_id":"save","text":"Save"}|},
+          {%{"role" => "other", "name" => "Drop files"}, ~s|{"name":"Drop files","role":"group","test_id":"drop"}|}
+        ] do
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = wait.(arguments)
+      assert String.ends_with?(detail, "was gone within 100 ms. Still on the screen: " <> left), detail
+    end
+
+    # Hidden is gone, and an element of another kind than the one asked is another element.
+    for arguments <- [%{"role" => "text", "name" => "Item 20"}, %{"role" => "other", "name" => "Nowhere"}, %{"role" => "heading", "name" => "Save"}] do
+      assert {%{}, true, _state} = wait.(arguments)
+    end
+  end
+
   test "ui_wait_for counts a match still in the tree but hidden as gone", context do
     {_fake, state} = started(context)
 
@@ -1054,10 +1099,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     for {arguments, why} <- [
           {%{"target" => target, "edge" => "bottom"}, "{{tool:ui_scroll}} takes no `edge`."},
-          {%{"target" => target}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{"target" => %{"point" => %{"x" => 1, "y" => 2}}, "x" => 0, "y" => 0}, "{{tool:ui_scroll}} was not told how far to scroll."},
           {%{"target" => target, "lines" => 3, "to" => "top"}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
-          {%{"target" => target, "reveal" => "1:save"}, "{{tool:ui_scroll}} takes no `target` with `reveal`"},
+          {%{"target" => target, "reveal" => "1:save", "lines" => 3}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"lines" => 3}, "`target` is missing: it is where to scroll."}
         ] do
       assert {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_scroll", arguments)
@@ -1068,12 +1114,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "scroll" in methods(fake)
   end
 
-  test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent, and zeros alone say no distance", context do
+  test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent", context do
     {fake, state} = started(context, web("Web"))
     {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
     target = %{"handle" => item["handle"]}
 
-    state =
+    _state =
       for {arguments, sent} <- [
             {%{"reveal" => item["handle"], "x" => 0, "y" => 0}, %{"reveal" => item["handle"]}},
             {%{"target" => target, "to" => "bottom", "lines" => 0, "y" => 0.0}, %{"target" => target, "to" => "bottom"}},
@@ -1085,9 +1131,31 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
           assert {"scroll", ^sent} = fake |> FakeAdapter.calls() |> List.last()
           state
       end
+  end
 
-    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => target, "x" => 0, "y" => 0, "lines" => 0})
-    assert detail =~ "was not told how far to scroll"
+  test "a scroll that names an element and no distance brings it into view, and says what it made of a `target`", context do
+    {fake, state} = started(context, web("Web"))
+    {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
+    handle = item["handle"]
+    not_needed = "`reveal` brings its element into view by itself: `target` was not needed and not used."
+    revealed = "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+
+    state =
+      for {arguments, answer} <- [
+            {%{"reveal" => handle, "target" => %{"name" => "No such row", "role" => "other"}}, %{"note" => not_needed}},
+            {%{"reveal" => Jason.encode!(%{handle: handle}), "target" => %{"handle" => "1:save"}}, %{"note" => not_needed}},
+            {%{"reveal" => handle, "target" => handle}, %{}},
+            {%{"target" => %{"test_id" => "item-20"}}, %{"note" => revealed}},
+            {%{"target" => handle, "x" => 0, "y" => 0, "lines" => 0}, %{"note" => revealed}}
+          ],
+          reduce: state do
+        state ->
+          {^answer, true, state} = call!(state, "ui_scroll", arguments)
+          assert {"scroll", %{"reveal" => handle}} == fake |> FakeAdapter.calls() |> List.last()
+          state
+      end
+
+    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "nowhere"}})
   end
 
   test "ui_install accepts only a build of app.builds, built in the sandbox once per HEAD tree", context do
@@ -2451,6 +2519,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       unread = List.duplicate([{"find", gone}, {"look", {:error, :adapter_fault, "no tree"}}], 50)
       assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false} = waited.(List.flatten(unread), 60)
       assert detail =~ "the screen could not be read for one like it"
+
+      # A find that never answers says nothing of what is left.
+      assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false} = waited.(List.duplicate({"find", {:error, :timeout, "busy"}}, 50), 60)
+      assert String.ends_with?(detail, "was gone within 60 ms")
     end
 
     test "is not found when it left the screen before it was found by its whole name", context do

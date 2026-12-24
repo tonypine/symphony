@@ -80,17 +80,28 @@ defmodule SymphonyElixir.AgentProcessesTest do
     assert MapSet.size(stopping) == 0
   end
 
-  test "stopping the server stops every tracked agent within the grace period" do
-    server = start_server(grace_ms: 2_000)
+  test "stopping the server stops every tracked agent on SIGTERM, and ends once they are gone, not at the grace's end" do
+    test_pid = self()
+
+    # The real `kill`, telling the test each signal.
+    signal = fn os_pid, signal ->
+      send(test_pid, {:signalled, os_pid, signal})
+      System.cmd("kill", ["-#{signal}", "--", "-#{os_pid}"], stderr_to_stdout: true)
+    end
+
+    server = start_server(grace_ms: 30_000, signal: signal)
     port = open_agent(@eof_ignoring_agent)
     os_pid = os_pid(port)
     :ok = AgentProcesses.track(port, server: server)
     sync(server)
 
-    {elapsed_us, :ok} = :timer.tc(fn -> GenServer.stop(server, :shutdown) end)
+    # The bound only tells a server that waits out the grace, which the agent needs none of: it is far
+    # from both, so that a loaded machine does not cross it.
+    :ok = GenServer.stop(server, :shutdown, 20_000)
 
     refute group_alive?(os_pid)
-    assert elapsed_us < 2_000_000
+    assert_received {:signalled, ^os_pid, "TERM"}
+    refute_received {:signalled, ^os_pid, "KILL"}
     assert_receive {^port, {:exit_status, _status}}
   end
 

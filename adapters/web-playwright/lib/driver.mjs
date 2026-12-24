@@ -65,6 +65,9 @@ const MENU_WAIT_MS = 1_000;
 // How long Playwright waits for an element to be one it can act on: a sheet over it that fades out, a panel
 // that slides in.
 const REACHABLE_WITHIN_MS = 1_000;
+// What a person types into, as Playwright's selector of what is shown, and the most of them a refusal names.
+const TYPED_INTO = ":is(input, textarea, select, [contenteditable]):visible";
+const NAMED_FIELDS = 5;
 // The height a catalog entry is laid out in when it is drawn with no window; its picture is as tall
 // as what it draws.
 const DRAWN_ENTRY_HEIGHT = 900;
@@ -93,14 +96,26 @@ async function registerElementEngine(playwright) {
   await playwright.selectors.register(TEXT_ENGINE_NAME, textEngine);
 }
 
-// The part of region inside the viewport, in CSS pixels.
-function cutTo(viewport, region) {
+// The part of region inside the viewport, in CSS pixels; null when none is.
+function partInside(viewport, region) {
   const x = Math.max(0, region.x);
   const y = Math.max(0, region.y);
   const width = Math.min(viewport.width, region.x + region.width) - x;
   const height = Math.min(viewport.height, region.y + region.height) - y;
-  if (width <= 0 || height <= 0) throw new AdapterError("not_found", `the region ${JSON.stringify(region)} is outside the page's viewport (${viewport.width} by ${viewport.height})`);
-  return { x, y, width, height };
+  return width <= 0 || height <= 0 ? null : { x, y, width, height };
+}
+
+function cutTo(viewport, region) {
+  const inside = partInside(viewport, region);
+  if (!inside) throw new AdapterError("not_found", `the region ${JSON.stringify(region)} is outside the page's viewport (${viewport.width} by ${viewport.height})`);
+  return inside;
+}
+
+// The middle of the part of an element's box the window shows, since the middle of one longer than the
+// window may be out of sight; of the whole box when it shows none.
+function shownMiddle(viewport, box) {
+  const { x, y, width, height } = partInside(viewport, box) ?? box;
+  return { x: x + width / 2, y: y + height / 2 };
 }
 
 export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, fetchPage = fetch, log = () => {} }) {
@@ -350,33 +365,74 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
   // to be shown, still, enabled and, for a pointer, not covered, and does nothing when it is not. What it
-  // found is then told from the element's own state.
-  async function withinReach(node, handle, { undone, pointer = false, edits = false }, action) {
+  // found is then told from the element's own state: `enabled`, `edits` and `pointer` say what the action needs of it.
+  async function withinReach(node, handle, { undone, enabled = true, edits = false, pointer = false }, action) {
     try {
       return await action({ timeout: REACHABLE_WITHIN_MS });
     } catch (error) {
       if (error?.name !== "TimeoutError") throw error;
       // One that left the page meanwhile is stale.
       await element(handle);
-      const { reason, hit } = await answered(obstacleTo(node, { pointer, edits }));
+      const { reason, hit } = await answered(obstacleTo(node, { enabled, edits, pointer }));
       if (reason) throw new AdapterError("not_shown", describeObstacle(handle, reason, undone, hit));
       throw new AdapterError("timeout", `${handle} is shown and nothing covers it, and it was not ready within ${REACHABLE_WITHIN_MS} ms, so nothing was ${undone}: it may still be moving, or the page is busy; try again`);
     }
   }
 
-  async function obstacleTo(node, { pointer, edits }) {
+  async function obstacleTo(node, { enabled, edits, pointer }) {
     const bound = { timeout: RESPONSIVE_WITHIN_MS };
     const box = await node.boundingBox(bound);
     if (box && (box.width === 0 || box.height === 0)) return { reason: "no_size" };
     if (!box || !(await node.isVisible())) return { reason: "hidden" };
-    if (!(await node.isEnabled(bound))) return { reason: "disabled" };
+    if (enabled && !(await node.isEnabled(bound))) return { reason: "disabled" };
     if (edits && !(await node.isEditable(bound))) return { reason: "read_only" };
     if (!pointer) return {};
-    const answer = await node.evaluateHandle(inPageElementHit, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    const answer = await node.evaluateHandle(inPageElementHit, shownMiddle(viewport, box));
     if ((await answer.jsonValue()) === null) return {};
     const hit = (await answer.getProperty("element")).asElement();
     if (!hit) return { reason: "off_screen" };
     return { reason: (await (await answer.getProperty("holdsAsked")).jsonValue()) ? "passed_through" : "covered", hit: await describe(hit) };
+  }
+
+  // Playwright's checks of a click, without the click.
+  const checkTakesClick = (node, handle, button) => withinReach(node, handle, { undone: "clicked", pointer: true }, (bound) => node.click({ button, trial: true, ...bound }));
+
+  // The element of a target the mouse moves onto, brought into the window with nothing over it, by Playwright's
+  // checks of a hover, without the hover; null for a point, which is where it is.
+  async function elementUnderMouse({ handle }, undone) {
+    if (!handle) return null;
+    const node = await element(handle);
+    await withinReach(node, handle, { undone, enabled: false, pointer: true }, (bound) => node.hover({ trial: true, ...bound }));
+    return node;
+  }
+
+  // Playwright's checks of an element keys are typed at: shown and enabled. One that is read-only takes keys
+  // too: a list a page opens as they come.
+  async function checkTakesKeys(node, handle) {
+    await withinReach(node, handle, { undone: "typed" }, async (bound) => {
+      await node.waitForElementState("visible", bound);
+      await node.waitForElementState("enabled", bound);
+    });
+  }
+
+  // The keyboard's focus on an element, or on what it holds; refused when it takes none, since the keys would
+  // go to whatever had the focus. The fields it holds are named and none is picked: an answer has no way to say
+  // that another element than the one asked for was typed into.
+  async function focusForKeys(node, handle) {
+    await node.focus();
+    // The page as a whole takes its keys with nothing focused; the document says of a shadow root's own only its host.
+    if (await answered(node.evaluate((each) => each.contains(document.activeElement) || each.matches(":focus-within")))) return;
+    const { elements } = await describeElements(elementLocator(running(), idOf(handle)).locator(TYPED_INTO), NAMED_FIELDS);
+    const fields = elements.map(({ handle: field, role, name }) => `${field}, ${JSON.stringify(name ? { role, name } : { role })}`);
+    const next = fields.length > 0 ? `name the field in it: ${fields.join("; ")}` : "name the field itself, or click what opens it and type with no target";
+    throw new AdapterError("invalid_params", `${handle} takes no keyboard focus, so nothing was typed: ${next}`);
+  }
+
+  async function bringIntoView(node, handle, undone) {
+    await withinReach(node, handle, { undone, enabled: false }, async (bound) => {
+      await node.waitForElementState("visible", bound);
+      await node.scrollIntoViewIfNeeded(bound);
+    });
   }
 
   // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
@@ -396,12 +452,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   async function center(targetParams) {
     if (targetParams.point) return targetParams.point;
-    const node = await element(targetParams.handle);
-    // The window's middle, not that of a page longer than it, which may be out of sight.
-    if (await answered(node.evaluate((each) => each === document.documentElement))) return { x: viewport.width / 2, y: viewport.height / 2 };
-    const box = await node.boundingBox();
+    const box = await (await element(targetParams.handle)).boundingBox();
     if (!box) throw new AdapterError("not_found", `${targetParams.handle} is not shown`);
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    return shownMiddle(viewport, box);
   }
 
   function pictureName(prefix) {
@@ -736,8 +789,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async click({ target: clickTarget, button = "left", count = 1 }) {
       if (clickTarget.handle) {
         const node = await element(clickTarget.handle);
-        // Playwright's checks of a click, without the click.
-        await withinReach(node, clickTarget.handle, { undone: "clicked", pointer: true }, (bound) => node.click({ button, trial: true, ...bound }));
+        await checkTakesClick(node, clickTarget.handle, button);
         return actingOnPage(() => node.click({ button, clickCount: count }));
       }
       const { mouse } = running();
@@ -750,7 +802,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return actingOnPage(async () => {
         if (node) {
           if (replace) await withinReach(node, typeTarget.handle, { undone: "typed", edits: true }, (bound) => node.fill("", bound));
-          else await node.focus();
+          else {
+            await checkTakesKeys(node, typeTarget.handle);
+            await focusForKeys(node, typeTarget.handle);
+          }
         } else {
           if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
           if (replace) await keyboard.press("ControlOrMeta+A");
@@ -769,7 +824,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // edge (`to`).
     async scroll({ target: scrollTarget, x = 0, y = 0, to, reveal }, { signal } = {}) {
       if (reveal) {
-        await (await element(reveal)).scrollIntoViewIfNeeded();
+        await bringIntoView(await element(reveal), reveal, "scrolled");
         return {};
       }
       if (to) return scrollToEdge(scrollTarget, to, signal);
@@ -782,20 +837,31 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     async drag({ from, to, hold_ms: holdMs = 0, steps = 10 }) {
+      const { mouse } = running();
+      // Both before anything is pressed, and the one dragged last, so that it is in the window when it is.
+      const destination = await elementUnderMouse(to, "dragged");
+      await elementUnderMouse(from, "dragged");
       const start = await center(from);
-      const end = await center(to);
-      await page.mouse.move(start.x, start.y);
-      await page.mouse.down();
-      await pause(holdMs);
-      await page.mouse.move(end.x, end.y, { steps });
-      await page.mouse.up();
+      await mouse.move(start.x, start.y);
+      await mouse.down();
+      try {
+        await pause(holdMs);
+        // One too far from the other to be in the window with it is brought there with the button held.
+        if (destination) await bringIntoView(destination, to.handle, "dropped");
+        const end = await center(to);
+        await mouse.move(end.x, end.y, { steps });
+      } finally {
+        await mouse.up();
+      }
       // Playwright dispatches the mouse's events into the browser, not through the OS.
       return { via: "synthetic", moves: steps };
     },
 
     async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
-      const point = await center(hoverTarget);
-      await running().mouse.move(point.x, point.y);
+      const { mouse } = running();
+      const node = await elementUnderMouse(hoverTarget, "hovered");
+      if (node) await node.hover();
+      else await mouse.move(hoverTarget.point.x, hoverTarget.point.y);
       await pause(holdMs);
       return {};
     },
@@ -803,8 +869,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // The menu the page draws itself on a right click; the browser's own menu is not in the page.
     // The menu's items as soon as the page shows them, within MENU_WAIT_MS of the click.
     async context_menu({ target: menuTarget }) {
-      const point = await center(menuTarget);
-      await running().mouse.click(point.x, point.y, { button: "right" });
+      const { mouse } = running();
+      if (menuTarget.handle) {
+        const node = await element(menuTarget.handle);
+        await checkTakesClick(node, menuTarget.handle, "right");
+        await node.click({ button: "right" });
+      } else {
+        await mouse.click(menuTarget.point.x, menuTarget.point.y, { button: "right" });
+      }
       const until = Date.now() + MENU_WAIT_MS;
       const shown = async () => (await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
       let items = await shown();

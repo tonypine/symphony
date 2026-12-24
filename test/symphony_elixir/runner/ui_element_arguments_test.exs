@@ -54,6 +54,23 @@ defmodule SymphonyElixir.Runner.UiElementArgumentsTest do
     assert UiElementArguments.read("ui_measure", %{"handles" => "9.51"}) == {:ok, %{"handles" => ["9.51"]}}
   end
 
+  test "the JSON of a target in a string is that target, wherever an element is named" do
+    json = ~s|{"handle": "21.54"}|
+
+    for {tool, param, read} <- [
+          {"ui_scroll", "reveal", "21.54"},
+          {"ui_look", "within", "21.54"},
+          {"ui_read", "handle", "21.54"},
+          {"ui_measure", "handles", ["21.54"]},
+          {"ui_click", "target", %{"handle" => "21.54"}}
+        ] do
+      assert UiElementArguments.read(tool, %{param => json}) == {:ok, %{param => read}}
+    end
+
+    assert UiElementArguments.read("ui_click", %{"target" => ~s|{"role":"button","name":"Save"}|}) == {:ok, %{"target" => %{"role" => "button", "name" => "Save"}}}
+    assert refusal("ui_scroll", %{"reveal" => ~s|{"handle":21.54}|}) == ~s|`reveal` is {"handle":21.54}. #{@handle_usage}|
+  end
+
   test "a null names nothing, and what is no element of a tool's is left as it is" do
     assert UiElementArguments.read("ui_type", %{"target" => nil, "text" => "hi"}) == {:ok, %{"text" => "hi"}}
     assert UiElementArguments.read("ui_click", %{"target" => %{"role" => "link", "within" => nil}}) == {:ok, %{"target" => %{"role" => "link"}}}

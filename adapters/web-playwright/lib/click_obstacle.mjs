@@ -1,7 +1,7 @@
 // Why Playwright could not act on an element, in words. Whether it can is Playwright's alone to say
 // (driver.mjs, withinReach); this only tells an agent what is in the way.
 
-// The element a click at `point` hits instead of the one asked for, and whether it holds that one; null when
+// The element the mouse at `point` hits instead of the one asked for, and whether it holds that one; null when
 // nothing but the element itself is there. Sent to the page whole, so it uses nothing from outside itself.
 export function inPageElementHit(node, point) {
   let element = document.elementFromPoint(point.x, point.y);
@@ -13,7 +13,7 @@ export function inPageElementHit(node, point) {
   return element && holds(node, element) ? null : { element, holdsAsked: element !== null && holds(element, node) };
 }
 
-// `undone` is what the refused action did not do ("clicked"); `hit` the protocol's element a click hits
+// `undone` is what the refused action did not do ("clicked"); `hit` the protocol's element the mouse hits
 // instead, for `covered` and `passed_through`.
 export function describeObstacle(handle, reason, undone, hit) {
   const { role, name, test_id: testId, text } = hit ?? {};
@@ -25,7 +25,7 @@ export function describeObstacle(handle, reason, undone, hit) {
     disabled: `${handle} is disabled, so nothing was ${undone}: do first what enables it`,
     read_only: `${handle} is read-only, so nothing was ${undone}: do first what lets it be edited`,
     off_screen: `${handle} is outside the window and scrolling does not bring it in, so nothing was ${undone}: open what brings it in first`,
-    covered: `${handle} is covered by ${other}, so nothing was ${undone}: close or scroll away what covers it, or click that when it is what a person would click`,
-    passed_through: `a click on ${handle} reaches ${other}, which holds it, so nothing was ${undone}: the element takes no clicks there or is cut off; scroll it into view in its area, or click the one that holds it`,
+    covered: `${handle} is covered by ${other}, so nothing was ${undone}: close or scroll away what covers it, or name that one when it is what a person would act on`,
+    passed_through: `the mouse on ${handle} reaches ${other}, which holds it, so nothing was ${undone}: the element does not take the mouse there or is cut off; scroll it into view in its area, or name the one that holds it`,
   }[reason];
 }
