@@ -897,6 +897,7 @@
       "properties": {
         "tabs": {
           "type": "array",
+          "description": "In the order they opened, whoever opened them.",
           "items": {
             "type": "object",
             "required": ["index", "url", "title", "current"],

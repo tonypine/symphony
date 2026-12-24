@@ -557,6 +557,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("tabs", %{"action" => "close"}, state), do: {{:error, :invalid_params, "the last tab is the app"}, state}
   defp answer("tabs", %{"action" => "select", "index" => index}, state), do: {{:error, :not_found, "there is no tab #{index}"}, state}
+
+  defp answer("tabs", %{"action" => "new", "url" => url}, state),
+    do: tabs_answer(%{next_view(state, view_at(url)) | tabs: state.tabs ++ [url], tab: length(state.tabs)})
+
   defp answer("tabs", _params, state), do: tabs_answer(state)
 
   defp answer("sample", _params, state) do

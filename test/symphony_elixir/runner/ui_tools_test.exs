@@ -683,6 +683,106 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       end
     end
 
+    test "is the view again once the tab it was left in is, closed back to or selected, and no other tab shows it", context do
+      {fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      shown = fn state -> state.appearances["Stories"].catalog_entry end
+      entry = shown.(state)
+
+      {%{"tabs" => [_story, _new]}, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      assert shown.(state) == nil
+      {%{"tabs" => [_story]}, true, state} = call!(state, "ui_tabs", %{"action" => "close"})
+      before = length(FakeAdapter.calls(fake))
+      {%{"opened_again" => _again}, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert [{"appearance", _dark}, {"open", _entry}] = calls_after(fake, before)
+
+      # Each tab keeps its own, and closing one that is not shown leaves the others theirs.
+      {_new, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      {%{}, true, state} = open_button(state)
+      {_new, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      {_selected, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 0})
+      assert shown.(state) == %{entry | appearance: "dark"}
+      {_selected, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 1})
+      assert shown.(state) == entry
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close", "index" => 2})
+      assert shown.(state) == entry
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close", "index" => 0})
+      assert shown.(state) == entry
+    end
+
+    test "is told from a tab the page opened itself, which shows none, and is the view again after it", context do
+      {_fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      entry = state.appearances["Stories"].catalog_entry
+      # The page opens a tab as its link is clicked.
+      {%{}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+      {_clicked, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "other-tab"}})
+      {%{}, true, state} = open_button(state)
+
+      {%{"tabs" => [_story, _linked]}, true, state} = call!(state, "ui_tabs")
+      assert state.appearances["Stories"].catalog_entry == entry
+      {_selected, true, state} = call!(state, "ui_tabs", %{"action" => "select", "index" => 1})
+      assert state.appearances["Stories"].catalog_entry == nil
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close"})
+      assert state.appearances["Stories"].catalog_entry == entry
+    end
+
+    test "is forgotten in every tab but the shown one once the tabs are not the ones the pass knows, and in all once a change of tab failed", context do
+      tabs = fn count, current ->
+        tabs = for index <- 0..(count - 1), do: %{"index" => index, "url" => "/", "title" => "", "current" => index == current}
+        {:result, %{"tabs" => tabs}}
+      end
+
+      answers = fn replies ->
+        {:ok, left} = Agent.start_link(fn -> replies end)
+
+        fn options ->
+          FakeAdapter.start(
+            fn
+              "tabs", _params, state -> {Agent.get_and_update(left, fn [next | later] -> {next, later} end), state}
+              method, params, state -> FixtureApp.handle(method, params, state)
+            end,
+            FixtureApp.initial_state(options)
+          )
+        end
+      end
+
+      # The tabs' answers in turn, the calls made, and whether the entry opened first is known to show after each.
+      for {replies, calls} <- [
+            # The page closed the tab the pass opened.
+            {[tabs.(2, 1), tabs.(2, 0), tabs.(1, 0)], [{"new", false}, {"select", true}, {"list", true}]},
+            {[tabs.(2, 1), tabs.(1, 0)], [{"new", false}, {"select", false}]},
+            # The page closed the entry's tab, and the new one is the only one.
+            {[tabs.(1, 0)], [{"new", false}]},
+            # Another tab is shown than the one the pass knows, or none is.
+            {[tabs.(2, 1), tabs.(2, 0), tabs.(2, 0)], [{"new", false}, {"list", false}, {"select", false}]},
+            {[tabs.(1, 5)], [{"list", false}]},
+            {[{:error, :not_found, "it did not open"}, tabs.(1, 0)], [{"new", false}, {"select", false}]},
+            {[{:error, :timeout, "the page did not answer"}, tabs.(1, 0)], [{"list", true}, {"list", true}]}
+          ] do
+        {_fake, state} = storybook(context, "/iframe.html?id={component}--{state}&globals=theme:{appearance}", answers.(replies))
+        {%{}, true, state} = open_button(state)
+
+        for {action, known?} <- calls, reduce: state do
+          state ->
+            {_answer, _success, state} = call!(state, "ui_tabs", %{"action" => action, "url" => "/other", "index" => 0})
+            assert is_map(state.appearances["Stories"].catalog_entry) == known?, inspect({replies, action})
+            state
+        end
+      end
+    end
+
+    test "left for another tab and closed back to is not the next step's to wait for: the app is reused in the light it starts in", context do
+      {fake, state} = storybook(context)
+      {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+      {_new, true, state} = call!(state, "ui_tabs", %{"action" => "new", "url" => "/other"})
+      {_closed, true, state} = call!(state, "ui_tabs", %{"action" => "close"})
+
+      {%{"reused" => true}, true, state} = call!(state, "ui_start_app", %{"product" => "Stories"})
+      assert Enum.count(methods(fake), &(&1 == "start")) == 1
+      assert UiTools.faults(state) == []
+    end
+
     test "stays the view when there is no earlier page and when the tabs are only listed", context do
       {_fake, state} = storybook(context)
       {%{}, true, state} = open_button(state)

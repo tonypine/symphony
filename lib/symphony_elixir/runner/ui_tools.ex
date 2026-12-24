@@ -663,7 +663,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
       # The app's own log begins again with it.
       state = %{state | earlier_logs: Map.new(state.earlier_logs, fn {name, logs} -> {name, if(name == entry.product.name, do: %{logs | entries: 0}, else: logs)} end)}
-      state = left_catalog_entry(state, entry.product)
+      state = with_appearance(state, entry.product, one_tab())
       state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
@@ -942,10 +942,6 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp altered_by(state, %{product: %{name: name}}, "device", _arguments), do: altered(state, name, "its device's rotation or font scale changed")
   defp altered_by(state, %{product: %{name: name}}, "appearance", %{"reduced_motion" => _asked}), do: altered(state, name, "reduced motion changed")
   defp altered_by(state, _entry, _method, _arguments), do: state
-
-  # Another tab is another page than the catalog entry the one before it showed.
-  defp left_by(state, entry, "tabs", %{"action" => action}) when action != "list", do: left_catalog_entry(state, entry.product)
-  defp left_by(state, _entry, _method, _arguments), do: state
 
   # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
   # appearance, when it declares one. Neither has a default, so a call without is refused before
@@ -1389,10 +1385,14 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # Each product's appearance: the one it was launched in and the one it is in now, nil when neither
   # whoever opened it nor its platform said. `catalog_entry` is the entry it shows when the entry's address
-  # carries its appearance: its `params` (component, state) and the `appearance` it was opened in.
-  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, %{at_launch: nil, now: nil, catalog_entry: nil})
+  # carries its appearance: its `params` (component, state) and the `appearance` it was opened in. It is the
+  # current `tab`'s; `tab_entries` holds what each other tab of a browser showed when it was left.
+  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, Map.merge(%{at_launch: nil, now: nil}, one_tab()))
 
-  defp launched_in(state, product, mode), do: with_appearance(state, product, %{at_launch: mode, now: mode, catalog_entry: nil})
+  defp launched_in(state, product, mode), do: with_appearance(state, product, Map.merge(%{at_launch: mode, now: mode}, one_tab()))
+
+  # A browser as it starts: one tab, with no catalog entry.
+  defp one_tab, do: %{catalog_entry: nil, tab: 0, tab_entries: [nil]}
   defp now_in(state, product, mode), do: with_appearance(state, product, %{now: mode})
   defp showing_catalog_entry(state, product, shown), do: with_appearance(state, product, %{catalog_entry: shown})
   defp left_catalog_entry(state, product), do: showing_catalog_entry(state, product, nil)
@@ -1450,9 +1450,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         state = state |> altered_by(entry, method, arguments) |> left_by(entry, method, arguments),
+         state = altered_by(state, entry, method, arguments),
          acted = state |> request(entry, method, params) |> keep_report(entry),
-         {{:ok, result}, state} <- after_action(acted, entry, method) do
+         {{:ok, result}, state} <- after_action(acted, entry, method, arguments) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
@@ -1461,8 +1461,31 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A resize's answer is the size the window has from then on.
-  defp after_action({{:ok, size} = answer, state}, entry, "resize"), do: {answer, sized(state, entry, size)}
-  defp after_action(answer, _entry, _method), do: answer
+  defp after_action({{:ok, size} = answer, state}, entry, "resize", _arguments), do: {answer, sized(state, entry, size)}
+  defp after_action(answer, %{product: product}, "tabs", arguments), do: on_current_tab(answer, product, Map.get(arguments, "action", "list"), arguments["index"])
+  defp after_action(answer, _entry, _method, _arguments), do: answer
+
+  # Each tab shows a page of its own, so the catalog entry in force is the current tab's: the one it showed
+  # when it was left, none in a new tab. The tabs are in the order they opened, so those past the ones the
+  # pass knows are the page's own, which show none it knows. When the page closed some, or shows another
+  # than the pass left it on, which one is which is not known, and only what a list finds still shown is kept.
+  defp on_current_tab({{:ok, %{"tabs" => tabs}} = answer, state}, product, action, index) do
+    known = appearance_of(state, product)
+    current = Enum.find_index(tabs, & &1["current"])
+    entries = known.tab_entries |> List.replace_at(known.tab, known.catalog_entry) |> entries_after(action, index || known.tab)
+    entries = if length(entries) > length(tabs) or (action == "list" and current != known.tab), do: [], else: entries
+    entries = entries ++ List.duplicate(nil, length(tabs) - length(entries))
+    shown = if action == "list" and current == known.tab, do: known.catalog_entry, else: current && Enum.at(entries, current)
+    {answer, with_appearance(state, product, %{catalog_entry: shown, tab: current || 0, tab_entries: entries})}
+  end
+
+  # What the tabs are after a change that failed is not known.
+  defp on_current_tab(answer, _product, "list", _index), do: answer
+  defp on_current_tab({failed, state}, product, _action, _index), do: {failed, with_appearance(state, product, %{catalog_entry: nil, tab: 0, tab_entries: []})}
+
+  defp entries_after(entries, "new", _index), do: entries ++ [nil]
+  defp entries_after(entries, "close", index), do: List.delete_at(entries, index)
+  defp entries_after(entries, _list_or_select, _index), do: entries
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
