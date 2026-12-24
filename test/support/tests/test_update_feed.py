@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -70,6 +71,12 @@ class FeedTestCase(unittest.TestCase):
 
 
 class ModesTest(FeedTestCase):
+    def test_a_feed_starts_without_asking_the_network_for_its_name(self):
+        # On a Mac the question takes 35 seconds and may put a prompt over the app under test.
+        with unittest.mock.patch("socket.getfqdn", side_effect=AssertionError("asked for a name")):
+            feed = self.start(folder=self.folder)
+        self.assertEqual(self.latest(feed)[0], 200)
+
     def test_publish_offers_the_feed_folders_release_and_serves_its_assets(self):
         feed = self.start(folder=self.folder)
         status, release = self.latest(feed)
