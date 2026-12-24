@@ -95,6 +95,10 @@ When logging Codex execution lifecycle events, include:
   command stream logs `remote_runs.answer_unsent` at warning level with issue context, `run_id=`,
   `question_id=` and `reason=` (`:no_host`, or the publish error).
 
+- What a VM used that could not be written to its file, or a deleted VM's diagnostics, logs `vm_usage.not_kept` at warning
+  level with `host_id=`, `vm=` (`itself` for the host), `what=` (`readings` or `diagnostics`) and `reason=`. The host's report
+  is taken all the same.
+
 ## Audit Events
 
 General application logs are not the audit trail. Symphony writes side-effect audit events to
