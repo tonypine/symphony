@@ -3,7 +3,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{Artifacts, CheckProof, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.{Artifacts, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
@@ -547,8 +547,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert run_box(context, "tests_changed") == :passed
       assert ["run-tests test/a_test.exs"] = Enum.map(box_runs(), &elem(&1, 0))
       assert [%{payload: %{command: "run-tests {files}"}}] = events("step.started")
-      # What the step saw is on its end: the files it was given and how many tests did not run.
-      assert [%{payload: %{outcome: "passed", test_files: ["test/a_test.exs"], tests_skipped: 0}}] = events("step.completed")
+      assert [%{payload: %{outcome: "passed"}}] = events("step.completed")
 
       RunStore.clear()
       context = box_context(ctx, fn _command -> {:ok, {"boom\n", 2}} end)
@@ -567,14 +566,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = box_context(ctx, fn _command -> {:timeout, "compiling"} end)
       assert {:again, output} = run_box(context, "tests_changed")
       assert output =~ ~r/unit: stopped after \d+ s with no result/
-      assert [%{payload: %{outcome: "failed", test_files: [file], files_without_result: [file]}}] = events("step.completed")
-      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
-      passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file, "test/b_test.exs"], failed_files: []}}
-      seen = [passed | events("step.completed")]
-      unproved = fn claim -> CheckProof.unproved([claim], seen, fn _file -> true end) end
-      assert [%{unproved: %{reason: "never_ran", text: text}}] = unproved.(claim)
-      assert text =~ "got no result for it"
-      assert unproved.(%{claim | rests_on: %{test: "test/b_test.exs"}}) == []
+      assert [%{payload: %{outcome: "failed"} = payload}] = events("step.completed")
+      refute Map.has_key?(payload, :failed_files)
 
       RunStore.clear()
       runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
@@ -582,27 +575,20 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = box_context(ctx, fn _command -> {:ok, {"** (CompileError) lib/a.ex:1\n", 1}} end, %{manifest: manifest})
       assert {:failed, output} = run_box(context, "tests_changed")
       assert output =~ "unit: the tests did not run (exit status 1)"
-      # What the step was given reads as failed, so an earlier pass of the file proves nothing any more.
-      assert [%{payload: %{outcome: "failed", test_files: [file], failed_files: [file], reason: reason}}] = events("step.completed")
+      # The next pass runs it first.
+      assert [%{payload: %{outcome: "failed", failed_files: ["test/a_test.exs"], reason: reason}}] = events("step.completed")
       assert reason =~ "unit: the tests did not run"
-      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
-      passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file], failed_files: []}}
-      seen = [passed | events("step.completed")]
-      assert [%{unproved: %{reason: "failed"}}] = CheckProof.unproved([claim], seen, fn _file -> true end)
     end
 
-    test "a coverage gap of what changed is on the step's end, and no file of the step proves a check", ctx do
+    test "a coverage gap of what changed fails back to the code, with the gap on the step's end and no failed file", ctx do
       runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix cover.changed {files}", "coverage" => true, "tool" => "exunit", "source" => "s"}
       manifest = %{@box_manifest | toolchains: [%{hd(@box_manifest.toolchains) | tests: [runner]}]}
       gap = "cover.changed: App 50.00%, uncovered: lib/app.ex:3"
       context = box_context(ctx, fn _command -> {:ok, {"2 tests, 0 failures\n#{gap}\n", 1}} end, %{manifest: manifest})
       assert {:failed, _output} = run_box(context, "tests_changed")
-      assert [%{payload: %{outcome: "failed", test_files: [file], coverage_gap: [_summary, ^gap]} = payload}] = events("step.completed")
+      assert [%{payload: %{outcome: "failed", returns_to: "code", reason_detail: detail} = payload}] = events("step.completed")
+      assert detail =~ gap
       refute Map.has_key?(payload, :failed_files)
-
-      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
-      assert [%{unproved: %{reason: "failed", text: text}}] = CheckProof.unproved([claim], events("step.completed"), fn _file -> true end)
-      assert text =~ "its coverage check of what changed failed"
     end
 
     test "the last failures' tier runs the test files the last run failed", ctx do
@@ -730,8 +716,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         if class != own and File.read!("macos/Tests/#{file}.swift") =~ "class #{own}:", do: assert(command =~ "--filter '^\\w+\\.#{own}/'")
       end
 
-      assert %{outcome: "passed", test_files: ran} = last_step()
-      assert Enum.sort(ran) == Enum.sort(files)
+      assert %{outcome: "passed"} = last_step()
     end
 
     test "this repository's manifest: a change to Symphony.app's window tests alone runs no related test, even in the first round", ctx do
@@ -816,7 +801,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert run_tests_step(ctx, "tests_related", [swift], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
       assert %{outcome: "passed", reason: "Passed, no tests to run"} = passed = last_step()
-      refute Map.has_key?(passed, :test_files)
+      refute Map.has_key?(passed, :failed_files)
 
       :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-77"})
       page = %{"repo_key" => @repo_key, "issue_identifier" => "TP-77", "types" => "step.completed"}
@@ -824,7 +809,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{"payload" => %{"outcome" => "passed", "reason" => "Passed, no tests to run"}}] = rows
     end
 
-    test "an Elixir file wholly excluded by a tag passes and proves nothing", ctx do
+    test "an Elixir file wholly excluded by a tag passes, and the step says every test was skipped", ctx do
       file = write_file!(ctx, "test/a_test.exs")
       not_run = ["not run: test/a_test.exs", "not run: test/a_test.exs:3: needs Redis"]
       output = cover_changed_output([%{name: "part-1", status: 0, output: "0 failures (1 excluded)\n", not_run: not_run}])
@@ -832,24 +817,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert run_tests_step(ctx, "tests_changed", [file], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
 
-      assert %{reason: "Passed, every test was skipped", tests_skipped: 1, tests_not_run: not_run} = last_step()
-      assert not_run == [%{file: file}, %{file: file, line: 3, name: "needs Redis"}]
-      assert [%{reason: "skipped"}] = unproved_by("#{file}: needs Redis")
-    end
-
-    test "a file whose one skipped test is another than the proof's proves it", ctx do
-      file = write_file!(ctx, "test/a_test.exs")
-      output = cover_changed_output([%{name: "part-1", status: 0, output: "2 tests, 0 failures, 1 skipped\n", not_run: ["not run: test/a_test.exs:9: needs Redis"]}])
-
-      assert run_tests_step(ctx, "tests_changed", [file], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
-      refute Map.has_key?(last_step(), :reason)
-      assert unproved_by("#{file}: adds") == []
-      assert [%{reason: "skipped"}] = unproved_by("#{file}:9")
-    end
-
-    defp unproved_by(test) do
-      check = %{id: "c1", state: :proved, proved_by: %{by: "test", test: test, evidence: nil}}
-      [check] |> SymphonyElixir.CheckProof.claims([]) |> SymphonyElixir.CheckProof.unproved(events("step.completed"), fn _file -> true end) |> Enum.map(& &1.unproved)
+      assert %{reason: "Passed, every test was skipped"} = last_step()
     end
 
     test "a test that fails beside the others and passes alone passes the step", ctx do
@@ -859,7 +827,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ ~r/^2 tests, 0 failures$/m
 
       assert run_tests_step(ctx, "tests_changed", [file], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
-      assert %{test_files: [^file], tests_skipped: 0} = last_step()
+      assert %{outcome: "passed"} = last_step()
     end
 
     test "a filter that matches no test of the picked file fails the step", ctx do
@@ -877,7 +845,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       mac = %{host: :macos}
 
       assert run_tests_step(ctx, "tests_changed", [built, other], [@swift_tests], &swift_passes/1, mac) == :passed
-      assert %{test_files: [^built], reason: "Not run on this host: " <> ^other} = last_step()
+      assert %{reason: "Not run on this host: " <> ^other} = last_step()
       assert run_tests_step(ctx, "tests_changed", [other], [@swift_tests], &swift_passes/1, mac) == :skipped
       assert %{reason: reason} = last_step()
       assert reason =~ "not run on this host, which does not build them: #{other}"
@@ -906,12 +874,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
       real = fn command -> {:ok, System.cmd("sh", ["-c", command], cd: ctx.workspace, stderr_to_stdout: true)} end
 
       assert run_tests_step(ctx, "tests_changed", [tests], [go], real) == :passed
-      assert %{test_files: [^tests], tests_skipped: 0} = last_step()
+      assert %{outcome: "passed"} = last_step()
 
       # A build tag the command may set or not: its tests may not have run, which its step's line says.
       behind_a_tag = write_file!(ctx, "tools/c_test.go", "//go:build integration\n\npackage tools\n\nimport \"testing\"\n\nfunc TestInt(t *testing.T) {}\n")
       assert run_tests_step(ctx, "tests_changed", [tests, behind_a_tag], [go], real) == :passed
-      assert %{test_files: [^tests], reason: "Not counted as run, behind a build condition: " <> ^behind_a_tag} = last_step()
+      assert %{reason: "Not counted as run, behind a build condition: " <> ^behind_a_tag} = last_step()
 
       File.rm!(Path.join(ctx.workspace, tests))
       assert run_tests_step(ctx, "tests_changed", [behind_a_tag], [go], real) == :passed
@@ -993,16 +961,16 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert output =~
                "A `test` check: write the test in this PR, then record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, " <>
-                 "named `<test file>: <test name>` as `mcp__symphony__list_tests` names it); it counts once Symphony ran the test's file (a test step of the step list, or `mcp__symphony__run_tests`)"
+                 "named `<test file>: <test name>` as `mcp__symphony__list_tests` names it); it counts while this checkout holds the test"
 
       # The step's section of a Claude run's prompt, with the refusal in it, holds no name the agent cannot call.
       section = PhaseSteps.prompt_section(code, carry, %{}, "claude")
       assert section =~ "- The `plan_checks` step"
-      assert section =~ "(a test step of the step list, or `mcp__symphony__run_tests`)"
+      assert section =~ "as `mcp__symphony__list_tests` names it"
       assert SymphonyElixir.BareToolNames.in_text(section) == []
 
       assert {:turn, %Step{id: "code"}, %{output: for_codex}} = refused.("codex")
-      assert for_codex =~ "(a test step of the step list, or `run_tests`)"
+      assert for_codex =~ "as `list_tests` names it"
       refute for_codex =~ "mcp__"
 
       # A context that does not say whose run it is has no name to give.
@@ -1033,25 +1001,54 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     defp prove_guard!(proof), do: SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, proof, actor: {:agent, "run-steps", "implementation"}) |> elem(1)
 
-    defp tests_ran!(payload) do
-      payload = Map.merge(%{passed: 3, failed: 0, skipped: 0, files: ["test/guard_test.exs"], failed_files: []}, payload)
-      {:ok, event} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", payload, actor: {:agent, "run-steps", "implementation"}, run_id: "run-steps")
-      event
+    # A scenario only GitHub's checks run: no step of a run and no tool can run its file.
+    @linux_host "scripts/ci/linux-host-e2e.sh"
+
+    defp write_guard_file!(ctx, path, text) do
+      if not File.exists?(Path.join(ctx.workspace, ".git")), do: {_out, 0} = System.cmd("git", ["init", "-q"], cd: ctx.workspace)
+      File.mkdir_p!(Path.dirname(Path.join(ctx.workspace, path)))
+      File.write!(Path.join(ctx.workspace, path), text)
     end
 
     defp guard_states, do: Map.new(SymphonyElixir.TicketChecks.list(@issue_id), &{&1.id, &1.state})
 
-    test "passes once each of them is proved or waived, whatever QA still owes: the test ran, the attached file is on the branch", ctx do
+    test "passes once each of them is proved or waived, whatever QA still owes: the test is written, though nothing here runs it, and the attached file is on the branch", ctx do
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
-      tests_ran!(%{})
-      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails"})
-      File.mkdir_p!(Path.join(ctx.workspace, "docs"))
-      File.write!(Path.join(ctx.workspace, "docs/design.md"), "the design")
+      prove_guard!(%{check_id: "c1", by: "test", test: "#{@linux_host}: the guard fails"})
+      write_guard_file!(ctx, "docs/design.md", "the design")
       prove_guard!(%{check_id: "c3", by: "attached", evidence: "docs/design.md"})
 
+      # The proof names a test the checkout does not hold: the check is open again, and the code step gets it back.
+      write_guard_file!(ctx, @linux_host, "#!/bin/sh\nstep \"another scenario\"\n")
+      assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_guard(ctx)
+      assert output =~ "- [c1] The guard fails. (test). Its proof does not hold: test not found: `the guard fails` is not in `#{@linux_host}`"
+      assert [%{payload: %{check_id: "c1", reason: "test_not_found"}}] = events("check.reopened")
+      assert %{"c1" => :open, "c3" => :proved} = guard_states()
+      assert {:turn, %Step{id: "code"}, %{output: again}} = run_guard(ctx)
+      assert again =~ "- [c1] The guard fails. (test). Its proof did not hold: test not found:"
+
+      # Written and proved again, it holds: no run of it is asked for.
+      write_guard_file!(ctx, @linux_host, "#!/bin/sh\nstep \"the guard fails\"\n")
+      prove_guard!(%{check_id: "c1", by: "test", test: "#{@linux_host}: the guard fails"})
       assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
       assert guard_states() == %{"c1" => :proved, "c2" => :open, "c3" => :proved}
-      assert events("check.reopened") == []
+      assert [_one] = events("check.reopened")
+      assert events("tests.ran") == []
+    end
+
+    test "a check an older Symphony reopened because its test never ran is proved by recording its proof again", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
+      write_guard_file!(ctx, @linux_host, "#!/bin/sh\nstep \"the guard fails\"\n")
+      proof = %{check_id: "c1", by: "test", test: "#{@linux_host}: the guard fails"}
+      prove_guard!(proof)
+
+      for reason <- ~w(never_ran failed skipped) do
+        {:ok, _reopened} = SymphonyElixir.TicketChecks.reopen(@repo_key, @issue_id, "c1", %{reason: reason, text: "#{reason}: no run of it."})
+        assert {:turn, %Step{id: "code"}, _open} = run_guard(ctx)
+        prove_guard!(proof)
+        assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+      end
     end
 
     test "an attachment Symphony keeps, as an evidence event of the ticket, proves its check whatever the branch holds", ctx do
@@ -1061,43 +1058,6 @@ defmodule SymphonyElixir.PhaseStepsTest do
       prove_guard!(%{check_id: "c3", by: "attached", evidence: evidence.id})
 
       assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
-    end
-
-    test "a check proved by a test that was skipped is not proved: the step fails with the reason and the check is open again", ctx do
-      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
-      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
-      tests_ran!(%{passed: 0, skipped: 3})
-      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails", details: "Requires Redis: skipped in this sandbox."})
-
-      assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_guard(ctx)
-
-      assert output =~ "- [c1] The guard fails. (test). Its proof does not hold: skipped: the agent's test run that ran `test/guard_test.exs` skipped 3 test(s)"
-      assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events("check.reopened")
-      assert %{"c1" => :open} = guard_states()
-      assert [%{payload: %{step_id: "plan_checks", outcome: "failed", returns_to: "code"}}] = events("step.completed")
-
-      # The check is open on the record now, so the next refusal names it as any open check, with why.
-      assert {:turn, %Step{id: "code"}, %{output: again}} = run_guard(ctx)
-      assert again =~ "- [c1] The guard fails. (test). Its proof did not hold: skipped:"
-      assert [_one] = events("check.reopened")
-
-      # Run again with what it needs, and proved again, it passes.
-      tests_ran!(%{})
-      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails"})
-      assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
-    end
-
-    test "a check proved by a test Symphony never ran is not proved, and a manifest with no test runner is named as why", ctx do
-      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
-      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
-      empty = %{step_id: "tests_changed", title: "Changed tests", mode: "machine", outcome: "empty", reason: "the repository's manifest has no test runner"}
-      {:ok, _empty} = TicketEvents.record(@repo_key, @issue_id, "step.completed", empty, run_id: "run-steps")
-      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails"})
-
-      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
-
-      assert output =~ "Its proof does not hold: never ran: the repository's manifest has no test runner, so Symphony ran no test of `test/guard_test.exs`."
-      assert [%{payload: %{check_id: "c1", reason: "never_ran"}}] = events("check.reopened")
     end
 
     test "a check proved by an attached file that left the branch is not proved", ctx do

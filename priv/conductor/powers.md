@@ -94,9 +94,12 @@ search of the checkout for the check's `search` text, `qa_step` and `design_matc
 run's steps come in a fixed order: `code`, the machine checks, `plan_checks`, then `handoff`,
 which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
 `removed` check is proved or waived, so those are proved in the run's own work, before the pull
-request exists. A proof by a test counts on what Symphony saw: its own test steps or the run's test tool
-ran the test's file with no test skipped. One whose proof does not hold is open again, and its
-`reopened` says why (`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `found_again`).
+request exists. A proof by a test counts while the run's checkout holds the test it names,
+whether or not anything ran it: a test that fails comes back by itself, from the step that runs it or
+from the pull request's red check. One whose proof does not hold is open again, and its `reopened`
+says why (`reason`: `test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`). An
+older one may say `skipped`, `never_ran` or `failed`, from when the test had to run first: the run
+only records the proof again.
 `check_notes` holds the newest notes the runs wrote and the waivers they asked for, which is where a
 run says that a check cannot be proved that way. When you agree that nobody can prove a check the way the plan says,
 waive it (`waive`): Symphony records it with your reason, and the handoff no longer waits on it. Do

@@ -106,7 +106,7 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
     %{"name" => name, "bytes" => bytes}
   end
 
-  # A test Symphony matches with a check's proof, by its file and its name (`tests_not_run`).
+  # A test a run left out, which `run_tests` matches by its file and its name (`tests_not_run`).
   defp redact_value(%{"file" => _file, "name" => name} = test, values), do: test |> Map.delete("name") |> redact_fields(values) |> Map.put("name", name)
 
   defp redact_value(text, values) when is_binary(text), do: redact(text, values)

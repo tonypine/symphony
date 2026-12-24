@@ -37,7 +37,7 @@ defmodule SymphonyElixir.ChecksHold do
   two newest coding runs were both refused and no plan version or waiver came in between, so the
   person decides (`question/3`); else `:retry`, and the run goes on to prove them.
   A check of `checks` whose proof Symphony found not to hold (`unproved`,
-  `SymphonyElixir.CheckProof.unproved/3`) is recorded as open again first
+  `SymphonyElixir.CheckProof.unproved/4`) is recorded as open again first
   (`SymphonyElixir.TicketChecks.reopen/4`), so the ticket's record says what the refusal found.
   """
   @spec refused(String.t() | nil, String.t(), [TicketChecks.check()], run()) :: :retry | :ask
