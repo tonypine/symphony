@@ -43,6 +43,46 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
              Enum.map(ReportBuffer.journal(buffer), & &1["payload"]["text"])
   end
 
+  test "the base's checkout has its own dependencies before its sessions open, and none opens when they cannot be installed" do
+    root = Path.join(System.tmp_dir!(), "qa-steps-prepared-#{System.unique_integer([:positive])}")
+    checkout = Path.join(root, "base")
+    File.mkdir_p!(checkout)
+    on_exit(fn -> File.rm_rf(root) end)
+    {:ok, buffer} = ReportBuffer.start_link(directory: Path.join(root, "reports"), name: nil)
+
+    document = fn install -> %{"version" => 7, "status" => "empty", "facts_hash" => "0000000000000000", "parts" => [], "toolchain" => %{"host" => "linux", "install" => install}} end
+    command = &%{"run" => &1, "source" => "test"}
+    mac_only = Map.put(command.("echo mac > installed"), "platforms", ["macos"])
+    {:ok, base} = RepoManifest.from_document(document.([command.("echo base > installed"), mac_only]))
+    {:ok, broken} = RepoManifest.from_document(document.([command.("echo 'storybook: not found'; exit 127")]))
+    spec = %{"manifest" => document.([command.("echo change > installed")])}
+
+    context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "main", manifest: base, spec: spec}
+    context = Map.merge(context, %{run_id: "run", agent_socket: nil})
+    context = Map.merge(context, %{walker: self(), evidence_folder: Path.join(root, "evidence"), report_buffer: buffer, prepare_options: [report_buffer: buffer]})
+    options = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)
+
+    # By the base's own toolchain on the pass's platform; by the run's when the base has no manifest.
+    for {manifest, installed} <- [{base, "base\n"}, {nil, "change\n"}] do
+      assert {:ok, sessions} = options[:open_base].(checkout, manifest)
+      assert File.read!(Path.join(checkout, "installed")) == installed
+      options[:close_base].(sessions)
+    end
+
+    flush_sessions()
+    assert {:error, {:not_prepared, "install", output}} = options[:open_base].(checkout, broken)
+    assert output == "storybook: not found\n`echo 'storybook: not found'; exit 127` exited with status 127"
+    refute_received {Walk, :base_sessions, _sessions}
+  end
+
+  defp flush_sessions do
+    receive do
+      {Walk, :base_sessions, _sessions} -> flush_sessions()
+    after
+      0 -> :ok
+    end
+  end
+
   describe "the pass's product" do
     defp product(name, extra \\ []) do
       ui = %Ui{target: %{bundle_id: "dev.symphony.#{name}"}, launch_settings: Keyword.get(extra, :settings, %{})}

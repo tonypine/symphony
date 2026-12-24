@@ -198,4 +198,21 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
     assert String.length(StepPayload.reason(String.duplicate("r", 5_000)).reason_detail) == 4_000
     valid!(Map.merge(%{outcome: "failed", returns_to: "review"}, cut))
   end
+
+  test "failed_command/1 says what failed and the end of what the command printed, whatever their lengths" do
+    assert StepPayload.failed_command("qa_places_failed: no base\n") == %{}
+    assert StepPayload.failed_command("not built:\n\n  no lockfile \n").reason == "not built: no lockfile"
+
+    # A build of a repository whose commands are long, and an output that is longer.
+    failed = "qa_gallery_failed: the base's catalog could not be drawn (gallery: `pnpm --filter #{String.duplicate("a", 300)} build` exited with status 1:"
+    output = String.duplicate("Resolving packages\n", 500) <> "sh: storybook: command not found\n)."
+    assert %{reason: reason, reason_detail: detail} = said = StepPayload.failed_command(failed <> "\n" <> output)
+    assert String.length(reason) <= 300
+    assert reason =~ "qa_gallery_failed: the base's catalog"
+    assert reason =~ "exited with status 1: ...", "how it ended is before what it printed"
+    assert String.ends_with?(reason, "sh: storybook: command not found ).")
+    assert String.starts_with?(detail, failed <> "\n...")
+    assert String.ends_with?(detail, "sh: storybook: command not found\n).")
+    valid!(Map.merge(%{outcome: "failed", returns_to: "review"}, said))
+  end
 end

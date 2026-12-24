@@ -2144,7 +2144,9 @@ A `catalog` of kind `storybook` or `url` is a part with its own `app`. The runne
 when `ui_catalog_list`, `ui_catalog_draw` or `ui_open` with a component asks for it: the site does not
 have to run. `ui_catalog_list` answers the Storybook's components and states from its own index,
 `ui_catalog_draw` takes a list of `entries` and answers each one's picture or its error, and an
-address with `{appearance}` in its `url_template` is asked for it. A step about the catalog as the page it
+address with `{appearance}` in its `url_template` is asked for it. On such an entry `ui_appearance` opens it
+again at the address of the appearance asked for, in the same window, since switching the browser's colour
+scheme does not change what its address says; an address without it is switched as any page is. A step about the catalog as the page it
 is (its list, its toolbar, a story opened by hand) is walked in the catalog itself: `ui_start_app` starts it by
 its name in the site's place, once the site is stopped, and a stepped pass does so for each step whose brief names it as its
 `product`. The plan is told which catalogs there are.
@@ -4085,7 +4087,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built from a checkout of its own, as its own manifest says) each draw every entry and state, in one run of the gallery,
+  built from a checkout of its own, as its own manifest says, once its toolchain's `install` and `prepare` ran there) each draw every entry and state, in one run of the gallery,
   each named its width, the QA target's, and its appearance, the QA target's (light and dark for `web` and
   `android_app`, and every one the app declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed

@@ -253,6 +253,10 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
       long = %{"children" => [%{"role" => "text", "name" => nil, "text" => "Terms " <> String.duplicate("x", 400)}]}
       assert [%{"text" => told}] = NearestNames.nearest(%{"text" => "Terms"}, long)
       assert String.length(told) == 301 and String.ends_with?(told, "x…")
+      # Words asked for as plain text that are a heading's are told with its role and that text: only the role differs.
+      heading = %{"role" => "heading", "name" => "How it was made", "text" => "How it was made"}
+      assert NearestNames.nearest(%{"role" => "text", "text" => "How it was made"}, %{"children" => [heading]}) == [heading]
+      assert NearestNames.nearest(%{"name" => "How it was"}, %{"children" => [heading]}) == [Map.delete(heading, "text")]
       many = %{"children" => for(number <- 1..9, do: %{"role" => "row", "name" => "Item #{number}"})}
       assert length(NearestNames.nearest(%{"name" => "Item"}, many)) == 5
     end

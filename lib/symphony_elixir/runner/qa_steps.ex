@@ -176,7 +176,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
   job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
   the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
-  (`open_base`, on the base's manifest it is given), whose pictures are compared, not kept.
+  (`open_base`, on the base's manifest it is given, once the base's checkout has its dependencies: `{:error,
+  {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
@@ -229,8 +230,21 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp catalog_appearances(appearance, _product), do: List.wrap(appearance)
 
   # The base's pass, on the base's own manifest, its products on the pass's platforms (on the change's manifest,
-  # for a pass with no product).
+  # for a pass with no product). The checkout is a fresh one: it gets its dependencies as the change's did when the
+  # run was prepared, from the base's own toolchain, before anything of it is built.
   defp open_base(context, checkout, manifest) do
+    toolchain = base_toolchain(context, manifest)
+
+    case Prepare.prepare_checkout(toolchain, checkout, Map.get(context, :prepare_options, [])) do
+      :ok -> start_base_sessions(context, checkout, manifest, toolchain)
+      {:error, part, output} -> {:error, {:not_prepared, part, output}}
+    end
+  end
+
+  defp base_toolchain(context, %RepoManifest{} = manifest), do: manifest |> RepoManifest.for_platform(context.host) |> Map.fetch!(:toolchains) |> List.first()
+  defp base_toolchain(context, _none), do: Prepare.toolchain(context.spec["manifest"])
+
+  defp start_base_sessions(context, checkout, manifest, toolchain) do
     folder = base_evidence_folder(context)
     :ok = QaEvidence.clear(folder)
 
@@ -244,7 +258,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       evidence_directory: folder,
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
-      toolchain: Prepare.toolchain(context.spec["manifest"]),
+      toolchain: toolchain,
       heavy_asker: context[:heavy_asker]
     ]
     |> Keyword.merge(base_pass(context))

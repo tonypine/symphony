@@ -503,7 +503,6 @@ function queriedPlaywright(answers) {
   const scoped = (prefix) => ({
     getByTestId: (id) => locator(`${prefix}testId(${id})`),
     getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}` : ""})`),
-    getByText: (text) => locator(`${prefix}text(${text})`),
     getByLabel: (label) => locator(`${prefix}label(${label})`),
     getByTitle: (title) => locator(`${prefix}title(${title})`),
   });
@@ -540,6 +539,7 @@ test("find is Playwright's own query, from the page or from the element it is fo
   const playwright = queriedPlaywright({
     "testId(save)": [save],
     "role(button, Save)": [save],
+    ":root": [{ ...save, role: "window", name: "App", id: 1 }],
     "symphony-element=9": [{}],
     "symphony-element=9 > role(button, Save)": [save],
   });
@@ -553,7 +553,8 @@ test("find is Playwright's own query, from the page or from the element it is fo
   assert.deepEqual(new Set(playwright.evaluated), new Set(["describe_all"]), "a find's elements are described in one call");
 
   await assert.rejects(driver.find({ role: "button", name: "save" }), (error) => error.code === "not_found" && /"name":"save"/.test(error.detail));
-  await assert.rejects(driver.find({ role: "window" }), (error) => error.code === "not_found");
+  assert.equal((await driver.find({ role: "window", name: "App" })).elements[0].handle, "0.1");
+  await assert.rejects(driver.find({ role: "window", name: "Other" }), (error) => error.code === "not_found");
   await assert.rejects(driver.find({ name: "Save", within: "0.8" }), (error) => error.code === "stale" && /0.8 is no longer in the view/.test(error.detail));
   await assert.rejects(driver.find({ name: "Save", within: "3.9" }), (error) => error.code === "stale");
 });

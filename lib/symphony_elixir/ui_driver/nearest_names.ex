@@ -19,14 +19,14 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   @type element :: %{String.t() => term()}
 
-  @doc "The at most five elements of `tree` named most like `locator`'s name, test id or text, nearest first, each its role, name and test id, and its text when it has no name or the text says more."
+  @doc "The at most five elements of `tree` named most like `locator`'s name, test id or text, nearest first, each its role, name and test id, and its text when it has no name, the text says more or the locator asks for a text."
   @spec nearest(Places.locator(), element()) :: [element()]
   def nearest(locator, tree) do
     asked = for field <- @named_fields, is_binary(locator[field]), do: plain(locator[field])
 
     tree
     |> elements()
-    |> Enum.map(&{likeness(&1, asked), told(&1)})
+    |> Enum.map(&{likeness(&1, asked), told(&1, locator)})
     |> Enum.filter(fn {likeness, _element} -> likeness >= @least_likeness end)
     |> Enum.sort_by(&elem(&1, 0), :desc)
     |> Enum.map(fn {_likeness, element} -> element |> Enum.reject(fn {_field, value} -> value in [nil, ""] end) |> Map.new() end)
@@ -34,10 +34,11 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     |> Enum.take(@most)
   end
 
-  defp told(%{"text" => text, "name" => name} = element) when is_binary(text) and text != name,
+  # A heading asked for as a plain text is told with its text, so that its role is seen to be all that differs.
+  defp told(%{"text" => text, "name" => name} = element, locator) when is_binary(text) and (text != name or is_map_key(locator, "text")),
     do: element |> Map.take(~w(role name test_id)) |> Map.put("text", shortened(text))
 
-  defp told(element), do: Map.take(element, ~w(role name test_id))
+  defp told(element, _locator), do: Map.take(element, ~w(role name test_id))
 
   defp shortened(text), do: if(String.length(text) > @most_text_told, do: String.slice(text, 0, @most_text_told) <> "…", else: text)
 

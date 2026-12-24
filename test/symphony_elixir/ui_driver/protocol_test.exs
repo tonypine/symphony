@@ -173,6 +173,29 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       assert Protocol.asked_variants("appearance", %{"mode" => "dark", "reduced_motion" => false}) == []
     end
 
+    test "refuses a value outside a closed list with the value and the list, wherever the list is" do
+      refusal = fn method, params -> method |> Protocol.validate_params(params) |> elem(1) end
+      press = %{"key" => "a", "modifiers" => ["shift", "hyper"]}
+      entry = %{"component" => "Button", "state" => "default", "appearance" => "sepia"}
+
+      assert refusal.("appearance", %{"mode" => "sepia"}) == [~s|#/mode: "sepia" is not one of light, dark|]
+      assert refusal.("key", press) == [~s|#/modifiers/1: "hyper" is not one of shift, control, alt, meta|]
+      # In one of several shapes, when it is all that is wrong with the shape given.
+      assert refusal.("open", entry) == [~s|#/appearance: "sepia" is not one of light, dark|]
+      assert refusal.("scroll", %{"target" => %{"handle" => "h1"}, "to" => "left"}) == [~s|#/to: "left" is not one of top, bottom|]
+      assert ["#: Expected exactly one of the schemata to match" <> _] = refusal.("open", Map.delete(entry, "state"))
+      assert ["#/target: Expected exactly one of the schemata to match" <> _] = refusal.("click", %{"target" => %{"point" => 3}})
+    end
+
+    test "refuses a role outside the list with the roles, and the one to use for a landmark or none of them" do
+      assert {:error, [refusal]} = Protocol.validate_params("find", %{"role" => "banner"})
+      assert refusal =~ ~s|#/role: "banner" is not one of button, link, |
+      assert refusal =~ "window, other. A landmark (banner, navigation, main, "
+      assert refusal =~ "is a group, and an element with none of these roles is other"
+      element = %{@element | "role" => "AXButton"}
+      assert {:error, [~s|#/elements/0/role: "AXButton" is not one of button, | <> _]} = Protocol.validate_result("find", %{"elements" => [element]})
+    end
+
     test "refuses a find with no locator and a method the protocol lacks" do
       assert {:error, ["#: " <> _]} = Protocol.validate_params("find", %{"within" => "h1"})
       assert {:error, ["ui_wait_for is not a method of the protocol"]} = Protocol.validate_params("ui_wait_for", %{})
