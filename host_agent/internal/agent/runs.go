@@ -102,6 +102,9 @@ type Runs struct {
 	Changed func()
 	// Now is the clock of the setup steps' times; nil is the system's.
 	Now func() time.Time
+	// AdapterFetchBound is how long the fetch of a run's browser adapter may take (fetchBrowserAdapter);
+	// zero is five minutes.
+	AdapterFetchBound time.Duration
 
 	mu sync.Mutex
 	// answered are the questions whose answer reached their runner.
@@ -333,6 +336,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if err := r.pullImage(ctx, spec); err != nil {
 		return err
 	}
+	r.fetchBrowserAdapter(ctx, spec)
 	env := map[string]string{runTokenVariable: fields.RunToken}
 	for _, name := range spec.SecretNames() {
 		value, err := r.Secret(ctx, spec.RunID, name)
@@ -463,6 +467,44 @@ func (r *Runs) pullImage(ctx context.Context, spec sandbox.Spec) error {
 		}
 	}
 	return err
+}
+
+// adapterFetchBound is how long the fetch of a run's browser adapter may take, well inside the time
+// Symphony waits for the runner to start.
+const adapterFetchBound = 5 * time.Minute
+
+// fetchBrowserAdapter fetches into the host's adapter cache the UI adapter whose browser the run's
+// commands use (sandbox.Spec.BrowserAdapter), when the driver fetches adapters
+// (sandbox.AdapterFetcher), within AdapterFetchBound (adapterFetchBound when unset). It never fails
+// the run's start: a fetch that fails or runs out of time ends its step failed and is logged, and the
+// runner, which finds no browser, tells the agent its Playwright tests are left to CI.
+func (r *Runs) fetchBrowserAdapter(ctx context.Context, spec sandbox.Spec) {
+	adapter := spec.BrowserAdapter
+	fetcher, ok := r.Sandboxes.(sandbox.AdapterFetcher)
+	if adapter == nil || !ok {
+		return
+	}
+	if fetcher.HasAdapter(adapter.Name, adapter.Tree) {
+		sandbox.CachedStep(ctx, sandbox.StepGetUIAdapter)
+		return
+	}
+	bound := r.AdapterFetchBound
+	if bound <= 0 {
+		bound = adapterFetchBound
+	}
+	end := sandbox.BeginStep(ctx, sandbox.StepGetUIAdapter)
+	fetchCtx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	err := fetcher.FetchAdapter(fetchCtx, adapter.Name, adapter.Tree, adapter.Artifact)
+	if err != nil && fetchCtx.Err() == context.DeadlineExceeded {
+		err = fmt.Errorf("the UI adapter %s was not fetched within %s: %w", adapter.Name, bound, err)
+	} else if err != nil {
+		err = fmt.Errorf("the UI adapter %s: %w", adapter.Name, err)
+	}
+	end(err)
+	if err != nil {
+		r.Log.Printf("run %s goes on without its browser: %v", spec.RunID, err)
+	}
 }
 
 // prune drops the runner trees, the Claude Code versions and the run images no sandbox's latest run

@@ -88,10 +88,15 @@ func RenderFill(profile FillProfile) (string, error) {
 // runtimeStore is where the fills' folders are kept.
 func (d *Driver) runtimeStore() string { return filepath.Join(d.RuntimeRoot, "store") }
 
-// sandboxReads are what every sandbox reads besides its home: the system's (systemReads) and the
-// runtime cache's store, which the shared installs link into.
+// sandboxReads are what every sandbox reads besides its home: the system's (systemReads), the
+// runtime cache's store, which the shared installs link into, and the UI adapter cache, whose
+// browser a coding run's commands start (read and exec, never write).
 func (d *Driver) sandboxReads() []string {
-	return append(systemReads(d.RunnerRoot, d.MiseShared), resolve(d.runtimeStore()))
+	reads := append(systemReads(d.RunnerRoot, d.MiseShared), resolve(d.runtimeStore()))
+	if d.AdapterRoot != "" {
+		reads = append(reads, resolve(d.AdapterRoot))
+	}
+	return reads
 }
 
 // runtimeCache is the driver's cache, made at its first use.

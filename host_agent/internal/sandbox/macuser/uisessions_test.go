@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -850,5 +851,49 @@ func TestAGrantsFileThatDoesNotReadIsLoggedOncePerError(t *testing.T) {
 	_ = os.WriteFile(d.GrantsFile, []byte("not json"), 0o644)
 	if d.grants(); !strings.Contains(logged.String(), "does not parse") {
 		t.Fatalf("the error that came back is not logged again: %q", logged.String())
+	}
+}
+
+func TestTheDriverFetchesARunsBrowserAdapterIntoTheCacheItsSandboxesRead(t *testing.T) {
+	root := t.TempDir()
+	server := adapterRegistryServing(t, "web-playwright", layer(t,
+		entry{name: "adapter/", kind: tar.TypeDir},
+		entry{name: "adapter/bin/adapter", kind: tar.TypeReg, body: "#!/bin/sh\n"},
+	), "darwin/arm64")
+	driver := &Driver{AdapterRoot: root, AdapterRegistry: server.URL}
+	var _ sandbox.AdapterFetcher = driver
+	if driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatal("an empty cache holds the adapter")
+	}
+	if err := driver.FetchAdapter(context.Background(), "web-playwright", adapterTree, "ghcr.io/tonypine/symphony-ui-adapter-web-playwright:"+adapterTree); err != nil {
+		t.Fatal(err)
+	}
+	if !driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatal("the fetched adapter is not in the cache")
+	}
+	if reads := driver.sandboxReads(); !slices.Contains(reads, resolve(root)) {
+		t.Fatalf("the sandbox cannot read the adapter cache: %v", reads)
+	}
+}
+
+func TestABrowserAdapterFetchThatFailsOrIsCutShortLeavesNoAdapterInTheCache(t *testing.T) {
+	missing := httptest.NewServer(http.NotFoundHandler())
+	defer missing.Close()
+	root := t.TempDir()
+	driver := &Driver{AdapterRoot: root, AdapterRegistry: missing.URL}
+	if err := driver.FetchAdapter(context.Background(), "web-playwright", adapterTree, ""); err == nil || driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatalf("a missing artifact was fetched: %v", err)
+	}
+
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() }))
+	defer slow.Close()
+	driver = &Driver{AdapterRoot: root, AdapterRegistry: slow.URL}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := driver.FetchAdapter(ctx, "web-playwright", adapterTree, ""); err == nil || driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatalf("a fetch past its bound was taken: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "web-playwright-"+adapterTree)); !os.IsNotExist(err) {
+		t.Fatalf("a half-copied adapter is in the cache: %v", err)
 	}
 }

@@ -1,0 +1,15 @@
+{
+  "run_id": "run-1",
+  "subject": {"type": "ticket", "issue_id": "SY-1"},
+  "ticket": {"repo_key": "acme", "issue_id": "SY-1", "identifier": "SY-1"},
+  "kind": "implementation",
+  "image": "ghcr.io/tonypine/symphony-run:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "runner_tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "limits": {"cpus": 2, "memory_mb": 4096},
+  "adapters": [],
+  "browser_adapter": {
+    "name": "web-playwright",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "artifact": "ghcr.io/tonypine/symphony-ui-adapter-web-playwright:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

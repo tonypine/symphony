@@ -9,6 +9,7 @@ const (
 	StepGetClaudeCode  = "Get Claude Code"
 	StepPullCredential = "Get the pull credential"
 	StepPullImage      = "Pull the run image"
+	StepGetUIAdapter   = "Get the UI adapter"
 	StepCreateSandbox  = "Create the sandbox"
 	StepStartRunner    = "Start the runner"
 )

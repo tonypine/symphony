@@ -1,0 +1,10 @@
+{
+  "name": "greet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The remote-run end-to-end fixture's page test: a coding run runs it with the web QA adapter's Chromium.",
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

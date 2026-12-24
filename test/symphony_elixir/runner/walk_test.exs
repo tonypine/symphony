@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, QaEvidence, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, Prepare, QaEvidence, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
@@ -1129,6 +1129,75 @@ defmodule SymphonyElixir.Runner.WalkTest do
     journal = ReportBuffer.journal(context.names.buffer)
     assert %{"error" => "the lockfile is out of date" <> _rest} = Enum.find_value(journal, &(&1["payload"]["state"] == "failed" && &1["payload"]))
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
+  end
+
+  test "a coding run that names the web adapter's browser points its commands at it after prepare, tells the agent, and leaves another version's Playwright tests to CI with a note",
+       context do
+    tree = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    adapters = Path.join(context.root, "adapters")
+    browsers = Path.join(adapters, "web-playwright-#{tree}/node_modules/playwright-core/.local-browsers")
+    File.mkdir_p!(browsers)
+    File.write!(Path.join(adapters, "web-playwright-#{tree}/node_modules/playwright-core/package.json"), ~s({"version": "1.66.1"}))
+    previous = System.get_env("PLAYWRIGHT_BROWSERS_PATH")
+    passed = :persistent_term.get(SymphonyElixir.AgentEnv, [])
+
+    on_exit(fn ->
+      restore_env("PLAYWRIGHT_BROWSERS_PATH", previous)
+      :persistent_term.put(SymphonyElixir.AgentEnv, passed)
+      :persistent_term.erase(SymphonyElixir.Runner.PlaywrightBrowser)
+    end)
+
+    # Prepare installs a site of the adapter's Playwright and an admin package of another.
+    installed = fn workspace ->
+      File.write!(Path.join(workspace, ".git/info/exclude"), "site/\nadmin/\n", [:append])
+
+      for {dir, version} <- [{"site", "1.66.1"}, {"admin", "1.60.0"}] do
+        File.mkdir_p!(Path.join([workspace, dir, "node_modules/playwright-core"]))
+        File.write!(Path.join([workspace, dir, "package.json"]), Jason.encode!(%{name: dir, devDependencies: %{"playwright-core" => version}}))
+        File.write!(Path.join([workspace, dir, "node_modules/playwright-core/package.json"]), Jason.encode!(%{version: version}))
+      end
+    end
+
+    prepare = fn spec, options ->
+      result = Prepare.run(spec, options)
+      installed.(Keyword.fetch!(options, :workspace))
+      result
+    end
+
+    tests = [
+      %{"name" => "site e2e", "tool" => "shell", "dir" => "site", "test_files" => ["site/e2e/**"], "run" => "npx playwright test", "source" => "test"},
+      %{"name" => "admin e2e", "tool" => "shell", "dir" => "admin", "test_files" => ["admin/e2e/**"], "run" => "npx playwright test", "source" => "test"}
+    ]
+
+    manifest = put_in(context.spec["manifest"], ["toolchain"], %{"host" => "linux", "tests" => tests})
+    spec = %{context.spec | "manifest" => manifest} |> Map.put("browser_adapter", %{"name" => "web-playwright", "tree" => tree, "artifact" => nil})
+    test = self()
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        send(test, {:browsers_path, System.get_env("PLAYWRIGHT_BROWSERS_PATH")})
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    browser = [adapters_root: adapters, probe: fn _path, _ms -> :ok end]
+    options = walk_options(context, script) ++ [prepare: prepare, playwright_browser: browser]
+    task = Task.async(fn -> Walk.run(spec, options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    assert_received {:turn, "code", _session, prompt}
+    assert prompt =~ "## Playwright in this run"
+    assert prompt =~ "Only headless Chromium (Playwright's headless shell"
+    assert prompt =~ "- The package in admin installs Playwright 1.60.0, and the browser here is for Playwright 1.66.1"
+    assert_received {:browsers_path, ^browsers}
+    assert {~c"PLAYWRIGHT_BROWSERS_PATH", String.to_charlist(browsers)} in SymphonyElixir.AgentEnv.build(System.get_env())
+
+    notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+
+    assert "The test steps skip this entry: the package in admin installs Playwright 1.60.0, and the only browser here is for Playwright 1.66.1, so the Playwright tests of the test entry \"admin e2e\" are left to CI." in notes
   end
 
   test "a push GitHub refuses at the handoff goes back to the code step with the refusal, twice; the third refusal fails the run", context do

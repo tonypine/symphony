@@ -162,6 +162,16 @@ type ImagePuller interface {
 	PullImage(ctx context.Context, image string, credential RegistryCredential) error
 }
 
+// AdapterFetcher is a driver that copies a UI adapter's folder out of its artifact into the host's
+// adapter cache, which its sandboxes read at /opt/symphony/adapters: HasAdapter says the folder of
+// adapter at tree is there already, and FetchAdapter puts it there (artifact names the image
+// Symphony built it as). A fetch cut short leaves only its .partial folder, which the next fetch
+// removes, so no sandbox sees a half-copied adapter.
+type AdapterFetcher interface {
+	HasAdapter(adapter, tree string) bool
+	FetchAdapter(ctx context.Context, adapter, tree, artifact string) error
+}
+
 // RegistryCredential is a registry login: a user and a token that reads its packages, and when
 // it was set (SetAt, as Symphony gives it), which names this credential when the registry refuses it.
 type RegistryCredential struct {
@@ -242,9 +252,21 @@ type Spec struct {
 	// products' app.services, as Symphony names them): the agent pulls and runs no other, whatever
 	// the sandbox asks for. A spec without them starts none.
 	AppServiceImages []string `json:"app_service_images"`
-	Manifest         struct {
+	// BrowserAdapter, when set, is the UI adapter whose headless browser the run's commands use (a
+	// coding run on a web product): the host fetches it into its adapter cache before it makes the
+	// sandbox (AdapterFetcher). It opens no tool.
+	BrowserAdapter *Adapter `json:"browser_adapter"`
+	Manifest       struct {
 		Toolchain Toolchain `json:"toolchain"`
 	} `json:"manifest"`
+}
+
+// Adapter is a UI adapter of a run spec: its name, the tree of its folder in Symphony's build, and the
+// artifact it is published as.
+type Adapter struct {
+	Name     string `json:"name"`
+	Tree     string `json:"tree"`
+	Artifact string `json:"artifact"`
 }
 
 // Cache is one lockfile of the run's repository: its path from the root and the SHA-256 of its
@@ -304,6 +326,14 @@ func ParseSpec(data []byte) (Spec, error) {
 	for _, cache := range spec.Caches {
 		if err := CheckName(cache.SHA256); err != nil {
 			return Spec{}, fmt.Errorf("the run spec's cache: %w", err)
+		}
+	}
+	if adapter := spec.BrowserAdapter; adapter != nil {
+		if err := CheckName(adapter.Name); err != nil {
+			return Spec{}, fmt.Errorf("the run spec's browser adapter: %w", err)
+		}
+		if err := CheckName(adapter.Tree); err != nil {
+			return Spec{}, fmt.Errorf("the run spec's browser adapter tree: %w", err)
 		}
 	}
 	for _, name := range spec.SecretNames() {

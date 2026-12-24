@@ -1145,6 +1145,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
       adapters: adapters,
+      browser_adapter: browser_adapter(kind, place.manifest),
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
       qa_steps: Keyword.get(opts, :qa_steps, []),
@@ -1217,6 +1218,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp adapters(_kind, _manifest, _host_kind), do: []
+
+  # A coding run on a web product runs the repository's Playwright tests with the web adapter's
+  # headless Chromium, on any host: the host fetches the adapter and the runner points the run's
+  # commands at its browser. It opens no ui_* tool, which only `adapters/3` does.
+  defp browser_adapter(kind, %RepoManifest{} = manifest) when kind in @coding_kinds do
+    if QaProducts.web_products(manifest) == [], do: nil, else: QaProducts.web_adapter()
+  end
+
+  defp browser_adapter(_kind, _manifest), do: nil
 
   defp host_of(run_id) do
     case RunStore.get_run_spec(run_id) do

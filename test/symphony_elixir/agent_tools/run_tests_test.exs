@@ -64,17 +64,22 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   defp machine_event!(type, payload), do: {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, type, payload, run_id: "run-1")
 
   test "the host end-to-end jobs' scripted agent calls it with a test file its fixture's manifest runs", ctx do
-    for {script, fixture} <- [{"linux-run.json", "repo"}, {"macos-run.json", "mac_repo"}] do
+    # Linux's runs the shell test, then the page's Playwright test; the Mac's one file.
+    for {script, fixture, calls} <- [{"linux-run.json", "repo", 2}, {"macos-run.json", "mac_repo", 1}] do
       replies = Path.expand("../../../scripts/ci/host-e2e/" <> script, __DIR__) |> File.read!() |> Jason.decode!()
-      [arguments] = for reply <- replies, %{"name" => "mcp__symphony__run_tests", "input" => input} <- reply, do: input
+      all_arguments = for reply <- replies, %{"name" => "mcp__symphony__run_tests", "input" => input} <- reply, do: input
+      assert length(all_arguments) == calls, script
       workspace = Path.expand("../../fixtures/remote_run_e2e/" <> fixture, __DIR__)
       {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()
       ends!("1 test, 0 failures", 0)
       :ok = RunStore.clear()
       :ok = put_ticket_record(@issue_id, @repo_key)
 
-      assert {true, %{"ran" => ran}} = call(arguments, session(%{ctx | workspace: workspace}, manifest: manifest)), script
-      assert ran == arguments["files"]
+      for arguments <- all_arguments do
+        opts = session(%{ctx | workspace: workspace}, manifest: manifest)
+        assert {true, %{"ran" => ran}} = call(arguments, opts), script
+        assert ran == arguments["files"]
+      end
     end
 
     # The Mac's also runs one test alone, by the name Symphony lists.
@@ -983,6 +988,22 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert {true, %{"passed" => 1, "skipped" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, test_command_runner: runner))
     not_run = [%{file: "test/a_test.exs", line: 3, name: "adds"}]
     assert [%{payload: %{tests_not_run: ^not_run}}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+  end
+
+  test "it refuses a Playwright test this run left to CI with the same words as the test steps' note, and runs the others", ctx do
+    e2e = %{"name" => "e2e", "tool" => "exit_status", "run" => "npx playwright test", "test_files" => ["e2e/**/*.spec.ts"]}
+    manifest = %{@manifest | toolchains: [%Toolchain{host: :linux, tests: [@exunit, e2e]}]}
+    write!(ctx.workspace, "e2e/home.spec.ts")
+    why = "the repository's root package installs Playwright 1.65.0, and the only browser here is for Playwright 1.66.1, so the Playwright tests of the test entry \"e2e\" are left to CI."
+    :persistent_term.put(SymphonyElixir.Runner.PlaywrightBrowser, [{e2e, why}])
+    on_exit(fn -> :persistent_term.erase(SymphonyElixir.Runner.PlaywrightBrowser) end)
+
+    assert {false, %{"error" => %{"reason" => "left_to_ci", "message" => message}}} = call(%{"files" => ["test/a_test.exs", "e2e/home.spec.ts"]}, session(ctx, manifest: manifest))
+    assert message == ~s("e2e/home.spec.ts" is not run here: ) <> why
+    assert RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]) == []
+    {_passed, result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: manifest))
+    refute Map.has_key?(result, "error")
+    assert_received {:ran, "mix test test/a_test.exs"}
   end
 
   test "it refuses what it cannot run, naming why", ctx do
