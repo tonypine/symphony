@@ -1,5 +1,8 @@
 # End-to-end test: Update, Restart and rollback
 
+Skipped in CI for now (2026-12-24): `macos-ci.yml` and `release-checks.yml` pass `update: false`, each with the line that
+turns it on again. It still runs by hand, as below.
+
 `update_restart_e2e.py` runs the real app bundles, built from the current checkout, in an isolated instance,
 and checks the three things only a real install can prove. It is in two halves:
 

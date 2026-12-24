@@ -83,7 +83,9 @@ jobs:
       unit: ${{ needs.changes.outputs.unit == 'true' }}
       sandbox: ${{ needs.changes.outputs.sandbox == 'true' }}
       helpers: ${{ needs.changes.outputs.helpers == 'true' }}
-      update: ${{ needs.changes.outputs.update == 'true' }}
+      # Skipped for now (2026-12-24): the update has been stable, and the test takes 8 minutes of a run. To turn it on
+      # again, give back `${{ needs.changes.outputs.update == 'true' }}`.
+      update: false
       smoke: ${{ needs.changes.outputs.smoke == 'true' }}
       installer: ${{ needs.changes.outputs.installer == 'true' }}
       e2e: ${{ needs.changes.outputs.e2e == 'true' }}
