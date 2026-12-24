@@ -166,7 +166,7 @@ defmodule SymphonyElixir.QaVerification do
 
       pr_url ->
         with {:ok, %{clone: clone, head: head}} <- QaPass.head(issue, repo_key(issue, opts)),
-             do: verify_change(issue, clone, opts, settings, head, pr_url)
+             do: verify_change(issue, clone, Keyword.put(opts, :pr_url, pr_url), settings, head, pr_url)
     end
   end
 

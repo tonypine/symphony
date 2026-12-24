@@ -76,6 +76,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert opts[:branch] == "qa/TP-816"
       assert opts[:qa_steps] == []
       assert opts[:prompt] =~ "## This pass runs on a host"
+      assert opts[:prompt] =~ "The PR is #{@pr_url}."
       # Each tool by its marker, which the runner's harness spells when the pass's session starts.
       assert opts[:prompt] =~ "Drive the products through the `{{tool_family:ui_}}` tools\n(`{{tool:ui_start_app}}` starts a product's app environment"
       assert opts[:prompt] =~ "End the pass with one `{{tool:qa_verdict}}` call."

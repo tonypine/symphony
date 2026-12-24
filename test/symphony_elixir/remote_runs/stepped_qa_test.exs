@@ -28,8 +28,9 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     parent = %{identifier: "TP-8", title: "The epic", asks: ["Build it."], plan: nil, checks: []}
 
     assert {:ok, %{job: job, steps: carried, parent: ^parent}} =
-             "macos_app" |> job() |> SteppedQa.pass(steps, parent) |> SteppedQa.read_pass()
+             "macos_app" |> job() |> Map.put(:pr_url, "https://github.com/acme/repo/pull/9") |> SteppedQa.pass(steps, parent) |> SteppedQa.read_pass()
 
+    assert job.prompt_parts.intro =~ "The PR is https://github.com/acme/repo/pull/9."
     assert job.on_host
     assert job.prompt_parts.issue =~ "TP-9"
     assert job.prompt_parts.issue =~ "TP-8"
