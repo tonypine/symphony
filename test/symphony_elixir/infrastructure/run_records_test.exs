@@ -52,6 +52,50 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
            ] = run.steps
   end
 
+  test "a run sent back by a check is on the step it went back to; what came after is to come again, and each pass has its own time" do
+    host = host!("linux")
+    :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("web", "issue-1"))
+    steps = for id <- ~w(prepare code lint build checks handoff), do: %{id: id, title: id}
+    ticket = %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host, kind: "implementation", ticket: ticket, steps: steps})
+    at = &DateTime.add(@now, &1)
+    started = &record!("issue-1", "step.started", step(&1), "run-1", at.(&2))
+    completed = &record!("issue-1", "step.completed", Map.put(step(&1), :outcome, &2), "run-1", at.(&3))
+    read = fn -> hd(RunRecords.read(@now, snapshot: %{}, job_waits: %{}).running) end
+    states = fn run -> Enum.map(run.steps, &{&1.title, &1.state, &1.seconds}) end
+
+    record!("issue-1", "run.dispatched", %{run_id: "run-1", host_id: host, kind: "implementation"}, "run-1", at.(-1000))
+    started.("code", -940)
+    completed.("code", "passed", -640)
+    started.("lint", -630)
+    completed.("lint", "passed", -610)
+    # Nothing to run: it ends without a start.
+    completed.("build", "empty", -610)
+    started.("checks", -600)
+    record!("issue-1", "step.completed", Map.merge(step("checks"), %{outcome: "failed", returns_to: "code"}), "run-1", at.(-590))
+    started.("code", -580)
+
+    back = read.()
+    assert %{step: "code", step_seconds: 580} = back
+    to_come = for title <- ~w(lint build checks handoff), do: {title, "next", nil}
+    assert states.(back) == [{"Set up", "done", 60}, {"prepare", "done", nil}, {"code", "now", 580} | to_come]
+
+    completed.("code", "passed", -100)
+    # Passed before and nothing changed since: skipped, with the time it took when it ran.
+    skipped = Map.merge(step("lint"), %{outcome: "skipped", reason: "It passed before"})
+    record!("issue-1", "step.completed", skipped, "run-1", at.(-90))
+    completed.("build", "empty", -90)
+
+    between = read.()
+    assert %{step: "checks", step_seconds: 0} = between
+
+    assert [{"code", "done", 480}, {"lint", "done", 20}, {"build", "done", nil}, {"checks", "next", nil} | _handoff] =
+             Enum.drop(states.(between), 2)
+
+    # The passes of the code step took 300 and 480 seconds.
+    assert Enum.find(between.steps, &(&1.title == "code")).usual_seconds == 390
+  end
+
   test "the usual time is read from the repository's most recently updated tickets only, never all of its past" do
     host = host!("linux")
     dispatched = DateTime.add(@now, -10_000)
