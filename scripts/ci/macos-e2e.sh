@@ -60,6 +60,9 @@ set -eu
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 agent_label=com.tonypine.symphony.agent
 agent_plist="/Library/LaunchDaemons/$agent_label.plist"
+agent_program=/opt/symphony/symphony-agent
+# The machine's own program while a run's is in its place.
+agent_program_kept=/opt/symphony/symphony-agent.before-e2e
 stage_timeout="${E2E_STAGE_TIMEOUT:-600}"
 repo_key=greet
 owner_repo=e2e/greet
@@ -79,6 +82,7 @@ teardown() {
     sudo launchctl bootout system "$agent_plist" 2>/dev/null || true
     sudo rm -f "$agent_plist"
   fi
+  if [ -f "$agent_program_kept" ]; then sudo mv -f "$agent_program_kept" "$agent_program"; fi
   [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
   # What provision-operator made, and Remote Login as the run found it.
   sudo rm -f /etc/sudoers.d/symphony-operator /etc/ssh/sshd_config.d/010-symphony-operator.conf
@@ -309,8 +313,13 @@ YAML
   desktop_user="${E2E_DESKTOP_USER:-$(stat -f %Su /dev/console)}"
   printf '%s' "$desktop_user" | sudo tee /etc/symphony-agent/desktop-user >/dev/null
   log "agent channel at $agent_url, desktop user $desktop_user"
-  sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
-  sudo chmod 0755 /opt/symphony/symphony-agent
+  # A job VM has a program of its own there, which symphony-build is a link to: another job may be running it, and
+  # macOS kills a program whose file is written over (Killed: 9). So the new one takes its name, as the
+  # enrolment script does it, and the teardown gives the name back.
+  if [ -f "$agent_program" ] && [ ! -f "$agent_program_kept" ]; then sudo ln "$agent_program" "$agent_program_kept"; fi
+  sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$agent_program.new" "$agent_url/binary/darwin-arm64"
+  sudo chmod 0755 "$agent_program.new"
+  sudo mv -f "$agent_program.new" "$agent_program"
   # A person's SSH access, by the script's own line, twice: the second run changes nothing. This VM is
   # kept between jobs and Symphony did not make it, so it keeps its SSH host keys and its users'
   # logins (-keep-ssh-settings). Remote Login and com.apple.access_ssh do change: what they were is
@@ -329,7 +338,7 @@ YAML
   for pass in 1 2; do
     # shellcheck disable=SC2024 # the log is this user's, as every other
     sudo /bin/sh -c "$provision_operator -keep-ssh-settings" >"$work/logs/provision-operator-$pass.log" 2>&1 \
-      || { log "provisioning the operator failed (run $pass):"; cat "$work/logs/provision-operator-$pass.log" >&2; exit 1; }
+      || { log "provisioning the operator failed (run $pass, status $?):"; cat "$work/logs/provision-operator-$pass.log" >&2; exit 1; }
   done
   ssh_settings >"$work/logs/ssh-settings-after.txt"
   diff "$work/logs/ssh-settings-before.txt" "$work/logs/ssh-settings-after.txt" >&2 || { log "provision-operator changed this VM's own SSH host keys or logins (above)"; exit 1; }
