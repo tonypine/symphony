@@ -745,7 +745,7 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	if !strings.Contains(env, "\nPATH=/opt/symphony/runners/"+tree+"/bin:/opt/symphony/runners/claude-code-2.1.337/bin:") {
 		t.Fatalf("the release's bin/ is not first on the PATH:\n%s", env)
 	}
-	if !strings.Contains(env, "HTTPS_PROXY=http://127.0.0.1:") || strings.Contains(env, "AGENT_ONLY_SECRET") {
+	if !strings.Contains(env, "HTTPS_PROXY=http://127.0.0.1:") || !strings.Contains(env, "SYMPHONY_PACKAGE_CACHE=http://127.0.0.1:") || strings.Contains(env, "AGENT_ONLY_SECRET") {
 		t.Fatalf("env\n%s", env)
 	}
 	if err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Env: map[string]string{"A=B": "x"}, RunnerTree: tree, ClaudeCodeVersion: "2.1.337"}); err == nil {

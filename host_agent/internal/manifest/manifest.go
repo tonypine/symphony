@@ -455,6 +455,9 @@ type Run struct {
 	Starting   bool       `json:"starting"`
 	RunnerGone bool       `json:"runner_gone"`
 	RunnerEnd  *RunnerEnd `json:"runner_end,omitempty"`
+	// HostRestarted says the host restarted since this run's runner was started (a power cut, a restart of its
+	// machine), which is what ended the runner: the run was cut off, it did not fail.
+	HostRestarted bool `json:"host_restarted,omitempty"`
 	// OutOfMemoryMB is the memory the sandbox was held to when the system killed a process of it for using all of that
 	// while this run, whose runner is gone, was in it.
 	OutOfMemoryMB int         `json:"out_of_memory_mb,omitempty"`

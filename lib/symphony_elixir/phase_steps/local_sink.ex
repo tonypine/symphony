@@ -97,14 +97,40 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   def attach_artifacts(_context, %TicketEvents.Event{} = event, artifact_ids), do: TicketEvents.attach_artifacts(event, artifact_ids)
 
   @impl true
+  # A run whose host restarted under it goes on only where its work is: its sandbox on that host (`host_id`, the
+  # new run's). Its session is the last one it reported when its row kept none.
   def find_interrupted_run(context, run_id) do
     with runs when is_list(runs) <- RunStore.list_issue_runs(context.repo_key, context.issue_id),
          %{} = run <- Enum.find(runs, &(Map.get(&1, :run_id) == run_id)),
-         true <- RunStore.restart_interrupted?(run) and Map.get(run, :state) == context.phase do
-      run
+         true <- Map.get(run, :state) == context.phase,
+         true <- RunStore.restart_interrupted?(run) or cut_off_on_host?(context, run_id) do
+      Map.put(run, :session_id, Map.get(run, :session_id) || reported_session(context.issue_id, run_id))
     else
       _none -> nil
     end
+  end
+
+  @doc "The newest agent session run `run_id` reported (`agent.event` of kind `session`, `SymphonyElixir.Runner.Walk`), or nil."
+  @spec reported_session(String.t(), String.t()) :: String.t() | nil
+  def reported_session(issue_id, run_id) when is_binary(issue_id) and is_binary(run_id) do
+    issue_id
+    |> run_events("agent.event", run_id)
+    |> Enum.filter(&(&1.payload[:kind] == "session"))
+    |> Enum.map(&get_in(&1.payload, [:data, "session_id"]))
+    |> Enum.filter(&is_binary/1)
+    |> List.last()
+  end
+
+  # Whether `run_id` worked on the host the new run goes to, and that host's restart ended it.
+  defp cut_off_on_host?(%{issue_id: issue_id, host_id: host_id}, run_id) when is_binary(host_id) do
+    Enum.any?(run_events(issue_id, "run.finished", run_id), &(&1.payload[:ended_because] == "host_restarted")) and
+      Enum.any?(run_events(issue_id, "run.dispatched", run_id), &(&1.payload[:host_id] == host_id))
+  end
+
+  defp cut_off_on_host?(_context, _run_id), do: false
+
+  defp run_events(issue_id, type, run_id) do
+    with {:error, _reason} <- TicketEvents.query(issue_id, types: [type], run_id: run_id, limit: :all), do: []
   end
 
   @impl true

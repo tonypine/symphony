@@ -87,6 +87,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:ended, outcome :: String.t() | nil, error :: String.t() | nil}
           | {:start_refused, error :: String.t() | nil}
           | :host_full
+          | {:host_restarted, error :: String.t() | nil}
           | {:held, {:usage_limited, map()}}
           | {:pass, map()}
 
@@ -288,7 +289,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   What the `run.finished` `payload` of a run that did not pass tells its waiting task
   (`notify_end/2`): `{:start_refused, error}` for a run lost because its host's agent declined its
   start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), `:host_full` for one it declined because it had no
-  place left, else `{:ended, outcome, error}`. The markers count only on a `lost` run, the only end Symphony gives them.
+  place left, `{:host_restarted, error}` for one its host's restart cut off, else `{:ended, outcome, error}`. The markers count only on a `lost` run, the only end Symphony gives them.
   """
   @spec convert_run_finished_to_run_end(map()) :: run_end()
   def convert_run_finished_to_run_end(payload) when is_map(payload) do
@@ -297,6 +298,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     cond do
       lost? and field(payload, :start_refused) == true -> {:start_refused, field(payload, :error)}
       lost? and field(payload, :ended_because) == "host_full" -> :host_full
+      lost? and field(payload, :ended_because) == "host_restarted" -> {:host_restarted, field(payload, :error)}
       true -> {:ended, field(payload, :outcome), field(payload, :error)}
     end
   end
@@ -510,6 +512,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   # The host filled up after the place was picked: the ticket waits for one, as it would have before the pick.
   defp result(_host_id, :host_full), do: {:error, {:host_held, :no_free_slot}}
 
+  # Its host's restart cut the run off (a power cut): it did not fail, and the ticket's next run goes on from there.
+  defp result(_host_id, {:host_restarted, error}), do: {:error, {:host_restarted, error}}
   defp result(_host_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
   defp result(_host_id, {:held, reason}), do: {:error, reason}
   defp result(_host_id, {:pass, pass_end}), do: {:ok, pass_end}

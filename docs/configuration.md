@@ -525,7 +525,8 @@ repositories:
 - `internet_access`: what the sandboxes of the repo's runs on a host reach, `strict` (the default)
   or `open`, for every run kind and on both host kinds (a Linux container, a macOS sandbox user).
   Either way a sandbox's only way out is the host agent's egress proxy, which tunnels HTTPS
-  `CONNECT` and nothing else. `strict` reaches only the run's allow list: the model's API, Symphony,
+  `CONNECT` and serves the host's package cache to the sandboxes that may reach the package's
+  registry, and nothing else. `strict` reaches only the run's allow list: the model's API, Symphony,
   GitHub, the package registries of the manifest's runtimes, the hosts the repository manifest's
   `toolchain.network` names and the repo's `execution.permissions.network.allowed_domains`. `open` reaches any public host on any port besides: the proxy resolves
   a host the allow list does not name and refuses it when it resolves to an address that is not
@@ -533,6 +534,14 @@ repositories:
   network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
   run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host
   on the internet**.
+- `browser_downloads`: whether the repo's coding runs download the browsers its own Playwright tests
+  need, `on` (the default) or `off`. It applies to a repo with a web product. A run already has
+  headless Chromium for one Playwright version, the web QA adapter's. With `on`, the run may also
+  reach `cdn.playwright.dev`, and after the repo's installs Symphony gets headless Chromium for each
+  other Playwright version the repo installed, and again when the agent changes the version. A Linux
+  host keeps each file, so it downloads a version once. With `off`, or when a download fails, the
+  tests of those versions are left to CI. The macOS Repos edit sheet's Source sets it with **Let
+  runs download the browsers of the repo's Playwright**.
 
 Routing validation rejects duplicate keys, workspace-sanitized key collisions, identical routes,
 ambiguous team catch-alls, multiple defaults, and multi-repo global worktree settings that do not

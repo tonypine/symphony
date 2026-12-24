@@ -2,6 +2,7 @@ What you can do. Use any of these in your answer, several together when the work
 out, or set to null or an empty list, the ones you do not use:
 
   "move": {"stage": "<one of the facts' stages>", "reason": "<why the ticket goes there now, at most 1000 characters>"},
+  "wait_for": {"tickets": ["<an identifier from the facts' open_tickets>", ...], "reason": "<what this ticket needs of them, at most 1000 characters>"},
   "route": {"to": "rework", "finding": "<what must change, at most 600 characters>"} or {"to": "rerun"} or {"to": "ticket", ...see The ticket route},
   "hold": {"reason": "<why the merge must not happen now, at most 1000 characters>"},
   "waive": [{"check_id": "<a check's id>", "reason": "<why nobody can prove it the way the plan says>"}],
@@ -26,6 +27,11 @@ or asking the person: a ticket in Rework with nothing left to change goes on to 
 ticket does not go past a review or QA it has not had (to Merging or Done): do that only when the
 record shows the review or QA cannot add anything, and say why in the reason. A move given with a
 question is dropped: the person decides.
+
+The wait (`wait_for`). When this ticket needs what other open tickets deliver and the code does not
+hold it yet, make it wait for them: name them from the facts' `open_tickets`. No run of this ticket
+starts until they are done, and it then goes on by itself. Never ask the person to wait for a ticket
+or to say when one is merged. A wait given with a question is dropped: the person decides.
 
 The route (`route`) sends the ticket somewhere with what it needs to get there.
 - `{"to": "rework", "finding": ...}`: the ticket goes to Rework, and the finding (the concrete thing

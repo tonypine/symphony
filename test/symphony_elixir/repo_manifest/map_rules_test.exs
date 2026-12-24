@@ -287,6 +287,27 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert "#/scenarios/1/workflow: api-smoke runs in .github/workflows/smoke.yml, which the repository does not have" in problems
     end
 
+    test "a package.json with no runtime that runs it, unless the map leaves the package out" do
+      with_runtimes = fn runtimes -> Map.put(@map, "toolchain", %{"runtimes" => runtimes}) end
+      {:ok, manifest} = load(with_runtimes.(%{"go" => "1.26"}))
+
+      assert tree_problems(manifest, @tree) == [
+               "#/toolchain/runtimes: the repository has package.json and names no Node runtime; add `node` with the version it runs on (or `bun` or `deno`)"
+             ]
+
+      {:ok, manifest} = load(Map.put(@map, "toolchain", %{}))
+      assert [_no_runtime] = tree_problems(manifest, @tree)
+
+      for runtime <- ~w(node bun deno) do
+        {:ok, manifest} = load(with_runtimes.(%{runtime => "22"}))
+        assert :ok = RepoManifest.check_tree(manifest, @tree)
+      end
+
+      left_out = Map.update!(with_runtimes.(%{"go" => "1.26"}), "unmapped", &(&1 ++ [%{"what" => "a tool", "source" => "package.json", "reason" => "r", "paths" => ["package.json"]}]))
+      {:ok, manifest} = left_out |> Map.update!("shared", &Enum.reject(&1, fn entry -> entry["paths"] == ["package.json"] end)) |> load()
+      assert :ok = RepoManifest.check_tree(manifest, @tree)
+    end
+
     test "a part and a scenario as long as each other, over several files, named by what each is" do
       {:ok, manifest} = load(Map.update!(@map, "scenarios", fn [web | rest] -> [%{web | "test_files" => ["e2e/**", "apps/web/"]} | rest] end))
       assert [problem] = tree_problems(manifest, ["apps/web/b.tsx" | @tree])

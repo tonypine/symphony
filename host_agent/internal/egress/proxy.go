@@ -6,7 +6,8 @@
 // only that sandbox may reach (its Seatbelt profile), and the listener says what it allows.
 //
 // The proxy resolves names itself, so a sandbox needs no DNS, and it only tunnels: a request that
-// is not CONNECT is refused, so nothing in clear text leaves a sandbox.
+// is not CONNECT is refused, so nothing in clear text leaves a sandbox. The one other request it
+// takes is addressed to the proxy itself, for a file of the host's package cache (Packages).
 package egress
 
 import (
@@ -109,6 +110,14 @@ func hostAndPort(address string) string {
 	return net.JoinHostPort(parsed.Hostname(), port)
 }
 
+// Packages answers the requests for the packages the host keeps (packagecache.Cache).
+type Packages interface {
+	http.Handler
+	// RegistryHost is the host of the registry a request's path names, false when it names none: a sandbox gets the
+	// packages of the registries it may reach.
+	RegistryHost(path string) (string, bool)
+}
+
 // Proxy tunnels each source's CONNECTs to its allowlist.
 type Proxy struct {
 	// Dial opens the tunnel's far end.
@@ -116,6 +125,8 @@ type Proxy struct {
 	// LookupIP resolves a host the proxy reaches only as a public one.
 	LookupIP func(ctx context.Context, network, host string) ([]net.IP, error)
 	Log      *log.Logger
+	// Packages is the host's package cache, set before the proxy listens; nil refuses its requests too.
+	Packages Packages
 
 	mu         sync.Mutex
 	allowlists map[string][]string
@@ -352,26 +363,38 @@ func (p *Proxy) serve(listener net.Listener, ownAddress string) error {
 	}
 }
 
-const requestTimeout = 10 * time.Second
+const (
+	requestTimeout = 10 * time.Second
+	// idleTimeout is how long a connection to the package cache may wait for its next request.
+	idleTimeout = time.Minute
+)
+
+// reachFrom is what a connection from source, on the listener of its own on ownAddress when that is not empty, may reach of
+// target, and what the log calls it.
+func (p *Proxy) reachFrom(source, ownAddress, target string) (reach, string) {
+	if ownAddress != "" {
+		return p.listenerReach(ownAddress, target), "listener " + ownAddress
+	}
+	return p.sourceReach(source, target), source
+}
 
 func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 	defer connection.Close()
 	source, _, _ := net.SplitHostPort(connection.RemoteAddr().String())
 	_ = connection.SetReadDeadline(time.Now().Add(requestTimeout))
 	reader := bufio.NewReader(connection)
+	if method, err := reader.Peek(len("CONNECT ")); err != nil {
+		return
+	} else if string(method) != "CONNECT " {
+		p.servePackages(connection, reader, source, ownAddress)
+		return
+	}
 	request, err := http.ReadRequest(reader)
 	if err != nil {
 		return
 	}
-	if request.Method != http.MethodConnect {
-		respond(connection, http.StatusMethodNotAllowed)
-		return
-	}
 	target := request.Host
-	access, who := p.sourceReach(source, target), source
-	if ownAddress != "" {
-		access, who = p.listenerReach(ownAddress, target), "listener "+ownAddress
-	}
+	access, who := p.reachFrom(source, ownAddress, target)
 	if access == refused {
 		p.Log.Printf("egress: refused %s → %s", who, target)
 		respond(connection, http.StatusForbidden)
@@ -411,6 +434,64 @@ func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 	}()
 	<-done
 	<-done
+}
+
+// servePackages answers the requests of a connection that asks for no tunnel: those addressed to the proxy itself for a
+// package of a registry the sandbox may reach, from Packages; it refuses any other.
+func (p *Proxy) servePackages(connection net.Conn, reader io.Reader, source, ownAddress string) {
+	_ = connection.SetReadDeadline(time.Time{})
+	server := &http.Server{ReadHeaderTimeout: requestTimeout, IdleTimeout: idleTimeout, ErrorLog: p.Log}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		registryHost, isPackage := "", false
+		if p.Packages != nil && r.Host == connection.LocalAddr().String() {
+			registryHost, isPackage = p.Packages.RegistryHost(r.URL.Path)
+		}
+		if !isPackage {
+			refuse(w, http.StatusMethodNotAllowed)
+			return
+		}
+		if access, who := p.reachFrom(source, ownAddress, net.JoinHostPort(registryHost, "443")); access == refused {
+			p.Log.Printf("egress: refused %s → the packages of %s", who, registryHost)
+			refuse(w, http.StatusForbidden)
+			return
+		}
+		p.Packages.ServeHTTP(w, r)
+	})
+	// Done once the server closed the connection.
+	_ = server.Serve(&oneConnection{Conn: connection, reader: reader, closed: make(chan struct{})})
+}
+
+func refuse(w http.ResponseWriter, status int) {
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(status)
+}
+
+// oneConnection is a connection whose first bytes are read already (reader holds them), and the listener that gives it to
+// an http.Server, once.
+type oneConnection struct {
+	net.Conn
+	reader io.Reader
+	taken  bool
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *oneConnection) Accept() (net.Conn, error) {
+	if c.taken {
+		<-c.closed
+		return nil, net.ErrClosed
+	}
+	c.taken = true
+	return c, nil
+}
+
+func (c *oneConnection) Addr() net.Addr { return c.LocalAddr() }
+
+func (c *oneConnection) Read(buffer []byte) (int, error) { return c.reader.Read(buffer) }
+
+func (c *oneConnection) Close() error {
+	defer c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }
 
 func respond(connection net.Conn, status int) {

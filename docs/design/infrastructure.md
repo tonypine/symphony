@@ -393,7 +393,7 @@ once. When ghcr refuses the credential (unauthorized, denied) the agent tells Sy
 the runs that need a pull (`Image pull credential refused`, shown as Refused in the Mac app) until a
 person replaces it; the replacement runs a dispatch cycle at once. The repository's runtimes (the manifest's toolchain `runtimes`) are installed once per host into its runtime cache before a sandbox starts, since the egress proxy reaches no runtime download host: a short-lived helper container from the run image, on Docker's default network with only the cache mounted, runs `mise install`, one fill per tool at a time, merged into the cache only when it succeeds; a runtime whose install runs another of the run's runtimes (elixir checks itself with erlang's `erl`) is filled after it, and mise is told that one's version (`MISE_ERLANG_VERSION`), so it finds it in the cache and puts it on the PATH of its install check (`runtimecache.InstallDependencies`); erlang is unpacked from a published build (builds.hex.pm's Ubuntu 22.04 build on the run image's Debian), never compiled, and a fill is online whatever `prefer_offline` says; only backends that download and unpack a published artifact (core, aqua, ubi, github), with names and versions held to an allow list of characters (no tool options), are filled, a registry name such as pnpm by the first backend mise's registry gives it (asked with no network), and any other backend refuses the run's start; a failed fill fails the run's start (`could not install <name> <version> for runs: …`). Every sandbox mounts the cache read-only as mise's shared installs at `/usr/local/share/mise` and a mise system config at `/etc/mise` (`prefer_offline`), and the runner's start copies the cache's version lists into mise's cache, so `mise install` and `mise exec` find the versions offline (`host_agent/internal/sandbox/docker/runtimes.go`; what both kinds of host share, the allow lists, the fill's lock, the merge and the version lists, is `host_agent/internal/sandbox/runtimecache`). A macOS host fills the same cache, with the same rules, for the same `runtime_add` request on its desktop socket (below). The runner cache is mounted read-only at `/opt/symphony/runners`, the
 spec's limits, its own volume for `/work` and its own internal network,
-whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
+whose only way out is the agent's egress proxy (CONNECT to the run's allowlist, and the package cache below: Anthropic, the
 Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`;
 with the spec's `internet_access` `open`, the repository's `internet_access`, any public host besides,
 resolved by the proxy and refused when it resolves to a loopback, private, link-local or tailnet address). An
@@ -402,6 +402,25 @@ proxy; a host without iptables makes no sandbox. A ticket runs one runner at a t
 again is done once started, a new run waits while another runner of its ticket is up, and a `run.stop` or
 `run.remove` for a run its ticket moved on from leaves the sandbox alone. A host without a sandbox
 driver reports no slots.
+
+The package cache (`host_agent/internal/packagecache`) is served by the egress proxy at its own address, which the
+sandbox names in `SYMPHONY_PACKAGE_CACHE` (`http://<proxy>/packages`). `npm/` reads through to registry.npmjs.org,
+`hex/` to repo.hex.pm and `playwright/` to cdn.playwright.dev, over HTTPS from the host. There is no other source, and a
+sandbox gets only those its allowlist has. The agent makes each request to a registry itself and takes only the path from
+the sandbox, so no token or cookie reaches a registry or the cache, and a private package is never in it. A package file
+is stored once with its SHA-256, checked each time before it is served, and read again when it does not match. A list of
+versions is asked for again each time, and the stored one answers only while the registry does not. Requests for one file
+at the same time share one download. A full disk only means the answer is passed on and not kept. Past 10 GiB the files
+unused longest go; when a file was last used is its time on the disk, so a restart forgets nothing. The folder is
+`/var/cache/symphony-packages` on a Linux host and `packages` in the agent's state folder on a Mac, whose macOS sandboxes
+and tickets' VMs use it the same way.
+
+The runner (`SymphonyElixir.Runner.PackageCache`) gives the cache to the manifest's `install` commands and to no other
+command: npm's registry unless the repository names a default registry or an npm credential of its own, and Hex's unless
+a `mix.lock` holds a private organization's package. It asks first whether the cache answers. An install that fails with
+the cache, or leaves a lockfile changed, has its lockfiles put back and runs again without it, so the cache can make an
+install slower and never make it fail. The folder per lockfile hash that hosts kept before in `/var/cache/symphony`, which
+no package manager used, is removed when the agent starts.
 
 On macOS the runtime cache (`host_agent/internal/sandbox/macuser/runtimes.go`) is mise's own system
 folders, which mise reads with no variable set: `/usr/local/share/mise` (installs and version lists)

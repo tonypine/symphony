@@ -21,6 +21,9 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       assert lost("host_silent") == "Symphony-host stopped reporting, so the run was lost."
       assert lost("reports_refused") == "Symphony could not store the run's reports, so the run could not report its end."
       assert lost("host_recreated") == "Symphony-host was recreated, and the run's sandbox with it."
+      assert lost("host_restarted") == "Symphony-host restarted under the run."
+
+      assert ErrorSentence.describe({:host_restarted, "raw"}, @host) == "Symphony-host restarted under the run, and the next run goes on from where it stopped."
     end
 
     test "lost with no recorded cause, and a runner status that is not words, read as the runner stopping" do

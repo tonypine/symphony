@@ -235,6 +235,31 @@ final class EditRepoTests: XCTestCase {
         XCTAssertEqual(InternetAccess.sourceRow(.open)?.value, "Open")
     }
 
+    func testBrowserDownloadsAreOnByDefaultAndChangeOnlyWhenTheirCheckboxMoved() throws {
+        let on = try XCTUnwrap(RepositoriesConfig.entries(in: config).first { $0.key == "web" })
+        XCTAssertEqual(EditRepo.draft(for: on).browserDownloads, .on)
+        XCTAssertNil(try EditRepo.entry(for: EditRepo.draft(for: on), editing: on, existing: entries).get().browserDownloads)
+
+        // Off writes the key; the setting is read at each dispatch, so Symphony needs no restart.
+        var draft = EditRepo.draft(for: on)
+        draft.browserDownloads = .off
+        let off = try EditRepo.entry(for: draft, editing: on, existing: entries).get()
+        XCTAssertEqual(off.browserDownloads, "off")
+        XCTAssertFalse(EditRepo.needsRestart(from: on, to: off))
+        let written = try EditRepo.updating(on, to: off, in: config)
+        XCTAssertEqual(try RepositoriesConfig.entries(in: written).first { $0.key == "web" }?.browserDownloads, "off")
+
+        // On is the default, so ticking the box removes the key.
+        var back = EditRepo.draft(for: off)
+        XCTAssertEqual(back.browserDownloads, .off)
+        back.browserDownloads = .on
+        XCTAssertNil(try EditRepo.entry(for: back, editing: off, existing: entries).get().browserDownloads)
+
+        XCTAssertNil(BrowserDownloads.sourceRow(.on))
+        XCTAssertEqual(BrowserDownloads.sourceRow(.off)?.label, "Browser downloads")
+        XCTAssertEqual(BrowserDownloads.sourceRow(.off)?.value, "Off")
+    }
+
     func testTheBuiltInTicketPatternsPickerWritesTheReposOverride() throws {
         let yaml = config.replacingOccurrences(
             of: "  - key: web\n",

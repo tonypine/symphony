@@ -101,7 +101,7 @@ defmodule SymphonyElixir.ErrorSentence do
 
   # Why Symphony ended a host run its runner could not end, as its `run.finished` says.
   @ended_because_values ~w(start_declined host_full runner_unreached runner_ended runner_gone out_of_memory
-                          run_missing host_silent reports_refused host_recreated)
+                          run_missing host_silent reports_refused host_recreated host_restarted)
 
   @typedoc "Where the run ran: the host's name and its `run.finished` payload, each when known."
   @type context :: %{optional(:host_name) => String.t() | nil, optional(:run_finished) => map() | nil}
@@ -166,6 +166,7 @@ defmodule SymphonyElixir.ErrorSentence do
   defp unwrap(reason), do: reason
 
   defp sentence({:host_run_ended, outcome, _error}, context), do: host_run_ended(outcome, host(context), run_finished(context))
+  defp sentence({:host_restarted, _error}, context), do: "#{capitalized(host(context))} restarted under the run, and the next run goes on from where it stopped."
   defp sentence({:host_run_undecided, _error}, _context), do: "The run ended, but Symphony could not decide what comes after it."
   defp sentence({:host_dispatch_failed, _reason}, _context), do: "Symphony could not send the run to a host."
   defp sentence({:host_held, hold}, _context), do: "The run is held: #{HostHold.describe(hold)}."
@@ -301,6 +302,7 @@ defmodule SymphonyElixir.ErrorSentence do
   defp lost("host_silent", host, _run_finished), do: "#{capitalized(host)} stopped reporting, so the run was lost."
   defp lost("reports_refused", _host, _run_finished), do: "Symphony could not store the run's reports, so the run could not report its end."
   defp lost("host_recreated", host, _run_finished), do: "#{capitalized(host)} was recreated, and the run's sandbox with it."
+  defp lost("host_restarted", host, _run_finished), do: "#{capitalized(host)} restarted under the run."
   defp lost(_unrecorded, host, _run_finished), do: "The runner on #{host} stopped before it reported."
 
   defp stopped("host_silent", host), do: "#{capitalized(host)} stopped reporting, so the run was stopped."

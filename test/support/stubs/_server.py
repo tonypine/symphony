@@ -7,6 +7,7 @@ A stand-in subclasses `StubHandler`, answers with `respond`, and runs in a `Stub
 import http.server
 import json
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -95,10 +96,17 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
 
 
 class StubServer(http.server.ThreadingHTTPServer):
-    """A threading HTTP server on 127.0.0.1 only; port 0 picks a free one."""
+    """A threading HTTP server on 127.0.0.1 only; port 0 picks a free one.
+
+    It starts without Python's look-up of its own address's name, which nothing reads: on a Mac it is a question to the
+    local network, which takes 35 seconds to go unanswered, and macOS may ask over the screen whether Python may."""
 
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def __init__(self, handler, port=0, log_path=None):
         super().__init__((HOST, port), handler)

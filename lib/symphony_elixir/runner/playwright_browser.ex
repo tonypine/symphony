@@ -1,12 +1,9 @@
 defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   @moduledoc """
-  The headless Chromium a coding run on a web product runs the repository's own Playwright tests
-  with: the one the web QA adapter carries (`adapters/web-playwright`), which the host fetched into
-  its adapter cache at the run's start (the spec's `browser_adapter`), read-only in the sandbox at
-  `#{"/opt/symphony/adapters"}/<adapter>-<tree>`. No run downloads a browser.
+  The headless Chromium a coding run on a web product runs the repository's own Playwright tests with.
 
-  Playwright looks for one exact browser build per version, so the browser serves only the packages
-  whose installed `playwright-core` is the adapter's version. After `prepare`, `check/4` finds them:
+  Playwright looks for one exact browser build per version. After `prepare`, `check/4` finds the
+  versions the workspace installed:
 
     * the workspace's packages are the root `package.json` and every `package.json` outside
       `node_modules`; the ones whose dependencies or devDependencies name `@playwright/test`,
@@ -14,21 +11,33 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     * each one's `playwright-core` is resolved the way Node resolves it: the declared package from
       the package's folder up (`node_modules/<name>/package.json`), through its symlink to its real
       folder (pnpm keeps it under `node_modules/.pnpm`), and `playwright-core` from there (through
-      `playwright` when it is not beside it); a package with nothing installed has no verdict;
-    * a package is `:matching` when that version is the adapter's, else `{:differing, version}`.
+      `playwright` when it is not beside it); a package with nothing installed has no verdict.
 
-  The browser is available when the adapter's `.local-browsers` folder is there and its headless shell
-  starts for the sandbox's user and loads a page within a bound (`probe/2`): a macOS Seatbelt profile
-  that refuses it, or a fetch that failed at the run's start, leaves it unavailable.
+  A browser comes from one of two places:
 
-  `PLAYWRIGHT_BROWSERS_PATH` points at that folder when the browser is available and a package matches
-  (`apply/1`, in the environment every command of the run gets, `SymphonyElixir.Runner.ToolHomes.put/1`).
-  The agent is told at the run's start (`words/1`) that only headless Chromium is provided, and which
-  packages' tests are left to CI. A manifest test entry that runs Playwright (`playwright_entry/2`)
-  whose package differs, or any when the browser is unavailable, is left to CI (`left_to_ci/1`): the
-  test steps run without it (`without_left_to_ci/1`) and `run_tests` refuses its files (`refusal/2`),
-  with the same words. No browser build is ever renamed or linked to pass for another version.
-  With no `playwright-core` installed anywhere, nothing changes and nothing is said.
+    * the web QA adapter's own (`adapters/web-playwright`), which the host fetched into its adapter cache
+      at the run's start (the spec's `browser_adapter`), read-only in the sandbox at
+      `#{"/opt/symphony/adapters"}/<adapter>-<tree>`. It serves the packages of the adapter's own Playwright
+      version (`:matching`), when its headless shell starts for the sandbox's user (`probe/2`);
+    * a download, for every other version, when the run may reach Playwright's download site (`downloads`, from
+      the spec's `egress`: `repositories[].browser_downloads`): that version's own installer
+      (`playwright-core`'s `cli.js install --only-shell chromium`) puts it in a folder beside
+      the clone, side by side with a link to the adapter's. The host's package cache keeps the file, so a host
+      downloads each version once (`SYMPHONY_PACKAGE_CACHE`); without the cache it comes from the site.
+      Such a package is `:downloaded`, or `{:not_downloaded, version, why}`.
+
+  With no downloads allowed, a package of another version is `{:differing, version}`.
+
+  `PLAYWRIGHT_BROWSERS_PATH` points at the browsers in the environment every command of the run gets
+  (`apply/1`, `SymphonyElixir.Runner.ToolHomes.put/1`), with the download address when downloads are allowed, so
+  the repository's own `playwright install` works too.
+
+  When the agent changes the Playwright version during the run, `refresh/0` checks again before the
+  tests run (`run_tests`, the test steps), so the new version's browser is there.
+
+  The test entries of the manifest that run a package's Playwright no browser here serves are left to CI
+  (`left_to_ci/1`, `playwright_entry/2`), each with why: the test steps don't have them
+  (`without_left_to_ci/2`), `run_tests` refuses them (`refusal/2`), and the agent is told (`words/1`).
   """
 
   alias SymphonyElixir.RepoManifest
@@ -39,6 +48,8 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   @variable "PLAYWRIGHT_BROWSERS_PATH"
   @declared ~w(@playwright/test playwright playwright-core @vitest/browser-playwright)
   @probe_timeout_ms 30_000
+  # The longest one version's download may take: about 110 MB, from the site when the host has none.
+  @download_timeout_ms 300_000
   @max_depth 6
   @skipped_folders ~w(node_modules .git)
   @runners ~w(npm pnpm yarn)
@@ -52,65 +63,173 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
           declared: [String.t()]
         }
 
-  @typedoc "A package's Playwright, against the adapter's version."
-  @type verdict :: :matching | {:differing, String.t()}
+  @typedoc "Whether a browser here serves a package's Playwright (see the moduledoc)."
+  @type verdict :: :matching | :downloaded | {:differing, String.t()} | {:not_downloaded, String.t(), String.t()}
 
   @typedoc """
-  What `check/4` found: the browser folder, whether it is available (else why not), the adapter's
-  Playwright version, the workspace's packages, each Playwright package's verdict, and the test entries
-  left to CI with why.
+  How a run downloads the browsers the adapter does not carry: the folder they go to, Playwright's
+  address in the host's package cache (nil without one) and what runs a command
+  (`SymphonyElixir.Runner.Prepare.command_runner/3`'s).
+  """
+  @type downloads :: %{folder: Path.t(), cache: String.t() | nil, run: SymphonyElixir.TestRunner.command_runner()}
+
+  @typedoc """
+  What `check/4` found: the browser folder, whether the adapter's browser is available (else why not), the
+  adapter's Playwright version, the workspace's packages, each Playwright package's version and verdict, the
+  variables the commands get, the test entries left to CI with why, and what was asked, for `refresh/0`.
   """
   @type t :: %{
           browsers_path: Path.t(),
           available: :ok | {:error, String.t()},
           adapter_version: String.t() | nil,
           packages: [package()],
+          versions: %{String.t() => String.t()},
           by_package: %{String.t() => verdict()},
-          left_to_ci: [{map(), String.t()}]
+          env: %{String.t() => String.t()},
+          left_to_ci: [{map(), String.t()}],
+          asked: {map(), RepoManifest.t() | nil, Path.t(), keyword()}
         }
 
   @doc """
   Checks the browser of `adapter` (the spec's `browser_adapter`: `name` and `tree`) against the
   Playwright the packages of `workspace` installed, and picks the entries of `manifest`'s tests it leaves
-  to CI. Options: `:adapters_root` (`#{@adapters_root}`), `:probe` (`probe/2` by default).
+  to CI. Options: `:adapters_root` (`#{@adapters_root}`), `:probe` (`probe/2` by default) and `:downloads`
+  (`t:downloads/0`; nil, the default, downloads nothing).
   """
   @spec check(map(), RepoManifest.t() | nil, Path.t(), keyword()) :: t()
-  def check(%{"name" => name, "tree" => tree}, manifest, workspace, opts) do
+  def check(%{"name" => name, "tree" => tree} = adapter, manifest, workspace, opts) do
     folder = Path.join(Keyword.get(opts, :adapters_root, @adapters_root), "#{name}-#{tree}")
-    browsers_path = Path.join([folder, "node_modules", "playwright-core", ".local-browsers"])
+    adapter_browsers = Path.join([folder, "node_modules", "playwright-core", ".local-browsers"])
     adapter_version = folder |> Path.join("node_modules/playwright-core/package.json") |> version()
     packages = packages(workspace)
-    by_package = by_package(packages, workspace, adapter_version)
-    available = if by_package == %{}, do: :ok, else: available(browsers_path, adapter_version, Keyword.get(opts, :probe, &probe/2))
+    cores = cores(packages, workspace)
+    available = if cores == %{}, do: :ok, else: available(adapter_browsers, adapter_version, Keyword.get(opts, :probe, &probe/2))
+    carried = if available == :ok, do: adapter_version
+    downloads = if cores == %{}, do: nil, else: opts[:downloads]
+    {downloaded, download_env} = download(cores, {carried, adapter_browsers}, downloads)
 
     check = %{
-      browsers_path: browsers_path,
+      browsers_path: if(downloads, do: downloads.folder, else: adapter_browsers),
       available: available,
       adapter_version: adapter_version,
       packages: packages,
-      by_package: by_package,
-      left_to_ci: []
+      versions: Map.new(cores, fn {dir, {version, _core}} -> {dir, version} end),
+      by_package: Map.new(cores, fn {dir, {version, _core}} -> {dir, verdict(version, adapter_version, downloaded)} end),
+      env: %{},
+      left_to_ci: [],
+      asked: {adapter, manifest, workspace, opts}
     }
 
-    %{check | left_to_ci: left(check, manifest, workspace)}
+    %{check | env: command_env(check, download_env), left_to_ci: left(check, manifest, workspace)}
   end
 
-  @doc "The variables the run's commands get: `PLAYWRIGHT_BROWSERS_PATH` when the browser is available and a package matches."
-  @spec env(t()) :: %{String.t() => String.t()}
-  def env(%{available: :ok, by_package: by_package, browsers_path: path}) do
+  defp verdict(version, adapter_version, downloaded) do
+    case downloaded do
+      %{^version => :ok} -> :downloaded
+      %{^version => {:error, why}} -> {:not_downloaded, version, why}
+      _not_asked when version == adapter_version -> :matching
+      _not_asked -> {:differing, version}
+    end
+  end
+
+  # With downloads, every command gets the folder and the address, so the repository's own
+  # `playwright install` finds them; without, only a run the adapter's browser serves gets its folder.
+  defp command_env(_check, %{} = download_env), do: download_env
+
+  defp command_env(%{available: :ok, by_package: by_package, browsers_path: path}, nil) do
     if :matching in Map.values(by_package), do: %{@variable => path}, else: %{}
   end
 
-  def env(_check), do: %{}
+  defp command_env(_check, nil), do: %{}
+
+  # Downloads the browser of every installed version but `carried`, the adapter's own. The folder holds
+  # links to the adapter's browsers beside them. Each version's answer, and the variables of the downloads.
+  defp download(_cores, _adapter, nil), do: {%{}, nil}
+
+  defp download(cores, {carried, adapter_browsers}, %{folder: folder, cache: cache} = downloads) do
+    File.mkdir_p!(folder)
+    if carried, do: link_browsers(adapter_browsers, folder)
+    env = %{@variable => folder, "PLAYWRIGHT_SKIP_BROWSER_GC" => "1"}
+    cached = if cache, do: Map.put(env, "PLAYWRIGHT_DOWNLOAD_HOST", cache), else: env
+    wanted = for {_dir, {version, core}} <- cores, version != carried, uniq: true, do: {version, core}
+
+    {answers, env} =
+      Enum.reduce(wanted, {%{}, cached}, fn {version, core}, {answers, env} ->
+        {answer, env} = download_version(downloads, core, env)
+        {Map.put(answers, version, answer), env}
+      end)
+
+    {answers, env}
+  end
+
+  # A cache that does not serve the file leaves the site itself, for this version and the next.
+  defp download_version(downloads, core, env) do
+    case {install_browser(downloads, core, env), env} do
+      {{:error, _why}, %{"PLAYWRIGHT_DOWNLOAD_HOST" => _cache}} ->
+        env = Map.put(env, "PLAYWRIGHT_DOWNLOAD_HOST", "")
+        {install_browser(downloads, core, env), env}
+
+      {answer, _env} ->
+        {answer, env}
+    end
+  end
+
+  # Playwright's own installer knows its build and where it is; one that is there already is not downloaded again.
+  defp install_browser(%{folder: folder, run: run}, core, env) do
+    command = "node '#{String.replace(Path.join(core, "cli.js"), "'", "'\\''")}' install --only-shell chromium"
+
+    case run.(command, folder, env, @download_timeout_ms) do
+      {:ok, {_output, 0}} -> :ok
+      {:ok, {output, status}} -> {:error, "its installer ended with exit status #{status}: #{output |> String.trim() |> String.slice(-300, 300)}"}
+      {:timeout, _output} -> {:error, "its installer did not end in #{div(@download_timeout_ms, 60_000)} minutes"}
+      {:error, reason} -> {:error, "its installer could not start: #{inspect(reason)}"}
+    end
+  end
+
+  defp link_browsers(adapter_browsers, folder) do
+    for name <- File.ls!(adapter_browsers), not String.starts_with?(name, ".") do
+      link = Path.join(folder, name)
+      # A link an earlier run left to another adapter's folder is made again; a download stays.
+      if symlink?(link), do: File.rm!(link)
+      File.ln_s(Path.join(adapter_browsers, name), link)
+    end
+  end
+
+  @doc "The host Playwright's browsers are downloaded from, which the run's `egress` names when it may download them."
+  @spec download_site() :: String.t()
+  def download_site, do: "cdn.playwright.dev"
+
+  @doc "The variables the run's commands get (see the moduledoc); none when no browser here serves the workspace."
+  @spec env(t()) :: %{String.t() => String.t()}
+  def env(%{env: env}), do: env
 
   @doc """
-  Puts `env/1` in the environment every command of the run gets, and keeps the entries left to CI for
-  `refusal/2`, which the agent's `run_tests` asks in this runner.
+  Puts `env/1` in the environment every command of the run gets, and keeps the check for `refresh/0`, which
+  the test steps and the agent's `run_tests` ask in this runner.
   """
   @spec apply(t()) :: :ok
   def apply(check) do
-    :persistent_term.put(__MODULE__, check.left_to_ci)
+    :persistent_term.put(__MODULE__, check)
     ToolHomes.put(env(check))
+  end
+
+  @doc """
+  The run's check as the workspace is now: the kept one (`apply/1`) while the installed Playwright versions
+  are the ones it saw, else a new one, applied, which gets the new versions' browsers. Nil in a run with none.
+  """
+  @spec refresh() :: t() | nil
+  def refresh do
+    with %{asked: {adapter, manifest, workspace, opts}, versions: versions} = check <- :persistent_term.get(__MODULE__, nil) do
+      installed = workspace |> packages() |> cores(workspace) |> Map.new(fn {dir, {version, _core}} -> {dir, version} end)
+
+      if installed == versions do
+        check
+      else
+        check = check(adapter, manifest, workspace, opts)
+        :ok = apply(check)
+        check
+      end
+    end
   end
 
   @doc "The test entries left to CI, each with why (`check/4`)."
@@ -134,7 +253,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   @doc "Why `run_tests` refuses the first of `files` whose test entry this run left to CI (`apply/1`); nil when it runs them all."
   @spec refusal(RepoManifest.Toolchain.t(), [String.t()]) :: String.t() | nil
   def refusal(toolchain, files) do
-    left = :persistent_term.get(__MODULE__, [])
+    left = left_to_ci(refresh())
 
     Enum.find_value(files, fn file ->
       with %{} = entry <- TestRunner.entry_of(toolchain, file),
@@ -149,42 +268,51 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   @doc """
   What the agent is told at the run's start, after its prompt: nothing when no package installed
-  Playwright; else that only headless Chromium is provided, whether the browser serves the run, and
+  Playwright; else that only headless Chromium is provided, whether a browser serves the run, and
   which packages' Playwright tests are left to CI.
   """
   @spec words(t()) :: String.t()
   def words(%{by_package: by_package}) when by_package == %{}, do: ""
 
   def words(check) do
-    adapter = check.adapter_version || "unknown"
+    provided =
+      "Only headless Chromium (Playwright's headless shell) is provided here: " <>
+        "a headed run, or another browser or channel (chrome, msedge, firefox, webkit), finds no browser."
 
-    lines =
-      [
-        "## Playwright in this run",
-        "",
-        "Only headless Chromium (Playwright's headless shell, the web QA adapter's, for Playwright #{adapter}) is provided here, and no browser is downloaded: " <>
-          "a headed run, or another browser or channel (chrome, msedge, firefox, webkit), finds no browser."
-      ] ++ verdict_lines(check)
-
-    "\n\n" <> Enum.join(lines, "\n")
+    "\n\n" <> Enum.join(["## Playwright in this run", "", provided, "", served_words(check) | unserved_lines(check)], "\n")
   end
 
-  defp verdict_lines(%{available: {:error, why}}),
-    do: ["", "That browser is unavailable here (#{why}), so this run's Playwright tests are left to CI: the test steps skip them, and {{tool:run_tests}} refuses them."]
+  # With downloads, the browser follows the version the repository installs, also when it changes.
+  defp served_words(%{env: %{"PLAYWRIGHT_SKIP_BROWSER_GC" => _downloads}} = check) do
+    served? = &(&1 in [:matching, :downloaded])
+    served = for {dir, verdict} <- check.by_package, served?.(verdict), uniq: true, do: check.versions[dir]
 
-  defp verdict_lines(check) do
-    differing =
-      for {dir, {:differing, version}} <- Enum.sort(check.by_package),
-          do: "- #{package_words(dir)} installs Playwright #{version}, and the browser here is for Playwright #{check.adapter_version}: its Playwright tests are left to CI."
-
-    set =
-      if env(check) == %{},
-        do: "No package installs Playwright #{check.adapter_version}, so #{@variable} is not set and every Playwright test is left to CI.",
-        else: "#{@variable} points at that browser in every command of this run, so run the repository's Playwright tests with {{tool:run_tests}}."
-
-    skipped = if differing == [], do: [], else: ["", "The test steps skip those packages' Playwright tests, and {{tool:run_tests}} refuses them:" | differing]
-    ["", set | skipped]
+    if served == [],
+      do: "No Chromium could be provided for the Playwright this repository installs, so its Playwright tests are left to CI.",
+      else:
+        "It is here for the Playwright this repository installs (#{served |> Enum.sort() |> Enum.join(", ")}): #{@variable} points at it in every command of this run, " <>
+          "so run the repository's Playwright tests with {{tool:run_tests}}. When you change the Playwright version, {{tool:run_tests}} gets that version's browser by itself."
   end
+
+  defp served_words(%{available: {:error, why}}),
+    do: "That browser is unavailable here (#{why}), so this run's Playwright tests are left to CI: the test steps skip them, and {{tool:run_tests}} refuses them."
+
+  defp served_words(check) do
+    if env(check) == %{},
+      do: "It is for Playwright #{check.adapter_version}, which no package installs, so #{@variable} is not set and every Playwright test is left to CI.",
+      else: "It is for Playwright #{check.adapter_version}: #{@variable} points at it in every command of this run, so run the repository's Playwright tests with {{tool:run_tests}}."
+  end
+
+  defp unserved_lines(check) do
+    case for {dir, verdict} <- Enum.sort(check.by_package), why = unserved_why(verdict, check), do: "- #{package_words(dir)} #{why}: its Playwright tests are left to CI." do
+      [] -> []
+      lines -> ["", "The test steps skip those packages' Playwright tests, and {{tool:run_tests}} refuses them:" | lines]
+    end
+  end
+
+  defp unserved_why({:not_downloaded, version, why}, _check), do: "installs Playwright #{version}, whose Chromium could not be downloaded (#{why})"
+  defp unserved_why({:differing, version}, %{available: :ok} = check), do: "installs Playwright #{version}, and the browser here is for Playwright #{check.adapter_version}"
+  defp unserved_why(_served, _check), do: nil
 
   defp package_words("."), do: "The repository's root package"
   defp package_words(dir), do: "The package in #{dir}"
@@ -296,16 +424,22 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   defp symlink?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
 
-  # Each Playwright package's verdict, by its folder; one with nothing installed has none.
-  defp by_package(packages, workspace, adapter_version) do
+  # Each Playwright package's installed `playwright-core`, its version and folder, by the package's folder;
+  # one with nothing installed has none.
+  defp cores(packages, workspace) do
     for %{playwright?: true} = package <- packages,
-        version = installed_version(Path.join(workspace, package.dir), package.declared),
-        version != nil,
+        {version, core} <- List.wrap(installed_core(Path.join(workspace, package.dir), package.declared)),
         into: %{},
-        do: {package.dir, if(version == adapter_version, do: :matching, else: {:differing, version})}
+        do: {package.dir, {version, core}}
   end
 
-  defp installed_version(dir, declared), do: Enum.find_value(declared, &(&1 |> core_of(dir) |> version_at()))
+  defp installed_core(dir, declared) do
+    Enum.find_value(declared, fn name ->
+      core = core_of(name, dir)
+      version = version_at(core)
+      version && {version, core}
+    end)
+  end
 
   defp core_of("playwright-core", dir), do: resolve(dir, "playwright-core")
 
@@ -379,6 +513,11 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   # A package with no verdict runs its entries; with the browser unavailable every other's are CI's.
   defp left_why(_check, nil, _dir, _entry), do: nil
+
+  defp left_why(_check, :downloaded, _dir, _entry), do: nil
+
+  defp left_why(_check, {:not_downloaded, version, why}, dir, entry),
+    do: "#{package_subject(dir)} installs Playwright #{version}, whose Chromium could not be downloaded (#{why}), so the Playwright tests of #{entry_words(entry)} are left to CI."
 
   defp left_why(%{available: {:error, why}}, _verdict, _dir, entry),
     do: "the web QA adapter's headless Chromium is unavailable here (#{why}), so the Playwright tests of #{entry_words(entry)} are left to CI."

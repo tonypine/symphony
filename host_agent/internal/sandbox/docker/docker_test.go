@@ -54,8 +54,10 @@ case "$1 $2" in
   [ -f "$state/no-runners-mount-$last" ] && mounts='{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runtimes-mount-$last" ] && mounts='{"Destination":"/opt/symphony/runners"}'
   image="ghcr.io/tonypine/symphony-run:abc"
+  env='"SYMPHONY_PACKAGE_CACHE=http://127.0.0.1:3128/packages"'
+  [ -f "$state/no-package-cache-$last" ] && env='"TMPDIR=/tmp"'
   [ -f "$state/image-of-$last" ] && image=$(cat "$state/image-of-$last")
-  printf '[{"Config":{"Image":"%s"},"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$image" "$status" "$health" "$mounts" "$last"
+  printf '[{"Config":{"Image":"%s","Env":[%s]},"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$image" "$env" "$status" "$health" "$mounts" "$last"
   exit 0 ;;
 "image inspect")
   [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
@@ -92,7 +94,7 @@ start)
 rm)
   case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
-    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/control-src-$argument"
+    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/no-package-cache-$argument" "$state/control-src-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
@@ -266,7 +268,6 @@ func setup(t *testing.T) fixture {
 	t.Cleanup(func() { proxy.Close() })
 	driver := New(proxy)
 	driver.ControlRoot = control
-	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
 	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
 	driver.RunnerRoot = filepath.Join(t.TempDir(), "runners")
 	driver.RuntimeRoot = filepath.Join(t.TempDir(), "runtimes")
@@ -319,7 +320,6 @@ const specJSON = `{
   "egress": ["cdn.example.com"],
   "credentials": ["CLAUDE_CODE_OAUTH_TOKEN"],
   "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1",
-  "caches": [{"path": "pnpm-lock.yaml", "sha256": "abc123"}],
   "app_service_images": ["postgres:16", "redis:latest"],
   "manifest": {"version": 5, "toolchain": {"runtimes": {"node": "24"}, "secrets": ["DATABASE_URL"], "network": ["registry.example.com"]}}
 }`
@@ -363,12 +363,12 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--network symphony-sbx-formbricks-SY-1-net ",
 		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ",
 		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",
-		"--mount type=bind,src=" + filepath.Join(f.driver.CacheRoot, "abc123") + ",dst=/cache/abc123 ",
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"--mount type=bind,src=/usr/local/bin/symphony-agent,dst=/usr/local/bin/symphony-build,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
 		"-e NO_PROXY=localhost,127.0.0.1,::1 -e no_proxy=localhost,127.0.0.1,::1 ",
+		"-e SYMPHONY_PACKAGE_CACHE=http://127.0.0.1:",
 		"-e TMPDIR=/tmp ",
 		"--pull never ",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
@@ -511,6 +511,52 @@ func TestCreateMakesAgainASandboxMadeBeforeTheRunnerCacheWasMounted(t *testing.T
 	}
 }
 
+// An older agent's sandbox has no package cache, and may mount a per-lockfile folder that is gone: it is made again.
+func TestCreateMakesAgainASandboxMadeBeforeThePackageCache(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	_ = os.WriteFile(filepath.Join(f.state, "no-package-cache-symphony-sbx-formbricks-SY-1"), nil, 0o644)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates, volumesRemoved := f.linesStarting(t, "create "), f.linesStarting(t, "volume rm "); len(creates) != 2 || len(volumesRemoved) != 0 {
+		t.Fatalf("creates %v, volumes removed %v", creates, volumesRemoved)
+	}
+}
+
+func TestTheLockfileCachesOfAnOlderAgentAreRemovedAndNothingElse(t *testing.T) {
+	hash := strings.Repeat("0a", 32)
+	root := filepath.Join(t.TempDir(), "symphony")
+	if err := RemoveLockfileCaches(root); err != nil {
+		t.Fatalf("with none: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, hash, "left"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "adapters"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveLockfileCaches(root); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(root); err != nil || len(left) != 1 || left[0].Name() != "adapters" {
+		t.Fatalf("left %v, %v", left, err)
+	}
+	if err := os.Remove(filepath.Join(root, "adapters")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveLockfileCaches(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("the empty folder stays: %v", err)
+	}
+}
+
 func TestCreateMakesAgainASandboxMadeFromAnotherImageAndKeepsItsWorkspace(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
@@ -573,7 +619,7 @@ func TestCreateStartsAStoppedSandboxAgain(t *testing.T) {
 // restarted is a driver as the agent has one once it started again: f.driver's roots, nothing else.
 func (f fixture) restarted() *Driver {
 	driver := New(f.proxy)
-	driver.ControlRoot, driver.CacheRoot, driver.AdapterRoot = f.driver.ControlRoot, f.driver.CacheRoot, f.driver.AdapterRoot
+	driver.ControlRoot, driver.AdapterRoot = f.driver.ControlRoot, f.driver.AdapterRoot
 	driver.RunnerRoot, driver.RuntimeRoot, driver.StateRoot = f.driver.RunnerRoot, f.driver.RuntimeRoot, f.driver.StateRoot
 	driver.ProxyPort, driver.Firewall = f.driver.ProxyPort, f.driver.Firewall
 	return driver

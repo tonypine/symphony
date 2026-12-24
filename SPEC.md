@@ -684,7 +684,9 @@ carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass 
 the change, `rework` at any turn), and at any turn `ticket`, a linked ticket
 Symphony filed through the self-heal lane's filer for a problem that is not this ticket's to solve, which
 holds the ticket when it `blocks` it, filed as its sub-ticket so it runs through its slot (at most `conductor.max_filed_tickets`, 2, per ticket, never from a
-ticket the Conductor filed; `docs/configuration.md#conductor`); a
+ticket the Conductor filed; `docs/configuration.md#conductor`); at any turn, Grooming included, it
+may make its ticket wait for other open tickets, each a stored dependency, and a ticket that rests on
+what they deliver MUST start by itself once they are done, with nobody asked; a
 question the Conductor asks goes through the decision path, pauses the ticket and holds the run it
 came before, and each of its options names the action a pick makes from a closed list (`continue`,
 `rerun`, `rework` with a finding, `back_to_review`, which moves a ticket in Rework to Code Review
@@ -3408,6 +3410,18 @@ not require recognizing or validating extension fields unless that extension is 
   host kinds. The allow list includes the repo's
   `execution.permissions.network.allowed_domains`, less its `denied_domains`, which the run spec
   carries as `egress`.
+- `repositories[].browser_downloads`: `on` (default) or `off`, whether a coding run on a web product
+  may download the browsers of the Playwright versions its repository installs. With `on`, `egress`
+  includes `cdn.playwright.dev`. The runner gets each version's headless Chromium after the
+  repository's installs, and again before its tests run when the version changed. Tests whose browser
+  could not be had are left to CI, with a note that says why.
+- A host keeps the packages its sandboxes install from the public npm and Hex registries, and the
+  browsers they download from Playwright's, and serves them at its egress proxy. A sandbox MUST NOT
+  be able to write to it, and gets only the packages of a registry its allow list has. No credential
+  or cookie of a sandbox MUST reach it or a registry through it. A stored file MUST be checked
+  against its SHA-256 before it is served. Only the manifest's `install` commands and the
+  browser downloads above use it. A cache that is empty, damaged or missing MUST NOT make an install
+  fail, and an install through it MUST leave the lockfiles as an install without it would.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`
@@ -5568,8 +5582,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   A sandbox user has no git identity: the runner writes it into the clone's config once it checks
   out the run's branch, so the agent's, the machine steps' and the runner's own commits all use it.
 - The runner reaches Symphony (its Run API, its git endpoint) only through its sandbox's egress
-  proxy, which tunnels HTTPS (`CONNECT`) and nothing else, to the run's allow list, or to any
-  public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be
+  proxy, which tunnels HTTPS (`CONNECT`) and nothing else but the host's package cache, to the run's
+  allow list, or to any public host besides when the repository's `internet_access` is `open`, so the address the spec names MUST be
   `https://`. While Symphony's configured address for hosts is not, a run that would go to a host
   is held, not sent ("Symphony not on HTTPS"); the dispatch gate reads that address once per poll,
   never per ticket. A runner started behind a proxy with an address that is not `https://`, or with
@@ -5745,22 +5759,24 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   does, its runner sent `run.stop`. A
   declined `run.start` names the step that failed (`step`), recorded as that step's failure, and the
   run's loss reads "<step> failed: <reason>".
-- A host that stops reporting ends its runs: at each poll, every run on a host silent longer than
-  ten minutes (past placement's three and a host VM's restart and boot) ends `lost`. A host's
-  agent reports whenever it has not for an interval, whatever its pass waits on (the manifest, an
-  apply pulling images with no bound): while an apply runs the host is reported `applying` that
-  manifest, else as its last pass left it, so only a host that cannot report is silent. A run whose
-  reports Symphony has refused for as long (it could not store them, the Run API's `503`, or their
-  apply raised, its `500`; kept in memory since the first refusal with none taken after it) ends `lost` at the same poll, so its
-  ticket is not held by a run that cannot report its end. Silence counts
-  from Symphony's own start at the latest, since a host cannot report while Symphony is down, and
-  from the last time Symphony did not answer at its own public address, asked before a silence ends a
-  run: while the internet is out at Symphony's side every host is silent, and their runs go on. A stop
-  of a run on a host silent past placement's window ends the run `stopped` at once; if the host comes
-  back, its runner's revoked token stops it. A run ended `lost` for its host's silence is also sent
-  `run.stop` on the host's command stream, so a runner that outlived the silence (a network
-  partition) frees its ticket's sandbox before the ticket's next `run.start`, which the stream
-  delivers after it. A stop that cannot be queued is logged and does not hold the poll's check.
+- A host that stops reporting ends none of its runs: its power or its network is out, or Symphony's
+  own is, and what became of a run is known when its host reports again. Until then the run's ticket
+  reads "Waiting for <host>", with when the host last reported, and keeps its slot. A host's agent
+  reports whenever it has not for an interval, whatever its pass waits on (the manifest, an apply
+  pulling images with no bound): while an apply runs the host is reported `applying` that manifest,
+  else as its last pass left it, so only a host that cannot report is silent. A run still alive when
+  its host reports again goes on: its runner kept its reports. A runner started before its machine's
+  last restart is reported at once as `runner_gone` and `host_restarted` (the agent marks each run's
+  start with the machine's boot), and its run ends `lost`, `ended_because: "host_restarted"`: it was
+  cut off, it did not fail. No failed try is counted, no `run_failed` goes out, the run counts towards
+  no dispatch loop and nobody is asked; the ticket's next run starts at once and, on the same host,
+  goes on at the step the restart stopped, in that step's session. On another host it starts from the
+  ticket's pushed or saved work, as any run placed anew. A host that never comes back is a person's to
+  say: a stop of a run on a host silent past placement's window ends the run `stopped` at once; if the
+  host comes back, its runner's revoked token stops it. A run whose reports Symphony has refused for
+  ten minutes (it could not store them, the Run API's `503`, or their apply raised, its `500`; kept in
+  memory since the first refusal with none taken after it) ends `lost` at the poll that finds it, so
+  its ticket is not held by a run that cannot report its end.
 - A host's silence and its host VM are events on the infrastructure stream, so a client showing
   them reads them again: at the poll that first finds a host silent past placement's window,
   `infrastructure.host_silent` (`host_id`, `last_reported_at`), recorded once (the host's

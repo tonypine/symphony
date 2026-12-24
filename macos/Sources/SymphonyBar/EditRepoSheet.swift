@@ -131,6 +131,8 @@ private struct EditSourceForm: View {
             Section {
                 DirectorToggle(InternetAccess.checkboxTitle, isOn: internetAccess)
                     .accessibilityIdentifier("repo-internet-access")
+                DirectorToggle(BrowserDownloads.checkboxTitle, isOn: browserDownloads)
+                    .accessibilityIdentifier("repo-browser-downloads")
             }
             EditSaveErrorSection(message: model.saveError)
         }
@@ -141,6 +143,10 @@ private struct EditSourceForm: View {
 
     private var internetAccess: Binding<Bool> {
         Binding(get: { model.draft.internetAccess == .open }, set: { model.draft.internetAccess = $0 ? .open : .strict })
+    }
+
+    private var browserDownloads: Binding<Bool> {
+        Binding(get: { model.draft.browserDownloads == .on }, set: { model.draft.browserDownloads = $0 ? .on : .off })
     }
 
     /// The folder picked, else the repo's own folder while it is a local one.

@@ -80,13 +80,14 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
 
   @doc """
   Reads the context of a run of `kind` on `ticket` (`repo_key`, `issue_id`) from Symphony's stores.
-  Options: `run_id` (the run's) and `phase` (the ticket's phase now, which an interrupted run must
-  have been in).
+  Options: `run_id` (the run's), `phase` (the ticket's phase now, which an interrupted run must
+  have been in) and `host_id` (the host the run goes to, which one its host's restart cut off must
+  have worked on).
   """
   @spec gather(map(), atom(), keyword()) :: t()
   def gather(%{repo_key: repo_key, issue_id: issue_id}, kind, options) do
     run_id = Keyword.fetch!(options, :run_id)
-    reads = %{repo_key: repo_key, issue_id: issue_id, run_id: run_id, phase: Keyword.get(options, :phase)}
+    reads = %{repo_key: repo_key, issue_id: issue_id, run_id: run_id, phase: Keyword.get(options, :phase), host_id: Keyword.get(options, :host_id)}
     all = LocalSink.step_events(reads)
     newest = newest_mark(all)
     interrupted = interrupted_run(newest, reads)

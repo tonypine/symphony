@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   list for the kind (`SymphonyElixir.StepList`), the sandbox's limits, egress and internet access
   (`internet_access`: `"strict"`, only the egress allow list, or `"open"`, any host, the
   repository's `SymphonyElixir.Config.internet_access/1`), the image and
-  runner tree it runs from, the dependency caches its lockfiles key, the UI adapters it drives apps with, the NAMES of the credentials the runner asks Symphony for, and the
+  runner tree it runs from, the UI adapters it drives apps with, the NAMES of the credentials the runner asks Symphony for, and the
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
   run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`). It names the
   host the run is placed on (`host_id`), whose command stream carries what Symphony sends the run,
@@ -85,7 +85,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             runner_tree: nil,
             claude_code_version: nil,
             credentials: [],
-            caches: [],
             app_service_images: [],
             services: [],
             adapters: [],
@@ -142,7 +141,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           runner_tree: String.t() | nil,
           claude_code_version: String.t() | nil,
           credentials: [String.t()],
-          caches: [%{path: String.t(), sha256: String.t()}],
           app_service_images: [String.t()],
           services: [AppServices.service()],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
@@ -224,8 +222,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this build's run image (`BuildInfo.run_image/0`), base tools only; a run on a macOS host has none
   (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
   `model` and `effort`, and `base_url`, the endpoint Claude Code reaches Anthropic at; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
-  `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
-  `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
+  `credentials` (names), `adapters` (the names of the UI adapters its QA tools
   drive apps with, each carried with its tree and artifact in this build), `browser_adapter` (the name of
   the UI adapter whose headless browser its commands use, carried the same way: the host fetches it at
   the run's start, and it opens no tool), `commit_identity` (default
@@ -274,7 +271,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       runner_tree: runner_tree,
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
-      caches: Keyword.get(opts, :caches, []),
       app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest) ++ services) |> Enum.map(& &1.image) |> Enum.uniq(),
       services: services,
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
@@ -389,18 +385,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
 
   def resume({:pull_request, _pull_request}, _ticket, _steps), do: nil
 
-  # The newest agent session the run that asked the question reported (`agent.event` of kind
-  # `session`, `SymphonyElixir.Runner.Walk`).
-  defp session_of(issue_id, %{run_id: run_id}) when is_binary(run_id) do
-    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["agent.event"], run_id: run_id, limit: :all), do: []
-
-    events
-    |> Enum.filter(&(&1.payload[:kind] == "session"))
-    |> Enum.map(&get_in(&1.payload, [:data, "session_id"]))
-    |> Enum.filter(&is_binary/1)
-    |> List.last()
-  end
-
+  # The session of the run that asked the question.
+  defp session_of(issue_id, %{run_id: run_id}) when is_binary(run_id), do: LocalSink.reported_session(issue_id, run_id)
   defp session_of(_issue_id, _asker), do: nil
 
   # The changed answers a ticket's run takes at its first turn (`Control.corrections/2`); a pull
@@ -448,7 +434,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   defp browser_adapter(name), do: adapter(name)
 
   defp context({:pull_request, _pull_request}, _ticket, _kind, _opts), do: TicketContext.empty()
-  defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))
+  defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: opts[:phase], host_id: opts[:host_id])
 
   @doc """
   The subject of a spec as kept (`encode/1`): `{:ticket, issue_id}` or `{:pull_request, ...}`. A spec

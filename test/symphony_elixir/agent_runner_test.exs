@@ -649,7 +649,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     task = start_run(ctx, [], 5)
     assert_receive {:turn, 1, 1, resumed}, 5_000
     assert resumed =~ "This turn is the `code` step"
-    assert resumed =~ "Symphony restarted (to install an update) while this step's turn was under way"
+    assert resumed =~ "This run was cut off while this step's turn was under way"
     assert_receive {:turn_resumes, 1, "sess-gone"}
 
     assert_receive {:run_step, @issue_id, {:turn_wanted, runner, %{id: "handoff"}}}, 5_000
@@ -687,7 +687,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     task = start_run(ctx, [], 5)
     assert_receive {:turn, 1, 1, prompt}, 5_000
     assert prompt =~ "This turn is the `code` step"
-    assert prompt =~ "Symphony restarted (to install an update) between this run's steps"
+    assert prompt =~ "This run was cut off between its steps"
     assert prompt =~ "The `types` step (Types and slow checks) failed"
     assert_receive {:turn_resumes, 1, nil}
 
@@ -714,7 +714,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
         assert_receive {:session_started, 2}
         assert_receive {:turn, 2, 2, fresh}
         assert fresh =~ "This turn is the `code` step"
-        assert fresh =~ "Symphony restarted"
+        assert fresh =~ "This run was cut off"
         assert_receive {:turn_resumes, 2, nil}
 
         assert_receive {:run_step, @issue_id, {:turn_wanted, runner, %{id: "handoff"}}}, 5_000

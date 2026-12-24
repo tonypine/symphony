@@ -102,6 +102,8 @@ type Runs struct {
 	Changed func()
 	// Now is the clock of the setup steps' times; nil is the system's.
 	Now func() time.Time
+	// BootID names the host's current boot, which a run's start is marked with; nil is the system's (machine.BootID).
+	BootID func() string
 	// AdapterFetchBound is how long the fetch of a run's browser adapter may take (fetchBrowserAdapter);
 	// zero is five minutes.
 	AdapterFetchBound time.Duration
@@ -941,7 +943,8 @@ func (r *Runs) markNotGoing(key string) {
 // out (starting), then each sandbox's latest run that was started, and whether its runner is gone:
 // the driver saw it end (sandbox.RunnerEnds: reported at once, with how it ended), or the sandbox's
 // health is not running, past the start's grace (RunnerStartGrace) or once this agent stopped the run. A health the
-// driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
+// driver cannot read says nothing: the runner is not gone. A runner started before the host's last restart is gone with
+// that boot, at once, and the run says so (HostRestarted). It reads Dir without waiting for a
 // command being carried out, as SandboxKeys does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 	reported, _ := r.ReportedWithPlaces(ctx, now)
@@ -981,6 +984,12 @@ func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifes
 		}
 		box := sandbox.Sandbox{Key: key.Name()}
 		run := manifest.Run{RunID: runID, SetupSteps: r.setupSteps(runID)}
+		if r.hostRestartedSince(runID) {
+			run.RunnerGone, run.HostRestarted = true, true
+			gone[box.Key] = runID
+			reported = append(reported, run)
+			continue
+		}
 		// A runner the agent saw end is gone now, whatever the grace, and says how it ended.
 		if ends, ok := r.Sandboxes.(sandbox.RunnerEnds); ok {
 			if end, ended := ends.RunnerEnd(box); ended {
@@ -1139,9 +1148,24 @@ func (r *Runs) startingRuns() []string {
 	return runIDs
 }
 
-// markStarted records that the run's runner was started: the run is never started twice.
+// markStarted records that the run's runner was started, and in which boot of the host: the run is never started twice.
 func (r *Runs) markStarted(runID string) error {
-	return os.WriteFile(filepath.Join(r.Dir, "started", runID), nil, 0o600)
+	return os.WriteFile(filepath.Join(r.Dir, "started", runID), []byte(r.bootID()), 0o600)
+}
+
+// hostRestartedSince says the host restarted since the run's runner was started. A mark without its boot (an agent from
+// before it was kept, a system that does not name one) says nothing.
+func (r *Runs) hostRestartedSince(runID string) bool {
+	startedIn, err := os.ReadFile(filepath.Join(r.Dir, "started", runID))
+	now := r.bootID()
+	return err == nil && len(startedIn) > 0 && now != "" && string(startedIn) != now
+}
+
+func (r *Runs) bootID() string {
+	if r.BootID != nil {
+		return r.BootID()
+	}
+	return machine.BootID()
 }
 
 func (r *Runs) started(runID string) bool {

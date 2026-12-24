@@ -588,8 +588,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp forget_pass(state), do: state.services.delete_pass(state.context)
 
-  # A pass whose last run Symphony's restart stopped (`PassServices.restart_interrupted?/2`), on the same
-  # commit and list, goes on at the step after the last one that ended, with the results of the
+  # A pass whose last run a restart stopped, Symphony's or its host's (`PassServices.restart_interrupted?/2`),
+  # on the same commit and list, goes on at the step after the last one that ended, with the results of the
   # steps already done; the step the restart stopped mid-step runs again, and no step that ended does.
   # The app the earlier run launched is gone with its QA session, so the build and launch steps run
   # again first when the next step drives the app. Its evidence folder is the ticket's, so its files are
@@ -599,7 +599,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
          true <- pass.sha == Map.get(state.job, :sha) and pass.listed == Enum.map(state.listed, & &1.id),
          true <- state.services.restart_interrupted?(state.context, pass.run_id),
          %Step{} = next <- Enum.find(pass.steps, &(&1.id == pass.next)) do
-      Logger.info("QA pass of #{state.job.issue.identifier} goes on at step #{next.id} after Symphony's restart")
+      Logger.info("QA pass of #{state.job.issue.identifier} goes on at step #{next.id} after a restart")
       state = restored(state, pass)
       state = if pass.launched and (pass.recheck != nil or MapSet.member?(state.app_steps, next.id) or runs?(next, @gallery)), do: relaunch(state), else: state
       {state, if(pass.recheck, do: {:recheck, pass.recheck, next}, else: next)}

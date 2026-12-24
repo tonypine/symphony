@@ -177,7 +177,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			},
 		},
 		ServicesAgeMS: &age,
-		Runs:          []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}},
+		Runs:          []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}, {RunID: "run-cut-off", RunnerGone: true, HostRestarted: true}},
 		UnclosedPasses: []UnclosedPass{
 			{PassID: "run-gone", State: PassStillRunning, HoldsDesktop: true, Programs: []string{"/Users/symphony-sbx-sy-1/QA.app/QA"}, Detail: "QA (pid 7, /Users/symphony-sbx-sy-1/QA.app/QA) still running 5s after SIGKILL"},
 			{PassID: "run-unchecked.qa-base", State: PassNotChecked, Detail: "the Android device did not say whether the app is gone"},

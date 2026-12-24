@@ -245,9 +245,6 @@ type Spec struct {
 	InternetAccess string   `json:"internet_access"`
 	Credentials    []string `json:"credentials"`
 	APIURL         string   `json:"api_url"`
-	// Caches are the repository's lockfiles at the run's commit, each with its SHA-256: each hash
-	// is a cache folder on the host, shared by the sandboxes of the same lockfile.
-	Caches []Cache `json:"caches"`
 	// AppServiceImages are the images of the app services the run may start (its manifest's
 	// products' app.services, as Symphony names them): the agent pulls and runs no other, whatever
 	// the sandbox asks for. A spec without them starts none.
@@ -267,13 +264,6 @@ type Adapter struct {
 	Name     string `json:"name"`
 	Tree     string `json:"tree"`
 	Artifact string `json:"artifact"`
-}
-
-// Cache is one lockfile of the run's repository: its path from the root and the SHA-256 of its
-// content at the run's commit.
-type Cache struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
 }
 
 // Subject is what a run works for: a ticket ("ticket") or a pull request with no ticket
@@ -322,11 +312,6 @@ func ParseSpec(data []byte) (Spec, error) {
 	}
 	if spec.Limits.CPUs <= 0 || spec.Limits.MemoryMB <= 0 {
 		return Spec{}, errors.New("the run spec has no limits")
-	}
-	for _, cache := range spec.Caches {
-		if err := CheckName(cache.SHA256); err != nil {
-			return Spec{}, fmt.Errorf("the run spec's cache: %w", err)
-		}
 	}
 	if adapter := spec.BrowserAdapter; adapter != nil {
 		if err := CheckName(adapter.Name); err != nil {

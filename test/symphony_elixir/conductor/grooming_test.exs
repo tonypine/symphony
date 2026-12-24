@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketPlan, Workspace}
   alias SymphonyElixir.Conductor.{Facts, Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.TicketIssuer
   alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketState
@@ -310,6 +311,66 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert %{phase: "In Progress"} = RunStore.get_ticket_state(ctx.issue_id)
       assert [%{actor: %{kind: :agent, run_kind: "conductor"}, payload: payload}] = events(ctx.issue_id, "ticket.moved")
       assert %{from: "Todo", to: "In Progress", note: "The plan is written; the first run starts."} = payload
+    end
+
+    test "a ticket that needs what open tickets deliver waits for them, asks nobody and is planned once they are done", ctx do
+      ticket! = fn name, phase ->
+        n = System.unique_integer([:positive])
+        :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-#{name}-#{n}", issue_identifier: "#{name}-#{n}", title: name, phase: phase})
+        %{issue_id: "issue-#{name}-#{n}", identifier: "#{name}-#{n}"}
+      end
+
+      articles = ticket!.("ARTICLES", "Todo")
+      admin = ticket!.("ADMIN", "QA")
+      parked = ticket!.("PARKED", "Backlog")
+      done = ticket!.("DONE", "Done")
+      names = [articles.identifier, parked.identifier, "NONE-1", admin.identifier]
+      wait = %{"wait_for" => %{"tickets" => names, "reason" => "It writes drafts into their tables."}, "plan" => nil, "update" => "I wait for the articles."}
+
+      # The turn runs in a task of its own.
+      test = self()
+
+      turn = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked_with, prompt})
+        {:ok, [answer(wait)], 9}
+      end
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again
+      assert_received {:asked_with, prompt}
+      [_text, open] = String.split(prompt, "\"open_tickets\"", parts: 2)
+      assert open =~ articles.identifier and open =~ admin.identifier
+      for hidden <- [parked, done, %{identifier: ctx.issue.identifier}], do: refute(open |> String.split("]") |> hd() =~ hidden.identifier)
+
+      assert DependsOn.open_identifiers(ctx.issue_id) == [articles.identifier, admin.identifier]
+      assert Questions.open({:ticket, "default", ctx.issue_id}) == []
+      assert events(ctx.issue_id, "plan.drafted") == []
+      assert [%{payload: %{text: "I wait for the articles."}}] = events(ctx.issue_id, "conductor.update")
+      notes = status_notes(ctx.issue_id)
+      assert "This ticket waits for #{articles.identifier}, #{admin.identifier}: It writes drafts into their tables." in notes
+      assert Enum.any?(notes, &(&1 =~ "the wait for #{parked.identifier} was not set: it is in Backlog"))
+      assert Enum.any?(notes, &(&1 =~ "the wait for NONE-1 was not set: Symphony holds no such ticket"))
+
+      # A message meanwhile plans nothing; once both are done, Grooming is due and plans.
+      assert Conductor.groom_now(ctx.issue, "default", turn: fn _plan, _issue, _run_id, _prompt -> flunk("planned too early") end, settings: @on) == :ok
+
+      for %{issue_id: id, identifier: identifier} <- [articles, admin] do
+        :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: id, issue_identifier: identifier, phase: "Done"})
+      end
+
+      assert DependsOn.open_for(ctx.issue_id) == []
+      assert groom_through(ctx, planned()) == :ok
+    end
+
+    test "a wait nothing can be made of is a step that failed, and one beside a question is the person's", ctx do
+      own = %{"wait_for" => %{"tickets" => [ctx.issue.identifier], "reason" => "It needs itself."}, "update" => "I wait."}
+      capture_log(fn -> assert groom(ctx, {:ok, [answer(own)], 9}) == :again end)
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "it is this ticket"))
+      assert Grooming.tries(Facts.events(ctx.issue_id)) == 1
+
+      fresh = fresh!(ctx)
+      asked = %{"wait_for" => %{"tickets" => [ctx.issue.identifier], "reason" => "It needs it."}, "ask_person" => question("continue")}
+      assert groom(fresh, {:ok, [answer(asked)], 9}) == :held
+      assert DependsOn.open_for(fresh.issue_id) == []
     end
 
     test "a plan with an empty list of layers is recorded with its checks", ctx do

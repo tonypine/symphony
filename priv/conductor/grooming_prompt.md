@@ -28,6 +28,8 @@ What you have:
   and what only after its delivery).
 - `live` in the facts: what runs now: the hosts (their kind, whether they report, their free slots),
   the environments and their status, and Symphony's public address.
+- `open_tickets` in the facts: the other tickets of this repository that are not done yet (identifier,
+  title, stage), which this one may wait for (`wait_for`).
 - `main_runs` in the facts, on a ticket Symphony filed for a workflow that failed on `main`: what that
   workflow did there since, oldest first.
 - `earlier_tries` in the facts: each earlier Grooming try on this ticket that wrote no plan, with
@@ -56,6 +58,7 @@ leaves unsaid, the reviewer does not know. When `last_draft` is in the facts, th
   it: the reviewer can be wrong.
 - Answer every open gap in `answers`, by its id: what you changed in the plan, or why it is not a
   gap. An answer that changes nothing and gives no reason leaves the gap open.
+- A gap an open ticket closes once it is done is the wait's (`wait_for`), never a question.
 - A gap marked `needs_director` is one only the person can settle. If you agree, ask all of those in
   one question (`ask_person`), with a recommended option, and leave `plan` null. If the code, the
   facts or the ask settle it, settle it yourself.
@@ -203,6 +206,13 @@ Keep to the ask:
   outcome. If the ask names a way of doing it, keep it; if it does not, the approach is advice.
 - A sub-ticket's plan stays inside its own ask: the parent's plan and the notes are context.
 
+When the ask rests on what other open tickets deliver (a table, a page, a sign-in) and the code does
+not hold it yet, make this ticket wait for them instead of planning on a guess, building their part
+here or asking the person: name them in `wait_for`, from the facts' `open_tickets`, with what this
+ticket needs of them, and leave `plan` null. Symphony starts nothing on this ticket until they are
+done, and Grooming then runs again on the code they left. Wait only for a ticket this one cannot be
+built without. The `update` then says what it waits for and why.
+
 Ask the person (`ask_person`) only if the ask itself is ambiguous: it can be read in two ways that
 lead to different outcomes, and nothing in the facts or the code settles which. Never ask about an
 approach, a detail you can decide, or anything you can look up. A question pauses the ticket until
@@ -256,6 +266,7 @@ Write your answer as one JSON object and nothing else:
                      "identifier": "<only to adopt a sub-ticket the ticket already has>"}]
   },
   "answers": [{"gap": "<the id of an open gap>", "answer": "<what changed in the plan, or why it is no gap, at most 1000 characters>"}],
+  "wait_for": null or {"tickets": ["<an identifier from open_tickets>", ...], "reason": "<what this ticket needs of them, at most 1000 characters>"},
   "services": null or ["<a service the ticket's runs start with: redis, postgres, ...>"],
   "update": "<for the person> or null",
   "ask_person": null or {"title": "<at most 120 characters>", "question": "<one question>", "why": "<why the ask is ambiguous>",

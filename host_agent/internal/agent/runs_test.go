@@ -963,6 +963,45 @@ func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTh
 	}
 }
 
+func TestARunStartedBeforeTheHostRestartedIsGoneAtOnceAndSaysTheHostRestarted(t *testing.T) {
+	dir := t.TempDir()
+	runs, driver, _, _ := newRuns(t, dir)
+	boot := "boot-1"
+	runs.BootID = func() string { return boot }
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	// The same boot, whatever agent reads it: the runner goes on.
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("same boot: %+v", got)
+	}
+
+	// The power was cut: the agent of the next boot finds the sandbox stopped, and what its driver reads of how the
+	// runner ended is that boot's, not the runner's.
+	boot = "boot-2"
+	driver.state = sandbox.StateIdle
+	runs.Sandboxes = &endedDriver{sandboxes: driver, ends: map[string]sandbox.RunnerEnd{"formbricks-SY-1": {Status: "exit status 255"}}}
+	got, places := runs.ReportedWithPlaces(ctx, time.Now())
+	if want := []manifest.Run{{RunID: "run-1", RunnerGone: true, HostRestarted: true}}; !sameRuns(got, want) || places != 0 {
+		t.Fatalf("restarted: %+v, %d places", got, places)
+	}
+
+	// A mark that names no boot (an agent from before it did), and a system that names none, say nothing of a restart.
+	runs.Sandboxes = driver
+	boot = ""
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("no boot named: %+v", got)
+	}
+	boot = "boot-2"
+	if err := os.WriteFile(filepath.Join(dir, "started", "run-1"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("no boot in the mark: %+v", got)
+	}
+}
+
 // endedDriver is a driver that saw its sandboxes' runners end (sandbox.RunnerEnds).
 type endedDriver struct {
 	*sandboxes

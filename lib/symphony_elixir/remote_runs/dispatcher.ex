@@ -23,9 +23,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`: a QA run of an Android product goes where
   an emulator runs), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
   before it mints the run's token (the Run API reads the spec to know the run), records
-  `run.dispatched` with the host, and sends `run.start` with the spec, the token, the dependency
-  caches and the runner the host fetches from Symphony (`runner`: this build's runner tree, the
-  platform the host reported, `capacity.platform`, and the SHA-256 of that platform's tarball,
+  `run.dispatched` with the host, and sends `run.start` with the spec, the token, the runner the host
+  fetches from Symphony (`runner`: this build's runner tree, the platform the host reported,
+  `capacity.platform`, and the SHA-256 of that platform's tarball,
   `SymphonyElixir.Infrastructure.RunnerTarball`) and the Claude Code the host fetches from
   Anthropic (`claude_code`: the pinned version, the platform and its binary's SHA-256) down the
   host's command stream. When the event or the command fails, the spec and the
@@ -83,12 +83,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, AgentUrl, CommandStream}
   alias SymphonyElixir.Infrastructure.{RunnerBuild, RunnerTarball, VmLimits}
-  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, Places, QaProducts}
+  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Placement, Places, QaProducts}
   alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SandboxRemoval, SavedWork}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.Runner.Mcp, as: RunnerMcp
+  alias SymphonyElixir.Runner.PlaywrightBrowser
   alias SymphonyElixir.ToolNames
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
@@ -200,14 +201,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          :ok <- keep_qa_head(base.clone, opts[:qa], opts[:branch]),
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
       api_url = "#{Address.run_api_base(place.host_id, symphony_url)}/run-api/#{run_id}"
-      caches = Lockfiles.caches(place.clone, place.tree_commit, place.manifest)
       run_opts = [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts
-      spec = ticket |> spec(kind, place, caches, run_opts) |> with_saved_work(ticket, kind, place)
+      spec = ticket |> spec(kind, place, run_opts) |> with_saved_work(ticket, kind, place)
       encoded = RunSpec.encode(spec)
       # A run before it on the branch may have left parts of a push: this one starts without them.
       :ok = GitEndpoint.drop_parts(place.clone, spec.repo.branch)
 
-      start_fields = %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code}
+      start_fields = %{spec: encoded, runner: place.runner, claude_code: place.claude_code}
 
       with :ok <- RunStore.put_run_spec(run_id, encoded),
            {:ok, ^run_id} <- send_start(ticket, kind, place, run_id, Map.merge(start_fields, limits_field(place.vm_limits))) do
@@ -255,7 +255,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       ]
 
       encoded = ticket |> RunSpec.build_save_work(host_id, spec_opts) |> RunSpec.encode()
-      start = Map.merge(%{type: "run.start", run_id: run_id, spec: encoded, caches: [], runner: runner, claude_code: claude_code}, limits_field(vm_limits))
+      start = Map.merge(%{type: "run.start", run_id: run_id, spec: encoded, runner: runner, claude_code: claude_code}, limits_field(vm_limits))
 
       with :ok <- RunStore.put_run_spec(run_id, encoded),
            {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "work.save_asked", %{run_id: run_id, host_id: host_id}, run_id: run_id),
@@ -709,7 +709,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # before), with the base commit merged in when a ticket's branch is behind it and git merges it
   # cleanly (the tree `git merge-tree` writes, which the runner's merge makes again); else a new
   # branch at the base commit. A branch whose merge conflicts is left as it is, and the agent is told
-  # to merge it. The tree's lockfiles key its caches.
+  # to merge it.
   #
   # The manifest is the base's in what the run is held to (its checks, its secrets), as of the base
   # commit the tree holds (their merge base), so its commands name files the tree has; a tree that
@@ -1138,7 +1138,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # The run is given the manifest of its host's platform (`RepoManifest.for_platform/2`): the host
   # installs the spec's runtimes and the runner runs its commands, whatever other platforms need.
-  defp spec(ticket, kind, place, caches, opts) do
+  defp spec(ticket, kind, place, opts) do
     adapters = adapters(kind, place.manifest, place.host_kind)
 
     ticket
@@ -1160,10 +1160,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
-      egress: egress(ticket, opts),
+      egress: egress(ticket, opts) ++ browser_download_sites(kind, place.manifest, ticket.repo_key),
       internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
       credentials: Keyword.get(opts, :credentials, []),
-      caches: caches,
       adapters: adapters,
       browser_adapter: browser_adapter(kind, place.manifest),
       qa: opts[:qa],
@@ -1247,6 +1246,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp browser_adapter(_kind, _manifest), do: nil
+
+  # A run on a web product also downloads the browsers its repository's own Playwright versions need, unless
+  # the repository turned that off (`SymphonyElixir.Config.browser_downloads?/1`).
+  defp browser_download_sites(kind, manifest, repo_key) do
+    downloads? = browser_adapter(kind, manifest) != nil and Config.browser_downloads?(repo_key)
+    if downloads?, do: [PlaywrightBrowser.download_site()], else: []
+  end
 
   defp host_of(run_id) do
     case RunStore.get_run_spec(run_id) do

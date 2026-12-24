@@ -35,7 +35,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
       image: "ghcr.io/symphony/sandbox:abc",
       runner_tree: "tree-123",
       credentials: ["claude_token"],
-      caches: [%{path: "mix.lock", sha256: String.duplicate("c", 64)}],
       host_id: "host-1",
       api_url: "https://symphony.test/run-api/run-1",
       phase: "In Progress",
@@ -72,7 +71,6 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert decoded["protocol"] == 1
     assert decoded["credentials"] == ["claude_token"]
-    assert decoded["caches"] == [%{"path" => "mix.lock", "sha256" => String.duplicate("c", 64)}]
     assert decoded["ticket"] == %{"repo_key" => "symphony", "issue_id" => "issue-1", "identifier" => "SY-9"}
     assert decoded["subject"] == %{"type" => "ticket", "issue_id" => "issue-1"}
     assert decoded["repo"]["branch"] == "auto/SY-9"
@@ -120,6 +118,20 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert RunSpec.build(ticket, :implementation, declaring, Keyword.put(options(), :subject, pull_request)).services == []
   end
 
+  test "a run sent to the host whose restart cut off the ticket's last run carries that run to go on from", %{manifest: manifest} do
+    ticket = %{@ticket | issue_id: "issue-cut-off-#{System.unique_integer([:positive])}"}
+    record = fn type, payload -> {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, type, payload, run_id: "run-cut") end
+    run = %{run_id: "run-cut", issue_identifier: "SY-9", state: "In Progress", status: "failure"}
+    :ok = RunStore.put_run(Map.merge(run, Map.take(ticket, [:repo_key, :issue_id])))
+    record.("run.dispatched", %{run_id: "run-cut", host_id: "host-1", kind: "implementation"})
+    record.("step.started", %{step_id: "code", title: "Write", mode: "delegated"})
+    record.("run.finished", %{run_id: "run-cut", outcome: "lost", ended_because: "host_restarted"})
+
+    context = fn options -> RunSpec.encode(RunSpec.build(ticket, :implementation, manifest, options)).context end
+    assert %{"interrupted_run" => %{"run_id" => "run-cut"}} = context.(options())
+    assert %{"interrupted_run" => nil} = context.(Keyword.put(options(), :host_id, "host-2"))
+  end
+
   test "a pull request's run names the pull request as its subject and carries no ticket past", %{manifest: manifest} do
     head = String.duplicate("b", 40)
     subject = {:pull_request, %{repository: "acme/symphony", number: 7, head_sha: head}}
@@ -150,10 +162,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   end
 
   test "a spec resumes a session and defaults the optional fields", %{manifest: manifest} do
-    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :caches, :prompt, :plan, :host_id, :api_url, :phase, :agent]))
+    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :prompt, :plan, :host_id, :api_url, :phase, :agent]))
 
     assert spec.session == %{resume_id: "sess-1"}
-    assert spec.egress == [] and spec.credentials == [] and spec.caches == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
+    assert spec.egress == [] and spec.credentials == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
     assert spec.agent == %{harness: nil, model: nil, effort: nil, base_url: nil}
     assert spec.internet_access == "strict"
   end

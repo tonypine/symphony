@@ -83,7 +83,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
   alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
-  alias SymphonyElixir.Runner.PlaywrightBrowser
+  alias SymphonyElixir.Runner.{PackageCache, PlaywrightBrowser}
   alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers, TicketFiles}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
@@ -438,18 +438,31 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   # A coding run on a web product runs the repository's Playwright tests with the web adapter's headless
-  # Chromium, which its host fetched (the spec's `browser_adapter`): once the dependencies are installed,
-  # every later command is pointed at it when a package's Playwright is its version, the agent is told
-  # what it serves, and the test entries it cannot serve are left to CI, each with a note. Option
+  # Chromium, which its host fetched (the spec's `browser_adapter`), or the ones its repository's Playwright
+  # versions need, downloaded: once the dependencies are installed, every later command is pointed at them, the
+  # agent is told what they serve, and the test entries they cannot serve are left to CI, each with a note. Option
   # `playwright_browser`: `PlaywrightBrowser.check/4`'s options, a test's.
   defp playwright_browser(%{spec: %{"browser_adapter" => %{} = adapter}} = context, manifest, options) do
-    check = PlaywrightBrowser.check(adapter, manifest, context.workspace, Keyword.get(options, :playwright_browser, []))
+    opts = Keyword.merge([downloads: browser_downloads(context, manifest)], Keyword.get(options, :playwright_browser, []))
+    check = PlaywrightBrowser.check(adapter, manifest, context.workspace, opts)
     :ok = PlaywrightBrowser.apply(check)
     for note <- PlaywrightBrowser.notes(check), do: RemoteSink.record_event(context, "note", %{text: note}, [])
     %{context | prompt: context.prompt <> PlaywrightBrowser.words(check)} |> Map.put(:playwright_browser, check)
   end
 
   defp playwright_browser(context, _manifest, _options), do: context
+
+  # A run whose egress names Playwright's download site may download the browsers its repository's
+  # Playwright versions need, through its host's package cache.
+  defp browser_downloads(%{spec: spec, workspace: workspace}, %RepoManifest{toolchains: toolchains}) do
+    if PlaywrightBrowser.download_site() in List.wrap(spec["egress"]) do
+      %{
+        folder: Prepare.beside_workspace(workspace, "playwright-browsers"),
+        cache: PackageCache.source_address("playwright"),
+        run: Prepare.command_runner(List.first(toolchains))
+      }
+    end
+  end
 
   defp prepared(:ok, context), do: {:ok, context}
 
@@ -863,11 +876,13 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp walk_machine(steps, step, context) do
     # The test steps run without the Playwright tests the run's browser cannot serve (`PlaywrightBrowser`).
+    browser = context[:playwright_browser] && PlaywrightBrowser.refresh()
+
     machine_context =
       Map.merge(context, %{
         changes: PhaseSteps.changes(context),
         on_step: &machine_notice(context, &1),
-        manifest: PlaywrightBrowser.without_left_to_ci(context.manifest, context[:playwright_browser])
+        manifest: PlaywrightBrowser.without_left_to_ci(context.manifest, browser)
       })
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do

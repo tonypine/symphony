@@ -31,26 +31,26 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   comes. A start declined for good is marked so (`start_refused`): its ticket is held while the host
   refuses runs, not retried (`SymphonyElixir.RemoteRuns.HostRun`).
 
-  A host that stops reporting says nothing of its runs, so its silence is the state that ends them:
-  `after_silence/2`, at each of the orchestrator's polls, ends lost every run on a host silent
-  longer than `@silent_run_seconds` (ten minutes: past `SymphonyElixir.RemoteRuns.Placement`'s
-  three, and past a host VM's restart and boot, so a VM its machine restarts or recreates is
-  recovered, and its runs ended, by `SymphonyElixir.Infrastructure.HostVm` first). Silence is
-  measured from Symphony's own start at the latest: a host could not report while Symphony was
-  down. Nor could it while Symphony did not answer at its own public address, the one its hosts report
-  to (the house's internet was out, the tunnel was down): before a silence ends a run Symphony asks
-  for itself there (`SymphonyElixir.Infrastructure.Address.answers_from_outside/0`), and when it does
-  not answer the run goes on, its runner keeping its reports for when it can deliver them, and
-  silence counts anew from that moment. Each such run is also sent `run.stop`, which its host hears first when it comes back, so a
-  runner that outlived the silence frees its ticket's sandbox before the ticket's next run starts. A stop the host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1`
-  on a host silent past Placement's window) ends its run `stopped` at once, or, while a batch of the
-  run's reports is being applied, as soon as it is through, never holding up its caller (the
-  orchestrator). If the host comes back,
-  the runner's token is revoked: its next report is refused and it stops.
+  A host whose machine restarted under a run (a power cut) says so (`host_restarted`), and the run
+  ends lost as `host_restarted`: it was cut off, it did not fail, and the ticket's next run goes on
+  from where it stopped (`SymphonyElixir.PhaseSteps.restart_point/2`).
+
+  A host that stops reporting says nothing of its runs, so its silence ends none: its power or its
+  network is out, or Symphony's own is, and what became of its runs is known when it reports again.
+  A run still alive then goes on, its runner having kept its reports; one the host's restart ended is
+  lost as above. Until then its ticket waits for the host and says so (`SymphonyElixir.Situation`). A
+  host VM that is silent while its machine reports is recovered by
+  `SymphonyElixir.Infrastructure.HostVm`, and a host that never comes back is a person's to say: a
+  stop its host cannot hear (`stop_unheard/2`, from `SymphonyElixir.RemoteRuns.Dispatcher.stop/1` on a
+  host silent past `SymphonyElixir.RemoteRuns.Placement`'s window) ends its run `stopped` at once, or,
+  while a batch of the run's reports is being applied, as soon as it is through, never holding up its
+  caller (the orchestrator). If the host comes back, the runner's token is revoked: its next report is
+  refused and it stops.
 
   A run whose reports Symphony keeps refusing (it could not store them,
-  `SymphonyElixir.RemoteRuns.RefusedReports`) cannot report its end either: `after_silence/2` ends it
-  lost once they have been refused for as long, so its ticket goes on.
+  `SymphonyElixir.RemoteRuns.RefusedReports`) cannot report its end either: `after_refusals/1`, at each
+  of the orchestrator's polls, ends it lost once they have been refused for `@refused_run_seconds`
+  (ten minutes), so its ticket goes on.
 
   A host whose agent says nothing of its runs (an agent before the report carried them, or a host
   with no sandbox driver) ends none. A loss that could not be recorded is tried again at the host's
@@ -69,19 +69,17 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{Address, CommandStream, VmLimits}
+  alias SymphonyElixir.Infrastructure.{CommandStream, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
   # socket (RunnerStartGrace) is two minutes.
   @start_grace_seconds 120
-  # How long a host may be silent before its runs are lost (see the moduledoc).
-  @silent_run_seconds 600
+  # How long Symphony may refuse a run's reports before the run is lost (see the moduledoc).
+  @refused_run_seconds 600
   # The longest reason a run.finished keeps (its `error`), with room to spare.
   @reason_max 1_900
-  # When Symphony last found it did not answer at its own address: no host could report before it.
-  @unanswered_key {__MODULE__, :unanswered_at}
 
   @typedoc "A run a host reports, as `SymphonyElixir.Infrastructure.report_host/2` reads it."
   @type reported_run :: %{required(String.t()) => String.t() | boolean()}
@@ -159,97 +157,47 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   end
 
   @doc """
-  Ends lost every run on a host silent longer than `@silent_run_seconds` at `now`, and every run
-  whose reports Symphony has refused for as long (see the moduledoc). Options: `since`, the
-  earliest time silence counts from (Symphony's start by default, or the last time it did not answer
-  at its own address when that is later); `answers_from_outside`, what asks it there;
-  `command_stream`, the server
-  each ended run's `run.stop` is queued on (`SymphonyElixir.Infrastructure.CommandStream`).
+  Ends lost every run whose reports Symphony has refused for longer than `@refused_run_seconds` at
+  `now` (see the moduledoc). A refusal of a run that has ended is forgotten.
   """
-  @spec after_silence(DateTime.t(), keyword()) :: :ok
-  def after_silence(%DateTime{} = now, opts \\ []) do
+  @spec after_refusals(DateTime.t()) :: :ok
+  def after_refusals(%DateTime{} = now) do
     case RunStore.list_run_specs() do
       specs when is_list(specs) ->
-        specs = for %{host_id: host_id, run_id: run_id} <- specs, is_binary(run_id), do: {run_id, host_id}
-        since = Enum.max([Keyword.get_lazy(opts, :since, &started_at/0), :persistent_term.get(@unanswered_key, DateTime.from_unix!(0))], DateTime)
-        unheard = unheard_runs(specs, since, now)
-
-        if unheard == [] or hosts_can_reach_symphony?(now, opts),
-          do: end_unheard_runs(unheard, Keyword.get(opts, :command_stream, CommandStream))
-
-        after_refusals(Map.new(specs), now)
+        hosts = for %{host_id: host_id, run_id: run_id} <- specs, is_binary(run_id), into: %{}, do: {run_id, host_id}
+        for {run_id, refused_since} <- RefusedReports.all(), do: after_refusal(run_id, hosts, DateTime.diff(now, refused_since))
+        :ok
 
       # Symphony cannot tell which runs live: the next poll checks.
       {:error, reason} ->
-        Logger.warning("The runs of silent hosts were not checked: their specs cannot be read reason=#{inspect(reason)}")
+        Logger.warning("The runs whose reports are refused were not checked: their specs cannot be read reason=#{inspect(reason)}")
     end
   end
 
-  # Each run on a host silent past the window, with how long it has been.
-  defp unheard_runs(specs, since, now) do
-    hosts = Map.new(hosts(), &{&1.id, &1})
+  defp after_refusal(run_id, hosts, seconds) do
+    case hosts do
+      %{^run_id => host_id} when seconds > @refused_run_seconds ->
+        end_lost(run_id, host_id, "Symphony could not store the reports of run #{run_id} for #{div(seconds, 60)} minutes: the run cannot report its end.", ended_because: "reports_refused")
 
-    for {run_id, host_id} <- specs,
-        %{} = host <- [hosts[host_id]],
-        seconds = silent_seconds(host, since, now),
-        seconds > @silent_run_seconds,
-        do: {run_id, host, seconds}
-  end
+      %{^run_id => _host_id} ->
+        :ok
 
-  # A silence is the hosts' only while Symphony answers where they report to.
-  defp hosts_can_reach_symphony?(now, opts) do
-    case Keyword.get(opts, :answers_from_outside, &Address.answers_from_outside/0).() do
-      :ok ->
-        true
-
-      {:error, why} ->
-        :persistent_term.put(@unanswered_key, now)
-        Logger.warning("Hosts are silent and Symphony does not answer at its own address: their runs go on, and silence counts from now reason=#{why}")
-        false
+      _ended ->
+        RefusedReports.taken(run_id)
     end
-  end
-
-  defp end_unheard_runs(unheard, command_stream) do
-    for {run_id, %{id: host_id} = host, seconds} <- unheard do
-      reason = "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach."
-      # A run not ended is checked again at the next poll: one stop is sent, once it ends.
-      if end_lost(run_id, host_id, reason, ended_because: "host_silent") == :ended,
-        do: stop_when_heard(host_id, run_id, command_stream)
-    end
-  end
-
-  # A run whose reports Symphony keeps refusing cannot report its end: it ends lost. A refusal of a
-  # run that has ended is forgotten.
-  defp after_refusals(specs, now) do
-    for {run_id, refused_since} <- RefusedReports.all() do
-      seconds = DateTime.diff(now, refused_since)
-
-      case specs do
-        %{^run_id => host_id} when seconds > @silent_run_seconds ->
-          end_lost(run_id, host_id, "Symphony could not store the reports of run #{run_id} for #{div(seconds, 60)} minutes: the run cannot report its end.", ended_because: "reports_refused")
-
-        %{^run_id => _host_id} ->
-          :ok
-
-        _ended ->
-          RefusedReports.taken(run_id)
-      end
-    end
-
-    :ok
   end
 
   @doc """
-  Runs `after_silence/2` now, with `opts`, then records the hosts silent past Placement's window
+  Runs `after_refusals/1` now, then records the hosts silent past Placement's window
   (`SymphonyElixir.Infrastructure.record_silent_hosts/1`), in a task of
-  `SymphonyElixir.TaskSupervisor`, so the poll does not wait on it. A task supervisor that is not up (Symphony stopping) skips this poll's check:
-  the next poll runs it.
+  `SymphonyElixir.TaskSupervisor`, so the poll does not wait on it. A task supervisor that is not up
+  (Symphony stopping) skips this poll's check: the next poll runs it.
   """
-  @spec start_silence_check(keyword()) :: :ok
-  def start_silence_check(opts \\ []) do
+  @spec start_poll_check() :: :ok
+  def start_poll_check do
     check = fn ->
       now = DateTime.utc_now()
-      :ok = after_silence(now, opts)
+      :ok = after_refusals(now)
       with {:error, reason} <- Infrastructure.record_silent_hosts(now), do: Logger.warning("Silent hosts were not recorded at this poll reason=#{inspect(reason)}")
     end
 
@@ -257,14 +205,15 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     :ok
   catch
     :exit, reason ->
-      Logger.warning("The runs of silent hosts were not checked at this poll reason=#{inspect(reason)}")
+      Logger.warning("Refused runs and silent hosts were not checked at this poll reason=#{inspect(reason)}")
       :ok
   end
 
   @doc """
   Ends run `run_id` on `host_id` `stopped` when the host has been silent past Placement's window, so
   a stop it cannot hear still ends the run (see the moduledoc); `:heard` when the host reports, and
-  its runner's own `run.finished` ends the run. Options: `now` and `since`, as `after_silence/2`.
+  its runner's own `run.finished` ends the run. Options: `now`, and `since`, the earliest time silence counts from (Symphony's
+  start by default: no host could report before it).
   """
   @spec stop_unheard(String.t(), String.t(), keyword()) :: :ended | :heard
   def stop_unheard(host_id, run_id, opts \\ []) when is_binary(host_id) and is_binary(run_id) do
@@ -373,6 +322,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   # it in fields (why it was lost, how its runner ended). A runner its host saw end says how: its
   # exit status and the end of what it printed are the loss's reason, the output cut from its start
   # so the reason fits a run's error.
+  defp loss(spec, %{"runner_gone" => true, "host_restarted" => true}, host, _reported_at),
+    do: {"Host #{host_name(host)} restarted while run #{spec.run_id} worked on it, so its runner is gone.", [ended_because: "host_restarted"]}
+
   defp loss(spec, %{"runner_gone" => true, "runner_end" => %{"status" => status} = runner_end}, host, _reported_at) do
     ended = "The runner of run #{spec.run_id} on host #{host_name(host)} ended (#{status}) without reporting the run's end."
     opts = [ended_because: "runner_ended", runner_status: String.slice(to_string(status), 0, 100)]
@@ -416,8 +368,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   # A runner out of reach may still live (a network partition), holding its ticket's sandbox: the
   # host's agent hears the stop before the ticket's next run.start, which would be declined while it
-  # does, as its stream sends commands in order. A stop not queued is logged, never raised, so the
-  # poll's silence check goes on to its other runs and hosts.
+  # does, as its stream sends commands in order. A stop not queued is logged, never raised: the run
+  # has ended all the same.
   defp stop_when_heard(host_id, run_id, command_stream) do
     {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)
     :ok
@@ -440,5 +392,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   defp name_of(host_id), do: Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
 
-  defp host_name(host), do: Map.get(host, :name) || host.id
+  # The host as a person reads it (its machine's name too for a host VM), its id when Symphony knows no name.
+  defp host_name(%{id: host_id} = host) do
+    case Infrastructure.host_name(host_id) do
+      name when is_binary(name) -> name
+      _unknown -> Map.get(host, :name) || host_id
+    end
+  end
 end

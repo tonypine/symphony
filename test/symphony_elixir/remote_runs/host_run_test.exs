@@ -254,6 +254,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}},
         # A start declined for good, on a host that does not refuse runs now: lost, and the ticket goes on.
         {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}},
+        {{:host_restarted, "Host h1 restarted"}, {:error, {:host_restarted, "Host h1 restarted"}}},
         {{:held, {:usage_limited, %{}}}, {:error, {:usage_limited, %{}}}},
         {{:pass, %{verdict: "pass"}}, {:ok, %{verdict: "pass"}}}
       ]
@@ -304,6 +305,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 did not start run: no cache", start_refused: true}) ==
                {:start_refused, "Host h1 did not start run: no cache"}
+
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 restarted", ended_because: "host_restarted"}) ==
+               {:host_restarted, "Host h1 restarted"}
 
       # The marker is honoured only on a lost run, the only end Symphony gives it.
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "failed", error: "step tests failed", start_refused: true}) ==

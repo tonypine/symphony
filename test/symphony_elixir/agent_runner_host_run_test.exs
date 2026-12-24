@@ -88,6 +88,16 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     assert RunStore.get_run_spec("run-refused") == nil
   end
 
+  test "a run its host's restart cut off is told to the orchestrator as that, not as a failure" do
+    task = start_run(issue("TP-CUT", "In Progress"), "run-cut")
+    assert_receive {:host_dispatched, "run-cut", _ticket, :implementation, _spec}, 5_000
+
+    capture_log(fn ->
+      assert {:ok, _applied} = Report.lost("run-cut", "Host linux-vm restarted while run run-cut worked on it.", ended_because: "host_restarted")
+      assert Task.await(task, 5_000) == {:exited, {:host_restarted, "Host linux-vm restarted while run run-cut worked on it."}}
+    end)
+  end
+
   test "every run whose start its host declined for good is held, whichever decline came last; any other loss keeps its own cause" do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})

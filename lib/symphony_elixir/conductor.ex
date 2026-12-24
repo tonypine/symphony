@@ -81,6 +81,11 @@ defmodule SymphonyElixir.Conductor do
   The stages it may name are in the facts (`stages`). A turn before a run that moved the ticket
   keeps that run from starting (`run/3` answers `:again`), so the new stage is dispatched instead.
 
+  At every junction its answer may also make the ticket wait for other tickets (`wait_for`,
+  `SymphonyElixir.Conductor.WaitFor`; the facts' `open_tickets` name the ones it may): each becomes a
+  stored dependency, the run the turn came before does not start, and the ticket goes on by itself
+  once they are done. One given with a question is dropped, as a move is.
+
   Its answer also routes the ticket in two ways. At `after_qa_blocked` its answer may route the
   ticket (`route`), back to Rework with a finding or to one more QA pass, within bounds Symphony
   keeps from the ticket's events (`open_routes/1`), and the QA pass follows the route; at any other
@@ -196,10 +201,11 @@ defmodule SymphonyElixir.Conductor do
   }
 
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
-  alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, Message, PlanTrace, Steer, Surroundings}
-  alias SymphonyElixir.Conductor.{Tree, Watch}
+  alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, Message, PlanTrace, Steer}
+  alias SymphonyElixir.Conductor.{Surroundings, Tree, WaitFor, Watch}
   alias SymphonyElixir.Config.Runs.Run
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
@@ -1075,7 +1081,7 @@ defmodule SymphonyElixir.Conductor do
 
   `:again` when another step follows at once. Nothing runs, and `:ok` is returned, while another turn
   holds the ticket's lock, while no provider of `runs.conductor`
-  can take the turn (publishing a traced draft needs none), or while Symphony or the repository is paused: the message stays owed. A step
+  can take the turn (publishing a traced draft needs none), while a ticket it depends on is open, or while Symphony or the repository is paused: the message stays owed. A step
   that failed counts on the loop (`Grooming.failed/3`), never as a try of the message. `opts`:
   `plan/4`'s, `run/3`'s and `Grooming.workspace/3`'s.
   """
@@ -1085,6 +1091,7 @@ defmodule SymphonyElixir.Conductor do
 
     with %{} = plan <- plan_with(issue_id, repo_key, opts, due),
          false <- dispatch_paused?(repo_key, opts),
+         [] <- DependsOn.open_for(issue_id),
          {:ok, groomed} <- exclusive(issue_id, :skip, fn -> groom_early(plan, issue, opts) end) do
       groomed
     else
@@ -1284,7 +1291,7 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp why_ungroomed(@answered), do: "its question could not be asked"
+  defp why_ungroomed(@answered), do: "its question could not be asked, or the tickets it wanted to wait for could not be waited for"
   defp why_ungroomed("timed out"), do: "the turn ran past its time limit"
   defp why_ungroomed("failed"), do: "the turn failed"
   defp why_ungroomed(exit), do: exit
@@ -1356,6 +1363,7 @@ defmodule SymphonyElixir.Conductor do
         |> with_surroundings(plan, opts)
       end)
       |> with_stages()
+      |> Map.put_new_lazy(:open_tickets, fn -> WaitFor.open_tickets(plan.repo_key, issue_id) end)
 
     record_run_started(plan, run_id, phase)
     Logger.info("Conductor turn started #{context(issue, plan)} run_id=#{run_id} junction=#{junction} model=#{plan.run_profile.model}")
@@ -1370,6 +1378,7 @@ defmodule SymphonyElixir.Conductor do
     leave_unanswered(outcome, plan)
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase})
     held = rerouted(route, held, plan, issue, run_id, opts)
+    held = waited(outcome, held, plan, issue, run_id)
     # The move goes last, once the turn is recorded: a move into Backlog or a closed stage stops the
     # ticket's running run, which may be the one this turn runs in.
     held = moved(outcome, held, plan, issue, run_id, opts)
@@ -1393,6 +1402,7 @@ defmodule SymphonyElixir.Conductor do
     do: "The Conductor wanted to file a ticket to fix it first, and Symphony could not file it or wait on it."
 
   defp unstopped(%{move: %{stage: stage}}, phase) when stage != phase, do: "The Conductor wanted to move the ticket to #{stage}, and the move was refused."
+  defp unstopped(%{wait_for: %{tickets: tickets}}, _phase), do: "The Conductor wanted the ticket to wait for #{Enum.join(tickets, ", ")}, and Symphony could not make it wait."
   defp unstopped(_answer, _phase), do: nil
 
   defp turn_fun(opts), do: Keyword.get(opts, :turn, &harness_turn(&1, &2, &3, &4, Keyword.get(opts, :agent_module)))
@@ -1435,6 +1445,22 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp moved(_outcome, held, _plan, _issue, _run_id, _opts), do: held
+
+  # The tickets the answer makes this one wait for (`WaitFor.store/4`): the ticket is dispatched again,
+  # where the dependency gate holds it until they are done. Beside a question it is dropped.
+  defp waited({:ok, %{wait_for: %{}, ask_person: %{}}, _tokens}, held, plan, issue, _run_id) do
+    Logger.info("Conductor's wait for other tickets dropped #{context(issue, plan)}: the turn asked the person, who decides")
+    held
+  end
+
+  defp waited({:ok, %{wait_for: %{} = wait}, _tokens}, held, plan, issue, run_id) do
+    %{waits: waits, refused: refused} = WaitFor.store(plan.repo_key, plan.issue_id, wait, run_id)
+    Logger.info("Conductor made the ticket wait for #{inspect(waits)} #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction} refused=#{inspect(refused)}")
+    if refused != [], do: Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, refused)
+    if waits != [] and held == :ok, do: :moved, else: held
+  end
+
+  defp waited(_outcome, held, _plan, _issue, _run_id), do: held
 
   # The move runs in a task of its own, not linked to the turn: a move into Backlog or a closed stage
   # stops the ticket's running run, which may be the task this turn runs in (a turn before a run, or
@@ -1737,7 +1763,7 @@ defmodule SymphonyElixir.Conductor do
 
   # A final check's answer that is not done, changes nothing (no sub-ticket to add or change, no
   # plan written again, no move) and asks nothing: read from the answer, never from its update.
-  defp concludes_nothing?(%{done: false, tree: [], ask_person: nil, plan: nil, move: nil}, %{junction: @final_check}), do: true
+  defp concludes_nothing?(%{done: false, tree: [], ask_person: nil, plan: nil, move: nil, wait_for: nil}, %{junction: @final_check}), do: true
   defp concludes_nothing?(_answer, _plan), do: false
 
   @sent_back """
@@ -2367,7 +2393,7 @@ defmodule SymphonyElixir.Conductor do
   # needs `conductor.watch.allow_stop` and a question asked with it, which paused the ticket: then
   # the run ends through the run-stop path.
   defp steer(%{watch: watch} = plan, answer, held, _run_id) do
-    steer_run(answer.steer, plan, watch)
+    steer_run(answer, plan, watch)
     stop_run(answer.stop, held, plan, watch)
   end
 
@@ -2379,15 +2405,13 @@ defmodule SymphonyElixir.Conductor do
     :ok
   end
 
-  defp steer_run(nil, _plan, _watch), do: :ok
+  # A plan the turn wrote goes to the coding run it watches, whether or not the answer carries a steer.
+  defp steer_run(answer, plan, %{run: run, trigger: trigger}) do
+    version = if Map.get(answer, :plan), do: TicketPlan.current(plan.issue_id).version
 
-  defp steer_run(%{message: text, when: moment}, plan, %{run: run, trigger: trigger}) do
-    steer = %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}
-    steer = Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})
-
-    case Steer.deliver(run, steer) do
-      :ok -> :ok
-      {:refused, why} -> not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
+    with %{} = steer <- Steer.with_plan(answer.steer, version, run, %{trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}),
+         {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})) do
+      not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
     end
 
     :ok

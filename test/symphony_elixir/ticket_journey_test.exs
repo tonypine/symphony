@@ -679,6 +679,18 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.outdated(events ++ [%{corrected | payload: %{}}]) == :rewritten
     end
 
+    test "outdated/1: a check handed to QA in the same words outdates nothing; one worded anew does" do
+      check = fn id, proof, statement -> %{"id" => id, "kind" => "outcome", "statement" => statement, "proof" => proof} end
+      plan = fn seq, checks -> %TicketEvents.Event{type: "plan.written", payload: %{"version" => seq, "checks" => checks}, seq: seq} end
+      started = %TicketEvents.Event{type: "run.started", payload: %{"run_kind" => "implementation"}, seq: 2}
+      kept = check.("c1", "test", "The list keeps its filter.")
+      written_from = plan.(1, [kept, check.("c2", "test", "Every story draws.")])
+
+      assert TicketJourney.outdated([written_from, started, plan.(3, [kept, check.("c2", "qa", "Every story draws.")])]) == nil
+      assert TicketJourney.outdated([written_from, started, plan.(3, [kept, check.("c2", "qa", "Every story draws in dark too.")])]) == :rewritten
+      assert TicketJourney.outdated([written_from, started, plan.(3, [kept])]) == :rewritten
+    end
+
     test "outdated/1: a hold counts with no coding run, a plan version does not" do
       plan!()
       assert TicketJourney.outdated(@issue_id) == nil

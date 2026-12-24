@@ -44,7 +44,8 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
 
   defp link!(target, path) do
     File.mkdir_p!(Path.dirname(path))
-    :ok = File.ln_s(target, path)
+    # Two packages of one version share its folders in the store.
+    if File.read_link(path) != {:ok, target}, do: :ok = File.ln_s(target, path)
   end
 
   # A flat npm project: @playwright/test and playwright-core both under the root's node_modules.
@@ -91,7 +92,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       words = PlaywrightBrowser.words(check)
       assert words =~ "Only headless Chromium (Playwright's headless shell"
       assert words =~ "a headed run, or another browser or channel (chrome, msedge, firefox, webkit), finds no browser"
-      assert words =~ "PLAYWRIGHT_BROWSERS_PATH points at that browser in every command of this run"
+      assert words =~ "It is for Playwright 1.66.1: PLAYWRIGHT_BROWSERS_PATH points at it in every command of this run"
 
       assert :ok = PlaywrightBrowser.apply(check)
       assert System.get_env("PLAYWRIGHT_BROWSERS_PATH") == browsers
@@ -125,7 +126,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       assert PlaywrightBrowser.notes(check) == ["The test steps skip this entry: " <> why]
 
       words = PlaywrightBrowser.words(check)
-      assert words =~ "No package installs Playwright 1.66.1, so PLAYWRIGHT_BROWSERS_PATH is not set"
+      assert words =~ "It is for Playwright 1.66.1, which no package installs, so PLAYWRIGHT_BROWSERS_PATH is not set"
       assert words =~ "- The repository's root package installs Playwright 1.65.0, and the browser here is for Playwright 1.66.1: its Playwright tests are left to CI."
 
       assert PlaywrightBrowser.without_left_to_ci(manifest([e2e, unit]), check) == manifest([unit])
@@ -202,7 +203,6 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       assert words =~ "Only headless Chromium"
       assert words =~ "That browser is unavailable here (the web QA adapter's browser folder"
       assert words =~ "Playwright tests are left to CI"
-      assert words =~ "Playwright unknown"
     end
 
     test "a headless shell that cannot start for the sandbox's user leaves the browser unavailable", %{workspace: workspace, adapters: adapters} do
@@ -221,6 +221,118 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       check = PlaywrightBrowser.check(@adapter, manifest([]), workspace, [adapters_root: adapters] ++ @ok_probe)
       assert check.available == {:error, "the web QA adapter's Playwright version could not be read"}
       assert check.by_package == %{"." => {:differing, "1.66.1"}}
+    end
+  end
+
+  describe "downloads" do
+    setup %{workspace: workspace} do
+      names = ~w(PLAYWRIGHT_DOWNLOAD_HOST PLAYWRIGHT_SKIP_BROWSER_GC)
+      previous = Map.new(names, &{&1, System.get_env(&1)})
+      restore = fn name, value -> if value, do: System.put_env(name, value), else: System.delete_env(name) end
+      on_exit(fn -> for {name, value} <- previous, do: restore.(name, value) end)
+      %{folder: Path.join(Path.dirname(workspace), "browsers")}
+    end
+
+    # What runs a command here: it says what it was asked and answers from `answers`, by the version the installer is.
+    defp downloads(folder, cache, answer) do
+      test = self()
+
+      run = fn command, directory, env, _timeout_ms ->
+        send(test, {:installer, command, directory, env})
+        answer.(command, env)
+      end
+
+      %{folder: folder, cache: cache, run: run}
+    end
+
+    test "each version the adapter does not carry is downloaded once by its own installer, side by side with the adapter's",
+         %{workspace: workspace, adapters: adapters, browsers: browsers, folder: folder} do
+      File.mkdir_p!(Path.join(browsers, "chromium_headless_shell-1260"))
+      # A link an earlier run left to another adapter's folder.
+      File.mkdir_p!(folder)
+      File.ln_s!("/nowhere", Path.join(folder, "chromium_headless_shell-1260"))
+      pnpm_package!(workspace, "apps/site", "@scope/site", "1.66.1")
+      pnpm_package!(workspace, "apps/admin", "@scope/admin", "1.60.0")
+      pnpm_package!(workspace, "apps/docs", "@scope/docs", "1.60.0")
+      admin = entry("admin e2e", "pnpm -C apps/admin test:e2e")
+      downloads = downloads(folder, "http://10.0.0.1:3128/packages/playwright", fn _command, _env -> {:ok, {"", 0}} end)
+      check = PlaywrightBrowser.check(@adapter, manifest([admin]), workspace, [adapters_root: adapters, downloads: downloads] ++ @ok_probe)
+
+      assert check.by_package == %{"apps/site" => :matching, "apps/admin" => :downloaded, "apps/docs" => :downloaded}
+      assert PlaywrightBrowser.left_to_ci(check) == []
+
+      env = %{"PLAYWRIGHT_BROWSERS_PATH" => folder, "PLAYWRIGHT_SKIP_BROWSER_GC" => "1", "PLAYWRIGHT_DOWNLOAD_HOST" => "http://10.0.0.1:3128/packages/playwright"}
+      assert PlaywrightBrowser.env(check) == env
+      assert_received {:installer, command, ^folder, ^env}
+      assert command =~ "playwright-core@1.60.0/node_modules/playwright-core/cli.js' install --only-shell chromium"
+      refute_received {:installer, _command, _folder, _env}
+      assert File.read_link!(Path.join(folder, "chromium_headless_shell-1260")) == Path.join(browsers, "chromium_headless_shell-1260")
+
+      words = PlaywrightBrowser.words(check)
+      assert words =~ "It is here for the Playwright this repository installs (1.60.0, 1.66.1): PLAYWRIGHT_BROWSERS_PATH points at it"
+      refute words =~ "left to CI"
+    end
+
+    test "a cache that does not serve a version leaves the site itself, for it and for the next commands",
+         %{workspace: workspace, adapters: adapters, folder: folder} do
+      flat_npm!(workspace, "1.65.0")
+
+      answer = fn
+        _command, %{"PLAYWRIGHT_DOWNLOAD_HOST" => ""} -> {:ok, {"", 0}}
+        _command, _env -> {:ok, {"connect ECONNREFUSED", 1}}
+      end
+
+      opts = [adapters_root: adapters, downloads: downloads(folder, "http://10.0.0.1:3128/packages/playwright", answer)] ++ @ok_probe
+      check = PlaywrightBrowser.check(@adapter, manifest([entry("e2e", "npx playwright test")]), workspace, opts)
+      assert check.by_package == %{"." => :downloaded}
+      assert PlaywrightBrowser.env(check)["PLAYWRIGHT_DOWNLOAD_HOST"] == ""
+    end
+
+    test "a version whose browser can't be had is left to CI, saying why; with the adapter's unavailable its own version is downloaded too",
+         %{workspace: workspace, folder: folder} do
+      flat_npm!(workspace, "1.66.1")
+      e2e = entry("e2e", "npx playwright test")
+      opts = fn answer -> [adapters_root: Path.join(workspace, "no-adapters"), downloads: downloads(folder, nil, fn _command, _env -> answer end)] end
+
+      for {answer, why} <- [
+            {{:ok, {"unknown option '--only-shell'\n", 1}}, "its installer ended with exit status 1: unknown option '--only-shell'"},
+            {{:timeout, ""}, "its installer did not end in 5 minutes"},
+            {{:error, :enoent}, "its installer could not start: :enoent"}
+          ] do
+        check = PlaywrightBrowser.check(@adapter, manifest([e2e]), workspace, opts.(answer))
+        assert check.by_package == %{"." => {:not_downloaded, "1.66.1", why}}
+        assert [{^e2e, left}] = PlaywrightBrowser.left_to_ci(check)
+        assert left == "the repository's root package installs Playwright 1.66.1, whose Chromium could not be downloaded (#{why}), so the Playwright tests of the test entry \"e2e\" are left to CI."
+        words = PlaywrightBrowser.words(check)
+        assert words =~ "No Chromium could be provided for the Playwright this repository installs"
+        assert words =~ "- The repository's root package installs Playwright 1.66.1, whose Chromium could not be downloaded (#{why}): its Playwright tests are left to CI."
+        refute Map.has_key?(PlaywrightBrowser.env(check), "PLAYWRIGHT_DOWNLOAD_HOST")
+      end
+
+      check = PlaywrightBrowser.check(@adapter, manifest([e2e]), workspace, opts.({:ok, {"", 0}}))
+      assert check.by_package == %{"." => :downloaded}
+      assert PlaywrightBrowser.left_to_ci(check) == []
+    end
+
+    test "a version the agent installed during the run gets its browser before the tests that need it run; the same versions ask nothing",
+         %{workspace: workspace, adapters: adapters, folder: folder} do
+      assert PlaywrightBrowser.refresh() == nil
+      flat_npm!(workspace, "1.66.1")
+      e2e = entry("e2e", "npx playwright test")
+      toolchain = %RepoManifest.Toolchain{host: :linux, tests: [e2e]}
+      downloads = downloads(folder, nil, fn _command, _env -> {:ok, {"", 0}} end)
+      check = PlaywrightBrowser.check(@adapter, manifest([e2e]), workspace, [adapters_root: adapters, downloads: downloads] ++ @ok_probe)
+      :ok = PlaywrightBrowser.apply(check)
+
+      assert PlaywrightBrowser.refusal(toolchain, ["e2e/home.spec.ts"]) == nil
+      assert PlaywrightBrowser.refresh() == check
+      refute_received {:installer, _command, _folder, _env}
+
+      flat_npm!(workspace, "1.67.0")
+      assert PlaywrightBrowser.refusal(toolchain, ["e2e/home.spec.ts"]) == nil
+      assert_received {:installer, _command, ^folder, _env}
+      assert PlaywrightBrowser.refresh().by_package == %{"." => :downloaded}
+      refute_received {:installer, _command, _folder, _env}
     end
   end
 

@@ -66,7 +66,7 @@ func startOf(ended chan struct{}) sandbox.RunStart {
 // A run in the VM: the runner gets its spec, its token and the one way out, and its end is told with its last words, the
 // token taken out of them. A second runner waits for the VM's next boot.
 func TestARunnerRunsWithItsSpecItsTokenAndTheProxyAndItsEndIsTold(t *testing.T) {
-	d := newVM(t, `cat "$3"; echo; echo "token $RUN_TOKEN proxy $HTTPS_PROXY home $HOME claude $PATH updater $DISABLE_AUTOUPDATER"; exit 3`)
+	d := newVM(t, `cat "$3"; echo; echo "token $RUN_TOKEN proxy $HTTPS_PROXY home $HOME claude $PATH updater $DISABLE_AUTOUPDATER packages $SYMPHONY_PACKAGE_CACHE"; exit 3`)
 	box, err := d.Create(ctx, specOf())
 	if err != nil || box.Key != "greet-1" {
 		t.Fatalf("made %v, %v", box, err)
@@ -84,7 +84,7 @@ func TestARunnerRunsWithItsSpecItsTokenAndTheProxyAndItsEndIsTold(t *testing.T) 
 		t.Fatalf("end %+v, %t", end, known)
 	}
 	for _, said := range []string{`{"run_id":"run-1"}`, "token [RUN_TOKEN] ", "proxy http://192.168.98.9:3128 ", "home " + d.Home + " ",
-		"/claude-code-2.1.0/bin:", "updater 1"} {
+		"/claude-code-2.1.0/bin:", "updater 1 ", "packages http://192.168.98.9:3128/packages"} {
 		if !strings.Contains(end.Output, said) {
 			t.Fatalf("no %q in %q", said, end.Output)
 		}
