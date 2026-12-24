@@ -932,7 +932,8 @@ public struct RunGroupModel: Equatable, Identifiable {
     static func completion(_ payload: TicketEventsPayload.Payload) -> (RunStep.State, String?) {
         switch payload.outcome?.lowercased() {
         case "passed":
-            return (payload.answer?.judgement ?? .done, payload.reason?.trimmingWhitespace().nonEmpty)
+            // A check that judged its step not a pass says why in one sentence: that is its row's reason.
+            return (payload.answer?.judgement ?? .done, payload.reason?.trimmingWhitespace().nonEmpty ?? payload.answer?.result?.why)
         case "failed":
             let back = payload.returnsToTitle?.trimmingWhitespace().nonEmpty ?? payload.returnsTo?.trimmingWhitespace().nonEmpty
             return (.failed, back.map { "back to \($0)" } ?? payload.reason?.trimmingWhitespace().nonEmpty)

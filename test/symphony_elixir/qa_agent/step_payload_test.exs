@@ -21,6 +21,12 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
 
       assert StepPayload.result(%{"expected" => "no status"}) == nil
       assert StepPayload.result(%{"status" => 3}) == nil
+
+      # Why a result is not a pass, in one sentence, cut to 300; a blank one is left out.
+      said = StepPayload.result(%{"status" => "fail", "expected" => "a", "actual" => "b", "why" => String.duplicate("w", 400)})
+      assert String.length(said.why) == 300
+      valid!(%{result: said})
+      refute Map.has_key?(StepPayload.result(%{"status" => "fail", "expected" => "a", "actual" => "b", "why" => "  "}), :why)
     end
   end
 

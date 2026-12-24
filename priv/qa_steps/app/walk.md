@@ -130,6 +130,8 @@ Answer with:
   brief names does not exist), so the review can write a new brief.
 - `expected`: what the brief said must be true.
 - `actual`: what you saw.
+- `why` (whenever `status` is not {{status:pass}}): one sentence naming the defect, or what was missing. It is
+  the line people read first, so it never opens with what did pass.
 - `details`: the actions you took, the environment, and the tool output that bears on it.
 - `evidence`: the paths under `{{evidence_folder}}/` of the pictures you took and of any report a tool saved.
 - `measures` (only when you measured something, such as a size from `{{tool:ui_measure}}`): one object per
@@ -145,7 +147,7 @@ When you walk several steps in one session:
   none shows yet, and never open a screen or a component again to look at what you already have. One step's failure is that step's {{status:fail}}; the
   others keep their own status.
 - Answer with `results` in place of the fields above: one object per step, each with `step` (its
-  number) and that step's `status`, `expected`, `actual`, `details`, `evidence` and `measures`. A step that
+  number) and that step's `status`, `expected`, `actual`, `why`, `details`, `evidence` and `measures`. A step that
   needs a tool, a fixture page or the live server this pass lacks is {{status:unprovable}}, with what it
   needed; any other step you could not reach or judge is {{status:blocked}}, with why. Symphony refuses an answer that misses a step and asks
   once more; a step still without a result is not judged, never passed.

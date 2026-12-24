@@ -4186,12 +4186,14 @@ and no fresh app start between them). Once Symphony takes the plan it expands th
 `repeat: walkthrough` step into one walk step per group, in the order of each group's first
 walkthrough step, and one per brief with no `group`, as before. A `cli` brief is never grouped with
 an app brief. A grouped walk reaches the place once and judges each step in turn, and answers
-`results`, one object per walkthrough step (`step`, `status`, `expected`, `actual`, `details`,
+`results`, one object per walkthrough step (`step`, `status`, `expected`, `actual`, `why`, `details`,
 `evidence`) in place of the single step's fields. An answer that misses a step, or gives one a status
 other than the four above, is asked once more; a step still without a result is then not judged
-(`blocked`), never passed, and the others keep theirs. The review reads one answer per walkthrough
+(`blocked`), never passed, and the others keep theirs. A result that is not a pass says in `why`, in
+one sentence, the defect or what was missing: it is what the step's line reads, where `actual` is the
+whole account. One without it is asked once more, then taken as it is. The review reads one answer per walkthrough
 step, the evidence step reads each step's `evidence`, and the step's `step.completed` holds
-`results` (at most 20 `{step, status, expected, actual}`), which the Director's timeline lists one
+`results` (at most 20 `{step, status, expected, actual, why}`), which the Director's timeline lists one
 line per walkthrough step.
 
 The mechanical rules are the pass's as before: each turn's timeout (`auto_review.timeout_ms`) and

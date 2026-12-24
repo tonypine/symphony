@@ -80,7 +80,8 @@ it in `actual`: never {{status:pass}}, never {{status:fail}}.
 Answer with `status` ({{status:pass}}, {{status:fail}}, {{status:blocked}}, {{status:unprovable}} when the check needs a QA tool, a
 fixture page or the live server this pass does not have, with what it needed in `actual`, or
 {{status:plan_mismatch}} when the plan named a screen that does not exist), `expected` (the designs you compared with, and the appearance and size),
-`actual` (what you saw, entry by entry), `details`, `evidence` (every screenshot, crop and Gallery
+`actual` (what you saw, entry by entry), `why` (whenever `status` is not {{status:pass}}: one sentence naming the
+defect or what was missing, never opening with what did pass), `details`, `evidence` (every screenshot, crop and Gallery
 picture path under `{{evidence_folder}}/` you judged), `measures` when you measured something (one
 `{"name", "value", "unit", "expected"}` object per measured value, `expected` only when the design
 gives the number), and, when Symphony names the plan's design checks below, `checks`: the ids of

@@ -1062,7 +1062,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     defp result(step, status, extra \\ %{}) do
-      Map.merge(%{step: step, status: status, expected: "Row #{step} shows", actual: "Row #{step} #{status}", details: "fixture: settings", evidence: ["row-#{step}.png"]}, extra)
+      why = if status == "pass", do: %{}, else: %{why: "Row #{step} is missing"}
+
+      %{step: step, status: status, expected: "Row #{step} shows", actual: "Row #{step} #{status}", details: "fixture: settings", evidence: ["row-#{step}.png"]}
+      |> Map.merge(why)
+      |> Map.merge(extra)
     end
 
     defp walk_ids, do: for(%{id: "walk_" <> _ = id} <- turns(), do: id)
@@ -1099,7 +1103,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert completed["walk_1_2_3"].results == [
                %{step: 1, status: "pass", expected: "Row 1 shows", actual: "Row 1 pass"},
-               %{step: 2, status: "fail", expected: "Row 2 shows", actual: "Row 2 fail"},
+               %{step: 2, status: "fail", expected: "Row 2 shows", actual: "Row 2 fail", why: "Row 2 is missing"},
                %{step: 3, status: "pass", expected: "Row 3 shows", actual: "Row 3 pass"}
              ]
 
@@ -1228,6 +1232,39 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx)
       assert [%{payload: %{outcome: "failed", reason: reason}}] = Enum.filter(events("step.completed"), &(&1.payload.step_id == "walk_1_2"))
       assert reason =~ "`results` (list)"
+    end
+
+    test "a result that is not a pass and does not say why is asked once more, then taken as it is", ctx do
+      unexplained = %{results: [result(1, "pass"), result(2, "fail", %{why: " "}), result(3, "blocked") |> Map.delete(:why)]}
+      explained = %{results: [result(1, "pass"), result(2, "fail"), result(3, "blocked")]}
+
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "g"}, {2, "g"}, {3, "g"}])}],
+        "walk_1_2_3" => [{:write, unexplained}, {:write, explained}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, _result} = run(ctx, journey([1, 2, 3]))
+      [_first, second] = Enum.filter(turns(), &(&1.id == "walk_1_2_3"))
+      assert second.prompt =~ "Your last answer was refused: the result of walkthrough step 2, 3 is not a pass and has no `why`"
+
+      completed = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_1_2_3")).payload
+      assert [%{step: 1, status: "pass"} = passed, %{step: 2, status: "fail", why: "Row 2 is missing"}, %{step: 3, why: "Row 3 is missing"}] = completed.results
+      refute Map.has_key?(passed, :why)
+
+      # Still without it the second time: the status is the judgement, and the result is kept.
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "g"}, {2, "g"}])}],
+        "walk_1_2" => [{:write, %{results: [result(1, "pass"), result(2, "fail", %{why: nil})]}}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      :ok = RunStore.clear()
+      assert {:ok, _result} = run(ctx)
+      assert [_first, _second] = Enum.filter(turns(), &(&1.id == "walk_1_2"))
+      completed = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_1_2")).payload
+      assert [%{status: "pass"}, %{step: 2, status: "fail", actual: "Row 2 fail"} = kept] = completed.results
+      refute Map.has_key?(kept, :why)
     end
 
     test "a pass shaped like TP-1575 (10 walked steps, most on one Settings page) starts fewer walk sessions with grouping than without", ctx do
@@ -1415,7 +1452,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a step that could not judge answers blocked: the pass goes on and the review sees it, never as a pass", ctx do
-      blocked = %{status: "blocked", expected: "Rows show", actual: "The page showed only its empty state; nothing was judged"}
+      blocked = %{status: "blocked", expected: "Rows show", actual: "The page showed only its empty state; nothing was judged", why: "The page was empty"}
       answers(%{"look" => [{:write, blocked}], "review" => [{:verdict, @pass}]})
 
       steps = [orchestrated("look", %{"answer" => %{"status" => "string"}}), review()]
@@ -2320,7 +2357,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a step run once more on a fresh launch that does not get to its place then is an environment fault too", ctx do
       hand_on_the_app()
-      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page", why: "A sheet covers the page"})
       answers(%{"plan" => [{:write, plan([1, 2])}], "walk_2" => [{:write, failed}], "review" => [{:verdict, @pass}]})
       opened = {:seq, [{:ok, %{"opened" => %{}}}, {:ok, @not_shown}]}
       assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, opened, [1, 2], 2)
@@ -2393,7 +2430,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a step that does not pass on an app another session drove runs once more on a fresh launch, which counts, and both are told", ctx do
       hand_on_the_app()
-      failed = %{status: "fail", actual: "A sheet covers the page", details: "The save sheet stayed up", evidence: ["sheet.png"]}
+      failed = %{status: "fail", actual: "A sheet covers the page", why: "A sheet covers the page", details: "The save sheet stayed up", evidence: ["sheet.png"]}
       failed = Map.merge(FakeAgent.pass_answer(), failed)
       walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, failed}]}
       answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
@@ -2484,7 +2521,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       # The driver counts the start the agent made when it hands that app on.
       agents = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, failed_launch, agents, launched]}))
-      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page", why: "A sheet covers the page"})
       passed = [{:write, FakeAgent.pass_answer()}]
       walks = %{"walk_1" => passed, "walk_2" => [{:write, failed}], "walk_2_fresh" => passed}
       answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
@@ -2498,14 +2535,14 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a step that fails on its own launch, or passes or lacks something on any, runs once", ctx do
-      failed = Map.put(FakeAgent.pass_answer(), :status, "fail")
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", why: "It broke"})
       answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, failed}], "review" => [{:verdict, @fail}]})
       assert {:ok, _result} = run(ctx)
       assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check", "review"]
 
       hand_on_the_app()
       :ok = RunStore.clear()
-      lacking = Map.put(FakeAgent.pass_answer(), :status, "unprovable")
+      lacking = Map.merge(FakeAgent.pass_answer(), %{status: "unprovable", why: "Needs the live server"})
       answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, lacking}], "review" => [{:verdict, @fail}]})
       assert {:ok, _result} = run(ctx)
       assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check", "review"]
@@ -2515,7 +2552,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       hand_on_the_app()
       walk = for %{step: number} = brief <- plan([1, 2, 3]).walk, do: if(number == 1, do: brief, else: Map.put(brief, :group, "board"))
       pass = FakeAgent.pass_answer()
-      group = %{results: [Map.put(pass, :step, 2), Map.merge(pass, %{step: 3, status: "blocked", actual: "No card is left"})]}
+      group = %{results: [Map.put(pass, :step, 2), Map.merge(pass, %{step: 3, status: "blocked", actual: "No card is left", why: "No card is left"})]}
 
       settled = fn second ->
         :ok = RunStore.clear()
@@ -2546,7 +2583,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       # A host's answer folder may be deep: what matters after its path is told all the same.
       ctx = %{ctx | tmp_dir: Path.join([ctx.tmp_dir, String.duplicate("a", 200), String.duplicate("b", 200)])}
       File.mkdir_p!(ctx.tmp_dir)
-      seen = fn status -> %{status: status, expected: "the design", actual: "seen", details: "", evidence: [], checks: ["d1"]} end
+      judged = %{expected: "the design", actual: "seen", why: "The row is taller", details: "", evidence: [], checks: ["d1"]}
+      seen = fn status -> Map.put(judged, :status, status) end
 
       answers(%{
         "plan" => [{:write, plan([1, 2])}],
@@ -2750,7 +2788,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a walk that finds mid-walk that it lacks what the step needs answers unprovable, and it is taken", ctx do
-      unprovable = %{status: "unprovable", expected: "A card moves", actual: "needs the QA tool qa_drag", details: "fixture: board", evidence: []}
+      unprovable = %{status: "unprovable", expected: "A card moves", actual: "needs the QA tool qa_drag", why: "Needs the QA tool qa_drag", details: "fixture: board", evidence: []}
       answers(%{"plan" => [{:write, plan([1])}], "walk" => [{:write, unprovable}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the ticket", text: "1.", steps: walkthrough([1])}})

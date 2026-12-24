@@ -26,6 +26,7 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   alias SymphonyElixir.Runner.SecretRedaction
 
   @result_text 1_500
+  @why 300
   @reason_detail 4_000
   @title 120
   @check_expect 400
@@ -41,10 +42,11 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   @measure_unit 40
   @missing "not given"
 
-  @doc "`%{status, expected, actual}` of a check step's `answer`, or nil when it names no status."
+  @doc "`%{status, expected, actual}` of a check step's `answer`, with the `why` of one that is not a pass, or nil when it names no status."
   @spec result(map()) :: map() | nil
   def result(%{"status" => status} = answer) when is_binary(status) do
     result = %{status: status, expected: text(answer["expected"], @result_text), actual: text(answer["actual"], @result_text)}
+    result = if said?(answer["why"]), do: Map.put(result, :why, text(answer["why"], @why)), else: result
 
     case measures(answer["measures"]) do
       [] -> result
@@ -53,6 +55,8 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   end
 
   def result(_answer), do: nil
+
+  defp said?(text), do: is_binary(text) and String.trim(text) != ""
 
   @doc """
   One `%{step, status, expected, actual}` per walkthrough step a grouped walk judged (its checked

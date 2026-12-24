@@ -10,6 +10,8 @@ public struct StepAnswer: Equatable {
         public var status: String?
         public var expected: String?
         public var actual: String?
+        /// The defect, or what was missing, in one sentence: said by a result that is not a pass.
+        public var why: String?
         /// The values the step measured, each with its number and unit.
         public var measures: [TicketMeasure] = []
 
@@ -30,6 +32,10 @@ public struct StepAnswer: Equatable {
             default: nil
             }
         }
+
+        /// What the result's line reads: why it is not a pass when it says so, else what it saw. `actual` is the
+        /// whole account and often opens with what did pass, which a failed line must not read.
+        public var gist: String? { why ?? actual }
 
         static let plain: Set<String> = ["passed", "failed", "done", "ok", "pass", "fail", "blocked"]
     }
@@ -55,7 +61,7 @@ public struct StepAnswer: Equatable {
 
         /// VoiceOver's reading of the line: "Step 2, failed, Agents shows two rows".
         public var accessibilityLabel: String {
-            ([title, word.lowercased(), result.actual].compactMap { $0 }).joined(separator: ", ")
+            ([title, word.lowercased(), result.gist].compactMap { $0 }).joined(separator: ", ")
         }
     }
 
@@ -125,13 +131,15 @@ public struct StepAnswer: Equatable {
     init?(fields: BlockFields) {
         let result = fields.map("result").flatMap { map -> Result? in
             let read = Result(
-                status: map.text("status"), expected: map.text("expected"), actual: map.text("actual"), measures: TicketMeasure.list(map, "measures")
+                status: map.text("status"), expected: map.text("expected"), actual: map.text("actual"), why: map.text("why"),
+                measures: TicketMeasure.list(map, "measures")
             )
             return read.status == nil && read.expected == nil && read.actual == nil && read.measures.isEmpty ? nil : read
         }
         let results = fields.list("results").compactMap { item -> CheckResult? in
             let read = Result(
-                status: item.text("status"), expected: item.text("expected"), actual: item.text("actual"), measures: TicketMeasure.list(item, "measures")
+                status: item.text("status"), expected: item.text("expected"), actual: item.text("actual"), why: item.text("why"),
+                measures: TicketMeasure.list(item, "measures")
             )
             return read.status == nil ? nil : CheckResult(step: item.number("step"), result: read)
         }

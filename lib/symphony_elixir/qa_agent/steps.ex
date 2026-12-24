@@ -177,6 +177,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @design_check "design_check"
   @design_check_ids [@design_check, @design_check <> "_fresh"]
   @statuses ~w(pass fail blocked unprovable plan_mismatch)
+  @why_asked "say in one sentence, in `why`, the defect or what was missing; `actual` stays the whole account"
   @max_rechecks 3
   @max_recheck_briefs 12
   @max_recheck_rounds 2
@@ -1401,7 +1402,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp after_turn({:partial, _answer, why}, state, step, run, notes, 1), do: after_turn({:error, why}, state, step, run, notes, 1)
 
   defp after_turn({:partial, answer, why}, state, step, run, _notes, _attempt) do
-    Logger.info("QA step #{step.id} of #{state.job.issue.identifier} answered its group in part (#{why}); the checks with no result are blocked")
+    Logger.info("QA step #{step.id} of #{state.job.issue.identifier} answered in part (#{why}); taken as it is, a check with no result blocked")
     passed(state, step, run, answer)
   end
 
@@ -1713,9 +1714,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp check_one(%{"status" => status} = answer) do
-    if status in @statuses,
-      do: {:ok, answer},
-      else: {:error, "`status` must be one of #{Enum.join(@statuses, ", ")}"}
+    cond do
+      status not in @statuses -> {:error, "`status` must be one of #{Enum.join(@statuses, ", ")}"}
+      unexplained?(answer) -> {:partial, answer, "`status` is #{status} and `why` is missing: #{@why_asked}"}
+      true -> {:ok, answer}
+    end
   end
 
   defp check_one(answer), do: {:ok, answer}
@@ -1737,16 +1740,33 @@ defmodule SymphonyElixir.QaAgent.Steps do
     unjudged = Enum.reject(numbers, &Map.has_key?(judged, &1))
     answer = Map.put(answer, "results", Enum.map(numbers, &Map.get_lazy(judged, &1, fn -> not_judged(&1) end)))
 
-    case unjudged do
-      [] ->
+    unexplained = for number <- numbers, unexplained?(Map.get(judged, number, %{})), do: number
+
+    case {unjudged, unexplained} do
+      {[], []} ->
         {:ok, answer}
 
-      missing ->
+      {[], unexplained} ->
+        {:partial, answer, "the result of walkthrough step #{Enum.join(unexplained, ", ")} is not a pass and has no `why`: #{@why_asked}"}
+
+      {missing, _unexplained} ->
         {:partial, answer,
          "`results` has no result with a `status` of #{Enum.join(@statuses, ", ")} for walkthrough step #{Enum.join(missing, ", ")} of this group: " <>
            "give one result per step, each with its `step`"}
     end
   end
+
+  # A result that is not a pass says why in one sentence (`why`), which is what its row reads: `actual`
+  # is the whole account, and often opens with what did pass. Asked once more; the second time the
+  # result is taken as it is, since its status is the judgement.
+  defp unexplained?(%{"status" => status} = result) when status != "pass" do
+    case result["why"] do
+      why when is_binary(why) -> String.trim(why) == ""
+      _none -> true
+    end
+  end
+
+  defp unexplained?(_result), do: false
 
   defp not_judged(number) do
     %{
@@ -1754,6 +1774,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "status" => "blocked",
       "expected" => "a result for walkthrough step #{number}",
       "actual" => "the walk gave no result Symphony takes for this step, so it was not judged",
+      "why" => "The walk gave no result for this step",
       "details" => "",
       "evidence" => []
     }
