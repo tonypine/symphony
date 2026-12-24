@@ -198,13 +198,21 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
+            # Why the host could not start the run's services; `{:start, starter}` until a coding run starts them.
             services_fault: nil,
             head_tree: nil,
+            # A coding run's: the tree its app started from and the arguments it started with (nil: a QA pass's).
+            rebuild: nil,
             call_timeout_ms: @call_timeout_ms,
             catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
-            wait_poll_ms: @wait_poll_ms,
-            # How long a window has to open, a switched appearance to be drawn and a place's proof to show.
-            waits: %{window_ms: @window_wait_ms, redraw_ms: @redraw_wait_ms, place_ms: @place_shown_ms},
+            # How often a wait looks, and how long a window has to open, a switched appearance to be drawn
+            # and a place's proof to show.
+            waits: %{
+              poll_ms: @wait_poll_ms,
+              window_ms: @window_wait_ms,
+              redraw_ms: @redraw_wait_ms,
+              place_ms: @place_shown_ms
+            },
             # The place opened last, by product, and what failed to open, by product and place.
             places: %{opened: %{}, failures: %{}, opening: false},
             sessions: %{},
@@ -237,9 +245,13 @@ defmodule SymphonyElixir.Runner.UiTools do
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
   started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
   `services_fault` (why the host could not start the run's
-  `app.services`, nil when it did or there were none) and `subjects` (the products the change
-  reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
-  has). The evidence directory is made here, before any adapter writes to it.
+  `app.services`, nil when it did or there were none), `start_services` (a coding run's: called once,
+  before the first app environment starts, it starts the services and answers `{services_fault,
+  service_env}`, which stand in for those two options), `rebuild_on_change` (a coding run's: the app
+  is stopped and started again, built from the workspace as it is, when `ui_start_app` or `ui_open`
+  finds the workspace's tree (`head_tree`) changed since the app started) and `subjects` (the
+  products the change reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none:
+  any the manifest has). The evidence directory is made here, before any adapter writes to it.
   """
   @spec new(keyword()) :: t()
   def new(options) do
@@ -267,18 +279,26 @@ defmodule SymphonyElixir.Runner.UiTools do
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
-      services_fault: Keyword.get(options, :services_fault),
+      services_fault: services_fault(options),
       head_tree: head_tree,
+      rebuild: if(Keyword.get(options, :rebuild_on_change, false), do: %{tree: nil, start: nil}),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
-      wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
       waits: %{
+        poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
         window_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
         redraw_ms: Keyword.get(options, :redraw_wait_ms, @redraw_wait_ms),
         place_ms: Keyword.get(options, :place_shown_ms, @place_shown_ms)
       }
     }
+  end
+
+  defp services_fault(options) do
+    case Keyword.get(options, :start_services) do
+      start when is_function(start, 0) -> {:start, start}
+      nil -> Keyword.get(options, :services_fault)
+    end
   end
 
   # A tree that can't be read has nothing made from it: the build says so when it is asked for.
@@ -317,11 +337,62 @@ defmodule SymphonyElixir.Runner.UiTools do
   def call(name, arguments, state) do
     {body, state} =
       if name in @tool_names,
-        do: run_guarded(name, arguments || %{}, state),
+        do: run_on_current_build(name, arguments || %{}, state),
         else: {{:error, "not_found", "#{ToolNames.marker_or_given(name)} is not a QA tool"}, state}
 
     {tool_result(body), state}
   end
+
+  # A coding run's app is the one its workspace builds now: when the workspace changed since the app
+  # started, `ui_start_app` and `ui_open` stop it, with its environment, and start it again with the
+  # last start's arguments, so its `prepare` and its builds run again on what the agent changed.
+  defp run_on_current_build(name, arguments, %{rebuild: %{}} = state) when name in ["ui_start_app", "ui_open", "ui_stop_app"] do
+    if changed_since_start?(state), do: rebuilt(name, arguments, state), else: remembering_start(name, arguments, state)
+  end
+
+  defp run_on_current_build(name, arguments, state), do: run_guarded(name, arguments, state)
+
+  defp changed_since_start?(%{rebuild: %{tree: nil}}), do: false
+  defp changed_since_start?(state), do: state.head_tree.(state.workspace) != {:ok, state.rebuild.tree}
+
+  @rebuilt "the workspace changed since the app started, so it was built and started again"
+
+  defp rebuilt("ui_stop_app", arguments, state), do: remembering_start("ui_stop_app", arguments, state)
+
+  defp rebuilt(name, arguments, state) do
+    last_start = state.rebuild.start
+    {_stopped, state} = remembering_start("ui_stop_app", %{}, state)
+
+    with {:restart, %{} = start} when name == "ui_open" <- {:restart, last_start},
+         {{:ok, _started}, state} <- remembering_start("ui_start_app", start, state) do
+      name |> remembering_start(arguments, state) |> told_rebuilt()
+    else
+      {:restart, _start} -> name |> remembering_start(arguments, state) |> told_rebuilt()
+      failed_start -> failed_start
+    end
+  end
+
+  defp told_rebuilt({{:ok, %{} = result}, state}), do: {{:ok, Map.put(result, "rebuilt", @rebuilt)}, state}
+  defp told_rebuilt(answer), do: answer
+
+  # What the app started from (the workspace's tree once it runs) and the arguments it started with.
+  defp remembering_start("ui_start_app", arguments, state) do
+    case run_guarded("ui_start_app", arguments, state) do
+      {{:ok, _started}, state} = started ->
+        tree = with {:ok, tree} <- state.head_tree.(state.workspace), do: tree
+        {elem(started, 0), %{state | rebuild: %{tree: if(is_binary(tree), do: tree), start: arguments}}}
+
+      failed ->
+        failed
+    end
+  end
+
+  defp remembering_start("ui_stop_app", arguments, state) do
+    {body, state} = run_guarded("ui_stop_app", arguments, state)
+    {body, %{state | rebuild: %{state.rebuild | tree: nil}}}
+  end
+
+  defp remembering_start(name, arguments, state), do: run_guarded(name, arguments, state)
 
   @doc """
   Symphony's own start of the app (`ui_start_app`'s `arguments`), to see that it starts or to reach
@@ -910,7 +981,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       {{:error, code, detail}, state} ->
         if code != "app_crashed" and System.monotonic_time(:millisecond) < deadline do
-          Process.sleep(state.wait_poll_ms)
+          Process.sleep(state.waits.poll_ms)
           open_at(state, entry, result, size, deadline)
         else
           {{:error, code, "#{entry.product.name} started, and its window could not be made #{width}x#{height} px: #{detail}"}, state}
@@ -989,7 +1060,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp await_redraw_after_wait(state, entry, pictures, deadline) do
-    Process.sleep(state.wait_poll_ms)
+    Process.sleep(state.waits.poll_ms)
     await_redraw(state, entry, pictures, deadline)
   end
 
@@ -1065,7 +1136,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       request: fn method, params, state -> request(state, entry, method, params) end,
       known: state.places.opened[entry.product.name],
       shown_within_ms: state.waits.place_ms,
-      poll_ms: state.wait_poll_ms
+      poll_ms: state.waits.poll_ms
     }
   end
 
@@ -1599,6 +1670,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
+         state = services_started(state),
          :ok <- refusal(product, products, state.services_fault),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       app_failures = Map.delete(state.app_failures, product.name)
@@ -1627,6 +1699,15 @@ defmodule SymphonyElixir.Runner.UiTools do
         {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
     end
   end
+
+  # A coding run's services start at its first app environment, once: what they answer stands in for
+  # the services a QA run starts before its walk.
+  defp services_started(%{services_fault: {:start, start}} = state) do
+    {fault, service_env} = start.()
+    %{state | services_fault: fault, app_options: Keyword.put(state.app_options, :service_env, service_env)}
+  end
+
+  defp services_started(state), do: state
 
   # A port held at an earlier start is cleared once the product starts cleanly.
   defp cleared_port_fault(faults, product) do
@@ -2309,7 +2390,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp wait_again(state, entry, condition, deadline) do
-    Process.sleep(max(min(state.wait_poll_ms, deadline - System.monotonic_time(:millisecond)), 0))
+    Process.sleep(max(min(state.waits.poll_ms, deadline - System.monotonic_time(:millisecond)), 0))
     wait_for(state, entry, condition, deadline)
   end
 

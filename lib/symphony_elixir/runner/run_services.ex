@@ -199,6 +199,10 @@ defmodule SymphonyElixir.Runner.RunServices do
     end
   end
 
+  @doc "The services running for the run, read from the home the options name (`home`, the user's by default), as `running/1`."
+  @spec listed(keyword()) :: [running()]
+  def listed(options), do: running(home(options))
+
   @doc "The services running for the run whose sandbox user's home is `home`, in the order they started."
   @spec running(Path.t()) :: [running()]
   def running(home) do

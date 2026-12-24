@@ -92,7 +92,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   end
 
   @doc """
-  Keeps a QA pass's evidence (`t:SymphonyElixir.Runner.UiTools.evidence/0`): each picture, element
+  Keeps a QA pass's evidence, or a coding run's look at its app, titled as a coding run's and never as
+  QA's (`t:SymphonyElixir.Runner.UiTools.evidence/0`): each picture, element
   tree, report file and gap list as an artifact (`screenshot` for a picture, `report` for a tree and
   the gap list, `log` for a report file) carried by one `note` naming it, and an environment fault
   or a plain note as a `note` alone. A file the runner cannot read, or whose bytes Symphony would
@@ -101,20 +102,21 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   @spec keep_ui_evidence(map(), [map()]) :: [String.t()]
   def keep_ui_evidence(context, evidence), do: Enum.flat_map(evidence, &keep_one_evidence(context, &1))
 
-  @evidence_titles %{picture: {"screenshot", "QA picture"}, tree: {"report", "QA element tree"}, gaps: {"report", "QA gap list"}, report: {"log", "QA report"}}
+  @evidence_titles %{picture: {"screenshot", "picture"}, tree: {"report", "element tree"}, gaps: {"report", "gap list"}, report: {"log", "report"}}
 
   defp keep_one_evidence(context, %{kind: :fault, label: label}) do
-    _recorded = record_event(context, "note", %{text: note_text("QA environment fault: ", label)}, [])
+    _recorded = record_event(context, "note", %{text: note_text("#{evidence_owner(context)} environment fault: ", label)}, [])
     []
   end
 
   defp keep_one_evidence(context, %{kind: :note, label: label}) do
-    _recorded = record_event(context, "note", %{text: note_text("QA pass: ", label)}, [])
+    _recorded = record_event(context, "note", %{text: note_text("#{evidence_pass(context)}: ", label)}, [])
     []
   end
 
   defp keep_one_evidence(context, %{kind: kind, label: label} = evidence) do
-    {artifact_kind, title} = Map.fetch!(@evidence_titles, kind)
+    {artifact_kind, what} = Map.fetch!(@evidence_titles, kind)
+    title = "#{evidence_owner(context)} #{what}"
 
     with {:ok, bytes} <- evidence_bytes(evidence),
          {:ok, id} <- store_artifact(context, bytes, {artifact_kind, String.slice(Path.basename(label), 0, 200), evidence_extension(label)}) do
@@ -124,10 +126,17 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
       {:error, reason} ->
         why = refusal_text(reason)
         Logger.warning("Runner could not keep #{label}: #{why}")
-        _recorded = record_event(context, "note", %{text: note_text("QA pass: ", "the #{title} #{label} could not be kept: #{why}")}, [])
+        _recorded = record_event(context, "note", %{text: note_text("#{evidence_pass(context)}: ", "the #{title} #{label} could not be kept: #{why}")}, [])
         []
     end
   end
+
+  # A QA pass's evidence is QA's; a coding run's look at its app is never called so.
+  defp evidence_owner(%{kind: kind}) when kind not in ["qa", nil], do: "Coding run"
+  defp evidence_owner(_context), do: "QA"
+
+  defp evidence_pass(%{kind: kind}) when kind not in ["qa", nil], do: "Coding run UI"
+  defp evidence_pass(_context), do: "QA pass"
 
   defp refusal_text(:too_large), do: "it is larger than a ticket's file may be"
   defp refusal_text(:unsupported_mime), do: "its bytes are not of a type the ticket keeps"

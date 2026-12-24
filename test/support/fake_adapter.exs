@@ -229,7 +229,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   @doc "Starts a fake adapter serving the fixture app."
-  def start(opts \\ []) do
+  def start(opts \\ []), do: FakeAdapter.start(&handle/3, initial_state(opts))
+
+  @doc "The fixture app's state before its first request, for a fake that answers some requests its own way."
+  def initial_state(opts) do
     {:ok, own_desktop} = Agent.start_link(fn -> "light" end)
 
     state = %{
@@ -253,7 +256,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       updater: nil
     }
 
-    FakeAdapter.start(&handle/3, Map.merge(state, fresh_app()))
+    Map.merge(state, fresh_app())
   end
 
   # The app as a start launches it: every start, as a real adapter's, begins from it.
