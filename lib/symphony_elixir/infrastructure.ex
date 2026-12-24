@@ -73,9 +73,12 @@ defmodule SymphonyElixir.Infrastructure do
     ServiceUsage,
     Store,
     TicketVmSettings,
+    UsageFiles,
+    UsageMinute,
     VmCheck,
     VmLimits,
-    VmSetUp
+    VmSetUp,
+    VmUsage
   }
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
@@ -700,6 +703,7 @@ defmodule SymphonyElixir.Infrastructure do
       :ok = EnvironmentMove.after_report(host.id)
       :ok = HostVmReplace.after_report(host, now)
       if Places.freed?(before, host), do: Orchestrator.place_freed()
+      :ok = VmUsage.after_report(host, report.usage_minutes, report.vm_diagnostics, now)
       {:ok, host}
     end
   end
@@ -2211,7 +2215,9 @@ defmodule SymphonyElixir.Infrastructure do
          carries_removals: true_or_nil(attr(report, :carries_removals)),
          removals: EnvironmentRemoval.read_report(attr(report, :removals)),
          stopping: texts_or_nil(attr(report, :stopping)),
-         usage: ServiceUsage.read_report(attr(report, :usage))
+         usage: ServiceUsage.read_report(attr(report, :usage)),
+         usage_minutes: UsageMinute.read_report(attr(report, :usage_minutes)),
+         vm_diagnostics: UsageFiles.read_diagnostics(attr(report, :vm_diagnostics))
        }}
     else
       {:error, :invalid_report}

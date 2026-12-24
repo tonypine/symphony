@@ -32,6 +32,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.ticket_vm_changed infrastructure.macos_vms_changed infrastructure.host_vm_deleted
     infrastructure.operator_session_started infrastructure.operator_session_ended
     infrastructure.host_silent infrastructure.host_heard_again infrastructure.host_vm_state_changed infrastructure.host_desktop_changed
+    infrastructure.usage_warning infrastructure.vm_diagnostics_kept
   )
 
   describe "catalog/0" do

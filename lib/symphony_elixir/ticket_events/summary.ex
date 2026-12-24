@@ -547,6 +547,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.operator_session_started", payload, _event), do: {"SSH session by #{text(payload, :person)}", [text(payload, :command)]}
   defp summary("infrastructure.operator_session_ended", payload, _event), do: {"SSH session ended", ["Exit status #{count(payload, :exit_status)}"]}
   defp summary("infrastructure.host_silent", payload, _event), do: {"Host silent", [suffix("Last reported at ", text(payload, :last_reported_at))]}
+  defp summary("infrastructure.usage_warning", %{until: until} = payload, _event), do: {"VM warning over", [text(payload, :sentence), suffix("Until ", until)]}
+  defp summary("infrastructure.usage_warning", payload, _event), do: {"VM warning", [text(payload, :sentence), text(payload, :vm)]}
+  defp summary("infrastructure.vm_diagnostics_kept", payload, _event), do: {"A deleted VM's diagnostics kept", [text(payload, :vm)]}
   defp summary("infrastructure.host_heard_again", payload, _event), do: {"Host heard again", [suffix("Silent since ", text(payload, :silent_at))]}
   defp summary("infrastructure.host_desktop_changed", %{held_by: held_by}, _event), do: {"Host desktop held", [held_by]}
   defp summary("infrastructure.host_desktop_changed", %{turn: turn}, _event), do: {"Host desktop in use", [turn]}
