@@ -25,7 +25,7 @@ defmodule SymphonyElixir.UiAdapters.XcuitestMappingTest do
     assert length(xcuitest_cases) == 18
     assert Enum.uniq(xcuitest_cases) == xcuitest_cases
     assert xcuitest_cases |> Enum.map(&(&1 |> String.split(".") |> hd())) |> Enum.uniq() |> Enum.sort() == Enum.sort(@retired_classes)
-    assert Enum.map(mapping, & &1["conformance_case"]) == WindowChecks.names()
+    assert mapping |> Enum.map(& &1["conformance_case"]) |> Enum.uniq() == WindowChecks.names()
 
     macos_pads = macos_adapter_window_pads()
     for %{"xcuitest_case" => test, "pad" => pad} <- mapping, do: assert(pad in macos_pads, "#{test}: the macOS adapter has no #{pad} pad")

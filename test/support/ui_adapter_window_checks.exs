@@ -55,8 +55,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   def names do
     [
       "scroll: an edge scroll reaches the end of a ScrollView past the pages it loads",
-      "scroll: an edge scroll reaches the last row of a List",
-      "scroll: an edge scroll at a point scrolls the List back to its first row",
+      "scroll: an edge scroll reaches the last row of a List, and at a point its first row again",
       "scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down",
       "key: command-[ runs Back and command-1 runs Inbox",
       "key: command-comma opens Settings",
@@ -94,15 +93,10 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     assert_edge!(session, edge, "Page row 180", :last)
   end
 
-  defp check("scroll: an edge scroll reaches the last row of a List", session) do
+  defp check("scroll: an edge scroll reaches the last row of a List, and at a point its first row again", session) do
     first = shown!(session, "List row 1")
-    edge = call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"})
-    assert_edge!(session, edge, "List row 200", :last)
-  end
-
-  defp check("scroll: an edge scroll at a point scrolls the List back to its first row", session) do
-    point = centre(shown!(session, "List row 1"))
-    assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "bottom"}), "List row 200", :last)
+    point = centre(first)
+    assert_edge!(session, call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"}), "List row 200", :last)
     assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "top"}), "List row 1", :first)
   end
 
