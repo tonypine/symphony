@@ -119,6 +119,7 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
       assert VerdictFacts.qa(%{verdict: :blocked, finding_details: [%{line: " "}, :junk]}) == %{}
       assert VerdictFacts.qa(nil) == %{}
       assert VerdictFacts.qa_findings(nil) == []
+      assert VerdictFacts.qa_steps(%{"steps" => [%{"name" => "Step 1", "status" => "pass"}]}) == [%{name: "Step 1", status: "pass"}]
       assert VerdictFacts.qa_findings(%{"qa_findings" => [%{"line" => "Read back.", "evidence" => ["a.png", 3]}]}) == [%{line: "Read back.", evidence: ["a.png"]}]
     end
   end

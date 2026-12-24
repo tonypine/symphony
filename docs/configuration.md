@@ -4181,6 +4181,17 @@ details. Such a step keeps `unprovable` on any pass, and is decided as the steps
 here are (see [QA passes](#qa-passes)): the pass is decided by its other steps and the steps a
 recorded test proves, and with nothing left to prove, the person is asked at once.
 
+On a ticket QA judged before, the pass is given what the earlier passes decided, read from the ticket's
+record when Symphony builds the pass (`SymphonyElixir.QaAgent.EarlierPasses`): the last verdict's head, its
+steps with their status and details, and the files changed since that head; the older verdicts' steps that
+passed or failed, where they say something no newer verdict says; and the findings, with how a run
+answered each. The plan puts each step's share in its brief (`earlier`), which is all a walk session gets of
+it; the design check and the review read it whole. A difference an earlier verdict ruled not a failure stays
+a remark while it measures the same, a finding a rework answered is rechecked first, and an earlier
+ruling stands unless this pass measured something different or a file changed since touches it: the review
+says which when it reverses one, and says so when a defect is new in something that did not change. A
+pass that is one agent session gets the same, and a ticket's first pass gets none of it.
+
 The plan groups the walk. A walk session costs minutes before it checks anything (reading its
 brief, finding the window, reaching the screen), so the plan gives the same `group` to the briefs
 that sit on the same screen or need the same app state (the same `where`, `launch` and window size,

@@ -115,7 +115,7 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.{Report, Selection, Steps, Verdict}
+  alias SymphonyElixir.QaAgent.{EarlierPasses, Report, Selection, Steps, Verdict}
   alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass, SteppedQa}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest
@@ -480,7 +480,7 @@ defmodule SymphonyElixir.QaVerification do
         run_each_pass(issue, {clone, head, proofs, {placed?, not_covered}}, opts, settings, groups)
 
       one_or_none ->
-        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed_if(placed?, List.first(one_or_none))
+        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed_if(placed?, List.first(one_or_none)) |> with_earlier_passes(List.first(one_or_none))
         pass = issue |> host_pass(job, playbooks, QaPreCheck.report_checks(proofs), opts) |> Map.put(:not_covered, not_covered)
         QaPass.dispatch(issue, job, pass, opts)
     end
@@ -500,6 +500,13 @@ defmodule SymphonyElixir.QaVerification do
   defp routed_if(job, true = _placed, pass), do: routed(job, pass)
   defp routed_if(job, false, _pass), do: job
 
+  # What the ticket's earlier QA passes decided (`EarlierPasses`), which every session of this one reads; nil
+  # on its first.
+  defp with_earlier_passes(job, pass) do
+    events = with {:error, _unreadable} <- TicketEvents.query(job.issue.id, limit: :all), do: []
+    Map.put(job, :earlier_passes, EarlierPasses.fact(events, job, Selection.pass_name(pass)))
+  end
+
   defp not_covered(issue, passes) do
     for step <- TicketJourney.not_covered(journey(issue), passes), do: %{check_id: step.check_id, part: step.part, platform: Map.get(step, :platform)}
   end
@@ -517,7 +524,9 @@ defmodule SymphonyElixir.QaVerification do
 
     ended =
       Enum.reduce_while(groups, {:ok, []}, fn {subject, playbooks}, {:ok, ended} ->
-        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}") |> routed_if(placed?, subject)
+        job =
+          issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}") |> routed_if(placed?, subject) |> with_earlier_passes(subject)
+
         pass = issue |> host_pass(job, playbooks, checks, opts) |> Map.merge(%{combined: true, not_covered: not_covered})
 
         case QaPass.dispatch(issue, job, pass, opts) do
@@ -543,10 +552,6 @@ defmodule SymphonyElixir.QaVerification do
   defp run_id_suffix(nil), do: "rest"
   defp run_id_suffix(%{part: part, platform: nil}), do: part
   defp run_id_suffix(%{part: part, platform: platform}), do: "#{part}-#{platform}"
-
-  defp subject_name(nil), do: "the other playbooks"
-  defp subject_name(%{part: part, platform: nil}), do: part
-  defp subject_name(%{part: part, platform: platform}), do: "#{part} on #{platform}"
 
   # The ticket's QA verdict, from every pass's: a pass whose change did not build sends it to
   # `Rework` as a single pass would; else the worst verdict (fail, then blocked, then inconclusive)
@@ -585,12 +590,12 @@ defmodule SymphonyElixir.QaVerification do
 
   defp combined_outcome([{_subject, _outcome} | _rest] = judged) do
     {subject, worst} = Enum.min_by(judged, fn {_subject, outcome} -> @verdict_rank[outcome.verdict] end)
-    verdicts = Enum.map_join(judged, "; ", fn {subject, outcome} -> "#{subject_name(subject)}: #{outcome.verdict}" end)
+    verdicts = Enum.map_join(judged, "; ", fn {subject, outcome} -> "#{Selection.pass_name(subject)}: #{outcome.verdict}" end)
 
     worst
     |> named_outcome(subject)
     |> Map.merge(%{
-      summary: "#{verdicts}. #{subject_name(subject)}: #{worst.summary}",
+      summary: "#{verdicts}. #{Selection.pass_name(subject)}: #{worst.summary}",
       steps: Enum.flat_map(judged, fn {subject, outcome} -> Enum.map(outcome.steps, &named_step(&1, subject)) end),
       findings: Enum.flat_map(judged, fn {_subject, outcome} -> outcome.findings end),
       playbooks: judged |> Enum.flat_map(fn {_subject, outcome} -> Map.get(outcome, :playbooks, []) end) |> Enum.uniq(),
@@ -602,15 +607,15 @@ defmodule SymphonyElixir.QaVerification do
 
   # The outcome of one pass, its summary and its reason naming the pass.
   defp named_outcome(outcome, subject) do
-    named = %{outcome | summary: "#{subject_name(subject)}: #{outcome.summary}"}
+    named = %{outcome | summary: "#{Selection.pass_name(subject)}: #{outcome.summary}"}
 
     case Map.get(outcome, :reason) do
-      reason when is_binary(reason) -> %{named | reason: "#{subject_name(subject)}: #{reason}"}
+      reason when is_binary(reason) -> %{named | reason: "#{Selection.pass_name(subject)}: #{reason}"}
       _none -> named
     end
   end
 
-  defp named_step(%{name: name} = step, subject), do: %{step | name: "#{subject_name(subject)}: #{name}"}
+  defp named_step(%{name: name} = step, subject), do: %{step | name: "#{Selection.pass_name(subject)}: #{name}"}
 
   # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec,
   # with the QA passes the change reaches that its playbooks drive (`passes`), which place it and
