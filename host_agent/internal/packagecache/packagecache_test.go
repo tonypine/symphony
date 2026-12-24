@@ -439,6 +439,10 @@ func getOverHTTP(t *testing.T, cache *Cache, path string) (string, error) {
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
+	if err == nil && response.StatusCode != http.StatusOK {
+		// The read had ended before the request got to it: no file, and the client is told so.
+		err = errors.New(response.Status)
+	}
 	return string(body), err
 }
 
