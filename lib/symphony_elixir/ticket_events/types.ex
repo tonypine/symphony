@@ -247,7 +247,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   100,000 characters), through the control API's
   note endpoint, each message its own event (`SymphonyElixir.Messages`); one that answers, in the
   person's own words, the question the ticket is held on names it (`question_id`,
-  `SymphonyElixir.DirectorMoves.answer_held_question/4`). `message.read` is
+  `SymphonyElixir.DirectorMoves.answer_held_question/4`), and one sent with files names their
+  attachments (`files`, `SymphonyElixir.TicketFiles`). `message.read` is
   machinery-only: the run (`run_id`) whose prompt was given the message (`message_id`, the
   `message.sent` event's id) as new, keyed by the message so it is given to one run only.
 
@@ -1380,6 +1381,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [identifier: :string] ++ @signal,
       idempotency: :writer
     },
+    # A file or folder a person attached to the ticket (`SymphonyElixir.TicketFiles`): its name, what it
+    # is for and its files, each by its path, its artifact and its size. The newest of a name counts.
+    "files.attached" => %{
+      writers: [:person],
+      run_kinds: [],
+      required: [
+        name: {:string, 80},
+        files: {:list, {:map, [path: {:string, 300}, artifact: :string, bytes: :non_neg_integer]}, 500}
+      ],
+      optional: [about: {:string, 500}] ++ @signal,
+      idempotency: :writer
+    },
     "conductor.update" => %{
       writers: [:machine],
       run_kinds: [],
@@ -1968,7 +1981,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:person],
       run_kinds: [],
       required: [text: {:string, 100_000}],
-      optional: [question_id: :string] ++ @signal,
+      # `files`: the names of the attachments sent with it (`files.attached`).
+      optional: [question_id: :string, files: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
     "message.read" => %{

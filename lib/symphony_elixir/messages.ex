@@ -52,11 +52,12 @@ defmodule SymphonyElixir.Messages do
   @doc """
   Records `text` as a message to `repo_key`'s ticket `issue_id`, written by `opts[:by]` (default
   the Director), as `TicketEvents.record/5` answers. `opts[:answers]` names the question the
-  message answers in the person's own words (`question_id`) and `opts[:idempotency]` its key.
+  message answers in the person's own words (`question_id`), `opts[:files]` the names of
+  the attachments sent with it (`SymphonyElixir.TicketFiles`) and `opts[:idempotency]` its key.
   """
   @spec send_message(String.t(), String.t(), String.t(), keyword()) :: {:ok, Event.t()} | {:error, term()}
   def send_message(repo_key, issue_id, text, opts \\ []) do
-    payload = %{text: text, question_id: Keyword.get(opts, :answers)}
+    payload = %{text: text, question_id: Keyword.get(opts, :answers), files: Keyword.get(opts, :files)}
     TicketEvents.record(repo_key, issue_id, "message.sent", payload, [actor: {:person, Keyword.get(opts, :by, @person)}] ++ Keyword.take(opts, [:idempotency]))
   end
 

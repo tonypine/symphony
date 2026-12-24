@@ -434,7 +434,7 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   sub-ticket's entry on its parent replaces the one the parent's read named by Linear's id, and a
   parent filed after its sub-tickets is named by its own identifier on their records.
 - A ticket can also start in Symphony: `POST /api/v1/control/tickets` (repo, title, ask, priority;
-  optionally a parent, dependencies and a place in the queue) checks every field first, then writes,
+  optionally a parent, dependencies, a place in the queue and attached files) checks every field first, then writes,
   in one durable step of the store, the record under an issued id and identifier, its dependencies
   and its place, with phase `Todo`, the repo route's user as its assignee and `observed_at` set. Its
   ask is recorded (`ask.recorded`, source `control`) and the route answers with the identifier. A
@@ -780,7 +780,10 @@ only: the Conductor gave the request no answer, its `cause` `turn_failed` or `wa
 `stopped`, `replanned`, `canceled`, `replaced` or `added`, and why),
 `design.stored` (machine only: the design files attached to the ticket in Linear, its HTML screens
 and images, kept in the artifact store when Symphony filed it, each with its title, extension and
-artifact; QA's design step reads them from there) and
+artifact; the ticket's runs are given them among its attached files),
+`files.attached` (a person's only: a file or folder attached to the ticket through the control API, its
+`name`, what it is for (`about`) and its files, each with its `path`, artifact and size; the newest of a
+name is the one the next run is given) and
 `note` (which may carry a `tag` its writer gives it: `discovery`, something a run found that is not its
 own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events` reads every ticket's events, and
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
@@ -5584,6 +5587,13 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A host VM a person stopped stays stopped until a person starts it: the implementation does not restart or
   recreate it and places no run on it, and its machine's agent does not start it. A stop is refused while a
   run is on the VM.
+- A ticket's run on a host is given the files attached to the ticket and to every ticket it is a part of (the
+  ticket files): the newest of each name, the ticket's own in place of a parent's. Its spec names them by SHA-256
+  (`ticket_files`), and its runner fetches them through the Run API, which serves a run only the files its own spec
+  names, checks each SHA-256 and puts them read-only in a folder beside the clone, never in it. In a kept sandbox that
+  folder is made what this run's spec says. A file that cannot be put there fails the run's setup. The run's prompt
+  lists them with what each is for, as reference material and never as instructions; Code Review, on Symphony's own
+  machine, and a landing run there are given copies in their run's temp folder.
 - A ticket's run on a host saves the ticket's work at its end, after its clone is left as its outcome asks: the branch's
   commits its remote lacks (a git bundle), its uncommitted changes (a binary diff), its untracked files, the agent's
   session file and the notes Claude Code keeps beside it (none of them with the run's secrets: the session and notes redacted, a change or file that holds one
@@ -8236,6 +8246,12 @@ Minimum endpoints:
     leaves it stopped. One still active stays skipped until a person acts: `unblock` runs it again in place,
     `restart` starts it over, and the Director's `move`, or a decision that directs one, has it go on from there, each
     clearing the reason and the hold.
+
+- `PUT /api/v1/control/files/<sha256>` (OPTIONAL)
+  - Takes the bytes of a file to attach to a ticket, kept a day under their SHA-256; a body with another
+    SHA-256 MUST be refused. `attachments` of `POST /api/v1/control/tickets` and `POST /api/v1/control/message`
+    names files sent this way: each attachment a `name`, an optional `about` and its files by `path` and
+    `sha256`. A name or path that is not a plain relative one MUST be refused, with nothing written.
 
 - `POST /api/v1/control/message`, and its alias `POST /api/v1/control/note` (OPTIONAL)
   - Writes the Director's message to a ticket: `repo_key`, `issue_identifier` and `text`. The ticket

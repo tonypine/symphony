@@ -3,13 +3,16 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
 
   alias SymphonyElixir.AgentRunner.RunFailedError
 
-  alias SymphonyElixir.{TicketEvents, TicketPullRequest}
+  alias SymphonyElixir.{Artifacts, TicketEvents, TicketPullRequest}
 
   # Coding-agent stand-in: reports the head its workspace stands on when the turn starts.
   defmodule HeadAgent do
     def start_session(workspace, _opts), do: {:ok, %{workspace: workspace}}
 
-    def run_turn(%{workspace: workspace}, _prompt, _issue, _turn_opts) do
+    def run_turn(%{workspace: workspace}, prompt, _issue, turn_opts) do
+      files = Path.join(to_string(turn_opts[:agent_tmp_dir]), "ticket-files")
+      placed = for path <- Path.wildcard(files <> "/**/*.html"), do: {Path.relative_to(path, files), File.read!(path)}
+      send(Application.fetch_env!(:symphony_elixir, :head_agent_recipient), {:files, files, placed, prompt})
       {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: workspace)
       send(Application.fetch_env!(:symphony_elixir, :head_agent_recipient), {:turn_on, String.trim(head)})
       {:ok, %{session_id: "sess"}}
@@ -56,6 +59,18 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
 
       assert [%{payload: %{winner: "pull_request", action: "reset", head: ^pr_head, run_kind: "landing"}}] =
                TicketEvents.query(ctx.issue.id, types: ["workspace.synced"])
+    end
+
+    test "is told of the files attached to the ticket, which are in its temp folder", ctx do
+      source = Path.join(ctx.test_root, "index.html")
+      File.write!(source, "<html>")
+      {:ok, %{id: artifact}} = Artifacts.ingest(source, %{repo_key: ctx.repo_key, issue_id: ctx.issue.id, kind: "file"}, roots: [ctx.test_root])
+      payload = %{name: "prototype", files: [%{path: "index.html", artifact: artifact, bytes: 6}]}
+      {:ok, _event} = TicketEvents.record(ctx.repo_key, ctx.issue.id, "files.attached", payload, actor: {:person, "the Director"})
+
+      capture_log(fn -> assert :ok = run(ctx) end)
+      assert_received {:files, folder, [{"prototype/index.html", "<html>"}], prompt}
+      assert prompt =~ "They are in `#{folder}/`"
     end
 
     test "never lands from a workspace with local work: the run fails naming it", ctx do

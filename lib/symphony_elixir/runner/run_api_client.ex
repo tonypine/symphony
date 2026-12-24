@@ -169,10 +169,16 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   @doc "Fetches a piece of the saved work the run's spec names into `path`."
   @spec get_saved_work(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
-  def get_saved_work(name, path, server) do
+  def get_saved_work(name, path, server), do: fetch("/saved_work/" <> name, path, server)
+
+  @doc "Fetches the file of SHA-256 `sha256` attached to the run's ticket into `path` (`SymphonyElixir.Runner.TicketFiles`)."
+  @spec get_ticket_file(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
+  def get_ticket_file(sha256, path, server), do: fetch("/ticket_files/" <> sha256, path, server)
+
+  defp fetch(address, path, server) do
     connection = GenServer.call(server, :connection)
 
-    case send_request(:get, "/saved_work/" <> name, [receive_timeout: :infinity, decode_body: false, into: File.stream!(path)], connection) do
+    case send_request(:get, address, [receive_timeout: :infinity, decode_body: false, into: File.stream!(path)], connection) do
       {:ok, %{status: 200}} ->
         :ok
 

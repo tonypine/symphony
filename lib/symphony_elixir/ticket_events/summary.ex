@@ -455,6 +455,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"Kept #{length(titles)} design #{if length(titles) == 1, do: "file", else: "files"} from Linear", [Enum.join(titles, ", ")]}
   end
 
+  defp summary("files.attached", payload, _event) do
+    count = payload |> Map.get(:files) |> List.wrap() |> length()
+    {"Attached #{text(payload, :name) || "a file"}", [if(count > 1, do: "#{count} files"), text(payload, :about)]}
+  end
+
   # A machine note a signal wrote says the signal's words (`TicketSignals.note_title/1`) and the reason it
   # was recorded with; the facts it lists after them are Symphony's codes, kept for Diagnostics.
   defp summary("note", payload, _event) do
