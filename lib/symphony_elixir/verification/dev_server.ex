@@ -14,6 +14,9 @@ defmodule SymphonyElixir.Verification.DevServer do
   @socket_env "SYMPHONY_VERIFICATION_SOCKET"
   @mise_data_dir_env "MISE_DATA_DIR"
   @launcher_marker "__SYMPHONY_DEV_SERVER_PGID__"
+  # The launcher answers or exits as soon as its Python is up, which on a machine still busy with the
+  # build takes seconds. This only bounds one that hangs.
+  @launcher_answer_timeout_ms 30_000
   @health_poll_interval_ms 250
   # How many of the dev server's output chunks to keep for the failure log. Enough to show why it
   # refused to start, bounded so a chatty server can't grow the process's mailbox without limit.
@@ -488,7 +491,7 @@ defmodule SymphonyElixir.Verification.DevServer do
       {^port, {:exit_status, _status}} ->
         %{os_pid: port_os_pid(port), pgid: port_os_pid(port), process_group?: false}
     after
-      1_000 ->
+      @launcher_answer_timeout_ms ->
         os_pid = port_os_pid(port)
         %{os_pid: os_pid, pgid: os_pid, process_group?: false}
     end
