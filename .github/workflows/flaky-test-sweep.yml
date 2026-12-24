@@ -1,6 +1,6 @@
 name: flaky-test-sweep
 
-# Runs the whole test suite many times in CI's four coverage partitions, each run with its own
+# Runs the whole test suite many times as CI's four coverage machines run it, each run with its own
 # seed, and lists every test that failed in any run (its partition, seed and failure) in the run's
 # summary and as annotations. Started by hand from the Actions tab; it never runs on pull requests
 # or on main.
@@ -82,13 +82,13 @@ jobs:
       - name: Run the partition
         timeout-minutes: 30
         env:
-          MIX_TEST_PARTITION: ${{ matrix.partition }}
+          MACHINE: ${{ matrix.partition }}
           RUN: ${{ matrix.run }}
         run: |
-          seed=$(( (GITHUB_RUN_ID + RUN * 104729 + MIX_TEST_PARTITION * 7919) % 1000000 ))
+          seed=$(( (GITHUB_RUN_ID + RUN * 104729 + MACHINE * 7919) % 1000000 ))
           echo "SWEEP_SEED=$seed" >> "$GITHUB_ENV"
           echo "seed $seed"
-          time mix test --cover --partitions 4 --seed "$seed" > "$RUNNER_TEMP/test.log" 2>&1 || true
+          time scripts/ci/coverage-parts.sh "$MACHINE" 4 "$RUNNER_TEMP/test.log" --seed "$seed" > /dev/null || true
           tail -n 60 "$RUNNER_TEMP/test.log"
 
       - name: Record the failures
