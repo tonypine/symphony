@@ -25,7 +25,7 @@ type vm struct {
 func newVM(t *testing.T) vm {
 	t.Helper()
 	root := t.TempDir()
-	v := vm{bin: filepath.Join(root, "bin"), setUp: SetUp{MachineIDPath: filepath.Join(root, "machine-id")}}
+	v := vm{bin: filepath.Join(root, "bin"), setUp: SetUp{MachineIDPath: filepath.Join(root, "machine-id"), NoAutomaticUpdatesPath: filepath.Join(root, "no-automatic-updates")}}
 	if err := os.MkdirAll(v.bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,17 +60,23 @@ func (v vm) calls() string {
 	return string(text)
 }
 
-func TestANewVMGetsDockerSysboxAndNoMachineID(t *testing.T) {
+func TestANewVMGetsItsUpdatesOnceThenDockerSysboxAndNoMachineID(t *testing.T) {
 	v := newVM(t)
 	v.program(t, "docker", `case "$*" in "compose version") exit 1 ;; *Runtimes*) echo sysbox-runc ;; esac`)
 	var progress bytes.Buffer
 	if err := v.setUp.Run(context.Background(), &progress); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"install -y docker.io docker-compose-v2", "systemctl enable --now docker", "sysbox-ce.deb"} {
-		if !strings.Contains(v.calls(), want) {
-			t.Errorf("missing %q in\n%s", want, v.calls())
+	at := 0
+	for _, want := range []string{"systemctl mask --now apt-daily.timer apt-daily-upgrade.timer", "dist-upgrade -y", "install -y docker.io docker-compose-v2", "systemctl enable --now docker", "sysbox-ce.deb"} {
+		next := strings.Index(v.calls()[at:], want)
+		if next < 0 {
+			t.Fatalf("missing %q, in this order, in\n%s", want, v.calls())
 		}
+		at += next
+	}
+	if text, err := os.ReadFile(v.setUp.NoAutomaticUpdatesPath); err != nil || !strings.Contains(string(text), `APT::Periodic::Unattended-Upgrade "0";`) {
+		t.Fatalf("automatic updates %q, %v", text, err)
 	}
 	if text, err := os.ReadFile(v.setUp.MachineIDPath); err != nil || len(text) != 0 {
 		t.Fatalf("machine id %q, %v", text, err)
@@ -80,6 +86,9 @@ func TestANewVMGetsDockerSysboxAndNoMachineID(t *testing.T) {
 func TestWhatIsThereIsNotInstalledAgain(t *testing.T) {
 	v := newVM(t)
 	v.program(t, "dpkg-query", "echo "+sysboxVersion+"-0")
+	if err := os.WriteFile(v.setUp.NoAutomaticUpdatesPath, []byte(noAutomaticUpdates), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var progress bytes.Buffer
 	if err := v.setUp.Run(context.Background(), &progress); err != nil || strings.Contains(v.calls(), "apt-get") {
 		t.Fatalf("err = %v, calls\n%s", err, v.calls())
@@ -96,7 +105,22 @@ func TestAStepThatFailsIsNamedWithWhatItPrinted(t *testing.T) {
 		name, want string
 		breaks     func(vm) vm
 	}{
+		{"the timers", "the system's updates: systemctl mask --now apt-daily.timer apt-daily-upgrade.timer: exit status 1: no systemd", func(v vm) vm {
+			v.program(t, "systemctl", "echo no systemd; exit 1")
+			return v
+		}},
+		{"the updates' list", "the system's updates: apt-get -o DPkg::Lock::Timeout=300 update: exit status 100: no network", func(v vm) vm {
+			v.program(t, "apt-get", "echo no network; exit 100")
+			return v
+		}},
+		{"an update", "dist-upgrade -y: exit status 100: broken", func(v vm) vm {
+			v.program(t, "apt-get", `case "$*" in *dist-upgrade*) echo broken; exit 100 ;; esac`)
+			return v
+		}},
 		{"apt", "Docker: apt-get -o DPkg::Lock::Timeout=300 update: exit status 100: no network", func(v vm) vm {
+			if err := os.WriteFile(v.setUp.NoAutomaticUpdatesPath, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
 			v.program(t, "docker", "exit 1")
 			v.program(t, "apt-get", "echo no network; exit 100")
 			return v

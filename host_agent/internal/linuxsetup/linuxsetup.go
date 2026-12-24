@@ -1,6 +1,6 @@
 // Package linuxsetup gives a new Linux host VM what every one has, once, before it is any host's (`symphony-agent
 // set-up`): nothing here is of one host, so it holds no token and no key. It is safe to run again: a step skips what
-// is there.
+// is there. Ubuntu's updates are installed here and nowhere else: a VM never updates itself under what it runs.
 package linuxsetup
 
 import (
@@ -32,13 +32,23 @@ var sysboxSHA256 = map[string]string{
 // packages are Ubuntu's: Docker with Compose for the sites and the sandboxes.
 var packages = []string{"docker.io", "docker-compose-v2"}
 
+// What apt reads last, so it wins over Ubuntu's own setting: nothing is updated by itself. An update restarts the
+// services it touches (containerd among them) under whatever runs, so a VM has the updates its copy was set up with,
+// and gets newer ones with a newer copy.
+const noAutomaticUpdates = `APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";
+`
+
+// The timers that start apt by themselves.
+var updateTimers = []string{"apt-daily.timer", "apt-daily-upgrade.timer"}
+
 // SetUp sets a VM up. The fields are a test's to change.
 type SetUp struct {
 	// WithoutSysbox leaves Sysbox out, for a machine that can't have it: it then takes no GitHub job.
 	WithoutSysbox bool
-	// MachineIDPath and SysboxURL default to the system's and to Sysbox's release.
-	MachineIDPath, SysboxURL string
-	HTTP                     *http.Client
+	// MachineIDPath, NoAutomaticUpdatesPath and SysboxURL default to the system's and to Sysbox's release.
+	MachineIDPath, NoAutomaticUpdatesPath, SysboxURL string
+	HTTP                                             *http.Client
 }
 
 // Run runs each step and says on progress what it did; the first that fails ends it, named, with what it printed.
@@ -47,6 +57,7 @@ func (s SetUp) Run(ctx context.Context, progress io.Writer) error {
 		name string
 		run  func(context.Context) (string, error)
 	}{
+		{"the system's updates", s.installUpdatesOnce},
 		{"Docker", s.ensureDocker},
 		{"Sysbox", s.ensureSysbox},
 		{"the machine id", s.forgetMachineID},
@@ -58,6 +69,28 @@ func (s SetUp) Run(ctx context.Context, progress io.Writer) error {
 		fmt.Fprintln(progress, did)
 	}
 	return nil
+}
+
+// installUpdatesOnce installs every update Ubuntu has now and turns its automatic ones off, the timers first so that
+// none starts beside this. What tells it was done is the setting itself, written last.
+func (s SetUp) installUpdatesOnce(ctx context.Context) (string, error) {
+	path := s.NoAutomaticUpdatesPath
+	if path == "" {
+		path = "/etc/apt/apt.conf.d/99-symphony-no-automatic-updates"
+	}
+	if _, err := os.Stat(path); err == nil {
+		return "skipped: updates (installed when it was set up, automatic ones off)", nil
+	}
+	if _, err := command(ctx, "systemctl", append([]string{"mask", "--now"}, updateTimers...)...); err != nil {
+		return "", err
+	}
+	if _, err := command(ctx, "apt-get", "-o", "DPkg::Lock::Timeout=300", "update"); err != nil {
+		return "", err
+	}
+	if _, err := command(ctx, "apt-get", "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confold", "dist-upgrade", "-y"); err != nil {
+		return "", err
+	}
+	return "installed: every update, and automatic updates off", os.WriteFile(path, []byte(noAutomaticUpdates), 0o644)
 }
 
 func (s SetUp) ensureDocker(ctx context.Context) (string, error) {

@@ -550,7 +550,8 @@ xcodegen; the agent's own Python, in `/opt/symphony/agent-tools` and on no PATH 
 administrator with a random password kept nowhere; and the tart guest agent's RPC service, which answers `tart exec`, run
 as root from boot (`com.symphony.tart-guest-rpc`), with the image's job in a user's session left only the clipboard. The
 image runs it in the session of its administrator, who logs in by itself; at a copy's first boot nobody does, and the
-machine reaches the VM through `tart exec` to make it its host's. On Linux (`linuxsetup`): Docker, Sysbox (a GitHub job's Docker runs under it), and no
+machine reaches the VM through `tart exec` to make it its host's. On Linux (`linuxsetup`): every update Ubuntu has, installed once, with its automatic updates
+turned off (an update restarts containerd under whatever runs, so a VM has the updates of its copy and gets newer ones with a newer copy); Docker; Sysbox (a GitHub job's Docker runs under it); and no
 machine id. No secret is left that two VMs made of the copy would share: the desktop user's password is removed, and the
 certificates are not made. Each VM makes its own as it becomes a host's, with `desktop-user` and `provision-desktop`: the password, the
 certificate WebDriverAgentMac is signed with and the grants that name it, and the one tests sign with, trusted for code signing in that VM
