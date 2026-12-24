@@ -4,7 +4,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Scenario, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Part, Scenario, Toolchain}
   alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TicketEvents
 
@@ -1037,6 +1037,61 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         secrets: [GALLERY_TOKEN]
         source: src
   """
+
+  describe "a test file named by its path from its product's folder" do
+    setup ctx do
+      apps = %{"name" => "apps", "test_files" => ["apps/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
+
+      parts = [
+        %Part{id: "api", kind: :service, paths: ["apps/api"]},
+        %Part{id: "site", kind: :client, paths: ["apps/site", "site.config.js"]},
+        %Part{id: "queue", kind: :queue}
+      ]
+
+      paths = ~w(apps/site/src/map_test.exs apps/api/src/both_test.exs apps/site/src/both_test.exs packages/ui/src/button_test.exs)
+      for path <- paths, do: write!(ctx.workspace, path)
+      File.write!(Path.join(ctx.workspace, "apps/site/src/map_test.exs"), "test \"adds\", do: :ok\n")
+      ends!("1 test, 0 failures\n", 0)
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [@exunit, apps]}], parts: parts}
+      %{session: session(ctx, manifest: manifest)}
+    end
+
+    test "is that file, once, in the command, the answer and the record", ctx do
+      file = "apps/site/src/map_test.exs"
+      assert {true, %{"ran" => [^file]}} = call(%{"files" => ["src/map_test.exs", file]}, ctx.session)
+      assert_received {:ran, "mix test apps/site/src/map_test.exs"}
+      assert [%{files: [^file]}] = recorded()
+
+      # Named either way it is one file, which ran already.
+      assert {false, %{"error" => %{"reason" => "nothing_changed"}}} = call(%{"files" => ["src/map_test.exs"]}, ctx.session)
+
+      edit!(ctx, "changed")
+      assert {true, _result} = call(%{"tests" => [%{"file" => "src/map_test.exs", "name" => "adds"}]}, ctx.session)
+      assert %{tests: ["apps/site/src/map_test.exs: adds"]} = List.last(recorded())
+    end
+
+    test "is refused with every file it may be when two products have one, and as before when none has", ctx do
+      not_a_file = fn path -> ~s("#{path}" is not a file in the workspace: name each test file by its path relative to the workspace, with no `..`, folder, glob or `file:line`.) end
+
+      refused = fn path ->
+        assert {false, %{"error" => %{"reason" => "invalid_files", "message" => message}}} = call(%{"files" => [path]}, ctx.session)
+        message
+      end
+
+      assert refused.("src/both_test.exs") == not_a_file.("src/both_test.exs") <> " It may be any of these: apps/api/src/both_test.exs, apps/site/src/both_test.exs."
+
+      for path <- ["src/button_test.exs", "src", "src/*_test.exs", "src/map_test.exs:1", "../site/src/map_test.exs", "/src/map_test.exs"],
+          do: assert(refused.(path) == not_a_file.(path))
+
+      refute_received {:ran, _command}
+    end
+
+    test "is the workspace's own file when there is one", ctx do
+      write!(ctx.workspace, "apps/site/test/a_test.exs")
+      assert {true, %{"ran" => ["test/a_test.exs"]}} = call(%{"files" => ["test/a_test.exs"]}, ctx.session)
+      assert_received {:ran, "mix test test/a_test.exs"}
+    end
+  end
 
   test "a runner the change adds to the workspace's manifest runs its files in the run that adds it", ctx do
     write!(ctx.workspace, "gallery/states.spec.ts")

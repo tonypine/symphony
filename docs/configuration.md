@@ -4432,7 +4432,8 @@ Every run kind, the reviewer and QA included, gets these tools on the current ti
 A coding run (not the reviewer, not QA) runs tests with `run_tests`, which takes `files`, the paths of
 test files relative to the workspace, and `tests`, single tests, each a `file` and the `name`
 `list_tests` gives it: at most 20 of both a call (`too_many_files`), since the full suite is the step
-list's and CI's. They run in the run's workspace (one on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
+list's and CI's. A path that is no file from the workspace's root but is one in a folder exactly one part of
+the manifest owns (`src/map.test.ts` in `apps/site`) is that file; in several, it is refused with each. They run in the run's workspace (one on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why, and, when
 the results name the test for certain, the `file` and `name` that `tests` takes back; plus
 `more_failures`) and, for a runner whose command broke or gave no result, `errors` with why, its

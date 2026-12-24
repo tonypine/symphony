@@ -220,6 +220,10 @@ defmodule SymphonyElixir.ErrorSentence do
   defp sentence({exited, status}, _context) when exited in [:port_exit, :exit_status] and is_integer(status),
     do: "The agent's process exited with status #{status}."
 
+  # Its exit status is not known: the write failed first.
+  defp sentence({:port_exit, :epipe, _output}, _context), do: "The agent's process ended while Symphony was writing to it."
+  defp sentence({:port_exit, :epipe}, _context), do: "The agent's process ended while Symphony was writing to it."
+
   defp sentence({:ticket_repo, {:ticket_has_no_repo, _issue_id}}, _context), do: "Its ticket names no repository."
   defp sentence({:ticket_repo, {:repo_not_configured, _repo_key}}, _context), do: "Its ticket's repository is not set up in Symphony."
   defp sentence({:ticket_repo, _reason}, _context), do: "Symphony could not tell which repository its ticket belongs to."

@@ -403,6 +403,8 @@ defmodule SymphonyElixir.AppServerTransportTest do
       #!/bin/sh
       printf '%s\\n' 'launch warning before exit' >&2
       printf '%s\\n' 'fatal: missing --verbose flag' >&2
+      # It reads the first message, so the write never meets an exit in progress, whose status is unknown.
+      IFS= read -r _initialize
       exit 1
       """)
 
@@ -454,6 +456,8 @@ defmodule SymphonyElixir.AppServerTransportTest do
       printf '%s\\n' 'stderr line 4' >&2
       printf '%s\\n' 'stderr line 5' >&2
       printf '%s\\n' 'stderr line 6' >&2
+      # It reads the first message, so the write never meets an exit in progress, whose status is unknown.
+      IFS= read -r _initialize
       exit 1
       """)
 
@@ -1771,6 +1775,8 @@ defmodule SymphonyElixir.AppServerTransportTest do
           exit 0
           ;;
         *"fake-remote-codex"*)
+          # It reads the first message, so the write never meets an exit in progress, whose status is unknown.
+          IFS= read -r _initialize
           exit 1
           ;;
         *"remote"*"get-url"*"origin"*|*"branch"*"--show-current"*)
@@ -1835,6 +1841,42 @@ defmodule SymphonyElixir.AppServerTransportTest do
     assert log =~ "Failed to start Codex stdout pump"
   end
 
+  test "an agent that closes its input while Symphony writes to it fails the session, and its caller lives to read why" do
+    test_root = Path.join(System.tmp_dir!(), "symphony-elixir-app-server-closed-input-#{System.unique_integer([:positive])}")
+    previous_path = System.get_env("PATH")
+
+    on_exit(fn ->
+      restore_env("PATH", previous_path)
+      File.rm_rf(test_root)
+    end)
+
+    File.mkdir_p!(test_root)
+    System.put_env("PATH", test_root <> ":" <> (previous_path || ""))
+
+    # A process that exits as Symphony writes to it, held at that moment: its input is closed, and its
+    # exit status not there yet. It answers the first message, so the next write finds the input closed.
+    File.write!(Path.join(test_root, "ssh"), """
+    #!/bin/sh
+    case "$*" in
+      *"tail -c "*"codex.stderr.log"*)
+        printf '%s\\n' 'fatal: no such subcommand'
+        ;;
+      *"fake-remote-codex"*)
+        IFS= read -r _initialize
+        exec 0<&-
+        printf '%s\\n' '{"id":1,"result":{}}'
+        exec sleep 30
+        ;;
+    esac
+    """)
+
+    File.chmod!(Path.join(test_root, "ssh"), 0o755)
+    write_workflow_file!(Workflow.workflow_file_path(), workspace_root: "/remote/workspaces", agent_command: "fake-remote-codex app-server")
+
+    assert {:error, {:port_exit, :epipe, %{stderr: "fatal: no such subcommand"}}} =
+             AppServer.run("/remote/workspaces/MT-CLOSED-INPUT", "Write to a closed input", issue!("MT-CLOSED-INPUT"), worker_host: "worker-01")
+  end
+
   test "app server does not block remote launch exits on stalled stderr tail fetch" do
     test_root =
       Path.join(
@@ -1865,6 +1907,8 @@ defmodule SymphonyElixir.AppServerTransportTest do
           exit 0
           ;;
         *"fake-remote-codex"*)
+          # It reads the first message, so the write never meets an exit in progress, whose status is unknown.
+          IFS= read -r _initialize
           exit 1
           ;;
         *"remote"*"get-url"*"origin"*|*"branch"*"--show-current"*)

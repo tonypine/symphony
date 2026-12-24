@@ -6580,7 +6580,8 @@ Scoped GitHub tool extension contract:
   memory, of which an answer holds at most 60,000 characters and names the files it left out. It is a read tool, so every run kind has it, the reviewer of a plan's draft included.
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It MUST take
   test files relative to the workspace (a path with `..`, a folder or a path that is not a file is
-  refused) and single tests, each a file and a name the service itself lists for it: another name MUST be
+  refused; a path that is a file only in a folder a part of the manifest owns MAY be taken as that file,
+  and MUST be refused, naming each, when it is one in several) and single tests, each a file and a name the service itself lists for it: another name MUST be
   refused with the ones the file holds, and a test its runner cannot run alone with why. It MUST bound
   the files and tests of a call (20) and say so. It MUST find each file's test framework from the
   repository's manifest and MUST return the counts and the failures only, bounded, never the full output,
@@ -6760,6 +6761,8 @@ Error mapping (RECOMMENDED normalized categories):
 - `response_timeout`
 - `turn_timeout`
 - `port_exit`
+  - A process that ends while it is written to MUST end the session with this error, never the process
+    that runs the session; it carries `epipe` in place of the exit status, which is then unknown.
   - Local Codex launch/stream exits SHOULD include a bounded tail of redirected stderr when available
     before temporary runtime-home cleanup removes the log.
   - Remote Codex launch/stream exits SHOULD include a bounded tail fetched from redirected stderr on

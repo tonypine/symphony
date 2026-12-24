@@ -7,8 +7,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   run's workspace and returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its
   adapters run them).
 
-  `files` are plain paths relative to the workspace: each must be a file there, with no `..`, and a
-  test file of a test runner the repository's manifest names (`manifest` in the session context,
+  `files` are plain paths relative to the workspace, or to a folder a part of the manifest owns (its
+  product's, when the agent works in there): one that is no file of the workspace's root but is one in
+  exactly one of those folders is that file, by its workspace-relative path from then on. Each must be
+  a file, with no `..`, and a test file of a test runner the repository's manifest names (`manifest` in the session context,
   `SymphonyElixir.RepoManifest`) and its runner's `hosts` allow this machine (`host` in the context,
   `SymphonyElixir.MachinePlatform`); they run as the manifest's `changed` tier. A new file git does not
   track yet runs as any other. `tests` are single tests, each a `file` and the `name` `list_tests`
@@ -143,7 +145,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
             "minItems" => 1,
             "maxItems" => @max_files,
             "items" => %{"type" => "string"},
-            "description" => "Test files to run whole, relative to the workspace. No folders, globs or `file:line`."
+            "description" => "Test files to run whole, relative to the workspace; a path may also be given from its product's folder. No folders, globs or `file:line`."
           },
           "tests" => %{
             "type" => "array",
@@ -189,8 +191,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          {:ok, ticket} <- ticket(context),
          {:ok, toolchain} <- toolchain(context),
          toolchain = with_runners_added(toolchain, workspace),
+         {:ok, files, named} <- in_workspace(files, named, workspace, context.manifest),
          all_files = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0))),
-         :ok <- in_workspace(all_files, workspace),
          {:ok, given} <- given_runner(Map.get(args, "runner"), toolchain, all_files, workspace, context.manifest),
          toolchain = with_given_runner(toolchain, given),
          :ok <- test_files(toolchain, all_files, context.manifest),
@@ -665,11 +667,33 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp with_given_runner(toolchain, nil), do: toolchain
   defp with_given_runner(toolchain, %{entry: entry}), do: %{toolchain | tests: toolchain.tests ++ [Map.delete(entry, "secrets")]}
 
-  defp in_workspace(files, workspace) do
-    case Enum.find(files, &(not plain_file?(&1, workspace))) do
-      nil -> :ok
-      bad -> refusal("invalid_files", "#{inspect(bad)} is not a file in the workspace: name each test file by its path relative to the workspace, with no `..`, folder, glob or `file:line`.")
+  # The files and the single tests with each file by its workspace-relative path.
+  defp in_workspace(files, named, workspace, manifest) do
+    asked = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0)))
+    found = Map.new(asked, &{&1, find_files(&1, workspace, manifest)})
+
+    case Enum.find(asked, &(not match?([_file], found[&1]))) do
+      nil ->
+        file_of = &hd(found[&1])
+        {:ok, files |> Enum.map(file_of) |> Enum.uniq(), named |> Enum.map(fn {path, test} -> {file_of.(path), test} end) |> Enum.uniq()}
+
+      path ->
+        not_in_workspace_refusal(path, found[path])
     end
+  end
+
+  # The files `path` may name: the workspace's own, else those it is in the folders the manifest's parts own.
+  defp find_files(path, workspace, manifest) do
+    cond do
+      plain_file?(path, workspace) -> [path]
+      Path.type(path) != :relative -> []
+      true -> for(part <- manifest.parts, folder <- part.paths, do: Path.join(folder, path)) |> Enum.uniq() |> Enum.filter(&plain_file?(&1, workspace))
+    end
+  end
+
+  defp not_in_workspace_refusal(path, candidates) do
+    message = "#{inspect(path)} is not a file in the workspace: name each test file by its path relative to the workspace, with no `..`, folder, glob or `file:line`."
+    refusal("invalid_files", if(candidates == [], do: message, else: "#{message} It may be any of these: #{Enum.join(candidates, ", ")}."))
   end
 
   defp plain_file?(file, workspace), do: Path.type(file) == :relative and ".." not in Path.split(file) and File.regular?(Path.join(workspace, file))
