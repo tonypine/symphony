@@ -151,21 +151,11 @@ defmodule SymphonyElixir.PromptBuilder do
     # The playbook's line between its two parts renders as a value no ticket's text can hold.
     marker = "symphony-ticket-" <> Base.url_encode64(:crypto.strong_rand_bytes(18))
 
+    pending = %{reviewer_comments: reviewer_comments, ci_failure: ci_failure, pr_conflict: pr_conflict}
+
     {static, body} =
       template
-      |> render_template!(agent_context.kind, %{
-        "ticket_marker" => marker,
-        "attempt" => Keyword.get(opts, :attempt),
-        "agent" => to_solid_value(agent_context),
-        "repo_key" => repo_key,
-        "run" => to_solid_map(run),
-        "state_machine" => @state_machine,
-        "issue" => to_solid_map(issue_map),
-        "pr" => issue |> prompt_pr_map(opts) |> to_solid_map(),
-        "reviewer_comments" => to_solid_value(reviewer_comments),
-        "ci_failure" => to_solid_value(ci_failure),
-        "pr_conflict" => to_solid_value(pr_conflict)
-      })
+      |> render_template!(agent_context.kind, template_variables(issue_map, repo_key, run, marker, pending, opts))
       |> static_and_ticket(marker)
       |> managed_parts(prompt_mode, repo_block(issue, run), qa_mode, run)
 
@@ -188,6 +178,79 @@ defmodule SymphonyElixir.PromptBuilder do
     |> String.replace(@ticket_marker, "")
     |> after_static(static)
   end
+
+  # Every variable a workflow's template may name, as `build_prompt/2` and `template_faults/3` both
+  # give them: a name that is not here is unknown to every run.
+  defp template_variables(issue_map, repo_key, run, marker, pending, opts) do
+    %{
+      "ticket_marker" => marker,
+      "attempt" => Keyword.get(opts, :attempt),
+      "agent" => run.harness |> AgentLabels.prompt_context() |> to_solid_value(),
+      "repo_key" => repo_key,
+      "run" => to_solid_map(run),
+      "state_machine" => @state_machine,
+      "issue" => to_solid_map(issue_map),
+      "pr" => issue_map |> prompt_pr_map(opts) |> to_solid_map(),
+      "reviewer_comments" => to_solid_value(pending.reviewer_comments),
+      "ci_failure" => to_solid_value(pending.ci_failure),
+      "pr_conflict" => to_solid_value(pending.pr_conflict)
+    }
+  end
+
+  @doc """
+  What `workflow`'s template for the run `opts` describe names that Symphony does not know, one line
+  each, none when it renders as `build_prompt/2` renders it: with the same variables, strictly. It
+  reads no store and no settings: `issue`, `opts[:repo_key]`, `opts[:agent_kind]` and what is
+  pending come from the caller (`SymphonyElixir.WorkflowPreview.render_faults/2`). A workflow with
+  no template of its own for that run renders Symphony's, so it has no fault.
+  """
+  @spec template_faults(Workflow.loaded_workflow(), SymphonyElixir.Linear.Issue.t(), keyword()) :: [String.t()]
+  def template_faults(workflow, issue, opts) do
+    template = Workflow.prompt_template(workflow, prompt_mode(opts)) || ""
+    repo_key = Keyword.get(opts, :repo_key)
+    run = opts |> prompt_run() |> Map.put(:harness, AgentLabels.normalize_kind(Keyword.get(opts, :agent_kind)))
+
+    pending = %{
+      reviewer_comments: opts |> Keyword.get(:reviewer_comments, []) |> normalize_reviewer_comments() |> sanitize_reviewer_comments(),
+      ci_failure: opts |> Keyword.get(:ci_failure) |> normalize_ci_failure(),
+      pr_conflict: opts |> Keyword.get(:pr_conflict) |> normalize_pr_conflict()
+    }
+
+    if String.trim(template) != "" do
+      variables = issue |> prompt_issue_map(repo_key) |> template_variables(repo_key, run, "", pending, opts)
+      template |> parse_template!() |> render_template!(run.harness, variables)
+    end
+
+    []
+  rescue
+    error -> with [] <- render_faults(error), do: log_unchecked_template(error)
+  end
+
+  # An error that is not the template's says nothing of it: a run tells whether it renders.
+  defp log_unchecked_template(error) do
+    Logger.warning("Could not check that a workflow's prompt renders: #{Exception.message(error)}")
+    []
+  end
+
+  @doc """
+  What an error `build_prompt/2` raised says its template names that Symphony does not know, one line
+  each ("unknown variable `run.phase`"). None for an error that is not the template's.
+  """
+  @spec render_faults(Exception.t()) :: [String.t()]
+  def render_faults(%Solid.RenderError{errors: errors}), do: errors |> Enum.map(&render_fault/1) |> Enum.uniq()
+  def render_faults(%RuntimeError{message: "template_render_error: " <> reasons}), do: [reasons]
+
+  # Solid prints the line, then a caret under the fault: "Unexpected tag 'foo', line 1: {% foo %}".
+  def render_faults(%RuntimeError{message: "template_parse_error: " <> reason}) do
+    [reason |> String.split(" template=") |> hd() |> String.replace(~r/\n *\^/, "") |> String.replace(~r/\n(\d+): /, ", line \\1: ") |> String.replace("\n", "; ")]
+  end
+
+  def render_faults(_error), do: []
+
+  defp render_fault(%Solid.UndefinedVariableError{original_name: name}), do: "unknown variable `#{name}`"
+  defp render_fault(%Solid.UndefinedFilterError{filter: name}), do: "unknown filter `#{name}`"
+  defp render_fault(%Solid.FileSystem.Error{reason: reason}), do: reason
+  defp render_fault(error), do: Exception.message(error)
 
   @doc """
   The two parts of a prompt `build_prompt/2` built from a workflow that takes the whole playbook
@@ -828,8 +891,6 @@ defmodule SymphonyElixir.PromptBuilder do
     |> Map.merge(pr_context_from_opts(opts))
     |> sanitize_pr_map()
   end
-
-  defp pr_context_from_issue(%_{} = issue), do: issue |> Map.from_struct() |> pr_context_from_issue()
 
   defp pr_context_from_issue(%{pr_context: context}) when is_map(context), do: context
   defp pr_context_from_issue(%{"pr_context" => context}) when is_map(context), do: context

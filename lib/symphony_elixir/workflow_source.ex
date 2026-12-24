@@ -14,9 +14,14 @@ defmodule SymphonyElixir.WorkflowSource do
   branch can change the prompt: an instruction change reaches runs once it is merged
   into the base branch.
 
-  The snapshot is only replaced with content that parses, so a missing or invalid
-  `WORKFLOW.md` on the ref logs an error and keeps the last known good workflow.
-  The error is kept next to the snapshot until the ref loads again, so
+  The snapshot is only replaced with content that parses and whose prompts render
+  (`SymphonyElixir.WorkflowPreview.render_faults/2`, a sample ticket with every variable
+  Symphony supplies), so a missing or invalid `WORKFLOW.md` on the ref, or one that names a
+  variable or a partial Symphony does not know, logs an error and keeps the last known good
+  workflow. A `WORKFLOW.md` that does not render because the running build is behind it
+  (`SymphonyElixir.InstructionsHold`) is not broken: it is taken, and its tickets wait for the
+  build. With no last good one to keep, a first `WORKFLOW.md` that does not render is taken with
+  its error, and its runs are held (`SymphonyElixir.WorkflowRenderHold`). The error is kept next to the snapshot until the ref loads again, so
   `GET /api/v1/repos` reports it even across a restart (see `ref_error/1`).
 
   With `workflow_source: local`, or when the workflow file is not inside a git
@@ -35,13 +40,14 @@ defmodule SymphonyElixir.WorkflowSource do
   fetch (`SymphonyElixir.Workspace`), and when GitHub delivers a push to the repo's
   base branch or a pull request merged into it (`SymphonyElixir.RemoteRuns.BasePush`),
   so a `WORKFLOW.md` merged into the base reaches the next dispatch with no restart
-  and no poll.
+  and no poll. A snapshot that changed releases the tickets held for the one before
+  (`SymphonyElixir.WorkflowRenderHold.release_repo/1`).
   """
 
   require Logger
 
   alias SymphonyElixir.Config.{Cache, SystemSchema}
-  alias SymphonyElixir.{ManagedClone, Paths, Workflow, Workspace}
+  alias SymphonyElixir.{InstructionsHold, ManagedClone, Paths, Workflow, WorkflowPreview, WorkflowRenderHold, Workspace}
   alias SymphonyElixir.Playbook.Assembly
   alias SymphonyElixir.Repo.{Fetcher, FetchLog}
 
@@ -148,9 +154,17 @@ defmodule SymphonyElixir.WorkflowSource do
     * `:fetch` - run `git fetch origin` in the checkout first (default `false`).
     * `:fetched_repo` - a checkout already fetched for this dispatch; the fetch is
       skipped when it is the workflow checkout.
+    * `:instructions_check` - replaces `SymphonyElixir.InstructionsHold.check/1`, asked when the
+      prompts do not render.
   """
   @spec refresh(SystemSchema.Repo.t(), keyword()) :: refresh_result()
   def refresh(%SystemSchema.Repo{} = repo, opts \\ []) do
+    result = refresh_from_ref(repo, opts)
+    if result == :ok, do: WorkflowRenderHold.release_repo(repo.name)
+    result
+  end
+
+  defp refresh_from_ref(repo, opts) do
     local_path = SystemSchema.repo_workflow_path(repo)
 
     case ref_checkout(repo, local_path) do
@@ -159,7 +173,7 @@ defmodule SymphonyElixir.WorkflowSource do
           :skipped
         else
           maybe_fetch(repo, checkout, opts)
-          refresh_snapshot(repo, checkout, local_path)
+          refresh_snapshot(repo, checkout, local_path, opts)
         end
 
       :local ->
@@ -175,15 +189,17 @@ defmodule SymphonyElixir.WorkflowSource do
   @doc """
   Loads the workflow Symphony would use for `repo` at startup, without fetching or
   writing the snapshot: the committed `WORKFLOW.md` on the remote base branch when
-  it parses, otherwise the file `read_path/1` returns (the last good snapshot, or
-  the configured file before the first one).
+  it parses and renders, otherwise the file `read_path/1` returns (the last good snapshot, or
+  the configured file before the first one). One that does not render is loaded when there is no
+  snapshot to keep, as startup does. It never asks GitHub whether the build is behind.
   """
   @spec load_for_check(SystemSchema.Repo.t()) :: {:ok, Workflow.loaded_workflow()} | {:error, term()}
   def load_for_check(%SystemSchema.Repo{} = repo) do
     local_path = SystemSchema.repo_workflow_path(repo)
 
     with {:ok, checkout} <- ref_checkout(repo, local_path),
-         {:ok, _content, workflow} <- ref_workflow(repo, checkout, Path.relative_to(local_path, checkout)) do
+         {:ok, _content, workflow} <- ref_workflow(repo, checkout, Path.relative_to(local_path, checkout)),
+         true <- not File.regular?(snapshot_path(repo, local_path)) or WorkflowPreview.render_faults(workflow, repo.name) == [] do
       {:ok, workflow}
     else
       _ -> Workflow.load(read_path(repo))
@@ -196,14 +212,15 @@ defmodule SymphonyElixir.WorkflowSource do
 
   Returns `{:error, message}` naming the repo and git's error when such a clone
   cannot be made: the repo then has no `WORKFLOW.md` to read. The other repos are
-  still refreshed.
+  still refreshed. It runs before the run store starts, so it releases no held ticket: the
+  orchestrator's first cycle does.
   """
   @spec refresh_all(SystemSchema.t()) :: :ok | {:error, String.t()}
   def refresh_all(%SystemSchema{repos: repos}) do
     repos
     |> Enum.map(fn repo ->
       with :ok <- clone_managed_repo(repo) do
-        refresh(repo)
+        refresh_from_ref(repo, [])
         :ok
       end
     end)
@@ -268,22 +285,48 @@ defmodule SymphonyElixir.WorkflowSource do
   defp same_checkout?(_checkout, nil), do: false
   defp same_checkout?(checkout, fetched_repo), do: Path.expand(fetched_repo) == checkout
 
-  defp refresh_snapshot(repo, checkout, local_path) do
+  defp refresh_snapshot(repo, checkout, local_path, opts) do
     workflow_in_repo = Path.relative_to(local_path, checkout)
     snapshot = snapshot_path(repo, local_path)
 
-    case ref_workflow(repo, checkout, workflow_in_repo) do
-      {:ok, content, _workflow} ->
-        first_snapshot? = not File.regular?(snapshot)
-        result = write_snapshot(snapshot, content)
-        File.rm(ref_error_path(snapshot))
-        if first_snapshot?, do: switch_primary_store_to_snapshot(repo, snapshot)
-        result
+    with {:ok, content, workflow} <- ref_workflow(repo, checkout, workflow_in_repo),
+         {:render_error, nil, _content} <- {:render_error, find_render_error(repo, workflow, opts), content} do
+      result = store_snapshot(repo, snapshot, content)
+      File.rm(ref_error_path(snapshot))
+      result
+    else
+      {:render_error, reason, content} ->
+        # With no last good workflow to keep, the broken one is the only one there is: runs are held on it.
+        if not File.regular?(snapshot), do: store_snapshot(repo, snapshot, content)
+        keep_ref_error(repo, checkout, workflow_in_repo, snapshot, reason)
 
       {:error, reason} ->
-        log_refresh_error(repo, checkout, workflow_in_repo, snapshot, reason)
-        {:error, reason}
+        keep_ref_error(repo, checkout, workflow_in_repo, snapshot, reason)
     end
+  end
+
+  defp keep_ref_error(repo, checkout, workflow_in_repo, snapshot, reason) do
+    log_refresh_error(repo, checkout, workflow_in_repo, snapshot, reason)
+    {:error, reason}
+  end
+
+  # Renders each prompt of the workflow for a sample ticket: what does not render, or nil. One the
+  # running build is behind on names what a newer build knows, so it is not broken.
+  defp find_render_error(repo, workflow, opts) do
+    with [_ | _] = faults <- WorkflowPreview.render_faults(workflow, repo.name),
+         check = Keyword.get(opts, :instructions_check, &InstructionsHold.check/1),
+         false <- match?({:ok, %{commit: _commit}}, check.(repo.name)) do
+      {:workflow_unrenderable, Enum.join(faults, "; ")}
+    else
+      _renders_or_behind -> nil
+    end
+  end
+
+  defp store_snapshot(repo, snapshot, content) do
+    first_snapshot? = not File.regular?(snapshot)
+    result = write_snapshot(snapshot, content)
+    if first_snapshot?, do: switch_primary_store_to_snapshot(repo, snapshot)
+    result
   end
 
   defp ref_workflow(repo, checkout, workflow_in_repo) do

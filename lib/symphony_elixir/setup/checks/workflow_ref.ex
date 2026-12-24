@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Setup.Checks.WorkflowRef do
   @moduledoc """
   A repo's `WORKFLOW.md` read from origin (H1): an error when it fails to load from the repo's base
-  ref (`WorkflowSource.ref_error/1`). Runs keep the last workflow that loaded.
+  ref (`WorkflowSource.ref_error/1`). Runs keep the last workflow that loaded; one that can't be rendered
+  reaches no run, and holds them when there is none to keep.
   """
 
   @behaviour SymphonyElixir.Setup.Check
@@ -29,11 +30,14 @@ defmodule SymphonyElixir.Setup.Checks.WorkflowRef do
         severity: :error,
         category: :runtime,
         title: "WORKFLOW.md of #{repo.name} doesn't load from its base branch",
-        consequence: "Runs for #{repo.name} use the last WORKFLOW.md that loaded, so changes merged since then don't reach them.",
+        consequence: consequence(repo.name, reason),
         repos: [repo.name],
         details: [Repo: repo.name, Reason: Status.ref_error_message(reason)],
         fix: Problem.open(:repos)
       )
     end
   end
+
+  defp consequence(name, {:workflow_unrenderable, _faults}), do: "No run for #{name} takes this WORKFLOW.md until it is fixed."
+  defp consequence(name, _reason), do: "Runs for #{name} use the last WORKFLOW.md that loaded, so changes merged since then don't reach them."
 end
