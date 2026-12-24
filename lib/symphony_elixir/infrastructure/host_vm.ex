@@ -1679,8 +1679,12 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp recovered(%{recovery: %{"step" => step}} = host, changes, now) do
     withdraw(host, step)
-    {changes, [event("infrastructure.host_recovered", %{host_id: host.id, step: step}, now)]}
+    {without_replace_stopped_before(host, step, changes), [event("infrastructure.host_recovered", %{host_id: host.id, step: step}, now)]}
   end
+
+  # A replace that stopped was of the VM a recreate erased: what stopped it is gone with that VM.
+  defp without_replace_stopped_before(%{vm_replace: %{"stopped" => _why}}, "recreate", changes), do: Map.put(changes, :vm_replace, nil)
+  defp without_replace_stopped_before(_host, _step, changes), do: changes
 
   defp for_silence?(%{"step" => step}) when step in ["create", "start"], do: true
   # A replace's recreate is of a VM that reports until it is deleted.

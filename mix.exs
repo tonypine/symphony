@@ -27,10 +27,13 @@ defmodule SymphonyElixir.MixProject do
           ],
           # The steps that prove the push check (check_steps/0) are read by the runner's walk.
           "lib/symphony_elixir/remote_runs/git_endpoint.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
-          # A host with no VM of its own, and a machine's settings before it has one, are read through the API.
+          # A host with no VM of its own, and a machine's settings before it has one, are read through the API; a
+          # replace's own recreate in the replace's tests, and a size sent to a host with no VM in the placement's.
           "lib/symphony_elixir/infrastructure/host_vm.ex" => [
             "test/symphony_elixir_web/infrastructure_api_test.exs",
-            "test/symphony_elixir/infrastructure/vm_limits_test.exs"
+            "test/symphony_elixir/infrastructure/vm_limits_test.exs",
+            "test/symphony_elixir/infrastructure/host_vm_replace_test.exs",
+            "test/symphony_elixir/remote_runs/placement_test.exs"
           ],
           # The Runs tab's read, with the orchestrator's own snapshot and the job waits, is asked through the API.
           "lib/symphony_elixir/infrastructure/run_records.ex" => ["test/symphony_elixir_web/infrastructure_api_test.exs"],

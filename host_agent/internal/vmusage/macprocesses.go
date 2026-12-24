@@ -64,7 +64,7 @@ func (m *macProcesses) reading(sample []process, at time.Time) manifest.ProcessR
 }
 
 // addCoalition adds what a coalition's running processes used, each to its owner, and what its ended ones did to the owner
-// of most of it.
+// of most of it, a job's to the work, and to nobody when none of it runs.
 func addCoalition(used *tally, whose attribution, one coalition) {
 	var cores [3]float64
 	ended := one.cores
@@ -86,6 +86,10 @@ func addCoalition(used *tally, whose attribution, one coalition) {
 	most := slices.MaxFunc(owners, func(a, b owner) int { return cmp.Compare(cores[a], cores[b]) })
 	if (attribution{jobs: map[int]string{0: one.name}}).isWork(process{}) {
 		most = work
+	} else if cores[most] == 0 {
+		// Nothing of it runs any more (the system's own DEAD_TASKS_COALITION, or a group that came and went within the
+		// sample): nobody is left to say whose it was, so it is nobody's, and stays in the VM's total only.
+		return
 	}
 	used.add(most, one.name, ended, 0)
 }
