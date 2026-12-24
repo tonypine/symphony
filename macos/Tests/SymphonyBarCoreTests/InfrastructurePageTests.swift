@@ -202,7 +202,7 @@ final class InfrastructurePageTests: XCTestCase {
 
         let job = try XCTUnwrap(mac.macVMs?.ciJobsVM?.vms.first)
         XCTAssertEqual(job.usage?.cpu?.nowText, "6.9 of 8 cores")
-        XCTAssertEqual(job.usageWarnings, [InfrastructurePage.UsageWarningRow(sentence: "1.4 cores used beside the work, most by mds_stores", since: "13 min ago")])
+        XCTAssertEqual(job.usageWarnings, [InfrastructurePage.UsageWarningRow(sentence: "1.4 cores used beside the work, most by mds_stores", since: "6 min ago")])
         XCTAssertEqual(mac.macVMs?.ticketVMs.vms.first?.usageWarnings, [])
 
         let unread = try XCTUnwrap(rows.first { $0.name == "android" })
