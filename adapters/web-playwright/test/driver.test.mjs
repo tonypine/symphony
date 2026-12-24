@@ -9,6 +9,9 @@ import { FIND_LIMIT } from "../lib/protocol.mjs";
 // A picture of one pixel.
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
+// The context of a page that has the size of the browser's own window.
+const unsized = { newPage: async () => ({ evaluate: async () => ({ width: 1256, height: 633 }) }), close: async () => {} };
+
 // A Playwright stand-in that records the calls the driver makes, in order.
 function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => new Promise(() => {}) } = {}) {
   const calls = [];
@@ -42,6 +45,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
   };
   const browser = {
     newContext: async (options) => {
+      if (options.viewport === null) return unsized;
       calls.push(["newContext", options.baseURL, options.viewport, options.colorScheme, options.deviceScaleFactor]);
       return context;
     },
@@ -160,7 +164,7 @@ test("look at the window is the viewport; at a crop, the part of it inside the v
 });
 
 test("the page opens at the size the start names, on a relaunch too; with none named, at the browser's own", async () => {
-  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 1 : String(asked).includes("innerWidth") ? { width: 1256, height: 633 } : { id: 1, role: "window", states: [], frame: {} });
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { id: 1, role: "window", states: [], frame: {} });
   const playwright = fakePlaywright({ evaluate });
   const driver = await driverWith(playwright);
   const sizes = () => playwright.calls.filter(([name]) => name === "newContext").map(([, , viewport]) => viewport);
@@ -170,7 +174,7 @@ test("the page opens at the size the start names, on a relaunch too; with none n
   assert.deepEqual(sizes(), [{ width: 1440, height: 900 }, { width: 1440, height: 900 }]);
 
   await driver.start({ target: { base_url: "http://app.test" } });
-  assert.equal(sizes().at(-1), null, "Playwright's own default viewport is not used either");
+  assert.deepEqual(sizes().at(-1), { width: 1256, height: 633 }, "Playwright's own default viewport is not used either");
   assert.deepEqual((await driver.look({ target: "window" })).frame, { x: 0, y: 0, width: 1256, height: 633 });
 });
 
@@ -363,7 +367,7 @@ function tabbedPlaywright() {
   }
 
   const context = { setDefaultTimeout: () => {}, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
-  const browser = { newContext: async () => context, close: async () => {} };
+  const browser = { newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -514,7 +518,7 @@ function queriedPlaywright(answers) {
     locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
   };
   const context = { setDefaultTimeout: () => {}, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
-  const browser = { newContext: async () => context, close: async () => {} };
+  const browser = { newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -577,6 +581,7 @@ function storybookPlaywright(calls) {
   const context = { setDefaultTimeout: () => {}, on: () => {}, newPage: async () => page, close: async () => calls.push(["closed"]) };
   const browser = {
     newContext: async (options) => {
+      if (options.viewport === null) return unsized;
       calls.push(["newContext", options.viewport, options.deviceScaleFactor]);
       return context;
     },

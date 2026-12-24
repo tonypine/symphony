@@ -99,9 +99,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let generation = 0;
   let crashed = false;
   // The window's size and what the page is told of the system's appearance, which every tab and a
-  // relaunch keep, as a browser's window does; a start begins afresh. With no size named
-  // (viewport null) the page has the size of the browser's own window, which Playwright then leaves
-  // alone.
+  // relaunch keep, as a browser's window does; a start begins afresh. A start that names no size
+  // takes the browser's own window's (browserWindowSize), never Playwright's default.
   let viewport = null;
   let media = {};
   // The last action: when it ended, and how many tabs there were before it.
@@ -178,7 +177,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function makeCurrent(tab) {
     page = tab;
     generation += 1;
-    if (viewport) await tab.setViewportSize(viewport);
+    await tab.setViewportSize(viewport);
     await tab.emulateMedia(media);
   }
 
@@ -191,11 +190,24 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
+  // The size a page has in the browser's own window, read from a page Playwright leaves alone. It is
+  // then named like any other size: Playwright sets a density only on a page whose size it is given.
+  async function browserWindowSize() {
+    const unsized = await browser.newContext({ viewport: null });
+    try {
+      const blank = await unsized.newPage();
+      return await blank.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    } finally {
+      await unsized.close().catch(() => {});
+    }
+  }
+
   // A new context and page on the target: the test id attribute is set first, so no page ever
   // opens reading another.
   async function openApp() {
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
+    viewport ??= await browserWindowSize();
     context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, ...media });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
@@ -613,8 +625,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async look({ target: pictured, within, depth, crop }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-      const shown = viewport ?? (await answered(page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))));
-      const frame = pictured === "crop" ? cutTo(shown, crop) : { x: 0, y: 0, ...shown };
+      const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
       const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
       const inPictures = (length) => Math.max(1, Math.round(length * density));
