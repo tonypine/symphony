@@ -258,9 +258,18 @@ type Report struct {
 	// report from an agent started after the step.
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
 	// HostVMs are a machine's host VMs as its hypervisor shows them, the first one first, and HostVM that one again, which
-	// a Symphony from before several VMs reads; only a machine's agent sends them.
-	HostVM  *HostVM  `json:"host_vm,omitempty"`
-	HostVMs []HostVM `json:"host_vms,omitempty"`
+	// a Symphony from before several VMs reads; only a machine's agent sends them. An empty list is a machine that holds
+	// none, as after a person deleted them; nil says nothing of them.
+	HostVM  *HostVM   `json:"host_vm,omitempty"`
+	HostVMs *[]HostVM `json:"host_vms,omitempty"`
+	// DeletesVMs says the machine's agent takes vm.delete: Symphony asks it of no other. FirstVMDeleted, that a person
+	// deleted the machine's first VM, so it is never made again.
+	DeletesVMs     bool `json:"deletes_vms,omitempty"`
+	FirstVMDeleted bool `json:"first_vm_deleted,omitempty"`
+	// MacosVMs are the VMs a Mac made on demand, its tickets' and its job VMs, and MacosImage the image and the copy it makes
+	// them from; nil from any other machine, and while they can't be read.
+	MacosVMs   *[]MacosVM  `json:"macos_vms,omitempty"`
+	MacosImage *MacosImage `json:"macos_image,omitempty"`
 	// HardwareID is which hardware a machine is, the same through a new pairing: Symphony gives a machine
 	// paired again the VM it made before.
 	HardwareID string `json:"hardware_id,omitempty"`
@@ -505,7 +514,11 @@ type HostVM struct {
 	// Stopped: a person stopped it from Symphony, and it stays so until they start it.
 	Stopped bool `json:"stopped,omitempty"`
 	// Making: the agent is making it now, which may take over an hour; nothing is expected of its host meanwhile.
-	Making         bool           `json:"making,omitempty"`
+	Making bool `json:"making,omitempty"`
+	// Deleting: a person deletes it for good, and the agent is at it. Deleted: it is gone, and never made again; said while
+	// Symphony still names the VM.
+	Deleting       bool           `json:"deleting,omitempty"`
+	Deleted        bool           `json:"deleted,omitempty"`
 	State          string         `json:"state"`
 	Heartbeat      string         `json:"heartbeat,omitempty"`
 	GuestReachable bool           `json:"guest_reachable"`
@@ -526,6 +539,62 @@ type HostVM struct {
 	// Symphony gives the VM to this machine when it knows that host.
 	OwnerMachineID string `json:"owner_machine_id,omitempty"`
 	OwnerHostID    string `json:"owner_host_id,omitempty"`
+}
+
+// What a MacosVM is for (MacosVM.Kind).
+const (
+	MacosVMForTicket = "ticket"
+	MacosVMForJobs   = "job"
+)
+
+// Where a MacosVM stands (MacosVM.State).
+const (
+	MacosVMMaking   = "making"
+	MacosVMStarting = "starting"
+	MacosVMOn       = "on"
+	MacosVMOff      = "off"
+	MacosVMDeleting = "deleting"
+)
+
+// MacosVM is a VM a Mac made on demand: a ticket's, its Key the ticket's sandbox, or the job VM of a repository, its Key.
+type MacosVM struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
+	// State is where it stands and Since when it got there; MadeAt is when it was made. Both RFC 3339, empty while not known.
+	State  string `json:"state"`
+	Since  string `json:"since,omitempty"`
+	MadeAt string `json:"made_at,omitempty"`
+	// CPU and MemoryMB are what it was made with, DiskGB what it uses of the Mac's disk.
+	CPU      int `json:"cpu,omitempty"`
+	MemoryMB int `json:"memory_mb,omitempty"`
+	DiskGB   int `json:"disk_gb,omitempty"`
+	// Failed is why its last start or its deletion failed, until one goes through.
+	Failed string `json:"failed,omitempty"`
+}
+
+// Where the copy a Mac makes its VMs from stands (MacosCopy.State).
+const (
+	MacosCopyReady   = "ready"
+	MacosCopyMaking  = "making"
+	MacosCopyFailed  = "failed"
+	MacosCopyMissing = "missing"
+)
+
+// MacosImage is the macOS image a Mac's VMs come from, and the copy of it that is set up, which they are cloned from.
+type MacosImage struct {
+	Reference string `json:"reference"`
+	// MacosVersion and XcodeVersion are the copy's; empty until one said it.
+	MacosVersion string    `json:"macos_version,omitempty"`
+	XcodeVersion string    `json:"xcode_version,omitempty"`
+	DiskGB       int       `json:"disk_gb,omitempty"`
+	Copy         MacosCopy `json:"copy"`
+}
+
+// MacosCopy is where the copy stands, and why its last making failed.
+type MacosCopy struct {
+	State  string `json:"state"`
+	Failed string `json:"failed,omitempty"`
 }
 
 // HostVMCommand is how a command for the VM ended, as vm.* whichever VM it was for: done, or the error that stopped it.
