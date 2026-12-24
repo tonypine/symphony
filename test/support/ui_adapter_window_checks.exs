@@ -9,7 +9,8 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   `drag`, `appearance`); an adapter whose fixture has none has no window to check, and every case
   passes without a session.
 
-    * scroll: a `List` of List row 1 to 200;
+    * scroll: a `ScrollView` whose lazy stack loads another page of rows at its end (60 at a time,
+      up to Page row 180) beside a `List` of List row 1 to 200; the checks scroll the `List`;
     * key: the Director's menus (Settings… ⌘,, View › Inbox ⌘1 and Back ⌘[, Window › Close ⌘W) with
       a label `Shown: <command>`, a focused field, and a SwiftUI pane (Count, Details with a
       popover, a list of Row Alpha and Row Beta, a link "the report") with a label `Clicked: <what>`;

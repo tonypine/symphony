@@ -2,7 +2,7 @@ import AppKit
 
 // The end-to-end tests' host app. Its launch argument picks what it shows:
 //
-//   -QaFixturePad scroll   a List of 200 rows (the scroll window checks)
+//   -QaFixturePad scroll   a ScrollView that loads pages at its end, and a List (the scroll window checks)
 //   -QaFixturePad key      the Director's menus and a SwiftUI pane of controls (the key window checks);
 //                          -QaFixtureLongPane deep, crowd or none keeps one or none of its
 //                          second window's long panes (KeyPad)
