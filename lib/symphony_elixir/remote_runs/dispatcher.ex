@@ -1184,8 +1184,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     cpus = room.cpus || @default_limits.cpus
 
     case Infrastructure.host_vm_limits(host_id) do
-      nil -> %{@default_limits | cpus: cpus}
-      limits -> %{cpus: cpus, memory_mb: max(room.memory_mb || limits.place_max_mb, limits.place_reserve_mb), memory_reservation_mb: limits.place_reserve_mb}
+      nil ->
+        %{@default_limits | cpus: cpus}
+
+      limits ->
+        memory_mb = max(room.memory_mb || limits.place_max_mb, limits.place_reserve_mb)
+        %{cpus: cpus, memory_mb: memory_mb, memory_reservation_mb: limits.place_reserve_mb}
     end
   end
 

@@ -1033,7 +1033,8 @@ defmodule SymphonyElixir.Infrastructure do
     Store.read(fn ->
       host = Store.get(Host, host_id)
       limits = VmLimits.read(host)
-      %{cpus: reported_cpus(host), memory_mb: limits && HostMemory.sandboxes_room_mb(host, limits, HostMemory.promises(host_id))}
+      memory_mb = limits && HostMemory.sandboxes_room_mb(host, limits, HostMemory.promises(host_id))
+      %{cpus: reported_cpus(host), memory_mb: memory_mb}
     end)
   end
 

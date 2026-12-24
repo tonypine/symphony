@@ -87,7 +87,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   @spec sandboxes_room_mb(map(), VmLimits.t(), [promise()]) :: non_neg_integer() | nil
   def sandboxes_room_mb(host, limits, promises) do
     with reported_mb when is_integer(reported_mb) <- reported_mb(host) do
-      kept_mb = reserved_mb(promises) + @system_memory_mb + limits.free_memory_floor_mb + limits.kept_for_github * limits.place_reserve_mb
+      kept_for_github_mb = limits.kept_for_github * limits.place_reserve_mb
+      kept_mb = reserved_mb(promises) + @system_memory_mb + limits.free_memory_floor_mb + kept_for_github_mb
       max(reported_mb - kept_mb, 0)
     end
   end
