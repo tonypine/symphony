@@ -188,6 +188,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # Item 20 is in the tree but not visible.
     {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "item-20", "timeout_ms" => 100})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
+
+    for {tool, arguments} <- [{"ui_wait_for", %{"role" => "banner"}}, {"ui_find", %{"role" => "banner"}}, {"ui_click", %{"target" => %{"role" => "banner"}}}] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => refusal}}, false, _state} = call!(state, tool, arguments)
+      assert refusal =~ ~s|#/role: "banner" is not one of button, link, |
+      assert refusal =~ "A landmark (banner, navigation, main, "
+    end
+
     {%{"element" => %{"test_id" => "save"}}, true, _state} = call!(state, "ui_wait_for", %{"test_id" => "save", "timeout_ms" => "soon"})
 
     replies = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"find", {:error, :app_crashed, "it quit"}}]

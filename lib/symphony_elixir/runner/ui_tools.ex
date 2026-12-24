@@ -2698,6 +2698,11 @@ defmodule SymphonyElixir.Runner.UiTools do
     "enum" => UiPictureTarget.targets(),
     "description" => "Answer the view the action left too (view: a {{tool:ui_look}}'s picture and shallow tree), and what its picture shows. " <> UiPictureTarget.guide()
   }
+  @role %{
+    "type" => "string",
+    "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other),
+    "description" => "A landmark (banner, navigation, main, region) is a group; an element with none of these roles is other."
+  }
   @target %{
     "type" => "object",
     "description" =>
@@ -2705,7 +2710,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
-      "role" => %{"type" => "string"},
+      "role" => @role,
       "name" => %{"type" => "string"},
       "test_id" => %{"type" => "string"},
       "text" => %{"type" => "string"},
@@ -2724,7 +2729,6 @@ defmodule SymphonyElixir.Runner.UiTools do
       %{"type" => "object", "required" => ["width", "height"], "properties" => %{"width" => %{"type" => "integer"}, "height" => %{"type" => "integer"}}}
     ]
   }
-  @role %{"type" => "string", "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)}
   @element_state %{"type" => "string", "enum" => @element_states}
   @locator %{
     "role" => @role,
