@@ -98,9 +98,10 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
 
   # The credential file lost, or no longer the one Symphony holds: the Mac's machine is found by its
   # hardware and given a new credential, its name kept current; never a second machine.
-  test "a lost credential is issued again to the same machine, found by the Mac's hardware", %{mac: mac, tmp_dir: tmp_dir} do
+  test "a lost credential is issued again to the same machine, found by the Mac's hardware, which keeps the name a person gave it", %{mac: mac, tmp_dir: tmp_dir} do
     {:ok, host_id} = ThisMac.ensure(mac)
     loaded!(tmp_dir)
+    {:ok, _host} = Infrastructure.rename_host(host_id, "Studio Mac", "tony")
     credential_path = Path.join(mac[:dir], "state/credential.json")
     %{"agent_credential" => old} = credential_path |> File.read!() |> Jason.decode!()
 
@@ -110,10 +111,10 @@ defmodule SymphonyElixir.Infrastructure.ThisMacTest do
     refute new == old
     assert {:error, :unauthorized} = Infrastructure.authenticate_agent(old)
     assert {:ok, %{id: ^host_id}} = Infrastructure.authenticate_agent(new)
-    assert [%{id: ^host_id, name: "tony-mac-2", machine_identity: "0A1B2C3D-0000-4000-8000-00000000AB12"}] = Infrastructure.list_hosts()
+    assert [%{id: ^host_id, name: "Studio Mac", machine_identity: "0A1B2C3D-0000-4000-8000-00000000AB12"}] = Infrastructure.list_hosts()
     assert asked(tmp_dir) |> Enum.take(-1) == ["kickstart -k gui/501/#{@label}"]
 
-    assert %{type: "infrastructure.machine_credential_reissued", payload: %{host_id: ^host_id, name: "tony-mac-2"}} = List.last(Infrastructure.events())
+    assert %{type: "infrastructure.machine_credential_reissued", payload: %{host_id: ^host_id, name: "Studio Mac"}} = List.last(Infrastructure.events())
 
     # Another Mac, or a machine a person paired with the same hardware's name, is another machine.
     {:ok, %{host: paired}} = Infrastructure.enrol_machine("pac_owned", %{name: "tony-mac", machine_identity: mac[:machine_identity]})

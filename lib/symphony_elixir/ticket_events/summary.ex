@@ -558,6 +558,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.machine_credential_reissued", payload, _event), do: {"Machine credential reissued", [text(payload, :name)]}
   defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
 
+  defp summary("infrastructure.host_renamed", payload, _event),
+    do: {"Host renamed", ["#{text(payload, :previous_name)} to #{text(payload, :name)}", text(payload, :by)]}
+
   defp summary("infrastructure.host_limits_changed", payload, _event),
     do: {"Host limits changed", ["#{count(payload, :places)} places · #{count(payload, :tickets)} tickets · #{count(payload, :github_jobs)} GitHub jobs", text(payload, :reason)]}
 
@@ -878,6 +881,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("create_vm", _to), do: "The Director asked for another VM"
   defp person_action("stop_host", _to), do: "The Director asked to stop the host"
   defp person_action("start_host", _to), do: "The Director asked to start the host"
+  defp person_action("rename_host", _to), do: "The Director renamed the host"
   defp person_action("attach_host_vm", _to), do: "The Director gave the machine its earlier host VM"
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("change_host_limits", _to), do: "The Director changed how much work the host takes"

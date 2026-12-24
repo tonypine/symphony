@@ -27,6 +27,7 @@
         "disk_used_gb": 9.2
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,
@@ -73,6 +74,7 @@
       "last_reported_at": null,
       "last_report": null,
       "kind": "host",
+      "system": null,
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,
@@ -121,6 +123,7 @@
         "disk_used_gb": 4.0
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,
@@ -177,6 +180,7 @@
         }
       },
       "kind": "machine",
+      "system": "windows",
       "machine_id": null,
       "recovery": null,
       "vm_settings": {
@@ -279,6 +283,7 @@
         }
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": "hst_01M8X7A",
       "recovery": {
         "step": "restart",

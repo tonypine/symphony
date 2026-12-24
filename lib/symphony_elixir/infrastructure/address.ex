@@ -288,10 +288,20 @@ defmodule SymphonyElixir.Infrastructure.Address do
       cleanup_error: Map.get(record, :cleanup_error),
       cleanup_stopped: (Map.get(record, :left_behind) || []) != [] and (Map.get(record, :cleanup_tries) || 0) >= @cleanup_tries,
       checks: record.checks || %{},
-      consumers: record.consumers || %{},
+      consumers: named_as_now(record.consumers || %{}),
       updated_at: record.updated_at
     }
   end
+
+  # The hosts it waits for or skipped, by the names they have now: a person may have changed one since.
+  defp named_as_now(%{"hosts" => entry} = consumers) do
+    names = Store.read(fn -> Map.new(Store.all(Host), &{&1.id, &1.name}) end)
+    renamed = fn hosts -> Enum.map(hosts, &Map.put(&1, "name", names[&1["id"]] || &1["name"])) end
+    entry = Enum.reduce(["waiting", "skipped"], entry, fn key, entry -> if entry[key], do: Map.update!(entry, key, renamed), else: entry end)
+    %{consumers | "hosts" => if(entry["waiting"], do: still_waiting(entry, entry["waiting"]), else: entry)}
+  end
+
+  defp named_as_now(consumers), do: consumers
 
   @doc "The networks and domains the address can come through: each Tailscale network account and each Cloudflare domain account."
   @spec choices(deps()) :: [map()]

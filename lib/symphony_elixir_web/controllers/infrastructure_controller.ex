@@ -28,6 +28,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       PUT  /api/v1/control/infrastructure/hosts/:id/job_vm             any of {cpu, memory_mb, slots} -> {"host": host}: what the Mac `id`'s job VM, which runs GitHub's macOS jobs, is made with: `slots` at once, cores and memory from the next one on (`JobVmSettings`); 422 `not_a_mac`, `invalid_settings`
       POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
       POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
+      PUT  /api/v1/control/infrastructure/hosts/:id/name               {name, by?} -> {"host": host}: the name a person gives a machine or a VM (`DirectorMoves.rename_host/3`)
       POST /api/v1/control/infrastructure/hosts/:id/vms                {name, size: {cpu_cores, memory_gb, disk_gb}, limits?: as hosts/:id/limits} -> {"host": host}: a person adds a VM to machine `id`, which makes it
       POST /api/v1/control/infrastructure/hosts/:id/attach_vm          {} -> {"host": host}: the Director says the VM machine `id` holds, which its earlier pairing made, is its own: its host is the machine's from then on; 422 `no_vm_to_attach`
       GET  /api/v1/control/infrastructure/hosts/ssh_sessions           -> {"sessions": [{session_id, host_id, person, command, started_at, end_recorded, ended_at, exit_status}]}, the latest first; end_recorded false is a session with no recorded end (open, or its launcher was killed); a command may say more than a read without a token should
@@ -58,6 +59,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `credentials` go to the secret store through the context and are in no log line, event or answer. A
   refusal is `404` for an id nothing has, `409` for an account a host or an environment still uses, and
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
+  A host carries `system`: `macos`, `windows` or `linux` (`SymphonyElixir.Infrastructure.host_system/2`), nil while nothing says it.
   A host that takes runs carries the limits it works by (`vm_limits`: `SymphonyElixir.Infrastructure.VmLimits.of/1`).
   A host VM also carries `vm_settings_limits`: what its settings may be beside its machine's other VMs
   (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before the machine says what it has; a machine carries its
@@ -140,12 +142,15 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do
+    listed = Infrastructure.list_hosts()
+
     hosts =
-      for host <- Infrastructure.list_hosts() do
+      for host <- listed do
         host
         |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
         |> Map.merge(%{
           "vm_limits" => work_limits(host),
+          system: Infrastructure.host_system(host, listed),
           vm_settings_limits: vm_settings_limits(host),
           new_vm: new_vm(host),
           sites: Infrastructure.sites_on_host(host),
@@ -351,6 +356,17 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def start_host(conn, %{"id" => id} = params) do
     with {:ok, by} <- optional(params, "by"),
          {:ok, host} <- DirectorMoves.start_host(id, by: by) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  # A person's Rename… of a machine or a VM, a Director move too.
+  @spec rename_host(Conn.t(), map()) :: Conn.t()
+  def rename_host(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, name} <- optional(params, "name"),
+         {:ok, host} <- DirectorMoves.rename_host(id, name || "", by: by) do
       {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)

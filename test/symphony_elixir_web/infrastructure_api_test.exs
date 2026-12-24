@@ -449,6 +449,28 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       refute Enum.any?(Infrastructure.events(), &(&1.type in ["person.action", "infrastructure.job_vm_changed"]))
     end
 
+    test "the Mac app renames a host, read back at once with its system; a refusal is words" do
+      %{mac: mac, pc: pc} = job_vm_machines!()
+
+      rename = fn host_id, body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> control_token())
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{host_id}/name", Jason.encode!(body))
+      end
+
+      assert %{"host" => %{"id" => ^mac, "name" => "Studio Mac"}} = mac |> rename.(%{name: "Studio Mac", by: "mac_app"}) |> json_response(200)
+      hosts = Map.new(read!("hosts")["hosts"], &{&1["id"], {&1["name"], &1["system"]}})
+      assert hosts == %{mac => {"Studio Mac", "macos"}, pc => {"tony-pc", "windows"}}
+      assert [%{payload: %{by: "mac_app"}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_renamed"))
+
+      assert %{"error" => %{"code" => "host_name_refused", "message" => "Another host is called Studio Mac."}} =
+               pc |> rename.(%{name: "studio mac"}) |> json_response(422)
+
+      assert %{"error" => %{"message" => "Enter a name."}} = pc |> rename.(%{}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_host"}} = "hst_none" |> rename.(%{name: "Studio"}) |> json_response(422)
+    end
+
     @tag :tmp_dir
     test "a change of a Mac's job VM is a Director move, in the audit log; a refused one records nothing", %{tmp_dir: tmp_dir} do
       %{mac: mac, pc: pc} = job_vm_machines!()

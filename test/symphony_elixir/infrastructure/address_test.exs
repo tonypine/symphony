@@ -600,6 +600,13 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert Enum.sort(Enum.map(waiting, & &1["name"])) == ["tp-linux-1", "tp-never", "tp-windows"]
       assert skipped == [%{"id" => quiet.id, "name" => "tp-quiet", "why" => "gone"}]
 
+      # A host a person renamed since is named as it is now, though what the switch kept has the name it had.
+      {:ok, _host} = Infrastructure.rename_host(quiet.id, "Old laptop", "tony")
+      {:ok, _host} = Infrastructure.rename_host(windows.id, "Studio PC", "tony")
+      %{active: %{consumers: %{"hosts" => shown}}} = Address.view(name: ctx.server, tailscale: FakeTailscale.runner(ctx.tailscale))
+      assert %{"waiting" => waiting_now, "skipped" => [%{"name" => "Old laptop"}]} = shown
+      assert Enum.sort(Enum.map(waiting_now, & &1["name"])) == ["Studio PC", "tp-linux-1", "tp-never"]
+
       for host <- [linux, windows, ctx.hosts.never] do
         assert_receive {:command, host_id, %{type: "agent.address", host_id: host_id, url: "https://symphony.tp.dev.br/agent"}} when host_id == host.id
       end

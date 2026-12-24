@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
   # (SymphonyElixir.Infrastructure.HostVm), and a VM a person stopped stays stopped.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{DirectorMoves, Infrastructure}
+  alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, Move}
@@ -68,6 +68,96 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
   end
 
   defp both(context, first \\ %{}, second \\ %{}), do: [{context.first, first}, {context.second, second}]
+
+  describe "a host's system" do
+    test "is what its agent says of it, else what its VMs or its machine say, and nil while nothing does", %{machine: machine, first: first} do
+      system = fn host -> Infrastructure.host_system(get(host), Infrastructure.list_hosts()) end
+      assert {system.(machine), system.(first)} == {"windows", "linux"}
+
+      # A Windows PC's agent that never said its build is known by the VMs it makes.
+      set!(machine, %{agent_arch: nil})
+      assert system.(machine) == nil
+      set!(first, %{last_report: %{"vm_platform" => "hyperv"}})
+      assert {system.(machine), system.(first)} == {"windows", "linux"}
+
+      set!(first, %{last_report: %{"vm_platform" => "orbstack"}})
+      assert system.(machine) == "macos"
+
+      for {platform, named} <- [{"darwin-arm64", "macos"}, {"windows-amd64", "windows"}, {"linux-amd64", "linux"}, {"amd64", "linux"}, {"plan9", nil}] do
+        alone = insert!(%{name: "alone-#{platform}", kind: "host", last_report: %{"capacity" => %{"platform" => platform}}})
+        assert system.(alone) == named
+      end
+
+      # A VM that has not reported runs what its machine makes; one whose machine is unknown says nothing.
+      mac = insert!(%{name: "tony-mac", kind: "machine", agent_arch: "darwin-arm64"})
+      assert system.(insert!(%{name: "new-vm", kind: "host", machine_id: mac.id})) == "macos"
+      assert system.(insert!(%{name: "stray", kind: "host", machine_id: "hst_gone"})) == nil
+    end
+  end
+
+  describe "a host's name" do
+    @tag :tmp_dir
+    test "is a person's to change: the ledger and the audit log keep who did it", %{machine: machine, first: first, tmp_dir: tmp_dir} do
+      first_id = first.id
+      assert {:ok, %{name: "Studio VM", vm_name: "symphony-host"}} = DirectorMoves.rename_host(first_id, "  Studio VM ", by: "Tony", audit_log: [dir: tmp_dir])
+      assert {:ok, %{name: "Studio PC"}} = DirectorMoves.rename_host(machine.id, "Studio PC", audit_log: [dir: tmp_dir])
+      assert Infrastructure.host_name(first_id) == "Studio VM (Studio PC)"
+
+      renamed = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_renamed"))
+      assert [%{payload: %{host_id: ^first_id, name: "Studio VM", previous_name: "symphony-host", by: "Tony"}}, %{payload: %{by: "the Director"}}] = renamed
+      assert Enum.count(Infrastructure.events(), &(&1.type == "person.action" and &1.payload.action == "rename_host")) == 2
+
+      {:ok, moves} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert Enum.sort(Enum.map(moves, &{&1["move"], &1["host"]})) == [{"rename_host", "Studio PC"}, {"rename_host", "Studio VM"}]
+
+      # The name it has already changes nothing, and other capitals are its own.
+      ledger = length(Infrastructure.events())
+      assert {:ok, %{name: "Studio VM"}} = Infrastructure.rename_host(first_id, "Studio VM", "Tony")
+      assert length(Infrastructure.events()) == ledger
+      assert {:ok, %{name: "studio vm"}} = Infrastructure.rename_host(first_id, "studio vm", "Tony")
+    end
+
+    test "is refused empty, too long, on two lines or in use, each in words", %{machine: machine, first: first, second: second} do
+      for {name, sentence} <- [
+            {" \n ", "Enter a name."},
+            {String.duplicate("é", 41), "A name has 40 characters at most."},
+            {"one\ntwo", "A name is one line of text."},
+            {"ANDROID", "Another host is called android."},
+            {"Example-PC", "Another host is called example-pc."}
+          ] do
+        assert {:error, {:host_name_refused, ^sentence} = reason} = Infrastructure.rename_host(first.id, name, "Tony")
+        assert Infrastructure.refusal_message(reason) == sentence
+      end
+
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.rename_host("hst_none", "Studio", "Tony")
+      assert Infrastructure.events() == []
+
+      # Forty characters fit, and a VM that is gone leaves its name free.
+      assert {:ok, _host} = Infrastructure.rename_host(machine.id, String.duplicate("é", 40), "Tony")
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.delete(Host, second.id), []} end)
+      assert {:ok, %{name: "Android"}} = Infrastructure.rename_host(first.id, "Android", "Tony")
+    end
+
+    test "that a person changed is not the VM's on its machine: commands, reports and enrolment leave it as it is", %{machine: machine, first: first, second: second} = context do
+      {:ok, _host} = Infrastructure.rename_host(second.id, "Phones", "Tony")
+
+      # What the machine is told and says of its VMs is by the names it knows.
+      assert ["android", "symphony-host"] = machine.id |> Infrastructure.host_vm_views() |> Enum.map(& &1.name) |> Enum.sort()
+      assert %{name: "symphony-host"} = HostVm.summary(machine.id)
+      silent!(second)
+      report!(machine, both(context))
+      assert [%{type: "named_vm.restart", name: "android"}] = commands()
+      assert get(second).name == "Phones"
+
+      # The VM's agent enrols again, naming itself as its guest is called.
+      {:ok, %{token: token, user_data: script}} = Infrastructure.mint_enrolment_token(second.id, platform: "macos")
+      assert script =~ "scutil --set ComputerName 'android'"
+      assert {:ok, %{host: %{name: "Phones"}}} = Infrastructure.enrol_host(token, %{name: "android", agent_version: "0.5.0"})
+      {:ok, _host} = Infrastructure.report_host(second.id, %{"status" => "live", "services" => %{}})
+      assert %{name: "Phones", vm_name: "android"} = get(second)
+      assert get(first).name == "symphony-host"
+    end
+  end
 
   describe "recovery" do
     test "a silent VM is restarted and its sibling is left alone", %{machine: machine, first: first, second: second} = context do

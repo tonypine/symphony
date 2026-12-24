@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   Every process Symphony runs on a VM has one record (`t:record/0`): a ticket's or a pull request's run (its spec,
   `SymphonyElixir.RunStore.list_run_specs/0`, and its steps on the ticket's ledger) and a GitHub job (its row and the
   runner that took it, `SymphonyElixir.Infrastructure.GitHubJob`, `SymphonyElixir.Infrastructure.Runner`). A record
-  names its owner, its VM (a Mac's job VM for a GitHub job on a Mac, `job_vm`, which has no agent of Symphony's in it), the step it is on and how long it has been on it, its total, and each step with its time and
+  names its owner, its VM (a Mac's job VM for a GitHub job on a Mac, `job_vm`, which has no agent of Symphony's in it) and that VM's system, the step it is on and how long it has been on it, its total, and each step with its time and
   its usual time: the median of the last #{20} of the same step for the same repository and system, read from its
   #{50} most recently updated tickets, so a page read costs the same however long the repository's past (a GitHub job is
   one step: its job). A step is slow at 1.5 times its usual time.
@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   ahead of each in the dispatch order, and the GitHub jobs queued for a runner, with why (`SymphonyElixir.GitHubRunners.waits/1`).
   """
 
-  alias SymphonyElixir.{Artifacts, GitHubRunners, Orchestrator, RunStore, TicketEvents}
+  alias SymphonyElixir.{Artifacts, GitHubRunners, Infrastructure, Orchestrator, RunStore, TicketEvents}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.GitHubRunners.Jobs
   alias SymphonyElixir.Infrastructure.{GitHubJob, Host, Runner, Store}
@@ -46,6 +46,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
           repository: String.t() | nil,
           host_id: String.t(),
           vm: String.t() | nil,
+          system: String.t() | nil,
           job_vm: boolean(),
           step: String.t(),
           step_seconds: non_neg_integer(),
@@ -114,6 +115,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
         repository: spec.ticket.repo_key,
         host_id: spec.host_id,
         vm: host && host.name,
+        system: host && Infrastructure.run_system(host, Map.values(hosts)),
         job_vm: false,
         step: now_step.title,
         step_seconds: now_step.seconds || 0,
@@ -252,6 +254,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
         repository: job.repository_id,
         host_id: host_id,
         vm: job_vm(hosts[host_id], runner) || (hosts[host_id] && hosts[host_id].name),
+        system: hosts[host_id] && Infrastructure.run_system(hosts[host_id], Map.values(hosts)),
         job_vm: job_vm(hosts[host_id], runner) != nil,
         step: job.name,
         step_seconds: seconds,

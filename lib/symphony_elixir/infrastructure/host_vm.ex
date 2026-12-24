@@ -491,7 +491,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp fence_says_why?(_installed_or_none), do: false
 
   @doc """
-  What machine `machine_id` reads of its first host VM: its id and name, when it last reported, its status,
+  What machine `machine_id` reads of its first host VM: its id and name on the machine, when it last reported, its status,
   the run slots it holds and what a recreate of it erases (`erasure/1`). Nil before the machine has a
   host VM.
   """
@@ -503,7 +503,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp host_summary(host) do
     %{
       host_id: host.id,
-      name: host.name,
+      name: vm_name(host),
       last_reported_at: host.last_reported_at,
       status: status(host),
       slots_used: get_in(host, [:last_report, "capacity", "slots_used"]),
@@ -512,14 +512,13 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   @doc """
-  What the agent of machine `machine_id` reads of every VM it holds, with each report: `summary/1`'s of each, under its
-  name on the machine, with its fixed `address` (nil for the first one's and a Mac's) and its `vm_settings`
+  What the agent of machine `machine_id` reads of every VM it holds, with each report: `summary/1`'s of each, with its fixed `address` (nil for the first one's and a Mac's) and its `vm_settings`
   (`settings_view/1`).
   """
   @spec views(String.t()) :: [map()]
   def views(machine_id) when is_binary(machine_id) do
     for host <- Store.read(fn -> children(machine_id) end),
-        do: host |> host_summary() |> Map.merge(%{name: vm_name(host), address: Map.get(host, :vm_address), vm_settings: settings_view(host)})
+        do: host |> host_summary() |> Map.merge(%{address: Map.get(host, :vm_address), vm_settings: settings_view(host)})
   end
 
   @doc """

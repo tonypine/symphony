@@ -321,6 +321,24 @@ defmodule SymphonyElixir.OrchestratorUpdateWindowTest do
     refute payload.pause.paused
   end
 
+  test "the state payload names a run's host by the name it has now, and by the one it was sent to once the host is gone" do
+    {:ok, %{token: token}} = SymphonyElixir.Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = SymphonyElixir.Infrastructure.enrol_host(token, %{name: "symphony-host", agent_version: "0.4.0"})
+    {:ok, _host} = SymphonyElixir.Infrastructure.rename_host(host.id, "Studio VM", "tony")
+
+    state =
+      orchestrator_state()
+      |> run(issue("run-1", "TP-1", "In Progress"), at(-5), host_run: %{run_id: "run-1", host_id: host.id, host_name: "symphony-host"})
+      |> run(issue("run-2", "TP-2", "In Progress"), at(-5), host_run: %{run_id: "run-2", host_id: "hst_gone", host_name: "old-host"})
+
+    {:reply, snapshot, _state} = Orchestrator.handle_call(:snapshot, {self(), make_ref()}, state)
+    {:ok, pid} = SnapshotOrchestrator.start_link(snapshot)
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    running = SymphonyElixirWeb.Presenter.state_payload(pid, 1_000).running
+    assert Map.new(running, &{&1.issue_id, &1.worker_host}) == %{"run-1" => "Studio VM", "run-2" => "old-host"}
+  end
+
   test "update_ready needs a running orchestrator" do
     assert Orchestrator.update_ready(:no_such_orchestrator, "0.0.1.1053") == :unavailable
   end

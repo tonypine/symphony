@@ -5757,6 +5757,13 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
+- A host's `name` is what people read, and a person's to change (Rename…, `PUT /api/v1/control/infrastructure/hosts/:id/name`:
+  `name`, `by`): trimmed, 1 to 40 characters on one line, and no other host's, in capitals or not. It records `person.action`
+  (`rename_host`) and `infrastructure.host_renamed` (`host_id`, `name`, `previous_name`, `by`) on the infrastructure stream.
+  Nothing is found by it but a host a person types: a VM has its own name on its machine (`vm_name`), and neither a report nor
+  an enrolment changes a host's name. An event of the past keeps the name it was recorded with.
+- The hosts read says each host's `system` (`macos`, `windows`, `linux`, null while nothing says it) and the runs read that of
+  the VM each run or job is in: what its agent reports, else what its VMs or its machine say of it.
 - A person's change of what a Mac's job VM is made with (Job VM…, `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
   `cpu`, `memory_mb`, `slots`, the jobs it runs at once, 4 at most) records `person.action` (`change_job_vm`) and
   `infrastructure.job_vm_changed` (`host_id`, `cpu`, `memory_mb`, `slots`) on the infrastructure stream. Its agent hears it in the

@@ -1444,3 +1444,30 @@ equal to the one before it is listed too: its time bounds the interval. The stor
 Every parameter is optional: `provider` and `window` keep that provider's or window's readings, and
 `since` and `until` are inclusive ISO 8601 bounds on `received_at`. A `since` or `until` that is not
 ISO 8601 is `400` `invalid_query`. Like the other reads of `/api/v1`, it needs no token.
+
+# Hosts
+
+`GET /api/v1/infrastructure/hosts` answers each machine and VM, and `GET /api/v1/infrastructure/runs` what runs on them. The
+rest of both, and every other infrastructure route, is in `lib/symphony_elixir/infrastructure/README.md`.
+
+`system` is on each host, and on each running run or job for the VM it is in: `macos`, `windows` or `linux`, null while
+nothing says it. A job in a Mac's job VM, and a ticket's run in a VM of its own on a Mac, are `macos`.
+
+`PUT /api/v1/control/infrastructure/hosts/:id/name` gives a machine or a VM the name people read:
+
+```json
+{"name": "Studio VM", "by": "tonypine"}
+```
+
+It answers `{"host": …}`. `by` is who asked, "the Director" when absent. A VM's name on its machine (`vm_name`) stays as it is.
+A name is trimmed. A refusal is `422` `host_name_refused`, its `message` one of:
+
+| Message | When |
+| --- | --- |
+| `Enter a name.` | It is empty |
+| `A name has 40 characters at most.` | It is longer |
+| `A name is one line of text.` | It has a line break or another control character |
+| `Another host is called <name>.` | Another host has it, in capitals or not |
+
+An id no host has is `422` `unknown_host`. A change records `person.action` (`rename_host`) and
+`infrastructure.host_renamed` (`host_id`, `name`, `previous_name`, `by`); the name a host has already records nothing.

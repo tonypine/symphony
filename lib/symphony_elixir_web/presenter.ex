@@ -11,6 +11,7 @@ defmodule SymphonyElixirWeb.Presenter do
     Config,
     Home,
     Inbox,
+    Infrastructure,
     Initiatives,
     Lifecycle,
     MainWorkflows,
@@ -1601,8 +1602,10 @@ defmodule SymphonyElixirWeb.Presenter do
     })
   end
 
-  # A run on a host names the host it went to; one on this Mac its SSH worker, if any.
-  defp worker_host(entry), do: Map.get(entry, :worker_host) || get_in(entry, [:host_run, :host_name])
+  # A run on a host names the host it went to, by the name it has now; one on this Mac its SSH worker, if any.
+  defp worker_host(%{worker_host: worker_host}) when is_binary(worker_host), do: worker_host
+  defp worker_host(%{host_run: %{host_id: host_id} = host_run}) when is_binary(host_id), do: Infrastructure.host_name(host_id) || Map.get(host_run, :host_name)
+  defp worker_host(_entry), do: nil
 
   # A host run sets up (`SymphonyElixir.RemoteRuns.SetupSteps`) until its runner prepared the
   # workspace; every other run is running.

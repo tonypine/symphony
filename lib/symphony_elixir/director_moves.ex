@@ -284,6 +284,18 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
+  @doc """
+  Gives host `host_id`, a machine or a VM, the name a person chose (`SymphonyElixir.Infrastructure.rename_host/4`), recorded
+  as `stop_host/2` is. `opts`: `:by` and `:audit_log`.
+  """
+  @spec rename_host(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def rename_host(host_id, name, opts) when is_binary(host_id) and is_binary(name) do
+    with {:ok, host} <- Infrastructure.rename_host(host_id, name, person_name(opts), [host_action("rename_host", host_id)]) do
+      record_host_audit("rename_host", host, opts)
+      {:ok, host}
+    end
+  end
+
   defp person_name(opts), do: opts[:by] || elem(@director, 1)
 
   defp host_action(action, host_id) do

@@ -34,6 +34,7 @@
         }
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,
@@ -89,6 +90,7 @@
         }
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,

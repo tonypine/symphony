@@ -367,18 +367,21 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     adds_mb = max(HostMemory.saved_mb(environment || %{}, services), live_mb)
     own_id = environment && environment.id
 
-    for host <- Store.all(Host), takes_environments?(host) do
+    hosts = Store.all(Host)
+
+    for host <- hosts, takes_environments?(host) do
       promises = HostMemory.promises(host.id)
       own = Enum.find(promises, &(&1.environment_id == own_id))
       others = Enum.reject(promises, &(&1.environment_id == own_id))
       fit = HostMemory.fit(host, others, adds_mb)
-      machine = host[:machine_id] && Store.get(Host, host.machine_id)
+      machine = host[:machine_id] && Enum.find(hosts, &(&1.id == host.machine_id))
 
       %{
         id: host.id,
         name: host.name,
         machine: machine && machine.name,
-        system: system(machine, host),
+        system: Infrastructure.host_system(host, hosts),
+        machine_system: machine && Infrastructure.host_system(machine, hosts),
         spec: spec(host, machine),
         total_mb: fit.total_mb,
         environments: Enum.map(others, &Map.take(&1, [:label, :memory_mb])),
@@ -397,14 +400,6 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   # A machine runs its host VM, a Mac's VM runs no Linux containers, and one that never said its memory can't be counted
   # on.
   defp takes_environments?(host), do: host.kind != "machine" and get_in(host, [:last_report, "capacity", "host_kind"]) != "macos" and HostMemory.reported_mb(host) != nil
-
-  defp system(machine, host) do
-    case get_in(machine || %{}, [:last_report, "vm_platform"]) || host.last_report["vm_platform"] do
-      "hyperv" -> "windows"
-      "orbstack" -> "macos"
-      _other -> nil
-    end
-  end
 
   defp spec(host, machine) do
     cores = if is_number(host.last_report["vcpu"]), do: ", #{trunc(host.last_report["vcpu"])} cores", else: ""
