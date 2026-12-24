@@ -4,7 +4,7 @@ defmodule SymphonyElixir.CheckType do
   how the check is proved and by whom, inside the ticket's own runs:
 
     * `test`: behaviour in code. A test of the pull request proves it; the coding run names the
-      test, and the proof counts while Symphony ran that test and it passed
+      test, and the proof counts while the checkout holds that test
       (`SymphonyElixir.CheckProof`).
     * `qa_step`: something a person judges at an interface of the product. QA walks it on the built
       app: the check gives the `action` and what to `expect`, and where it is walked.

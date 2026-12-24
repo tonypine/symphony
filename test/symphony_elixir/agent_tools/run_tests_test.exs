@@ -119,11 +119,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
   defp handoff(session), do: RunTests.handoff_refusal(Map.new(session), %{issue_id: @issue_id, repo_key: @repo_key})
 
-  defp unproved(file) do
-    claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
-    for %{unproved: fault} <- SymphonyElixir.CheckProof.unproved([claim], RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]), fn _file -> true end), do: fault.reason
-  end
-
   describe "a command that did not pass is no pass of anything it was given" do
     test "one that failed with no failing test: a build error, a crash, an exit status its results do not explain", ctx do
       a_file = %{"files" => ["test/a_test.exs"]}
@@ -132,7 +127,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         passing!()
         edit!(ctx, "works before #{status}")
         assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
-        assert unproved("test/a_test.exs") == []
 
         ends!(output, status)
         edit!(ctx, "broken by #{status}")
@@ -146,7 +140,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         assert printed == lines
         assert {:refused, message} = handoff(session(ctx))
         assert message =~ List.last(lines)
-        assert unproved("test/a_test.exs") == ["failed"]
 
         # What broke it may lie outside the workspace's state, as dependencies that were not fetched do.
         passing!()
@@ -169,12 +162,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         assert %{passed: 0, failed: 0, files: ["test/a_test.exs"], files_without_result: ["test/a_test.exs"], command_errors: [_reason | _lines]} = List.last(recorded())
         assert {:refused, message} = handoff(session(ctx))
         assert message =~ "A test command failed or gave no result"
-        assert unproved("test/a_test.exs") == ["never_ran"]
 
         # It told nothing, so it may run again as it is.
         assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
         assert handoff(session(ctx)) == :ok
-        assert unproved("test/a_test.exs") == []
       end
     end
 
@@ -248,9 +239,9 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       end
     end
 
-    # What a command of two files ended as, against what reads it: the proof of a check by each file, what holds
-    # the code step, what may run again with nothing changed, and how three repeats went; then the same of one
-    # test of the first file, run alone.
+    # What a command of two files ended as, against what reads it: what holds the code step, what
+    # may run again with nothing changed, and how three repeats went; then the same of one test of the first file,
+    # run alone.
     test "the table of outcomes: what the report holds, the exit status and the coverage check, against every reader", ctx do
       for file <- ["a", "b"], do: File.write!(Path.join(ctx.workspace, "test/#{file}_test.exs"), "\n\n\ntest \"adds\", do: :ok\n")
       passed = "2 tests, 0 failures\n"
@@ -258,12 +249,11 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       gap = passed <> "cover.changed: App 50.00%, uncovered: lib/app.ex:3\n"
       all = ["a", "b"]
 
-      good = %{proof: [:proved, :proved], held: [], again: [], repeats: {3, nil}} |> Map.merge(%{test_held: false, test_repeats: {3, nil}})
-      broke = %{proof: ["failed", "failed"], held: all, again: all, repeats: {0, 1}, test_held: true, test_repeats: {0, 1}}
-      no_result = %{broke | proof: ["never_ran", "never_ran"], repeats: {0, nil}, test_repeats: {0, nil}}
-      skipped = %{good | proof: ["skipped", "skipped"], repeats: {0, nil}, test_repeats: {0, nil}}
-      one_failed = %{broke | proof: ["failed", :proved], held: ["a"], again: []}
-      crashed_after = %{broke | proof: ["failed", "never_ran"]}
+      good = %{held: [], again: [], repeats: {3, nil}} |> Map.merge(%{test_held: false, test_repeats: {3, nil}})
+      broke = %{held: all, again: all, repeats: {0, 1}, test_held: true, test_repeats: {0, 1}}
+      no_result = %{broke | repeats: {0, nil}, test_repeats: {0, nil}}
+      skipped = %{good | repeats: {0, nil}, test_repeats: {0, nil}}
+      one_failed = %{broke | held: ["a"], again: []}
 
       in_both = [
         {"passed", {passed, 0}, good},
@@ -272,12 +262,12 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         {"a gap named, then killed", {gap, 139}, broke},
         {"one failed", {failed, 2}, one_failed},
         {"one failed, and passed when the runner ran it again", {failed, 0}, one_failed},
-        {"one failed, then an exit nothing explains", {failed, 1}, crashed_after},
-        {"one failed, then killed", {failed, 137}, crashed_after},
+        {"one failed, then an exit nothing explains", {failed, 1}, broke},
+        {"one failed, then killed", {failed, 137}, broke},
         {"every test skipped", {"2 tests, 0 failures, 2 skipped\n", 0}, skipped},
         {"every test excluded", {"0 tests, 0 failures (2 excluded)\n", 0}, skipped},
         {"every test skipped, then an exit nothing explains", {"2 tests, 0 failures, 2 skipped\n", 1}, broke},
-        {"one skipped, unnamed", {"2 tests, 0 failures, 1 skipped\n", 0}, %{good | proof: ["skipped", "skipped"]}},
+        {"one skipped, unnamed", {"2 tests, 0 failures, 1 skipped\n", 0}, good},
         {"no test ran", {"0 tests, 0 failures\n", 0}, broke},
         {"no report, passed", {"", 0}, broke},
         {"no report, failed", {"** (CompileError)\n", 1}, broke},
@@ -311,7 +301,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         seen =
           after_call.(%{"files" => files}, fn _answer ->
             %{
-              proof: for(file <- files, do: List.first(unproved(file), :proved)),
               held: if(handoff(session) == :ok, do: [], else: Enum.filter([["a"], ["b"], all], &held?.(Enum.map_join(&1, ", ", fn file -> "test/#{file}_test.exs" end))) |> List.flatten()),
               again: for({name, file} <- Enum.zip(all, files), match?({true, _ran}, call(%{"files" => [file]}, session)), do: name)
             }
@@ -328,20 +317,18 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       end
     end
 
-    test "a file a crash left unreached after another's failure: named, held, no proof, and it may run again as it is", ctx do
+    test "a file a crash left unreached after another's failure: named, held, and it may run again as it is", ctx do
       ends!(@failing, 139)
       files = ["test/a_test.exs", "test/b_test.exs"]
       assert {true, %{"ran" => ["test/a_test.exs"], "no_result" => ["test/b_test.exs"], "failed" => 1, "errors" => [error]}} = call(%{"files" => files}, session(ctx))
       assert %{"exit_status" => 139, "reason" => reason, "lines" => [_ | _]} = error
       assert reason =~ "do not show that it reached test/b_test.exs"
       assert [%{files: ^files, failed_files: ["test/a_test.exs"], files_without_result: ["test/b_test.exs"], command_errors: [_ | _]}] = recorded()
-      assert unproved("test/b_test.exs") == ["never_ran"]
       assert {:refused, message} = handoff(session(ctx))
       assert message =~ "test/b_test.exs"
 
       passing!()
       assert {true, %{"ran" => ["test/b_test.exs"]}} = call(%{"files" => ["test/b_test.exs"]}, session(ctx))
-      assert unproved("test/b_test.exs") == []
 
       # The same of single tests of one file.
       File.write!(Path.join(ctx.workspace, "test/a_test.exs"), "\n\n\ntest \"adds\", do: :ok\ntest \"ends\", do: :ok\n")
@@ -687,7 +674,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       refute Map.has_key?(result, "failed_repeat")
       assert %{repeat: 3, repeats_passed: 1, passed: 0, files_without_result: ["test/a_test.exs"]} = List.last(recorded())
       assert {:refused, _still_held} = handoff(session)
-      assert unproved("test/a_test.exs") == ["never_ran"]
 
       # It proved less than was asked: it may run again, once or as often.
       assert {true, %{"failed" => 0}} = call(a_file, session)
@@ -778,7 +764,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"failed" => 0}} = call(%{"tests" => [Map.take(failure, ["file", "name"])]}, ctx.picks)
     end
 
-    test "a test that passed alone is no pass of its file, for the step or a proof", ctx do
+    test "a test that passed alone is no pass of its file", ctx do
       machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
       failing!(3, "ends")
       assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, ctx.picks)
@@ -787,11 +773,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"failed" => 0}} = call(named(["ends"]), ctx.picks)
       assert {false, %{"error" => %{"message" => message}}} = end_code_step(ctx.picks)
       assert message =~ "the last {{tool:run_tests}} of test/a_test.exs in this round"
-
-      claim = %{id: "c1", proved_by: %{by: "test", test: "test/a_test.exs: ends"}, rests_on: %{test: "test/a_test.exs"}}
-      events = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
-      assert [%{unproved: %{reason: "failed"}}] = SymphonyElixir.CheckProof.unproved([claim], events, fn _file -> true end)
-      assert [%{unproved: %{reason: "never_ran"}}] = SymphonyElixir.CheckProof.unproved([claim], Enum.drop(events, 1), fn _file -> true end)
 
       edit!(ctx, "fixed")
       assert {true, %{"failed" => 0}} = call(%{"files" => ["test/a_test.exs"]}, ctx.picks)

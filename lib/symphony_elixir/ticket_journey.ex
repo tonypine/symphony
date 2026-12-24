@@ -45,8 +45,7 @@ defmodule SymphonyElixir.TicketJourney do
   @how_proved [
     {"test",
      "A `test` check: write the test in this PR, then record it (`{{tool:linear_record_walkthrough_proofs}}` with the check's id as `step` " <>
-       "and the test, named `<test file>: <test name>` as `{{tool:list_tests}}` names it); it counts once Symphony ran the test's file (a test step of the step list, or " <>
-       "`{{tool:run_tests}}`) and the run passed and did not skip the test."},
+       "and the test, named `<test file>: <test name>` as `{{tool:list_tests}}` names it); it counts while this checkout holds the test."},
     {"removed",
      "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
        "text is gone, so remove what the search still finds; you record nothing."}
@@ -471,7 +470,7 @@ defmodule SymphonyElixir.TicketJourney do
   The proved checks of a groomed ticket whose proof is a run's claim, by a test or by an attached
   file of the repository, each with what the proof rests on (`rests_on`,
   `SymphonyElixir.CheckProof.claims/2`): what the plan's checks step judges before the handoff
-  (`SymphonyElixir.CheckProof.unproved/3`). None for a ticket that is not groomed.
+  (`SymphonyElixir.CheckProof.unproved/4`). None for a ticket that is not groomed.
   """
   @spec proof_claims(ticket()) :: [map()]
   def proof_claims(ticket) do
@@ -628,7 +627,7 @@ defmodule SymphonyElixir.TicketJourney do
   @doc """
   Why a ticket with the `unproved/1` checks `checks` is not handed off, naming each and what proves
   it. A check whose proof Symphony found not to hold (`unproved`, from
-  `SymphonyElixir.CheckProof.unproved/3`, or `reopened`) says why. The tools it names read as
+  `SymphonyElixir.CheckProof.unproved/4`, or `reopened`) says why. The tools it names read as
   `harness`'s agent calls them (`SymphonyElixir.ToolNames`): the harness of the run that reads it
   in its prompt, nil for a text kept on the ticket, which a person and a run of any harness read.
   """

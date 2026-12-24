@@ -764,8 +764,9 @@ newest one is the ticket's plan, and a ticket is groomed exactly when it holds o
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
 `check.reopened` (machine only: a proved check whose proof Symphony found not to hold, with the
-`reason`, `skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
-`nothing_attached` or `found_again`, and its `text`; only the proofs recorded after it count, so the check is open
+`reason`, `test_not_found`, `attachment_removed`,
+`nothing_attached` or `found_again` (`skipped`, `never_ran` and `failed` are still read in events from
+before 2026-12-24), and its `text`; only the proofs recorded after it count, so the check is open
 again until it is proved anew),
 `check.waived` (machine only: a check nobody has to prove any more, and why; an `outcome` check is
 waived only by the person's own decision, and a plan version may reword one only after a new ask
@@ -2667,12 +2668,11 @@ The QA agent:
   `check.proved` (`by: qa` or `design`) for each check it saw pass. The ticket MUST NOT be handed
   off to Code Review while a check a test or a search proves is open. A proof by a test or by
   an attached file of the repository is a run's claim, and the `plan_checks` step MUST judge it
-  before the handoff from what Symphony itself saw, never from what a run wrote: a proof by a test
-  counts only when the newest run that was given its test file (a test step of the step list, whose
-  `step.completed` names its `test_files`, `failed_files`, `files_without_result` and `tests_skipped`, or a `run_tests` call's `tests.ran`)
-  passed that file and did not skip or exclude the test; a file no such run was given never ran (a
-  manifest with no test runner runs none), and a `test` that names no file, or one the checkout does
-  not hold, is not found. A proof by
+  before the handoff against the run's checkout, never from what a run wrote: a proof by a test
+  counts while the checkout holds the test file and the test it names. Whether a step, a tool or CI
+  ran that test, passed it or skipped it MUST NOT be asked: a failing test step returns the run to
+  the code, and a red check on the pull request goes to CI Fix. A `test` that names no file, or one
+  the checkout does not hold, is not found. A proof by
   an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
   holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
   `check.reopened`, so the check reads open. While every check still open has a request of the run to
@@ -2681,9 +2681,7 @@ The QA agent:
   request at once, whatever its watch's limits, and answer each check: waived, or refused with what
   the run should do instead, on which the step fails with those words. The person is asked only when
   the Conductor or its watch is off, or its turn on the request ended without an answer twice (a turn its provider did not take is none). A
-  request still waiting after a restart is looked at then. When the run names the tests it left out
-  (`tests_not_run`), one of them, or any test of a file it left out whole, proves nothing; when it
-  does not, a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
+  request still waiting after a restart is looked at then. A plan whose layers
   hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
@@ -5901,12 +5899,11 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   until its result.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
-  what it `rests_on`). The runner judges them against the test runs of its own reports and its
-  checkout; its `checks.refused` report names the attached files the checkout lost
+  what it `rests_on`). The runner judges them against its checkout; its `checks.refused` report names the attached files the checkout lost
   (`missing_files`), the checks whose proof names a test the checkout does not hold
   (`missing_tests`) and the proved `removed` checks whose text its search found again
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
-  nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
+  nothing, which Symphony records as proved, and Symphony judges the proofs again on those names when it
   applies the report.
   It also names the checks the run asked to waive (`waiver_requests`: `check_id`, and `refusal`, the
   Conductor's words, once refused).
