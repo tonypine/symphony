@@ -43,7 +43,9 @@ defmodule SymphonyElixir.Runner.QaSteps do
          pass = name_ticket_files(pass, context),
          {:ok, product} <- pass_product(context.manifest, passes(context.spec)) do
       driven = driven_product(context.manifest, product)
-      pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> Map.put(:app, driven_app(driven)) |> QaTarget.read(driven)}
+      beside = catalog_apps(context.manifest, product)
+      apps = %{pages: pages(context.manifest, product), app: driven_app(driven), catalog_apps: beside}
+      pass = %{pass | job: pass.job |> Map.merge(apps) |> QaTarget.read(driven)}
       tmp_dir = Path.join(System.tmp_dir!(), "symphony-qa-steps-#{context.run_id}")
       :ok = File.mkdir_p(tmp_dir)
       {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job, product))
@@ -89,6 +91,10 @@ defmodule SymphonyElixir.Runner.QaSteps do
   end
 
   def driven_app(_no_app), do: nil
+
+  @doc "The catalogs of `product` an `app` of their own serves (`UiTools.served_catalogs/2`), each as `driven_app/1` says it: a step about one as a page is walked in it."
+  @spec catalog_apps(RepoManifest.t(), String.t() | nil) :: [map()]
+  def catalog_apps(manifest, product), do: manifest |> UiTools.served_catalogs(product) |> Enum.map(&driven_app/1)
 
   @doc """
   The product a stepped pass on `manifest` drives: the client the change reaches that the pass's
@@ -180,12 +186,13 @@ defmodule SymphonyElixir.Runner.QaSteps do
     [
       ui_sessions: context.ui_sessions,
       product: product,
-      launch_settings: if(driven, do: driven |> LaunchSettings.settings() |> Map.keys(), else: []),
+      launch_settings: opening_of(driven, target).launch_settings,
       target: window && {window.width, window.height},
       appearance: appearance,
-      left_to_app: Opening.left_to_app(target, driven),
+      left_to_app: opening_of(driven, target).left_to_app,
       places_reached: &places_reached(context.manifest, driven, &1, &2),
       catalog_needs_no_app?: UiTools.catalog_needs_no_app?(context.manifest, product),
+      catalog_apps: Map.new(UiTools.served_catalogs(context.manifest, product), &{&1.name, opening_of(&1, target)}),
       catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
       catalog_appearances: with([] <- StepPrompts.design_appearances(job), do: catalog_appearances(appearance, driven)),
       workspace: context.workspace,
@@ -194,6 +201,11 @@ defmodule SymphonyElixir.Runner.QaSteps do
       close_base: &close_base(context, &1),
       agent_socket: context[:agent_socket]
     ]
+  end
+
+  # The launch settings `product` declares, by name, and what `target` leaves to it.
+  defp opening_of(product, target) do
+    %{launch_settings: if(product, do: product |> LaunchSettings.settings() |> Map.keys(), else: []), left_to_app: Opening.left_to_app(target, product)}
   end
 
   defp places_reached(_manifest, nil, _changed_files, _base), do: []
@@ -216,7 +228,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp catalog_appearances(nil, %Product{} = product), do: with([] <- LaunchSettings.values(product, "appearance"), do: ~w(dark light))
   defp catalog_appearances(appearance, _product), do: List.wrap(appearance)
 
-  # The base's pass, on the base's own manifest (the change's, for a catalog no program draws).
+  # The base's pass, on the base's own manifest, its products on the pass's platforms (on the change's manifest,
+  # for a pass with no product).
   defp open_base(context, checkout, manifest) do
     folder = base_evidence_folder(context)
     :ok = QaEvidence.clear(folder)
@@ -225,7 +238,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       # The walker closes these too when the pass is ended before its driver did.
       owner: context.walker,
       announce: &send(context.walker, {Walk, :base_sessions, &1}),
-      manifest: manifest || context.manifest,
+      manifest: if(manifest, do: drive_on_pass_platforms(manifest, passes(context.spec)), else: context.manifest),
       host: context.host,
       workspace: checkout,
       evidence_directory: folder,

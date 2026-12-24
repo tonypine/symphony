@@ -20,7 +20,7 @@ You may first ask for a recheck: when an answer is {{status:plan_mismatch}}, whe
 the wrong screen or state, or when an answer does not let you judge the step. Then write
 `{"recheck": [<brief>, ...]}` to the answer file: at most three sessions, each brief in the shape
 of your plan's `walk` briefs (with `step`, `where`, `launch`, `do`, `expect`, `design`,
-`screenshots`, and `surface` and `group` when your plan's briefs carried one). A recheck that
+`screenshots`, and `surface`, `product` and `group` when your plan's briefs carried one). A recheck that
 waits names its seconds for `{{tool:ui_wait_for}}`, never a sleep; one that drags names its start and
 drop for `{{tool:ui_drag}}`; one that measures names the elements by their QA names for
 `{{tool:ui_measure}}`. A size, gap, alignment, page, selection or focus an answer judged by eye from

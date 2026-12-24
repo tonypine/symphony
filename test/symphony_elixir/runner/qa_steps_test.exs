@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
-  alias SymphonyElixir.RepoManifest.Product.{Catalog, Ui}
+  alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
   alias SymphonyElixir.Runner.{QaSteps, ReportBuffer, UiSessions, Walk}
 
   test "the driver takes the pass's target, and the base's catalog is drawn by a pass of sessions of its own" do
@@ -94,6 +94,24 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
 
       assert {:error, why} = QaSteps.pass_product(manifest([product("one"), product("two"), server]), [])
       assert why == "The repository's manifest has 2 apps a QA pass can drive (one, two), and nothing names the one this pass drives, so Symphony will not pick one by its order."
+    end
+
+    test "a catalog an app of its own serves is one the pass can open beside its product; one a program draws is not" do
+      server = %App{start: %{"run" => "serve", "source" => "test"}, foreground: true, ready: "true"}
+      site = product("site", catalog: %Catalog{kind: :storybook, product: "stories"}, settings: %{"appearance" => %{values: %{"dark" => %{}}}})
+      stories = %{product("stories", kind: :catalog) | app: server}
+      both = manifest([site, stories])
+      assert [%{product: "stories", launch_settings: settings, places: places}] = QaSteps.catalog_apps(both, "site")
+      assert {settings, places} == {%{}, %{}}
+      drawn = manifest([product("mac-app", catalog: gallery_of("gallery")), product("gallery", kind: :catalog)])
+      assert QaSteps.catalog_apps(drawn, "mac-app") == []
+
+      context = %{ui_sessions: self(), workspace: "/w", host: :macos, base_branch: "main", manifest: both, spec: %{}}
+      context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self(), evidence_folder: "/w-evidence"})
+      options = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "site")
+      assert options[:launch_settings] == ["appearance"]
+      assert %{"stories" => %{launch_settings: [], left_to_app: left}} = options[:catalog_apps]
+      refute :appearance in left
     end
 
     test "the driver drives the product it is given and the pages are that product's" do

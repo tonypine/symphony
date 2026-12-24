@@ -2144,7 +2144,10 @@ A `catalog` of kind `storybook` or `url` is a part with its own `app`. The runne
 when `ui_catalog_list`, `ui_catalog_draw` or `ui_open` with a component asks for it: the site does not
 have to run. `ui_catalog_list` answers the Storybook's components and states from its own index,
 `ui_catalog_draw` takes a list of `entries` and answers each one's picture or its error, and an
-address with `{appearance}` in its `url_template` is asked for it.
+address with `{appearance}` in its `url_template` is asked for it. A step about the catalog as the page it
+is (its list, its toolbar, a story opened by hand) is walked in the catalog itself: `ui_start_app` starts it by
+its name in the site's place, once the site is stopped, and a stepped pass does so for each step whose brief names it as its
+`product`. The plan is told which catalogs there are.
 
 A `web` pass runs on a host, never on the Mac. When the repository's `.symphony/manifest.yml`
 declares the product's `app` (how to build, start and check it), QA goes to a host
@@ -4091,7 +4094,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)
   fails with its reason and never hands the design check every entry. Each side's gallery is
   its own manifest's, drawn with its `draw_args` by its built program, with no window opened. A base whose
-  manifest names no `{list}` in them is never run: every picture of the change is then new and judged, and the step, the plan and the design
+  manifest declares no gallery for the product, or names no `{list}` in them, is never run: every picture of the change is then new and judged, and the step, the plan and the design
   check are told there was no base to compare with, and why. A change whose own name no `{list}` fails
   the step before anything starts, told to merge the base branch when its manifest has it, else to
   change the manifest. It is skipped when the plan found nothing on screen to judge. When no picture changed

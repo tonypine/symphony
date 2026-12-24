@@ -1503,6 +1503,44 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     UiTools.close(state)
   end
 
+  test "a site's Storybook is started as the page it is, in the site's place once that is stopped, and the site again after it", context do
+    server = %App{start: step("sleep 300"), foreground: true, ready: "true"}
+    site = web("Site", app: server, catalog: %Catalog{kind: :storybook, product: "Stories", url_template: "/iframe.html?id={component}--{state}"})
+    stories = %{web("Stories") | kind: :catalog, app: server}
+    fakes = %{"Site" => fixture(context), "Stories" => fixture(context)}
+    records = Path.join(Path.dirname(context.workspace), "records")
+    products = [site, stories, web("Other"), %{web("Drawn") | kind: :catalog}]
+    state = new_state(context, products, fakes, subjects: ["Site"], app_options: [records_dir: records])
+    assert ["Stories"] = for(%{name: name} <- UiTools.served_catalogs(state.manifest, "Site"), do: name)
+    assert UiTools.served_catalogs(state.manifest, "Stories") == []
+
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "Site"})
+    {%{"error" => %{"code" => "app_running", "detail" => told}}, false, state} = call!(state, "ui_start_app", %{"product" => "Stories"})
+    assert told == "Site is running: stop it with {{tool:ui_stop_app}}, then start Stories"
+    {_stopped, true, state} = call!(state, "ui_stop_app")
+    {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Other"})
+    {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Drawn"})
+
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "Stories"})
+    assert {state.primary, state.current} == {"Stories", "Stories"}
+    assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"url_template" => "/iframe.html?id={component}--{state}"}}}} | _calls] = FakeAdapter.calls(fakes["Stories"])
+    # Its entries are still the site's to list and to open, in the Storybook that runs.
+    {%{"entries" => [_entry | _entries]}, true, state} = call!(state, "ui_catalog_list")
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+    assert Map.keys(state.sessions) == ["Stories"]
+
+    {_stopped, true, state} = call!(state, "ui_stop_app")
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "Site"})
+    assert state.primary == "Site"
+    UiTools.close(state)
+
+    # Named first, with the site never started; one no app serves is still refused.
+    state = new_state(context, products, %{"Stories" => fixture(context)}, app_options: [records_dir: records])
+    {%{"error" => %{"code" => "invalid_params", "detail" => "Drawn is a catalog" <> _}}, false, state} = call!(state, "ui_start_app", %{"product" => "Drawn"})
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "Stories"})
+    UiTools.close(state)
+  end
+
   test "ui_catalog_draw refuses a list with nothing to draw, a nameless entry, an unnamed appearance and no width, and draws nothing", context do
     {fake, state} = started(context, web("Storybook", catalog: %Catalog{kind: :storybook}))
     entry = %{"component" => "Button", "state" => "default", "appearance" => "light"}

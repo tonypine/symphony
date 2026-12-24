@@ -65,7 +65,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   starts a new one), `fresh` starts one for the step alone, and no `session` is the pass's one
   session. A step with `repeat: walkthrough` runs once per walkthrough step this pass walks (the
   steps no named test proves), as `<id>_<n>`, each with that step's text and the plan's brief for it,
-  or once per group of them: the plan's briefs that name the same `group` (and the same `surface`)
+  or once per group of them: the plan's briefs that name the same `group` (and the same `surface` and `product`)
   sit on one screen in one app state, and are walked in one session, as `<id>_<n>_<m>…`, with every
   step's text and brief. Such a step answers `results`, one per walkthrough step with its own
   `status`; an answer that misses one is asked once more, and a step still without one is then not
@@ -373,6 +373,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     %{
       agent_module: agent_module,
       services: Keyword.fetch!(opts, :qa_pass_services),
+      # `job.app` is the app of the step that runs, this one but in a step walked in a catalog served beside it.
+      pass_app: Map.get(job, :app),
       job: job,
       worktree: worktree,
       evidence_folder: Keyword.fetch!(opts, :qa_evidence_folder),
@@ -469,8 +471,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # A walk step of several checks answers one result per check (`check_group/3`).
   defp grouped(%Step{} = step), do: %Step{step | answer: %{"results" => "list"}}
 
-  # Once the plan is taken, the walk steps follow its groups: the briefs that share a `group` (and a
-  # surface) are walked in one session; a brief with none is walked alone.
+  # Once the plan is taken, the walk steps follow its groups: the briefs that share a `group` (a
+  # surface and an app) are walked in one session; a brief with none is walked alone.
   defp regroup(%{template: nil} = state), do: state
 
   defp regroup(state) do
@@ -491,7 +493,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     case group_name(brief) do
       nil -> {:alone, target.number}
-      name -> {:group, command_line?(state, brief), name}
+      name -> {:group, command_line?(state, brief), app_name(state, brief), name}
     end
   end
 
@@ -734,9 +736,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp build(state) do
     case tool(state, "qa_build", %{}) do
-      {:ok, %{"exit_status" => status} = result} -> {:ok, {Map.get(result, "output", "") <> "\n", status}}
+      {:ok, %{"exit_status" => 0} = result} -> {:ok, {Map.get(result, "output", "") <> "\n", 0}}
+      {:ok, %{"exit_status" => status} = result} -> {:ok, {ended_by_reason(Map.get(result, "output", "") <> "\n"), status}}
       {:ok, result} -> {:ok, {Jason.encode!(result) <> "\n", 0}}
-      {:error, error} -> {:ok, {tool_error(error), 1}}
+      {:error, error} -> {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
     end
   end
 
@@ -750,7 +753,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       output = "Launched: #{Jason.encode!(launched)}\nqa_check_app: #{Jason.encode!(health)}\n"
       {:ok, {output, if(health["healthy"] == true, do: 0, else: 1)}}
     else
-      {:error, error} -> {:ok, {tool_error(error), 1}}
+      {:error, error} -> {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
     end
   end
 
@@ -765,7 +768,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         {:ok, {opened <> Enum.map_join(failed, "", &"- `#{&1["place"]}` failed: #{&1["problem"]}\n"), if(failed == [], do: 0, else: 1)}}
 
       {:error, error} ->
-        {:ok, {tool_error(error), 1}}
+        {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
     end
   end
 
@@ -792,7 +795,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         {:ok, {gallery_output(changes) <> record_pictures(state, changes), 0}}
 
       {:error, error} ->
-        {:ok, {tool_error(error), 1}}
+        {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
     end
   end
 
@@ -832,10 +835,27 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # -- each session's app ---------------------------------------------------------
 
+  # The catalogs an app of their own serves, which a step may be walked in as in any page.
+  defp catalog_apps(%{job: job}), do: Map.get(job, :catalog_apps, [])
+
+  # The app a brief's step is walked in: the catalog its `product` names, else the pass's.
+  defp brief_app(state, brief), do: Enum.find(catalog_apps(state), state.pass_app, &(&1.product == brief_product(brief)))
+
+  defp app_name(state, brief), do: with(%{product: product} <- brief_app(state, brief), do: product)
+
+  defp brief_product(%{"product" => product}) when is_binary(product), do: with("" <- String.trim(product), do: nil)
+  defp brief_product(_brief), do: nil
+
+  defp in_app(state, app), do: %{state | job: Map.put(state.job, :app, app)}
+  defp in_pass_app?(state), do: Map.get(state.job, :app) == state.pass_app
+
   # A session that drives the app gets it in its step's setting: the one that runs when it is in it,
   # else (and always for a second run, `fresh`) one launched anew. Any other session drives none.
   defp session_app(state, step, launch \\ %{}) do
-    if MapSet.member?(state.app_steps, step.id) and not command_line?(state, walk_brief(state, step)) do
+    brief = walk_brief(state, step)
+
+    if MapSet.member?(state.app_steps, step.id) and not command_line?(state, brief) do
+      state = in_app(state, brief_app(state, brief))
       session = launch_session(state, session_setting(state, step), launch)
       %{record_app_failure(state, step, session) | session: session, undriven: nil}
     else
@@ -862,9 +882,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # The step's setting, from its plan check; a group's is its first step's.
   defp session_setting(state, step) do
     case Map.get(state.checks, step.id) do
-      [%{target: %{setting: %{} = setting}} | _] -> setting
+      [%{target: %{setting: %{} = setting}} | _] -> if in_pass_app?(state), do: setting, else: setting_in(state.job.app, setting)
       _none -> nil
     end
+  end
+
+  # A check's setting is of the pass's app: a catalog takes the window and the data of it, and what else it declares.
+  defp setting_in(%{launch_settings: declared, places: places}, setting) do
+    undeclared = for name <- ~w(appearance page)a, not is_map_key(declared, Atom.to_string(name)), do: name
+    setting = Map.drop(setting, undeclared)
+    if is_map_key(places, get_in(setting, [:place, :name])), do: setting, else: Map.delete(setting, :place)
   end
 
   defp launch_session(state, setting, launch) do
@@ -935,15 +962,18 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp start_phrase(state, start), do: state.services.page_start_text(state.job, start)
 
   # `qa_launch_app`'s arguments for a setting, and where its page opens the app.
-  defp launch_args(_state, nil), do: {:ok, %{}, nil}
+  defp launch_args(state, nil), do: {:ok, product_args(state), nil}
 
   defp launch_args(state, %{} = setting) do
     with {:ok, data} <- LaunchSettings.for_data(declared_settings(state.job), setting) do
       page = page_start(state, Map.get(setting, :page))
-      others = [appearance_args(setting), window_args(setting), page_args(page), place_settings(state, setting)]
+      window = [appearance_args(setting), window_args(setting)]
+      others = window ++ [page_args(page), place_settings(state, setting), product_args(state)]
       {:ok, Enum.reduce(others, data, &Map.merge(&2, &1)), page}
     end
   end
+
+  defp product_args(state), do: if(in_pass_app?(state), do: %{}, else: %{"product" => state.job.app.product})
 
   # Where a setting's page opens the app at launch: only what the app declares a launch setting for.
   defp page_start(state, page) do
@@ -1035,15 +1065,27 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp tool_error({:qa_tool, code, message}), do: "#{code}: #{message}\n"
   defp tool_error(other), do: "#{inspect(other)}\n"
 
+  # A failed step's reason is the last line it printed (`PhaseSteps.failure_reason/1`): an error of several lines, such
+  # as one that quotes an app's log, says what failed in its first, which comes again at its end.
+  defp ended_by_reason(output) do
+    case String.split(output, "\n", trim: true) do
+      [reason, _next | _others] -> String.trim_trailing(output) <> "\n" <> reason <> "\n"
+      _one_line -> output
+    end
+  end
+
   # -- agent steps ---------------------------------------------------------------
 
   defp agent(state, step) do
     case agent_skip(state, step) do
       nil ->
-        case session_app(state, step) do
-          %{session: {:unplaced, failed}} = state -> end_unplaced(state, step, failed)
-          state -> state |> start_agent_step(step) |> again_on_a_fresh_launch(step)
-        end
+        {state, outcome} =
+          case session_app(state, step) do
+            %{session: {:unplaced, failed}} = state -> end_unplaced(state, step, failed)
+            state -> state |> start_agent_step(step) |> again_on_a_fresh_launch(step)
+          end
+
+        {in_app(state, state.pass_app), outcome}
 
       reason ->
         skipped(state, step, reason)
@@ -1055,7 +1097,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # was opened and did not show, and the change reaches it, the review may raise it (`with_unplaced/2`).
   defp end_unplaced(state, step, failed) do
     walked = Map.get(state.checks, step.id, [])
-    setting = hd(walked).target.setting
+    setting = session_setting(state, step)
     reach = change_reaches(state, setting, failed)
     why = String.trim("#{@environment_fault}: #{failed["code"]} #{failed["detail"]}")
     evidence = List.wrap(failed["picture"])
@@ -1298,7 +1340,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  defp catalog?(%{job: %{app: %{catalog?: catalog?}}}), do: catalog?
+  defp catalog?(%{pass_app: %{catalog?: catalog?}}), do: catalog?
   defp catalog?(_state), do: true
 
   defp nothing_changed?(%{plan: plan} = state) do
@@ -1519,7 +1561,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # The recheck briefs by session: a brief that names a walkthrough step this pass walks and a
-  # `group` is rechecked with the others of its group (on the same surface); any other is rechecked
+  # `group` is rechecked with the others of its group (on the same surface and app); any other is rechecked
   # alone.
   defp recheck_sessions(state, briefs) do
     briefs
@@ -1535,7 +1577,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp recheck_group(state, brief, number, name, index) do
     if Enum.any?(state.targets, &(&1.number == number)),
-      do: {:group, command_line?(state, brief), name},
+      do: {:group, command_line?(state, brief), app_name(state, brief), name},
       else: {:alone, index}
   end
 
@@ -1605,9 +1647,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp check_recheck(state, briefs) do
     with true <- is_list(briefs) and briefs != [] and length(briefs) <= @max_recheck_briefs and Enum.all?(briefs, &is_map/1),
          true <- length(recheck_sessions(state, briefs)) <= @max_rechecks,
+         :ok <- products_known(state, briefs),
          [] <- marked_briefs(state, briefs) do
       {:recheck, briefs}
     else
+      {:error, _unknown_product} = error ->
+        error
+
       false ->
         {:error, "`recheck` must be a list of one to #{@max_recheck_briefs} briefs, each an object, in at most #{@max_rechecks} sessions (the briefs that share a `group` are one session)"}
 
@@ -1629,7 +1675,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     briefed = for brief <- List.wrap(answer["walk"]), number = brief_number(brief), into: MapSet.new(), do: number
 
     with [] <- Enum.reject(state.targets, &MapSet.member?(briefed, &1.number)),
-         :ok <- needs_shapes(answer["walk"]) do
+         :ok <- needs_shapes(answer["walk"]),
+         :ok <- products_known(state, answer["walk"]) do
       {:ok, answer}
     else
       [_ | _] = missing -> {:error, "the plan's `walk` has no brief for walkthrough step #{Enum.map_join(missing, ", ", & &1.number)}, which QA walks"}
@@ -1652,6 +1699,17 @@ defmodule SymphonyElixir.QaAgent.Steps do
         _ok -> nil
       end
     end)
+  end
+
+  # A brief names an app this pass opens, or none.
+  defp products_known(state, briefs) do
+    known = for %{product: product} <- List.wrap(state.pass_app) ++ catalog_apps(state), do: product
+    named = for %{"product" => product} = brief <- List.wrap(briefs), product != nil, do: brief_product(brief) || inspect(product)
+
+    case Enum.uniq(named) -- known do
+      [] -> :ok
+      unknown -> {:error, "a brief's `product` names the app its step is walked in, one of #{Enum.join(known, ", ")}, and #{Enum.join(unknown, ", ")} is none of them"}
+    end
   end
 
   defp check_one(%{"status" => status} = answer) do
@@ -1939,6 +1997,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
+      catalog_apps_fact(state),
       around_text(@around_texts, :review_answer, path: answer_path(state, %Step{id: @review}))
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2235,6 +2294,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       PlanFacts.fixture_settings(declared_settings(state.job)),
       state.services.pages_text(state.job),
       plan_places(state.job),
+      catalog_apps_fact(state),
       PlanFacts.gallery(gallery),
       gallery_to_judge(gallery)
     ]
@@ -2247,6 +2307,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp plan_places(_job), do: ""
+
+  # The catalogs a brief may be walked in, told to whoever writes one: the plan, and the review for a recheck.
+  defp catalog_apps_fact(state) do
+    case catalog_apps(state) do
+      [] ->
+        ""
+
+      apps ->
+        names = Enum.map_join(apps, ", ", &"`#{&1.product}`")
+
+        "- Beside #{state.pass_app.product}, this pass opens #{names}, its gallery served as a page of its own. A step about the gallery itself (its list, its " <>
+          "toolbar, its theme switch, a story opened by hand) is walked there: name it as the brief's `product`, and Symphony starts it, in the " <>
+          "step's window, before the session. No brief starts or serves one by a command."
+    end
+  end
 
   defp gallery_to_judge(:no_catalog), do: ""
 
