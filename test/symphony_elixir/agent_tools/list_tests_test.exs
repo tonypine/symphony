@@ -4,7 +4,7 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
   alias SymphonyElixir.AgentTools.{ListTests, TicketLedger}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.RepoManifest.{Part, Toolchain}
 
   @runners [
     %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"},
@@ -69,6 +69,25 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
              %{"file" => "lib/a.ex", "unknown" => "not a test file of any test runner in the repository's manifest"},
              %{"file" => "test/gone_test.exs", "unknown" => "not a file in the workspace"},
              %{"file" => "../a_test.exs", "unknown" => "not a file in the workspace"}
+           ]
+  end
+
+  test "a file named by its path from its product's folder is listed as that file, and one two products have names them", %{session: session} do
+    workspace = session[:workspace]
+    runner = %{"name" => "apps", "test_files" => ["apps/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
+    parts = [%Part{id: "api", kind: :service, paths: ["apps/api"]}, %Part{id: "site", kind: :client, paths: ["apps/site"]}]
+    manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [runner]}], parts: parts}
+
+    for file <- ~w(apps/site/src/map_test.exs apps/api/src/both_test.exs apps/site/src/both_test.exs) do
+      File.mkdir_p!(Path.dirname(Path.join(workspace, file)))
+      File.write!(Path.join(workspace, file), ~S(test "adds", do: :ok))
+    end
+
+    assert {true, %{"files" => listed}} = call(%{"files" => ["src/map_test.exs", "apps/site/src/map_test.exs", "src/both_test.exs"]}, Keyword.put(session, :manifest, manifest))
+
+    assert listed == [
+             %{"file" => "apps/site/src/map_test.exs", "tests" => [%{"name" => "adds", "line" => 1}]},
+             %{"file" => "src/both_test.exs", "unknown" => "not a file in the workspace. It may be any of these: apps/api/src/both_test.exs, apps/site/src/both_test.exs."}
            ]
   end
 

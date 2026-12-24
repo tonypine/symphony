@@ -670,7 +670,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # The files and the single tests with each file by its workspace-relative path.
   defp in_workspace(files, named, workspace, manifest) do
     asked = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0)))
-    found = Map.new(asked, &{&1, find_files(&1, workspace, manifest)})
+    found = Map.new(asked, &{&1, files_named(&1, workspace, manifest)})
 
     case Enum.find(asked, &(not match?([_file], found[&1]))) do
       nil ->
@@ -682,8 +682,13 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  # The files `path` may name: the workspace's own, else those it is in the folders the manifest's parts own.
-  defp find_files(path, workspace, manifest) do
+  @doc """
+  The files of `workspace` that `path` may name, each by its workspace-relative path: the workspace's
+  own, else those it is in the folders the `manifest`'s parts own. One file is the file meant; none or
+  several is no file to run or list (`SymphonyElixir.AgentTools.ListTests` reads paths the same way).
+  """
+  @spec files_named(String.t(), Path.t(), RepoManifest.t()) :: [String.t()]
+  def files_named(path, workspace, manifest) do
     cond do
       plain_file?(path, workspace) -> [path]
       Path.type(path) != :relative -> []
