@@ -867,10 +867,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp look(arguments, state) do
     on_current(state, "ui_look", Protocol.asked_variants("look", arguments), fn entry, state ->
-      case request(state, entry, "look", look_params(arguments)) do
-        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
-        other -> other
-      end
+      take_look(state, entry, arguments)
     end)
   end
 
@@ -1538,8 +1535,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
   # kept as evidence; a look that fails is said, the action's answer kept.
   defp with_view({{:ok, result}, state}, entry, picture) do
-    case request(state, entry, "look", look_params(picture)) do
-      {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, keep_look(state, entry, look)}
+    case take_look(state, entry, picture) do
+      {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, state}
       {failed, state} -> {{:ok, Map.put(result, "view", failed |> tool_result() |> Map.fetch!("output") |> Jason.decode!())}, state}
     end
   end
@@ -2369,6 +2366,42 @@ defmodule SymphonyElixir.Runner.UiTools do
     arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
+  # A look as the agent is given it, kept as evidence.
+  defp take_look(state, entry, arguments) do
+    with {{:ok, look}, state} <- request(state, entry, "look", look_params(arguments)) do
+      region = if arguments["target"] == "crop", do: look["frame"]
+      look = Map.update!(look, "tree", &shown_element(&1, region))
+      {{:ok, look}, keep_look(state, entry, look)}
+    end
+  end
+
+  # An element with what is shown under it: a page keeps elements it does not show, each in a frame of no
+  # size, and a crop's picture leaves out what is beside its region. One of those stays when it holds one that
+  # is shown. A field that says nothing is left out, and so is a text its name says already.
+  defp shown_element(element, region) do
+    children =
+      for child <- element["children"] || [],
+          shown = shown_element(child, region),
+          is_map_key(shown, "children") or in_sight?(child["frame"], region),
+          do: shown
+
+    element
+    |> Map.merge(%{"children" => children, "frame" => Map.new(element["frame"], fn {side, length} -> {side, to_tenth(length)} end)})
+    |> Map.reject(fn {field, value} -> (field != "states" and value in [nil, "", []]) or (field == "text" and value == element["name"]) end)
+  end
+
+  defp in_sight?(%{"width" => width, "height" => height}, _region) when width == 0 and height == 0, do: false
+  defp in_sight?(_frame, nil), do: true
+
+  defp in_sight?(frame, region) do
+    Enum.all?([{"x", "width"}, {"y", "height"}], fn {start, length} ->
+      frame[start] < region[start] + region[length] and region[start] < frame[start] + frame[length]
+    end)
+  end
+
+  defp to_tenth(length) when is_float(length), do: Float.round(length, 1)
+  defp to_tenth(length), do: length
+
   defp keep_look(state, entry, %{"picture" => picture, "tree" => tree}) do
     state
     |> keep_file(entry, :picture, picture)
@@ -2877,14 +2910,14 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_look",
-        "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true. " <>
+        "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree holds what is shown, with the fields that say something, and is cut to a few levels unless full is true. " <>
           "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. " <>
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
           "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as {{tool:ui_find}}'s within. With the target window, the window that holds it."},
           "crop" => @frame,
-          "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
+          "full" => %{"type" => "boolean", "description" => "Every level of what is shown: slow on large windows."},
           "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
         },
         ["target"]

@@ -2020,6 +2020,91 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert %{"role" => "window"} = Jason.decode!(tree)
   end
 
+  describe "the tree of a look" do
+    # An element at {x, y, width, height}, with every field the protocol lets an adapter answer empty.
+    defp node_at(handle, {x, y, width, height}, fields \\ %{}) do
+      frame = %{"x" => x, "y" => y, "width" => width, "height" => height}
+      empty = %{"name" => nil, "test_id" => nil, "text" => nil, "value" => nil}
+      %{"role" => "group", "states" => [], "handle" => handle, "frame" => frame} |> Map.merge(empty) |> Map.merge(fields)
+    end
+
+    # What `tool` answers when the adapter's look holds `tree`, and the state after it.
+    defp looked(context, tree, arguments, tool \\ "ui_look") do
+      {"look", {:result, look}} = look_at("look.png")
+      look = %{look | "tree" => tree, "frame" => arguments["crop"] || look["frame"]}
+      size = {:result, %{"width" => 1280, "height" => 800}}
+      acted = if tool == "ui_look", do: [], else: [{"key", {:result, %{}}}]
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", size}]
+      state = new_state(context, [web("Web")], %{"Web" => FakeAdapter.scripted(opening ++ acted ++ [{"look", {:result, look}}])})
+      {_started, true, state} = call!(state, "ui_start_app")
+      {answer, true, state} = call!(state, tool, arguments)
+      {answer, state}
+    end
+
+    test "holds only what is shown, whole or not, with no empty field, and is the one kept as evidence", context do
+      unshown = node_at("2", {0, 0, 0, 0}, %{"children" => [node_at("3", {0, 0, 0, 0}, %{"name" => "Hidden"})]})
+      label = %{"role" => "text", "name" => "Save", "text" => "Save", "states" => ["enabled"], "children" => []}
+      shown = node_at("5", {8.04, 8.25, 10.55, 0}, label)
+      switch = node_at("6", {900, 900, 5, 5}, %{"text" => "Off", "name" => "No", "value" => false})
+      parent = node_at("4", {0, 0, 0, 0}, %{"children" => [shown, switch]})
+      tree = node_at("1", {0, 0, 40, 40}, %{"role" => "window", "value" => "", "children" => [unshown, parent]})
+
+      for arguments <- [%{"target" => "window"}, %{"target" => "window", "full" => true}] do
+        {%{"tree" => answered}, state} = looked(context, tree, arguments)
+
+        assert answered == %{
+                 "role" => "window",
+                 "states" => [],
+                 "handle" => "1",
+                 "frame" => %{"x" => 0, "y" => 0, "width" => 40, "height" => 40},
+                 "children" => [
+                   %{
+                     "role" => "group",
+                     "states" => [],
+                     "handle" => "4",
+                     "frame" => %{"x" => 0, "y" => 0, "width" => 0, "height" => 0},
+                     "children" => [
+                       %{"role" => "text", "name" => "Save", "states" => ["enabled"], "handle" => "5", "frame" => %{"x" => 8.0, "y" => 8.3, "width" => 10.6, "height" => 0}},
+                       %{
+                         "role" => "group",
+                         "name" => "No",
+                         "text" => "Off",
+                         "value" => false,
+                         "states" => [],
+                         "handle" => "6",
+                         "frame" => %{"x" => 900, "y" => 900, "width" => 5, "height" => 5}
+                       }
+                     ]
+                   }
+                 ]
+               }
+
+        {evidence, _state} = UiTools.take_evidence(state)
+        assert [%{bytes: kept}] = Enum.filter(evidence, &(&1.kind == :tree))
+        assert Jason.decode!(kept) == answered
+      end
+
+      {%{"view" => %{"tree" => %{"children" => [%{"handle" => "4"}]}}}, _state} = looked(context, tree, %{"key" => "a", "look" => "window"}, "ui_key")
+    end
+
+    test "of a crop holds what is inside the region, and its parents", context do
+      outside = node_at("2", {0, 0, 100, 100}, %{"name" => "Beside"})
+      inside = node_at("4", {90, 90, 100, 100}, %{"name" => "Partly inside"})
+      parent = node_at("3", {300, 300, 10, 10}, %{"children" => [inside, node_at("5", {150, 0, 10, 100})]})
+      tree = node_at("1", {0, 0, 400, 400}, %{"children" => [outside, parent]})
+      crop = %{"x" => 100, "y" => 100, "width" => 50, "height" => 50}
+
+      {%{"tree" => answered}, _state} = looked(context, tree, %{"target" => "crop", "crop" => crop})
+      assert %{"handle" => "1", "children" => [%{"handle" => "3", "children" => [%{"handle" => "4"}]}]} = answered
+
+      # The element asked for is answered even when none of it shows.
+      {%{"tree" => answered}, _state} = looked(context, node_at("1", {0, 0, 0, 0}), %{"target" => "crop", "crop" => crop})
+      assert %{"handle" => "1"} = answered
+      {%{"view" => %{"tree" => answered}}, _state} = looked(context, tree, %{"key" => "a", "look" => "crop", "crop" => crop}, "ui_key")
+      assert [%{"handle" => "3"}] = answered["children"]
+    end
+  end
+
   test "a target may be a locator: the one element it finds, else the one visible; more is ambiguous, none not_found", context do
     {fake, state} = started(context)
     {%{}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}})
