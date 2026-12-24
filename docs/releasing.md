@@ -164,8 +164,9 @@ the tree a merge leaves there is the one its pull request's checks passed on: `r
 ([`mac-checks-left.sh`](../scripts/ci/mac-checks-left.sh)) reads the changes since the last published release, and
 leaves out the groups of Mac checks nothing in them reaches and the ones the pull request passed on the same tree
 ([`proved-by-pull-request.sh`](../scripts/ci/proved-by-pull-request.sh)). The changes of an earlier merge whose release
-failed or was cancelled are among them, so their checks still run. The smoke test and the install script always run, and
-the update test unless the pull request ran it. On a `v*` tag, on a release started by hand or run again, and when any of
+failed or was cancelled are among them, so their checks still run. The smoke test and the install script always run.
+The update test is skipped for now, on pull requests and in the gate (both workflows pass `update: false`, with the
+line that turns it on again beside it); switched on, it runs in the gate unless the pull request ran it. On a `v*` tag, on a release started by hand or run again, and when any of
 it cannot be read, every group runs. The UI adapters' conformance follows the same rule, and so do `backend-ci` and
 `linux-host-e2e` on `main`, where `backend-ci` then only saves the builds and the coverage baseline pull requests start from.
 

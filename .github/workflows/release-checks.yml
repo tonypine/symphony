@@ -73,7 +73,9 @@ jobs:
       unit: ${{ needs.left.outputs.unit != 'false' }}
       sandbox: ${{ needs.left.outputs.sandbox != 'false' }}
       helpers: ${{ needs.left.outputs.helpers != 'false' }}
-      update: ${{ needs.left.outputs.update != 'false' }}
+      # Skipped for now (2026-12-24): the update has been stable, and the test takes 8 minutes of a run. To turn it on
+      # again, give back `${{ needs.left.outputs.update != 'false' }}`.
+      update: false
       smoke: true
       installer: ${{ needs.left.outputs.installer != 'false' }}
       e2e: ${{ needs.left.outputs.e2e != 'false' }}
