@@ -87,6 +87,17 @@ private struct InfrastructureVMLead: View {
     }
 }
 
+/// What stands before a host's name in its row, kept empty on a line under it, so that the line starts where the name does.
+struct InfrastructureHostLead: View {
+    let inVM: Bool
+    let hasIcon: Bool
+
+    var body: some View {
+        if inVM { InfrastructureVMLead(arrow: false) } else { InfrastructureEmptyDot() }
+        if hasIcon { Color.clear.frame(width: HostLabelView.iconExtra(.rowTitle) - DesignTokens.Space.s3, height: 0) }
+    }
+}
+
 /// Why a step on a host failed, from where the host's name starts.
 struct InfrastructureFailureText: View {
     let why: String
@@ -95,9 +106,8 @@ struct InfrastructureFailureText: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
-            if inVM { InfrastructureVMLead(arrow: false) } else { InfrastructureEmptyDot() }
+            InfrastructureHostLead(inVM: inVM, hasIcon: hasIcon)
             InfrastructureFailureWords(why: why)
-                .padding(.leading, hasIcon ? HostLabelView.iconExtra(.rowTitle) : 0)
         }
     }
 }
@@ -218,6 +228,12 @@ private struct InfrastructureMacVMLine: View {
                         lead
                         InfrastructureEmptyDot()
                         InfrastructureFailureWords(why: failure)
+                    }
+                }
+                if vm.usage != nil || !vm.usageWarnings.isEmpty {
+                    InfrastructureUsageLines(name: vm.vmName, usage: vm.usage, warnings: vm.usageWarnings) {
+                        lead
+                        InfrastructureEmptyDot()
                     }
                 }
             }

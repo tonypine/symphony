@@ -48,6 +48,10 @@ defmodule SymphonyElixir.QaSeed do
     deploy that failed and one never deployed. No provider is called and no secret is stored, so
     nothing can be deployed or given an address on the QA server: the Mac app's API fixtures hold
     those states;
+  - `usage`: what the hosts used, as their agents report it: each entry is a `minute` of `host`
+    (`SymphonyElixir.Infrastructure.UsageMinute`, without its time), said again for each of the `minutes`
+    that end `minutes_ago`, oldest entry first. It goes the way a report's does
+    (`SymphonyElixir.Infrastructure.VmUsage.after_report/4`), so its warnings begin and end by it;
   - `runs`: finished runs (`issue`, `status`, `minutes_ago`, `runtime_seconds`, `total_tokens`), each
     with its transcript, a JSONL file of agent events (`transcript`, relative to the seed);
   - `merged_waits`: the tickets whose PR's merge put them in `Waiting on sub-tickets`
@@ -105,6 +109,7 @@ defmodule SymphonyElixir.QaSeed do
   }
 
   alias SymphonyElixir.Artifacts.Store
+  alias SymphonyElixir.Infrastructure.{UsageMinute, VmUsage}
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.RemoteRuns.SandboxRemoval
   alias SymphonyElixir.{TicketPullRequest, TicketSignals, Tracker}
@@ -152,6 +157,7 @@ defmodule SymphonyElixir.QaSeed do
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
          :ok <- usage_limits(Map.get(seed, "usage_limits", []), now),
          :ok <- infrastructure(Map.get(seed, "infrastructure", %{})),
+         :ok <- each(Map.get(seed, "usage", []), &usage(now, &1)),
          :ok <- each(Map.get(seed, "questions", []), &question(repo_key, tracker, &1)),
          :ok <- each(Map.get(seed, "runs", []), &run(dir, repo_key, tracker, now, &1)),
          :ok <- each(Map.get(seed, "merged_waits", []), &merged_wait(tracker, &1)),
@@ -261,6 +267,24 @@ defmodule SymphonyElixir.QaSeed do
     case Infrastructure.seed(rows) do
       :ok -> :ok
       {:error, reason} -> {:error, {:infrastructure, reason}}
+    end
+  end
+
+  defp usage(now, %{"host" => host_id, "minute" => minute, "minutes" => minutes, "minutes_ago" => minutes_ago}) do
+    case Enum.find(Infrastructure.list_hosts(), &(&1.id == host_id)) do
+      nil ->
+        {:error, {{:usage, host_id}, :unknown_host}}
+
+      host ->
+        whole = now |> DateTime.truncate(:second) |> Map.put(:second, 0)
+
+        for ago <- (minutes_ago + minutes)..(minutes_ago + 1)//-1 do
+          began = DateTime.add(whole, -ago, :minute)
+          said = Map.merge(minute, %{"minute" => DateTime.to_iso8601(began), "seconds_ago" => 60})
+          :ok = VmUsage.after_report(host, UsageMinute.read_report([said]), [], DateTime.add(began, 1, :minute))
+        end
+
+        :ok
     end
   end
 

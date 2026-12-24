@@ -927,8 +927,8 @@ private struct ServicesBlock: View {
     }
 }
 
-/// A service's day in a line, with its value now; empty while its host has told nothing.
-private struct UsageCell: View {
+/// A day of a service, a host or a VM in a line, with its value now; empty while its host has told nothing.
+struct UsageCell: View {
     let usage: RepoInfrastructure.ServiceRow.Usage?
 
     var body: some View {

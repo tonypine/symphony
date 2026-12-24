@@ -41,6 +41,7 @@ func ticketVMs(jobs *jobvm.Machine, said func() *channel.TicketVMSettings, chang
 			return ticketVMSize(jobs.MacCores(), jobs.MacMemoryMB())
 		},
 		Changed:     changed,
+		Usage:       jobs.Usage,
 		FreeDiskGB:  freeDiskGB,
 		DiskFloorGB: 20,
 		Releases:    releases, AgentProgram: agent, CABundle: roots,

@@ -178,6 +178,10 @@ public struct InfrastructurePage: Equatable {
         public var deleting: Bool = false
         /// A Mac's rows of the VMs it makes for tickets and GitHub jobs; nil for any other host, and from an older agent.
         public var macVMs: MacVMs? = nil
+        /// What it used over the last day; nil when nothing was read of it.
+        public var usage: UsageRow? = nil
+        /// The warnings of what it uses that stand, a line each.
+        public var usageWarnings: [UsageWarningRow] = []
         /// A host VM a person stopped: Start stands in Stop's place.
         public var isStopped: Bool = false
         /// The start of `trail` that gives way when the row is narrow (when it enrolled, or its price, and its VM's state),
@@ -485,7 +489,7 @@ public struct InfrastructurePage: Equatable {
             fenceInstallable: Self.fenceInstallable(host), recreate: host.isStopped || replacing ? nil : host.recreate, stop: replacing ? nil : host.stop,
             replace: host.replace, replaceRefusal: host.replaceRefusal, newVM: host.newVM,
             sites: host.sites.map(SiteLine.init), desktop: host.desktop.flatMap(Self.desktopLine), delete: host.delete, deleteRefusal: host.deleteRefusal,
-            macVMs: macVMs, isStopped: host.isStopped
+            macVMs: macVMs, usage: usageRow(of: nil, on: host), usageWarnings: usageWarningRows(of: nil, on: host), isStopped: host.isStopped
         )
         if host.status == Self.deletingVM || host.status == Self.deleteFailed { row.keepOnlyDelete(deleting: host.status == Self.deletingVM) }
         let lead = [first, state].compactMap { $0 }.joined(separator: " · ")

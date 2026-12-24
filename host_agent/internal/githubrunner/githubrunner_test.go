@@ -28,9 +28,29 @@ type fakeMachine struct {
 	ready, prepare, fails, list error
 	removes                     error
 	wait                        chan struct{}
+	// whileReady, when set, runs inside Ready: what a job VM that goes during the check does.
+	whileReady func()
+	// readies counts the calls of Ready.
+	readies int
 }
 
-func (m *fakeMachine) Ready(context.Context) error { return m.ready }
+func (m *fakeMachine) Ready(context.Context) error {
+	m.mu.Lock()
+	m.readies++
+	whileReady := m.whileReady
+	m.mu.Unlock()
+	if whileReady != nil {
+		whileReady()
+	}
+	return m.ready
+}
+
+// asked is how many times Ready was called.
+func (m *fakeMachine) asked() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.readies
+}
 
 func (m *fakeMachine) Prepare(context.Context) error {
 	m.prepared++
@@ -126,6 +146,42 @@ func awaited(t *testing.T, runners *Runners) []manifest.GitHubRunner {
 	return nil
 }
 
+// A job VM that goes during the readiness check waits for the reading of its use to end, and that reading asks which
+// runners are at work: the answer must not wait for the check.
+func TestTheRunnersAtWorkAreAnsweredWhileAReadinessCheckGoesOn(t *testing.T) {
+	runners, machine := newRunners()
+	machine.wait = make(chan struct{})
+	defer close(machine.wait)
+	ctx := context.Background()
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+		t.Fatal(err)
+	}
+	// The start asks whether the machine is ready too: the check below is the one after it.
+	for range 500 {
+		if machine.asked() > 0 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	var atWork []string
+	whileReady := func() {
+		answered := make(chan []string)
+		go func() { answered <- runners.AtWork() }()
+		select {
+		case atWork = <-answered:
+		case <-time.After(5 * time.Second):
+			t.Error("the runners at work waited for the readiness check")
+		}
+	}
+	machine.mu.Lock()
+	machine.whileReady = whileReady
+	machine.mu.Unlock()
+	runners.Readiness(ctx)
+	if !slices.Equal(atWork, []string{"rnr_1"}) {
+		t.Fatalf("at work %v", atWork)
+	}
+}
+
 func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 	runners, machine := newRunners()
 	machine.wait = make(chan struct{})
@@ -141,9 +197,15 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 	if err := runners.HoldForUpdate(ctx); err == nil {
 		t.Fatal("updated over a start")
 	}
+	if atWork := runners.AtWork(); !slices.Equal(atWork, []string{"rnr_1"}) {
+		t.Fatalf("at work %v", atWork)
+	}
 	close(machine.wait)
 	if reported := awaited(t, runners); len(reported) != 1 || reported[0].State != manifest.GitHubRunnerRunning {
 		t.Fatalf("reported %+v", reported)
+	}
+	if atWork := runners.AtWork(); !slices.Equal(atWork, []string{"rnr_1"}) {
+		t.Fatalf("at work %v", atWork)
 	}
 	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil || len(machine.started) != 1 {
 		t.Fatalf("err = %v, started %+v", err, machine.started)

@@ -108,6 +108,7 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	// Before the first report too: a run whose VM this agent does not know yet would be said to be gone.
 	a.runs.Restore(ctx)
 	a.openKnownVMs()
+	defer a.recordVMUsage(ctx)()
 	if a.keepsClaudeCode() {
 		a.machine.work.Add(1)
 		go func() {
@@ -377,6 +378,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	}
 	a.putMacosVMs(ctx, &report)
 	a.putBuild(&report)
+	vmUsageAccepted := a.putVMUsage(&report)
 	answer, err := a.client.Report(ctx, report)
 	if err != nil {
 		a.Log.Printf("report: %v", err)
@@ -386,6 +388,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		return
 	}
 	a.reportTaken()
+	vmUsageAccepted()
 	a.runsReported(answer)
 	// Before the ended runners are removed: whether their job VM stays is the answer's to say.
 	if jobs, ok := a.GitHubJobs.(keeping); ok {

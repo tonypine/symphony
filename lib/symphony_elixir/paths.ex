@@ -51,6 +51,10 @@ defmodule SymphonyElixir.Paths do
     Path.join(state_root(), "artifacts")
   end
 
+  @doc "Where the readings of what the VMs and machines used are kept (`SymphonyElixir.Infrastructure.UsageFiles`)."
+  @spec usage_dir() :: Path.t()
+  def usage_dir, do: Path.join(state_root(), "usage")
+
   @spec audit_dir() :: Path.t()
   def audit_dir do
     Path.join(state_root(), "audit")

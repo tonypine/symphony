@@ -345,6 +345,19 @@ Screen Recording grant, before a capture without its window picker, and the prov
 this is refused (recreate it). The provisioning also gives the desktop user a plain dark grey wallpaper, so a picture of the screen
 holds the app and nothing else: 0.3 MB, against 19 MB with macOS's own.
 
+**What a VM uses** (`host_agent/internal/vmusage`, `SymphonyElixir.Infrastructure.VmUsage`). Every agent reads the whole of its
+system each second (CPU, memory less the file cache, swap, disk) and its processes each five, for as long as it runs. A process
+is the work's (a run's, a GitHub job's or a site's own), what serves it (the agent, the runner, the build tools: the list in
+`attribution.go`) or everything else, of which the five that use most CPU and the five that hold most memory are named. Processes
+are read with `powermetrics` in a macOS VM, whose agent is root, with `top` on a physical Mac, whose agent is not, and from
+`/proc` and the cgroups on Linux; Windows gives the machine's figures alone. A Mac's agent reads each VM it made with its own
+program inside it (`symphony-agent read-usage`, through `tart exec`), so a ticket's and a job's VM need no agent. A report every
+30 s carries the minutes that are over, and the agent keeps two hours of them while Symphony is away. The limits are fixed: a
+warning begins at 5 minutes of over a core of everything else, or with no work, or of swapping, and at 10 of a full CPU, and
+ends after 5 that are not so; a physical machine has none, since its owner works on it. A size is advised from the 30 days its
+kind of VM had the size it has now, once 300 minutes of work were seen. Before a job VM is deleted the agent takes the
+diagnostics macOS wrote in it (`/Library/Logs/DiagnosticReports/*.diag`), waiting 10 s for them at most.
+
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and
 starts the runner with only the run token and the secrets the spec and the manifest name in its

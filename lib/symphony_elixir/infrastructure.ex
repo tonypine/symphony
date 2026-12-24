@@ -73,9 +73,12 @@ defmodule SymphonyElixir.Infrastructure do
     ServiceUsage,
     Store,
     TicketVmSettings,
+    UsageFiles,
+    UsageMinute,
     VmCheck,
     VmLimits,
-    VmSetUp
+    VmSetUp,
+    VmUsage
   }
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
@@ -700,6 +703,7 @@ defmodule SymphonyElixir.Infrastructure do
       :ok = EnvironmentMove.after_report(host.id)
       :ok = HostVmReplace.after_report(host, now)
       if Places.freed?(before, host), do: Orchestrator.place_freed()
+      :ok = VmUsage.after_report(host, report.usage_minutes, report.vm_diagnostics, now)
       {:ok, host}
     end
   end
@@ -707,7 +711,8 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Records each host (a machine included) silent past Placement's window at `now`
   (`SymphonyElixir.RemoteRuns.Placement.silent_after_seconds/0`) that was not yet: its `silent_at`
-  and an `infrastructure.host_silent` event, once per silence; its next report clears it. A host
+  and an `infrastructure.host_silent` event, once per silence; its next report clears it. Its usage warnings end
+  with it (`VmUsage.host_silent/2`): no minute comes that would end one. A host
   that never reported is not silent: it has not started. Runs at each poll
   (`SymphonyElixir.RemoteRuns.RunnerLoss.start_poll_check/0`).
   """
@@ -720,10 +725,11 @@ defmodule SymphonyElixir.Infrastructure do
             Map.get(host, :silent_at) == nil,
             silent_past_window?(reported_at, now) do
           {:ok, _host} = Store.update(Host, host.id, %{silent_at: DateTime.to_iso8601(now)}, now)
-          event("infrastructure.host_silent", %{host_id: host.id, last_reported_at: reported_at}, now)
+          silent = event("infrastructure.host_silent", %{host_id: host.id, last_reported_at: reported_at}, now)
+          [silent | VmUsage.host_silent(host.id, now)]
         end
 
-      {:ok, :ok, events}
+      {:ok, :ok, List.flatten(events)}
     end
 
     with {:ok, :ok} <- write_silences |> Store.write() |> drop_events(), do: :ok
@@ -2211,7 +2217,9 @@ defmodule SymphonyElixir.Infrastructure do
          carries_removals: true_or_nil(attr(report, :carries_removals)),
          removals: EnvironmentRemoval.read_report(attr(report, :removals)),
          stopping: texts_or_nil(attr(report, :stopping)),
-         usage: ServiceUsage.read_report(attr(report, :usage))
+         usage: ServiceUsage.read_report(attr(report, :usage)),
+         usage_minutes: UsageMinute.read_report(attr(report, :usage_minutes)),
+         vm_diagnostics: UsageFiles.read_diagnostics(attr(report, :vm_diagnostics))
        }}
     else
       {:error, :invalid_report}

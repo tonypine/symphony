@@ -394,6 +394,65 @@
       ]
     }
   ],
+  "usage": [
+    {
+      "host": "hst_qa_br_se1",
+      "minutes": 300,
+      "minutes_ago": 60,
+      "minute": {
+        "cores": 2,
+        "memory_mb": 4096,
+        "whole": [{ "second": 0, "cpu_cores": 0.3, "memory_mb": 620, "swap_mb": 0, "swapped_out_mb": 0, "disk_free_gb": 47.9 }],
+        "processes": [
+          {
+            "second": 5,
+            "work": { "cpu_cores": 0.15, "memory_mb": 280 },
+            "serving": { "cpu_cores": 0.05, "memory_mb": 120 },
+            "other": { "cpu_cores": 0.1, "memory_mb": 160 },
+            "other_most": [{ "name": "journald", "cpu_cores": 0.1, "memory_mb": 90 }]
+          }
+        ]
+      }
+    },
+    {
+      "host": "hst_qa_br_se1",
+      "minutes": 48,
+      "minutes_ago": 12,
+      "minute": {
+        "cores": 2,
+        "memory_mb": 4096,
+        "whole": [{ "second": 0, "cpu_cores": 1.6, "memory_mb": 1890, "swap_mb": 0, "swapped_out_mb": 0, "disk_free_gb": 47.9 }],
+        "processes": [
+          {
+            "second": 5,
+            "work": { "cpu_cores": 1.4, "memory_mb": 1480 },
+            "serving": { "cpu_cores": 0.1, "memory_mb": 150 },
+            "other": { "cpu_cores": 0.1, "memory_mb": 160 },
+            "other_most": [{ "name": "journald", "cpu_cores": 0.1, "memory_mb": 90 }]
+          }
+        ]
+      }
+    },
+    {
+      "host": "hst_qa_br_se1",
+      "minutes": 12,
+      "minutes_ago": 0,
+      "minute": {
+        "cores": 2,
+        "memory_mb": 4096,
+        "whole": [{ "second": 0, "cpu_cores": 1.45, "memory_mb": 980, "swap_mb": 0, "swapped_out_mb": 0, "disk_free_gb": 47.9 }],
+        "processes": [
+          {
+            "second": 5,
+            "work": { "cpu_cores": 0.15, "memory_mb": 280 },
+            "serving": { "cpu_cores": 0.05, "memory_mb": 120 },
+            "other": { "cpu_cores": 1.25, "memory_mb": 480 },
+            "other_most": [{ "name": "apt-check", "cpu_cores": 1.25, "memory_mb": 90 }]
+          }
+        ]
+      }
+    }
+  ],
   "runs": [
     {
       "issue": "QA-103",

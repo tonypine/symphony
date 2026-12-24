@@ -615,7 +615,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       %{"token" => token} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
       %{"host_id" => mac, "agent_credential" => credential} = post_json("/agent/enrol", %{token: token, name: "example-mac", kind: "machine"}) |> json_response(200)
       ticket_vm = "mac_report.json" |> contract() |> Map.fetch!("macos_vms") |> hd() |> Map.merge(%{"name" => "symphony-ticket-default-01MA", "key" => "default-01MA098SYBNEAD3PP5SMV4CQD6"})
-      report = "mac_report.json" |> contract() |> Map.merge(%{"first_vm_deleted" => false, "macos_vms" => []})
+      report = "mac_report.json" |> contract() |> Map.drop(~w(usage_minutes vm_diagnostics)) |> Map.merge(%{"first_vm_deleted" => false, "macos_vms" => []})
       say = fn said -> post_json("/agent/report", Map.merge(report, said), credential) |> json_response(200) end
       host = fn id -> build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200) |> Map.fetch!("hosts") |> Enum.find(&(&1["id"] == id)) end
 
@@ -641,6 +641,30 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
         TicketEvents.record("default", "01MA098SYBNEAD3PP5SMV4CQD6", "run.dispatched", %{run_id: "01MA098SYBNEAD3PP5SMV4CQD6-1-1", host_id: mac, kind: "implementation"},
           run_id: "01MA098SYBNEAD3PP5SMV4CQD6-1-1"
         )
+
+      # What the Mac and its job VM used, a minute after a minute: a person sees who took the processor.
+      this_minute = DateTime.utc_now(:second) |> Map.put(:second, 0)
+
+      minutes = fn ago ->
+        for minute <- contract("mac_report.json")["usage_minutes"], do: Map.merge(minute, %{"minute" => this_minute |> DateTime.add(-ago, :minute) |> DateTime.to_iso8601(), "seconds_ago" => ago * 60})
+      end
+
+      for ago <- 6..2//-1, do: say.(%{"macos_vms" => [made, %{made | "name" => "symphony-job-greet", "kind" => "job", "key" => "greet"}], "usage_minutes" => minutes.(ago)})
+
+      assert %{"usage" => [%{"vm" => nil, "cores" => 12}, %{"vm" => "symphony-job-greet", "cpu" => %{"highest" => 6.5}}], "usage_warnings" => warnings} = host.(mac)
+      assert [%{"vm" => "symphony-job-greet", "process" => "mds_stores"}] = Enum.filter(warnings, &(&1["warning"] == "other_busy"))
+
+      used = fn query, status -> build_conn() |> get("/api/v1/infrastructure/hosts/#{mac}/usage" <> query) |> json_response(status) end
+      assert %{"kind" => "job", "point_minutes" => 1, "points" => points, "warnings" => [%{"until" => nil}, %{"until" => nil}]} = used.("?vm=symphony-job-greet&hours=1", 200)
+      assert [%{"work_ids" => ["rnr_1"], "work" => %{"cpu_cores" => %{"average" => 3.5}}, "other_most" => [%{"name" => "mds_stores"}]} | _four] = points
+      assert length(points) == 5
+      assert %{"vm" => nil, "hours" => 24, "vms" => [%{"name" => "symphony-job-greet"}]} = used.("", 200)
+      for query <- ["?hours=0", "?hours=721", "?hours=day", "?vm=../etc"], do: assert(%{"error" => _refused} = used.(query, 422))
+
+      # An answer that was lost: the same diagnostics again.
+      diagnostics = contract("mac_report.json")["vm_diagnostics"]
+      for _twice <- 1..2, do: say.(%{"macos_vms" => [made], "vm_diagnostics" => diagnostics})
+      assert [%{payload: %{names: ["mds_stores" <> _job]}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.vm_diagnostics_kept"))
 
       control.(:delete, mac <> "/macos_vms/" <> made["name"], %{by: "Tony", confirmed: digest})
       assert {:ok, [%{type: "run.stop"}, %{type: "run.remove"}]} = CommandStream.connect(mac, nil)

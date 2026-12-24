@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -882,6 +883,20 @@ func (r *Runs) SandboxesWithGoingRun() []string {
 	r.startingMu.Lock()
 	defer r.startingMu.Unlock()
 	return r.goingKeys()
+}
+
+// goingRuns are the runs of SandboxesWithGoingRun, by the key of their sandbox.
+func (r *Runs) goingRuns() map[string]string {
+	r.startingMu.Lock()
+	defer r.startingMu.Unlock()
+	runs := maps.Clone(r.going)
+	if runs == nil {
+		runs = map[string]string{}
+	}
+	for runID, key := range r.starting {
+		runs[key] = runID
+	}
+	return runs
 }
 
 // goingKeys is SandboxesWithGoingRun with startingMu held.

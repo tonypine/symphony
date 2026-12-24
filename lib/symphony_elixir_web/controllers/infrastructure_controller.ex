@@ -103,8 +103,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     Payload,
     RunRecords,
     TicketVmSettings,
+    UsageMinute,
     Versions,
-    VmLimits
+    VmLimits,
+    VmUsage
   }
 
   alias SymphonyElixirWeb.AgentCommandStreamController
@@ -151,6 +153,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do
     listed = Infrastructure.list_hosts()
+    now = DateTime.utc_now()
 
     hosts =
       for host <- listed do
@@ -163,6 +166,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
           system: Infrastructure.host_system(host, listed),
           macos_vms: MacosVms.views(host),
           macos_image: MacosVms.image(host),
+          usage: VmUsage.last_day(host, now),
+          usage_warnings: VmUsage.warnings(host.id),
           delete: Infrastructure.delete_offer(host),
           vm_settings_limits: vm_settings_limits(host),
           new_vm: new_vm(host),
@@ -175,6 +180,30 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       end
 
     json(conn, %{hosts: hosts})
+  end
+
+  # What a host, or one of the VMs its Mac made (`vm`), used in the last `hours`, a day when not said.
+  @spec host_usage(Conn.t(), map()) :: Conn.t()
+  def host_usage(conn, %{"id" => id} = params) do
+    with {:ok, vm} <- usage_vm(params["vm"]),
+         {:ok, hours} <- usage_hours(params["hours"]) do
+      VmUsage.page(id, vm, hours, DateTime.utc_now())
+    end
+    |> answer(conn)
+  end
+
+  defp usage_vm(none) when none in [nil, ""], do: {:ok, nil}
+  defp usage_vm(vm), do: if(UsageMinute.vm_name?(vm), do: {:ok, vm}, else: {:error, {:invalid_field, "vm"}})
+
+  defp usage_hours(nil), do: {:ok, 24}
+
+  defp usage_hours(hours) do
+    longest = VmUsage.max_hours()
+
+    case is_binary(hours) and Integer.parse(hours) do
+      {hours, ""} when hours in 1..longest//1 -> {:ok, hours}
+      _other -> {:error, {:invalid_field, "hours"}}
+    end
   end
 
   # The limits it works by, set or not.

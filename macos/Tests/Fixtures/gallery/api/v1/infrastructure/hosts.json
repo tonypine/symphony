@@ -64,7 +64,9 @@
       "ticket_vm": null,
       "macos_vms": null,
       "macos_image": null,
-      "delete": null
+      "delete": null,
+      "usage": [],
+      "usage_warnings": []
     },
     {
       "id": "hst_01M8X6M",
@@ -125,7 +127,9 @@
       "ticket_vm": null,
       "macos_vms": null,
       "macos_image": null,
-      "delete": null
+      "delete": null,
+      "usage": [],
+      "usage_warnings": []
     }
   ]
 }

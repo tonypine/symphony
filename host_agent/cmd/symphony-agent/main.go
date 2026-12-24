@@ -33,7 +33,9 @@
 // what every one of its platform has (setUp). `symphony-agent carry-host-command <session file>` is the person's end of
 // `symphony host ssh <Linux host> -- <command>`, on the machine they type it on (hostcommandcli);
 // `symphony-agent bound-host-command` is what the agent starts that command through on the host, which
-// ends it at its time limit even with the agent dead (hostcommand.Bound).
+// ends it at its time limit even with the agent dead (hostcommand.Bound). `symphony-agent read-usage` and `symphony-agent
+// read-diagnostics` print, in a VM a Mac made, what it uses, reading by reading, and the diagnostics macOS wrote in it, for
+// the Mac's agent (package vmusage).
 package main
 
 import (
@@ -69,6 +71,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/tray"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
 	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
+	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
@@ -99,6 +102,13 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == jobvm.CapabilitiesCommand {
 		if err := printVMCapabilities(os.Stdout); err != nil {
+			os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == vmusage.ReadCommand || os.Args[1] == vmusage.DiagnosticsCommand) {
+		if err := printFromVM(os.Args[1], os.Stdout, os.Stderr); err != nil {
 			os.Stderr.WriteString(err.Error() + "\n")
 			os.Exit(1)
 		}
@@ -214,6 +224,7 @@ func main() {
 			GitHubJobs:      githubJobs(driver, logger),
 			VMChecks:        &vmcheck.Checks{ConfigDir: *configDir, StateDir: *stateDir, Of: vmChecks(driver, executable), Logf: logger.Printf, Sleep: vmcheck.Sleep},
 		}
+		a.VMUsage = &vmusage.Recorder{WorkIDs: a.WorkIDs}
 		if runtime.GOOS == "darwin" {
 			a.FindDocker = func() (string, error) { return apply.FindMacDocker(desktopUserOption(*desktopUser, *configDir)) }
 		}
@@ -333,8 +344,10 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		Digest:     digest,
 		OnTrial:    onTrial,
 	}
+	a.VMUsage = &vmusage.Recorder{WorkIDs: a.WorkIDs}
 	if makeJobs != nil {
 		jobs := makeJobs(a.JobVMSettings, logger)
+		jobs.Usage = vmusage.NewFollower(a.VMUsage, logger)
 		a.GitHubJobs, jobs.Changed = jobs, a.WakeUp
 		symphonyTrust, err := trust.Load(configDir)
 		if err != nil {

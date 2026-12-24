@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmRemoval do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, DomainProviderAccount, Host, HostManifest, HostProjects}
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
-  alias SymphonyElixir.Infrastructure.{HostReport, HostVm, HostVmReports, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{HostReport, HostVm, HostVmReports, Secret, Store, VmUsage}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.TicketEvents
 
@@ -98,6 +98,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmRemoval do
     Enum.each(secret_ids, &(:ok = Store.delete(Secret, &1)))
     :ok = Store.erase(HostReport, &(&1.host_id == host.id))
     :ok = Store.erase(HostManifest, &(&1.host_id == host.id))
+    :ok = VmUsage.host_deleted(host.id)
     :ok = Store.delete(Host, host.id)
     if HostVmReports.name_of(host) == HostVmReports.first_name(), do: {:ok, _machine} = Store.update(Host, host.machine_id, HostVm.first_vm_deleted(now), now)
     {:ok, secret_ids, [event("infrastructure.host_vm_deleted", %{host_id: host.id, machine_id: host.machine_id, name: host.name}, now)]}
