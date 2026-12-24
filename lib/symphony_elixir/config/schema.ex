@@ -2141,9 +2141,9 @@ defmodule SymphonyElixir.Config.Schema do
       %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
       %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]
-    # The playbooks whose default is the app's step list. `web` and `android_app` join it once a real pass
-    # of each has been walked in steps.
-    @stepped_by_default ~w(macos_app)
+    # The playbooks whose default is the app's step list. `android_app` joins it once a real pass of it has
+    # been walked in steps.
+    @stepped_by_default ~w(macos_app web)
     @qa_commands ~w(symphony:qa_pre_checks symphony:qa_build symphony:qa_places symphony:qa_launch symphony:qa_gallery symphony:qa_quit symphony:qa_attach)
 
     defmodule Step do
@@ -2643,7 +2643,7 @@ defmodule SymphonyElixir.Config.Schema do
 
     @doc """
     The steps a QA pass of playbook `kind` walks: `phases.qa.playbooks.<kind>.steps`, else the
-    playbook's default list (`default_qa_steps/1`; only `macos_app` has one), else none.
+    playbook's default list (`default_qa_steps/1`; `macos_app` and `web` have one), else none.
     """
     @spec qa_steps(t(), String.t()) :: [Step.t()]
     def qa_steps(%__MODULE__{qa: %QaPhase{playbooks: %{} = playbooks}}, kind) when is_map_key(playbooks, kind), do: Map.fetch!(playbooks, kind)
@@ -2679,7 +2679,7 @@ defmodule SymphonyElixir.Config.Schema do
 
     @doc """
     A QA playbook's default step list, for a stepped pass (`phases.qa.stepped`) whose
-    `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. Only `macos_app` has one, the list any
+    `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. `macos_app` and `web` have one, the list any
     app's pass can walk (`app_qa_steps/1`): the
     pre-checks, the build (before the plan, since the gallery's listing reads the built app), the places
     the change reaches, each opened and proved with no agent, a plan

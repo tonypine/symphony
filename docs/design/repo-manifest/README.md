@@ -112,6 +112,15 @@ catalog's `product` becomes a catalog of it, taking the catalog's arguments; `pl
 protocol; `e2e` becomes the scenario `<id>-e2e` covering the part, run from its path; `ci` and
 `services` name parts. A v5 manifest goes through v6 first.
 
+### Which manifest a run goes by
+
+A run on a branch takes `parts`, `connections`, `shared` and `services` from the manifest of the tree it
+works on, and everything else (the toolchain and its checks, the scenarios, `ci`, `deploy`) from its
+base's (`RepoManifest.with_software_of/2`). So an app or a catalog the branch adds is started by its own
+runs and its own QA, and no branch weakens the checks it is judged by. A branch's app is given only the
+secrets the base's manifest names, and a service from a registry other than Docker Hub only when the
+base declares it. A coding run reads its workspace's manifest again each time it opens an app.
+
 ### A part's app, ui, catalog; e2e (v6)
 
 v5 had one top-level `qa`, the whole app running. v6 kept how a product runs and is tested on

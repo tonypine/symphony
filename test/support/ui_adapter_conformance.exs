@@ -734,16 +734,16 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp tool_works(session, context, tool), do: check(tool, :supported, ok!(tool, exercise(session, context, tool)), context)
 
-  # The process of the app that shows the catalog entry `opened`, in its appearance: the fixture's texts tell.
+  # The process of the app that shows the catalog entry `opened`, in its appearance: the fixture's texts tell. None for
+  # a page, which no process of its own draws.
   defp shown_by(session, test_id, opened) do
     text = fn id -> read!(session, find!(session, %{"test_id" => id})).text end
     entry = "#{opened["component"]} #{opened["state"]}"
     assert text.(test_id) =~ entry, "the app shows #{text.(test_id)}, not #{entry}"
     said = text.("appearance")
-    shown = if said =~ "appearance=NSAppearanceNameDarkAqua", do: "dark", else: "light"
+    shown = if said =~ ~r/appearance=(NSAppearanceNameDarkAqua|dark)/, do: "dark", else: "light"
     assert shown == opened["appearance"], "#{entry} is in another appearance than #{opened["appearance"]}: #{said}"
-    [_said, process] = Regex.run(~r/process=(\d+)/, said)
-    process
+    with [_said, process] <- Regex.run(~r/process=(\d+)/, said), do: process
   end
 
   defp upload_shown!(session, files, test_id, name) do

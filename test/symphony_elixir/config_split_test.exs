@@ -446,7 +446,9 @@ defmodule SymphonyElixir.ConfigSplitTest do
 
     assert {:skip, reason} = Selection.decide(issue, ["app/src/test/java/com/example/app/MainActivityTest.kt"], android_settings.auto_review, map)
     assert reason =~ "reaches no part of the map"
-    assert {:skip, _reason} = Selection.decide(issue, kotlin, Config.settings_for_repo!("other").auto_review, map)
+    # The build is this repository's alone: another one's Android app is known by its manifest.
+    assert {:run, [%{kind: "android_app"} = other]} = Selection.decide(issue, kotlin, Config.settings_for_repo!("other").auto_review, map)
+    refute Map.has_key?(other, :build)
   end
 
   test "repo workflow auto_review accepts only playbooks maps", %{root: root} do

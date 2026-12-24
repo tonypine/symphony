@@ -638,6 +638,7 @@ defmodule SymphonyElixir.Runner.Walk do
             toolchain: Prepare.toolchain(context.spec["manifest"]),
             head_tree: &WorkspaceState.tree/1,
             rebuild_on_change: true,
+            read_software: &read_software(context, &1),
             verdict: false,
             start_services: fn -> add_app_services(context, subjects) end,
             heavy_asker: context.heavy_asker
@@ -645,6 +646,21 @@ defmodule SymphonyElixir.Runner.Walk do
       )
 
     Map.put(context, :ui_sessions, ui_sessions)
+  end
+
+  # The apps of a coding run as its workspace's manifest says them now, under the rules of the run's
+  # own (`RepoManifest.with_software_of/2`). A manifest the agent broke is its tools' answer, to fix.
+  @manifest_path ".symphony/manifest.yml"
+  defp read_software(context, workspace) do
+    with {:ok, yaml} <- File.read(Path.join(workspace, @manifest_path)),
+         {:ok, branch} <- RepoManifest.parse(yaml),
+         {:ok, manifest} <- RepoManifest.with_software_of(context.manifest, branch) do
+      manifest = RepoManifest.for_platform(manifest, context.host)
+      {:ok, %{manifest: manifest, subjects: manifest |> QaProducts.web_products() |> Enum.map(& &1.name)}}
+    else
+      {:error, {:invalid, problems}} -> {:error, "#{@manifest_path} of the workspace is not a manifest Symphony takes: #{Enum.join(problems, "; ")}"}
+      {:error, _no_manifest} -> :unchanged
+    end
   end
 
   # The web products a coding run's spec carries the web adapter for, by name: never none, which

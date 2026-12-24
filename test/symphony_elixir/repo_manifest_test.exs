@@ -44,6 +44,73 @@ defmodule SymphonyElixir.RepoManifestTest do
     dir
   end
 
+  describe "with_software_of/2" do
+    @rules """
+    version: 7
+    status: mapped
+    facts_hash: "0000000000000000"
+    toolchain:
+      host: linux
+      lint: [{name: biome, check: pnpm biome check, files: ["**/*.ts"], cost: fast, tool: biome, source: package.json}]
+    parts:
+      - {id: site, kind: client, platforms: [web], paths: [apps/site], delivery: deploy, source: package.json, app: {start: {run: pnpm start, source: package.json}, foreground: true, ready: "true", secrets: [DATABASE_URL]}}
+      - {id: api, kind: service, paths: [apps/api], delivery: deploy, source: package.json}
+    services:
+      - {name: ghcr.io/acme/queue, version: "1", required_by: [{stage: qa}], source: compose.yml}
+    """
+
+    # The branch adds a gallery with an app of its own, asks for a secret the base never named and for
+    # images of two registries, and turns the lint off.
+    @branch """
+    version: 7
+    status: mapped
+    facts_hash: "0000000000000000"
+    toolchain: {host: linux}
+    parts:
+      - {id: site, kind: client, platforms: [web], paths: [apps/site], delivery: deploy, source: package.json, app: {start: {run: pnpm serve, source: package.json}, foreground: true, ready: "true", secrets: [DATABASE_URL, STRIPE_LIVE_KEY]}}
+      - {id: stories, kind: catalog, platforms: [web], paths: [apps/site/.storybook], uses: [site], catalogs: [site], delivery: none, source: package.json, app: {start: {run: pnpm storybook, source: package.json}, foreground: true, ready: "true"}, catalog: {kind: storybook, url_template: "http://127.0.0.1:6006/iframe.html?id={component}--{state}"}}
+    services:
+      - {name: redis, version: "7", required_by: [{stage: qa}], source: compose.yml}
+      - {name: ghcr.io/acme/queue, version: "2", required_by: [{stage: qa}], source: compose.yml}
+      - {name: ghcr.io/other/tool, version: "1", required_by: [{stage: qa}], source: compose.yml}
+    """
+
+    defp parsed!(yaml) do
+      {:ok, manifest} = RepoManifest.parse(yaml)
+      manifest
+    end
+
+    test "the apps and services are the branch's, the checks, the secrets and the registries the base's" do
+      {:ok, manifest} = RepoManifest.with_software_of(parsed!(@rules), parsed!(@branch))
+
+      assert [%Product{name: "site", app: site, catalogs: [catalog]}, %Product{name: "stories", app: stories}] = manifest.products
+      assert %{kind: :storybook, product: "stories"} = catalog
+      assert %{start: %{"run" => "pnpm storybook"}} = stories
+      assert %{start: %{"run" => "pnpm serve"}, secrets: ["DATABASE_URL"]} = site
+      assert Enum.map(manifest.raw["services"], &{&1["name"], &1["version"]}) == [{"redis", "7"}, {"ghcr.io/acme/queue", "2"}]
+      assert manifest.raw["toolchain"] == parsed!(@rules).raw["toolchain"]
+    end
+
+    test "a base that maps nothing takes the branch's software, with none of its secrets" do
+      {:ok, manifest} = RepoManifest.with_software_of(parsed!(@minimal), parsed!(@branch))
+      assert %Product{app: %{secrets: []}} = Enum.find(manifest.products, &(&1.name == "site"))
+      assert [%{"name" => "credo"}] = manifest.raw["toolchain"]["lint"]
+    end
+
+    test "a base scenario covers the parts the branch says it does once one it covered is gone, and goes with the last of them" do
+      scenario = fn id, covers -> "  - {id: #{id}, covers: [#{covers}], tool: playwright, run: pnpm e2e, test_files: ['e2e/#{id}/**'], source: package.json}\n" end
+      part = &"  - {id: #{&1}, kind: service, paths: [#{&1}], delivery: deploy, source: package.json}\n"
+      map = fn parts, scenarios -> "version: 7\nstatus: mapped\nfacts_hash: '0000000000000000'\ntoolchain:\n  host: linux\nparts:\n#{Enum.map_join(parts, part)}scenarios:\n#{scenarios}" end
+
+      base = map.(~w(site api worker), scenario.("read", "site, api") <> scenario.("crawl", "worker") <> scenario.("open", "site"))
+      branch = map.(~w(site server), scenario.("read", "site, server") <> scenario.("open", "server"))
+      {:ok, manifest} = RepoManifest.with_software_of(parsed!(base), parsed!(branch))
+
+      # `open` keeps what the base says it covers: the branch still has that part.
+      assert Enum.map(manifest.raw["scenarios"], &{&1["id"], &1["covers"]}) == [{"read", ["site", "server"]}, {"open", ["site"]}]
+    end
+  end
+
   describe "for_platform/2" do
     @platforms """
     version: 7

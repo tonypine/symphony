@@ -110,8 +110,9 @@ When you walk several steps in one session:
 
 - Reach the place once, as the briefs say, then judge each step in turn, in the order given. Do
   not relaunch the app or change its state between them unless a brief says to.
-- Judge each step on its own: its own screenshots, named as its brief says, and its own `evidence`
-  events, each caption naming that step's number. One step's failure is that step's {{status:fail}}; the
+- Judge each step on its own, with its own `evidence` events, each caption naming that step's number. A
+  screenshot already taken in this session serves every step it shows: take another only for what
+  none shows yet, and never open a screen or a component again to look at what you already have. One step's failure is that step's {{status:fail}}; the
   others keep their own status.
 - Answer with `results` in place of the fields above: one object per step, each with `step` (its
   number) and that step's `status`, `expected`, `actual`, `details`, `evidence` and `measures`. A step that

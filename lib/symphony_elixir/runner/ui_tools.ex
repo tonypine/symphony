@@ -17,7 +17,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   so (`restarted`). `ui_places` lists them, with the one `showing`.
   `ui_catalog_list` and `ui_catalog_draw` ask the catalog's product too, and leave the current
   product as it was; a catalog with `draw_args` of a desktop app QA builds answers them by its built
-  program, with no app started (`catalog_program?/2`). A product whose `ui.target` names a `build` starts that build's artifact, built
+  program, with no app started (`catalog_needs_no_app?/2`). A product whose `ui.target` names a `build` starts that build's artifact, built
   once per tree before the session starts; `ui_install` builds the build it installs (and the
   `feed` it serves) the same way. A
   session on a product whose app runs on another host is refused (`cross_host`): a pass does not
@@ -201,7 +201,8 @@ defmodule SymphonyElixir.Runner.UiTools do
             # Why the host could not start the run's services; `{:start, starter}` until a coding run starts them.
             services_fault: nil,
             head_tree: nil,
-            # A coding run's: the tree its app started from and the arguments it started with (nil: a QA pass's).
+            # A coding run's: the tree its app started from, the arguments it started with, and what reads the
+            # workspace's own manifest as it is now (nil: a QA pass's).
             rebuild: nil,
             call_timeout_ms: @call_timeout_ms,
             catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
@@ -247,7 +248,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none), `start_services` (a coding run's: called once,
   before the first app environment starts, it starts the services and answers `{services_fault,
-  service_env}`, which stand in for those two options), `rebuild_on_change` (a coding run's: the app
+  service_env}`, which stand in for those two options), `read_software` (a coding run's: answers the
+  workspace's own `%{manifest:, subjects:}` as it is now, `:unchanged` to keep the pass's, or
+  `{:error, detail}` when its manifest is refused), `rebuild_on_change` (a coding run's: the app
   is stopped and started again, built from the workspace as it is, when `ui_start_app` or `ui_open`
   finds the workspace's tree (`head_tree`) changed since the app started) and `subjects` (the
   products the change reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none:
@@ -281,7 +284,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       app_options: app_options,
       services_fault: services_fault(options),
       head_tree: head_tree,
-      rebuild: if(Keyword.get(options, :rebuild_on_change, false), do: %{tree: nil, start: nil}),
+      rebuild: rebuild(options),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
@@ -292,6 +295,11 @@ defmodule SymphonyElixir.Runner.UiTools do
         place_ms: Keyword.get(options, :place_shown_ms, @place_shown_ms)
       }
     }
+  end
+
+  defp rebuild(options) do
+    if Keyword.get(options, :rebuild_on_change, false),
+      do: %{tree: nil, start: nil, read_software: Keyword.get(options, :read_software, fn _workspace -> :unchanged end)}
   end
 
   defp services_fault(options) do
@@ -344,26 +352,37 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A coding run's app is the one its workspace builds now: when the workspace changed since the app
-  # started, `ui_start_app` and `ui_open` stop it, with its environment, and start it again with the
-  # last start's arguments, so its `prepare` and its builds run again on what the agent changed.
-  defp run_on_current_build(name, arguments, %{rebuild: %{}} = state) when name in ["ui_start_app", "ui_open", "ui_stop_app"] do
-    if changed_since_start?(state), do: rebuilt(name, arguments, state), else: remembering_start(name, arguments, state)
+  # started, `ui_start_app`, `ui_open` and the catalog's tools stop it, with its environment, and start
+  # it again with the last start's arguments, so its `prepare` and its builds run again on what the
+  # agent changed. A catalog opened with no app started is built again by the call itself.
+  # Which app that is, and how it starts, is the workspace's manifest's to say as it is now
+  # (`read_software`): one the agent just added is one it can open.
+  defp run_on_current_build("ui_stop_app", arguments, %{rebuild: %{}} = state), do: remembering_start("ui_stop_app", arguments, state)
+
+  defp run_on_current_build(name, arguments, %{rebuild: %{}} = state) when name in ["ui_start_app", "ui_open", "ui_catalog_list", "ui_catalog_draw"] do
+    case state.rebuild.read_software.(state.workspace) do
+      {:ok, %{manifest: _manifest, subjects: _subjects} = software} -> state |> Map.merge(software) |> run_on_build_of(name, arguments)
+      :unchanged -> run_on_build_of(state, name, arguments)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   end
 
   defp run_on_current_build(name, arguments, state), do: run_guarded(name, arguments, state)
+
+  defp run_on_build_of(state, name, arguments) do
+    if changed_since_start?(state), do: rebuilt(name, arguments, state), else: remembering_start(name, arguments, state)
+  end
 
   defp changed_since_start?(%{rebuild: %{tree: nil}}), do: false
   defp changed_since_start?(state), do: state.head_tree.(state.workspace) != {:ok, state.rebuild.tree}
 
   @rebuilt "the workspace changed since the app started, so it was built and started again"
 
-  defp rebuilt("ui_stop_app", arguments, state), do: remembering_start("ui_stop_app", arguments, state)
-
   defp rebuilt(name, arguments, state) do
     last_start = state.rebuild.start
     {_stopped, state} = remembering_start("ui_stop_app", %{}, state)
 
-    with {:restart, %{} = start} when name == "ui_open" <- {:restart, last_start},
+    with {:restart, %{} = start} when name != "ui_start_app" <- {:restart, last_start},
          {{:ok, _started}, state} <- remembering_start("ui_start_app", start, state) do
       name |> remembering_start(arguments, state) |> told_rebuilt()
     else
@@ -379,8 +398,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp remembering_start("ui_start_app", arguments, state) do
     case run_guarded("ui_start_app", arguments, state) do
       {{:ok, _started}, state} = started ->
-        tree = with {:ok, tree} <- state.head_tree.(state.workspace), do: tree
-        {elem(started, 0), %{state | rebuild: %{tree: if(is_binary(tree), do: tree), start: arguments}}}
+        {elem(started, 0), %{state | rebuild: %{state.rebuild | tree: workspace_tree(state), start: arguments}}}
 
       failed ->
         failed
@@ -389,10 +407,23 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp remembering_start("ui_stop_app", arguments, state) do
     {body, state} = run_guarded("ui_stop_app", arguments, state)
-    {body, %{state | rebuild: %{state.rebuild | tree: nil}}}
+    {body, %{state | rebuild: %{state.rebuild | tree: nil, start: nil}}}
   end
 
-  defp remembering_start(name, arguments, state), do: run_guarded(name, arguments, state)
+  # A catalog that needs no app started starts itself here.
+  defp remembering_start(name, arguments, state) do
+    {body, state} = run_guarded(name, arguments, state)
+    started_alone? = state.rebuild.tree == nil and state.sessions != %{}
+    tree = if started_alone?, do: workspace_tree(state), else: state.rebuild.tree
+    {body, %{state | rebuild: %{state.rebuild | tree: tree}}}
+  end
+
+  defp workspace_tree(state) do
+    case state.head_tree.(state.workspace) do
+      {:ok, tree} -> tree
+      _unread -> nil
+    end
+  end
 
   @doc """
   Symphony's own start of the app (`ui_start_app`'s `arguments`), to see that it starts or to reach
@@ -717,9 +748,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_open", %{"component" => component, "state" => entry_state} = arguments, state) when is_binary(component) and is_binary(entry_state) do
-    case state.sessions[state.primary] do
+    case catalog_owner(state, arguments) do
       nil -> no_session(state)
-      primary -> open_catalog(state, primary, arguments)
+      owner -> open_catalog(state, owner, arguments)
     end
   end
 
@@ -758,7 +789,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_catalog_draw", arguments, state) do
     case catalog_owner(state, arguments) do
       nil -> no_session(state)
-      owner -> draw_entry(state, owner, arguments)
+      owner -> draw_asked(state, owner, arguments)
     end
   end
 
@@ -1789,7 +1820,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp catalog_target(catalog) do
-    put_present(%{"kind" => Atom.to_string(catalog.kind), "launch_arguments" => catalog.launch_args}, "draw_arguments", if(catalog.draw_args != [], do: catalog.draw_args))
+    %{"kind" => Atom.to_string(catalog.kind), "launch_arguments" => catalog.launch_args}
+    |> put_present("draw_arguments", if(catalog.draw_args != [], do: catalog.draw_args))
+    |> put_present("url_template", catalog.url_template)
   end
 
   defp desktop_environment(state, %{app: %{env: environment}} = product) when environment != %{} do
@@ -1881,25 +1914,34 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp catalog_names(catalogs, name), do: Enum.map_join(catalogs, ", ", &(&1.product || name))
 
   @doc """
-  Whether the catalog of the product `name` is listed and drawn by its own built program, with no app
-  started and no window opened: a catalog with `draw_args`, of a desktop app QA builds.
+  Whether the product `name`'s catalog is listed and drawn with the product's app not started: each
+  of its catalogs is served by an `app` of its own (a Storybook beside the site it shows, whose API
+  and database it needs none of), or its one catalog is drawn by its own built program with no window
+  opened (a catalog with `draw_args`, of a desktop app QA builds).
   """
-  @spec catalog_program?(RepoManifest.t(), String.t() | nil) :: boolean()
-  def catalog_program?(%{products: products}, name) do
+  @spec catalog_needs_no_app?(RepoManifest.t(), String.t() | nil) :: boolean()
+  def catalog_needs_no_app?(%{products: products}, name) do
     case Enum.find(products, &(&1.name == name)) do
-      %{catalogs: [catalog]} = product -> program?(catalog, Enum.find(products, &(&1.name == (catalog.product || product.name))))
-      _none_or_several -> false
+      %{catalogs: [catalog]} = product -> program?(catalog, Enum.find(products, &(&1.name == (catalog.product || product.name)))) or served_alone?(products, product)
+      %{catalogs: [_catalog | _catalogs]} = product -> served_alone?(products, product)
+      _none -> false
     end
   end
 
   defp program?(%{draw_args: [_argument | _arguments]}, %{ui: %{target: %{build: build}}} = product) when is_binary(build), do: AppEnvironment.desktop_app?(product)
   defp program?(_catalog, _product), do: false
 
+  defp served_alone?(products, %{catalogs: catalogs, name: name}) do
+    Enum.all?(catalogs, fn catalog ->
+      catalog.kind in [:storybook, :url] and catalog.product not in [nil, name] and match?(%{app: %{}}, Enum.find(products, &(&1.name == catalog.product)))
+    end)
+  end
+
   # Whose catalog is asked for: the app that runs, or the one the call names when no app is needed.
   defp catalog_owner(state, arguments) do
     with nil <- state.sessions[state.primary],
          {:ok, product} <- primary_product(arguments, state),
-         true <- catalog_program?(state.manifest, product.name) do
+         true <- catalog_needs_no_app?(state.manifest, product.name) do
       %{product: product, adapter: product.ui && product.ui.adapter}
     else
       %{session: _session} = primary -> primary
@@ -1968,7 +2010,41 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # An entry drawn with no window: the width and the appearance are the call's, as an opened one's.
+  # Entries drawn with no window, one or a list: the width and the appearances are the call's, as an
+  # opened one's. One answers its pictures or its error; a list, each entry's beside its name.
+  defp draw_asked(state, owner, %{"entries" => entries} = arguments) do
+    product = owner.product
+    named = &(is_map(&1) and is_binary(&1["component"]) and is_binary(&1["state"]))
+
+    cond do
+      not match?([_entry | _entries], entries) or not Enum.all?(entries, named) ->
+        {{:error, "invalid_params", "`entries` is a list of {component, state, appearance}. Nothing was drawn."}, state}
+
+      problem = Enum.find_value(entries, &unnamed_appearance/1) ->
+        {{:error, "invalid_params", "Of an entry, #{problem} Nothing was drawn."}, state}
+
+      true ->
+        asked = Enum.map(entries, &Map.take(&1, ~w(component state appearance)))
+        {body, state} = draw_at_width(state, owner, arguments, WindowSizes.resolve_width(product, arguments["width"]), asked)
+        {beside_names(body, asked), state}
+    end
+  end
+
+  defp draw_asked(state, owner, %{"component" => component, "state" => entry_state} = arguments) when is_binary(component) and is_binary(entry_state),
+    do: draw_entry(state, owner, arguments)
+
+  defp draw_asked(state, _owner, _arguments),
+    do: {{:error, "invalid_params", "{{tool:ui_catalog_draw}} takes `component`, `state` and `appearance`, or `entries`, a list of them. Nothing was drawn."}, state}
+
+  defp draw_at_width(state, owner, arguments, {:ok, width}, asked),
+    do: on_catalog(state, owner, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", %{"width" => width, "entries" => asked})
+
+  defp draw_at_width(state, owner, arguments, {:error, problem}, _asked),
+    do: {{:error, "invalid_params", refused_entry("ui_catalog_draw", owner.product, Map.delete(arguments, "appearance"), [problem])}, state}
+
+  defp beside_names({:ok, %{"drawn" => drawn} = result}, asked), do: {:ok, %{result | "drawn" => Enum.zip_with(asked, drawn, &Map.merge/2)}}
+  defp beside_names(not_drawn, _asked), do: not_drawn
+
   defp draw_entry(state, owner, arguments) do
     product = owner.product
 
@@ -2692,10 +2768,27 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_catalog_draw",
-        "Draw one catalog entry with no window, at a width and in an appearance, both required (there is no default), into pictures: paths relative to the evidence directory.",
+        "Draw catalog entries with no window, at a width and each in an appearance, both required (there is no default), into pictures: paths relative to the evidence directory. " <>
+          "Several at once with `entries`, each answered with its pictures or why it was not drawn; one with `component`, `state` and `appearance`. " <>
+          "A component is seen in all its states, in light and in dark, in one call.",
         %{
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
+          "entries" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "description" => "The entries to draw, in place of `component`, `state` and `appearance`.",
+            "items" => %{
+              "type" => "object",
+              "required" => ["component", "state", "appearance"],
+              "additionalProperties" => false,
+              "properties" => %{
+                "component" => %{"type" => "string"},
+                "state" => %{"type" => "string"},
+                "appearance" => %{"type" => "string", "enum" => @appearances}
+              }
+            }
+          },
           "catalog" => @catalog_argument,
           "width" => %{
             "description" => "The window's width a screen is drawn for: the name of a size the product declares, or px.",
@@ -2703,7 +2796,7 @@ defmodule SymphonyElixir.Runner.UiTools do
           },
           "appearance" => %{"type" => "string", "enum" => @appearances}
         },
-        ["component", "state", "width", "appearance"]
+        ["width"]
       )
 
   defp tool_spec("ui_requests"),

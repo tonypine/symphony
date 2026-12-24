@@ -185,7 +185,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       appearance: appearance,
       left_to_app: Opening.left_to_app(target, driven),
       places_reached: &places_reached(context.manifest, driven, &1, &2),
-      catalog_program?: UiTools.catalog_program?(context.manifest, product),
+      catalog_needs_no_app?: UiTools.catalog_needs_no_app?(context.manifest, product),
       catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
       catalog_appearances: with([] <- StepPrompts.design_appearances(job), do: catalog_appearances(appearance, driven)),
       workspace: context.workspace,

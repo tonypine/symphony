@@ -81,7 +81,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   defp driver(ctx, answers, options \\ []) do
     directory = Path.join(ctx.root, "head-evidence")
     File.mkdir_p!(directory)
-    {:ok, sessions} = FakeSessions.start(:head, answers, directory, by_program: Keyword.get(options, :catalog_program?, false))
+    {:ok, sessions} = FakeSessions.start(:head, answers, directory, by_program: Keyword.get(options, :catalog_needs_no_app?, false))
 
     options =
       Keyword.merge(
@@ -629,7 +629,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       end
 
       command = git_with_base(manifest_drawn_with(@list))
-      options = [product: "mac-app", catalog_draw_args: ["--draw", "{list}"], catalog_program?: true]
+      options = [product: "mac-app", catalog_draw_args: ["--draw", "{list}"], catalog_needs_no_app?: true]
       options = options ++ [command: command, open_base: open_base]
       driver = driver(ctx, one_button(head_dir, png(<<255, 0, 0, 255>>)), options)
       assert {:ok, %{"entries" => [_button]} = listed} = QaStepDriver.call_tool(driver, "qa_gallery", %{})

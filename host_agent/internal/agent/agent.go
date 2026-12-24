@@ -120,6 +120,8 @@ type Agent struct {
 	hostCommands hostcommand.Runner
 	// vmSessions runs a person's live sessions on the VM: its shell, and a Mac's desktop (session.open).
 	vmSessions vmsession.Sessions
+	// readings are the answers Symphony asked for that are still being read (read).
+	readings sync.WaitGroup
 	// dataCopier carries a site's data to or from another host. converging is held by a pass that brings the host to its
 	// manifest and by the copy while a service of the data is stopped.
 	dataCopier   apply.DataCopier
@@ -190,9 +192,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		defer stream.Done()
 		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.handleHostCommand(ctx, command) })
 	}()
-	// Once the stream stopped, the commands a person gave the host are ended with the agent.
+	// Once the stream stopped, the commands a person gave the host and its readings are ended with the agent.
 	defer a.hostCommands.Wait()
 	defer a.vmSessions.Wait()
+	defer a.readings.Wait()
 	defer stream.Wait()
 	var beating sync.WaitGroup
 	beating.Add(1)

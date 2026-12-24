@@ -72,7 +72,10 @@ to `registry.yml`.
   take a `target` of their own when no app is started: the built program at its `app_path` answers. An entry's size and
   appearance are always the call's: launch arguments that take neither `{appearance}` nor `{request}` are refused, so a
   gallery never picks its own; so are draw arguments that take no `{list}`. On
-  the catalog's own product when it names one (`catalog.product`).
+  the catalog's own product when it names one (`catalog.product`). A catalog in a browser has a `url_template`,
+  the address of one entry with `{component}`, `{state}` and, when the page takes its appearance there,
+  `{appearance}`. For a Storybook (`kind: storybook`) the web adapter reads the entries from its `index.json`,
+  and answers once the story drew; Storybook's own error is the entry's error.
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
   that loops (an edge scroll, a reveal, a wait for a menu) starts no native call once
   `CALL_BUDGET_MS` (`lib/protocol.mjs`, the schema's `call_budget_ms`) has passed and answers what

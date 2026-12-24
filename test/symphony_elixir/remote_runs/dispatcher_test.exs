@@ -1479,21 +1479,33 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                   - {name: Api, kind: backend, roles: [api], path: api, source: package.json, app: {foreground: true}}
                 """}
 
+  # The software the branch's manifest declares, on the rules of the base's: the test's own reading of
+  # the branch's parts, so an app only the branch has is in the run.
+  defp branch_software_on_base_rules(clone, base_commit, branch_head) do
+    {:ok, rules} = RepoManifest.read(clone, base_commit)
+    {:ok, branch} = RepoManifest.read(clone, branch_head)
+    assert branch.raw["parts"] != rules.raw["parts"]
+    {:ok, manifest} = RepoManifest.with_software_of(rules, branch)
+    assert Enum.map(manifest.raw["parts"], & &1["id"]) == Enum.map(branch.raw["parts"], & &1["id"])
+    assert manifest.raw["toolchain"] == rules.raw["toolchain"]
+    manifest.raw
+  end
+
   describe "the tree a run works on" do
-    test "a ticket branch behind the base gets the base merged in: the base's manifest steers it, never the ticket's edit, and the merged tree keys the caches",
+    test "a ticket branch behind the base gets the base merged in: its software is the merged tree's, its checks the base's, and the merged tree keys the caches",
          %{root: root, clone: clone} do
       host!("linux", 2, 0)
-      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{"pnpm-lock.yaml" => "pnpm lock\n"}) end)
+      branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{"pnpm-lock.yaml" => "pnpm lock\n"}) end)
       base_commit = push_file!(root, "later.txt", "the base moved on\n")
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
 
       spec = RunStore.get_run_spec("run-1")
-      {:ok, base_manifest} = RepoManifest.read(clone, base_commit)
       assert %{base_commit: ^base_commit, merge_base: true} = spec.repo
-      assert spec.manifest == base_manifest.raw
+      assert spec.manifest == branch_software_on_base_rules(clone, base_commit, branch_head)
       assert spec.caches == [%{path: "pnpm-lock.yaml", sha256: sha256("pnpm lock\n")}, %{path: "yarn.lock", sha256: sha256("lock\n")}]
-      assert spec.prompt == "Fix it."
+      # The web app is the branch's own: the base has none, and its agent is given the tools to look at it.
+      assert "Fix it.\n\n## Look at what you changed\n" <> _web_tools = spec.prompt
     end
 
     test "a ticket with no branch on GitHub has the runner take the base in: its sandbox or its save may hold commits never pushed",
@@ -1505,15 +1517,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.prompt == "Fix it."
     end
 
-    test "a ticket branch up to date with the base runs the base's manifest, whatever the branch made of it, with nothing to merge",
+    test "a ticket branch up to date with the base runs its own software on the base's checks, with nothing to merge",
          %{root: root, clone: clone, base_commit: base_commit} do
       host!("linux", 2, 0)
-      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
-      {:ok, base_manifest} = RepoManifest.read(clone, base_commit)
+      branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
+      {:ok, %{raw: manifest}} = RepoManifest.read(clone, base_commit)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert %{repo: %{merge_base: false}, manifest: manifest} = RunStore.get_run_spec("run-1")
-      assert manifest == base_manifest.raw
+      assert %{repo: %{merge_base: false}, manifest: branch_manifest} = RunStore.get_run_spec("run-1")
+      assert branch_manifest == branch_software_on_base_rules(clone, base_commit, branch_head)
 
       # A branch at the base commit itself, and one that shares no history with the base.
       git!(clone, ["branch", "auto/SY-2", base_commit])
@@ -1526,23 +1538,23 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{manifest: ^manifest} = RunStore.get_run_spec("run-3")
     end
 
-    test "a ticket branch whose merge with the base conflicts runs as it is, on the base's manifest as of the commit it holds, and its agent is told to merge",
+    test "a ticket branch whose merge with the base conflicts runs as it is, on the checks of the base commit it holds, and its agent is told to merge",
          %{root: root, clone: clone, base_commit: old_base} do
       host!("linux", 2, 0)
-      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
+      branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
       base_commit = push_manifest_change!(root, "# the base moved on\n")
-      {:ok, old_base_manifest} = RepoManifest.read(clone, old_base)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
       spec = RunStore.get_run_spec("run-1")
       assert %{merge_base: false} = spec.repo
-      assert spec.manifest == old_base_manifest.raw
-      assert "Fix it.\n\n## The branch is behind main\n\n" <> note = spec.prompt
+      assert spec.manifest == branch_software_on_base_rules(clone, old_base, branch_head)
+      assert "Fix it.\n\n" <> added = spec.prompt
+      assert [_web_tools, note] = String.split(added, "## The branch is behind main\n\n")
       assert note =~ "`git merge #{base_commit}`"
 
       # A run with no prompt of its own carries the note alone.
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
-      assert "## The branch is behind main" <> _rest = RunStore.get_run_spec("run-2").prompt
+      assert RunStore.get_run_spec("run-2").prompt == "## The branch is behind main\n\n" <> note
     end
 
     test "a branch held at a base commit with no manifest the loader takes runs the base commit's", %{root: root, clone: clone} do
@@ -1609,18 +1621,17 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(%{@ticket | identifier: "SY-3"}, :qa, [run_id: "run-qa"] ++ qa.([cli_pass])) == {:ok, "run-qa"}
     end
 
-    test "a pull request's head and a QA run's head merge nothing and run the base's manifest as of the commit they hold",
+    test "a pull request's head and a QA run's head merge nothing and run their own software on the checks of the base commit they hold",
          %{root: root, clone: clone, base_commit: old_base} do
       host!("linux", 2, 0)
       head = ticket_branch!(root, clone, "fix-it", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
       git!(Path.join(root, "seed"), ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "#{head}:refs/heads/fix-it"])
       _base_commit = push_file!(root, "later.txt", "later\n")
-      {:ok, old_base_manifest} = RepoManifest.read(clone, old_base)
       subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: head}}
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "pr-1", subject: subject, branch: "fix-it") == {:ok, "pr-1"}
       assert %{repo: %{merge_base: false}, manifest: manifest} = RunStore.get_run_spec("pr-1")
-      assert manifest == old_base_manifest.raw
+      assert manifest == branch_software_on_base_rules(clone, old_base, head)
 
       # Parts of a push an earlier run on the branch left are gone when this one starts.
       {_output, 0} = System.cmd("git", ["-C", clone, "update-ref", GitEndpoint.part_ref("qa/SY-1", head), head])

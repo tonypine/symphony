@@ -1433,8 +1433,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     products = [desktop("App", catalog: catalog), %{gallery | kind: :catalog}]
     fakes = %{"App" => fixture(context), "Gallery" => fake}
     state = new_state(context, products, fakes, head_tree: fn _workspace -> {:ok, "tree"} end)
-    assert UiTools.catalog_program?(state.manifest, "App")
-    refute UiTools.catalog_program?(state.manifest, "Gallery")
+    assert UiTools.catalog_needs_no_app?(state.manifest, "App")
+    refute UiTools.catalog_needs_no_app?(state.manifest, "Gallery")
 
     {%{"entries" => [_entry | _entries]}, true, state} = call!(state, "ui_catalog_list")
     entries = [%{"component" => "Button", "state" => "default", "appearance" => "light"}]
@@ -1460,6 +1460,67 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     assert ["start", "open", "resize", "status", "open", "resize"] = fake |> methods() |> Enum.drop(4)
     refute_received {:opened, "Gallery"}
+  end
+
+  test "a site's Storybook is listed, drawn and opened with the site never started", context do
+    site =
+      web("Site",
+        app: %App{start: step("sleep 300"), foreground: true, ready: "true"},
+        catalog: %Catalog{kind: :storybook, product: "Stories", url_template: "/iframe.html?id={component}--{state}"}
+      )
+
+    stories = %{web("Stories") | kind: :catalog, app: %App{prepare: [step("touch built")], start: step("sleep 300"), foreground: true, ready: "true"}}
+    fake = fixture(context)
+    records = Path.join(Path.dirname(context.workspace), "records")
+    state = new_state(context, [site, stories], %{"Stories" => fake}, app_options: [records_dir: records])
+    assert UiTools.catalog_needs_no_app?(state.manifest, "Site")
+    refute UiTools.catalog_needs_no_app?(state.manifest, "Stories")
+
+    {%{"entries" => [_entry | _entries]}, true, state} = call!(state, "ui_catalog_list")
+    assert File.exists?(Path.join(context.workspace, "built"))
+    assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"url_template" => "/iframe.html?id={component}--{state}"}}}} | _calls] = FakeAdapter.calls(fake)
+
+    # Several at once: each answered beside its name, with its pictures or why it has none.
+    asked = [{"Button", "light"}, {"Card", "light"}, {"Button", "dark"}]
+    entries = for {component, appearance} <- asked, do: %{"component" => component, "state" => "default", "appearance" => appearance}
+    {%{"drawn" => drawn}, true, state} = call!(state, "ui_catalog_draw", %{"width" => 600, "entries" => entries})
+
+    assert [
+             %{"component" => "Button", "appearance" => "light", "pictures" => [picture]},
+             %{"component" => "Card", "error" => %{"code" => "not_found"}},
+             %{"appearance" => "dark", "pictures" => [_dark]}
+           ] = drawn
+
+    assert {"catalog_draw", %{"width" => 600, "entries" => entries}} in FakeAdapter.calls(fake)
+    {evidence, state} = UiTools.take_evidence(state)
+    assert Enum.any?(evidence, &(&1.label == picture))
+
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+    assert state.current == "Stories"
+    {%{"tree" => _tree}, true, state} = call!(state, "ui_look", %{"target" => "window"})
+    assert_received {:opened, "Stories"}
+    refute_received {:opened, "Site"}
+    UiTools.close(state)
+  end
+
+  test "ui_catalog_draw refuses a list with nothing to draw, a nameless entry, an unnamed appearance and no width, and draws nothing", context do
+    {fake, state} = started(context, web("Storybook", catalog: %Catalog{kind: :storybook}))
+    entry = %{"component" => "Button", "state" => "default", "appearance" => "light"}
+
+    for {arguments, told} <- [
+          {%{"width" => 400, "entries" => []}, "`entries` is a list of {component, state, appearance}"},
+          {%{"width" => 400, "entries" => [Map.delete(entry, "state")]}, "`entries` is a list of {component, state, appearance}"},
+          {%{"width" => 400, "entries" => [entry, Map.delete(entry, "appearance")]}, "`appearance` is missing"},
+          {%{"entries" => [entry]}, "width"},
+          {%{"width" => 400}, "takes `component`, `state` and `appearance`, or `entries`"}
+        ] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_catalog_draw", arguments)
+      assert detail =~ told
+      assert detail =~ "Nothing was drawn."
+    end
+
+    refute "catalog_draw" in methods(fake)
+    {%{"gap" => "ui_catalog_draw"}, true, _state} = context |> started() |> elem(1) |> call!("ui_catalog_draw", %{"width" => 400, "entries" => [entry]})
   end
 
   test "ui_install of a product with no builds, a build that fails, and a tree that cannot be read", context do
@@ -2118,6 +2179,44 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       Agent.update(context.tree, fn _tree -> "tree-4" end)
       {%{"state" => "running"} = started, true, state} = call!(state, "ui_start_app")
       refute Map.has_key?(started, "rebuilt")
+      UiTools.close(state)
+    end
+
+    test "opens the app its workspace's manifest describes now, and a manifest that is refused is the tool's answer", context do
+      {:ok, software} = Agent.start_link(fn -> :unchanged end)
+      read = fn _workspace -> Agent.get(software, & &1) end
+      state = coding_state(context, coding_app(context), rebuild_on_change: true, read_software: read)
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      assert prepares(context) == ["run:"]
+
+      # The agent changed how the app is built, in the manifest of its own branch.
+      changed = manifest([coding_app(context, prepare: [step("echo changed >> #{context.prepares}")])])
+      Agent.update(software, fn _unchanged -> {:ok, %{manifest: changed, subjects: ["Web"]}} end)
+      Agent.update(context.tree, fn _tree -> "tree-2" end)
+      {%{"rebuilt" => _why}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+      assert prepares(context) == ["run:", "changed"]
+
+      Agent.update(software, fn _software -> {:error, "the manifest is refused: parts is missing"} end)
+      {%{"error" => %{"code" => "invalid_params", "detail" => "the manifest is refused: parts is missing"}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
+      # The app that runs is still the agent's to stop.
+      {_stopped, true, _state} = call!(state, "ui_stop_app")
+    end
+
+    test "a Storybook opened with no app started is built again once the workspace changed", context do
+      stories = %{coding_app(context) | name: "Stories", kind: :catalog}
+      site = web("Site", app: %App{start: step("exit 9"), ready: "false"}, catalog: %Catalog{kind: :storybook, product: "Stories"})
+      tree = fn _workspace -> {:ok, Agent.get(context.tree, & &1)} end
+      options = [head_tree: tree, rebuild_on_change: true, app_options: [records_dir: context.records]]
+      state = new_state(context, [site, stories], %{"Stories" => fixture(context)}, options)
+
+      {%{"entries" => _entries} = listed, true, state} = call!(state, "ui_catalog_list")
+      refute Map.has_key?(listed, "rebuilt")
+      {_listed, true, state} = call!(state, "ui_catalog_list")
+      assert length(prepares(context)) == 1
+
+      Agent.update(context.tree, fn _tree -> "tree-2" end)
+      {%{"rebuilt" => _why}, true, state} = call!(state, "ui_catalog_list")
+      assert length(prepares(context)) == 2
       UiTools.close(state)
     end
 

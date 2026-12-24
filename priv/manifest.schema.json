@@ -985,7 +985,7 @@
         },
         "url_template": {
           "type": "string",
-          "description": "storybook and url: the URL of one component in one state, with {component} and {state}."
+          "description": "storybook and url: the URL of one component in one state, with {component} and {state}, and {appearance} (light or dark) when the page takes it in its address, such as a Storybook theme (&globals=theme:{appearance}). The browser also asks for that appearance (prefers-color-scheme)."
         },
         "launch_args": {
           "type": "array",

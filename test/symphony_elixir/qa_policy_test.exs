@@ -137,8 +137,8 @@ defmodule SymphonyElixir.QaPolicyTest do
       connected = fn _workspace, _sha -> {:ok, QaMap.connected()} end
       opts = [workspace: @workspace, repo_key: "repo", git: git(["lib/symphony_elixir/orchestrator.ex"]), sha: @sha, read_manifest: connected]
 
-      assert {:run, [%{kind: "macos_app"}], reason} = decide(ticket, settings, opts)
-      assert reason == "the change reaches mac on macos (shown in gallery)"
+      assert {:run, [%{kind: "macos_app"}, %{kind: "web"}], reason} = decide(ticket, settings, opts)
+      assert reason == "the change reaches mac on macos (shown in gallery), web on web"
       assert {:run, _playbooks, _reason} = decide(ticket, settings, opts)
 
       assert [%Event{payload: payload}] = TicketEvents.query(ticket.id, types: ["reach.traced"])
@@ -215,7 +215,8 @@ defmodule SymphonyElixir.QaPolicyTest do
                )
 
       assert reason == "the changed paths could not be read (git exited 128: fatal: bad revision)"
-      assert Enum.map(playbooks, & &1.kind) == Enum.map(QaPolicy.enabled_playbooks(settings!()), & &1.kind)
+      # Every playbook of the apps the repository's manifest has, with none named in the settings.
+      assert Enum.map(playbooks, & &1.kind) == ~w(cli macos_app android_app web)
       # Nothing placed the change: no check is routed by client or held as not covered.
       assert Enum.all?(playbooks, & &1.unplaced)
     end
@@ -389,7 +390,7 @@ defmodule SymphonyElixir.QaPolicyTest do
       assert docs_reason =~ "though the change reaches no part of the map"
 
       # With no playbook on nothing can run it, and once QA proved them the skip stands again.
-      none = settings!(%{"auto_review" => %{"playbooks" => %{"cli" => %{"enabled" => false}}}})
+      none = settings!(%{"auto_review" => %{"playbooks" => Map.new(~w(cli macos_app android_app web), &{&1, %{"enabled" => false}})}})
       assert {:skip, _reason} = decision(ticket, none, docs)
       for id <- ["c2", "c3"], do: {:ok, _proved} = SymphonyElixir.TicketChecks.prove("repo-a", ticket.id, %{check_id: id, by: "qa"})
       assert {:skip, "the issue has the `qa:skip` label"} = decision(ticket, settings, docs)
@@ -559,7 +560,10 @@ defmodule SymphonyElixir.QaPolicyTest do
 
   describe "the QA selection log line" do
     test "names the playbooks it runs and why each other one does not, with the flag each reads" do
-      # A Mac app repo: verification off, so its dev server does not run on this host.
+      # A repository with no manifest is read from the settings: a Mac app repo, verification off, so
+      # its dev server does not run on this host.
+      no_manifest = fn _workspace, _sha -> {:error, :no_manifest} end
+
       settings =
         settings!(%{
           "verification" => %{
@@ -574,8 +578,9 @@ defmodule SymphonyElixir.QaPolicyTest do
 
       log =
         capture_log(fn ->
-          assert {:run, [%{kind: "cli"}], _reason} =
-                   decide(issue(), settings, workspace: @workspace, repo_key: "repo", git: git(["lib/symphony_elixir/cli.ex"]), sha: @sha)
+          labelled = issue(%{labels: ["qa:cli"]})
+          opts = [workspace: @workspace, repo_key: "repo", git: git(["lib/symphony_elixir/cli.ex"]), sha: @sha, read_manifest: no_manifest]
+          assert {:run, [%{kind: "cli"}], _reason} = decide(labelled, settings, opts)
         end)
 
       assert log =~
@@ -591,8 +596,25 @@ defmodule SymphonyElixir.QaPolicyTest do
         end)
 
       assert log =~ ~s(decision=skip reason="the change reaches no part of the map)
-      assert log =~ ~s(playbooks= not_selected="cli: not triggered; macos_app: needs)
-      assert log =~ ~s(web: needs `verification.dev_server`")
+      assert log =~ ~s(playbooks= not_selected="cli: not triggered; macos_app: not triggered; android_app: not triggered; web: not triggered")
+    end
+
+    test "a website's QA is a website's, whatever this host's settings hold for a Mac app" do
+      settings = settings!(%{"auto_review" => %{"playbooks" => %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}})
+      map = QaMap.manifest()
+      website = %{map | parts: Enum.filter(map.parts, &(&1.id in ~w(web server))), products: Enum.filter(map.products, &(&1.name in ~w(web server)))}
+      read = fn _workspace, _sha -> {:ok, website} end
+      opts = [workspace: @workspace, repo_key: "repo", git: git([".dockerignore"]), sha: @sha, read_manifest: read]
+
+      log =
+        capture_log(fn ->
+          # No part owns the file, so every playbook the repository has runs.
+          assert {:run, playbooks, _reason} = decide(issue(), settings, opts)
+          assert Enum.map(playbooks, & &1.kind) == ["cli", "web"]
+        end)
+
+      assert log =~ ~s(macos_app: the repository's manifest has no app on macos; android_app: the repository's manifest has no app on android)
+      assert QaPolicy.unselected_playbooks(settings, [], manifest: website) == ["cli", "web"]
     end
   end
 

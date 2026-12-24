@@ -1976,8 +1976,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     [
       "You walk #{length(walked)} walkthrough steps in this one session (steps #{numbers}): the lead QA agent grouped them because they share a " <>
-        "screen and an app state. Reach the place once, then judge each step in turn, with its own screenshots and its own `evidence` " <>
-        "events, each naming its step.",
+        "screen and an app state. Reach the place once, then judge each step in turn, with its own `evidence` events, each naming its step. " <>
+        "A screenshot already taken in this session serves every step it shows: take another only for what none shows.",
       Enum.map_join(walked, "\n\n", &target_text(&1.target)),
       "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief)),
       surface_lines(state, hd(walked).brief),

@@ -117,7 +117,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       options = QaSteps.driver_options(%{context | manifest: own}, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")
       assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
 
-      assert options[:catalog_program?]
+      assert options[:catalog_needs_no_app?]
 
       # The places a change reaches, by the files it touches and the base's own places.
       assert options[:places_reached].(["macos/Sources/SymphonyBar/AuditView.swift"], own) == ["audit"]

@@ -311,8 +311,10 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Steps.list(job(%{playbooks: [%{kind: "cli"}]}), qa_system: on) == []
       assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "macos_app"}]}), qa_system: on) == steps
       assert Steps.list(job(%{playbooks: [%{kind: "macos_app"}, %{kind: "web"}]}), qa_system: on) == []
-      # A web or an Android pass stays one session until the file gives it a list.
-      for kind <- ["web", "android_app"], do: assert(Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: kind}]}), qa_system: on) == [])
+      # A web pass walks the same steps as a macOS one; an Android pass stays one session until the file gives
+      # it a list.
+      assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "web"}]}), qa_system: on) == steps
+      assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "android_app"}]}), qa_system: on) == []
       own = phases.(%Phases.QaPhase{stepped: true, playbooks: %{"web" => [:own]}})
       assert Steps.list(job(%{playbooks: [%{kind: "web"}]}), qa_system: own) == [:own]
       assert Steps.list(job(%{playbooks: [%{kind: "theirs"}]}), qa_system: on) == []

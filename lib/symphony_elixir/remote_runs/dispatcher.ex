@@ -13,10 +13,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   by the runner (`repo.merge_base`) when `git merge-tree` merges it cleanly; one whose merge
   conflicts runs as it is, and its prompt tells the agent to merge. A ticket with no branch in the
   clone may have commits it never pushed in its sandbox or its save, so its runner is told to merge
-  the base too. The manifest that steers the run
-  is never the ticket's own edit of it: it is the base's, as of the base commit the tree holds (the
-  base commit itself once merged), so a branch older than the base never runs the base's newer
-  commands on files it does not have. It picks the host among the places that manifest gives a run
+  the base too. The manifest that steers the run is that tree's in what the software is and how it
+  starts (its parts and their apps, their services), and the base's in what the run is held to (its
+  checks, its secrets), as of the base commit the tree holds (the base commit itself once merged): an
+  app the branch adds is one its run starts, no branch turns its checks off, and a branch older than
+  the base never runs the base's newer commands on files it does not have
+  (`SymphonyElixir.RepoManifest.with_software_of/2`). It picks the host among the places that manifest gives a run
   of its kind, in order (`SymphonyElixir.RepoManifest.placement/2`,
   `SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`: a QA run of an Android product goes where
   an emulator runs), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
@@ -709,15 +711,33 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   # branch at the base commit. A branch whose merge conflicts is left as it is, and the agent is told
   # to merge it. The tree's lockfiles key its caches.
   #
-  # The manifest steers the run, so it is never the ticket's own: it is the base's, as of the base
+  # The manifest is the base's in what the run is held to (its checks, its secrets), as of the base
   # commit the tree holds (their merge base), so its commands name files the tree has; a tree that
-  # holds the base commit runs the base's. When that commit has no manifest Symphony's loader
-  # takes, the base commit's stands in.
+  # holds the base commit takes the base's. When that commit has no manifest Symphony's loader
+  # takes, the base commit's stands in. What the software is made of and how it starts is the tree's
+  # own to say (`RepoManifest.with_software_of/2`): an app the branch adds is one the run can open.
   defp run_tree(base, {:base, _head}), do: Map.merge(base, %{tree_commit: base.base_commit, behind_base: nil})
-  defp run_tree(base, {:merges, tree}), do: Map.merge(base, %{tree_commit: tree, behind_base: :merges})
+  defp run_tree(base, {:merges, tree}), do: Map.merge(base, %{tree_commit: tree, behind_base: :merges, manifest: with_software_at(base, base.manifest, tree)})
 
   defp run_tree(base, {behind_base, head}),
-    do: Map.merge(base, %{tree_commit: head, behind_base: behind_base, manifest: held_base_manifest(base, head)})
+    do: Map.merge(base, %{tree_commit: head, behind_base: behind_base, manifest: with_software_at(base, held_base_manifest(base, head), head)})
+
+  defp with_software_at(%{base_commit: base_commit}, rules, base_commit), do: rules
+
+  # A tree with no manifest, or one Symphony refuses, says nothing of its software: the base's stands in.
+  defp with_software_at(base, rules, tree) do
+    with {:ok, branch} <- RepoManifest.read(base.clone, tree),
+         {:ok, manifest} <- RepoManifest.with_software_of(rules, branch) do
+      manifest
+    else
+      {:error, :no_manifest} ->
+        rules
+
+      {:error, reason} ->
+        Logger.warning("What #{tree} in #{base.clone} says of its software could not be read, so the base's manifest stands in: #{inspect(reason)}")
+        rules
+    end
+  end
 
   defp held_base_manifest(%{clone: clone, base_commit: base_commit} = base, head) do
     case Workspace.safe_git(["-C", clone, "merge-base", head, base_commit]) do

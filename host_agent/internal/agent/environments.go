@@ -281,7 +281,9 @@ func (a *Agent) read(ctx context.Context, command commands.Command) error {
 	if a.EnvironmentsOff {
 		return commands.Decline("environments are off on this host")
 	}
+	a.readings.Add(1)
 	go func() {
+		defer a.readings.Done()
 		ctx, cancel := context.WithTimeout(ctx, readingWithin)
 		defer cancel()
 		var reading channel.HostReading

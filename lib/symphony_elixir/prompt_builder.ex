@@ -31,6 +31,7 @@ defmodule SymphonyElixir.PromptBuilder do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PathUnlock
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.StepList
   alias SymphonyElixir.TicketEvents.{Brief, Event}
 
@@ -645,8 +646,21 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp qa_mode_section(_prompt_mode, opts, workflow_source) do
     case Keyword.get(opts, :settings) || settings_for(workflow_source) do
-      %Schema{} = settings -> settings |> QaPolicy.enabled_playbooks() |> QaModeContract.section()
-      _other -> nil
+      %Schema{} = settings ->
+        settings |> QaPolicy.enabled_playbooks(manifest: base_manifest(opts)) |> QaModeContract.section()
+
+      _other ->
+        nil
+    end
+  end
+
+  # What the repository's manifest says at its base branch; nil when it has none that can be read.
+  defp base_manifest(opts) do
+    read = Keyword.get(opts, :read_manifest, &RepoManifest.read_at_base/1)
+
+    case read.(Keyword.get(opts, :repo_key)) do
+      %RepoManifest{} = manifest -> manifest
+      _none -> nil
     end
   end
 

@@ -30,23 +30,24 @@ defmodule SymphonyElixir.QaAgent.Selection do
   time by `SymphonyElixir.QaAgent.PromptTerms` (its statuses and QA tools from their one
   definition, no window size by hand); a repo's own `prompt` is used as it is.
 
-  The built-in `macos_app` playbook is on only when its config names the `build`
-  command and the `app` bundle (relative to the repo root); its pass runs on a host, where the
-  product's `app` in `.symphony/manifest.yml` is what is built and launched. The built-in `web`
-  playbook is on only when `verification.enabled` is on and `verification.dev_server`
-  is configured (`dev_server?: true`). Its pass runs on a host, where the product's `app` in
-  `.symphony/manifest.yml` starts the server and the `web-playwright` adapter drives it through the
-  `ui_*` tools.
+  The repository's manifest says which of the built-in `macos_app`, `android_app` and `web`
+  playbooks are on: the ones of the platforms its apps run on (a part with an `app` that is no
+  catalog), whatever this host's settings hold for other repositories. A website never gets the
+  instructions of a Mac app. The pass runs on a host, where that `app` is what is built and started,
+  and the platform's adapter drives it through the `ui_*` tools.
+
+  A repository with no manifest is read from the settings: `macos_app` is on when its config names
+  the `build` command and the `app` bundle (relative to the repo root), `android_app` when it names
+  the `build` command, and `web` when `verification.enabled` is on and `verification.dev_server`
+  is configured (`dev_server?: true`).
+
   A repository whose manifest gives its macOS app a server to start first (`app.needs`,
   `SymphonyElixir.RepoManifest.macos_app_needs_server?/1`, passed as `live_server?: true`) carries
   the `macos_app` playbook with `live_server: true`: `ui_start_app` starts that server beside the
   app on a live pass. When `live/1` says the plan asks for the live server (it sets a
   QA check QA walks on the live server), a playbook with `live_server: true` is selected even for a
   diff outside its own paths, and `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in
-  a ticket or a walkthrough and no changed path decides it. The built-in
-  `android_app` playbook is on only when its config names the app's `build` command. Its pass runs on a host,
-  where the product's `app` in `.symphony/manifest.yml` runs on the host's emulator and the
-  `android-appium` adapter drives it through the `ui_*` tools.
+  a ticket or a walkthrough and no changed path decides it.
   """
 
   alias SymphonyElixir.Linear.Issue
@@ -83,7 +84,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   # The platform each built-in playbook drives a pass on (`cli`: a client on no platform).
   @playbook_platforms %{"cli" => nil, "macos_app" => :macos, "android_app" => :android, "web" => :web}
 
-  # Playbooks that need host-side settings before they can run.
+  # Playbooks that need host-side settings before they can run, in a repository with no manifest.
   @required_settings %{"macos_app" => ["build", "app"], "android_app" => ["build"]}
 
   # Playbooks the ticket's `## User walkthrough` section selects.
@@ -108,11 +109,12 @@ defmodule SymphonyElixir.QaAgent.Selection do
   @doc """
   Selects playbooks for `issue` given the PR's changed paths and `auto_review` config.
   `dev_server?: true` says `verification` is on and `verification.dev_server` is configured to run
-  on this host, which the `web` playbook needs; `dev_server_command?: true` says
-  `verification.dev_server` is configured, so the reason names the switch or the server.
+  on this host, which the `web` playbook needs in a repository with no manifest;
+  `dev_server_command?: true` says `verification.dev_server` is configured, so the reason names the
+  switch or the server.
   `live_server?: true` says the repository's manifest gives its macOS app a server to start first.
-  `manifest:` the repository's manifest at the head, whose map the change's reach is read on (nil:
-  none, so every enabled playbook runs). A playbook selected for the passes the change reaches
+  `manifest:` the repository's manifest at the head, which says the platforms its apps run on and
+  whose map the change's reach is read on (nil: none, so every enabled playbook runs). A playbook selected for the passes the change reaches
   carries them (`passes`); one a label or the ticket selected carries those of its platform the
   change reaches, none when it reaches none. When the map could not place the change (no manifest,
   or files no part owns), every playbook it runs is marked `unplaced`: no pass of it says which
@@ -263,7 +265,10 @@ defmodule SymphonyElixir.QaAgent.Selection do
     Regex.match?(glob_regex(glob), path)
   end
 
-  @doc "The enabled playbooks: built-ins with config overrides, plus config-defined kinds."
+  @doc """
+  The enabled playbooks: built-ins with config overrides, plus config-defined kinds. The
+  repository's `manifest:` says which app playbooks it has (see the moduledoc).
+  """
   @spec playbooks(map(), keyword()) :: [playbook()]
   def playbooks(auto_review, opts \\ []) do
     {overrides, host} = playbook_inputs(auto_review, opts)
@@ -278,7 +283,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
 
   @doc """
   The playbooks that are off, each with why: `enabled: false`, or a setting it needs
-  that the repo's `WORKFLOW.md` or the host's `symphony.yml` does not set.
+  that the repo's `WORKFLOW.md` or the host's `symphony.yml` does not set, or a platform none of the
+  repository's apps runs on.
   """
   @spec unavailable(map(), keyword()) :: [{String.t(), String.t()}]
   def unavailable(auto_review, opts \\ []) do
@@ -300,10 +306,19 @@ defmodule SymphonyElixir.QaAgent.Selection do
     host = %{
       dev_server?: dev_server?,
       dev_server_command?: Keyword.get(opts, :dev_server_command?, dev_server?),
-      live_server?: Keyword.get(opts, :live_server?, false)
+      live_server?: Keyword.get(opts, :live_server?, false),
+      app_platforms: opts |> Keyword.get(:manifest) |> app_platforms()
     }
 
     {stringify_keys(Map.get(auto_review, :playbooks) || %{}), host}
+  end
+
+  # The platforms the repository's apps run on, from its manifest; nil with no manifest to say.
+  defp app_platforms(nil), do: nil
+
+  defp app_platforms(%RepoManifest{} = manifest) do
+    apps = for %{kind: kind, app: %{}, name: name} when kind != :catalog <- manifest.products, do: name
+    for %{id: id, platforms: platforms} <- manifest.parts, id in apps, platform <- platforms, uniq: true, do: platform
   end
 
   defp kinds(overrides) do
@@ -334,12 +349,17 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp paths(_kind, override), do: string_list(Map.get(override, "paths")) || []
 
   defp off_reason(kind, override, host) do
+    platform = Map.get(@playbook_platforms, kind)
+
     cond do
       Map.get(override, "enabled") == false ->
         "`enabled: false`"
 
       is_nil(prompt(kind, override)) ->
         "no `prompt`"
+
+      platform != nil and host.app_platforms != nil ->
+        if platform not in host.app_platforms, do: "the repository's manifest has no app on #{platform}"
 
       (missing = missing_settings(kind, override) ++ missing_dev_server(kind, override, host)) != [] ->
         "needs " <> Enum.map_join(missing, ", ", &"`#{&1}`")
@@ -366,14 +386,19 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp missing_dev_server(_kind, _override, _host), do: []
 
   defp put_host_settings(playbook, "macos_app", override, host) do
-    playbook = Map.merge(playbook, %{build: Map.fetch!(override, "build"), app: Map.fetch!(override, "app")})
+    playbook = put_named(playbook, override, build: "build", app: "app")
 
     if host.live_server?, do: Map.put(playbook, :live_server, true), else: playbook
   end
 
-  defp put_host_settings(playbook, "android_app", override, _host), do: Map.put(playbook, :build, Map.fetch!(override, "build"))
+  defp put_host_settings(playbook, "android_app", override, _host), do: put_named(playbook, override, build: "build")
 
   defp put_host_settings(playbook, _kind, _override, _host), do: playbook
+
+  # A repository whose manifest names its app needs none of these settings, so one may be absent.
+  defp put_named(playbook, override, settings) do
+    for {key, name} <- settings, value = string_value(Map.get(override, name)), into: playbook, do: {key, value}
+  end
 
   defp labelled_playbooks(playbooks, labels) do
     Enum.filter(playbooks, &((@label_prefix <> &1.kind) in labels))

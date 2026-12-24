@@ -1,7 +1,13 @@
 {
   "fixtures": {
     "main": {
-      "target": { "base_url": "http://127.0.0.1:4173", "test_id_attribute": "data-cy" },
+      "target": {
+        "base_url": "http://127.0.0.1:4173",
+        "test_id_attribute": "data-cy",
+        "catalog": { "kind": "storybook", "launch_arguments": [], "url_template": "http://127.0.0.1:4173/iframe.html?id={component}--{state}&viewMode=story" }
+      },
+      "catalog_entry": { "component": "button", "state": "default" },
+      "catalog_shows": "story",
       "views": { "home": "/", "other": "/other" },
       "places": {
         "home": {"description": "The home view", "open": {"url": "/"}, "proof": {"test_id": "save"}},

@@ -248,6 +248,11 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
       assert [%{"role" => "button", "name" => "Save", "test_id" => "save-button"}] = NearestNames.nearest(%{"test_id" => "save_buton"}, @tree)
       assert NearestNames.nearest(%{"name" => "zzz"}, @tree) == []
       assert NearestNames.nearest(%{"role" => "button"}, @tree) == []
+      # An element known by its text is told by it, a long one shortened.
+      assert NearestNames.nearest(%{"text" => "Settings"}, @tree) == [%{"role" => "text", "text" => "Settings page"}]
+      long = %{"children" => [%{"role" => "text", "name" => nil, "text" => "Terms " <> String.duplicate("x", 400)}]}
+      assert [%{"text" => told}] = NearestNames.nearest(%{"text" => "Terms"}, long)
+      assert String.length(told) == 301 and String.ends_with?(told, "x…")
       many = %{"children" => for(number <- 1..9, do: %{"role" => "row", "name" => "Item #{number}"})}
       assert length(NearestNames.nearest(%{"name" => "Item"}, many)) == 5
     end

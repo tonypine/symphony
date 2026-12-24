@@ -2633,16 +2633,19 @@ Fields:
 - `playbooks` (map, default `{}`): per-kind overrides. A built-in kind takes `enabled` (its
   `paths` are ignored: the repository's map decides what it drives); a new kind needs `paths` and
   `prompt`, and runs when a changed file matches them. The built-in `macos_app` kind also takes
-  `build` and `app`, and is off unless both are set; the app a pass drives is the one its
-  manifest product builds and starts, so neither command runs. No playbook
+  `build` and `app`; the app a pass drives is the one its
+  manifest product builds and starts, so neither command runs. The built-in `macos_app`, `android_app`
+  and `web` kinds are on when a part of the repository's manifest that is no catalog has an `app` on
+  that platform, and off otherwise, whatever the settings hold. In a repository with no manifest
+  `macos_app` is off unless `build` and `app` are both set. No playbook
   holds the window's size or the appearance the app opens in: whoever opens the app names them. Its
   `window_width`, `window_height`, `appearance`, `dev_server_port` and `launch_env` are removed from a
   file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
   either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts
   is a product of the repo manifest (app.needs)"), and a file
   that still has them is migrated (both go, and with the `macos_app` playbook's `live` or
-  `dev_server: true` so does `verification.dev_server`). The built-in `web` kind is off unless
-  `verification.enabled` is true and `verification.dev_server.start_cmd` is set. The built-in `android_app` kind also takes `build`, and is off unless it is
+  `dev_server: true` so does `verification.dev_server`). In a repository with no manifest the built-in `web` kind is off unless
+  `verification.enabled` is true and `verification.dev_server.start_cmd` is set. The built-in `android_app` kind also takes `build`, and with no manifest is off unless it is
   set; its app is the manifest product's. The `macos_app` kind's `requires` and
   `build_timeout_ms`, which only the retired Mac QA host read, are removed from a `symphony.yml`
   that still sets them (migrated, with a note); a `WORKFLOW.md` that still sets them loads, and

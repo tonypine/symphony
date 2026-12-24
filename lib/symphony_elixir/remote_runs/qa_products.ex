@@ -20,6 +20,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, WindowSizes}
+  alias SymphonyElixir.Runner.UiTools
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Registry}
 
@@ -78,7 +79,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   when the manifest has no such product.
   """
   @spec prompt_section(RepoManifest.t()) :: String.t()
-  def prompt_section(%RepoManifest{products: products}) do
+  def prompt_section(%RepoManifest{products: products} = manifest) do
     case Enum.filter(products, &match?(%Product{app: %Product.App{}, kind: kind} when kind != :catalog, &1)) do
       [] ->
         ""
@@ -90,19 +91,22 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
         A gap listed here is a tool the product's adapter does not offer, or offers only within the
         limit named: plan around it, and report it as a gap, never a finding.
 
-        #{Enum.map_join(app_products, "\n", &product_entry/1)}
+        #{Enum.map_join(app_products, "\n", &product_entry(&1, UiTools.catalog_needs_no_app?(manifest, &1.name)))}
         """
     end
   end
 
-  defp product_entry(%Product{name: name} = product) do
+  defp product_entry(%Product{name: name} = product, catalog_alone?) do
     case adapter_name(product) do
       nil -> "- **#{name}**: no UI adapter drives it; start it with `{{tool:ui_start_app}}` and use it as its other products do.\n"
-      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> driven_lines(product, product_gaps(gaps(adapter), product))
+      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> driven_lines(product, product_gaps(gaps(adapter), product), catalog_alone?)
     end
   end
 
-  defp driven_lines(product, gaps), do: window_line(product) <> gap_lines(gaps) <> catalog_lines(product.catalogs)
+  defp driven_lines(product, gaps, catalog_alone?) do
+    alone = if catalog_alone?, do: "    The tools start the catalog themselves: list and draw it, or open an entry, with no app started.\n", else: ""
+    window_line(product) <> gap_lines(gaps) <> catalog_lines(product.catalogs) <> alone
+  end
 
   # What `ui_start_app`'s `window` may be, for a product with a window of its own.
   defp window_line(product) do
@@ -132,7 +136,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp catalog_lines([%Product.Catalog{kind: kind, product: product}]) do
     drawn_by = if is_binary(product), do: ", drawn by #{product}", else: ""
 
-    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `{{tool:ui_catalog_list}}`; open one with `{{tool:ui_open}}` `{component, state, window, appearance}`, or have one drawn with `{{tool:ui_catalog_draw}}` `{component, state, width, appearance}`: none has a default.\n"
+    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `{{tool:ui_catalog_list}}`; open one with `{{tool:ui_open}}` `{component, state, window, appearance}` to use it, or have them all drawn in one `{{tool:ui_catalog_draw}}` `{width, entries: [{component, state, appearance}, ...]}` to judge how they look: none has a default. A component is always asked for by its name, never by the catalog's address or its sidebar, and each answer says whether it drew.\n"
   end
 
   defp catalog_lines(catalogs) do

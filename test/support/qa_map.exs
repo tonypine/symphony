@@ -45,8 +45,8 @@ defmodule SymphonyElixir.TestSupport.QaMap do
       app: {builds: [{name: qa app, run: make -C macos qa-app, artifact: macos/build/App.app, source: macos/Makefile}]}
       ui: {macos: {app_id: dev.app, target: {build: qa app}}}
     - {id: gallery, kind: catalog, platforms: [macos], paths: [macos/Gallery], uses: [mac], catalogs: [mac], delivery: none, source: macos/Makefile, catalog: {kind: gallery, launch_args: [--open]}}
-    - {id: android, kind: client, platforms: [android], paths: [app, lib/src, build.gradle], delivery: store, source: build.gradle}
-    - {id: web, kind: client, platforms: [web], paths: [lib/symphony_elixir_web, lib/my_app_web.ex, assets, priv/static, src], delivery: deploy, source: package.json}
+    - {id: android, kind: client, platforms: [android], paths: [app, lib/src, build.gradle], delivery: store, source: build.gradle, app: {builds: [{name: apk, run: ./gradlew assembleDebug, artifact: app.apk, source: build.gradle}]}, ui: {android: {app_id: com.example.app, target: {build: apk}}}}
+    - {id: web, kind: client, platforms: [web], paths: [lib/symphony_elixir_web, lib/my_app_web.ex, assets, priv/static, src], delivery: deploy, source: package.json, app: {start: {run: npm start, source: package.json}, foreground: true, ready: "http://127.0.0.1:3000"}}
     - {id: api, kind: service, paths: [api, server], delivery: deploy, source: api/package.json}
   shared:
     - {paths: [docs, "**/*.md", README.md], reaches: []}
