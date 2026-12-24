@@ -82,11 +82,14 @@ public struct ServiceUsage: Equatable {
     }
 
     /// The day's line as points of a drawing one unit wide, the last 24 hours up to `end`, and as high as `top`: 0 is the
-    /// bottom. A value above `top` is drawn at it. The line ends where the readings do.
-    public func line(upTo end: Date, top: Double) -> [(x: Double, y: Double)] {
+    /// bottom. A value above `top` is drawn at it. The line ends where the readings do. With `sinceFirst`, the drawing is as
+    /// wide as the time since the day's first reading: the life of a thing that began within the day.
+    public func line(upTo end: Date, top: Double, sinceFirst: Bool = false) -> [(x: Double, y: Double)] {
         guard top > 0 else { return [] }
+        let lived = points.first.map { end.timeIntervalSince($0.at) } ?? Self.day
+        let width = sinceFirst && lived > 0 ? min(lived, Self.day) : Self.day
         return points.compactMap { point in
-            let x = 1 - end.timeIntervalSince(point.at) / Self.day
+            let x = 1 - end.timeIntervalSince(point.at) / width
             return (0...1).contains(x) ? (x, min(max(point.value, 0), top) / top) : nil
         }
     }

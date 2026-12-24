@@ -271,6 +271,22 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(usage.line(upTo: day.addingTimeInterval(6 * 3600), top: 20).map(\.x), [0.25, 0.75])
     }
 
+    func testALineSinceItsFirstReadingIsAsWideAsItsLifeAndNeverWiderThanTheDay() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let young = ServiceUsage(
+            now: 5, highest: 10, highestAt: nil,
+            points: [.init(at: now.addingTimeInterval(-600), value: 0), .init(at: now.addingTimeInterval(-300), value: 10), .init(at: now, value: 5)]
+        )
+        XCTAssertEqual(young.line(upTo: now, top: 20, sinceFirst: true).map(\.x), [0, 0.5, 1], "ten minutes fill the drawing")
+        XCTAssertEqual(young.line(upTo: now, top: 20).map(\.x).first ?? 0, 1 - 600.0 / 86400, accuracy: 0.0001, "over the day they are its last sliver")
+        let one = ServiceUsage(now: 5, highest: 5, highestAt: nil, points: [.init(at: now, value: 5)])
+        XCTAssertEqual(one.line(upTo: now, top: 20, sinceFirst: true).map(\.x), [1], "one reading is at the end")
+        let old = ServiceUsage(
+            now: 5, highest: 5, highestAt: nil, points: [.init(at: now.addingTimeInterval(-48 * 3600), value: 1), .init(at: now.addingTimeInterval(-12 * 3600), value: 5)]
+        )
+        XCTAssertEqual(old.line(upTo: now, top: 20, sinceFirst: true).map(\.x), [0.5], "a reading older than the day is left out")
+    }
+
     func testAServiceWhoseHostToldNothingIsNotSaidWell() throws {
         let (section, production) = try environment("host-silent", "production")
         XCTAssertEqual(section.serviceRows(try detail("host-silent"), of: production).map(\.status), Array(repeating: .idle, count: 5))

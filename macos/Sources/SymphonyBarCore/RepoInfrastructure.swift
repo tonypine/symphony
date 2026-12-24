@@ -310,12 +310,14 @@ public struct RepoInfrastructure: Equatable {
             public let usage: ServiceUsage
             public let top: Double
             public let lineEnd: Date
+            /// Whether the line is as wide as the time since the first reading, for a VM that lives less than the day.
+            public var lineSinceFirst = false
             /// Nil while its host is silent.
             public let nowText: String?
             public let highestText: String
             public let peakHelp: String
 
-            public var line: [(x: Double, y: Double)] { usage.line(upTo: lineEnd, top: top) }
+            public var line: [(x: Double, y: Double)] { usage.line(upTo: lineEnd, top: top, sinceFirst: lineSinceFirst) }
         }
 
         public var id: String { name }

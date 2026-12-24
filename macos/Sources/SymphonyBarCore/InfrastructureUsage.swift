@@ -88,11 +88,14 @@ extension InfrastructurePage {
         guard let usage = host.usage.first(where: { $0.vm == vm }), usage.cpu != nil || usage.memory != nil else { return nil }
         return UsageRow(
             cpu: usage.cpu.map { used in
-                line(used, of: Double(usage.cores), nowText: used.now.map { "\(Self.tenths($0)) of \(Self.cores(usage.cores))" }, highest: "\(Self.tenths(used.highest)) cores")
+                line(
+                    used, of: Double(usage.cores), sinceFirst: vm != nil, nowText: used.now.map { "\(Self.tenths($0)) of \(Self.cores(usage.cores))" },
+                    highest: "\(Self.tenths(used.highest)) cores"
+                )
             },
             memory: usage.memory.map { used in
                 line(
-                    used, of: Double(usage.memoryMB), nowText: used.now.map { MemoryText.used($0, of: usage.memoryMB) },
+                    used, of: Double(usage.memoryMB), sinceFirst: vm != nil, nowText: used.now.map { MemoryText.used($0, of: usage.memoryMB) },
                     highest: MemoryText.limit(Int(used.highest.rounded()))
                 )
             }
@@ -103,9 +106,10 @@ extension InfrastructurePage {
         host.usageWarnings.filter { $0.vm == vm }.map { UsageWarningRow(sentence: $0.sentence, since: $0.since.map { Self.ago($0, now: now) }) }
     }
 
-    private func line(_ used: ServiceUsage, of given: Double, nowText: String?, highest: String) -> RepoInfrastructure.ServiceRow.Usage {
+    /// A VM's line is as wide as its life when that began within the day: a CI job's VM lives minutes.
+    private func line(_ used: ServiceUsage, of given: Double, sinceFirst: Bool, nowText: String?, highest: String) -> RepoInfrastructure.ServiceRow.Usage {
         RepoInfrastructure.ServiceRow.Usage(
-            usage: used, top: given, lineEnd: now, nowText: nowText, highestText: highest,
+            usage: used, top: given, lineEnd: now, lineSinceFirst: sinceFirst, nowText: nowText, highestText: highest,
             peakHelp: "Highest \(highest)" + (used.highestAt.map { ", \(Self.ago($0, now: now))" } ?? "")
         )
     }
