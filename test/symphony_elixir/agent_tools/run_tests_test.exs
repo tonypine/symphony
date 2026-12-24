@@ -76,7 +76,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       :ok = put_ticket_record(@issue_id, @repo_key)
 
       for arguments <- all_arguments do
-        assert {true, %{"ran" => ran}} = call(arguments, session(%{ctx | workspace: workspace}, manifest: manifest)), script
+        opts = session(%{ctx | workspace: workspace}, manifest: manifest)
+        assert {true, %{"ran" => ran}} = call(arguments, opts), script
         assert ran == arguments["files"]
       end
     end

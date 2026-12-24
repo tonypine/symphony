@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, QaEvidence, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, Prepare, QaEvidence, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
@@ -1159,7 +1159,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     prepare = fn spec, options ->
-      result = SymphonyElixir.Runner.Prepare.run(spec, options)
+      result = Prepare.run(spec, options)
       installed.(Keyword.fetch!(options, :workspace))
       result
     end
@@ -1182,7 +1182,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
         record_step(session, "handoff", %{outcome: "passed"})
     end
 
-    options = walk_options(context, script) ++ [prepare: prepare, playwright_browser: [adapters_root: adapters, probe: fn _path, _ms -> :ok end]]
+    browser = [adapters_root: adapters, probe: fn _path, _ms -> :ok end]
+    options = walk_options(context, script) ++ [prepare: prepare, playwright_browser: browser]
     task = Task.async(fn -> Walk.run(spec, options) end)
     Agent.update(context.walker, fn _old -> task.pid end)
     assert Task.await(task, 20_000) == {:done, :handed_off}

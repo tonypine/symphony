@@ -1753,7 +1753,9 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       _mac = ticket_branch!(root, clone, "auto/SY-2", fn seed -> File.mkdir_p!(Path.join(seed, "macos")) && File.write!(Path.join(seed, "macos/App.swift"), "app\n") end)
       mac = host!("macos", 2, 0)
       assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :rework, run_id: "run-2", prompt: "Fix it.\n") == {:ok, "run-2"}
-      assert %{host_id: ^mac, adapters: [], browser_adapter: %{name: "web-playwright", tree: ^tree}, prompt: "Fix it.\n"} = RunStore.get_run_spec("run-2")
+      mac_spec = RunStore.get_run_spec("run-2")
+      assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n"} = mac_spec
+      assert %{name: "web-playwright", tree: ^tree} = mac_spec.browser_adapter
     end
 
     @tag manifest: "formbricks"

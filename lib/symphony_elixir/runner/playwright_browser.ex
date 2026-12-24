@@ -44,7 +44,13 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   @runners ~w(npm pnpm yarn)
 
   @typedoc "A workspace package: its folder relative to the workspace (`.` at the root) and its `package.json`."
-  @type package :: %{dir: String.t(), name: String.t() | nil, scripts: map(), playwright?: boolean(), declared: [String.t()]}
+  @type package :: %{
+          dir: String.t(),
+          name: String.t() | nil,
+          scripts: map(),
+          playwright?: boolean(),
+          declared: [String.t()]
+        }
 
   @typedoc "A package's Playwright, against the adapter's version."
   @type verdict :: :matching | {:differing, String.t()}
@@ -76,7 +82,16 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     packages = packages(workspace)
     verdicts = verdicts(packages, workspace, adapter_version)
     available = if verdicts == %{}, do: :ok, else: available(browsers_path, adapter_version, Keyword.get(opts, :probe, &probe/2))
-    check = %{browsers_path: browsers_path, available: available, adapter_version: adapter_version, packages: packages, verdicts: verdicts, left_to_ci: []}
+
+    check = %{
+      browsers_path: browsers_path,
+      available: available,
+      adapter_version: adapter_version,
+      packages: packages,
+      verdicts: verdicts,
+      left_to_ci: []
+    }
+
     %{check | left_to_ci: left(check, manifest, workspace)}
   end
 
@@ -222,11 +237,12 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     end
   end
 
+  # The port is closed first, while its shell still runs (none of its messages ended it), then the shell killed.
   defp kill(port) do
-    with {:os_pid, pid} <- Port.info(port, :os_pid), do: System.cmd("kill", ["-9", Integer.to_string(pid)], stderr_to_stdout: true)
-    Port.close(port)
-  catch
-    :error, :badarg -> :ok
+    with {:os_pid, pid} <- Port.info(port, :os_pid) do
+      Port.close(port)
+      System.cmd("kill", ["-9", Integer.to_string(pid)], stderr_to_stdout: true)
+    end
   end
 
   # The workspace's packages: the root `package.json` and every one outside `node_modules`.
@@ -295,8 +311,12 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
 
   defp core_of(name, dir) do
     with package when is_binary(package) <- resolve(dir, name) do
-      resolve(package, "playwright-core") || with(playwright when is_binary(playwright) <- resolve(package, "playwright"), do: resolve(playwright, "playwright-core"))
+      resolve(package, "playwright-core") || core_through_playwright(package)
     end
+  end
+
+  defp core_through_playwright(package) do
+    with playwright when is_binary(playwright) <- resolve(package, "playwright"), do: resolve(playwright, "playwright-core")
   end
 
   defp version_at(nil), do: nil

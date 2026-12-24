@@ -82,7 +82,8 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, QaProducts, TicketContext}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
-  alias SymphonyElixir.Runner.{KnownFacts, PlaywrightBrowser, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
+  alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
+  alias SymphonyElixir.Runner.PlaywrightBrowser
   alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers, TicketFiles}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
