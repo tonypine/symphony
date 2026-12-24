@@ -132,14 +132,19 @@ function named(scope, ariaRole, name) {
   return scope.getByRole(ariaRole, { name, exact: true }).or(hidden.filter({ visible: false }).or(hidden.and(scope.locator(HIDDEN_FOR_ARIA))));
 }
 
-// The locator of every element under `scope` matching the fields, or null when the role is one no
-// ARIA role stands for, which nothing matches. testIdAttribute is the target's.
+// The locator of every element under `scope` matching the fields. No ARIA role stands for the window, which
+// is the root element: its name is the page's title, for the caller to compare. testIdAttribute is the target's.
 export function locatorOf(scope, { role, name, test_id: testId, text }, { testIdAttribute = null } = {}) {
   const parts = [];
-  if (role !== undefined || name !== undefined) {
+  if (role === "window") {
+    parts.push(scope.locator(":root"));
+  } else if (role !== undefined || name !== undefined) {
     const ariaRoles = role === undefined ? Object.values(ARIA_ROLES).flat() : ARIA_ROLES[role];
-    if (!ariaRoles) return null;
-    const byRole = ariaRoles.map((ariaRole) => (name === undefined ? scope.getByRole(ariaRole, { includeHidden: true }) : named(scope, ariaRole, name)));
+    const byRole = ariaRoles.map((ariaRole) => {
+      const found = name === undefined ? scope.getByRole(ariaRole, { includeHidden: true }) : named(scope, ariaRole, name);
+      // Playwright gives the root element the document role; look gives it the window's.
+      return ariaRole === "document" ? found.and(scope.locator(":not(:root)")) : found;
+    });
     for (const ariaRole of ariaRoles.filter((each) => name !== undefined && NAMED_BY_CONTENT.has(each))) {
       byRole.push(scope.getByRole(ariaRole, { includeHidden: true }).filter({ hasText: wholeText(name) }));
     }

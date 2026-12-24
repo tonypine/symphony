@@ -25,8 +25,9 @@ import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
 import { withDensity } from "./picture_density.mjs";
-import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
+import { inPageScrollToEdge } from "./scroll_edge.mjs";
 
 // The colour scheme Playwright gives a context that names none.
 const UNSET_COLOUR_SCHEME = "light";
@@ -45,6 +46,11 @@ const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 // How long a wheel's scroll has to stop.
 const SCROLL_STOP_MS = 2_000;
+// How long a scroll area stays at its edge before the edge is its last: a page of rows it loads there
+// comes later. A turn in the page ends after EDGE_TURN_MS, for a call Symphony gave up on to stop.
+const EDGE_REST_MS = 1_000;
+const EDGE_TURN_MS = 3_000;
+const EDGE_POLL_MS = 50;
 // How long after an action the tab it opened (a link's) has to show among the browser's.
 const TAB_OPENS_WITHIN_MS = 500;
 // How long the page has to show what a click, a typing or a key did.
@@ -88,7 +94,7 @@ function cutTo(viewport, region) {
   return { x, y, width, height };
 }
 
-export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, fetchPage = fetch, log = () => {} }) {
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, fetchPage = fetch, log = () => {} }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
   let stops = 0;
@@ -336,7 +342,6 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
   // in one call, and how many it found.
   async function describeElements(query, limit = FIND_LIMIT) {
-    if (!query) return { elements: [], matched: 0 };
     const { elements, matched } = await answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
     return { elements: elements.map(toWire), matched };
   }
@@ -351,7 +356,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   async function center(targetParams) {
     if (targetParams.point) return targetParams.point;
-    const box = await (await element(targetParams.handle)).boundingBox();
+    const node = await element(targetParams.handle);
+    // The window's middle, not that of a page longer than it, which may be out of sight.
+    if (await answered(node.evaluate((each) => each === document.documentElement))) return { x: viewport.width / 2, y: viewport.height / 2 };
+    const box = await node.boundingBox();
     if (!box) throw new AdapterError("not_found", `${targetParams.handle} is not shown`);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   }
@@ -454,6 +462,20 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const now = await scrollOffsetAt(point);
       if ((now.x === last.x && now.y === last.y) || Date.now() >= until) return now;
       last = now;
+    }
+  }
+
+  // The scroll area at the target, at its edge for good, or as near as it got before the call's budget
+  // passed or Symphony gave up on it.
+  async function scrollToEdge(scrollTarget, edge, signal) {
+    const until = Date.now() + callBudgetMs;
+    const turn = { point: scrollTarget.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
+    let rounds = 0;
+    for (;;) {
+      const node = scrollTarget.handle ? await element(scrollTarget.handle) : null;
+      const reached = await answered(node ? node.evaluate(inPageScrollToEdge, turn) : running().evaluate(`(${inPageScrollToEdge})(null, ${JSON.stringify(turn)})`));
+      rounds += reached.rounds;
+      if (reached.rested || signal?.aborted || Date.now() >= until) return { at_edge: reached.rested, rounds, scroll_area: reached.scroll_area, visible: reached.visible };
     }
   }
 
@@ -634,7 +656,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async find({ role, name, test_id: testId, text, within }) {
       const wanted = { role, name, test_id: testId, text };
-      const { elements, matched } = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
+      const found = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
+      // The window's name is the page's title, which no query reads.
+      const { elements, matched } = role === "window" && name !== undefined && found.elements[0]?.name !== name ? { elements: [], matched: 0 } : found;
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
       return findResult(elements, matched);
     },
@@ -673,12 +697,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:
-    // the browser scrolls after the wheel event, and may animate it.
-    async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
+    // the browser scrolls after the wheel event, and may animate it. Or the area at the target to its
+    // edge (`to`).
+    async scroll({ target: scrollTarget, x = 0, y = 0, to, reveal }, { signal } = {}) {
       if (reveal) {
         await (await element(reveal)).scrollIntoViewIfNeeded();
         return {};
       }
+      if (to) return scrollToEdge(scrollTarget, to, signal);
       const point = await center(scrollTarget);
       const before = await scrollOffsetAt(point);
       await page.mouse.move(point.x, point.y);

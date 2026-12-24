@@ -150,3 +150,14 @@ test("a separator, a progress bar, a meter and a figure are other, an output tex
   const implicit = new Set(["separator", "progress", "meter", "figure", "output"]);
   assert.deepEqual(groups.elements.filter((each) => implicit.has(each.test_id)), [], "an element with an implicit role is no test-id group");
 });
+
+test("the window is found by its role and by the page's title, as look names it", async (t) => {
+  const driver = await startedOn(t, PAGE);
+  const { children: _children, ...window_ } = (await driver.look({ target: "window" })).tree;
+  assert.deepEqual((await driver.find({ role: "window" })).elements, [window_]);
+  assert.deepEqual((await driver.find({ role: "window", name: "Roles" })).elements, [window_]);
+  assert.deepEqual((await driver.read({ handle: window_.handle })).element, window_);
+  for (const other of [{ name: "Other" }, { test_id: "main" }, { within: window_.handle }]) {
+    await assert.rejects(driver.find({ role: "window", ...other }), (error) => error.code === "not_found");
+  }
+});

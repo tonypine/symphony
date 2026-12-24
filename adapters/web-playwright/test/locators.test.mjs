@@ -29,7 +29,7 @@ test("a role and a name become getByRole for each ARIA role, hidden elements inc
   assert.equal(locatorOf(scope, { role: "link", name: "Home" }).written, HOME, "a shown element named without includeHidden, a hidden one with it");
   const textbox = locatorOf(scope, { role: "textbox" }).written;
   for (const role of ["textbox", "searchbox", "spinbutton"]) assert.ok(textbox.includes(`page.role(${role}, hidden)`), role);
-  assert.equal(locatorOf(scope, { role: "window" }), null);
+  assert.equal(locatorOf(scope, { role: "window" }).written, "page.locator(:root)");
 });
 
 test("a role look gives elements no ARIA role stands for is also their XPath, named by label or title", () => {

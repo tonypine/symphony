@@ -81,6 +81,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
   // The element's role in the protocol's list; null for an element left out of the tree.
   function roleOf(node) {
     const tag = node.tagName.toLowerCase();
+    if (tag === "html") return "window";
     if (["script", "style", "template", "noscript", "head", "meta", "link"].includes(tag)) return null;
     const explicit = (node.getAttribute("role") ?? "").trim().split(/\s+/)[0];
     if (explicit && !transparentRoles.has(explicit)) return explicitRoles[explicit] ?? "other";
@@ -163,7 +164,14 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return states;
   }
 
+  // The page as its visitor sees it: the root element stands for it, and gives it its handle.
+  function describeWindow() {
+    const frame = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+    return { role: "window", name: document.title || null, test_id: null, text: null, value: null, states: ["enabled", "visible"], frame, id: idOf(document.documentElement) };
+  }
+
   function describe(node, role = roleOf(node) ?? "group") {
+    if (role === "window") return describeWindow();
     const rect = node.getBoundingClientRect();
     const testId = attribute ? node.getAttribute(attribute) : null;
     return {
@@ -191,7 +199,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
 
   function tree(node, role, levels) {
     const described = describe(node, role);
-    if (levels === null || levels > 1) described.children = childrenOf(node, levels === null ? null : levels - 1);
+    if (levels === null || levels > 1) described.children = childrenOf(role === "window" ? document.body : node, levels === null ? null : levels - 1);
     return described;
   }
 
@@ -206,13 +214,8 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     case "describe_all":
       return { elements: (limit === null ? element : element.slice(0, limit)).map((node) => describe(node)), matched: element.length };
     case "tree": {
-      const root = within === null ? null : resolve(within);
-      if (within !== null && root === null) return null;
-      if (root) return tree(root, roleOf(root) ?? "group", depth);
-      const window_ = { role: "window", name: document.title || null, test_id: null, text: null, value: null, states: ["enabled", "visible"], id: idOf(document.documentElement) };
-      window_.frame = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
-      if (depth === null || depth > 1) window_.children = childrenOf(document.body, depth === null ? null : depth - 1);
-      return window_;
+      const root = within === null ? document.documentElement : resolve(within);
+      return root && tree(root, roleOf(root) ?? "group", depth);
     }
     default:
       throw new Error(`unknown page model mode ${mode}`);
