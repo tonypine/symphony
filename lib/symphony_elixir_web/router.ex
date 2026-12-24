@@ -109,6 +109,7 @@ defmodule SymphonyElixirWeb.Router do
     get("/path_unlocks", RunApiController, :path_unlocks, log: false)
     put("/saved_work/:piece", RunApiController, :put_saved_work, log: false)
     get("/saved_work/:piece", RunApiController, :get_saved_work, log: false)
+    get("/ticket_files/:sha256", RunApiController, :ticket_file, log: false)
     get("/git/*path", RunGitController, :serve, log: false)
     post("/git/*path", RunGitController, :serve, log: false)
   end
@@ -144,6 +145,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/priority", ControlApiController, :priority)
     post("/queue/move", ControlApiController, :queue_move)
     post("/tickets", ControlApiController, :create_ticket)
+    put("/files/:sha256", TicketFilesController, :put, log: false)
     post("/slots", ControlApiController, :slots)
     post("/label", ControlApiController, :label)
     post("/decision", ControlApiController, :decision)

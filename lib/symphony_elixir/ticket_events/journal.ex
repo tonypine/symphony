@@ -51,6 +51,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "ticket.filed" => "ticket",
     "ticket.filed_from" => "ticket",
     "design.stored" => "ticket",
+    "files.attached" => "ticket",
     "situation.changed" => "situation",
     "run.started" => "run",
     "run.started_by_person" => "run",

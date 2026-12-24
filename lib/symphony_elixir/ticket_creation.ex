@@ -13,7 +13,8 @@ defmodule SymphonyElixir.TicketCreation do
   of tickets named the same way, each stored as a `done` dependency, as `/control/dependency`
   stores one by default) and one place in the queue: `position` (`top` or `end`), `after` or
   `before` (a ticket of the same scope: the top level, or the parent's sub-tickets), as
-  `/control/queue/move` takes it. With no place the ticket joins the end of its scope, where a new
+  `/control/queue/move` takes it, and `attachments` (files sent before, `SymphonyElixir.TicketFiles.check/1`),
+  kept on the ticket before it can be dispatched. With no place the ticket joins the end of its scope, where a new
   ticket joins.
 
   Everything is checked before anything is written. A request missing a required field, naming an
@@ -69,6 +70,7 @@ defmodule SymphonyElixir.TicketCreation do
     RepoTeams,
     RunStore,
     TicketEvents,
+    TicketFiles,
     TicketIssuer,
     TicketPlan,
     TicketRecord,
@@ -91,7 +93,8 @@ defmodule SymphonyElixir.TicketCreation do
     team: nil,
     project: nil,
     ask_opts: [source: "control"],
-    filed_from: nil
+    filed_from: nil,
+    attachments: []
   }
 
   @type error :: {:invalid, String.t()} | {:conflict, String.t()} | {:store, String.t()}
@@ -126,7 +129,9 @@ defmodule SymphonyElixir.TicketCreation do
   stored on the record so it and its Linear copy agree), `ask_opts` (how the ask is recorded,
   `SymphonyElixir.TicketPlan.record_ask/4`'s options, `[source: "control"]` by default; nil records
   none) and `filed_from` (`{payload, opts}`: the new ticket's `ticket.filed_from`, recorded on it
-  before its Linear issue is created, so the copy can link a follow-up to the ticket it came from).
+  before its Linear issue is created, so the copy can link a follow-up to the ticket it came from)
+  and `attachments` (`SymphonyElixir.TicketFiles.check/1`'s, written with the record;
+  one that could not be kept is said in a note on the ticket).
   Every ticket filed starts in `Todo`, whatever ticket files it: none starts in `Backlog`, and a
   ticket that waits on others is held by its stored dependencies (the `:depends_on` gate).
   `{:ok, record}` (the new ticket's normalized record) or `{:error, reason}` with nothing written.
@@ -136,8 +141,13 @@ defmodule SymphonyElixir.TicketCreation do
     request = @filing_defaults |> Map.merge(fields) |> targeted(opts)
 
     with {:ok, prefix} <- prefix(repo, opts),
-         {:ok, record} <- write(request, prefix, opts) do
+         ticket_id = TicketIssuer.new_ticket_id(),
+         # The bytes first, however long they take: the ticket can be dispatched once its record is written.
+         {file_events, unkept} = TicketFiles.keep(repo, ticket_id, request.attachments),
+         {:ok, record} <- write(request, {ticket_id, prefix}, file_events, opts) do
       issue_id = record.issue_id
+      Enum.each(file_events, &TicketEvents.notify/1)
+      Enum.each(unkept, &note_unkept(repo, issue_id, &1))
       recorded_ask(request, issue_id, opts)
       recorded_filed_from(request, issue_id)
       :ok = TicketSignals.announce_parent(issue_id)
@@ -174,7 +184,8 @@ defmodule SymphonyElixir.TicketCreation do
       parent: parent_link(request.parent),
       depends_on: Enum.map(request.depends_on, &{&1.issue_id, :done}),
       dependency_names: Map.new(request.depends_on, &{&1.issue_id, label(&1)}),
-      place: request.place
+      place: request.place,
+      attachments: request.attachments
     }
   end
 
@@ -191,7 +202,8 @@ defmodule SymphonyElixir.TicketCreation do
          {:ok, priority} <- priority(params["priority"]),
          {:ok, parent} <- parent(params["parent"], records),
          {:ok, depends_on} <- depends_on(params["depends_on"], records),
-         {:ok, place} <- place(params, records, parent) do
+         {:ok, place} <- place(params, records, parent),
+         {:ok, attachments} <- attachments(params["attachments"]) do
       {:ok,
        %{
          repo: repo,
@@ -200,10 +212,13 @@ defmodule SymphonyElixir.TicketCreation do
          priority: priority,
          parent: parent,
          depends_on: depends_on,
-         place: place
+         place: place,
+         attachments: attachments
        }}
     end
   end
+
+  defp attachments(params), do: with({:error, message} <- TicketFiles.check(params), do: invalid(message))
 
   defp required(params, name) do
     case text(params[name]) do
@@ -317,7 +332,7 @@ defmodule SymphonyElixir.TicketCreation do
 
   # -- The record ---------------------------------------------------------------------------------
 
-  defp write(request, prefix, opts) do
+  defp write(request, identity, events, opts) do
     now = DateTime.utc_now()
     linear_id = Keyword.get_lazy(opts, :linear_id, &LinearCopy.new_issue_id/0)
     assignee = if Map.has_key?(request, :assignee), do: request.assignee, else: worker(request.repo)
@@ -344,9 +359,9 @@ defmodule SymphonyElixir.TicketCreation do
       |> TicketState.mark_projection(:linear_issue, nil, now)
     end
 
-    store_opts = [dependencies: request.depends_on, after_parent: request.after_parent, place: request.place]
+    store_opts = [dependencies: request.depends_on, after_parent: request.after_parent, place: request.place, events: events]
 
-    case Keyword.get(opts, :store, RunStore).create_ticket(request.repo, {TicketIssuer.new_ticket_id(), prefix}, build, store_opts) do
+    case Keyword.get(opts, :store, RunStore).create_ticket(request.repo, identity, build, store_opts) do
       {:ok, record} -> {:ok, TicketState.normalize(record)}
       {:error, reason} -> refused(reason, request)
     end
@@ -388,6 +403,13 @@ defmodule SymphonyElixir.TicketCreation do
       {:ok, _event} -> :ok
       {:error, reason} -> Logger.warning("Ticket created without its ask recorded issue_id=#{issue_id}: #{inspect(reason)}")
     end
+  end
+
+  # What was sent is checked before, so only the store can refuse an attachment: the ticket says which.
+  defp note_unkept(repo, issue_id, {name, reason}) do
+    Logger.warning("Ticket created without its attachment #{inspect(name)} issue_id=#{issue_id}: #{inspect(reason)}")
+    text = ErrorSentence.describe_failure("Symphony could not keep the attachment #{name}, so runs do not have it.", reason)
+    _noted = TicketEvents.record(repo, issue_id, "note", %{text: String.slice(text, 0, 4_000), status: true})
   end
 
   # Where the ticket came from is on it before its Linear issue is created, which reads it to link a

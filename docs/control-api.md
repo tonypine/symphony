@@ -496,6 +496,7 @@ afterwards.
 | `parent` | Optional. The ticket it is a sub-ticket of, by its identifier, its id or an external key. |
 | `depends_on` | Optional. A list of tickets, named the same way, it cannot start before: each is stored as a `done` dependency, as `/control/dependency` stores one. A ticket the new one is under (its `parent`, or any above it) is refused: it waits for its sub-tickets to end. |
 | `position`, `after`, `before` | Optional, one of them. Its place in the queue, as `/control/queue/move` takes it: `top` or `end`, or after or before a ticket of the same scope (the top level, or the parent's sub-tickets). With none it joins the end of its scope. |
+| `attachments` | Optional. Files for its runs, sent before: see "Attaching files" below. |
 
 ```json
 { "action": "create_ticket", "issue_id": "01M8SY13…", "issue_identifier": "SY-13", "repo_key": "symphony", "linear_behind": true }
@@ -530,10 +531,55 @@ the record at once, with the parent, the dependencies and the queue place it cho
 the filing chose (held on the record) with the labels it set, and a follow-up's issue is linked as
 related to the ticket it came from once both issues exist. No other code creates a Linear issue.
 
+## Attaching files
+
+A prototype, a screenshot or a document goes to a ticket with its creation or with a message, and every run
+of the ticket reads it, so none is committed to a repository only for a run to see it
+(`SymphonyElixir.TicketFiles`). First each file's bytes, one request a file, under their SHA-256:
+
+    PUT /api/v1/control/files/<sha256>   (Content-Type: application/octet-stream)  the file's bytes
+
+It answers `200` with `sha256` and `bytes`, and keeps the file a day. A body whose SHA-256 is not the
+address's is `422` `sha256_differs`, an address that is no SHA-256 (64 lowercase hex characters) `422`
+`invalid_sha256`, a file over `ledger.artifact_max_bytes` (50 MB by default) `413` `too_large`. A file a
+ticket already holds need not be sent again.
+
+Then `attachments` of `POST /api/v1/control/tickets` or `POST /api/v1/control/message` names them:
+
+```json
+{ "attachments": [{ "name": "prototype", "about": "The approved design of the home page.",
+                    "files": [{ "path": "index.html", "sha256": "9f86…" }, { "path": "photos/hero.jpg", "sha256": "60303…" }] }] }
+```
+
+| Field | What it holds |
+| --- | --- |
+| `name` | Required. The attachment's name, a plain file or folder name of at most 80 characters: its folder in the sandbox. |
+| `about` | Optional. What it is for, at most 500 characters: the run's agent and the Conductor read it. |
+| `files` | Required. Each file's `path` inside the attachment, a plain relative one, and its `sha256`. At most 500 files and 200 MB. |
+
+A request takes at most 20 attachments and is checked whole before anything is written: on a new ticket a
+problem is `422` `invalid_request`, on a message `422` `invalid_attachments`, its `message` naming it. Each
+attachment is a `files.attached` event of the ticket, and a message sent with some names them (`files`). A
+message whose files could not be stored is not sent (`502` `store_error`); a new ticket is created without them,
+and a note on it says which.
+
+An attachment sent again under the same name (whatever its case) takes the older one's place whole for the
+next run: a file the newer one leaves out is gone from it. The older one stays on the ticket's history. A run
+that is working keeps the files it started with.
+
+A run on a host finds them in a read-only folder beside its clone, `ticket-files-<issue id>`, each attachment
+a folder of its name, and its prompt lists them; a file that cannot be put there fails the run's setup (the
+step "Fetch the attached files"). A sub-ticket's runs have those of every ticket it is a part of too, its own
+in place of one of the same name. Code Review and a landing run, which work on the Mac, have copies in their run's temp folder. QA judges screens by them.
+The design files Symphony copied from the ticket's Linear issue are among them.
+
+`GET /api/v1/<issue_identifier>` lists the ticket's own under `files`: each `name`, `about` and its `files`
+(`path`, `bytes` and the `artifact` that `GET /api/v1/artifacts/:id` reads).
+
 ## Messages
 
 Writing to a ticket works like a prompt sent to it (`SymphonyElixir.Messages`).
-`POST /api/v1/control/message` takes `repo_key`, `issue_identifier` and `text` (at most 100,000 characters, as long as an ask),
+`POST /api/v1/control/message` takes `repo_key`, `issue_identifier` and `text` (at most 100,000 characters, as long as an ask), and optionally `attachments` ("Attaching files", above),
 and needs the control token; `POST /api/v1/control/note` is an alias of it, kept for older callers. It records a `message.sent` event on the ticket's ledger: the text, who wrote
 it (the person, the Director, whom the token names today) and when, and answers `200` with the event as the
 events feed shows it. Each message is its own event; none replaces or hides an earlier one. Blank or
@@ -1287,7 +1333,7 @@ its events, plus the workspace's git diff stat when the workspace exists. Like t
 case or by id: a ticket with none is `404` `ticket_not_found`. `junction` is optional; one that is not
 `grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `after_run_failed`, `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message`, `during_run` or `before_park` is `400` `invalid_query`.
 
-At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. It also reads `repositories` and `live` (every repository Symphony manages, and what runs now), which this read leaves out. The document also holds `messages` (each message the person sent on the ticket: `event_id`, `at`, `text`); in a sub-ticket's `parent`, `segments` (the parts of the parent's traced path this sub-ticket owns, with their neighbours); and, once a draft of the plan exists, `last_draft`, `last_trace` (its `segments` and `gaps`), `open_gaps` (the major gaps still open) and `publish_refused` (why Symphony could not publish the draft). On the fix ticket of a workflow that failed on `main`, it holds `main_runs`: what the workflow did there since, oldest first (`at`, `text`). The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
+At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), `files` (what a person attached to the ticket and to the ones it is a part of: `name`, `about`, `from`, `file_count`, `bytes` and the first 30 `paths`; the tree's and the conversation's documents hold it too), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. It also reads `repositories` and `live` (every repository Symphony manages, and what runs now), which this read leaves out. The document also holds `messages` (each message the person sent on the ticket: `event_id`, `at`, `text`); in a sub-ticket's `parent`, `segments` (the parts of the parent's traced path this sub-ticket owns, with their neighbours); and, once a draft of the plan exists, `last_draft`, `last_trace` (its `segments` and `gaps`), `open_gaps` (the major gaps still open) and `publish_refused` (why Symphony could not publish the draft). On the fix ticket of a workflow that failed on `main`, it holds `main_runs`: what the workflow did there since, oldest first (`at`, `text`). The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
 
 At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is the tree's: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `phase` and `pull_request`: `merged`, `unmerged` or `none`), `asks`, `plan` (as a parent's at `grooming`), `checks` (each `id`, `kind`, `statement`, `type` and `state`: `open`, `proved` or `waived`), `sub_tickets` (each `identifier` and `state`, and for one Symphony tracks its `title`, `phase`, `pull_request`, `plan` (its plan's summary), `checks`, tagged `notes` and `asks`), `rounds` (`made`, `limit`, `left`), the person's `decisions`, `notes` and `answers`, `conductor` and `budget`.
 

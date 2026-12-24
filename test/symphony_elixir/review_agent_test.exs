@@ -957,6 +957,30 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
   end
 
+  test "the reviewer is told of the files attached to the ticket, copied into its run's temp folder" do
+    test_root = unique_tmp("symphony-elixir-review-agent-files")
+    on_exit(fn -> File.rm_rf(test_root) end)
+    repo = git_repo_with_change!(test_root)
+    verdict = ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})
+    put_sequence_responses!([verdict, verdict])
+    write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
+
+    source = Path.join(System.tmp_dir!(), "review-file-#{System.unique_integer([:positive])}")
+    File.write!(source, "<html>")
+    ticket = %{issue() | id: "issue-review-files-#{System.unique_integer([:positive])}"}
+    {:ok, %{id: artifact}} = SymphonyElixir.Artifacts.ingest(source, %{repo_key: "default", issue_id: ticket.id, kind: "file"})
+    files = [%{path: "index.html", artifact: artifact, bytes: 6}]
+    {:ok, _event} = SymphonyElixir.TicketEvents.record("default", ticket.id, "files.attached", %{name: "prototype", files: files}, actor: {:person, "the Director"})
+
+    tmp_dir = Path.join(test_root, "run-tmp")
+    options = [review_agent_module: SequenceReviewer, agent_tmp_dir: tmp_dir]
+    assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(ticket, repo, Config.settings!(), options)
+    assert_receive {:review_agent_sequence_call, 1, prompt, _opts}
+    assert prompt =~ "They are in `#{tmp_dir}/ticket-files/`"
+    assert prompt =~ "- `prototype`\n  `prototype/index.html`"
+    assert File.read!(Path.join(tmp_dir, "ticket-files/prototype/index.html")) == "<html>"
+  end
+
   test "evaluate gives the reviewer its run's temp folder as its $TMPDIR" do
     test_root = unique_tmp("symphony-elixir-review-agent-tmp-dir")
 

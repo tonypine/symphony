@@ -13,6 +13,10 @@ defmodule SymphonyElixirWeb.RunApiController do
       POST /run-api/:run_id/waiver_answers {check_ids} -> {"refused", "unanswered"}, or 202 {"call_id"}
       PUT  /run-api/:run_id/saved_work/:piece  the piece's bytes, `x-sha256` -> {"kept": true}
       GET  /run-api/:run_id/saved_work/:piece  -> the bytes of the piece of the saved work the run's spec puts back
+      GET  /run-api/:run_id/ticket_files/:sha256  -> the bytes of a file attached to the run's ticket
+
+  Ticket files (`SymphonyElixir.TicketFiles`): `404` for a file the run's spec does not name
+  (`ticket_files`), or whose bytes Symphony no longer holds.
 
   Saved work (`SymphonyElixir.RemoteRuns.SavedWork`): a piece is `404` for a run with no ticket, or, read, one the spec does
   not put back; `422` for a name that is no piece, or a body whose SHA-256 is not `x-sha256`; `413` over 4 GB.
@@ -59,7 +63,7 @@ defmodule SymphonyElixirWeb.RunApiController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{ChecksHold, PathUnlock, RunStore, WaiverRequests}
+  alias SymphonyElixir.{Artifacts, ChecksHold, PathUnlock, RunStore, WaiverRequests}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
   alias SymphonyElixir.RemoteRuns.{SavedWork, ToolCalls, TransferLimits}
@@ -236,6 +240,18 @@ defmodule SymphonyElixirWeb.RunApiController do
       {:ok, path} -> conn |> put_resp_content_type("application/octet-stream") |> send_file(200, path)
       {:error, :unknown_piece} -> refuse(conn, 422, "unknown_piece", "#{piece} is no piece of saved work")
       {:error, _none} -> refuse(conn, 404, "not_found", "The run puts back no such piece")
+    end
+  end
+
+  @doc "Sends a file attached to the run's ticket, one the run's spec names."
+  @spec ticket_file(Conn.t(), map()) :: Conn.t()
+  def ticket_file(conn, %{"sha256" => sha256}) do
+    with {:ok, spec} <- RunSpec.stored(conn.assigns.run_id),
+         true <- Enum.any?(Map.get(spec, :ticket_files, []), fn %{files: files} -> Enum.any?(files, &(&1.sha256 == sha256)) end),
+         {:ok, path} <- Artifacts.path(sha256) do
+      conn |> put_resp_content_type("application/octet-stream") |> send_file(200, path)
+    else
+      _none -> refuse(conn, 404, "not_found", "The run's ticket has no such file")
     end
   end
 

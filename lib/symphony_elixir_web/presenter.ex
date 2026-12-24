@@ -60,6 +60,7 @@ defmodule SymphonyElixirWeb.Presenter do
   alias SymphonyElixir.PhaseSteps.Transcript
   alias SymphonyElixir.Repo.Status, as: RepoStatus
   alias SymphonyElixir.TicketEvents.{Event, RunEnds, Summary}
+  alias SymphonyElixir.TicketFiles
   alias SymphonyElixirWeb.{PullRequestPayload, WatchPayload}
 
   @empty_codex_totals %{
@@ -503,8 +504,8 @@ defmodule SymphonyElixirWeb.Presenter do
   # (`SymphonyElixirWeb.PullRequestPayload`), where it sits among the others
   # (`SymphonyElixir.Connected.Read`), its marks: since the person last looked and the note for
   # the next run (`SymphonyElixir.Marks`), its brief (`SymphonyElixir.TicketBrief`), its plan, checks
-  # and asks (`plan_payload/1`), the trace of its plan's draft (`trace_payload/2`)
-  # and the ticket itself (`ticket_payload/1`).
+  # and asks (`plan_payload/1`), the files attached to it (`SymphonyElixir.TicketFiles`), the trace of its plan's
+  # draft (`trace_payload/2`) and the ticket itself (`ticket_payload/1`).
   defp record_payload(payload, record, running?, snapshot) do
     repository_pause = if is_binary(payload.repo_key), do: repository_pause_reason(payload.repo_key), else: nil
     events = ticket_events(payload.issue_id)
@@ -520,6 +521,7 @@ defmodule SymphonyElixirWeb.Presenter do
     |> Map.merge(Marks.read(record, events))
     |> Map.put(:brief, TicketBrief.read(events))
     |> Map.merge(plan_payload(events))
+    |> Map.put(:files, files_payload(payload.issue_id))
     |> Map.put(:trace, trace_payload(events, record))
     |> Map.put(:pull_request, PullRequestPayload.read(record))
     |> complete_connected(record, snapshot)
@@ -552,6 +554,10 @@ defmodule SymphonyElixirWeb.Presenter do
       asks: events |> TicketPlan.ask() |> Enum.map(&stamped/1)
     }
   end
+
+  # What a person attached to the ticket itself: the newest of each name, each file with the artifact that
+  # `GET /api/v1/artifacts/:id` reads.
+  defp files_payload(issue_id), do: for(attachment <- TicketFiles.list(issue_id), do: Map.delete(attachment, :from))
 
   # The loop the ticket's first plan goes through (`SymphonyElixir.Conductor.PlanTrace.view/2`), its
   # draft in the shape of `plan`, with its `checks` in the shape of `checks`, all open; null before the

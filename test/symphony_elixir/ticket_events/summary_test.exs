@@ -292,6 +292,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"ticket.filed", %{identifier: "TP-1500", kind: "split_off", title: "Split the parser"}, [], %{title: "Split off TP-1500", detail: "Split the parser"}},
     {"ticket.filed_from", %{from: "MOT-93", by: "conductor"}, [], %{title: "Filed by the Conductor from MOT-93", detail: nil}},
     {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "MOT-93"}, ["a1"], %{title: "Kept 1 design file from Linear", detail: "screens.html"}},
+    {"files.attached", %{name: "prototype", about: "The design.", files: [%{path: "index.html", artifact: "a1", bytes: 3}]}, ["a1"], %{title: "Attached prototype", detail: "The design."}},
     {"ask.recorded", %{text: "Show the plan on the ticket page.", source: "linear"}, [], %{title: "Ask recorded", detail: "Show the plan on the ticket page."}},
     {"plan.drafted", %{version: 1, summary: "The ticket page shows the plan."}, [], %{title: "Plan drafted", detail: "The ticket page shows the plan."}},
     {"plan.traced", %{gaps: [%{severity: "major"}], earlier: [%{severity: "major", state: "open"}]}, [], %{title: "Plan traced", detail: "2 major gaps"}},
@@ -1112,7 +1113,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"item.recorded", %{item_id: "i1", run_kind: "qa", text: "Walk the empty list."}},
       {"item.answered", %{item_id: "i1", answer: "It shows the empty state.", evidence: "step 2"}},
       {"conductor.intervention", %{action: "replanned", reason: "The ask changed.", by: "TP-1", target: "TP-2"}},
-      {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "TP-1"}}
+      {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "TP-1"}},
+      {"files.attached", %{name: "prototype", about: "The design to build.", files: [%{path: "index.html", artifact: "a1", bytes: 3}]}}
     ]
 
     @log_words [~r/\bR\d+[a-z]?\b/, ~r/\b[a-z0-9]+_[a-z0-9_]+\b/, ~r/\b[0-9a-f]{40}\b/, ~r/claude-/]
@@ -1150,6 +1152,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       two = [%{title: "a.png", extension: ".png", artifact: "a1"}, %{title: "b.png", extension: ".png", artifact: "a2"}]
       assert render("design.stored", %{files: two}).title == "Kept 2 design files from Linear"
+    end
+
+    test "a file a person attached is named with what it is for, and a folder with its count" do
+      file = %{path: "index.html", artifact: "a1", bytes: 3}
+      assert render("files.attached", %{name: "index.html", files: [file]}) == %{title: "Attached index.html", detail: nil}
+      assert %{title: "Attached prototype", detail: detail} = render("files.attached", %{name: "prototype", about: "The design to build.", files: [file, file]})
+      assert detail =~ "2 files"
+      assert detail =~ "The design to build."
     end
 
     test "an old machine note reads in the same words, and a commit by its short hash" do

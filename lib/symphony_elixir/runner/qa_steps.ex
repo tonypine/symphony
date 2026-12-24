@@ -25,6 +25,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.TicketFiles
   alias SymphonyElixir.TicketPlan.Opening
 
   @step_id "qa"
@@ -39,6 +40,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   @spec walk(map()) :: Walk.result()
   def walk(context) do
     with {:ok, pass} <- SteppedQa.read_pass(get_in(context.spec, ["qa", "stepped"])),
+         pass = name_ticket_files(pass, context),
          {:ok, product} <- pass_product(context.manifest, passes(context.spec)) do
       driven = driven_product(context.manifest, product)
       pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> Map.put(:app, driven_app(driven)) |> QaTarget.read(driven)}
@@ -235,6 +237,10 @@ defmodule SymphonyElixir.Runner.QaSteps do
     |> Keyword.merge(base_pass(context))
     |> UiSessions.start()
   end
+
+  # Symphony wrote the pass's words before the folder of the ticket's files was known.
+  defp name_ticket_files(%{job: %{prompt_parts: parts}} = pass, context),
+    do: put_in(pass.job.prompt_parts, Map.new(parts, fn {name, text} -> {name, TicketFiles.fill_marker(text, context.ticket_files_folder)} end))
 
   defp close_base(context, base_sessions) do
     result = UiSessions.close(base_sessions, base_pass(context))

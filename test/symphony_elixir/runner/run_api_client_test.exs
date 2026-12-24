@@ -65,7 +65,7 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     for _ <- 1..n, do: ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: context.buffer)
   end
 
-  test "a piece of saved work goes up with its SHA-256 and comes down into a file; a refusal says its status", context do
+  test "a piece of saved work goes up with its SHA-256 and comes down into a file, as an attached file does; a refusal says its status", context do
     test = self()
     file = Path.join(context.directory, "piece")
     File.mkdir_p!(context.directory)
@@ -78,6 +78,7 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
       case {conn.method, conn.request_path} do
         {"PUT", "/run-api/run-1/saved_work/commits.bundle"} -> Req.Test.json(conn, %{kept: true})
         {"GET", "/run-api/run-1/saved_work/commits.bundle"} -> Plug.Conn.send_resp(conn, 200, "bundle bytes")
+        {"GET", "/run-api/run-1/ticket_files/abc123"} -> Plug.Conn.send_resp(conn, 200, "<html>")
         {"GET", "/run-api/run-1/saved_work/refused"} -> Plug.Conn.send_resp(conn, 404, "{}")
         {_method, _path} -> Req.Test.transport_error(conn, :econnrefused)
       end
@@ -94,6 +95,8 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     into = Path.join(context.directory, "fetched")
     assert RunApiClient.get_saved_work("commits.bundle", into, context.client) == :ok
     assert File.read!(into) == "bundle bytes"
+    assert RunApiClient.get_ticket_file("abc123", into, context.client) == :ok
+    assert File.read!(into) == "<html>"
     assert RunApiClient.get_saved_work("refused", into, context.client) == {:error, {:status, 404}}
     assert {:error, %Req.TransportError{}} = RunApiClient.get_saved_work("other", into, context.client)
   end

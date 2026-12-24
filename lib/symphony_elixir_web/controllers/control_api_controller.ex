@@ -205,6 +205,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
   alias SymphonyElixir.{ConductorGate, Marks, Messages, Orchestrator, TicketMoves, TicketSignals, UpdateWindow}
   alias SymphonyElixir.TicketCreation
   alias SymphonyElixir.TicketEvents.Types
+  alias SymphonyElixir.TicketFiles
   alias SymphonyElixirWeb.{Endpoint, Presenter, TicketEventsController}
 
   # The control API authenticates one shared token, so a person's action is the Director's.
@@ -424,16 +425,32 @@ defmodule SymphonyElixirWeb.ControlApiController do
   def note(conn, params) do
     with {:ok, repo_key, identifier} <- note_ticket(params),
          {:ok, text} <- note_text(params["text"]),
+         {:ok, attachments} <- note_attachments(params["attachments"]),
          {:ok, record} <- TicketEventsController.ticket(repo_key, identifier),
+         # The files first: the turn the message starts reads them.
+         :ok <- TicketFiles.attach(record.repo_key, record.issue_id, attachments),
          # A store error raises, as a read of the feed does: the answer is never a 200 for a note not written.
-         {:ok, event} <- Messages.send_message(record.repo_key, record.issue_id, text) do
+         message_files = [files: attachment_names(attachments)],
+         {:ok, event} <- Messages.send_message(record.repo_key, record.issue_id, text, message_files) do
       record_note(conn, record, event)
       ConductorMessage.start(record, event, Map.get(conn.assigns, :conductor_message, []))
       json(conn, %{event: hd(Presenter.ticket_events_json(record.repo_key, record.issue_id, [event]))})
     else
-      {:error, :missing_ticket} -> error_response(conn, 422, "invalid_request", "repo_key and issue_identifier are required")
-      {:error, {:invalid_note, message}} -> error_response(conn, 400, "invalid_note", message)
-      {:error, :not_found} -> error_response(conn, 404, "ticket_not_found", TicketMoves.no_ticket_reason(params["issue_identifier"], params["repo_key"]))
+      {:error, :missing_ticket} ->
+        error_response(conn, 422, "invalid_request", "repo_key and issue_identifier are required")
+
+      {:error, {:invalid_note, message}} ->
+        error_response(conn, 400, "invalid_note", message)
+
+      {:error, {:invalid_attachments, message}} ->
+        error_response(conn, 422, "invalid_attachments", message)
+
+      {:error, {name, reason}} when is_binary(name) ->
+        failure = "Symphony could not keep #{name}, and sent no message."
+        error_response(conn, 502, "store_error", ErrorSentence.describe_failure(failure, reason))
+
+      {:error, :not_found} ->
+        error_response(conn, 404, "ticket_not_found", TicketMoves.no_ticket_reason(params["issue_identifier"], params["repo_key"]))
     end
   end
 
@@ -704,6 +721,11 @@ defmodule SymphonyElixirWeb.ControlApiController do
       _missing -> {:error, :missing_ticket}
     end
   end
+
+  defp note_attachments(params), do: with({:error, message} <- TicketFiles.check(params), do: {:error, {:invalid_attachments, message}})
+
+  defp attachment_names([]), do: nil
+  defp attachment_names(attachments), do: Enum.map(attachments, & &1.name)
 
   # The bound is the `message.sent` type's, so the answer refuses what the event's schema would.
   defp note_text(text) do

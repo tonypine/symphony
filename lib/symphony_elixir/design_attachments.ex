@@ -7,8 +7,8 @@ defmodule SymphonyElixir.DesignAttachments do
   (`SymphonyElixir.Conductor.Grooming.record_ask/5`) and a sub-ticket the Conductor creates. It reads
   the ticket's attachments once, downloads each design file, keeps its bytes in the artifact store
   (`SymphonyElixir.Artifacts`) and records one `design.stored` event that names them, with the
-  artifacts on the event. `list/1` reads them back from that event: QA's design step
-  (`SymphonyElixir.QaAgent.Design`) takes the files from there.
+  artifacts on the event. `list/1` reads them back from that event: every run of the
+  ticket is given them among its attached files (`SymphonyElixir.TicketFiles`).
 
   Only files on `uploads.linear.app` are downloaded, and the Linear key is sent to that host alone.
   When a ticket has several attachments with the same title (a revised `screens.html` attached
