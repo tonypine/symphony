@@ -50,6 +50,21 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("agent") |> Map.fetch!("base_url") == "http://127.0.0.1:8099"
   end
 
+  # The contract the Go host agent decodes (`test/support/fixtures/host_agent/run_spec_browser_adapter.json`,
+  # host_agent/internal/sandbox's spec tests): the browser adapter's fields, as an encoded spec carries them.
+  test "a coding run's browser adapter is encoded as the host agent decodes it, and a spec without one carries null", %{manifest: manifest} do
+    contract = "../../support/fixtures/host_agent/run_spec_browser_adapter.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
+    encoded = @ticket |> RunSpec.build(:implementation, manifest, options(browser_adapter: "web-playwright")) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+
+    assert %{"name" => "web-playwright", "tree" => tree, "artifact" => artifact} = encoded["browser_adapter"]
+    assert tree == BuildInfo.adapter_tree("web-playwright") and artifact == BuildInfo.adapter_artifact("web-playwright")
+    assert encoded["browser_adapter"] |> Map.keys() |> Enum.sort() == contract["browser_adapter"] |> Map.keys() |> Enum.sort()
+    assert encoded["adapters"] == contract["adapters"]
+    assert contract |> Map.keys() |> Enum.all?(&Map.has_key?(encoded, &1))
+
+    assert %{"browser_adapter" => nil} = @ticket |> RunSpec.build(:implementation, manifest, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+  end
+
   test "an encoded spec round-trips through JSON, carries protocol 1 and no credential value", %{manifest: manifest} do
     spec = RunSpec.build(@ticket, :implementation, manifest, options())
     json = spec |> RunSpec.encode() |> Jason.encode!()

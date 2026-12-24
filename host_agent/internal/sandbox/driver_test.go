@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
@@ -115,5 +118,38 @@ func TestASpecWithoutAnImageIsAccepted(t *testing.T) {
 	}
 	if spec.Image != "" || len(spec.Caches) != 1 || spec.Caches[0].Path != "mix.lock" || spec.Caches[0].SHA256 != "ab12" {
 		t.Fatalf("spec %+v", spec)
+	}
+}
+
+// The browser adapter of a coding run's spec, as Symphony encodes it (the contract its run spec tests
+// hold to): the host fetches it before it makes the sandbox.
+func TestASpecsBrowserAdapterIsDecodedAndAnUnsafeOneRefused(t *testing.T) {
+	data, err := os.ReadFile("../../../test/support/fixtures/host_agent/run_spec_browser_adapter.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := ParseSpec(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := strings.Repeat("b", 40)
+	want := &Adapter{Name: "web-playwright", Tree: tree, Artifact: "ghcr.io/tonypine/symphony-ui-adapter-web-playwright:" + tree}
+	if !reflect.DeepEqual(spec.BrowserAdapter, want) {
+		t.Fatalf("browser adapter %+v", spec.BrowserAdapter)
+	}
+	for field, unsafe := range map[string]string{"name": "../etc", "tree": "a/b"} {
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["browser_adapter"].(map[string]any)[field] = unsafe
+		bad, _ := json.Marshal(fields)
+		if _, err := ParseSpec(bad); err == nil || !strings.Contains(err.Error(), "browser adapter") {
+			t.Fatalf("%s %q: %v", field, unsafe, err)
+		}
+	}
+	none, err := ParseSpec([]byte(strings.Replace(string(data), `"browser_adapter"`, `"other"`, 1)))
+	if err != nil || none.BrowserAdapter != nil {
+		t.Fatalf("a spec without a browser adapter: %+v %v", none.BrowserAdapter, err)
 	}
 }

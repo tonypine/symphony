@@ -89,6 +89,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             app_service_images: [],
             services: [],
             adapters: [],
+            browser_adapter: nil,
             session: %{resume_id: nil},
             resume: nil,
             saved_work: nil,
@@ -145,6 +146,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           app_service_images: [String.t()],
           services: [AppServices.service()],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
+          browser_adapter: %{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil} | nil,
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
           saved_work: map() | nil,
@@ -224,7 +226,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   `model` and `effort`, and `base_url`, the endpoint Claude Code reaches Anthropic at; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
-  drive apps with, each carried with its tree and artifact in this build), `commit_identity` (default
+  drive apps with, each carried with its tree and artifact in this build), `browser_adapter` (the name of
+  the UI adapter whose headless browser its commands use, carried the same way: the host fetches it at
+  the run's start, and it opens no tool), `commit_identity` (default
   `commit_identity/2`'s fallback), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/run-api/<run_id>`) are optional, and so are a CI Fix run's `ci_failure` (`SymphonyElixir.PhaseSteps.FailedCheck.read_for_host/3`), a QA run's `qa` (`t:qa/0`) and `qa_steps`
   (the steps of `phases.qa`, of which its agent steps are walked). `phase`, the ticket's phase now, tells the ticket context
@@ -274,6 +278,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest) ++ services) |> Enum.map(& &1.image) |> Enum.uniq(),
       services: services,
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
+      browser_adapter: opts |> Keyword.get(:browser_adapter) |> browser_adapter(),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       resume: resume,
       path_unlocks: Keyword.get_lazy(opts, :path_unlocks, fn -> PathUnlock.for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, Keyword.fetch!(opts, :run_id)) end),
@@ -436,6 +441,11 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   # A UI adapter the run drives an app with: the tree of its folder in this build and the artifact
   # the host fetches it from (`BuildInfo.adapter_tree/1`).
   defp adapter(name), do: %{name: name, tree: BuildInfo.adapter_tree(name), artifact: BuildInfo.adapter_artifact(name)}
+
+  # The UI adapter whose browser the run's commands use (`SymphonyElixir.Runner.PlaywrightBrowser`): the host
+  # fetches it before it makes the sandbox, and it opens no tool.
+  defp browser_adapter(nil), do: nil
+  defp browser_adapter(name), do: adapter(name)
 
   defp context({:pull_request, _pull_request}, _ticket, _kind, _opts), do: TicketContext.empty()
   defp context({:ticket, _issue_id}, ticket, kind, opts), do: TicketContext.gather(ticket, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))

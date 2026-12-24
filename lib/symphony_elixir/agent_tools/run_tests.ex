@@ -75,7 +75,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo, WorkspaceState}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
-  alias SymphonyElixir.Runner.MissingRuntimes
+  alias SymphonyElixir.Runner.{MissingRuntimes, PlaywrightBrowser}
 
   # A file or a test that failed this many times in a row no longer holds the code step.
   @failures_until_released 4
@@ -151,6 +151,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          all_files = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0))),
          :ok <- in_workspace(all_files, workspace),
          :ok <- test_files(toolchain, all_files, context.manifest),
+         :ok <- not_left_to_ci(toolchain, all_files),
          {:ok, picked} <- picked_tests(named, toolchain, workspace),
          :ok <- run_alone(picked, toolchain, runner_opts(workspace, context, opts)),
          state = WorkspaceState.read(workspace, length(CodeStep.round_events(context, ticket, "service.started"))),
@@ -532,6 +533,14 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
       file ->
         if Enum.any?(suite_files, &Selection.glob_match?(file, &1)), do: suite_file_refusal(file), else: not_test_file_refusal(file, toolchain)
+    end
+  end
+
+  # A Playwright test this run cannot run with the browser it has is CI's (`SymphonyElixir.Runner.PlaywrightBrowser`).
+  defp not_left_to_ci(toolchain, files) do
+    case PlaywrightBrowser.refusal(toolchain, files) do
+      nil -> :ok
+      why -> refusal("left_to_ci", why)
     end
   end
 

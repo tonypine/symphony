@@ -71,6 +71,19 @@ defmodule SymphonyElixir.Runner.ToolHomes do
     AgentEnv.pass_through(Map.keys(variables))
   end
 
+  @doc """
+  Sets `variables` in the runner's own environment and lets them through to every command and the
+  agent, as `set/2` does for the tools' homes: a variable the run learns after its start (the browser
+  of `SymphonyElixir.Runner.PlaywrightBrowser`). None sets nothing.
+  """
+  @spec put(%{String.t() => String.t()}) :: :ok
+  def put(variables) when variables == %{}, do: :ok
+
+  def put(variables) do
+    System.put_env(variables)
+    AgentEnv.pass_through(Map.keys(variables))
+  end
+
   @doc "The agent's temp folder, `claude` in `tmp_dir`, made private, as its session env; none when it can't be made."
   @spec agent_tmp_env(Path.t()) :: %{String.t() => String.t()}
   def agent_tmp_env(tmp_dir) do

@@ -80,6 +80,12 @@
   [
     {
       "type": "tool_use",
+      "name": "mcp__symphony__run_tests", "input": {"files": ["e2e/page.spec.mjs"]}
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
       "name": "mcp__symphony__ticket_record",
       "input": {
         "type": "step.completed",

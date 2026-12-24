@@ -1,0 +1,10 @@
+{
+  "name": "greet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A repository's own Playwright project: the conformance suite runs its page test with the web QA adapter's Chromium, as a coding run does.",
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
