@@ -34,10 +34,16 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     |> Enum.map(&{likeness(&1, asked), told(&1, locator)})
     |> Enum.filter(fn {likeness, _element} -> likeness >= @least_likeness end)
     |> Enum.sort_by(&elem(&1, 0), :desc)
-    |> Enum.map(fn {_likeness, element} -> element |> Enum.reject(fn {_field, value} -> value in [nil, ""] end) |> Map.new() end)
+    |> Enum.map(fn {_likeness, element} -> said_fields(element) end)
     |> Enum.uniq()
     |> Enum.take(@most)
   end
+
+  defp said_fields(element), do: Map.reject(element, fn {_field, value} -> value in [nil, ""] end)
+
+  @doc "One `element` that `locator` found, as a tool's error names it: its role, name and test id, and its text as `nearest/2` tells it."
+  @spec describe_element(element(), Places.locator()) :: String.t()
+  def describe_element(element, locator), do: element |> told(locator) |> said_fields() |> Jason.encode!()
 
   # A heading asked for as a plain text is told with its text, so that its role is seen to be all that differs.
   defp told(%{"text" => text, "name" => name} = element, locator) when is_binary(text) and (text != name or is_map_key(locator, "text")),

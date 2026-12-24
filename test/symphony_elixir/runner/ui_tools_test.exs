@@ -238,6 +238,24 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
   end
 
+  test "ui_wait_for takes what was asked for as `other` or `text` as gone once it is under no role, and names what is left", context do
+    {_fake, state} = started(context)
+    wait = &call!(state, "ui_wait_for", Map.merge(%{"absent" => true, "timeout_ms" => 100}, &1))
+
+    for {arguments, left} <- [
+          {%{"role" => "text", "text" => "Save"}, ~s|{"name":"Save","role":"button","test_id":"save","text":"Save"}|},
+          {%{"role" => "other", "name" => "Drop files"}, ~s|{"name":"Drop files","role":"group","test_id":"drop"}|}
+        ] do
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = wait.(arguments)
+      assert String.ends_with?(detail, "was gone within 100 ms. Still on the screen: " <> left), detail
+    end
+
+    # Hidden is gone, and an element of another kind than the one asked is another element.
+    for arguments <- [%{"role" => "text", "name" => "Item 20"}, %{"role" => "other", "name" => "Nowhere"}, %{"role" => "heading", "name" => "Save"}] do
+      assert {%{}, true, _state} = wait.(arguments)
+    end
+  end
+
   test "ui_wait_for counts a match still in the tree but hidden as gone", context do
     {_fake, state} = started(context)
 
@@ -2501,6 +2519,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       unread = List.duplicate([{"find", gone}, {"look", {:error, :adapter_fault, "no tree"}}], 50)
       assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false} = waited.(List.flatten(unread), 60)
       assert detail =~ "the screen could not be read for one like it"
+
+      # A find that never answers says nothing of what is left.
+      assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false} = waited.(List.duplicate({"find", {:error, :timeout, "busy"}}, 50), 60)
+      assert String.ends_with?(detail, "was gone within 60 ms")
     end
 
     test "is not found when it left the screen before it was found by its whole name", context do

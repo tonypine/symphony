@@ -1566,7 +1566,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp wait_for_element(arguments, state) do
     timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
-    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms, left: []}
+    absent = arguments["absent"] == true
+    locator = Map.take(arguments, @locator_fields)
+    # Gone is gone under any role, when the one asked says no kind.
+    locator = if absent, do: unkinded(locator) || locator, else: locator
+    condition = %{locator: locator, state: arguments["state"] || "visible", absent: absent, timeout_ms: timeout_ms, left: []}
 
     on_current(state, "ui_wait_for", [], fn entry, state ->
       wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
@@ -2835,6 +2839,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       case wait_outcome(answer, condition) do
         :again -> wait_again(state, entry, %{condition | left: []}, deadline)
+        {:shown, element} -> wait_again(state, entry, %{condition | left: {:shown, element}}, deadline)
         :unmatched -> gone_unless_named(state, entry, condition, deadline)
         :missing -> in_any_role(state, entry, condition, deadline)
         {:done, body} -> {body, state}
@@ -2845,20 +2850,23 @@ defmodule SymphonyElixir.Runner.UiTools do
   # What is on the screen in the state asked for, under another role than a kindless one, is what the wait is
   # for: it answers it and says its role. A role that says a kind (a heading, a dialog) is waited for,
   # since the link that opens a page often has the name of the page's heading.
-  defp in_any_role(state, entry, %{locator: %{"role" => role} = locator} = condition, deadline) when role in @kindless_roles do
-    unkinded = Map.delete(locator, "role")
-
-    with true <- Enum.any?(~w(name test_id text), &is_map_key(unkinded, &1)),
+  defp in_any_role(state, entry, condition, deadline) do
+    with %{} = locator <- unkinded(condition.locator),
          timeout_ms = max(deadline - System.monotonic_time(:millisecond), 1),
-         {answer, state} = request(state, entry, "find", unkinded, min(timeout_ms, state.call_timeout_ms)),
+         {answer, state} = request(state, entry, "find", locator, min(timeout_ms, state.call_timeout_ms)),
          {:done, {:ok, %{"element" => element}}} <- wait_outcome(answer, condition) do
-      {{:ok, %{"element" => element, "note" => "Its role is #{element["role"]}, not #{role}."}}, state}
+      {{:ok, %{"element" => element, "note" => "Its role is #{element["role"]}, not #{condition.locator["role"]}."}}, state}
     else
-      _not_there -> wait_again(state, entry, %{condition | left: []}, deadline)
+      _not_there -> wait_again(state, entry, condition, deadline)
     end
   end
 
-  defp in_any_role(state, entry, condition, deadline), do: wait_again(state, entry, %{condition | left: []}, deadline)
+  # The locator without its kindless role, when it names its element in another way; nil for any other.
+  defp unkinded(%{"role" => role} = locator) when role in @kindless_roles do
+    if Enum.any?(~w(name test_id text), &is_map_key(locator, &1)), do: Map.delete(locator, "role")
+  end
+
+  defp unkinded(_locator), do: nil
 
   # Gone is that nothing shown can be the element asked for, as a find would take its name
   # (`found_by_part_of_name/3`): "Loading" on the screen is no proof that "loading" is gone, nor is a screen
@@ -2883,6 +2891,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     told =
       case condition.left do
         [] -> ""
+        {:shown, element} -> ". Still on the screen: #{NearestNames.describe_element(element, condition.locator)}"
         :not_read -> ". Nothing has that name, and the screen could not be read for one like it"
         names -> ". " <> NearestNames.describe_left(condition.locator["name"], names)
       end
@@ -2913,7 +2922,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       {nil, _absent, true} -> {:done, {:error, "invalid_params", too_broad(condition)}}
       {nil, true, false} -> {:done, {:ok, %{}}}
       {nil, false, false} -> :again
-      {_element, true, _more} -> :again
+      {element, true, _more} -> {:shown, element}
       {element, false, _more} -> {:done, {:ok, %{"element" => element}}}
     end
   end
