@@ -29,7 +29,7 @@ struct HostSystemIcon: View {
         switch system {
         case .macos: Image(systemName: "apple.logo").resizable().scaledToFit()
         case .windows: WindowsPanes().fill()
-        case .linux: LinuxPenguin().fill(style: FillStyle(eoFill: true))
+        case .linux: LinuxPenguin().fill()
         }
     }
 }
@@ -108,35 +108,6 @@ struct WindowsPanes: Shape {
             path.addLines(pane.map { CGPoint(x: rect.midX + ($0.x - 8) * scale, y: rect.midY + ($0.y - 8) * scale) })
             path.closeSubpath()
         }
-        return path
-    }
-}
-
-/// Linux's penguin, sitting: SF Symbols has none. Its belly, its eyes and its beak are holes (`eoFill`).
-struct LinuxPenguin: Shape {
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 16
-        let origin = CGPoint(x: rect.midX - 8 * scale, y: rect.midY - 8 * scale)
-        let point = { (x: Double, y: Double) in CGPoint(x: origin.x + x * scale, y: origin.y + y * scale) }
-        let ellipse = { (x: Double, y: Double, width: Double, height: Double) in
-            CGRect(origin: point(x - width / 2, y - height / 2), size: CGSize(width: width * scale, height: height * scale))
-        }
-        var path = Path()
-        // The head and the body, down to between the feet and up the other side.
-        path.move(to: point(8, 0.8))
-        path.addCurve(to: point(11, 4.2), control1: point(10, 0.8), control2: point(11, 2.2))
-        path.addCurve(to: point(12.8, 9), control1: point(11, 6), control2: point(12.3, 7))
-        path.addCurve(to: point(14.6, 13.6), control1: point(13.2, 10.8), control2: point(14.8, 12.4))
-        path.addCurve(to: point(9.8, 14.6), control1: point(14.3, 15.4), control2: point(11, 15.6))
-        path.addLine(to: point(6.2, 14.6))
-        path.addCurve(to: point(1.4, 13.6), control1: point(5, 15.6), control2: point(1.7, 15.4))
-        path.addCurve(to: point(3.2, 9), control1: point(1.2, 12.4), control2: point(2.8, 10.8))
-        path.addCurve(to: point(5, 4.2), control1: point(3.7, 7), control2: point(5, 6))
-        path.addCurve(to: point(8, 0.8), control1: point(5, 2.2), control2: point(6, 0.8))
-        path.closeSubpath()
-        path.addEllipse(in: ellipse(8, 10.2, 5, 6.2))
-        path.addEllipse(in: ellipse(6.9, 3.7, 1.1, 1.4))
-        path.addEllipse(in: ellipse(9.1, 3.7, 1.1, 1.4))
         return path
     }
 }
