@@ -26,6 +26,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/vmsession"
@@ -39,7 +40,10 @@ const (
 )
 
 // Size is what a ticket's VM has of the Mac.
-type Size struct{ CPUs, MemoryMB int }
+type Size struct {
+	CPUs     int `json:"cpus"`
+	MemoryMB int `json:"memory_mb"`
+}
 
 // Guest is the driver served in a ticket's VM (guest.Client).
 type Guest interface {
@@ -72,7 +76,10 @@ type Driver struct {
 	// Place takes one of the Mac's places for the macOS VM vm that starts, or says why there is none. The place is held for the
 	// VM until started is called, once the VM runs and counts by itself, or its start failed.
 	Place func(ctx context.Context, vm string) (started func(), err error)
-	Size  func() Size
+	// Size is what a VM made now has; one that is there keeps what it was made with.
+	Size func() Size
+	// Changed, when set, is told that a VM was made, started, stopped or went: the Mac's report is due.
+	Changed func()
 	// FreeDiskGB is the Mac's free disk; a VM is made or started only above DiskFloorGB.
 	FreeDiskGB  func() (float64, error)
 	DiskFloorGB float64
@@ -108,6 +115,9 @@ type ticket struct {
 	end *sandbox.RunnerEnd
 	// ran says a runner started in the VM since it booted: the next one gets a VM that booted anew, with nothing left of it.
 	ran bool
+	// doing is what goes on with the VM: making, starting or deleting it (manifest.MacosVM.State), "" while nothing does.
+	// since is when it began.
+	doing, since string
 }
 
 // record is what the Mac keeps of a ticket's VM, for the agent that starts next. It holds no secret.
@@ -115,6 +125,14 @@ type record struct {
 	Allowlist []string `json:"allowlist"`
 	// Used says a runner started in the VM once: what a ticket's code left may run in it since.
 	Used bool `json:"used"`
+	// MadeAt is when the VM was made, Size with what; empty of one an earlier agent made.
+	MadeAt string `json:"made_at,omitempty"`
+	Size   Size   `json:"size"`
+	// State is where the VM last came to, on or off, and Since when (RFC 3339).
+	State string `json:"state,omitempty"`
+	Since string `json:"since,omitempty"`
+	// Failed is why its last start or deletion failed, until one goes through.
+	Failed string `json:"failed,omitempty"`
 }
 
 // allowlist is what a run's VM reaches: the run's own, and what the VM's program installs from.
@@ -151,13 +169,16 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err != nil {
 		return box, err
 	}
-	used := false
+	before := record{MadeAt: timeNow(), Size: d.Size()}
 	if state != sandbox.StateMissing {
 		// With no record to say so, it was used.
-		before, err := d.kept(name)
-		used = before.Used || err != nil
+		if before, err = d.kept(name); err != nil {
+			before = record{Used: true}
+		}
 	}
-	if err := d.keep(name, record{Allowlist: allowlist(spec), Used: used}); err != nil {
+	used := before.Used
+	before.Allowlist = allowlist(spec)
+	if err := d.keep(name, before); err != nil {
 		return box, err
 	}
 	if state == sandbox.StateRunning && known.hasEndedRunner() {
@@ -167,9 +188,11 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		}
 	}
 	if state != sandbox.StateRunning {
-		if err := d.start(ctx, name, state == sandbox.StateMissing); err != nil {
+		if err := d.start(ctx, known, name, state == sandbox.StateMissing); err != nil {
+			d.came(known, name, manifest.MacosVMOff, err)
 			return box, err
 		}
+		d.came(known, name, manifest.MacosVMOn, nil)
 	}
 	readying := allowlist(spec)
 	if !used {
@@ -187,6 +210,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		// A VM that ran already may hold the runner of a run that goes on: its own end shuts it down.
 		if state != sandbox.StateRunning {
 			d.turnOff(context.WithoutCancel(ctx), known, name)
+			d.came(known, name, manifest.MacosVMOff, err)
 		}
 		return box, err
 	}
@@ -247,8 +271,8 @@ func (d *Driver) turnOffUnused(known *ticket, box sandbox.Sandbox, use int) {
 	d.turnOff(ctx, known, vmName(box.Key))
 }
 
-// start clones the VM when it is new, and has tart run it behind the fence.
-func (d *Driver) start(ctx context.Context, name string, isNew bool) error {
+// start clones the VM when it is new and gives it its size, and has tart run it behind the fence.
+func (d *Driver) start(ctx context.Context, known *ticket, name string, isNew bool) error {
 	free, err := d.FreeDiskGB()
 	if err != nil {
 		return fmt.Errorf("this Mac's free disk could not be read: %w", err)
@@ -262,13 +286,21 @@ func (d *Driver) start(ctx context.Context, name string, isNew bool) error {
 	}
 	defer started()
 	if isNew {
+		d.begin(known, manifest.MacosVMMaking)
 		if err := d.clone(ctx, name); err != nil {
 			return err
 		}
 	}
-	size := d.Size()
-	if _, err := d.Run.Run(ctx, nil, d.Tart, "set", name, "--cpu", strconv.Itoa(size.CPUs), "--memory", strconv.Itoa(size.MemoryMB)); err != nil {
-		return fmt.Errorf("the ticket's VM could not be sized: %w", err)
+	d.begin(known, manifest.MacosVMStarting)
+	// Set at each start: a making cut short after the clone left the VM with the copy's own size.
+	kept, err := d.kept(name)
+	if err != nil {
+		return fmt.Errorf("what this Mac keeps of the ticket's VM could not be read: %w", err)
+	}
+	if size := kept.Size; size != (Size{}) {
+		if _, err := d.Run.Run(ctx, nil, d.Tart, "set", name, "--cpu", strconv.Itoa(size.CPUs), "--memory", strconv.Itoa(size.MemoryMB)); err != nil {
+			return fmt.Errorf("the ticket's VM could not be sized: %w", err)
+		}
 	}
 	if err := d.writeJob(name); err != nil {
 		return err
@@ -512,6 +544,16 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	}
 	known.life.Lock()
 	defer known.life.Unlock()
+	d.begin(known, manifest.MacosVMDeleting)
+	if err := d.delete(ctx, known, name); err != nil {
+		d.came(known, name, manifest.MacosVMOff, err)
+		return err
+	}
+	d.came(known, name, "", nil)
+	return nil
+}
+
+func (d *Driver) delete(ctx context.Context, known *ticket, name string) error {
 	d.close(known)
 	d.stopNow(ctx, name)
 	state, err := d.vmState(ctx, name)
@@ -560,6 +602,7 @@ func (d *Driver) turnOff(ctx context.Context, known *ticket, name string) {
 		d.Log.Printf("ticket VM %s did not shut down within %s and is stopped: %v", name, d.StopWithin, err)
 	}
 	d.stopNow(ctx, name)
+	d.came(known, name, manifest.MacosVMOff, nil)
 }
 
 func (d *Driver) stopNow(ctx context.Context, name string) {
@@ -610,6 +653,7 @@ func (d *Driver) takeOn(ctx context.Context, known *ticket, box sandbox.Sandbox,
 	if state != sandbox.StateRunning {
 		return errors.New("no runner runs in it")
 	}
+	d.came(known, name, manifest.MacosVMOn, nil)
 	d.watch(known, box, guest, ended)
 	return nil
 }
@@ -644,19 +688,33 @@ func (d *Driver) vmState(ctx context.Context, name string) (sandbox.State, error
 }
 
 func (d *Driver) vms(ctx context.Context) (map[string]string, error) {
+	listed, err := d.listed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	states := make(map[string]string, len(listed))
+	for _, vm := range listed {
+		states[vm.Name] = vm.State
+	}
+	return states, nil
+}
+
+// listedVM is a VM as tart lists it: its state, and what it uses of the disk in GB.
+type listedVM struct {
+	Name, State string
+	Size        int
+}
+
+func (d *Driver) listed(ctx context.Context) ([]listedVM, error) {
 	said, err := d.Run.Run(ctx, nil, d.Tart, "list", "--source", "local", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("this Mac's VMs could not be read: %w", err)
 	}
-	var listed []struct{ Name, State string }
+	var listed []listedVM
 	if err := json.Unmarshal([]byte(strings.TrimSpace(said)), &listed); err != nil {
 		return nil, fmt.Errorf("this Mac's VMs could not be read: tart list answered %.200q: %w", said, err)
 	}
-	vms := make(map[string]string, len(listed))
-	for _, vm := range listed {
-		vms[vm.Name] = vm.State
-	}
-	return vms, nil
+	return listed, nil
 }
 
 func (d *Driver) domain() string                { return "gui/" + strconv.Itoa(d.UID) }
@@ -700,7 +758,11 @@ func (d *Driver) keep(name string, kept record) error {
 	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(d.recordPath(name), data, 0o600)
+	// Whole or not at all: a report reads it beside.
+	if err := os.WriteFile(d.recordPath(name)+".new", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(d.recordPath(name)+".new", d.recordPath(name))
 }
 
 func (d *Driver) kept(name string) (record, error) {
