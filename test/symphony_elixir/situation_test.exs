@@ -164,11 +164,11 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     # One case per pair: the kind listed first wins, whichever was arranged last.
-    # A live run reads as working over a wait on a ticket, and an ended ticket as ended over any wait
+    # A live run reads as working over a wait on a ticket or a build, and an ended ticket as ended over any wait
     # (each its own test).
     for {first, index} <- Enum.with_index(Situation.kinds()),
         second <- Enum.drop(Situation.kinds(), index + 1),
-        {first, second} != {"blocked_by_ticket", "working"},
+        {first, second} not in [{"blocked_by_ticket", "working"}, {"waiting_for_build", "working"}],
         first == "working" or second not in ["done", "cancelled"] do
       test "#{first} goes before #{second}" do
         :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
@@ -1092,6 +1092,12 @@ defmodule SymphonyElixir.SituationTest do
                since: @at,
                waits_on: %{commit: "cedfe01"}
              } = compute(record(%{phase: "QA", pause: pause(@build)}))
+    end
+
+    test "a run that works on the ticket reads as working: the hold is its next run's" do
+      record = record(%{phase: "In Progress", pause: pause(@build)})
+      assert %{kind: "working"} = compute(record, [], live(%{running: %{@id => %{run_kind: "implementation", started_at: @at}}}))
+      assert %{kind: "waiting_for_build"} = compute(record)
     end
 
     test "elsewhere it says what it holds for, since QA is not next" do

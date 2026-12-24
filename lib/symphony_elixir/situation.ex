@@ -3,8 +3,8 @@ defmodule SymphonyElixir.Situation do
   Where a ticket stands now, in one situation from the closed vocabulary of the Director's ticket
   page (`docs/design/director-ticket-page.md`, section 3). `kinds/0` lists them in the design's
   precedence: when more than one holds, the first is the situation and `and_more` counts the pause's
-  further reasons. A ticket a live run works on is never read as blocked by a ticket, whatever wait
-  its pause still holds: the run is what is true of it. A ticket that ended (Done, or any terminal
+  further reasons. A ticket a live run works on is never read as blocked by a ticket or as waiting for a
+  build, whatever wait its pause still holds: the run is what is true of it. A ticket that ended (Done, or any terminal
   phase) with no run on it reads its end, whatever it still waited on. A blocker that ended without
   landing (Canceled) is never said to land.
 
@@ -564,7 +564,8 @@ defmodule SymphonyElixir.Situation do
   defp holds?("waiting_on_you", ctx), do: open_questions(ctx) != [] or reason(ctx, :question) != nil
   defp holds?("retrying", ctx), do: ctx.retry != nil
   # A live run is what is true of the ticket: a wait its pause still holds never reads over it.
-  defp holds?("blocked_by_ticket", %{running: %{}}), do: false
+  # So for the build it waits for, which holds the ticket's next run.
+  defp holds?(kind, %{running: %{}}) when kind in ["blocked_by_ticket", "waiting_for_build"], do: false
   defp holds?("blocked_by_ticket", ctx), do: reason(ctx, :ticket) != nil or depends_on_skip?(ctx) or waits_on_dependency?(ctx)
   defp holds?("waiting_on_sub_tickets", ctx), do: waits_on_sub_tickets?(ctx)
   defp holds?("waiting_for_provider", ctx), do: ctx.provider_skip != nil
