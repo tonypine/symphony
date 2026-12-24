@@ -2,7 +2,9 @@ package vmusage
 
 import (
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,21 +18,21 @@ const topPrinted = `Processes: 5 total, 2 running, 3 sleeping, 40 threads
 Load Avg: 1.00, 1.00, 1.00
 CPU usage: 9.9% user, 9.9% sys, 80.2% idle
 
-PID    PPID  USER             %CPU MEM    COMMAND
-300    1     root             0.0  51M    mds_stores
-200    1     symphony-desktop 0.0  12M    job-starter
-201    200   symphony-desktop 0.0  1G     swift-frontend
-100    1     root             0.0  1024K  symphony-agent
-1      0     root             0.0  20M    launchd
+PID    PPID  USER             %CPU TIME     MEM    COMMAND
+300    1     root             0.0  10:00.00 51M    mds_stores
+200    1     symphony-desktop 0.0  00:00.10 12M    job-starter
+201    200   symphony-desktop 0.0  00:01.00 1G     swift-frontend
+100    1     root             0.0  120 hrs  1024K  symphony-agent
+1      0     root             0.0  02:46:40 20M    launchd
 Processes: 5 total, 2 running, 3 sleeping, 40 threads
 2026/12/24 09:00:05
 
-PID    PPID  USER             %CPU MEM    COMMAND
-300    1     root             120.0 51M+  mds_stores
-200    1     symphony-desktop 0.0  12M    job-starter
-201    200   symphony-desktop 200.0 1G-   swift frontend
-100*   1     root             1.0  1024K  symphony-agent
-1      0     root             0.0  20M    launchd
+PID    PPID  USER             %CPU TIME     MEM    COMMAND
+300    1     root             120.0 10:06.00 51M+  mds_stores
+200    1     symphony-desktop 0.0  00:00.10 12M    job-starter
+201    200   symphony-desktop 200.0 00:11.00 1G-   swift frontend
+100*   1     root             1.0  120 hrs  1024K  symphony-agent
+1      0     root             0.0  02:46:40 20M    launchd
 `
 
 func topSample(t *testing.T) []process {
@@ -53,9 +55,76 @@ func TestTopsSecondSampleIsTheFirstRead(t *testing.T) {
 	if sample[3].pid != 100 || sample[3].memoryMB != 1 || sample[3].cpuCores != 0.01 {
 		t.Fatalf("read %+v", sample[3])
 	}
-	for _, row := range []string{"", "PID PPID USER %CPU MEM COMMAND", "1 0 root 0.0 N/A launchd", "1 0 root 0.0 - launchd"} {
+	for _, row := range []string{"", "PID PPID USER %CPU MEM COMMAND", "1 0 root 0.0 00:01.00 N/A launchd", "1 0 root 0.0 00:01.00 - launchd", "1 0 root 0.0 - 20M launchd", "1 0 root 0.0 1 20M launchd"} {
 		if one, ok := parseTopRow(strings.Fields(row)); ok {
 			t.Errorf("%q is read as %+v", row, one)
+		}
+	}
+}
+
+// Three samples of a Mac, the second of which leaves out some CPU time of some processes, as macOS 27.2's top prints them. The
+// uses of appstored and kernel_task in it are ones a Mac's record held.
+const topPrintedWithShortTimes = `Processes: 6 total, 2 running, 4 sleeping, 40 threads
+
+PID    PPID  USER             %CPU TIME     MEM    COMMAND
+88722  1     _appstore        0.0  00:03.87 6656K  appstored
+500    1     root             0.0  00:09.01 5M     fseventsd
+0      0     root             0.0  76:53:52 17M    kernel_task
+300    1     root             0.0  76:53:52 51M    mds_stores
+400    1     tonypine         0.0  00:03.87 9M     Stats
+700    1     root             0.0  120 hrs  80M    WindowServer
+Processes: 7 total, 2 running, 5 sleeping, 40 threads
+
+PID    PPID  USER             %CPU TIME     MEM    COMMAND
+88722  1     _appstore        218732675.3 00:03.87 6656K  appstored
+500    1     root             -91234567.8 00:09.00 5M     fseventsd
+0      0     root             152006324.1 76:53:44 17M    kernel_task
+300    1     root             15.0 76:53:52 51M    mds_stores
+400    1     tonypine         110.0 00:09.37 9M     Stats
+700    1     root             152006324.1 120 hrs  80M    WindowServer
+900    1     tonypine         0.0  00:00.02 1M     started
+Processes: 7 total, 2 running, 5 sleeping, 40 threads
+
+PID    PPID  USER             %CPU TIME     MEM    COMMAND
+88722  1     _appstore        0.0  00:03.87 6656K  appstored
+500    1     root             20.2 00:10.01 5M     fseventsd
+0      0     root             200.0 76:53:54 17M    kernel_task
+300    1     root             15.0 76:53:53 51M    mds_stores
+400    1     tonypine         110.0 00:14.87 9M     Stats
+700    1     root             90.0 120 hrs  80M    WindowServer
+900    1     tonypine         50.0 00:02.52 1M     started
+`
+
+// A process whose CPU time went back used nothing that can be told, and what comes back in the next sample is no use of it.
+// One whose time only did not rise by the unit top prints it in used what top says.
+func TestAShortCPUTimeIsNoUse(t *testing.T) {
+	var samples []map[string]float64
+	if err := readTop(strings.NewReader(topPrintedWithShortTimes), func(sample []process) {
+		cores := map[string]float64{}
+		for _, one := range sample {
+			cores[one.program] = one.cpuCores
+		}
+		samples = append(samples, cores)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]float64{
+		{"appstored": 0, "fseventsd": 0, "kernel_task": 0, "mds_stores": 0.15, "Stats": 1.1, "WindowServer": 0, "started": 0},
+		{"appstored": 0, "fseventsd": 0.1, "kernel_task": 0.2, "mds_stores": 0.15, "Stats": 1.1, "WindowServer": 0, "started": 0.5},
+	}
+	if !slices.EqualFunc(samples, want, maps.Equal) {
+		t.Fatalf("cores %v, not %v", samples, want)
+	}
+}
+
+func TestTopsCPUTimeIsReadInEachUnit(t *testing.T) {
+	for text, want := range map[string][2]time.Duration{
+		"69:32.78": {69*time.Minute + 32780*time.Millisecond, 10 * time.Millisecond},
+		"76:53:52": {76*time.Hour + 53*time.Minute + 52*time.Second, time.Second},
+		"120hrs":   {120 * time.Hour, time.Hour},
+	} {
+		if cpuTime, unit, ok := parseTopTime(text); !ok || cpuTime != want[0] || unit != want[1] {
+			t.Errorf("%q is %s in %s, %t", text, cpuTime, unit, ok)
 		}
 	}
 }
