@@ -315,7 +315,7 @@ func TestAMacsReportEncodesAsTheContractMacReport(t *testing.T) {
 			VM: "symphony-job-greet", Kind: MacosVMForJobs, Minute: "2026-12-24T02:50:00Z", SecondsAgo: 95, Cores: 8, MemoryMB: 6144, WorkIDs: []string{"rnr_1"},
 			Whole: []WholeReading{
 				{CPUCores: figure(5.25), MemoryMB: megabytes(4210), SwapMB: megabytes(0), SwappedOutMB: figure(0), DiskFreeGB: figure(31.5)},
-				{Second: 1, CPUCores: figure(6.5), MemoryMB: megabytes(4300), SwapMB: megabytes(12), SwappedOutMB: figure(12.5), DiskFreeGB: figure(31.25)},
+				{Second: 1, CPUCores: figure(6.5), MemoryMB: megabytes(4300), SwapMB: megabytes(12), SwappedOutMB: figure(32.5), DiskFreeGB: figure(31.25)},
 			},
 			Processes: []ProcessReading{{
 				Second: 5, Work: Use{CPUCores: 3.5, MemoryMB: 2900}, Serving: Use{CPUCores: 0.5, MemoryMB: 640}, Other: Use{CPUCores: 1.5, MemoryMB: 510},
