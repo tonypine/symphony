@@ -62,6 +62,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     "github_sync_base" => {"arrow.triangle.merge", "Merged the base branch in"},
     # Linear
     "linear_add_comment" => {@linear, "Commented on the ticket"},
+    "linear_write_review_brief" => {@linear, "Wrote the review brief"},
     "linear_update_comment" => {@linear, "Updated a comment"},
     "linear_delete_comment" => {@linear, "Deleted a comment"},
     "linear_update_state" => {"flag", "Moved the ticket"},

@@ -1092,6 +1092,53 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
+  describe "linear_write_review_brief" do
+    test "is advertised to coding runs on both runners, taking the body alone, and refused in the other scopes" do
+      specs = Map.new(DynamicTool.tool_specs(), &{&1["name"], &1["inputSchema"]})
+      assert %{"required" => ["body"], "properties" => properties} = specs["linear_write_review_brief"]
+      assert Map.keys(properties) == ["body"]
+      assert "linear_write_review_brief" in Enum.map(SymphonyElixir.McpServer.tool_specs(), & &1["name"])
+
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
+      opts = [issue: %Issue{id: "issue-current"}, linear_client: no_linear]
+
+      for scope <- [:read_only, :qa, :conductor, :plan_trace] do
+        refute "linear_write_review_brief" in Enum.map(DynamicTool.tool_specs(scope), & &1["name"])
+        assert DynamicTool.execute("linear_write_review_brief", %{"body" => "x"}, [tool_scope: scope] ++ opts)["success"] == false
+      end
+
+      response = DynamicTool.execute("linear_write_review_brief", %{"body" => "x", "comment_id" => "c-1"}, opts)
+      assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => ["comment_id"]}} = Jason.decode!(response["output"])
+    end
+
+    test "answers with the comment's url and what was done, and names each refusal" do
+      summary = "<!-- symphony:summary:start -->\n\n**Review brief:** None yet.\n\n<!-- symphony:summary:end -->"
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", shown_description: summary})
+      url = "https://linear.app/acme/issue/TP-7#comment-1"
+
+      client = fn comment, description ->
+        fn query, variables, _opts ->
+          cond do
+            query =~ "issueUpdate" -> {:ok, %{"data" => %{"issueUpdate" => %{"success" => description}}}}
+            query =~ "commentCreate" -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => comment}}}}
+            query =~ "commentUpdate" -> {:ok, %{"data" => %{"commentUpdate" => %{"success" => true, "comment" => comment}}}}
+            query =~ "SymphonyAgentExistingComment" -> {:ok, %{"data" => %{"comments" => %{"nodes" => Enum.map(variables.ids, &%{"id" => &1})}}}}
+          end
+        end
+      end
+
+      write = fn body, linear ->
+        response = DynamicTool.execute("linear_write_review_brief", %{"body" => body}, issue: %Issue{id: "issue-current"}, linear_client: linear)
+        {response["success"], Jason.decode!(response["output"])}
+      end
+
+      assert {false, %{"error" => %{"code" => "invalid_review_brief_body"}}} = write.(" ", client.(nil, true))
+      assert {false, %{"error" => %{"code" => "review_brief_not_returned"}}} = write.("Brief", client.(nil, true))
+      assert {false, %{"error" => %{"code" => "review_brief_link_failed", "url" => ^url}}} = write.("Brief", client.(%{"url" => url}, false))
+      assert write.("Brief", client.(%{"url" => url}, true)) == {true, %{"url" => url, "result" => "edited"}}
+    end
+  end
+
   describe "linear_update_issue_summary" do
     test "is advertised to both runners with its fields, and not to the read-only or QA scopes" do
       specs = Map.new(DynamicTool.tool_specs(), &{&1["name"], &1["inputSchema"]})
@@ -1126,7 +1173,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       args = %{
         "status" => "PR open",
-        "links" => %{"review_brief" => "https://linear.app/acme/issue/TP-7#comment-1", "artifacts" => [%{"label" => "PR", "url" => "https://github.com/a/b/pull/1"}]},
+        "links" => %{"artifacts" => [%{"label" => "PR", "url" => "https://github.com/a/b/pull/1"}]},
         "changelog_entry" => "Opened the PR"
       }
 
@@ -1148,7 +1195,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
             {%{base | "changelog_entry" => " "}, "invalid_summary_changelog_entry"},
             {Map.put(base, "links", []), "invalid_summary_links"},
             {Map.put(base, "links", %{"artifacts" => [%{"label" => "PR"}]}), "invalid_summary_artifacts"},
-            {Map.put(base, "links", %{"review_brief" => "ftp://x"}), "invalid_summary_url"}
+            {Map.put(base, "links", %{"artifacts" => [%{"label" => "PR", "url" => "ftp://x"}]}), "invalid_summary_url"}
           ] do
         response = DynamicTool.execute("linear_update_issue_summary", args, opts)
         assert %{"error" => %{"code" => ^code, "message" => message}} = Jason.decode!(response["output"])

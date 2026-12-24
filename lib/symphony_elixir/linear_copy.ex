@@ -44,9 +44,9 @@ defmodule SymphonyElixir.LinearCopy do
 
   @linear "linear"
 
-  @doc "A new Linear issue id chosen in Symphony: a random UUID (version 4), the form Linear takes."
-  @spec new_issue_id() :: String.t()
-  def new_issue_id do
+  @doc "A new id chosen in Symphony for what it creates in Linear (an issue, a comment): a random UUID (version 4), the form Linear takes."
+  @spec new_linear_id() :: String.t()
+  def new_linear_id do
     <<a::48, _version::4, b::12, _variant::2, c::62>> = :crypto.strong_rand_bytes(16)
     <<a::48, 4::4, b::12, 2::2, c::62>> |> Base.encode16(case: :lower) |> dashed()
   end

@@ -9,9 +9,9 @@ At every handoff, leave one comment written for whoever judges the work next, he
 agent reads it, and with manual review on so does the person confirming the merge),
 and a `{{ "linear_request_human_action" | tool_name }}` decision.
 
-- One brief per ticket. Only the first handoff creates it, with `{{ "linear_add_comment" | tool_name }}`;
-  each later one edits it in place with `{{ "linear_update_comment" | tool_name }}`, never posting a
-  second brief.
+- Write it with `{{ "linear_write_review_brief" | tool_name }}(body)`, at every handoff. A ticket has one
+  brief: Symphony creates the comment the first time and edits that same comment after that,
+  whichever run calls it. Never write the brief with the other comment tools.
 - Write it before the state move that hands the ticket over.
 - Write for a person who has not read the ticket's record, the PR or the logs: short, plain
   words, and links instead of pasted content. Never paste a secret, a log or an
@@ -23,11 +23,10 @@ and a `{{ "linear_request_human_action" | tool_name }}` decision.
   journeys QA should walk, and the parts that carry the risk.
 - Next to the brief, update the summary block at the end of the issue description
   with `{{ "linear_update_issue_summary" | tool_name }}`: the one-line `status` (where the ticket stands,
-  what waits on whom), `links` with the brief's comment URL as `review_brief` and
-  the PR, documents, HTML screens and sub-tickets as `artifacts`, and one
-  `changelog_entry` on what this run changed. Symphony dates the entry, keeps the
-  older ones below it (trimming the oldest) and leaves the rest of the description
-  as it is.
+  what waits on whom), `links` with the PR, documents, HTML screens and sub-tickets
+  as `artifacts`, and one `changelog_entry` on what this run changed. Symphony links
+  the brief there itself, dates the entry, keeps the older ones below it (trimming the
+  oldest) and leaves the rest of the description as it is.
 
 Use this exact format:
 

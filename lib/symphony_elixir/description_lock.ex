@@ -6,8 +6,9 @@ defmodule SymphonyElixir.DescriptionLock do
   (`SymphonyElixir.TicketDescription`, never from Linear), changes its own part, writes the whole
   text and keeps it on the record: the
   projector (`SymphonyElixir.Pauses.Projector`: the walkthrough's proofs, a groomed ticket's ask, plan
-  and checks, the summary block's changelog) and a run's summary tool
-  (`SymphonyElixir.AgentTools.Linear.update_issue_summary/3`). Two of them at once would each write
+  and checks, the summary block's changelog), a run's summary tool
+  (`SymphonyElixir.AgentTools.Linear.update_issue_summary/3`) and its review brief tool
+  (`SymphonyElixir.AgentTools.Linear.write_review_brief/3`, whose comment is written in the same turn). Two of them at once would each write
   over what the other just wrote, and they meet often: the projector writes each time a check is
   proved, which is when a run also updates its summary. `locked/2` runs one read-and-write at a
   time per issue, on this node; a second caller waits for the first. A write must not take the
