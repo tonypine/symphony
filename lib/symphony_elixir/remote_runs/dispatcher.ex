@@ -89,6 +89,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.Runner.Mcp, as: RunnerMcp
+  alias SymphonyElixir.Runner.PlaywrightBrowser
   alias SymphonyElixir.ToolNames
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
@@ -1160,7 +1161,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
-      egress: egress(ticket, opts),
+      egress: egress(ticket, opts) ++ browser_download_sites(kind, place.manifest, ticket.repo_key),
       internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
@@ -1247,6 +1248,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp browser_adapter(_kind, _manifest), do: nil
+
+  # A run on a web product also downloads the browsers its repository's own Playwright versions need, unless
+  # the repository turned that off (`SymphonyElixir.Config.browser_downloads?/1`).
+  defp browser_download_sites(kind, manifest, repo_key) do
+    downloads? = browser_adapter(kind, manifest) != nil and Config.browser_downloads?(repo_key)
+    if downloads?, do: [PlaywrightBrowser.download_site()], else: []
+  end
 
   defp host_of(run_id) do
     case RunStore.get_run_spec(run_id) do

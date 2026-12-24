@@ -623,6 +623,8 @@ public struct RepoDetail: Equatable, Identifiable {
     public var manualReview: RepoField?
     /// `internet_access` as `symphony.yml` has it; Strict, the default, for a repo it doesn't have or sets no key for.
     public var internetAccess: InternetAccessChoice = .strict
+    /// `browser_downloads` as `symphony.yml` has it; On, the default, for a repo it doesn't have or sets no key for.
+    public var browserDownloads: BrowserDownloadsChoice = .on
     public var actions: RepoActions
     public var health: RepoHealth
     /// Pause and Resume for the repo, nil while Symphony isn't answering or predates the pause of one repository.
@@ -756,7 +758,7 @@ public enum ReposList {
             details = repos.map { repo in
                 detail(repo, warning: warning, runs: runs, pending: pending(repo.key), now: now)
                     .withManualReview(entries)
-                    .withInternetAccess(entries)
+                    .withSourceSettings(entries)
             }
         } else {
             switch config.repos {
@@ -772,7 +774,7 @@ public enum ReposList {
                     )
                     return detail(entry, live: live, health: health, config: config, isDirectory: isDirectory)
                         .withManualReview(entries)
-                        .withInternetAccess(entries)
+                        .withSourceSettings(entries)
                 }
             }
         }
@@ -1070,10 +1072,12 @@ private extension RepoDetail {
         return detail
     }
 
-    /// The detail with its internet access from `symphony.yml`'s `entries`.
-    func withInternetAccess(_ entries: [RepositoryEntry]) -> RepoDetail {
+    /// The detail with its internet access and browser downloads from `symphony.yml`'s `entries`.
+    func withSourceSettings(_ entries: [RepositoryEntry]) -> RepoDetail {
         var detail = self
-        detail.internetAccess = InternetAccessChoice(override: entries.first { $0.key == key }?.internetAccess)
+        let entry = entries.first { $0.key == key }
+        detail.internetAccess = InternetAccessChoice(override: entry?.internetAccess)
+        detail.browserDownloads = BrowserDownloadsChoice(override: entry?.browserDownloads)
         return detail
     }
 }

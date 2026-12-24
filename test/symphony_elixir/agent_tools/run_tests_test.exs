@@ -995,7 +995,9 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     manifest = %{@manifest | toolchains: [%Toolchain{host: :linux, tests: [@exunit, e2e]}]}
     write!(ctx.workspace, "e2e/home.spec.ts")
     why = "the repository's root package installs Playwright 1.65.0, and the only browser here is for Playwright 1.66.1, so the Playwright tests of the test entry \"e2e\" are left to CI."
-    :persistent_term.put(SymphonyElixir.Runner.PlaywrightBrowser, [{e2e, why}])
+    # The run's check as it kept it: the workspace installs nothing new since, so it stands.
+    kept = %{left_to_ci: [{e2e, why}], versions: %{}, asked: {%{}, manifest, ctx.workspace, []}}
+    :persistent_term.put(SymphonyElixir.Runner.PlaywrightBrowser, kept)
     on_exit(fn -> :persistent_term.erase(SymphonyElixir.Runner.PlaywrightBrowser) end)
 
     assert {false, %{"error" => %{"reason" => "left_to_ci", "message" => message}}} = call(%{"files" => ["test/a_test.exs", "e2e/home.spec.ts"]}, session(ctx, manifest: manifest))

@@ -1200,6 +1200,53 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert "The test steps skip this entry: the package in admin installs Playwright 1.60.0, and the only browser here is for Playwright 1.66.1, so the Playwright tests of the test entry \"admin e2e\" are left to CI." in notes
   end
 
+  test "a coding run that may reach Playwright's download site gets another version's browser from that version's own installer, and leaves nothing to CI",
+       context do
+    adapter = %{"name" => "web-playwright", "tree" => "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "artifact" => nil}
+    names = ~w(PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_BROWSER_GC PLAYWRIGHT_DOWNLOAD_HOST PATH)
+    previous = Map.new(names, &{&1, System.get_env(&1)})
+    passed = :persistent_term.get(SymphonyElixir.AgentEnv, [])
+
+    on_exit(fn ->
+      for {name, value} <- previous, do: restore_env(name, value)
+      :persistent_term.put(SymphonyElixir.AgentEnv, passed)
+      :persistent_term.erase(SymphonyElixir.Runner.PlaywrightBrowser)
+    end)
+
+    # A `node` that stands in for the installer: it puts a browser where it is told.
+    bin = Path.join(context.root, "bin")
+    File.mkdir_p!(bin)
+    File.write!(Path.join(bin, "node"), "#!/bin/sh\necho \"$@\" > \"$PLAYWRIGHT_BROWSERS_PATH/chromium_headless_shell-1200\"\n")
+    File.chmod!(Path.join(bin, "node"), 0o755)
+    System.put_env("PATH", "#{bin}:#{previous["PATH"]}")
+
+    prepare = fn spec, options ->
+      result = Prepare.run(spec, options)
+      workspace = Keyword.fetch!(options, :workspace)
+      File.write!(Path.join(workspace, ".git/info/exclude"), "admin/\n", [:append])
+      File.mkdir_p!(Path.join(workspace, "admin/node_modules/playwright-core"))
+      File.write!(Path.join(workspace, "admin/package.json"), Jason.encode!(%{name: "admin", devDependencies: %{"playwright-core" => "1.60.0"}}))
+      File.write!(Path.join(workspace, "admin/node_modules/playwright-core/package.json"), Jason.encode!(%{version: "1.60.0"}))
+      result
+    end
+
+    tests = [%{"name" => "admin e2e", "tool" => "shell", "dir" => "admin", "test_files" => ["admin/e2e/**"], "run" => "npx playwright test", "source" => "test"}]
+    manifest = put_in(context.spec["manifest"], ["toolchain"], %{"host" => "linux", "tests" => tests})
+    spec = Map.merge(context.spec, %{"manifest" => manifest, "browser_adapter" => adapter, "egress" => ["cdn.playwright.dev"]})
+    script = fn step, _prompt, session, _turn_options -> record_step(session, step, %{outcome: "passed"}) end
+    options = walk_options(context, script) ++ [prepare: prepare, playwright_browser: [adapters_root: Path.join(context.root, "adapters")]]
+    task = Task.async(fn -> Walk.run(spec, options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    browsers = Prepare.beside_workspace(options[:workspace], "playwright-browsers")
+    assert File.read!(Path.join(browsers, "chromium_headless_shell-1200")) =~ "admin/node_modules/playwright-core/cli.js install --only-shell chromium"
+    assert_received {:turn, "code", _session, prompt}
+    assert prompt =~ "It is here for the Playwright this repository installs (1.60.0)"
+    refute prompt =~ "left to CI"
+    assert {~c"PLAYWRIGHT_BROWSERS_PATH", String.to_charlist(browsers)} in SymphonyElixir.AgentEnv.build(System.get_env())
+  end
+
   test "a push GitHub refuses at the handoff goes back to the code step with the refusal, twice; the third refusal fails the run", context do
     marker = Path.join(context.root, "refuse-push")
     File.write!(marker, "")

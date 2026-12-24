@@ -171,6 +171,14 @@ defmodule SymphonyElixir.Config do
   end
 
   @doc """
+  Whether `repo_key`'s coding runs may download the browsers its Playwright versions need, its
+  `repositories[].browser_downloads`: `"on"`, the default, unless it is `"off"`. A repository Symphony cannot
+  read downloads none.
+  """
+  @spec browser_downloads?(String.t() | nil) :: boolean()
+  def browser_downloads?(repo_key), do: match?({:ok, %SystemSchema.Repo{browser_downloads: "on"}}, repo(repo_key))
+
+  @doc """
   The hosts `repo_key`'s remote runs reach beside the host agent's own allow list (the model's API,
   Symphony, GitHub and the registries of the manifest's runtimes): the repository's
   `execution.permissions.network.allowed_domains`, less its `denied_domains`. None with

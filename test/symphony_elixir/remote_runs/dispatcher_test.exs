@@ -1832,6 +1832,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^linux, adapters: [%{name: "web-playwright"} = adapter], browser_adapter: adapter} = linux_spec
       assert %{tree: tree, artifact: artifact} = adapter
       assert tree == BuildInfo.adapter_tree("web-playwright") and artifact == BuildInfo.adapter_artifact("web-playwright")
+      # The browsers of the repository's own Playwright versions are downloaded, unless the repository turned that off.
+      assert linux_spec.egress == ["cdn.playwright.dev"]
 
       # On a Mac the host fetches the browser, and the run's adapters, which open the ui_* tools, stay empty.
       _mac = ticket_branch!(root, clone, "auto/SY-2", fn seed -> File.mkdir_p!(Path.join(seed, "macos")) && File.write!(Path.join(seed, "macos/App.swift"), "app\n") end)
@@ -1840,13 +1842,19 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       mac_spec = RunStore.get_run_spec("run-2")
       assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n"} = mac_spec
       assert %{name: "web-playwright", tree: ^tree} = mac_spec.browser_adapter
+
+      path = Workflow.symphony_file_path()
+      File.write!(path, String.replace(File.read!(path), "    workspace:\n      source:", "    browser_downloads: off\n    workspace:\n      source:"))
+      Cache.clear()
+      assert Dispatcher.dispatch(@ticket, :rework, run_id: "run-3", prompt: "Fix it.\n") == {:ok, "run-3"}
+      assert %{egress: [], browser_adapter: %{name: "web-playwright"}} = RunStore.get_run_spec("run-3")
     end
 
     @tag manifest: "formbricks"
     test "a CI Fix run of a web product names no browser adapter" do
       _host_id = host!("linux", 2, 0)
       assert Dispatcher.dispatch(@ticket, :ci_fix, run_id: "run-ci", prompt: "Fix it.\n") == {:ok, "run-ci"}
-      assert %{browser_adapter: nil} = RunStore.get_run_spec("run-ci")
+      assert %{browser_adapter: nil, egress: []} = RunStore.get_run_spec("run-ci")
     end
 
     @tag manifest: @android_app

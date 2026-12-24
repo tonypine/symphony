@@ -33,7 +33,9 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   a workflow pull requests run whose `ci` entries name jobs, every job is one's `job` (or calls a
   workflow a `ci` entry names), so a check is never left out by being listed beside its workflow;
   every part's and `shared` entry's path, and every scenario's `test_files` and `workflow`, matches
-  a file, and so does every glob of a place's `files` (`SymphonyElixir.RepoManifest.Places`). A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
+  a file, and so does every glob of a place's `files` (`SymphonyElixir.RepoManifest.Places`); a repository
+  with a `package.json` names a runtime that runs it (node, bun or deno), so no agent finds the program
+  missing in the middle of a run. A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
   that still has the form before it goes on, and its pass's Gallery step says what to do
   (`SymphonyElixir.Runner.QaStepDriver`).
 
@@ -49,6 +51,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   @stock_kinds ~w(database cache queue)
   @workflows_dir ".github/workflows/"
   @unowned_shown 20
+  @javascript_runtimes ~w(node bun deno)
 
   @doc "The map rules that need no file of the repository (see the moduledoc)."
   @spec check(map()) :: :ok | {:error, [String.t()]}
@@ -95,7 +98,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   def tree_findings(document, files, read_file) do
     workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
     of_apps = draw_problems(document) ++ appearance_problems(document) ++ Places.tree_problems(document, files)
-    others = workflows ++ stale_claims(document, files) ++ of_apps
+    others = workflows ++ stale_claims(document, files) ++ runtime_problems(document, files) ++ of_apps
     ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
   end
 
@@ -123,6 +126,17 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
     do: setting |> Map.keys() |> Enum.all?(&(&1 in ~w(description values))) and values |> Map.keys() |> Enum.sort() == ~w(dark light) and Enum.all?(values, &(elem(&1, 1) == %{}))
 
   defp follows_system?(_setting), do: false
+
+  # A package the map leaves out (`unmapped`) is run by nothing here.
+  defp runtime_problems(document, files) do
+    runtimes = for %{} = toolchain <- List.wrap(document["toolchain"]), name <- Map.keys(toolchain["runtimes"] || %{}), do: name
+    unmapped = for {entry, _index} <- indexed(document["unmapped"]), path <- entry["paths"] || [], do: path
+    package = Enum.find(files, &(Path.basename(&1) == "package.json" and not Enum.any?(unmapped, fn path -> Ownership.matches?(path, &1) end)))
+
+    if document["toolchain"] == nil or package == nil or Enum.any?(@javascript_runtimes, &(&1 in runtimes)),
+      do: [],
+      else: ["#/toolchain/runtimes: the repository has #{package} and names no Node runtime; add `node` with the version it runs on (or `bun` or `deno`)"]
+  end
 
   @doc "The problems `findings` say, as `check_tree/3` words them: a file list per kind of ownership problem."
   @spec render([finding()]) :: [String.t()]

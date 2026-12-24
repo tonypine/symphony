@@ -3410,6 +3410,11 @@ not require recognizing or validating extension fields unless that extension is 
   host kinds. The allow list includes the repo's
   `execution.permissions.network.allowed_domains`, less its `denied_domains`, which the run spec
   carries as `egress`.
+- `repositories[].browser_downloads`: `on` (default) or `off`, whether a coding run on a web product
+  may download the browsers of the Playwright versions its repository installs. With `on`, `egress`
+  includes `cdn.playwright.dev`. The runner gets each version's headless Chromium after the
+  repository's installs, and again before its tests run when the version changed. Tests whose browser
+  could not be had are left to CI, with a note that says why.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`

@@ -61,7 +61,8 @@ public enum EditRepo {
             manualReview: ManualReviewChoice(override: entry.manualReview),
             ticketPatternsBuiltIn: BuiltInTicketPatternsChoice(override: entry.ticketPatternsBuiltIn),
             prefix: entry.prefix ?? "",
-            internetAccess: InternetAccessChoice(override: entry.internetAccess)
+            internetAccess: InternetAccessChoice(override: entry.internetAccess),
+            browserDownloads: BrowserDownloadsChoice(override: entry.browserDownloads)
         )
     }
 
@@ -135,6 +136,10 @@ public enum EditRepo {
         // Internet access changes only when its checkbox moved, as manual review does.
         if draft.internetAccess != InternetAccessChoice(override: original.internetAccess) {
             entry.internetAccess = draft.internetAccess.override
+        }
+        // So do the browser downloads.
+        if draft.browserDownloads != BrowserDownloadsChoice(override: original.browserDownloads) {
+            entry.browserDownloads = draft.browserDownloads.override
         }
         // Same as Settings removes the repo's key.
         entry.ticketPatternsBuiltIn = draft.ticketPatternsBuiltIn.override

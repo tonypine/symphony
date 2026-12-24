@@ -533,6 +533,14 @@ repositories:
   network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
   run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host
   on the internet**.
+- `browser_downloads`: whether the repo's coding runs download the browsers its own Playwright tests
+  need, `on` (the default) or `off`. It applies to a repo with a web product. A run already has
+  headless Chromium for one Playwright version, the web QA adapter's. With `on`, the run may also
+  reach `cdn.playwright.dev`, and after the repo's installs Symphony gets headless Chromium for each
+  other Playwright version the repo installed, and again when the agent changes the version. A Linux
+  host keeps each file, so it downloads a version once. With `off`, or when a download fails, the
+  tests of those versions are left to CI. The macOS Repos edit sheet's Source sets it with **Let
+  runs download the browsers of the repo's Playwright**.
 
 Routing validation rejects duplicate keys, workspace-sanitized key collisions, identical routes,
 ambiguous team catch-alls, multiple defaults, and multi-repo global worktree settings that do not

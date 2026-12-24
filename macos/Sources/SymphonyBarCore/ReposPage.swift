@@ -358,6 +358,7 @@ public struct ReposPage: Equatable {
         }
         rows.append(RepoRow("Base branch", value: source.baseBranch, mono: source.baseBranch != ReposList.defaultBranchLine))
         if let internetAccess = InternetAccess.sourceRow(repo.internetAccess) { rows.append(internetAccess) }
+        if let downloads = BrowserDownloads.sourceRow(repo.browserDownloads) { rows.append(downloads) }
         var groups = [RepoGroup(EditRepo.Section.source.rawValue, edit: .source, rows: rows)]
         if let jobs = githubJobsGroup(repo) { groups.append(jobs) }
         if let removal = repo.actions.cloneRemoval, !source.notCloned {

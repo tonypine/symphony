@@ -98,7 +98,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     # (`drop_retired_key/4`).
     "issues.states" => ~w(terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
     "tickets" => ~w(priorities),
-    "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review internet_access),
+    "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review internet_access browser_downloads),
     "repositories[].route" => ~w(team projects labels assignee),
     "repositories[].workspace" => ~w(strategy repo fetch_before_dispatch source),
     "repositories[].acceptance_gate" => @repo_acceptance_gate_keys,
@@ -347,6 +347,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
       :acceptance_gate,
       :manual_review,
       :internet_access,
+      :browser_downloads,
       :prefix
     ]
 
@@ -400,6 +401,9 @@ defmodule SymphonyElixir.Config.SystemSchema do
       # `strict`, only the run's egress allow list, or `open`, any host
       # (`SymphonyElixir.Config.internet_access/1`).
       field(:internet_access, :string, default: "strict")
+      # Whether the repo's coding runs download the browsers its Playwright versions need: `on` or `off`
+      # (`SymphonyElixir.Config.browser_downloads?/1`).
+      field(:browser_downloads, :string, default: "on")
       # The repo's identifier prefix (`SymphonyElixir.RepoPrefix`), uppercase; nil when unset, and
       # the repo then has its default one.
       field(:prefix, :string)
@@ -421,6 +425,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
       |> validate_optional_string(:base_branch)
       |> validate_inclusion(:manual_review, ["on", "off"])
       |> validate_inclusion(:internet_access, ["strict", "open"])
+      |> validate_inclusion(:browser_downloads, ["on", "off"])
       |> validate_string(:team)
       |> normalize_string_list(:labels)
       |> normalize_string_list(:projects)
@@ -952,6 +957,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
         |> maybe_put("acceptance_gate", acceptance_gate)
         |> maybe_put("manual_review", Map.get(repo, "manual_review"))
         |> maybe_put("internet_access", Map.get(repo, "internet_access"))
+        |> maybe_put("browser_downloads", Map.get(repo, "browser_downloads"))
 
       {:ok, normalized}
     end

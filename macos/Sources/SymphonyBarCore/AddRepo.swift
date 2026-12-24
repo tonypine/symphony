@@ -170,6 +170,8 @@ public struct AddRepoDraft: Equatable {
     public var manualReview: ManualReviewChoice
     /// What the sandboxes of the repo's runs reach, which only the Source sheet shows.
     public var internetAccess: InternetAccessChoice
+    /// Whether the repo's coding runs download its Playwright's browsers, which only the Source sheet shows.
+    public var browserDownloads: BrowserDownloadsChoice
     /// Whether Code Review's built-in ticket patterns apply to the repo, which only the Review sheet shows.
     public var ticketPatternsBuiltIn: BuiltInTicketPatternsChoice
     /// The repo's identifier prefix as typed, which only the Linear routing sheet shows; empty gives it its default.
@@ -189,7 +191,8 @@ public struct AddRepoDraft: Equatable {
         manualReview: ManualReviewChoice = .off,
         ticketPatternsBuiltIn: BuiltInTicketPatternsChoice = .inherit,
         prefix: String = "",
-        internetAccess: InternetAccessChoice = .strict
+        internetAccess: InternetAccessChoice = .strict,
+        browserDownloads: BrowserDownloadsChoice = .on
     ) {
         self.prefix = prefix
         self.mode = mode
@@ -205,6 +208,7 @@ public struct AddRepoDraft: Equatable {
         self.manualReview = manualReview
         self.ticketPatternsBuiltIn = ticketPatternsBuiltIn
         self.internetAccess = internetAccess
+        self.browserDownloads = browserDownloads
     }
 
     /// `owner/repo` of the source the draft names, nil while it names none.
