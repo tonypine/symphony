@@ -70,6 +70,38 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   def of_role(_locator, _tree), do: []
 
+  @doc """
+  The names on the screen that `locator`'s name can stand for when no element has it whole, each once: the one
+  that is it but for case, spaces, dashes and underscores, else every one that holds it as whole words. An
+  element of another role or test id than the locator's is none of them, nor is `tree`'s own.
+  """
+  @spec names_with(Places.locator(), element()) :: [String.t()]
+  def names_with(%{"name" => asked} = locator, tree) do
+    names =
+      for child <- tree["children"] || [],
+          %{"name" => name} = element when is_binary(name) <- elements(child),
+          Enum.all?(~w(role test_id), &(locator[&1] in [nil, element[&1]])),
+          uniq: true,
+          do: name
+
+    case Enum.filter(names, &(plain(&1) == plain(asked))) do
+      [name] -> [name]
+      _none_or_several -> Enum.filter(names, &holds_words?(plain(&1), plain(asked)))
+    end
+  end
+
+  def names_with(_locator, _tree), do: []
+
+  defp holds_words?(name, words),
+    do: String.length(words) >= @least_contained_length and name =~ Regex.compile!("(?<![\\p{L}\\p{N}])#{Regex.escape(words)}(?![\\p{L}\\p{N}])", "u")
+
+  @doc "That several `names` hold the one asked, as a tool's error says it: at most eight of them, shortened."
+  @spec describe_several(String.t(), [String.t()]) :: String.t()
+  def describe_several(asked, names) do
+    told = names |> Enum.take(@most_of_role) |> Enum.map_join(", ", &Jason.encode!(shortened(&1, @most_name_told)))
+    "No element is named #{Jason.encode!(asked)}, and #{length(names)} names hold it: #{told}#{if length(names) > @most_of_role, do: " and others"}. Give one of them whole."
+  end
+
   defp likeness(element, asked) do
     for(wanted <- asked, field <- @named_fields, is_binary(element[field]), do: alike(wanted, plain(element[field]))) |> Enum.max(fn -> 0.0 end)
   end

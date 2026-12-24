@@ -2358,6 +2358,88 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert detail =~ "Only 1:items was searched"
   end
 
+  describe "an element named by a part of its name" do
+    # Labels a page has beside the fixture's: one list with a long name, two that share a word.
+    setup context do
+      label = fn handle, role, name -> %{"handle" => handle, "role" => role, "name" => name, "states" => ["visible"], "frame" => %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}} end
+      labels = [label.("1:map", "image", "Vila Aurora. 865 unidades"), label.("1:mini", "other", "minimap--default"), label.("1:y1", "button", "Expand 2024"), label.("1:y2", "button", "Expand 2025")]
+
+      answer = fn
+        "find", params, state ->
+          case Enum.filter(labels, fn label -> params |> Map.delete("within") |> Enum.all?(fn {field, value} -> label[field] == value end) end) do
+            [] -> {{:error, :not_found, "nothing matches"}, state}
+            found -> {{:result, %{"elements" => found}}, state}
+          end
+
+        "look", params, state ->
+          {{:result, look}, state} = FixtureApp.handle("look", params, state)
+          {{:result, put_in(look["tree"]["children"], labels)}, state}
+
+        "click", _params, state ->
+          {{:result, %{"changed" => true}}, state}
+
+        method, params, state ->
+          FixtureApp.handle(method, params, state)
+      end
+
+      fake = FakeAdapter.start(answer, FixtureApp.initial_state(evidence_directory: context.evidence))
+      {_started, true, state} = context |> new_state([web("Web")], %{"Web" => fake}) |> call!("ui_start_app")
+      %{fake: fake, state: state}
+    end
+
+    test "is that element, and the answer says its whole name", %{fake: fake, state: state} do
+      {found, true, state} = call!(state, "ui_find", %{"role" => "image", "name" => "Vila Aurora"})
+      assert %{"elements" => [%{"handle" => "1:map"}], "matched_names" => %{"Vila Aurora" => "Vila Aurora. 865 unidades"}} = found
+
+      {clicked, true, state} = call!(state, "ui_click", %{"target" => %{"name" => "MiniMap"}})
+      assert clicked == %{"changed" => true, "matched_names" => %{"MiniMap" => "minimap--default"}}
+      assert {"click", %{"target" => %{"handle" => "1:mini"}}} = fake |> FakeAdapter.calls() |> List.last()
+
+      {exact, true, _state} = call!(state, "ui_find", %{"name" => "Expand 2024"})
+      refute Map.has_key?(exact, "matched_names")
+    end
+
+    test "is refused at once with the names when several hold it, and by its nearest when none does", %{state: state} do
+      for {tool, arguments} <- [{"ui_find", %{"role" => "button", "name" => "expand"}}, {"ui_click", %{"target" => %{"role" => "button", "name" => "expand"}}}] do
+        {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, tool, arguments)
+        assert detail == ~s|No element is named "expand", and 2 names hold it: "Expand 2024", "Expand 2025". Give one of them whole.|
+      end
+
+      {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, "ui_find", %{"role" => "button", "name" => "Vila Aurora"})
+      assert detail =~ "Nearest on the screen: "
+    end
+
+    test "does not end a wait, which proves the name it was given", %{state: state} do
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", %{"name" => "Vila Aurora", "timeout_ms" => 60})
+      assert detail =~ "Vila Aurora. 865 unidades"
+    end
+
+    test "is not found when it left the screen before it was found by its whole name", context do
+      frame = %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}
+
+      shown = fn handle, role, name, children ->
+        %{"handle" => handle, "role" => role, "name" => name, "value" => nil, "test_id" => nil, "text" => nil, "states" => ["visible"], "frame" => frame, "children" => children}
+      end
+
+      tree = shown.("1:window", "window", "Web", [shown.("1:save", "button", "Save a copy", [])])
+      gone = {:error, :not_found, "nothing matches"}
+
+      fake =
+        FakeAdapter.scripted([
+          {"hello", {:result, FakeAdapter.hello()}},
+          {"start", {:result, %{"state" => "running"}}},
+          {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+          {"find", gone},
+          {"look", {:result, %{"picture" => "look.png", "picture_size" => %{"width" => 9, "height" => 9}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}},
+          {"find", gone}
+        ])
+
+      {_started, true, state} = context |> new_state([web("Web")], %{"Web" => fake}) |> call!("ui_start_app")
+      {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, "ui_find", %{"name" => "Save"})
+      assert detail =~ ~s|nothing matches. Nearest on the screen: {"name":"Save a copy","role":"button"}|
+    end
+  end
+
   test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
     {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})

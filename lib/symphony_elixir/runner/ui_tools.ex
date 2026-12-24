@@ -1284,7 +1284,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         none_of_role(not_found, entry, locator)
 
       answer ->
-        with_nearest_names(answer, entry, locator)
+        found_by_part_of_name(answer, entry, locator)
     end
   end
 
@@ -1424,14 +1424,43 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A name nothing matches, told with the names most like it where it was searched: on the screen, or in
   # the element it was asked `within`. That is read again for it, and the answer stays as it was when
   # that fails.
-  defp with_nearest_names({{:error, "not_found", detail}, state}, entry, locator) do
+  defp with_nearest_names({{:error, "not_found", _detail}, state} = not_found, entry, locator) do
     locator = locator |> Map.take(@locator_fields) |> Protocol.with_listed_roles()
     {tree, state} = searched_tree(state, entry, locator)
-    said = NearestNames.describe(locator, tree, Places.declared(entry.product))
-    {{:error, "not_found", String.trim("#{String.trim_trailing(detail, ".")}. #{said}")}, state}
+    told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
   end
 
   defp with_nearest_names(answer, _entry, _locator), do: answer
+
+  # A name no element has whole, and one element's name holds or writes in another case, is that element's:
+  # it is found by its whole name, which `matched_names` then says. Several such names are told at once, for
+  # the caller to choose from.
+  defp found_by_part_of_name({{:error, "not_found", _detail}, state} = not_found, entry, locator) do
+    locator = locator |> Map.take(@locator_fields) |> Protocol.with_listed_roles()
+    {tree, state} = searched_tree(state, entry, locator)
+    not_found = put_elem(not_found, 1, state)
+
+    case tree && NearestNames.names_with(locator, tree) do
+      [name] ->
+        case request(state, entry, "find", %{locator | "name" => name}) do
+          {{:ok, found}, state} -> {{:ok, Map.put(found, "matched_names", %{locator["name"] => name})}, state}
+          {_not_found, state} -> told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+        end
+
+      [_one, _other | _more] = names ->
+        {{:error, "not_found", NearestNames.describe_several(locator["name"], names)}, state}
+
+      _none_or_not_read ->
+        told_with_nearest(not_found, entry, locator, tree)
+    end
+  end
+
+  defp found_by_part_of_name(answer, _entry, _locator), do: answer
+
+  defp told_with_nearest({{:error, "not_found", detail}, state}, entry, locator, tree) do
+    said = NearestNames.describe(locator, tree, Places.declared(entry.product))
+    {{:error, "not_found", String.trim("#{String.trim_trailing(detail, ".")}. #{said}")}, state}
+  end
 
   # The elements a find of `locator` searched, as a look has them; nil when they can't be read.
   defp searched_tree(state, entry, locator) do
@@ -1513,10 +1542,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp act(state, entry, method, arguments, picture) do
-    with {:ok, params, state} <- located_targets(state, entry, arguments),
+    with {:ok, params, matched, state} <- located_targets(state, entry, arguments),
          state = altered_by(state, entry, method, arguments),
          acted = state |> request(entry, method, params) |> keep_report(entry),
          {{:ok, result}, state} <- after_action(acted, entry, method, arguments) do
+      result = if matched == %{}, do: result, else: Map.put(result, "matched_names", matched)
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
@@ -1553,28 +1583,28 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
-  # invalid_params with how many matched; none answers find's not_found.
+  # invalid_params with how many matched; none answers find's not_found. With them, the whole names of
+  # those named by a part (`found_by_part_of_name/3`).
   defp located_targets(state, entry, arguments) do
-    Enum.reduce_while(@target_params, {:ok, arguments, state}, &locate_param(&1, &2, entry))
+    Enum.reduce_while(@target_params, {:ok, arguments, %{}, state}, &locate_param(&1, &2, entry))
   end
 
-  defp locate_param(param, {:ok, params, state}, entry) do
+  defp locate_param(param, {:ok, params, matched, state}, entry) do
     with %{} = target when not is_map_key(target, "handle") and not is_map_key(target, "point") <- params[param],
-         {:ok, handle, state} <- located_target(state, entry, Map.take(target, @locator_fields)) do
-      {:cont, {:ok, Map.put(params, param, %{"handle" => handle}), state}}
+         {:ok, handle, named, state} <- located_target(state, entry, Map.take(target, @locator_fields)) do
+      {:cont, {:ok, Map.put(params, param, %{"handle" => handle}), Map.merge(matched, named), state}}
     else
       {:answer, _body, _state} = answered -> {:halt, answered}
-      _handle_or_point -> {:cont, {:ok, params, state}}
+      _handle_or_point -> {:cont, {:ok, params, matched, state}}
     end
   end
 
   defp located_target(state, entry, locator) do
-    case request(state, entry, "find", locator) do
+    case state |> request(entry, "find", locator) |> found_by_part_of_name(entry, locator) do
       {{:ok, %{"elements" => elements} = found}, state} ->
-        the_one(elements, found["more"] == true, locator, state)
+        with {:ok, handle, state} <- the_one(elements, found["more"] == true, locator, state), do: {:ok, handle, Map.get(found, "matched_names", %{}), state}
 
-      failed ->
-        {failed, state} = with_nearest_names(failed, entry, locator)
+      {failed, state} ->
         {:answer, failed, state}
     end
   end
@@ -2944,7 +2974,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "name" => %{
       "type" => "string",
       "description" =>
-        "The whole accessible name, case-sensitive: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control. Plain text (role text) is found by text."
+        "The accessible name: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control. Give it whole; when no element has it whole, words of it name the one element whose name holds them, and matched_names says that name ({{tool:ui_wait_for}} takes it whole only). Plain text (role text) is found by text."
     },
     "test_id" => %{"type" => "string", "description" => "The element's test id; the adapter knows which attribute holds it."},
     "text" => %{
