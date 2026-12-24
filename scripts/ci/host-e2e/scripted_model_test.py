@@ -119,9 +119,9 @@ class ScriptedModelTest(unittest.TestCase):
     def test_a_ticket_with_a_script_of_its_own_is_answered_from_it(self):
         own = [[{"type": "text", "text": "its own"}]]
         say = lambda text: {"messages": [{"role": "user", "content": [{"type": "text", "text": text}]}]}
-        self.assertIs(scripted_model.script_for(say("Ticket: Hold the tests"), SCRIPT, {"Hold the tests": own}), own)
-        self.assertIs(scripted_model.script_for(say("Ticket: another"), SCRIPT, {"Hold the tests": own}), SCRIPT)
-        self.assertIs(scripted_model.script_for(say("Hold the tests"), SCRIPT, None), SCRIPT)
+        self.assertEqual(scripted_model.script_for(say("Ticket: Hold the tests"), SCRIPT, {"Hold the tests": own}), ("Hold the tests", own))
+        self.assertEqual(scripted_model.script_for(say("Ticket: another"), SCRIPT, {"Hold the tests": own}), (None, SCRIPT))
+        self.assertEqual(scripted_model.script_for(say("Hold the tests"), SCRIPT, None), (None, SCRIPT))
 
     def test_a_refused_tool_call_is_logged_as_the_last_tool_error(self):
         messages = [
@@ -168,6 +168,15 @@ class ScriptedModelTest(unittest.TestCase):
         self.assertIn("{{cwd}}", self.logged()[-1]["error"])
         self.assertFalse(model_requests.clean(self.logged()))
 
+    def test_an_answer_goes_to_the_file_the_newest_prompt_names(self):
+        said = "End this step by writing your answer as one JSON object to `%s`, with the fields `status` (string)."
+        messages = [{"role": "user", "content": said % "/a/plan.json"}, {"role": "user", "content": [{"type": "text", "text": said % "/a/walk.json"}]}]
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{answer_file}}"}}]]
+        blocks, _index = scripted_model.content_for({"tools": TOOLS, "messages": messages}, script)
+        self.assertEqual(blocks[0]["input"]["file_path"], "/a/walk.json")
+        with self.assertRaises(scripted_model.UnresolvedCwd):
+            scripted_model.content_for({"tools": TOOLS, "messages": []}, script)
+
     def test_the_last_tool_result_is_logged(self):
         messages = [{"role": "assistant", "content": []}, {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "Permission denied"}]}]}]
         self.post({"tools": TOOLS, "messages": messages})
@@ -189,6 +198,13 @@ class ModelRequestsTest(unittest.TestCase):
     def test_a_write_landed_when_its_result_is_no_error(self):
         self.assertTrue(model_requests.landed([{"reply": 4, "last_tool_error": False}], 4))
         self.assertFalse(model_requests.landed([{"reply": 4, "last_tool_error": True}], 4))
+
+    def test_a_conversation_answered_when_it_got_there_with_no_tool_refused(self):
+        walk = [{"script": "walk", "reply": 0, "last_tool_error": False}, {"script": "walk", "reply": 1, "last_tool_error": False}]
+        other = {"script": None, "reply": 1, "last_tool_error": True}
+        self.assertTrue(model_requests.answered([*walk, other], "walk", 1))
+        self.assertFalse(model_requests.answered(walk, "walk", 2))
+        self.assertFalse(model_requests.answered([*walk, {"script": "walk", "reply": 1, "last_tool_error": True}], "walk", 1))
 
     def test_the_log_is_clean_until_the_model_failed_a_request(self):
         self.assertTrue(model_requests.clean([{"reply": 0}]))

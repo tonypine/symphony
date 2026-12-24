@@ -13,7 +13,28 @@ products:
     platform: web
     path: "."
     source: "package.json"
-    app: {foreground: true}
+    # The QA pass of the scenario starts it: a page that shows what its database holds, one that needs none.
+    app:
+      prepare:
+        - run: node site/migrate.mjs
+          source: "site/migrate.mjs"
+      start:
+        run: node site/server.mjs
+        source: "site/server.mjs"
+      foreground: true
+      ready: "http://127.0.0.1:4800/health"
+      services: [postgres]
+      env: {PORT: "4800"}
+    ui:
+      target:
+        base_url: "http://127.0.0.1:4800"
+services:
+  - name: postgres
+    version: "17-alpine"
+    required_by:
+      - stage: qa
+        products: [Page]
+    source: "site/database.mjs"
 toolchain:
   host: linux
   runtimes:

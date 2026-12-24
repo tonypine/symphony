@@ -452,7 +452,7 @@ scenarios:
     test_files: ["macos/UITests/**"]
     source: "macos/UITests/project.yml (scheme SymphonyE2ETests; HomeTests, RepoInfrastructureTests)"
   - id: linux-host-e2e
-    covers: [vm-sandbox, github-stub, infrastructure, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
+    covers: [vm-sandbox, github-stub, infrastructure, host-agent>infrastructure, host-agent>runner, runner>remote-runs, runner>ui-adapters]
     workflow: .github/workflows/linux-host-e2e.yml
     test_files: ["scripts/ci/linux-host-e2e.sh", "scripts/ci/host-e2e/**", "test/fixtures/remote_run_e2e/**", "test/fixtures/deploy_e2e/**", "test/support/stubs/cloudflare.py", "test/support/stubs/registry.py", ".github/actions/reached-scenarios/**", "scripts/ci/host-e2e-gate*.sh"]
     source: ".github/workflows/linux-host-e2e.yml e2e"

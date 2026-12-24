@@ -47,7 +47,9 @@
 #      accepts the granted path), PR opened, the next turn opened with the changed answer
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
-#      own tests cover them, and the scripted model has no reviewer's replies. Then two tickets at once on the host
+#      own tests cover them, and the scripted model has no reviewer's replies: the ticket is moved to QA as the Director
+#      moves one, and its pass runs on the host (scripts/ci/host-e2e/qa_pass.sh): the fixture's site, which reads a
+#      database, is started and driven through the web adapter of this tree. Then two tickets at once on the host
 #      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time;
 #      one of them stopped, a third starts on its place while the stopped one's sandbox is kept, and the stopped one moved
 #      to Done leaves no sandbox,
@@ -83,6 +85,7 @@ repo_key=greet
 owner_repo=e2e/greet
 
 . "$repo/scripts/ci/host-e2e/heavy_steps.sh"
+. "$repo/scripts/ci/host-e2e/qa_pass.sh"
 . "$repo/scripts/ci/host-e2e/github_jobs.sh"
 . "$repo/scripts/ci/host-e2e/deploys.sh"
 . "$repo/scripts/ci/host-e2e/move.sh"
@@ -545,6 +548,9 @@ execution:
       command: claude --dangerously-skip-permissions --verbose
       small_model:
         anthropic: claude-haiku-4-5
+phases:
+  qa:
+    stepped: true
 runs:
   default:
     harness: claude
@@ -571,6 +577,8 @@ YAML
     --script-for "Run the greeting's tests and hold them=$repo/scripts/ci/host-e2e/linux-run-tests-slow.json" \
     --script-for "Run the greeting's tests beside them=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
     --script-for "Run the greeting's tests on the place a stop gave back=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
+    --script-for "$qa_lead=$repo/scripts/ci/host-e2e/linux-qa-lead.json" \
+    --script-for "$qa_walk=$repo/scripts/ci/host-e2e/linux-qa-walk.json" \
     --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
@@ -621,7 +629,7 @@ YAML
   # after an app update: the agent is stopped first, so no update can go before the ticket is filed
   # (well inside the 180 s after which a silent host takes no run).
   next_build="$(serve_next_agent)"
-  ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
+  ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.$qa_walkthrough\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
   printf '%s' "$ticket" >"$work/ticket"
   log "filed $ticket"
   stage "held while the host's agent is behind: Host updating" \
@@ -634,7 +642,7 @@ YAML
   # other error, and the file is not in the run's workspace.
   requests="python3 -I $repo/scripts/ci/host-e2e/model_requests.py"
   $requests clean "$work/logs/model-requests.jsonl" \
-    || { log "STAGE FAILED: the scripted model failed a request (a {{cwd}} with no working directory)"; exit 1; }
+    || { log "STAGE FAILED: the scripted model failed a request (a path of its reply that no request named)"; exit 1; }
   $requests refused "$work/logs/model-requests.jsonl" 1 \
     || { log "STAGE FAILED: the protected edit refused (the Write of .github/workflows/greet.yml was not denied by its permission rule)"; exit 1; }
   host_contents
@@ -699,7 +707,7 @@ YAML
     "[.. | objects | select(.type? == \"question.answer_corrected\" and .payload.delivery_id? == \"$question_id:1\")] | length > 0"
   stage "handoff passed" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "handoff" and .payload.outcome? == "passed")] | length > 0'
   $requests clean "$work/logs/model-requests.jsonl" \
-    || { log "the scripted model failed a request (a {{cwd}} with no working directory)"; exit 1; }
+    || { log "the scripted model failed a request (a path of its reply that no request named)"; exit 1; }
 
   git --git-dir "$bare" show auto/GR-1:greet.sh | grep -q "changed by the scripted agent" \
     || { log "the origin's auto/GR-1 does not carry the agent's change"; exit 1; }
@@ -707,8 +715,11 @@ YAML
     || { log "the origin's auto/GR-1 does not carry the protected file the Director's answer unlocked"; exit 1; }
   log "the ticket went from filed to an open pull request, run on the host"
 
-  # The ticket is cancelled: its sandbox (container, network, volume) goes, which teardown checks.
-  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
+  qa_pass
+
+  # The ticket is cancelled: its sandbox (container, network, volume) goes, which teardown checks. One its QA pass
+  # already took to Done is not, and its sandbox goes with that.
+  [ "$(ticket_phase)" = Done ] || control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
   for _ in $(seq 120); do
     [ -z "$(sudo docker ps -a --filter label=symphony.ticket -q; sudo docker volume ls --filter label=symphony.ticket -q)" ] && break
     sleep 2
