@@ -175,10 +175,12 @@ test("what an element's blocks and lines say is apart in its text, and that text
 <ul><li data-cy="item"><div>Row</div><div>1</div></li></ul>
 <div id="host"></div><script>host.attachShadow({ mode: "open" }).innerHTML = "<p>In the shadow</p>"</script>
 <input type="submit" value="Send" data-cy="send">
+<div data-cy="slot">Publicity<!-- the box --><div><span>970 × 250</span><span style="display: none">300 × 250</span></div></div>
 </body></html>`,
   );
   const looked = new Map(flatten((await driver.look({ target: "window" })).tree).map((element) => [element.test_id, element]));
-  const texts = { lines: "Advert 728 × 90 300 × 250", spans: "Notice first second", flex: "Left right", words: `Save 3 drafts, it's "a >> b"`, heading: "How it was made", button: "Go now", item: "Row 1" };
+  // What the page leaves out of its layout (the size of another width) is in no text.
+  const texts = { lines: "Advert 728 × 90 300 × 250", spans: "Notice first second", flex: "Left right", words: `Save 3 drafts, it's "a >> b"`, heading: "How it was made", button: "Go now", item: "Row 1", slot: "Publicity 970 × 250" };
   const idsOf = async (locator) => (await driver.find(locator).catch(() => ({ elements: [] }))).elements.map((each) => each.test_id);
   for (const [testId, text] of Object.entries(texts)) {
     const { role } = looked.get(testId);
@@ -190,8 +192,13 @@ test("what an element's blocks and lines say is apart in its text, and that text
   assert.deepEqual(await idsOf({ role: "listitem", name: "Row 1" }), ["item"]);
   assert.deepEqual(await idsOf({ name: "How it was made" }), ["heading"]);
   assert.deepEqual(await idsOf({ role: "text", text: "How it was made" }), []);
-  // The whole text, never a part of it or another case; the innermost element that says it.
-  for (const part of ["Advert", "728 × 90", "row 1", "How it was"]) assert.deepEqual(await idsOf({ text: part }), [], part);
+  // A line of an element's own finds it: a word over a box, a line between line breaks; a text beside a block.
+  for (const [line, testId] of [["Publicity", "slot"], ["Advert", "lines"], ["728 × 90", "lines"], ["Notice", "spans"], ["Left", "flex"]]) {
+    assert.deepEqual(await idsOf({ text: line }), [testId], line);
+    assert.deepEqual(await idsOf({ role: "text", text: line }), [testId], `${line} as text`);
+  }
+  // Never a part of a line, another case, words beside others in their line, or what is left out of the layout.
+  for (const part of ["row 1", "How it was", "Save", "drafts", "300 × 250 300", "Publicity 970 × 250 300 × 250"]) assert.deepEqual(await idsOf({ text: part }), [], part);
   assert.deepEqual(await idsOf({ text: "In the shadow" }), [null]);
   assert.deepEqual(await idsOf({ text: "Send" }), ["send"]);
 });

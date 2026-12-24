@@ -112,13 +112,14 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
   }
 
   // An element's whole text, which find compares (text_engine.mjs): what a block, a line or a cell says is apart
-  // from what is beside it, as a reader sees it.
+  // from what is beside it, as a reader sees it, and what the page leaves out of its layout is not in it.
   function textOf(node) {
     return [...node.childNodes, ...(node.shadowRoot?.childNodes ?? [])].map((child) => {
       if (child.nodeType === Node.TEXT_NODE) return child.textContent;
       if (child.nodeType !== Node.ELEMENT_NODE || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(child.tagName)) return "";
-      const inline = child.tagName !== "BR" && (getComputedStyle(child).display || "inline") === "inline";
-      return inline ? textOf(child) : ` ${textOf(child)} `;
+      const display = getComputedStyle(child).display || "inline";
+      if (display === "none") return "";
+      return child.tagName !== "BR" && display === "inline" ? textOf(child) : ` ${textOf(child)} `;
     }).join("");
   }
 
