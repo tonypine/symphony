@@ -40,7 +40,7 @@ const at = (event) => event.target.dataset?.cy;
 addEventListener("mouseover", (event) => { if (!pressed && ["plain", "off", "below"].includes(at(event))) console.log("over " + at(event)); });
 addEventListener("mousedown", (event) => { if (at(event) === "source") { pressed = true; console.log("down source"); } });
 addEventListener("mouseup", (event) => { if (pressed) console.log("up " + at(event)); pressed = false; });
-addEventListener("keydown", (event) => { if (at(event) === "keys") console.log("key " + event.key); });
+addEventListener("keydown", (event) => { if (["keys", "read-only"].includes(at(event))) console.log(at(event) + " got " + event.key); });
 addEventListener("contextmenu", (event) => { event.preventDefault(); console.log("menu " + at(event)); if (at(event) === "with-menu") document.querySelector("[data-cy=menu]").hidden = false; });
 window.clicked = [];
 addEventListener("click", (event) => { const at = event.composedPath().find((each) => each.dataset?.cy); clicked.push(at?.dataset.cy); document.title = clicked.join(" "); if (at?.dataset.cy === "plain") setTimeout(() => document.querySelector("[data-cy=fading]").remove(), 700); });
@@ -146,13 +146,14 @@ test("typing without replace is refused where no text would land, and types into
   const driver = await started(t);
   const type = (target) => driver.type({ target, text: "b" });
   assert.match(await refused(driver, "hidden-field", "not_shown", type), /is hidden, so nothing was typed/);
-  assert.match(await refused(driver, "read-only", "not_shown", type), /is read-only, so nothing was typed/);
   assert.match(await refused(driver, "off", "not_shown", type), /is disabled, so nothing was typed/);
 
   await type({ handle: await handleOf(driver, "field") });
   assert.match((await driver.find({ test_id: "field" })).elements[0].value, /^(ab|ba)$/);
   await type({ handle: await handleOf(driver, "keys") });
-  assert.deepEqual(await seen(driver), ["key b"]);
+  await type({ handle: await handleOf(driver, "read-only") });
+  assert.deepEqual(await seen(driver), ["keys got b", "read-only got b"]);
+  assert.equal((await driver.find({ test_id: "read-only" })).elements[0].value, "kept");
 });
 
 test("a reveal shows an element below the window, and refuses a hidden one as soon as a click does", async (t) => {

@@ -403,14 +403,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return node;
   }
 
-  // Playwright's checks of an element to type into: shown, enabled and, where it is one that can be read-only,
-  // editable. Whether it is one is Playwright's to say too: isEditable refuses any other, such as a list or a
-  // canvas that takes keys.
-  async function checkTakesText(node, handle) {
-    const edits = await node.isEditable().then(() => true, () => false);
-    await withinReach(node, handle, { undone: "typed", edits }, async (bound) => {
+  // Playwright's checks of an element keys are typed at: shown and enabled. One that is read-only takes keys
+  // too: a list a page opens as they come.
+  async function checkTakesKeys(node, handle) {
+    await withinReach(node, handle, { undone: "typed" }, async (bound) => {
       await node.waitForElementState("visible", bound);
-      await node.waitForElementState(edits ? "editable" : "enabled", bound);
+      await node.waitForElementState("enabled", bound);
     });
   }
 
@@ -789,7 +787,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         if (node) {
           if (replace) await withinReach(node, typeTarget.handle, { undone: "typed", edits: true }, (bound) => node.fill("", bound));
           else {
-            await checkTakesText(node, typeTarget.handle);
+            await checkTakesKeys(node, typeTarget.handle);
             await node.focus();
           }
         } else {
