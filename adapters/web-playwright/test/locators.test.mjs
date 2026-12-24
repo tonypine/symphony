@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ARIA_ROLES, elementEngine, elementLocator, locatorOf } from "../lib/locators.mjs";
+import { TEXT_ENGINE_NAME, textLocator } from "../lib/text_engine.mjs";
 
 // A Playwright scope that answers each query with the query written out, so a test reads the
 // locator the fields became.
@@ -9,17 +10,22 @@ function recordingScope(prefix = "page") {
     written,
     or: (other) => locator(`(${written} | ${other.written})`),
     and: (other) => locator(`(${written} & ${other.written})`),
-    filter: ({ hasText, visible }) => locator(visible === undefined ? `${written}[text ${hasText}]` : `${written}[${visible ? "visible" : "not visible"}]`),
+    filter: ({ visible }) => locator(`${written}[${visible ? "visible" : "not visible"}]`),
   });
   const exact = (options) => (options.exact ? " exact" : "");
   return {
     getByRole: (role, options = {}) => locator(`${prefix}.role(${role}${options.name === undefined ? "" : `, ${options.name}${exact(options)}`}${options.includeHidden ? ", hidden" : ""})`),
-    getByText: (text, options = {}) => locator(`${prefix}.text(${text}${exact(options)})`),
     getByLabel: (text, options = {}) => locator(`${prefix}.label(${text}${exact(options)})`),
     getByTitle: (text, options = {}) => locator(`${prefix}.title(${text}${exact(options)})`),
     getByTestId: (id) => locator(`${prefix}.testId(${id})`),
-    locator: (selector) => locator(`${prefix}.locator(${selector})`),
+    locator: (selector) => locator(selector.startsWith(`${TEXT_ENGINE_NAME}=`) ? `${prefix}.${said(selector)}` : `${prefix}.locator(${selector})`),
   };
+}
+
+// A text engine's selector, as the text it asks for.
+function said(selector) {
+  const { text, innermost } = JSON.parse(decodeURIComponent(selector.slice(TEXT_ENGINE_NAME.length + 1)));
+  return `text(${text}${innermost ? " innermost" : ""})`;
 }
 
 const HOME = '(page.role(link, Home exact) | (page.role(link, Home exact, hidden)[not visible] | (page.role(link, Home exact, hidden) & page.locator(:is([aria-hidden="true"], [aria-hidden="true"] *)))))';
@@ -46,15 +52,16 @@ test("a role look gives elements no ARIA role stands for is also their XPath, na
 test("a name alone is any ARIA role with that name; a list item is also named by its whole text", () => {
   const written = locatorOf(recordingScope(), { name: "Item 30" }).written;
   for (const role of Object.values(ARIA_ROLES).flat()) assert.ok(written.includes(`page.role(${role}, Item 30 exact)`) && written.includes(`page.role(${role}, Item 30 exact, hidden)[not visible]`), role);
-  assert.ok(written.includes("page.role(listitem, hidden)[text /^\\s*Item\\s+30\\s*$/]"));
+  assert.ok(written.includes("(page.role(listitem, hidden) & page.text(Item 30))"));
 });
 
-test("a test id is getByTestId, a text alone getByText exact, and the fields of one find all hold", () => {
+test("a test id is getByTestId, a text alone the innermost elements that say it, and the fields of one find all hold", () => {
   const scope = recordingScope();
   assert.equal(locatorOf(scope, { test_id: "save" }).written, "page.testId(save)");
-  assert.equal(locatorOf(scope, { text: "Ready" }).written, "page.text(Ready exact)");
+  assert.equal(locatorOf(scope, { text: "Ready" }).written, "page.text(Ready innermost)");
   assert.equal(locatorOf(scope, { role: "link", name: "Home", test_id: "home" }).written, `(${HOME} & page.testId(home))`);
-  assert.ok(locatorOf(scope, { role: "link", text: "a.b" }).written.endsWith("[text /^\\s*a\\.b\\s*$/]"));
+  assert.ok(locatorOf(scope, { role: "link", text: "a.b" }).written.endsWith(" & page.text(a.b))"));
+  assert.ok(!textLocator({ locator: (selector) => selector }, `it's "a" >> b`).slice(TEXT_ENGINE_NAME.length + 1).match(/['"> ]/), "nothing in it splits the selector");
   assert.equal(locatorOf(scope, {}).written, "page.locator(*)");
 });
 

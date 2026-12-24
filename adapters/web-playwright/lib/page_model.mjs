@@ -111,6 +111,17 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     }).join("");
   }
 
+  // An element's whole text, which find compares (text_engine.mjs): what a block, a line or a cell says is apart
+  // from what is beside it, as a reader sees it.
+  function textOf(node) {
+    return [...node.childNodes, ...(node.shadowRoot?.childNodes ?? [])].map((child) => {
+      if (child.nodeType === Node.TEXT_NODE) return child.textContent;
+      if (child.nodeType !== Node.ELEMENT_NODE || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(child.tagName)) return "";
+      const inline = child.tagName !== "BR" && (getComputedStyle(child).display || "inline") === "inline";
+      return inline ? textOf(child) : ` ${textOf(child)} `;
+    }).join("");
+  }
+
   function nameOf(node, role) {
     const label = node.getAttribute("aria-label");
     if (label) return squeeze(label);
@@ -178,7 +189,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
       role,
       name: nameOf(node, role),
       test_id: testId || null,
-      text: withText.has(role) ? squeeze(node.textContent).slice(0, 2000) || null : null,
+      text: withText.has(role) ? squeeze(textOf(node)).slice(0, 2000) || null : null,
       value: valueOf(node),
       states: statesOf(node),
       frame: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },

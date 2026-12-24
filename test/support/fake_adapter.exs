@@ -740,7 +740,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "role" => role,
       "name" => name,
       "test_id" => if(state.attribute == @marked_with, do: key, else: nil),
-      "text" => Keyword.get(opts, :text),
+      "text" => Keyword.get(opts, :text, if(role == "button", do: name)),
       "value" => Keyword.get(opts, :value),
       "states" => states,
       "frame" => Keyword.get(opts, :frame, %{"x" => 0, "y" => 0, "width" => 100, "height" => 20}),

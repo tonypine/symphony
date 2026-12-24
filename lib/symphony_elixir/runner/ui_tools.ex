@@ -2732,9 +2732,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   @element_state %{"type" => "string", "enum" => @element_states}
   @locator %{
     "role" => @role,
-    "name" => %{"type" => "string", "description" => "The accessible name."},
+    "name" => %{
+      "type" => "string",
+      "description" =>
+        "The whole accessible name, case-sensitive: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control. Plain text (role text) is found by text."
+    },
     "test_id" => %{"type" => "string", "description" => "The element's test id; the adapter knows which attribute holds it."},
-    "text" => %{"type" => "string"},
+    "text" => %{
+      "type" => "string",
+      "description" =>
+        "The whole visible text, case-sensitive, never a part of it: of role text, heading, listitem, cell, button, link, menuitem and tab; no other role has one. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
+    },
     "within" => @handle
   }
   @hold %{"type" => "integer", "minimum" => 0, "maximum" => 10_000, "description" => "Milliseconds to hold."}

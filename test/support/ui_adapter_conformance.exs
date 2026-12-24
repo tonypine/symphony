@@ -261,6 +261,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
     with_app(context, fn session ->
       assert find!(session, %{"role" => "button", "name" => "Save"}).test_id == "save"
       assert find!(session, %{"text" => "Ready"}).test_id == "status"
+      # A button's words are its name and its text.
+      assert find!(session, %{"role" => "button", "text" => "Save"}).test_id == "save"
 
       for locator <- [%{"name" => "save"}, %{"name" => "Sav"}, %{"role" => "button", "name" => "SAVE"}, %{"test_id" => "sav"}, %{"text" => "Read"}, %{"text" => "ready"}] do
         assert match?({:error, %{code: :not_found}}, Session.call(session, "find", locator, @call_timeout_ms)),

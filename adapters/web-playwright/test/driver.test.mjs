@@ -503,7 +503,6 @@ function queriedPlaywright(answers) {
   const scoped = (prefix) => ({
     getByTestId: (id) => locator(`${prefix}testId(${id})`),
     getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}` : ""})`),
-    getByText: (text) => locator(`${prefix}text(${text})`),
     getByLabel: (label) => locator(`${prefix}label(${label})`),
     getByTitle: (title) => locator(`${prefix}title(${title})`),
   });

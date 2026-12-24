@@ -28,6 +28,7 @@ import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
 import { inPageScrollToEdge } from "./scroll_edge.mjs";
+import { TEXT_ENGINE_NAME, textEngine } from "./text_engine.mjs";
 
 // The colour scheme Playwright gives a context that names none.
 const UNSET_COLOUR_SCHEME = "light";
@@ -82,6 +83,7 @@ async function registerElementEngine(playwright) {
   if (registriesWithElementEngine.has(playwright.selectors)) return;
   registriesWithElementEngine.add(playwright.selectors);
   await playwright.selectors.register(ELEMENT_ENGINE_NAME, elementEngine);
+  await playwright.selectors.register(TEXT_ENGINE_NAME, textEngine);
 }
 
 // The part of region inside the viewport, in CSS pixels.

@@ -161,3 +161,37 @@ test("the window is found by its role and by the page's title, as look names it"
     await assert.rejects(driver.find({ role: "window", ...other }), (error) => error.code === "not_found");
   }
 });
+
+test("what an element's blocks and lines say is apart in its text, and that text finds it", async (t) => {
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<div data-cy="lines">Advert<br>728 × 90<br>300 × 250</div>
+<p data-cy="spans">Notice<span style="display: block">first</span><span style="display: block">second</span></p>
+<div data-cy="flex" style="display: flex">Left<span>right</span></div>
+<p data-cy="words">Save <b>3</b> dra<i>ft</i>s, it's "a &gt;&gt; b"</p>
+<h2 data-cy="heading">How it was made</h2>
+<button data-cy="button"><span>Go</span><small style="display: block">now</small></button>
+<ul><li data-cy="item"><div>Row</div><div>1</div></li></ul>
+<div id="host"></div><script>host.attachShadow({ mode: "open" }).innerHTML = "<p>In the shadow</p>"</script>
+<input type="submit" value="Send" data-cy="send">
+</body></html>`,
+  );
+  const looked = new Map(flatten((await driver.look({ target: "window" })).tree).map((element) => [element.test_id, element]));
+  const texts = { lines: "Advert 728 × 90 300 × 250", spans: "Notice first second", flex: "Left right", words: `Save 3 drafts, it's "a >> b"`, heading: "How it was made", button: "Go now", item: "Row 1" };
+  const idsOf = async (locator) => (await driver.find(locator).catch(() => ({ elements: [] }))).elements.map((each) => each.test_id);
+  for (const [testId, text] of Object.entries(texts)) {
+    const { role } = looked.get(testId);
+    assert.equal(looked.get(testId).text, text);
+    assert.deepEqual(await idsOf({ text }), [testId], text);
+    assert.deepEqual(await idsOf({ role, text }), [testId], `${text} as ${role}`);
+  }
+  // A list item's name is its text, a heading's words are its text and its name, and its role is no text.
+  assert.deepEqual(await idsOf({ role: "listitem", name: "Row 1" }), ["item"]);
+  assert.deepEqual(await idsOf({ name: "How it was made" }), ["heading"]);
+  assert.deepEqual(await idsOf({ role: "text", text: "How it was made" }), []);
+  // The whole text, never a part of it or another case; the innermost element that says it.
+  for (const part of ["Advert", "728 × 90", "row 1", "How it was"]) assert.deepEqual(await idsOf({ text: part }), [], part);
+  assert.deepEqual(await idsOf({ text: "In the shadow" }), [null]);
+  assert.deepEqual(await idsOf({ text: "Send" }), ["send"]);
+});
