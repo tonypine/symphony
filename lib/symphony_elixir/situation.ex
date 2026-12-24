@@ -78,15 +78,14 @@ defmodule SymphonyElixir.Situation do
   require Logger
 
   alias SymphonyElixir.AgentProviders
-  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, Questions, RunStore}
-  alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.Conductor.{Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.{DependsOn, Order}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.{SilentWait, StalledRun}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
-  alias SymphonyElixir.{WaiverRequests, WorkflowRenderHold}
+  alias SymphonyElixir.{TicketPullRequest, TicketState, WaiverRequests, WorkflowRenderHold}
 
   @kinds ~w(waiting_on_you retrying blocked_by_ticket waiting_on_sub_tickets waiting_for_provider paused_by_rule waiting_for_ci waiting_for_build waiting_for_slot working done cancelled unknown)
   # The order a ticket's kind is picked in: a live run reads as working over any hold still on the

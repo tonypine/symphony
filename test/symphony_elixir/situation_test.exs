@@ -4,10 +4,10 @@ defmodule SymphonyElixir.SituationTest do
   alias SymphonyElixir.CiWait
   alias SymphonyElixir.EpicReview.MainCi
   alias SymphonyElixir.Inbox.{FromRecord, Item}
-  alias SymphonyElixir.{Infrastructure, Pauses, Questions, Situation}
-  alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketState, TransitionGuard}
+  alias SymphonyElixir.{Infrastructure, Pauses, Questions, Situation, TicketEvents}
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.TicketEvents.{Event, Types}
+  alias SymphonyElixir.{TicketPullRequest, TicketState, TransitionGuard}
 
   @repo "default"
   @id "issue-1"

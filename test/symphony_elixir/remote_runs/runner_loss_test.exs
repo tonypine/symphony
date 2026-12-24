@@ -239,7 +239,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
     # The power is back: the machine started again under one of them.
     capture_log(fn ->
-      assert {:ok, _host} = report(host_id, [%{run_id: "run-alive", runner_gone: false}, %{run_id: "run-cut-off", runner_gone: true, host_restarted: true}])
+      cut_off = %{run_id: "run-cut-off", runner_gone: true, host_restarted: true}
+      assert {:ok, _host} = report(host_id, [%{run_id: "run-alive", runner_gone: false}, cut_off])
     end)
 
     assert finished("run-alive") == []

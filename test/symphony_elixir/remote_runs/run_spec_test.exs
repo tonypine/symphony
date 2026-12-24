@@ -123,7 +123,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   test "a run sent to the host whose restart cut off the ticket's last run carries that run to go on from", %{manifest: manifest} do
     ticket = %{@ticket | issue_id: "issue-cut-off-#{System.unique_integer([:positive])}"}
     record = fn type, payload -> {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, type, payload, run_id: "run-cut") end
-    :ok = RunStore.put_run(%{run_id: "run-cut", repo_key: ticket.repo_key, issue_id: ticket.issue_id, issue_identifier: "SY-9", state: "In Progress", status: "failure"})
+    run = %{run_id: "run-cut", issue_identifier: "SY-9", state: "In Progress", status: "failure"}
+    :ok = RunStore.put_run(Map.merge(run, Map.take(ticket, [:repo_key, :issue_id])))
     record.("run.dispatched", %{run_id: "run-cut", host_id: "host-1", kind: "implementation"})
     record.("step.started", %{step_id: "code", title: "Write", mode: "delegated"})
     record.("run.finished", %{run_id: "run-cut", outcome: "lost", ended_because: "host_restarted"})
