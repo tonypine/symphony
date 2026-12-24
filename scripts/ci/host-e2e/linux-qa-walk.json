@@ -1,0 +1,94 @@
+[
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_resize",
+      "input": {
+        "width": 1440,
+        "height": 900
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_open",
+      "input": {
+        "route": "/"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_find",
+      "input": {
+        "text": "Hello from the database"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_look",
+      "input": {
+        "target": "window"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_app_status",
+      "input": {}
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_open",
+      "input": {
+        "route": "/about"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_find",
+      "input": {
+        "text": "About the greeting"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_app_status",
+      "input": {}
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ui_logs",
+      "input": {}
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "Write",
+      "input": {
+        "file_path": "{{answer_file}}",
+        "content": "{\"results\": [{\"step\": 1, \"status\": \"pass\", \"expected\": \"what the brief says\", \"actual\": \"the database's greeting\", \"details\": \"opened on the host\", \"evidence\": []}, {\"step\": 2, \"status\": \"pass\", \"expected\": \"what the brief says\", \"actual\": \"the about page's heading\", \"details\": \"opened on the host\", \"evidence\": []}]}"
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "Both steps are walked."
+    }
+  ]
+]

@@ -6,9 +6,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   gap into a reported result.
 
   A pass has one primary target: the product `ui_start_app` starts (its app environment,
-  `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`), never a catalog: with no
+  `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`): with no
   product named it is the manifest's one app with a UI that is no catalog, and the call is refused
-  when there are several. `ui_open {component, state}`
+  when there are several. A catalog is one only by name, when an `app` of its own serves it
+  (`served_catalogs/2`, a Storybook used as the page it is): it is started in place of the product it
+  shows once that one is stopped, and that product in its place again the same way. `ui_open {component, state}`
   opens the product's catalog: on the catalog's own product (`catalog.product`) a second session
   is opened and started and becomes current; `ui_open {route}` and `ui_open {place, params}` make the
   primary current again. A place (`SymphonyElixir.RepoManifest.Places`) opens as its manifest says and
@@ -110,6 +112,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   # 5120 by 2880 screen is 14 to 19 MB. What the ledger's own limit refuses is set aside with its
   # reason (`SymphonyElixir.PhaseSteps.RemoteSink`).
   @kept_file_max_bytes 52_428_800
+  # The kinds of catalog another product's `app` can serve.
+  @served_kinds [:storybook, :url]
   @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
   # Each adapter's stop when the pass closes, all at once: within the closer's bound for them
@@ -904,7 +908,8 @@ defmodule SymphonyElixir.Runner.UiTools do
          {:ok, picks, launch} <- launch_settings(state, product, arguments),
          {:ok, window} <- opening.(product, arguments, picks),
          :ok <- as_launched(state, product),
-         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch, window}) do
+         catalog = catalog_in(state, product),
+         {:ok, entry, result, state} <- start_session(state, product, catalog, {picks, launch, window}) do
       %{state | primary: product.name, current: product.name} |> open_at(entry, result, window) |> made_ready(entry, picks)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -1195,7 +1200,7 @@ defmodule SymphonyElixir.Runner.UiTools do
          {{:ok, _stopped}, state} <- request(state, entry, "stop", %{}),
          {:ok, entry, app_path, state} <- open_on_build(state, product),
          opening = {picks, launch, window},
-         {:ok, entry, result, state} <- start_app(state, entry, own_catalog(product), app_path, opening),
+         {:ok, entry, result, state} <- start_app(state, entry, catalog_in(state, product), app_path, opening),
          {{:ok, _opened}, state} <- open_at(state, entry, result, window) do
       {{:ok, %{"restarted" => why}}, %{state | places: Map.update!(state.places, :opened, &Map.delete(&1, product.name))}}
     else
@@ -1498,13 +1503,13 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     cond do
       named && state.primary && named != state.primary ->
-        {:error, "primary_target_set", "This pass drives #{state.primary}: one primary target per pass."}
+        with :ok <- in_place_of_primary(state, named), do: find_product(state, named)
 
-      not_a_subject?(named, state.subjects) ->
+      not_a_subject?(named, state) ->
         {:error, "invalid_params", "This pass drives what the change reaches: #{Enum.join(state.subjects, ", ")}; #{named} is not one of them."}
 
       named ->
-        with {:ok, product} <- find_product(state, named), do: subject(product)
+        with {:ok, product} <- find_product(state, named), do: subject(state, product)
 
       state.primary ->
         find_product(state, state.primary)
@@ -1514,7 +1519,28 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp not_a_subject?(named, subjects), do: is_binary(named) and subjects != [] and named not in subjects
+  # A product and the catalogs served beside it take each other's place as the primary, one at a time.
+  defp in_place_of_primary(%{primary: primary} = state, named) do
+    cond do
+      not Enum.any?(subjects_with_catalogs(state), &(primary in &1 and named in &1)) ->
+        {:error, "primary_target_set", "This pass drives #{primary}: one primary target per pass."}
+
+      is_map_key(state.sessions, primary) ->
+        {:error, "app_running", "#{primary} is running: stop it with {{tool:ui_stop_app}}, then start #{named}"}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Each product the pass may drive, by name, with the catalogs an `app` of their own serves for it.
+  defp subjects_with_catalogs(%{manifest: manifest, subjects: subjects}) do
+    for %{name: name} <- manifest.products, subjects == [] or name in subjects, do: [name | manifest |> served_catalogs(name) |> Enum.map(& &1.name)]
+  end
+
+  defp served_catalog?(state, name), do: Enum.any?(subjects_with_catalogs(state), fn [_subject | catalogs] -> name in catalogs end)
+
+  defp not_a_subject?(named, %{subjects: subjects} = state), do: is_binary(named) and subjects != [] and named not in subjects and not served_catalog?(state, named)
 
   # With no product named, the one app with a UI that is no catalog (among the pass's subjects, when
   # it has some); with several, the agent names one.
@@ -1525,11 +1551,14 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A catalog is never a pass's subject: its components open through the app that shows them.
-  defp subject(%{kind: :catalog, name: name}),
-    do: {:error, "invalid_params", "#{name} is a catalog, never a QA pass's subject: start the app, then open its components with {{tool:ui_open}} {component, state}."}
+  # A catalog no `app` of its own serves has nothing to start: its components open through the app that shows them.
+  defp subject(state, %{kind: :catalog, name: name} = product) do
+    if served_catalog?(state, name),
+      do: {:ok, product},
+      else: {:error, "invalid_params", "#{name} is a catalog, never a QA pass's subject: start the app, then open its components with {{tool:ui_open}} {component, state}."}
+  end
 
-  defp subject(product), do: {:ok, product}
+  defp subject(_state, product), do: {:ok, product}
 
   defp find_product(state, name) do
     case Enum.find(state.manifest.products, &(&1.name == name)) do
@@ -1894,7 +1923,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp catalog_timeout(%{catalog_draw_timeout_ms: {base, per_entry}}, "catalog_draw", %{"entries" => entries}), do: base + per_entry * length(entries)
   defp catalog_timeout(_state, _method, _params), do: nil
 
-  defp own_catalog(%{catalogs: catalogs, name: name}), do: Enum.find(catalogs, &(&1.product in [nil, name]))
+  # The catalog that opens in `product`: the one it draws itself, or the one it serves for another product.
+  defp catalog_in(state, %{catalogs: catalogs, name: name}) do
+    Enum.find(catalogs, &(&1.product in [nil, name])) ||
+      Enum.find_value(state.manifest.products, fn %{catalogs: catalogs} -> Enum.find(catalogs, &(&1.product == name and &1.kind in @served_kinds)) end)
+  end
 
   # The catalog of `product` a tool opens: its only one, or the one `named` (its catalog part's id)
   # among several. Several and none named is refused: no catalog is picked by its order.
@@ -1931,21 +1964,47 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp program?(%{draw_args: [_argument | _arguments]}, %{ui: %{target: %{build: build}}} = product) when is_binary(build), do: AppEnvironment.desktop_app?(product)
   defp program?(_catalog, _product), do: false
 
-  defp served_alone?(products, %{catalogs: catalogs, name: name}) do
-    Enum.all?(catalogs, fn catalog ->
-      catalog.kind in [:storybook, :url] and catalog.product not in [nil, name] and match?(%{app: %{}}, Enum.find(products, &(&1.name == catalog.product)))
-    end)
+  defp served_alone?(products, %{catalogs: catalogs, name: name}), do: Enum.all?(catalogs, &serving(products, &1, name))
+
+  # The product whose own `app` serves `catalog`, of the product `name`; nil for a catalog that product or a
+  # program draws.
+  defp serving(products, catalog, name) do
+    if catalog.kind in @served_kinds and catalog.product not in [nil, name],
+      do: Enum.find(products, &(&1.name == catalog.product and match?(%{app: %{}}, &1)))
   end
 
-  # Whose catalog is asked for: the app that runs, or the one the call names when no app is needed.
+  @doc "The catalogs of the product `name` that an `app` of their own serves (a Storybook beside the site it shows), each a product with a UI a pass can drive as the page it is."
+  @spec served_catalogs(RepoManifest.t(), String.t() | nil) :: [Product.t()]
+  def served_catalogs(%{products: products}, name) do
+    for %{name: ^name, catalogs: catalogs} <- products,
+        catalog <- catalogs,
+        %{ui: %{}} = served <- [serving(products, catalog, name)],
+        do: served
+  end
+
+  # Whose catalog is asked for: the app that runs (the one it shows, when that is a catalog served by itself), or
+  # the one the call names when no app is needed.
   defp catalog_owner(state, arguments) do
-    with nil <- state.sessions[state.primary],
+    with nil <- running_owner(state),
          {:ok, product} <- primary_product(arguments, state),
          true <- catalog_needs_no_app?(state.manifest, product.name) do
       %{product: product, adapter: product.ui && product.ui.adapter}
     else
       %{session: _session} = primary -> primary
       _no_app -> nil
+    end
+  end
+
+  defp running_owner(%{primary: primary} = state) do
+    shown =
+      for [name | catalogs] <- subjects_with_catalogs(state),
+          primary in catalogs,
+          catalog_needs_no_app?(state.manifest, name),
+          do: name
+
+    case {state.sessions[primary], shown} do
+      {%{adapter: adapter}, [name | _others]} -> %{session: nil, product: Enum.find(state.manifest.products, &(&1.name == name)), adapter: adapter}
+      {entry, _none} -> entry
     end
   end
 
@@ -2613,7 +2672,11 @@ defmodule SymphonyElixir.Runner.UiTools do
           "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
           "an app already running takes another window or appearance as it runs; in other settings it is stopped first with {{tool:ui_stop_app}}.",
         %{
-          "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."},
+          "product" => %{
+            "type" => "string",
+            "description" =>
+              "The product's name; needed when the manifest has more than one. A catalog served by an app of its own (a Storybook) is started by its name too, once the product it shows is stopped."
+          },
           "window" => %{
             "description" =>
               "The window's size: the name of one the product declares (ui.window_sizes, as the pass's prompt lists them), or {width, height} in px. " <>

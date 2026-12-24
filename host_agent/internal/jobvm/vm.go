@@ -272,8 +272,12 @@ func (m *Machine) readyVM(ctx context.Context, vm *jobVM) error {
 	if err := m.awaitInGuest(ctx, vm.name, "its cache disk at "+CacheVolume, "/bin/test", "-d", CacheVolume); err != nil {
 		return err
 	}
-	if _, err := m.asRoot(ctx, vm.name, nil, cacheScript, "cache", DesktopUser, CacheVolume); err != nil {
+	said, err := m.asRoot(ctx, vm.name, nil, cacheScript, "cache", DesktopUser, CacheVolume)
+	if err != nil {
 		return fmt.Errorf("The job VM's cache disk could not be given to %s: %w", DesktopUser, err)
+	}
+	if strings.Contains(said, indexedStill) {
+		m.logf("%s: %s", vm.name, tail(said, 300))
 	}
 	return m.checkFence(ctx, vm.name)
 }
@@ -291,11 +295,17 @@ func (m *Machine) desktopUID(ctx context.Context, name string) (string, error) {
 	return strconv.Itoa(uid), nil
 }
 
-// cacheScript gives the cache disk's root to the user ($1, the disk at $2) and makes the tools' folder on it.
+// indexedStill is what cacheScript says when Spotlight could not be kept off the cache disk.
+const indexedStill = "Spotlight still indexes the cache disk"
+
+// cacheScript gives the cache disk's root to the user ($1, the disk at $2), makes the tools' folder on it and has
+// Spotlight leave it alone: the job copy turns indexing off for its own disks, and the cache disk is attached after
+// that, so each build kept on it would be indexed, on the cores the jobs need. A disk indexed still is only slower.
 const cacheScript = `set -eu
 chown "$1" "$2"
 mkdir -p "$2/tools"
-chown "$1" "$2/tools"`
+chown "$1" "$2/tools"
+said=$(mdutil -i off "$2" 2>&1) || echo "` + indexedStill + `: $said"`
 
 // writeJob writes the launchd job that runs VM name: tart behind the fence, with disk when it is not "", its PATH
 // starting at FenceFolder, and tart's other options. It is not kept alive, and in no folder launchd loads at login: a VM that stopped is deleted.

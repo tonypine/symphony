@@ -22,12 +22,13 @@ returns them: `{"type": "text", "text": ...}` or `{"type": "tool_use", "name": .
 reply is held until the job writes the file <name> in the `--signals` folder, and the model writes
 `waiting-<name>` there when it starts holding it, so the job acts while the agent's turn is under
 way (at most WAIT_SECONDS). `{{cwd}}` in a tool's input is the agent's working directory, as
-Claude Code's system prompt names it (its file tools take absolute paths only). A request is answered with the reply whose index is the number
+Claude Code's system prompt names it (its file tools take absolute paths only); `{{answer_file}}` is
+the file the newest prompt of the conversation asks the step's answer in. A request is answered with the reply whose index is the number
 of assistant messages already in its conversation, so a resumed session or a retry gets the same
 reply again. A request that offers no tools (Claude Code's own side requests: a title, a summary)
 is answered with a short text and takes no reply of the script. Past the script's end, the reply
 is a text that ends the turn. Every request is appended to the log as one JSON line (path, the
-number of its assistant messages, the tool names it offered, the reply index it got, and whether
+number of its assistant messages, the text its own script was known by, the tool names it offered, the reply index it got, and whether
 the last tool result in its conversation was an error, such as a refused edit), for the job's
 assertions.
 """
@@ -103,22 +104,31 @@ def working_directory(request):
     return None
 
 
+def answer_file(request):
+    """The file the step under way asks its answer in, as the newest prompt that names one says; None for none."""
+    said = "\n".join(texts(request.get("messages")))
+    found = re.findall(r"writing your answer as one JSON object to `([^`]+)`", said)
+    return found[-1] if found else None
+
+
 class UnresolvedCwd(Exception):
-    """A tool's input names `{{cwd}}` and no request named the agent's working directory."""
+    """A tool's input names `{{cwd}}` or `{{answer_file}}` and no request named that path."""
 
 
-def with_cwd(value, cwd):
-    """`value` (a tool's input) with `{{cwd}}` in its strings made the working directory. With no
-    working directory known it raises UnresolvedCwd: a path left as `{{cwd}}/...` is relative, and
-    the agent would write it somewhere no stage looks."""
+def with_paths(value, paths):
+    """`value` (a tool's input) with each name of `paths` (`{{cwd}}`, `{{answer_file}}`) in its strings
+    made its path. A name whose path is not known raises UnresolvedCwd: one left as `{{cwd}}/...` is
+    relative, and the agent would write it somewhere no stage looks."""
     if isinstance(value, str):
-        if "{{cwd}}" in value and not cwd:
-            raise UnresolvedCwd(value)
-        return value.replace("{{cwd}}", cwd) if cwd else value
+        for name, path in paths.items():
+            if name in value and not path:
+                raise UnresolvedCwd(value)
+            value = value.replace(name, path or "")
+        return value
     if isinstance(value, dict):
-        return {key: with_cwd(item, cwd) for key, item in value.items()}
+        return {key: with_paths(item, paths) for key, item in value.items()}
     if isinstance(value, list):
-        return [with_cwd(item, cwd) for item in value]
+        return [with_paths(item, paths) for item in value]
     return value
 
 
@@ -156,7 +166,7 @@ def content_for(request, script):
             block.setdefault("id", "toolu_" + uuid.uuid4().hex[:24])
             cwd = working_directory(request) or last_cwd["value"]
             last_cwd["value"] = cwd
-            block["input"] = with_cwd(block.get("input", {}), cwd)
+            block["input"] = with_paths(block.get("input", {}), {"{{cwd}}": cwd, "{{answer_file}}": answer_file(request)})
         blocks.append(block)
     return blocks, index
 
@@ -202,13 +212,14 @@ def stream_events(request, blocks):
 
 
 def script_for(request, script, own_scripts):
-    """The script a request is answered from: the one of the text its conversation says, else `script`."""
+    """The script a request is answered from, after the text it is known by: the one of the text its
+    conversation says, else `script`, known by none."""
     if own_scripts:
         said = " ".join(texts(request.get("messages")))
         for text, own in own_scripts.items():
             if text in said:
-                return own
-    return script
+                return text, own
+    return None, script
 
 
 def make_handler(script, log_path, signals=None, own_scripts=None):
@@ -257,17 +268,19 @@ def make_handler(script, log_path, signals=None, own_scripts=None):
                 self.record({"method": "POST", "path": path})
                 self.send_json(404, {"type": "error", "error": {"type": "not_found_error", "message": path}})
                 return
+            known_by, own = script_for(request, script, own_scripts)
             try:
-                blocks, index = content_for(request, script_for(request, script, own_scripts))
+                blocks, index = content_for(request, own)
             except UnresolvedCwd as unresolved:
                 # Loud: the job's stages fail on an "error" line in the requests log.
-                self.record({"method": "POST", "path": path, "error": f"no working directory for {{{{cwd}}}} in {unresolved}"})
-                self.send_json(500, {"type": "error", "error": {"type": "api_error", "message": "scripted model: no working directory"}})
+                self.record({"method": "POST", "path": path, "error": f"no path known for the one named in {unresolved}"})
+                self.send_json(500, {"type": "error", "error": {"type": "api_error", "message": "scripted model: a path of the reply is not known"}})
                 return
             self.record({
                 "method": "POST",
                 "path": path,
                 "assistant_messages": reply_index(request),
+                "script": known_by,
                 "tools": sorted(tool.get("name", "") for tool in request.get("tools") or []),
                 "reply": index,
                 "last_tool_error": last_tool_error(request),

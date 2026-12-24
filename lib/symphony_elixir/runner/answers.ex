@@ -20,7 +20,9 @@ defmodule SymphonyElixir.Runner.Answers do
 
   An answer the Director took back with none given yet comes as a notice (`"taken_back" => true`):
   the answer kept is dropped, so a wait on the question blocks again until the new one comes, and
-  when the walk went on from it the notice is owed to its next turn as a correction. Deliveries are
+  when the walk went on from it the notice is owed to its next turn as a correction. One that comes
+  before the walk took the answer its spec resumes on (its workspace is still prepared) is kept, and
+  the walk takes the notice in the answer's place. Deliveries are
   ordered by their `delivery_id` (`<question>`, `<question>:N:back`, `<question>:N`, ...): one older
   than the newest delivered for its question, come late down the host's stream, is dropped.
   """
@@ -70,7 +72,7 @@ defmodule SymphonyElixir.Runner.Answers do
   def current(answers, server \\ __MODULE__) when is_list(answers), do: GenServer.call(server, {:current, answers})
 
   @impl true
-  def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}, taken: %{}, corrections: [], newest: %{}}}
+  def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}, taken: %{}, corrections: [], newest: %{}, notices: %{}}}
 
   @impl true
   def handle_call({:await, question_id}, from, state) do
@@ -92,7 +94,7 @@ defmodule SymphonyElixir.Runner.Answers do
   end
 
   def handle_call({:took, answers}, _from, state) do
-    {:reply, :ok, Enum.reduce(answers, state, fn answer, state -> take(state, answer["question_id"], answer) end)}
+    {:reply, :ok, Enum.reduce(answers, state, fn answer, state -> take(state, answer["question_id"], since_taken_back(state, answer)) end)}
   end
 
   def handle_call(:corrections, _from, state), do: {:reply, state.corrections, state}
@@ -109,7 +111,7 @@ defmodule SymphonyElixir.Runner.Answers do
   defp keep(question_id, answer, state) do
     {waiting, others} = Map.pop(state.waiting, question_id, [])
     Enum.each(waiting, &GenServer.reply(&1, answer))
-    state = %{state | waiting: others, answers: Map.put(state.answers, question_id, answer)}
+    state = %{state | waiting: others, answers: Map.put(state.answers, question_id, answer), notices: Map.delete(state.notices, question_id)}
 
     state =
       cond do
@@ -124,11 +126,17 @@ defmodule SymphonyElixir.Runner.Answers do
   # The answer kept is gone: a wait blocks until the new one. A walk that went on from it is told at
   # its next turn.
   defp taken_back(state, question_id, notice) do
-    state = %{state | answers: Map.delete(state.answers, question_id)}
+    state = %{state | answers: Map.delete(state.answers, question_id), notices: Map.put(state.notices, question_id, notice)}
 
     if Map.has_key?(state.taken, question_id),
       do: %{take(state, question_id, notice) | corrections: owe(state.corrections, question_id, notice)},
       else: state
+  end
+
+  # The notice that `answer` was taken back when one came that is newer than it, else `answer`.
+  defp since_taken_back(state, answer) do
+    notice = Map.get(state.notices, answer["question_id"])
+    if notice != nil and rank(notice) > rank(answer), do: notice, else: answer
   end
 
   # The newest change to a question replaces one its next turn has not taken yet: a notice that the

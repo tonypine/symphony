@@ -177,7 +177,7 @@ type heartbeat struct {
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
-// every Interval until ctx ends.
+// every Interval, sooner while a service is starting, until ctx ends.
 func (a *Agent) Run(ctx context.Context) error {
 	if a.VM != nil {
 		return a.RunMachine(ctx)
@@ -230,15 +230,42 @@ func (a *Agent) Run(ctx context.Context) error {
 		}()
 		defer keeping.Wait()
 	}
+	settling := 0
 	for {
 		a.Pass(ctx)
+		next := a.Interval
+		if settling++; !a.startsServices() {
+			settling = 0
+		} else if settling <= settlePasses {
+			next = min(settleInterval, a.Interval)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(a.Interval):
+		case <-time.After(next):
 		case <-a.passNow:
 		}
 	}
+}
+
+// settleInterval is how soon a host with a service still starting is passed over again, for settlePasses in a row: what
+// waits for that service (a deploy, a move's maintenance page, the connector that replaces another) goes on once it is
+// up, not at the next Interval. One that never comes up has the host passed over every Interval again.
+const (
+	settleInterval = 2 * time.Second
+	settlePasses   = 30
+)
+
+// startsServices is whether the last pass read a service as starting.
+func (a *Agent) startsServices() bool {
+	a.heartbeat.mu.Lock()
+	defer a.heartbeat.mu.Unlock()
+	for _, health := range a.heartbeat.last.Services {
+		if health == apply.Starting {
+			return true
+		}
+	}
+	return false
 }
 
 // Start makes the channel's client: with the stored identity, or by enrolling, retried every

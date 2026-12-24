@@ -65,6 +65,11 @@ defmodule SymphonyElixir.DirectorMovesTest do
     def init(test_pid), do: {:ok, test_pid}
 
     @impl true
+    def handle_call({:stop_running, issue_id, by: :move}, _from, test_pid) do
+      send(test_pid, {:stop_running, issue_id, by: :move})
+      {:reply, {:ok, %{stopped: true, issue_id: issue_id}}, test_pid}
+    end
+
     def handle_call({:stop_running, issue_id, _opts}, _from, test_pid) do
       :ok = Pauses.stop({:ticket, "repo-cancel", issue_id}, DateTime.utc_now())
       send(test_pid, {:stop_running, issue_id})
@@ -2989,7 +2994,8 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert [%{actor: %{kind: :person, name: "the Director"}, payload: payload} = event] =
                RunStore.list_ticket_events("pr", types: ["ticket.moved"])
 
-      assert payload == %{from: "Backlog", to: "In Progress", note: "Its work is all committed", run_stopped: false}
+      # The stand-in orchestrator has a run of every ticket: the move ended it, and paused nothing.
+      assert payload == %{from: "Backlog", to: "In Progress", note: "Its work is all committed", run_stopped: true}
       assert event.summary.title == "Moved to In Progress from Backlog"
       assert RunStore.list_ticket_events("pr", types: ["person.action"]) == []
       assert [%{"move" => "move", "from_state" => "Backlog", "to_state" => "In Progress"}] = audit_records()
@@ -3020,6 +3026,17 @@ defmodule SymphonyElixir.DirectorMovesTest do
       refute_received {:close_pr, _url}
       assert %{phase: "Code Review"} = RunStore.get_ticket_state("pr")
       assert ["https://github.com/example/repo/pull/7"] = SymphonyElixir.TicketPullRequest.current_urls(%{pr("Code Review") | repo_key: "repo-director"})
+    end
+
+    test "a person's move ends the run of the phase the ticket left", %{opts: opts} do
+      owned("repo-cancel", "QA")
+      orchestrator = start_supervised!({FakeOrchestrator, self()})
+
+      assert {:ok, %{to_state: "Rework"}} = DirectorMoves.move(:move, "MOT-40", %{to: "Rework"}, Keyword.put(opts, :orchestrator, orchestrator))
+
+      assert_received {:stop_running, "pr", by: :move}
+      assert [%{payload: %{from: "QA", to: "Rework", run_stopped: true}}] = RunStore.list_ticket_events("pr", types: ["ticket.moved"])
+      refute Pauses.paused?({:ticket, "repo-cancel", "pr"})
     end
 
     test "a move into Backlog stops the running turn without the stop's pause; other pause reasons stay", %{opts: opts} do

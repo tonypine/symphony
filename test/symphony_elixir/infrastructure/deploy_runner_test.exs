@@ -26,6 +26,18 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
     end)
   end
 
+  test "an address that answers is asked again soon, not at the interval of a deploy that waits", world do
+    deploy = DeployWorld.start!(world)
+    assert DeployWorld.advance(deploy) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
+    assert DeployWorld.advance(deploy) == :wait
+    assert %{stage: "address"} = DeployWorld.deploy(deploy.id)
+    DeployWorld.heard!(world.host.id, DateTime.utc_now())
+
+    start_supervised!({DeployRunner, name: __MODULE__.Runner, interval_ms: 60_000, soon_ms: 5})
+    eventually(fn -> DeployWorld.deploy(deploy.id).state == "live" end)
+  end
+
   test "woken, it moves a deploy on; one whose defect raises is said in the log and tried again", world do
     runner = start_supervised!({DeployRunner, name: __MODULE__.Runner, interval_ms: 60_000})
     deploy = DeployWorld.start!(world)

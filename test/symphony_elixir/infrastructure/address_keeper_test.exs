@@ -134,11 +134,12 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert DeployWorld.advance(second, later(0)) == :wait
     DeployWorld.refuse(world, "DELETE", @records <> "/rec2", 403)
 
-    for seconds <- [1, 5, 10, 15, 121] do
+    # The deploy sees the new rules are set, the address answers twice, then the old record waits to be removed.
+    for {seconds, next} <- [{1, :wait}, {5, :soon}, {10, :soon}, {15, :wait}, {121, :wait}] do
       {writes, set} = {writes(world), ingress(world)}
       check(world, seconds)
       assert {writes(world), ingress(world)} == {writes, set}
-      assert DeployWorld.advance(second, later(seconds)) == :wait
+      assert DeployWorld.advance(second, later(seconds)) == next
     end
 
     # The new address is looked at again, while the old one's rules and record are its deploy's to remove.

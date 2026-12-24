@@ -27,8 +27,10 @@ defmodule SymphonyElixir.Config.Cache do
   alias SymphonyElixir.{Config, Workflow}
 
   @index_key {__MODULE__, :index}
-  # Bumped by every `clear/0` and `invalidate/1`: a load that began before one doesn't cache what it read.
-  @generation_key {__MODULE__, :generation}
+  # When `clear/0` last ran, and `invalidate/1` for a path (`dropped_key/2`), as `moment/0` counts. What a load
+  # that began before then read may be the file they dropped, so no read is served it, however late the load
+  # caches it (TP-1546).
+  @cleared_key {__MODULE__, :cleared}
   @stale_option [stale: true]
   @telemetry_stale_event [:symphony, :config, :cache, :stale]
   @telemetry_reloaded_event [:symphony, :config, :cache, :reloaded]
@@ -39,8 +41,9 @@ defmodule SymphonyElixir.Config.Cache do
     # `instructions` is the instruction directory a workflow's playbook line expanded and
     # its `Workflow.instructions_stamp/1` before the load, or nil. `failed_stamp` is the stamp of
     # the file a stale entry rejected, so it is not read again until it changes; `stale_since` is
-    # when the entry went stale.
+    # when the entry went stale. `read_from` is when the load that read `value` began (`moment/0`).
     defstruct [
+      :read_from,
       :kind,
       :path,
       :stamp,
@@ -106,7 +109,7 @@ defmodule SymphonyElixir.Config.Cache do
     keys = :persistent_term.get(@index_key, MapSet.new())
 
     Enum.flat_map(keys, fn key ->
-      case :persistent_term.get(key, nil) do
+      case held(key) do
         %Entry{} = entry ->
           [
             %{
@@ -134,7 +137,7 @@ defmodule SymphonyElixir.Config.Cache do
     path = Path.expand(path)
     stale = for kind <- [:workflow, :symphony], do: cache_key(kind, path)
     keys = :persistent_term.get(@index_key, MapSet.new())
-    bump_generation()
+    for kind <- [:workflow, :symphony], do: :persistent_term.put(dropped_key(kind, path), moment())
     Enum.each(stale, &:persistent_term.erase/1)
     :persistent_term.put(@index_key, MapSet.difference(keys, MapSet.new(stale)))
     if Enum.any?(stale, &MapSet.member?(keys, &1)), do: reloaded(path)
@@ -231,32 +234,32 @@ defmodule SymphonyElixir.Config.Cache do
   end
 
   defp cached(kind, path) do
-    generation = generation()
     path = Path.expand(path)
-    key = cache_key(kind, path)
 
-    case :persistent_term.get(key, nil) do
-      %Entry{} = entry -> refresh_entry(entry, loader_for(kind), generation)
-      nil -> load_entry(kind, path, loader_for(kind), generation)
+    case held(cache_key(kind, path)) do
+      %Entry{} = entry -> refresh_entry(entry, loader_for(kind))
+      nil -> load_entry(kind, path, loader_for(kind))
     end
   end
 
   defp loader_for(:symphony), do: &load_symphony/1
   defp loader_for(:workflow), do: &load_workflow/1
 
-  defp refresh_entry(%Entry{} = entry, loader, generation) do
+  defp refresh_entry(%Entry{} = entry, loader) do
     case current_stamp(entry.path) do
       {:ok, stamp} ->
         if current?(entry, stamp) and instructions_current?(entry.instructions),
           do: entry_result(entry),
-          else: load_entry(entry.kind, entry.path, loader, generation, entry, stamp)
+          else: load_entry(entry.kind, entry.path, loader, entry, stamp)
 
       {:error, reason} ->
         stale_entry(entry, {:missing_file, reason}, nil)
     end
   end
 
-  defp load_entry(kind, path, loader, generation, previous \\ nil, known_stamp \\ nil) do
+  defp load_entry(kind, path, loader, previous \\ nil, known_stamp \\ nil) do
+    read_from = moment()
+
     with {:ok, stamp} <- stamp_for(path, known_stamp),
          {:ok, value, instructions} <- loader.(path) do
       entry = %Entry{
@@ -265,12 +268,11 @@ defmodule SymphonyElixir.Config.Cache do
         stamp: stamp,
         instructions: instructions,
         value: value,
+        read_from: read_from,
         updated_at: System.system_time(:millisecond)
       }
 
-      # Not over a `clear/0` or an `invalidate/1` that ran while the file was read: the file this
-      # load read may be the one they dropped, and the next read would serve it (TP-1546).
-      if generation() == generation, do: put_entry(entry)
+      if held?(entry), do: put_entry(entry)
       if previous, do: reloaded(path)
       {:ok, value}
     else
@@ -307,7 +309,7 @@ defmodule SymphonyElixir.Config.Cache do
     # Only over the entry this reload started from. A `clear/0`, an `invalidate/1` or a newer entry
     # that landed while the file was read wins: a read that began before them must not put the
     # replaced value back, or the next read would serve it as the last known good config.
-    if :persistent_term.get(cache_key(entry.kind, entry.path), nil) == entry, do: put_entry(stale)
+    if held(cache_key(entry.kind, entry.path)) == entry, do: put_entry(stale)
 
     Logger.warning("Failed to reload config path=#{entry.path} reason=#{inspect(reason)}; keeping last known good value")
 
@@ -341,24 +343,21 @@ defmodule SymphonyElixir.Config.Cache do
   # The backend may name the file by its resolved path (`/private/tmp` for `/tmp` on macOS), so a
   # file of the same name in the folder the event's watcher was given matches too.
   defp reload_path(path, dir) do
-    generation = generation()
-
     :persistent_term.get(@index_key, MapSet.new())
-    |> Enum.map(&:persistent_term.get(&1, nil))
+    |> Enum.map(&held/1)
     |> Enum.filter(&(match?(%Entry{}, &1) and event_path?(&1.path, path, dir)))
-    |> Enum.each(&refresh_entry(&1, loader_for(&1.kind), generation))
+    |> Enum.each(&refresh_entry(&1, loader_for(&1.kind)))
   end
 
   # A polled file is refreshed only when its stamp moved, or when it went missing: a file that stays
   # missing is not reported again on every tick.
   defp poll_file(path) do
-    generation = generation()
     stamp = current_stamp(path)
 
     for kind <- [:symphony, :workflow],
-        %Entry{} = entry <- [:persistent_term.get(cache_key(kind, path), nil)],
+        %Entry{} = entry <- [held(cache_key(kind, path))],
         changed?(entry, stamp),
-        do: refresh_entry(entry, loader_for(kind), generation)
+        do: refresh_entry(entry, loader_for(kind))
   end
 
   defp changed?(%Entry{} = entry, {:ok, stamp}), do: not (current?(entry, stamp) and instructions_current?(entry.instructions))
@@ -376,8 +375,22 @@ defmodule SymphonyElixir.Config.Cache do
     Enum.find_value(state.watchers, fn {dir, pid} -> if pid == watcher, do: dir end)
   end
 
-  defp generation, do: :persistent_term.get(@generation_key, 0)
-  defp bump_generation, do: :persistent_term.put(@generation_key, generation() + 1)
+  # The entry cached under `key`, unless its file was dropped since the entry's load began.
+  defp held(key) do
+    with %Entry{} = entry <- :persistent_term.get(key, nil), do: if(held?(entry), do: entry)
+  end
+
+  defp held?(%Entry{read_from: read_from, kind: kind, path: path}) do
+    Enum.all?([@cleared_key, dropped_key(kind, path)], fn key ->
+      case :persistent_term.get(key, nil) do
+        nil -> true
+        dropped -> read_from > dropped
+      end
+    end)
+  end
+
+  defp dropped_key(kind, path), do: {__MODULE__, :dropped, kind, path}
+  defp moment, do: System.unique_integer([:monotonic])
 
   defp reloaded(path), do: :telemetry.execute(@telemetry_reloaded_event, %{count: 1}, %{path: path})
 
@@ -516,7 +529,7 @@ defmodule SymphonyElixir.Config.Cache do
   # the index back from the copy they read, so one key can drop out of it, and an entry the index
   # no longer names would outlive every clear (TP-1545).
   defp do_clear do
-    bump_generation()
+    :persistent_term.put(@cleared_key, moment())
 
     for {{__MODULE__, kind, _path} = key, _entry} when kind in [:symphony, :workflow] <- :persistent_term.get() do
       :persistent_term.erase(key)

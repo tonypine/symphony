@@ -865,7 +865,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:conductor_turn, skip, _ctx) do
-    base("waiting_for_ci", "Waiting on Symphony", skip_cause(skip), "It goes on once the Conductor has read what ended.", skip[:since])
+    base("waiting_for_ci", "Waiting on Symphony", skip_cause(skip), "It goes on once the Conductor has read it.", skip[:since])
   end
 
   defp skipped(:running, skip, _ctx), do: base("working", "Working", "A run is working on it.", nil, skip[:since])

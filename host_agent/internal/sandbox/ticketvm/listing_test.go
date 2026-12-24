@@ -62,8 +62,9 @@ func TestATicketsVMIsListedAsItStandsAndKeepsItsSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.server(greet1).endRunner()
-	eventually(t, "it is off", func() bool { return onlyVM(t, d).State == "off" })
-	if off := onlyVM(t, d); off.Since == "" || off.CPU != 6 || off.MadeAt != on.MadeAt {
+	// The VM is off a moment before the driver kept when it came to be.
+	eventually(t, "it is off, and since when", func() bool { off := onlyVM(t, d); return off.State == "off" && off.Since != "" })
+	if off := onlyVM(t, d); off.CPU != 6 || off.MadeAt != on.MadeAt {
 		t.Fatalf("once it is off: %+v", off)
 	}
 	if _, err := d.Create(ctx, specOf("1", "example.com")); err != nil {

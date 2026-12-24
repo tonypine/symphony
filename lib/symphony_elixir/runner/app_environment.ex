@@ -58,6 +58,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @local_hosts ["localhost", "127.0.0.1", "::1", "0.0.0.0"]
   @port_probe_timeout_ms 1_000
   @stop_grace_ms 2_000
+  # How long a killed group has to be gone: a busy machine ends it a moment after the signal.
+  @killed_within_ms 5_000
   @close_wait_ms 10_000
   @kept_variables ~w(PATH HOME TMPDIR TMPPREFIX LANG SSL_CERT_FILE HEX_CACERTS_PATH HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
   @ready_timeout_ms 120_000
@@ -459,15 +461,21 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     ArgumentError -> nil
   end
 
-  # TERM, a grace period, then KILL: the record goes once the group took the signals or was gone.
+  # TERM, a grace period, then KILL and the group's end: the next server finds its port free. The record goes once
+  # the group took the signals or was gone.
   defp stop_record(record, options) do
     signal = signaller(options)
     group = "-#{record.pgid}"
 
     case signal.("-TERM", group) do
       :ok ->
-        deadline = System.monotonic_time(:millisecond) + Keyword.get(options, :stop_grace_ms, @stop_grace_ms)
-        unless group_gone?(signal, group, deadline), do: signal.("-KILL", group)
+        now = System.monotonic_time(:millisecond)
+
+        unless group_gone?(signal, group, now + Keyword.get(options, :stop_grace_ms, @stop_grace_ms)) do
+          signal.("-KILL", group)
+          group_gone?(signal, group, System.monotonic_time(:millisecond) + @killed_within_ms)
+        end
+
         forget(record)
 
       {:error, :esrch} ->
@@ -633,6 +641,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     use GenServer
 
     @stop_grace_ms 2_000
+    # How long a killed group has to be gone: a busy machine ends it a moment after the signal.
+    @killed_within_ms 5_000
 
     @doc "Runs a command to its end and answers its exit status, or why it did not end."
     @spec run(keyword(), Path.t(), pos_integer()) :: {:ok, integer()} | {:error, String.t()}
@@ -720,6 +730,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
       if signal(["-TERM", group]) and not gone?(group, System.monotonic_time(:millisecond) + @stop_grace_ms) do
         signal(["-KILL", group])
+        gone?(group, System.monotonic_time(:millisecond) + @killed_within_ms)
       end
 
       # The record goes with the group; a group that is still there keeps it, for the next sweep.

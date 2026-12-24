@@ -196,7 +196,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
             {["scripts/ci/host-e2e/ui_session.py"], ["macos-e2e"]},
             {["test/fixtures/remote_run_e2e/mac_repo/App/Hello/main.swift"], ["macos-e2e"]},
             {[".github/workflows/macos-e2e.yml"], ["macos-e2e"]},
-            {["adapters/web-playwright/index.js"], ["ui-adapters-conformance"]},
+            {["adapters/web-playwright/index.js"], ["linux-host-e2e", "ui-adapters-conformance"]},
             {["macos/Sources/SymphonyBarUI/Row.swift"], ["mac-home"]},
             {["macos/Gallery/RowStories.swift"], []},
             {["test/support/stubs/cloudflare.py"], ["linux-host-e2e"]},

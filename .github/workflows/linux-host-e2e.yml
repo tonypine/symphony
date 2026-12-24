@@ -3,7 +3,9 @@ name: linux-host-e2e
 # A remote run end to end on Linux, headless: the runner machine is the host. The PR's engine
 # release runs without the Mac app, the PR's Linux host agent enrols against it, and a ticket of a
 # fixture repository (test/fixtures/remote_run_e2e/repo) goes from filed to Done through the real
-# sandbox, runner, runtimes and git endpoint, then Symphony's address is switched through Cloudflare.
+# sandbox, runner, runtimes and git endpoint, with a QA pass of its site through this tree's web adapter. Beside it,
+# on machines of their own, Symphony's address is switched through Cloudflare and a site is deployed, and a deployed
+# site gets a second environment and moves to another host.
 # Only the model (scripts/ci/host-e2e/scripted_model.py),
 # GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) and Cloudflare (its
 # API, DNS and edge, test/support/stubs/cloudflare.py, for the address switch) are stand-ins.
@@ -14,8 +16,8 @@ name: linux-host-e2e
 # from globs kept here: the `changes` job asks `mix manifest.reached_scenarios` whether the change
 # reaches the map's `linux-host-e2e` scenario (a part or connection it covers, its own test files,
 # this workflow file, or the manifest itself), and `e2e` is skipped when it does not. A push to main
-# is read the same way, on the pushed commit: branch protection is strict, so the pull request
-# already ran it on the tree main now holds. By hand (workflow_dispatch) it always runs.
+# is read the same way, on the pushed commit, and skipped when the merged pull request passed it on the very tree main
+# now holds (scripts/ci/proved-by-pull-request.sh). By hand (workflow_dispatch) it always runs.
 on:
   pull_request:
   push:
@@ -39,8 +41,11 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
     outputs:
       scenarios: ${{ steps.reach.outputs.scenarios }}
+      proved: ${{ steps.proved.outputs.proved }}
 
     steps:
       - name: Checkout
@@ -53,12 +58,27 @@ jobs:
         id: reach
         uses: ./.github/actions/reached-scenarios
 
+      - name: Read whether the merged pull request passed it on this tree
+        id: proved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ] && sh scripts/ci/proved-by-pull-request.sh linux-host-e2e; then
+            echo "proved=true" | tee -a "$GITHUB_OUTPUT"
+          fi
+
   e2e:
-    name: linux host e2e
+    name: linux host e2e (${{ matrix.part }})
     needs: changes
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(fromJSON(needs.changes.outputs.scenarios), 'linux-host-e2e') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (contains(fromJSON(needs.changes.outputs.scenarios), 'linux-host-e2e') && needs.changes.outputs.proved != 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    # The scenario's parts at the same time, a machine each (scripts/ci/linux-host-e2e.sh says what is in which). One
+    # that fails stops no other: each says what it found.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tickets, site, environments]
     env:
       MIX_ENV: prod
       # Beside the checkout, as an absolute path: the log upload takes no '..'.
@@ -88,6 +108,9 @@ jobs:
             ${{ runner.os }}-mix-prod-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-prod-
 
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
+
       - name: Install dependencies
         run: mix deps.get
 
@@ -97,14 +120,15 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
 
-      # The run image is built from this tree by the script (a PR that changes images/run never
-      # races its publish); the job's token is stored as the pull credential through the API, as a
+      # The run image is the one published for this tree's images/run, or built by the script (a PR that
+      # changes it never races its publish); the job's token is stored as the pull credential through the API, as a
       # person stores theirs, for anything the host must still pull.
-      - name: Run a ticket to Done on this host
+      - name: Run the part on this host
         env:
+          PART: ${{ matrix.part }}
           E2E_REGISTRY_USER: ${{ github.actor }}
           E2E_REGISTRY_TOKEN: ${{ github.token }}
-        run: scripts/ci/linux-host-e2e.sh "$E2E_WORK"
+        run: scripts/ci/linux-host-e2e.sh --part "$PART" "$E2E_WORK"
 
       - name: Teardown, failing on sandbox leftovers
         if: always()
@@ -115,7 +139,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: linux-host-e2e-logs
+          name: linux-host-e2e-logs-${{ matrix.part }}
           path: ${{ env.E2E_WORK }}/logs
           retention-days: 7
 

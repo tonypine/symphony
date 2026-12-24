@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -430,6 +431,42 @@ func TestRunPassesUntilItsContextEnds(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.reports) < 3 {
 		t.Fatalf("reports = %d", len(fake.reports))
+	}
+}
+
+// What waits for a service goes on once it is up: the pass after one that read it starting does not wait an Interval.
+func TestAHostWithAServiceStartingIsPassedOverAgainSoon(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	starting := &docker{ps: `{"Service":"redis","State":"running","Health":"starting"}`}
+	healthy := &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`}
+	a, _ := setup(t, fake, starting)
+	a.Interval = time.Hour
+	read := false
+	a.Docker = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if read {
+			return healthy.run(ctx, dir, args...)
+		}
+		read = slices.Contains(args, "ps") && slices.Contains(args, "--format")
+		return starting.run(ctx, dir, args...)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		fake.mu.Lock()
+		statuses := make([]string, 0, len(fake.reports))
+		for _, report := range fake.reports {
+			statuses = append(statuses, report.Status)
+		}
+		fake.mu.Unlock()
+		if slices.Contains(statuses, manifest.StatusLive) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reports %v", statuses)
+		}
 	}
 }
 

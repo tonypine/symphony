@@ -5,6 +5,9 @@
                                            whose text says a permission denied it (the deny rule)
   model_requests.py landed <log> <reply>   the request answered with <reply> carries a tool result
                                            that is no error
+  model_requests.py answered <log> <text> <reply>
+                                           the conversation answered from the script known by <text>
+                                           reached <reply>, and no tool it called was refused
   model_requests.py clean <log>            no request failed in the scripted model (an "error"
                                            record: a tool input named {{cwd}} with no working
                                            directory known)
@@ -42,6 +45,11 @@ def landed(entries, reply):
     return any(entry.get("last_tool_error") is False for entry in at_reply(entries, reply))
 
 
+def answered(entries, text, reply):
+    own = [entry for entry in entries if entry.get("script") == text]
+    return bool(at_reply(own, reply)) and not any(entry.get("last_tool_error") for entry in own)
+
+
 def clean(entries):
     return not any("error" in entry for entry in entries)
 
@@ -49,7 +57,8 @@ def clean(entries):
 def main(argv):
     check, path = argv[1], argv[2]
     entries = records(path)
-    held = {"refused": lambda: refused(entries, int(argv[3])), "landed": lambda: landed(entries, int(argv[3])), "clean": lambda: clean(entries)}[check]()
+    held = {"refused": lambda: refused(entries, int(argv[3])), "landed": lambda: landed(entries, int(argv[3])),
+            "answered": lambda: answered(entries, argv[3], int(argv[4])), "clean": lambda: clean(entries)}[check]()
     if not held:
         json.dump(entries, sys.stderr, indent=1)
     return 0 if held else 1

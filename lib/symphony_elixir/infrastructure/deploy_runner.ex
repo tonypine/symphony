@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   host (`SymphonyElixir.Infrastructure.EnvironmentMove.advance/2`), and the removals of environments
   (`SymphonyElixir.Infrastructure.EnvironmentRemoval.advance/2`): at start, since a restart
   may have come in the middle of one, when one starts or its host said something new (`wake/1`), and every few
-  seconds while one is not done. It also looks at the addresses of a host
+  seconds while one is not done, sooner while the address of one is answering. It also looks at the addresses of a host
   (`SymphonyElixir.Infrastructure.AddressKeeper`) at start, as the host reports (`keep_addresses/2`) and, by the same
   timer, when the host has said nothing for a while, one thing at a time, so that no check meets a deploy in the
   middle of a switch. With no deploy to move and no host with a tunnel it waits to be woken.
@@ -17,12 +17,14 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys, EnvironmentMove, EnvironmentRemoval}
 
   @interval_ms 5_000
+  # An address must answer several times in a row (`Deploys.advance/2`'s `:soon`): it is asked again this soon.
+  @soon_ms 2_000
   # A host reports every 30 seconds: what came while the runner was busy is one check.
   @check_interval_ms 20_000
   # A host that has not reported for this long has its addresses looked at all the same: a late write waits for none.
   @silent_interval_ms 45_000
 
-  @doc "Starts the runner; `opts` takes its `:name`, `:interval_ms`, `:check_interval_ms` and `:silent_interval_ms`."
+  @doc "Starts the runner; `opts` takes its `:name`, `:interval_ms`, `:soon_ms`, `:check_interval_ms` and `:silent_interval_ms`."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
@@ -38,6 +40,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   def init(opts) do
     state = %{
       interval_ms: Keyword.get(opts, :interval_ms, @interval_ms),
+      soon_ms: Keyword.get(opts, :soon_ms, @soon_ms),
       check_interval_ms: Keyword.get(opts, :check_interval_ms, @check_interval_ms),
       silent_interval_ms: Keyword.get(opts, :silent_interval_ms, @silent_interval_ms),
       timer: nil,
@@ -64,14 +67,15 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   defp run(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    unfinished = for module <- [Deploys, EnvironmentMove, EnvironmentRemoval], do: Enum.map(module.unfinished(), &advance(module, &1.id))
-    waiting? = :wait in List.flatten(unfinished)
+    modules = [Deploys, EnvironmentMove, EnvironmentRemoval]
+    unfinished = for module <- modules, %{id: id} <- module.unfinished(), do: advance(module, id)
     host_ids = AddressKeeper.host_ids()
     state = host_ids |> Enum.reject(&checked_within?(state, &1, state.silent_interval_ms)) |> Enum.reduce(state, &check(&2, &1))
 
     interval_ms =
       cond do
-        waiting? -> state.interval_ms
+        :soon in unfinished -> state.soon_ms
+        :wait in unfinished -> state.interval_ms
         host_ids != [] -> state.silent_interval_ms
         true -> nil
       end

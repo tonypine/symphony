@@ -11,7 +11,7 @@ defmodule SymphonyElixir.CoverageReport do
   - With `:base` (a pull request: the merge commit's first parent), a module below 100% fails when
     the pull request touches it: it changes the module's file, or changes or deletes a test file
     that names it (`SymphonyElixir.ChangedCoverage.names?/2`). One it doesn't touch fails when main's
-    baseline (`:baseline`, written by main's last green report with `:write_baseline`) doesn't have
+    baseline (`:baseline`, written with `:write_baseline` by the report of the last merge's pull request) doesn't have
     it at 100%: it was short on main already, new, or there is no baseline. A module the pull
     request doesn't touch and main had at 100% is a warning, not the pull request's failure: the
     merge step or a flaky test lost its lines, and it gets its own ticket.
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.CoverageReport do
     deps.info.("#{length(results) - length(short)} of #{length(results)} modules at 100.00%")
 
     with {:ok, blame} <- blame(short, opts, deps),
-         :ok <- write_baseline(Keyword.get(opts, :write_baseline), results, deps) do
+         :ok <- write_baseline(Keyword.get(opts, :write_baseline), results, blame, deps) do
       {failing, excused} = Enum.split_with(short, &(Map.fetch!(blame, &1.module) != :excused))
 
       Enum.each(excused, &deps.info.("warning: #{inspect(&1.module)} is below 100% but this change doesn't touch it and main had it at 100%: not this change's failure"))
@@ -101,10 +101,12 @@ defmodule SymphonyElixir.CoverageReport do
 
   # Baseline
 
-  defp write_baseline(nil, _results, _deps), do: :ok
+  defp write_baseline(nil, _results, _blame, _deps), do: :ok
 
-  defp write_baseline(path, results, deps) do
-    modules = Map.new(results, &{inspect(&1.module), %{"file" => &1.file, "uncovered" => &1.uncovered}})
+  # A module excused here stays the one main has at 100%, so the next pull request that leaves it alone is excused too.
+  defp write_baseline(path, results, blame, deps) do
+    uncovered = fn result -> if blame[result.module] == :excused, do: [], else: result.uncovered end
+    modules = Map.new(results, &{inspect(&1.module), %{"file" => &1.file, "uncovered" => uncovered.(&1)}})
 
     case deps.write_file.(path, Jason.encode!(%{"modules" => modules}, pretty: true)) do
       :ok ->

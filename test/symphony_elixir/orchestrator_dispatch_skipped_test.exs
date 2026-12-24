@@ -861,6 +861,31 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     end
   end
 
+  describe "a ticket whose Conductor reads a message" do
+    test "starts no run while the turn is owed or runs, and starts at once when it ends" do
+      ticket = issue("read-first", "MT-60", "Todo")
+      tracked([ticket])
+      record!(ticket)
+
+      reading = %{kind: :tree_turn, issue_ids: [ticket.id]}
+      ref = make_ref()
+
+      owed = %{orchestrator_state() | conductor_owed: MapSet.new([ticket.id])}
+      working = %{orchestrator_state() | tracker_tasks: %{ref => reading}}
+
+      for state <- [owed, working] do
+        # A turn of the bare state never ends here, so the choice is read without its tasks.
+        refute Orchestrator.should_dispatch_issue_for_test(ticket, state)
+      end
+
+      later = System.monotonic_time(:millisecond) + 60_000
+      working = %{working | poll_check_in_progress: false, next_poll_due_at_ms: later}
+      assert {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, working)
+      assert state.next_poll_due_at_ms <= System.monotonic_time(:millisecond)
+      assert Orchestrator.should_dispatch_issue_for_test(ticket, state)
+    end
+  end
+
   describe "a repository's pause (TP-1237)" do
     @focus "focusing on Symphony this week"
 

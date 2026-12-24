@@ -26,10 +26,11 @@ github_job_runs_and_breaks() {
   jq '.runtimes["sysbox-runc"] = {"path": "/usr/local/bin/sysbox-stand-in"}' "$work/docker-daemon.json" | sudo tee /etc/docker/daemon.json.new >/dev/null
   sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
   sudo kill -s HUP "$(pgrep -o -x dockerd)"
-  github_jobs_limit 1
+  # Queued first: Symphony asks GitHub for its jobs as soon as a host takes them, and then within a minute.
   curl -fsS -X POST "$gh_url/_stub/job?repo=$owner_repo" >/dev/null
+  github_jobs_limit 1
   log "stage: GitHub's runner runs on the host"
-  # Its image is over 1 GB, and Symphony asks GitHub for its jobs within a minute.
+  # Its image is over 1 GB (github_runner_image gets it ahead).
   for _ in $(seq 900); do [ -n "$(runner_ended)" ] && break; sleep 1; done
   [ -n "$(runner_ended)" ] || github_jobs_failed "GitHub's runner runs on the host"
   [ "$(curl -fsS "$gh_url/_stub/actions" | jq -r '.registered[0].name | startswith("rnr_")')" = true ] || github_jobs_failed "its registration"

@@ -38,6 +38,10 @@ runs:
           ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
           ${{ runner.os }}-mix-dev-
 
+    - name: Use the restored build
+      shell: bash
+      run: sh scripts/ci/config-times.sh
+
     - name: Install dependencies
       shell: bash
       run: mix deps.get

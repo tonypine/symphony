@@ -65,6 +65,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000
+  @place_shown_within_ms 15_000
   # The web fixture's hang starts on the page's next task, so a look right after the click can beat it.
   @hang_start_ms 300
   @find_bound_ms div(@call_timeout_ms, 6)
@@ -86,7 +87,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
           required(:fixture) => map(),
           required(:capabilities) => Capabilities.t(),
           required(:evidence_directory) => Path.t(),
-          optional(:adapter_holder) => pid()
+          optional(:adapter_holder) => pid(),
+          # How long `places/1` waits for a place's proof, for a case whose adapter never shows it.
+          optional(:place_shown_within_ms) => pos_integer()
         }
 
   @doc "The context `mix ui_adapters.conformance` hands the suite through the environment."
@@ -274,7 +277,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
   def places(context) do
     with_app(context, fn session ->
       places = fixture_places(context)
-      app = %{open: &PlaceOpening.open(&1, driven(session, places), &2), holding: fn destination, state -> PlaceOpening.holding(driven(session, places, destination), state) end}
+      shown_within_ms = Map.get(context, :place_shown_within_ms, @place_shown_within_ms)
+
+      app = %{
+        open: &PlaceOpening.open(&1, driven(session, places, nil, shown_within_ms), &2),
+        holding: &PlaceOpening.holding(driven(session, places, &1, shown_within_ms), &2)
+      }
+
       {outcomes, nil} = PlaceCheck.run(~w(home other saved), places, app, nil)
       assert Enum.map(outcomes, &{&1.place, &1.problem}) == for(name <- ~w(home other saved), do: {name, nil})
 
@@ -358,7 +367,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp fixture_places(context), do: Map.new(context.fixture["places"], fn {name, place} -> {name, Places.from_document(name, place)} end)
 
-  defp driven(session, places, known \\ nil, shown_within_ms \\ 15_000) do
+  defp driven(session, places, known \\ nil, shown_within_ms \\ @place_shown_within_ms) do
     request = fn method, params, state ->
       case Session.call(session, method, params, @call_timeout_ms) do
         {:ok, result} -> {{:ok, result}, state}

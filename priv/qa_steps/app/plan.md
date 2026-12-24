@@ -55,6 +55,8 @@ in the code. Then answer:
   - `screenshots`: the names to save each judgment under (lowercase, hyphens, no extension);
   - `also` (only for the exception below): the other appearance or window size the step is judged
     in too, such as `light` or a `width` and `height`;
+  - `product` (only for a step about the gallery itself, when the facts list one served as a page of its
+    own): that gallery's name. Symphony opens it for the step in place of the app;
   - `group` (optional): a short name, the same on every brief walked in one session;
   - `needs` (optional): what the step needs that a pass may lack, as a list of objects, each in one
     of three shapes: `{"kind": "tool", "name": "<tool name>"}` for a QA tool the step cannot be

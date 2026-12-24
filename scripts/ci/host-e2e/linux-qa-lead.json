@@ -1,0 +1,48 @@
+[
+  [
+    {
+      "type": "tool_use",
+      "name": "Write",
+      "input": {
+        "file_path": "{{answer_file}}",
+        "content": "{\"needs_app\": true, \"walk\": [{\"step\": 1, \"where\": \"the home page, /\", \"launch\": {}, \"do\": \"Open the home page.\", \"expect\": \"The heading is the greeting the database holds.\", \"design\": \"\", \"screenshots\": [\"the page\"], \"group\": \"site\", \"surface\": \"app\"}, {\"step\": 2, \"where\": \"the about page, /about\", \"launch\": {}, \"do\": \"Open the about page.\", \"expect\": \"The heading says it is about the greeting.\", \"design\": \"\", \"screenshots\": [\"the page\"], \"group\": \"site\", \"surface\": \"app\"}], \"screens\": []}"
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "The plan is written."
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__qa_verdict",
+      "input": {
+        "verdict": "pass",
+        "summary": "Both pages show what the checks ask, the home page with the database's greeting.",
+        "steps": [
+          {
+            "name": "Step 1: the home page",
+            "status": "pass",
+            "details": "The heading is the database's greeting.",
+            "environment": "host"
+          },
+          {
+            "name": "Step 2: the about page",
+            "status": "pass",
+            "details": "The heading is the page's own.",
+            "environment": "host"
+          }
+        ]
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "The verdict is recorded."
+    }
+  ]
+]

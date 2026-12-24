@@ -748,6 +748,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert again.prompt =~ "on the command line"
       assert again.prompt =~ "bin/symphony check --again"
       refute again.prompt =~ "The playbook's rules for the command line"
+
+      # The app's playbook is the one whose steps run, whichever is named first.
+      assert Enum.find(events("step.started"), &(&1.payload.step_id == "plan")).payload.prompt_ref == "phases.qa.playbooks.macos_app.steps.plan"
     end
 
     test "a brief that names the command line on a pass without the cli playbook is walked in the app", ctx do
@@ -814,6 +817,80 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert %{outcome: "skipped", reason: "the app has no Component Gallery to draw"} = outcomes["gallery"]
       assert %{outcome: "skipped", reason: "no Component Gallery picture changed" <> _} = outcomes["design_check"]
     end
+  end
+
+  describe "a gallery served as a page of its own" do
+    setup do
+      home = Places.from_document("home", %{"description" => "The first page", "open" => %{"request" => %{}}, "proof" => %{"test_id" => "home"}})
+      settings = launch_settings("fixtures", "fixtures", ~w(appearance page))
+      web = %{platform: :web, adapter: "web-playwright"}
+      site = Map.merge(web, %{product: "site", places: %{"home" => home}, catalog?: true, launch_settings: settings})
+      gallery = Map.merge(web, %{product: "gallery", places: %{}, catalog?: false, launch_settings: %{}})
+      setting = %{source: "live", window: %{width: 1440, height: 900}, appearance: "dark", place: %{name: "home"}}
+      tools = Application.get_env(:symphony_elixir, @tools)
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_open_place", {:ok, %{"opened" => %{"place" => "home"}}}))
+      steps = for number <- 1..3, do: %{number: number, text: "Look at #{number}.", proof: %{by: :qa}, check_id: "c#{number}", setting: setting}
+      journey = %{source: "the plan", text: "", steps: steps}
+      %{attrs: %{app: site, catalog_apps: [gallery], journey: journey, playbooks: [%{kind: "web", prompt: "Read the console."}]}}
+    end
+
+    defp launches do
+      receive do
+        {:tool, _driver, "qa_launch_app", arguments} -> [arguments | launches()]
+        {:tool, _driver, _tool, _arguments} -> launches()
+      after
+        0 -> []
+      end
+    end
+
+    test "is started for the steps whose brief names it, in what it declares of their setting, and the site for the others", ctx do
+      walk = [%{step: 1, group: "g"}, %{step: 2, group: "g", product: "gallery"}, %{step: 3, product: " gallery "}]
+      recheck = %{"recheck" => [%{"step" => 2, "product" => "gallery", "do" => "Look again"}]}
+      answers(%{"plan" => [{:write, plan([], %{walk: walk, screens: []})}], "review" => [{:write, recheck}, {:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, ctx.attrs)
+      turns = turns()
+      # Steps in two apps are never one session, whatever their group.
+      assert ["walk_1", "walk_2", "walk_3"] = for(%{id: "walk_" <> _ = id} <- turns, do: id)
+      launches = launches()
+      in_gallery = %{"product" => "gallery", "window" => %{"width" => 1440, "height" => 900}}
+      assert Enum.count(launches, &(&1 == in_gallery)) == 3
+      assert Enum.all?(launches -- List.duplicate(in_gallery, 3), &(not is_map_key(&1, "product")))
+      assert Enum.any?(launches, &(&1["appearance"] == "dark"))
+
+      prompts = Map.new(turns, &{&1.id, &1.prompt})
+      assert prompts["walk_1"] =~ "You drive site on web"
+      assert prompts["walk_2"] =~ "You drive gallery on web"
+      assert prompts["plan"] =~ "Beside site, this pass opens `gallery`"
+      assert Enum.find(turns, &(&1.id == "review")).prompt =~ "Beside site, this pass opens `gallery`"
+    end
+
+    test "a brief that names an app the pass does not open is refused, naming the ones it does", ctx do
+      unknown = plan([], %{walk: [%{step: 1, product: "storybook"}, %{step: 2, product: 7}, %{step: 3}]})
+      recheck = %{"recheck" => [%{"step" => 2, "product" => "storybook"}]}
+      answers(%{"plan" => [{:write, unknown}, {:write, plan([1, 2, 3])}], "review" => [{:write, recheck}, {:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, ctx.attrs)
+      turns = turns()
+      assert [_first, asked_again] = for(%{id: "plan", prompt: prompt} <- turns, do: prompt)
+      assert asked_again =~ "one of site, gallery, and storybook, 7 is none of them"
+      assert Enum.any?(turns, &(&1.id == "review" and &1.prompt =~ "one of site, gallery, and storybook is none of them"))
+    end
+  end
+
+  test "a machine step whose error has several lines ends with the one that says what failed", ctx do
+    log = "the base's catalog could not be drawn (code: exit 1\nat server.js:3\n)."
+    Application.put_env(:symphony_elixir, :qa_steps_test_gallery, {:error, {:qa_tool, "qa_gallery_failed", log}})
+    answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+    assert {:ok, _result} = run(ctx)
+    gallery = Enum.find(events("step.completed"), &(&1.payload.step_id == "gallery")).payload
+    assert gallery.outcome == "failed"
+    assert gallery.reason =~ "the base's catalog could not be drawn (code: exit 1"
+
+    tools = Application.get_env(:symphony_elixir, @tools)
+    Application.put_env(:symphony_elixir, @tools, %{tools | "qa_build" => {:ok, %{"exit_status" => 1, "output" => "the build failed: exit 65\n}\n"}}})
+    :ok = RunStore.clear()
+    _ended = run(ctx)
+    assert Enum.any?(events("step.completed"), &(&1.payload.step_id == "build" and &1.payload[:reason] =~ "the build failed: exit 65"))
   end
 
   describe "the Conductor's steer" do

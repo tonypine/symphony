@@ -20,34 +20,75 @@ permissions:
   contents: read
 
 jobs:
-  # Every Mac check, from a clean build of this commit (macos-checks.yml), in three
-  # jobs that run at once: one on each self-hosted runner and the script tests on Linux. Pull
-  # requests run only the groups their paths feed, so this is where the rest run. The smoke
-  # test builds the release the `release` job publishes and keeps it for it (docs/releasing.md, The release run).
+  # What the merged pull request did not already prove on this very tree (scripts/ci/mac-checks-left.sh): branch
+  # protection is strict, so the tree main holds is the one its checks passed on. A tag, a release started by hand
+  # and one run again run every group.
+  left:
+    name: checks left
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      build: ${{ steps.left.outputs.build }}
+      unit: ${{ steps.left.outputs.unit }}
+      sandbox: ${{ steps.left.outputs.sandbox }}
+      helpers: ${{ steps.left.outputs.helpers }}
+      update: ${{ steps.left.outputs.update }}
+      installer: ${{ steps.left.outputs.installer }}
+      e2e: ${{ steps.left.outputs.e2e }}
+      places: ${{ steps.left.outputs.places }}
+
+    steps:
+      # The commits and the tags alone (a file is fetched when it is read): the last published release may be many
+      # commits back.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Choose the groups of checks
+        id: left
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/ci/mac-checks-left.sh | tee -a "$GITHUB_OUTPUT"
+
+  # The Mac checks left, from a clean build of this commit (macos-checks.yml), in at most three
+  # jobs that run at once: one on each self-hosted runner and the script tests on Linux. The smoke
+  # test always runs: it builds the release the `release` job publishes and keeps it for it (docs/releasing.md, The
+  # release run). A group whose answer could not be read runs.
   macos-checks:
     name: macos
+    needs: left
     uses: ./.github/workflows/macos-checks.yml
     permissions:
       contents: read
     with:
       clean: true
-      build: true
-      unit: true
-      sandbox: true
-      helpers: true
-      update: true
+      build: ${{ needs.left.outputs.build != 'false' }}
+      unit: ${{ needs.left.outputs.unit != 'false' }}
+      sandbox: ${{ needs.left.outputs.sandbox != 'false' }}
+      helpers: ${{ needs.left.outputs.helpers != 'false' }}
+      update: ${{ needs.left.outputs.update != 'false' }}
       smoke: true
-      installer: true
-      e2e: true
-      places: true
+      installer: ${{ needs.left.outputs.installer != 'false' }}
+      e2e: ${{ needs.left.outputs.e2e != 'false' }}
+      places: ${{ needs.left.outputs.places != 'false' }}
 
   # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
-  # the adapters fed by what changed since the last published release; on a tag or by hand, all of them.
+  # the adapters fed by what changed since the last published release that the merged pull request did not prove on
+  # this tree; on a tag or by hand, all of them.
   ui-adapters:
     name: ui adapters
     uses: ./.github/workflows/ui-adapters-ci.yml
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
     with:
       all: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') }}
 

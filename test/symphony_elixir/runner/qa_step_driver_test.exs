@@ -226,6 +226,26 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
                {:error, {:qa_tool, "app_not_started", "port taken (the app that ran before it: timeout: no answer)"}}
     end
 
+    test "a catalog served beside the product is started in its place, in its own launch settings, and the product after it", ctx do
+      answers = %{"ui_start_app" => [{:ok, %{"state" => "running"}}, {:error, "app_running", "site is running"}, {:ok, %{"state" => "running"}}], "ui_app_status" => {:ok, %{"state" => "running"}}}
+      beside = %{"gallery" => %{launch_settings: [], left_to_app: []}}
+      driver = driver(ctx, answers, product: "site", launch_settings: ["appearance", "page"], catalog_apps: beside)
+      window = %{"width" => 1400, "height" => 900}
+
+      assert {:ok, %{"pid" => 1}} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"page" => "home"})
+      calls()
+      assert {:ok, %{"pid" => 2} = launched} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"product" => "gallery"})
+      refute Map.has_key?(launched, "not_reused")
+      # The site's appearance is none of the gallery's settings; it is started once the site is stopped.
+      in_gallery = %{"product" => "gallery", "window" => window, "settings" => %{}}
+      assert [{_, _, "ui_app_status", _}, {_, _, "ui_start_app", ^in_gallery}, {_, _, "ui_stop_app", _}, {_, _, "ui_start_app", ^in_gallery}] = calls()
+
+      assert {:error, {:qa_tool, "setting_not_declared", _detail}} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"product" => "gallery", "page" => "home"})
+      assert {:ok, _launched} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"page" => "home", "fresh" => true})
+      in_site = %{"product" => "site", "window" => window, "settings" => %{"appearance" => "dark", "page" => "home"}}
+      assert {_, _, "ui_start_app", ^in_site} = List.last(calls())
+    end
+
     # A launch on the pass's own sessions, over a fake adapter that serves `fixture`'s app.
     defp launches_over_sessions(ctx, fixture \\ []) do
       evidence = Path.join(ctx.root, "evidence")
@@ -487,19 +507,22 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       }
 
       test = self()
+      shown = git_with_base(manifest_drawn_with([]), "base1234567890abc")
 
       command = fn
         "git", ["merge-base", "origin/dev", "HEAD"], _dir -> {"base1234567890abc\n", 0}
         "git", ["worktree", "add", "--force", "--detach", checkout, "base1234567890abc"], _dir -> send(test, {:checkout, checkout}) && {"", 0}
         "git", ["worktree", "remove", "--force", _checkout], _dir -> {"", 0}
+        "git", ["ls-tree" | _] = arguments, directory -> shown.("git", arguments, directory)
+        "git", ["show" | _] = arguments, directory -> shown.("git", arguments, directory)
       end
 
-      open_base = fn checkout, _draw_args ->
+      open_base = fn checkout, _manifest ->
         send(test, {:open_base, checkout})
         FakeSessions.start(:base, base_answers, base_dir)
       end
 
-      options = [base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app"]
+      options = [base_branch: "dev", command: command, open_base: open_base, product: "mac-app"]
       driver = driver(ctx, head_answers, options)
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
@@ -526,11 +549,11 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       # Each side's catalog is drawn whole by one call.
       asked = [entry("Button", "default", "dark"), entry("Button", "Hover State", "dark"), entry("New", "default", "dark")]
       assert [%{"width" => 1400, "entries" => ^asked}] = for({:head, false, "ui_catalog_draw", arguments} <- recorded, do: arguments)
-      at_target = %{"product" => "Symphony.app", "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}
+      at_target = %{"product" => "mac-app", "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}
       assert {:base, false, "ui_start_app", at_target} in recorded
       # Both catalogs are listed on the pass's product, the change's and the base's.
-      assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
-      assert {:base, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
+      assert {:head, false, "ui_catalog_list", %{"product" => "mac-app"}} in recorded
+      assert {:base, false, "ui_catalog_list", %{"product" => "mac-app"}} in recorded
       assert List.last(recorded) == {:base, false, "close", %{}}
       # The change's app is gone before the base's starts: they hold one desktop in turn.
       assert ["ui_stop_app", "ui_start_app", "ui_stop_app"] = for({:head, false, name, _arguments} <- recorded, name in ~w(ui_start_app ui_stop_app), do: name)
@@ -605,11 +628,11 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     end
 
     # Git on a repository whose base, commit and branch tip alike, holds `manifest` (nil for none).
-    defp git_with_base(manifest) do
+    defp git_with_base(manifest, base \\ "abc") do
       fn
-        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["merge-base" | _], _dir -> {base <> "\n", 0}
         "git", ["worktree" | _], _dir -> {"", 0}
-        "git", ["ls-tree", "--name-only", ref, "--", path], _dir when ref in ["abc", "origin/main"] -> {if(manifest, do: path <> "\n", else: ""), 0}
+        "git", ["ls-tree", "--name-only", ref, "--", path], _dir when ref in [base, "origin/main"] -> {if(manifest, do: path <> "\n", else: ""), 0}
         "git", ["show", "--no-ext-diff", "--no-textconv", _object], _dir -> {manifest, 0}
       end
     end
@@ -648,7 +671,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       for {manifest, why} <- [
             {manifest_drawn_with(["--shot", "{out}"]), ~s|its .symphony/manifest.yml draws its gallery one entry a run (["--shot", "{out}"])|},
-            {manifest_drawn_with(nil), "its .symphony/manifest.yml names no arguments that draw its gallery"},
+            {manifest_drawn_with([]), "its .symphony/manifest.yml names no arguments that draw its gallery"},
+            {manifest_drawn_with(nil), "its .symphony/manifest.yml declares no gallery"},
             {nil, "it has no .symphony/manifest.yml"},
             {"version: 99", "Symphony refuses its .symphony/manifest.yml: "}
           ] do
@@ -659,6 +683,23 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         assert String.starts_with?(told, why)
         assert File.exists?(file)
       end
+    end
+
+    test "a Storybook's base is drawn when its manifest declares one, and never started when it declares none", ctx do
+      [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
+      red = png(<<255, 0, 0, 255>>)
+      open_base = fn _checkout, _manifest -> FakeSessions.start(:base, one_button(base_dir, red), base_dir, by_program: true) end
+      options = [product: "mac-app", catalog_needs_no_app?: true, open_base: open_base]
+      gallery = fn manifest -> driver(ctx, one_button(head_dir, red), options ++ [command: git_with_base(manifest)]) end
+
+      assert {:ok, %{"same" => ["button-default-1.png"], "new" => []}} = QaStepDriver.gallery_changes(gallery.(manifest_drawn_with([])))
+      assert [:head, :base] = for({label, false, "ui_catalog_draw", _arguments} <- calls(), do: label)
+
+      # The change that brings the gallery: all of it is new, and its base has nothing to open.
+      first = gallery.(manifest_drawn_with(nil))
+      assert {:ok, %{"no_base" => "its .symphony/manifest.yml declares no gallery"}} = QaStepDriver.call_tool(first, "qa_gallery", %{})
+      assert {:ok, %{"same" => [], "new" => ["button-default-1.png"]}} = QaStepDriver.gallery_changes(first)
+      assert [:head] = for({label, false, "ui_catalog_draw", _arguments} <- calls(), do: label)
     end
 
     test "a base whose manifest git cannot read fails the comparison by name, never as a base with none", ctx do

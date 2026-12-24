@@ -168,7 +168,8 @@ goes before it (the run's `Tests and coverage` step is `mix cover.changed $SYMPH
   cover-compiled), so a run that needs the whole suite uses it in place of `mix cover.changed`
   followed by the script. With no module to check it runs every test without coverage.
 
-CI's `coverage report` job merges the four test partitions' coverage with `mix coverage.report`.
+CI runs the suite on four machines, two parts side by side on each (`scripts/ci/coverage-parts.sh`), and its
+`coverage report` job merges the parts' coverage with `mix coverage.report`.
 It prints every module below 100% with its file and uncovered line numbers, and annotates the
 check with them. On a pull request, a module below 100% fails the gate when the pull request
 touches it (changes its file, or changes or deletes a test file that names it) or when main's last
@@ -311,7 +312,7 @@ runner, weekly and on pull requests that change the probe, the test, the hook or
 
 `main` requires the `backend-ci`, `macos-ci` and `pr-description-check` checks; `ui-adapters-ci`
 (the UI adapters' conformance, [adapters/README.md](../adapters/README.md)) and `linux-host-e2e` (a
-remote run end to end on a Linux host) are ready to be required the same way. The macOS end-to-end
+remote run end to end on a Linux host, in three parts at once, a machine each: `scripts/ci/linux-host-e2e.sh --part`) are ready to be required the same way. The macOS end-to-end
 test, `macos-e2e`, is no check of a pull request: it gates releases and runs by hand
 ([Releasing](releasing.md#the-macos-end-to-end-test)).
 

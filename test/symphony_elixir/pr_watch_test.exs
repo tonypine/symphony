@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.PrWatchTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{IdlePark, Pauses, PrWatch, PrWatchSupport, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{IdlePark, Pauses, PrWatch, PrWatchSupport, TicketEvents, TicketPullRequest, TicketState}
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Repo}
 
   @repo_key "default"
@@ -140,6 +140,20 @@ defmodule SymphonyElixir.PrWatchTest do
       facts = %{mergeable: :unknown}
       PrWatchSupport.put_watch!(@repo_key, "3", phase: :ci_fix, facts: facts, decision: unknown, attempts: pending)
       assert PrWatch.dispatch_reason(ci_fix, settings) == nil
+    end
+
+    test "a Code Review or QA run doesn't start on a decision made before the Conductor held the merge" do
+      settings = Config.settings!()
+
+      for {state, id} <- [{"Code Review", "21"}, {"QA", "22"}] do
+        PrWatchSupport.put_watch!(@repo_key, id, decision: :dispatch)
+        assert PrWatch.dispatch_reason(issue(id, state), settings) == nil
+
+        {:ok, _event} = TicketEvents.record(@repo_key, id, "conductor.instructions", %{junction: "message", text: "The address changes first.", route: "hold"})
+
+        assert PrWatch.dispatch_reason(issue(id, state), settings) ==
+                 "what is asked changed since the code was written; the PR watcher reads it first"
+      end
     end
 
     test "a Merging landing agent runs only when the watcher hands the PR to one, with auto-merge on" do

@@ -159,8 +159,17 @@ Symphony reads a cancelled run as replaced by the newer one: it asks nothing, fi
 nothing, and the tickets held for it wait for the newer build. Two merges seconds apart may join the
 gate's group in either order; when the older one cancels the newer, Symphony reruns the newer.
 
-The gate is the Mac checks with every group on, from a clean build, in three jobs that start together
-(TP-1591):
+The gate runs what the merged pull request did not already prove. `main` takes only branches that are up to date, so
+the tree a merge leaves there is the one its pull request's checks passed on: `release gate / checks left`
+([`mac-checks-left.sh`](../scripts/ci/mac-checks-left.sh)) reads the changes since the last published release, and
+leaves out the groups of Mac checks nothing in them reaches and the ones the pull request passed on the same tree
+([`proved-by-pull-request.sh`](../scripts/ci/proved-by-pull-request.sh)). The changes of an earlier merge whose release
+failed or was cancelled are among them, so their checks still run. The smoke test and the install script always run, and
+the update test unless the pull request ran it. On a `v*` tag, on a release started by hand or run again, and when any of
+it cannot be read, every group runs. The UI adapters' conformance follows the same rule, and so do `backend-ci` and
+`linux-host-e2e` on `main`, where `backend-ci` then only saves the builds and the coverage baseline pull requests start from.
+
+What runs is built from nothing, in three jobs at most that start together (TP-1591):
 
 - `release gate / macos / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the app's end-to-end tests, the update test and the install script.

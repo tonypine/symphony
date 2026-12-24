@@ -17,8 +17,14 @@ jobs:
     name: changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
-      code: ${{ steps.code.outputs.code }}
+      # false: nothing left to check, as only the map changed or the merged pull request passed on this very tree.
+      code: ${{ steps.code.outputs.code == 'true' && steps.proved.outputs.pull_request == '' }}
+      proved_by: ${{ steps.proved.outputs.pull_request }}
       host_agent: ${{ steps.host_agent.outputs.host_agent }}
 
     steps:
@@ -36,14 +42,101 @@ jobs:
           cat changed.txt
           sh scripts/ci/map-only.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
 
+      # Branch protection is strict, so the tree a merge leaves on main is the one its pull request passed on.
+      # Run again, the workflow checks everything.
+      - name: Read whether the merged pull request passed on this tree
+        id: proved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ] && head="$(sh scripts/ci/proved-by-pull-request.sh backend-ci)"; then
+            echo "pull_request=$head" | tee -a "$GITHUB_OUTPUT"
+          fi
+
       - name: Tell a change to the host agent
         id: host_agent
+        env:
+          PROVED_BY: ${{ steps.proved.outputs.pull_request }}
         run: |
-          if grep -qE '^(host_agent/|\.github/workflows/backend-ci\.yml$)' changed.txt; then
+          if [ -z "$PROVED_BY" ] && grep -qE '^(host_agent/|\.github/workflows/backend-ci\.yml$)' changed.txt; then
             echo "host_agent=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "host_agent=false" | tee -a "$GITHUB_OUTPUT"
           fi
+
+  # What pull requests take from main and cannot take from each other (GitHub's caches): the compiled builds, and
+  # which modules are fully covered. The checks save them when they run on main; after a merge its pull
+  # request already checked, this job does.
+  builds:
+    name: main's build (${{ matrix.env }})
+    needs: changes
+    if: ${{ needs.changes.outputs.proved_by != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # prod is linux-host-e2e.yml's.
+        env: [test, prod]
+    env:
+      MIX_ENV: ${{ matrix.env }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: true
+
+      - name: Restore the last build
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            deps
+            _build/${{ matrix.env }}/lib
+          key: ${{ runner.os }}-mix-${{ matrix.env }}-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-mix-${{ matrix.env }}-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
+            ${{ runner.os }}-mix-${{ matrix.env }}-
+
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
+
+      - name: Compile
+        run: mix deps.get && time mix compile
+
+      - name: Save the build
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            deps
+            _build/${{ matrix.env }}/lib
+          key: ${{ runner.os }}-mix-${{ matrix.env }}-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}
+
+      - name: Get the coverage baseline the pull request wrote
+        id: baseline
+        if: ${{ matrix.env == 'test' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ needs.changes.outputs.proved_by }}
+        run: |
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow backend-ci --commit "$HEAD" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name coverage-baseline
+
+      - name: Save main's coverage baseline
+        if: ${{ matrix.env == 'test' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: coverage-baseline.json
+          key: coverage-baseline-${{ github.sha }}
 
   format:
     name: format
@@ -120,6 +213,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-dev-
+
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
 
       - name: Install dependencies
         run: time mix deps.get
@@ -238,6 +334,9 @@ jobs:
             ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-dev-
 
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
+
       - name: Install dependencies
         run: time mix deps.get
 
@@ -270,6 +369,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-dev-
+
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
 
       - name: Install dependencies
         run: time mix deps.get
@@ -320,8 +422,14 @@ jobs:
             ${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-test-
 
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
+
       - name: Install dependencies
         run: time mix deps.get
+
+      - name: Test the use of a restored build
+        run: sh scripts/ci/config-times-test.sh
 
       - name: Test the apt install retry
         run: sh scripts/ci/apt-install-test.sh
@@ -341,10 +449,8 @@ jobs:
 
       - name: Run coverage partition
         env:
-          MIX_TEST_PARTITION: ${{ matrix.partition }}
-        run: |
-          set -o pipefail
-          time mix test --cover --partitions 4 2>&1 | tee "$RUNNER_TEMP/test.log"
+          MACHINE: ${{ matrix.partition }}
+        run: time scripts/ci/coverage-parts.sh "$MACHINE" 4 "$RUNNER_TEMP/test.log"
 
       # Shard 1 saves the test build for this commit; the other shards compile the same files.
       - name: Save deps and build
@@ -365,7 +471,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: coverage-${{ matrix.partition }}
-          path: cover/${{ matrix.partition }}.coverdata
+          path: cover/*.coverdata
           if-no-files-found: error
           retention-days: 1
 
@@ -399,6 +505,9 @@ jobs:
             ${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-test-
 
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
+
       - name: Install dependencies
         run: time mix deps.get
 
@@ -419,12 +528,19 @@ jobs:
           restore-keys: |
             coverage-baseline-
 
+      - name: Set main's baseline apart from this run's
+        if: github.event_name == 'pull_request'
+        run: if [ -f coverage-baseline.json ]; then mv coverage-baseline.json main-baseline.json; fi
+
       # Names the uncovered lines of every module below 100%, as log lines and annotations. On a
       # pull request, a module it doesn't touch and main had at 100% is a warning, not a failure.
+      # In the test environment, whose build is the one restored: any other compiles every module again.
       - name: Enforce coverage threshold
+        env:
+          MIX_ENV: test
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            time mix coverage.report --annotate --base HEAD^1 --baseline coverage-baseline.json
+            time mix coverage.report --annotate --base HEAD^1 --baseline main-baseline.json --write-baseline coverage-baseline.json
           else
             time mix coverage.report --annotate --write-baseline coverage-baseline.json
           fi
@@ -436,10 +552,21 @@ jobs:
           path: coverage-baseline.json
           key: coverage-baseline-${{ github.sha }}
 
+      # What main's baseline is after the merge (the `builds` job).
+      - name: Keep the coverage baseline for the merge
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: coverage-baseline
+          path: coverage-baseline.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # On main it always runs: it saves the PLTs and the dev build pull requests start from.
   dialyzer:
     name: dialyzer
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' || needs.changes.outputs.proved_by != '' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -462,6 +589,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-dev-
+
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
 
       # `mise.toml` pins Erlang to its major release only, so a runner image or mise update can
       # bring another patch release, and Dialyzer rejects a PLT its own version did not build.
@@ -546,6 +676,7 @@ jobs:
       - build
       - coverage-report
       - dialyzer
+      - builds
     # Not when the run is cancelled: a cancelled run's check reads cancelled, not failed,
     # so the PR watcher does not rerun it or send it to CI Fix.
     if: ${{ !cancelled() }}
@@ -558,6 +689,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CODE: ${{ needs.changes.outputs.code }}
+          PROVED_BY: ${{ needs.changes.outputs.proved_by }}
+          BUILDS_RESULT: ${{ needs.builds.result }}
           FORMAT_RESULT: ${{ needs.format.result }}
           AUDIT_RESULT: ${{ needs.audit.result }}
           HOST_AGENT_RESULT: ${{ needs.host-agent.result }}
@@ -567,6 +700,13 @@ jobs:
           COVERAGE_RESULT: ${{ needs.coverage-report.result }}
           DIALYZER_RESULT: ${{ needs.dialyzer.result }}
         run: |
+          if [ -n "$PROVED_BY" ]; then
+            echo "The merged pull request passed on this tree, on $PROVED_BY."
+            echo "main's builds: $BUILDS_RESULT"
+            echo "dialyzer: $DIALYZER_RESULT"
+            [ "$BUILDS_RESULT" = success ] && [ "$DIALYZER_RESULT" = success ]
+            exit
+          fi
           if [ "$CODE" = "false" ]; then
             echo "Only the architecture map changed: nothing to check."
             exit 0
