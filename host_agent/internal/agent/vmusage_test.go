@@ -44,7 +44,8 @@ func TestAMacsReportsSayWhatItsVMsUsedAndForWhom(t *testing.T) {
 	}
 	cores := 2.0
 	for _, vm := range []vmusage.VM{ticketVM, jobVM} {
-		a.VMUsage.Take(vm, vmusage.Reading{Cores: 4, MemoryMB: 6144, Whole: &manifest.WholeReading{CPUCores: &cores}}, time.Now())
+		// A minute ago: a minute is reported once it is over.
+		a.VMUsage.Take(vm, vmusage.Reading{Cores: 4, MemoryMB: 6144, Whole: &manifest.WholeReading{CPUCores: &cores}}, time.Now().Add(-time.Minute))
 		a.VMUsage.End(vm)
 	}
 	if err := a.VMUsage.KeepDiagnostics(jobVM.Name, `[{"name":"mds_1.diag","text":"CPU limit"}]`); err != nil {
@@ -69,17 +70,19 @@ func TestAMacsReportsSayWhatItsVMsUsedAndForWhom(t *testing.T) {
 func TestAHostSaysWhatItUsed(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
 	a, _ := setup(t, fake, &docker{})
-	a.VMUsage = &vmusage.Recorder{WorkIDs: a.WorkIDs}
+	// A clock a minute ahead: the minute a reading is in is over for it, as a report only takes one that is.
+	a.VMUsage = &vmusage.Recorder{WorkIDs: a.WorkIDs, Clock: func() time.Time { return time.Now().Add(time.Minute) }}
 	if ids := a.WorkIDs(vmusage.VM{}); len(ids) != 0 {
 		t.Fatalf("at work before the start: %v", ids)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	ended := make(chan error, 1)
 	go func() { ended <- a.Run(ctx) }()
 	eventually(t, "a reading", func() bool {
 		a.VMUsage.End(vmusage.VM{})
 		var kept manifest.Report
-		a.VMUsage.Report(&kept, time.Now())
+		a.VMUsage.Report(&kept, a.VMUsage.Now())
 		return len(kept.UsageMinutes) > 0
 	})
 	cancel()

@@ -31,6 +31,8 @@ type VM struct {
 type Recorder struct {
 	// WorkIDs are the runs and the GitHub runners at work now in vm.
 	WorkIDs func(vm VM) []string
+	// Clock is the time a report is made at, by which a minute is over; nil is the machine's.
+	Clock func() time.Time
 
 	mu          sync.Mutex
 	open        map[VM]*minute
@@ -41,6 +43,14 @@ type Recorder struct {
 type minute struct {
 	start time.Time
 	said  manifest.UsageMinute
+}
+
+// Now is the time by the recorder's clock.
+func (r *Recorder) Now() time.Time {
+	if r.Clock != nil {
+		return r.Clock()
+	}
+	return time.Now()
 }
 
 // Run records the readings of the agent's own machine until ctx ends.

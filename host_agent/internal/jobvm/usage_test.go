@@ -65,7 +65,7 @@ func TestAJobVMIsReadWhileItIsThereAndItsDiagnosticsKeptBeforeItGoes(t *testing.
 		t.Fatalf("the diagnostics were not asked for before the deletion:\n%s", seen)
 	}
 	var report manifest.Report
-	second.Usage.Recorder.Report(&report, time.Now())
+	second.Usage.Recorder.Report(&report, time.Now().Add(time.Minute))
 	if len(report.UsageMinutes) != 1 || report.UsageMinutes[0].VM != NamePrefix+"greet" || len(report.VMDiagnostics) != 1 || report.VMDiagnostics[0].Text != "CPU limit" {
 		t.Fatalf("report %+v %+v", report.UsageMinutes, report.VMDiagnostics)
 	}

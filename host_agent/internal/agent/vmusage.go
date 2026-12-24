@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"slices"
-	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/ticketvm"
@@ -29,7 +28,7 @@ func (a *Agent) putVMUsage(report *manifest.Report) (accepted func()) {
 	if a.VMUsage == nil {
 		return func() {}
 	}
-	sent := a.VMUsage.Report(report, time.Now())
+	sent := a.VMUsage.Report(report, a.VMUsage.Now())
 	return func() { a.VMUsage.Accepted(sent) }
 }
 
