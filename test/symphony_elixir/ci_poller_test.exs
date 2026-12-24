@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.CiPollerTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AuditLog.Writer, as: AuditLogWriter
   alias SymphonyElixir.CiPoller
   alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.{TicketObservation, TicketPullRequest, TicketState}
@@ -948,7 +949,10 @@ defmodule SymphonyElixir.CiPollerTest do
   end
 
   defp audit_event?(event_type, poller, status) do
-    {:ok, events} = SymphonyElixir.AuditLog.query(event_type: event_type)
+    :ok = AuditLogWriter.flush()
+    # From yesterday on: the entry may have been written just before midnight UTC.
+    today = Date.utc_today()
+    {:ok, events} = SymphonyElixir.AuditLog.query(event_type: event_type, from: Date.add(today, -1), to: today)
 
     Enum.any?(events, fn event ->
       event["poller"] == poller and event["status"] == status
