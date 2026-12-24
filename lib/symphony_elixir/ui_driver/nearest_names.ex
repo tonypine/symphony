@@ -98,26 +98,34 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     "Only #{handle} was searched, which is #{Jason.encode!(said)}: leave `within` out to search the whole screen."
   end
 
-  @doc "Both, as the sentences a tool's error ends with; empty when there is nothing to say."
+  @doc """
+  Both, as the sentences a tool's error ends with; empty when there is nothing to say. `tree` is what was
+  searched: the screen, or the element the locator's `within` names, which is then said.
+  """
   @spec describe(Places.locator(), element() | nil, %{optional(String.t()) => Places.place()}) :: String.t()
   def describe(locator, tree, places) do
-    near = if tree, do: nearest(locator, tree), else: []
-
-    on_screen =
-      cond do
-        tree == nil -> []
-        near == [] -> ["No name on the screen is like it." | told_of_role(locator, tree)]
-        true -> ["Nearest on the screen: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
-      end
-
     named = for name <- places_named(locator, places), do: "It names the place `#{name}`: open it with {{tool:ui_open}} #{Jason.encode!(call(places[name]))}."
-    Enum.join(on_screen ++ named, " ")
+    Enum.join(told_of_searched(locator, tree) ++ named, " ")
   end
 
-  defp told_of_role(locator, tree) do
+  defp told_of_searched(_locator, nil), do: []
+
+  defp told_of_searched(%{"within" => handle} = locator, element),
+    do: told_of_names(locator, %{"children" => element["children"]}, "in #{handle}", "Its") ++ [describe_searched(handle, element)]
+
+  defp told_of_searched(locator, tree), do: told_of_names(locator, tree, "on the screen", "The screen's")
+
+  defp told_of_names(locator, tree, where, whose) do
+    case nearest(locator, tree) do
+      [] -> ["No name #{where} is like it." | told_of_role(locator, tree, whose)]
+      near -> ["Nearest #{where}: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
+    end
+  end
+
+  defp told_of_role(locator, tree, whose) do
     case of_role(locator, tree) do
       [] -> []
-      said -> ["The screen's #{locator["role"]} elements: #{Enum.map_join(said, ", ", &Jason.encode!/1)}."]
+      said -> ["#{whose} #{locator["role"]} elements: #{Enum.map_join(said, ", ", &Jason.encode!/1)}."]
     end
   end
 

@@ -2345,6 +2345,19 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_click", %{"target" => %{"role" => "image"}})
   end
 
+  test "a name nothing within an element has is told which element was searched, and the names nearest in it", context do
+    {_fake, state} = started(context)
+
+    # Save is on the screen, in no list: the answer says where it was looked for.
+    {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, state} = call!(state, "ui_find", %{"role" => "listitem", "name" => "Saved", "within" => "1:items"})
+    assert detail =~ ~s|No name in 1:items is like it. Its listitem elements: "Item 1", |
+    assert String.ends_with?(detail, ~s|Only 1:items was searched, which is {"name":"Items","role":"list","test_id":"items"}: leave `within` out to search the whole screen.|)
+
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_click", %{"target" => %{"name" => "Itme 1", "within" => "1:items"}})
+    assert detail =~ ~s|Nearest in 1:items: {"name":"Item 1",|
+    assert detail =~ "Only 1:items was searched"
+  end
+
   test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
     {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})

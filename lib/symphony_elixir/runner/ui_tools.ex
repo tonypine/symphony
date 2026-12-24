@@ -1421,20 +1421,25 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A name nothing matches, told with the names on the screen most like it. The screen is read again
-  # for it, and the answer stays as it was when that fails.
+  # A name nothing matches, told with the names most like it where it was searched: on the screen, or in
+  # the element it was asked `within`. That is read again for it, and the answer stays as it was when
+  # that fails.
   defp with_nearest_names({{:error, "not_found", detail}, state}, entry, locator) do
-    {tree, state} =
-      case Session.call(entry.session, "look", %{"target" => "window"}, @nearest_names_ms) do
-        {:ok, %{"tree" => tree, "picture" => picture}} -> {tree, discard_picture(state, picture)}
-        _not_read -> {nil, state}
-      end
-
-    said = NearestNames.describe(Map.take(locator, @locator_fields), tree, Places.declared(entry.product))
+    locator = locator |> Map.take(@locator_fields) |> Protocol.with_listed_roles()
+    {tree, state} = searched_tree(state, entry, locator)
+    said = NearestNames.describe(locator, tree, Places.declared(entry.product))
     {{:error, "not_found", String.trim("#{String.trim_trailing(detail, ".")}. #{said}")}, state}
   end
 
   defp with_nearest_names(answer, _entry, _locator), do: answer
+
+  # The elements a find of `locator` searched, as a look has them; nil when they can't be read.
+  defp searched_tree(state, entry, locator) do
+    case Session.call(entry.session, "look", locator |> Map.take(["within"]) |> Map.put("target", "window"), @nearest_names_ms) do
+      {:ok, %{"tree" => tree, "picture" => picture}} -> {tree, discard_picture(state, picture)}
+      _not_read -> {nil, state}
+    end
+  end
 
   # A look taken only for its tree, or to compare the window, is no evidence.
   defp discard_picture(state, picture) do
