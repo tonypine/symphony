@@ -266,5 +266,25 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
       assert NearestNames.describe(%{"test_id" => "home"}, @tree, @places) =~ ~s(No name on the screen is like it. It names the place `home`)
       assert NearestNames.describe(%{"name" => "save"}, @tree, @places) =~ "Nearest on the screen: {"
     end
+
+    test "are only of what the screen shows" do
+      left_out = %{"role" => "text", "name" => nil, "text" => "The component failed to render", "states" => ["enabled"]}
+      shown = %{"role" => "text", "name" => nil, "text" => "The component", "states" => ["enabled", "visible"]}
+      tree = %{"role" => "window", "states" => ["enabled", "visible"], "children" => [%{"role" => "group", "states" => ["enabled"], "children" => [left_out]}, shown]}
+
+      assert NearestNames.nearest(%{"text" => "The component failed"}, tree) == [%{"role" => "text", "text" => "The component"}]
+      assert NearestNames.nearest(%{"text" => "The component failed"}, %{tree | "children" => [left_out]}) == []
+    end
+
+    test "with none alike, say what the screen has of the role asked for" do
+      assert NearestNames.describe(%{"role" => "button", "name" => "Housing"}, @tree, %{}) == ~s(No name on the screen is like it. The screen's button elements: "Save", "Quit".)
+      assert NearestNames.describe(%{"role" => "link", "name" => "Housing"}, @tree, %{}) == "No name on the screen is like it."
+      assert NearestNames.describe(%{"name" => "Housing"}, @tree, %{}) == "No name on the screen is like it."
+
+      links = for number <- 1..9, do: %{"role" => "link", "name" => nil, "text" => "Link #{number} " <> String.duplicate("x", 80), "states" => ["visible"]}
+      hidden = %{"role" => "link", "name" => "Skip", "states" => []}
+      said = NearestNames.of_role(%{"role" => "link"}, %{"children" => [hidden, %{"role" => "link", "name" => ""} | links]})
+      assert length(said) == 8 and hd(said) == "Link 1 " <> String.duplicate("x", 53) <> "…"
+    end
   end
 end
