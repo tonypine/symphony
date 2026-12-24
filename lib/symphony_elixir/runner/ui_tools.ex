@@ -520,7 +520,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A tool that raises or exits (arguments of a shape it does not expect, a session gone) answers a
   # failed call with the pass as it was before it.
   defp run_guarded(name, arguments, state) do
-    case UiElementArguments.read(name, arguments) do
+    case with_elements_read(name, arguments) do
       {:ok, arguments} -> run(name, arguments, state)
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
     end
@@ -529,6 +529,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   catch
     :exit, reason -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.format_exit(reason)}"}, state}
   end
+
+  # An agent's call names its elements as it wrote them. Symphony's own calls name none.
+  defp with_elements_read(tool, arguments) when is_binary(tool), do: UiElementArguments.read(tool, arguments)
+  defp with_elements_read(_own_call, arguments), do: {:ok, arguments}
 
   @doc "The gaps the pass met so far, in the order it met them."
   @spec gaps(t()) :: [map()]
