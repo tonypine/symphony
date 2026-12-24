@@ -19,9 +19,9 @@ name: macos-checks
 #
 # Two workflows call it, and each says which groups of steps run:
 #   macos-ci.yml    on a pull request: the groups whose inputs the pull request changed.
-#   release-checks.yml  on a merge to main, as the release gate: every group, from a clean build,
-#                   before anything is published.
-# A group a pull request skips still runs on main, in the gate. A failed gate publishes nothing,
+#   release-checks.yml  on a merge to main, as the release gate, from a clean build, before anything is
+#                   published: the groups what changed since the last release reaches that the merged pull request did
+#                   not pass on this very tree, and always the smoke test (scripts/ci/mac-checks-left.sh). A failed gate publishes nothing,
 # and Symphony files a fix ticket for it (lib/symphony_elixir/main_workflows.ex; every job here is
 # `release gate / macos / macos checks (...)` there: lib/symphony_elixir/release_build.ex reads the prefix).
 #
@@ -124,6 +124,7 @@ jobs:
         if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
         run: |
           sh scripts/ci/last-release-commit-test.sh
+          sh scripts/ci/mac-checks-left-test.sh
           sh scripts/ci/macos-host-leftovers-test.sh
           sh scripts/ci/macos-host-remote-login-test.sh
           python3 -I scripts/ci/host-e2e/scripted_model_test.py

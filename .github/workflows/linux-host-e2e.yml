@@ -15,8 +15,8 @@ name: linux-host-e2e
 # from globs kept here: the `changes` job asks `mix manifest.reached_scenarios` whether the change
 # reaches the map's `linux-host-e2e` scenario (a part or connection it covers, its own test files,
 # this workflow file, or the manifest itself), and `e2e` is skipped when it does not. A push to main
-# is read the same way, on the pushed commit: branch protection is strict, so the pull request
-# already ran it on the tree main now holds. By hand (workflow_dispatch) it always runs.
+# is read the same way, on the pushed commit, and skipped when the merged pull request passed it on the very tree main
+# now holds (scripts/ci/proved-by-pull-request.sh). By hand (workflow_dispatch) it always runs.
 on:
   pull_request:
   push:
@@ -40,8 +40,11 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
     outputs:
       scenarios: ${{ steps.reach.outputs.scenarios }}
+      proved: ${{ steps.proved.outputs.proved }}
 
     steps:
       - name: Checkout
@@ -54,10 +57,19 @@ jobs:
         id: reach
         uses: ./.github/actions/reached-scenarios
 
+      - name: Read whether the merged pull request passed it on this tree
+        id: proved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ] && sh scripts/ci/proved-by-pull-request.sh "linux host e2e"; then
+            echo "proved=true" | tee -a "$GITHUB_OUTPUT"
+          fi
+
   e2e:
     name: linux host e2e
     needs: changes
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(fromJSON(needs.changes.outputs.scenarios), 'linux-host-e2e') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (contains(fromJSON(needs.changes.outputs.scenarios), 'linux-host-e2e') && needs.changes.outputs.proved != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -88,6 +100,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-mix-prod-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-prod-
+
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
 
       - name: Install dependencies
         run: mix deps.get

@@ -60,6 +60,9 @@ jobs:
             ${{ runner.os }}-mix-test-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
             ${{ runner.os }}-mix-test-
 
+      - name: Use the restored build
+        run: sh scripts/ci/config-times.sh
+
       - name: Install dependencies
         run: time mix deps.get
 

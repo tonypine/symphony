@@ -66,8 +66,8 @@ permissions:
 # A merge cancels no tag's release, none started by hand and none run again: each has its own group.
 
 jobs:
-  # The release gate (release-checks.yml): every Mac check, the UI adapters' conformance and the macOS
-  # end-to-end test. With one failed or cancelled, nothing is published and the app stays on its current
+  # The release gate (release-checks.yml): the Mac checks, the UI adapters' conformance and the macOS
+  # end-to-end test, less what the merged pull request already passed on this very tree. With one failed or cancelled, nothing is published and the app stays on its current
   # version.
   gate:
     name: release gate
@@ -79,6 +79,8 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
 
   # The runner release of this commit's tree for Linux hosts, one job per platform, each on a GitHub
   # host of its own architecture so both build natively, built in Docker (scripts/build-runner.sh).

@@ -5,8 +5,8 @@
 # main: while it is `failure`, every group runs, so a pull request proves a fix for a check its own
 # paths would skip, and nothing merges onto a red main unchecked.
 #
-# A group listed here with too few paths skips a check a change needed; main's gate still runs it,
-# after the merge. When unsure, list the path.
+# A group listed here with too few paths skips a check a change needed, here and in main's release gate, which asks
+# the same list (mac-checks-left.sh; `smoke` and `update` run there whatever changed). When unsure, list the path.
 set -eu
 
 gate="${1:-}"

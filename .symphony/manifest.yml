@@ -753,6 +753,12 @@ ci:
     workflow: .github/workflows/backend-ci.yml
     job: changes
     source: ".github/workflows/backend-ci.yml changes"
+  - name: "main's build (${{ matrix.env }})"
+    trigger: "push: main, after a pull request that passed on the same tree"
+    boxes: [none]
+    workflow: .github/workflows/backend-ci.yml
+    job: builds
+    source: ".github/workflows/backend-ci.yml builds"
   - name: format
     trigger: always
     boxes: [format]
@@ -924,6 +930,12 @@ ci:
     workflow: .github/workflows/flaky-test-sweep.yml
     job: sweep
     source: ".github/workflows/flaky-test-sweep.yml sweep"
+  - name: checks left
+    trigger: "push: main and v* tags"
+    boxes: [none]
+    workflow: .github/workflows/release-checks.yml
+    job: left
+    source: ".github/workflows/release-checks.yml left"
   - name: release gate
     trigger: "push: main and v* tags"
     boxes: [types, lint, tests, app, unmapped]

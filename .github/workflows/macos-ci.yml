@@ -6,8 +6,9 @@ name: macos-ci
 # run only when one of its groups is on). A pull request that changes none of them runs no Mac job
 # at all.
 #
-# What a pull request skips is not skipped for good: every group runs on main, from a clean build,
-# as the release gate (release.yml), before anything is published. While that gate is red on main,
+# What passes here is not run again on main: the release gate (release.yml) runs the groups what changed since the
+# last release reaches that did not pass here on the same tree, and always the release smoke test and, unless it ran
+# here, the update test (scripts/ci/mac-checks-left.sh). While that gate is red on main,
 # every pull request runs every group, so the pull request that fixes it proves the fix before the
 # merge, and no other pull request merges onto a broken main unchecked. A gate red on the macOS
 # end-to-end test alone turns on nothing here: no group of these checks runs that test.

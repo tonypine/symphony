@@ -48,6 +48,10 @@ jobs:
     name: changes
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
       web-playwright: ${{ steps.adapters.outputs.web-playwright }}
       macos-appium: ${{ steps.adapters.outputs.macos-appium }}
@@ -92,6 +96,7 @@ jobs:
         env:
           ALL: ${{ steps.base.outputs.all }}
           BASE: ${{ steps.base.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
           SCENARIO_REACHED: ${{ contains(fromJSON(steps.reach.outputs.scenarios || '[]'), 'ui-adapters-conformance') }}
         run: |
           if [ "$ALL" = "true" ]; then
@@ -104,18 +109,24 @@ jobs:
           fi
           git diff --name-only "$BASE" HEAD > changed.txt
           cat changed.txt
+          # On a merge to main: the merged pull request already ran the adapter's job, and it passed, on this very tree.
+          proved() {
+            [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ] && sh scripts/ci/proved-by-pull-request.sh "$1"
+          }
           # What an adapter is given and answers: of lib's UI driver, the client and the protocol alone.
           shared='^(priv/ui_driver/|test/ui_adapters/conformance/|test/ui_adapters/fixtures/web/|test/support/ui_adapter_(conformance|window_checks)\.exs$|lib/mix/tasks/ui_adapters\.conformance\.ex$|lib/symphony_elixir/ui_driver/(adapter|capabilities|element|protocol|session)\.ex$|\.github/workflows/ui-adapters-ci\.yml$)'
           if [ "$SCENARIO_REACHED" = "true" ] || grep -Eq "$shared|^adapters/web-playwright/" changed.txt; then
-            echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
+            if proved "ui adapters (web: playwright)"; then web=false; else web=true; fi
           else
-            echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
+            web=false
           fi
+          echo "web-playwright=$web" | tee -a "$GITHUB_OUTPUT"
           if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build|^scripts/ci/mac-ui-adapter\.sh$|^scripts/build-adapter\.sh$|^test/ui_adapters/fixtures/macos/" changed.txt; then
-            echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
+            if proved "ui adapters (macos: appium)"; then macos=false; else macos=true; fi
           else
-            echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
+            macos=false
           fi
+          echo "macos-appium=$macos" | tee -a "$GITHUB_OUTPUT"
           if false && grep -Eq "$shared|^adapters/android-appium/|^test/ui_adapters/fixtures/android/" changed.txt; then
             echo "android-appium=true" | tee -a "$GITHUB_OUTPUT"
           else

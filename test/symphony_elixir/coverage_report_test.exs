@@ -93,7 +93,11 @@ defmodule SymphonyElixir.CoverageReportTest do
   test "a pull request that doesn't touch a module main had at 100% gets a warning, not a failure" do
     files = %{@baseline_path => baseline(%{"SymphonyElixir.Foo" => %{"uncovered" => []}, "SymphonyElixir.Bar" => %{"uncovered" => []}})}
 
-    assert :ok = CoverageReport.run(pr_opts(), deps(%{files: files}))
+    assert :ok = CoverageReport.run(pr_opts(write_baseline: "cover/next.json"), deps(%{files: files}))
+
+    # And main still has it at 100% after the merge.
+    assert_received {:write, "cover/next.json", json}
+    assert %{"modules" => %{"SymphonyElixir.Foo" => %{"uncovered" => []}, "SymphonyElixir.Bar" => %{"uncovered" => []}}} = Jason.decode!(json)
 
     assert "warning: SymphonyElixir.Foo is below 100% but this change doesn't touch it and main had it at 100%: not this change's failure" in drain(:info)
 
