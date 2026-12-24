@@ -66,6 +66,8 @@ const DRAWN_ENTRY_HEIGHT = 900;
 // A picture's pixels to a CSS px each way, a Retina screen's: small text and hairlines stay sharp to who
 // judges them. Every size and frame stays in CSS px.
 const PIXEL_DENSITY = 2;
+// The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
+const SHOWN_WHOLE_SIDE = 1568;
 
 // A URL's path, without its query.
 export function pathOf(url) {
@@ -366,12 +368,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   }
 
-  async function picture(prefix, options, tab = running()) {
+  async function picture(prefix, options, tab = running(), density = PIXEL_DENSITY) {
     await mkdir(evidenceDirectory, { recursive: true });
     pictures += 1;
     const name = `${prefix}-${process.pid}-${pictures}.png`;
     const png = await tab.screenshot({ timeout: ACTION_TIMEOUT_MS, ...options });
-    await writeFile(join(evidenceDirectory, name), withDensity(png, PIXEL_DENSITY));
+    await writeFile(join(evidenceDirectory, name), withDensity(png, density));
     return name;
   }
 
@@ -651,9 +653,13 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
-      const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
+      const shot = pictured === "crop" ? { clip: frame } : {};
       const inPictures = (length) => Math.max(1, Math.round(length * density));
-      return { picture: name, frame, pixel_density: density, picture_size: { width: inPictures(frame.width), height: inPictures(frame.height) }, tree: toWire(tree) };
+      const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
+      const answer = { picture: await picture("look", shot), frame, pixel_density: density, picture_size: size, tree: toWire(tree) };
+      // The same shot at one pixel a CSS px, when the picture is too large to be shown as it is.
+      if (density > 1 && Math.max(size.width, size.height) > SHOWN_WHOLE_SIDE) answer.preview = await picture("look-preview", { ...shot, scale: "css" }, page, 1);
+      return answer;
     },
 
     async find({ role, name, test_id: testId, text, within }) {

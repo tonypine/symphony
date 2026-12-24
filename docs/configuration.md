@@ -2211,6 +2211,11 @@ macOS a window's picture grows to hold the sheets, popovers and menus open on it
 `not_shown` names what the app has open outside it. A platform that cannot tell the window from the
 screen says so in its `capabilities.json` (`ui_look.window`, `ui_look.screen`).
 
+The answer of a look, or of an action's `look`, brings its picture with it, so the agent sees it in the same
+call: the adapter's `preview` (the same frame at one pixel a px), else the picture itself when its longer
+side is at most 1568 pixels. A larger one with no preview is a path to read. The element tree holds what
+the app shows, and of a crop what is inside its region.
+
 The playbook is on when `symphony.yml` (or the repository's `WORKFLOW.md`) names `build` and
 `app`:
 

@@ -345,6 +345,7 @@
         },
         "pixel_density": { "type": "number", "exclusiveMinimum": 0, "description": "How many of the screen's pixels one px takes each way: 2 on a Mac's Retina screen." },
         "picture": { "$ref": "#/definitions/relative_path" },
+        "preview": { "$ref": "#/definitions/relative_path", "description": "A second picture file of the same frame at one pixel a px, for whoever is shown a picture too large to be shown as it is." },
         "picture_size": {
           "type": "object",
           "description": "The picture file's own size, in the screen's pixels: the frame's times pixel_density.",

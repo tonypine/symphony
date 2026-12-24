@@ -107,6 +107,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     look = Enum.find(UiTools.tools("/evidence"), &(&1["name"] == "ui_look"))
     # The agent is told where the pictures are.
+    assert look["description"] =~ "The picture comes with the answer"
     assert look["description"] =~ "read /evidence/<path>"
     assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full target within)
   end
@@ -2102,6 +2103,85 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert %{"handle" => "1"} = answered
       {%{"view" => %{"tree" => answered}}, _state} = looked(context, tree, %{"key" => "a", "look" => "crop", "crop" => crop}, "ui_key")
       assert [%{"handle" => "3"}] = answered["children"]
+    end
+  end
+
+  describe "the picture that comes with a look" do
+    # A look whose files the adapter wrote: a picture of `size`, and `preview` when it has one.
+    defp look_of(context, {width, height}, preview) do
+      File.mkdir_p!(context.evidence)
+      for name <- ["look.png" | List.wrap(preview)], do: File.write!(Path.join(context.evidence, name), name)
+      {"look", {:result, look}} = look_at("look.png", {width, height})
+      {"look", {:result, if(preview, do: Map.put(look, "preview", preview), else: look)}}
+    end
+
+    defp state_answering(context, answers) do
+      size = {:result, %{"width" => 1280, "height" => 800}}
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", size}]
+      state = new_state(context, [web("Web")], %{"Web" => FakeAdapter.scripted(opening ++ answers)})
+      {_started, true, state} = call!(state, "ui_start_app")
+      state
+    end
+
+    test "is its preview, else the picture when it is small, else none; the text names the picture alone", context do
+      preview = Path.join(context.evidence, "preview.png")
+      picture = Path.join(context.evidence, "look.png")
+
+      for {size, preview_name, pictures} <- [
+            {{2880, 1800}, "preview.png", [preview]},
+            {{1568, 900}, nil, [picture]},
+            {{900, 1569}, nil, nil}
+          ] do
+        state = state_answering(context, [look_of(context, size, preview_name)])
+        {%{"output" => output, "success" => true} = result, state} = UiTools.call("ui_look", %{"target" => "window"}, state)
+        assert result["pictures"] == pictures
+        answer = Jason.decode!(output)
+        assert answer["picture"] == "look.png"
+        refute is_map_key(answer, "preview")
+
+        # The preview is a file of the evidence folder, and no evidence of its own.
+        if preview_name, do: assert(File.exists?(preview))
+        assert {[%{label: "look.png"}, %{label: "look.tree.json"}], _state} = UiTools.take_evidence(state)
+      end
+    end
+
+    test "comes with the view of an action too, and with no other answer", context do
+      state = state_answering(context, [{"key", {:result, %{}}}, look_of(context, {2880, 1800}, "preview.png"), {"key", {:result, %{}}}])
+      {result, state} = UiTools.call("ui_key", %{"key" => "a", "look" => "window"}, state)
+      assert result["pictures"] == [Path.join(context.evidence, "preview.png")]
+      assert %{"view" => %{"picture" => "look.png"} = view} = Jason.decode!(result["output"])
+      refute is_map_key(view, "preview")
+
+      {result, _state} = UiTools.call("ui_key", %{"key" => "a"}, state)
+      assert Map.keys(result) == ["output", "success"]
+    end
+
+    test "is brought back from the host its adapter wrote it on", context do
+      host = context.evidence <> "-host"
+      fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, look_of(%{evidence: host}, {2880, 1800}, "preview.png")])
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        fetch = &File.read(Path.join(host, &1))
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fetch}}
+      end
+
+      state = UiTools.new(manifest: manifest([web("Web")]), workspace: context.workspace, evidence_directory: context.evidence, open_session: open_session)
+      {_started, state} = UiTools.start_app(%{}, state)
+      {%{"pictures" => [path]}, _state} = UiTools.call("ui_look", %{"target" => "window"}, state)
+      assert File.read!(path) == "preview.png"
+    end
+
+    test "leaves no file behind when the look was Symphony's own, to compare the window or to read the names on it", context do
+      looks = fn -> Enum.filter(File.ls!(context.evidence), &(&1 =~ "preview")) end
+      missing = {:error, :not_found, "nothing matches"}
+      state = state_answering(context, [{"find", missing}, look_of(context, {40, 40}, "preview.png")])
+      {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_find", %{"name" => "Gone"})
+      assert looks.() == []
+
+      state = state_answering(context, [look_of(context, {40, 40}, "preview.png"), {"appearance", missing}])
+      {%{"error" => _error}, false, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert looks.() == []
     end
   end
 

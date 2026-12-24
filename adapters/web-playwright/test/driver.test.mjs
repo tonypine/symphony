@@ -22,8 +22,8 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
     // By default a page whose main thread never yields: no evaluate is ever answered.
     evaluate,
     viewportSize: () => ({ width: 1280, height: 800 }),
-    screenshot: async ({ clip }) => {
-      calls.push(["screenshot", clip ?? null]);
+    screenshot: async ({ clip, scale }) => {
+      calls.push(scale ? ["screenshot", clip ?? null, scale] : ["screenshot", clip ?? null]);
       return PNG;
     },
     goto: async (location) => {
@@ -31,6 +31,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
       return { status: () => 200 };
     },
     emulateMedia: async (media) => calls.push(["emulateMedia", media]),
+    setViewportSize: async () => {},
   };
   const contextListeners = {};
   const context = {
@@ -159,8 +160,33 @@ test("look at the window is the viewport; at a crop, the part of it inside the v
   const cropped = await driver.look({ target: "crop", crop: { x: 1200, y: -10, width: 200, height: 60 } });
   assert.deepEqual(cropped.picture_size, { width: 160, height: 100 });
   assert.deepEqual(cropped.frame, { x: 1200, y: 0, width: 80, height: 50 });
-  assert.deepEqual(playwright.calls.filter(([name]) => name === "screenshot").map(([, clip]) => clip), [null, cropped.frame]);
+  assert.deepEqual(playwright.calls.filter(([name]) => name === "screenshot").map(([, clip]) => clip), [null, null, cropped.frame]);
   await assert.rejects(driver.look({ target: "crop", crop: { x: 1300, y: 0, width: 10, height: 10 } }), (error) => error.code === "not_found");
+});
+
+test("a look whose picture is over 1568 pixels a side has a preview, the same shot at one pixel a CSS px; a smaller one, and one at that density already, has none", async () => {
+  let density = 2;
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? density : { id: 1, role: "window", states: [], frame: {} });
+  const playwright = fakePlaywright({ evaluate });
+  const evidenceDirectory = await mkdtemp(join(tmpdir(), "web-playwright-"));
+  const driver = createDriver({ playwright, evidenceDirectory });
+  const shots = () => playwright.calls.filter(([name]) => name === "screenshot").map(([, ...shot]) => shot);
+  await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1440, height: 900 } });
+
+  const window = await driver.look({ target: "window" });
+  assert.deepEqual(shots(), [[null], [null, "css"]]);
+  assert.notEqual(window.preview, window.picture);
+  // Each file says its own density: 72 pixels an inch, and twice that.
+  const perMeter = async (name) => (await readFile(join(evidenceDirectory, name))).readUInt32BE(41);
+  assert.deepEqual([await perMeter(window.preview), await perMeter(window.picture)], [2835, 5669]);
+
+  const tall = await driver.look({ target: "crop", crop: { x: 0, y: 0, width: 10, height: 785 } });
+  assert.deepEqual(shots().slice(2), [[tall.frame], [tall.frame, "css"]]);
+  const small = await driver.look({ target: "crop", crop: { x: 0, y: 0, width: 784, height: 100 } });
+  assert.equal("preview" in small, false);
+  density = 1;
+  await driver.resize({ width: 2000, height: 900 });
+  assert.equal("preview" in (await driver.look({ target: "window" })), false);
 });
 
 test("the page opens at the size the start names, on a relaunch too; with none named, at the browser's own", async () => {

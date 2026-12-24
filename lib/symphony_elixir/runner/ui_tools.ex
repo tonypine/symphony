@@ -109,6 +109,8 @@ defmodule SymphonyElixir.Runner.UiTools do
                   ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"target":{"test_id":"items"},"to":"bottom"}.|
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
+  # The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
+  @shown_whole_side 1_568
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
   @max_side 16_384
   # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
@@ -150,7 +152,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   @nearest_names_ms 10_000
   @log_lines 200
 
-  @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
+  @typedoc """
+  What the MCP server takes from a tool: its JSON `output`, whether it `success`ed, and the paths of the
+  `pictures` the agent is shown with it, when it has some.
+  """
   @type tool_result :: %{String.t() => term()}
 
   @typedoc """
@@ -329,7 +334,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc """
   The QA tools, as MCP tool specs. The pictures and reports the adapters write are paths relative
   to the pass's `evidence_directory`, which the descriptions of `ui_look` and `ui_sample` name, so
-  the agent can read them, as do those of the tools that write, keep or send a file of it.
+  the agent can name and read them, as do those of the tools that write, keep or send a file of it.
   """
   @spec tools(Path.t()) :: [map()]
   def tools(evidence_directory) do
@@ -338,7 +343,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp name_evidence_directory(%{"name" => name} = spec, directory) when name in ["ui_look", "ui_sample"],
+  defp name_evidence_directory(%{"name" => "ui_look"} = spec, directory) do
+    Map.update!(
+      spec,
+      "description",
+      &(&1 <>
+          " The picture comes with the answer. `picture` is its file, for a step's evidence: a path relative to #{directory}. " <>
+          "When an answer comes with no picture, read #{directory}/<path>.")
+    )
+  end
+
+  defp name_evidence_directory(%{"name" => "ui_sample"} = spec, directory),
     do: Map.update!(spec, "description", &(&1 <> " Its file is a path relative to #{directory}: read #{directory}/<path>."))
 
   defp name_evidence_directory(spec, _directory), do: spec
@@ -355,8 +370,25 @@ defmodule SymphonyElixir.Runner.UiTools do
         do: run_on_current_build(name, arguments || %{}, state),
         else: {{:error, "not_found", "#{ToolNames.marker_or_given(name)} is not a QA tool"}, state}
 
-    {tool_result(body), state}
+    {body, pictures} = pictures_apart(body, state.evidence_directory)
+    {body |> tool_result() |> put_present("pictures", pictures), state}
   end
+
+  # The picture an agent is shown with a look, its own or an action's `view`: the look's `preview`, else its
+  # picture when it is small enough to be shown as it is, else none (nil). The preview is no evidence, so
+  # the answer does not name it.
+  defp pictures_apart({:ok, %{"view" => %{"picture" => _picture} = look} = result}, directory),
+    do: {{:ok, %{result | "view" => Map.delete(look, "preview")}}, shown_pictures(look, directory)}
+
+  defp pictures_apart({:ok, %{"picture" => _picture, "picture_size" => _size} = look}, directory),
+    do: {{:ok, Map.delete(look, "preview")}, shown_pictures(look, directory)}
+
+  defp pictures_apart(body, _directory), do: {body, nil}
+
+  defp shown_pictures(%{"preview" => preview}, directory), do: [Path.expand(preview, directory)]
+
+  defp shown_pictures(%{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}}, directory),
+    do: if(max(width, height) <= @shown_whole_side, do: [Path.expand(picture, directory)])
 
   # A coding run's app is the one its workspace builds now: when the workspace changed since the app
   # started, `ui_start_app`, `ui_open` and the catalog's tools stop it, with its environment, and start
@@ -1368,7 +1400,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp with_nearest_names({{:error, "not_found", detail}, state}, entry, locator) do
     {tree, state} =
       case Session.call(entry.session, "look", %{"target" => "window"}, @nearest_names_ms) do
-        {:ok, %{"picture" => picture, "tree" => tree}} -> {tree, discard_picture(state, entry, picture)}
+        {:ok, %{"tree" => tree} = look} -> {tree, discard_pictures(state, look)}
         _not_read -> {nil, state}
       end
 
@@ -1378,9 +1410,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp with_nearest_names(answer, _entry, _locator), do: answer
 
-  # A picture taken only for its tree is no evidence.
-  defp discard_picture(state, _entry, picture) do
-    _removed = File.rm(Path.join(state.evidence_directory, picture))
+  # A look taken only for its tree, or to compare the window, is no evidence.
+  defp discard_pictures(state, look) do
+    for file <- [look["picture"], look["preview"]], file, do: File.rm(Path.join(state.evidence_directory, file))
     state
   end
 
@@ -1403,12 +1435,12 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # The app's window now, as its picture's bytes, for a comparison: never kept as evidence.
   defp window_picture(state, entry) do
-    with {{:ok, %{"picture" => picture}}, state} <- request(state, entry, "look", %{"target" => "window", "depth" => 1}) do
+    with {{:ok, %{"picture" => picture} = look}, state} <- request(state, entry, "look", %{"target" => "window", "depth" => 1}) do
       path = Path.join(state.evidence_directory, picture)
       bring_back(entry, path, picture)
 
       picture_read = File.read(path)
-      _removed = File.rm(path)
+      state = discard_pictures(state, look)
 
       case picture_read do
         {:ok, bytes} -> {{:ok, bytes}, state}
@@ -2371,6 +2403,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {{:ok, look}, state} <- request(state, entry, "look", look_params(arguments)) do
       region = if arguments["target"] == "crop", do: look["frame"]
       look = Map.update!(look, "tree", &shown_element(&1, region))
+      if preview = look["preview"], do: bring_back(entry, Path.join(state.evidence_directory, preview), preview)
       {{:ok, look}, keep_look(state, entry, look)}
     end
   end

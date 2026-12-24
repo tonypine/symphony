@@ -71,7 +71,7 @@ test("the adapter serves a whole session's requests in a row and exits only once
 
   const steps = [
     ["hello", { protocol: 7 }],
-    ["start", { target: { base_url: base, test_id_attribute: "data-testid" }, window: { width: 800, height: 600 } }],
+    ["start", { target: { base_url: base, test_id_attribute: "data-testid" }, window: { width: 1000, height: 600 } }],
     ["open", { location: "/two" }],
     ["status", {}],
     ["open", { location: "/" }],
@@ -91,6 +91,12 @@ test("the adapter serves a whole session's requests in a row and exits only once
   assert.equal(answers.status.state, "running");
   assert.equal(answers.stop.state, "stopped");
   assert.ok(existsSync(join(evidence, answers.look.picture)), "look wrote its picture");
+  // The width and height a PNG's header names.
+  const sizeOf = async (name) => {
+    const png = await readFile(join(evidence, name));
+    return [png.readUInt32BE(16), png.readUInt32BE(20)];
+  };
+  assert.deepEqual([await sizeOf(answers.look.picture), await sizeOf(answers.look.preview)], [[2000, 1200], [1000, 600]]);
   assert.equal((await readFile(join(evidence, answers.look.picture))).subarray(1, 4).toString(), "PNG");
 
   session.adapter.stdin.end();
