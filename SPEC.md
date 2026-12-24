@@ -3060,7 +3060,13 @@ Dynamic reload behavior:
   on every dispatch after the pre-dispatch fetch, and when a push to the base branch (or a pull
   request merged into it) is delivered by the GitHub webhook, after fetching the base, so a change
   pushed to the base branch applies to the next dispatch without restart or poll. A missing or invalid workflow on the ref is logged and the
-  last known good workflow is kept. Until the ref has been read once, the local file is read
+  last known good workflow is kept. A workflow whose prompts do not render (Section 5.5) MUST count
+  as invalid: when it reads the ref, Symphony renders each prompt for a sample ticket, strictly and
+  with the variables a run gets, as a first run and as each other coding kind's with everything a run
+  can have pending, with the step list on and off, and the error names each unknown variable, filter
+  or partial. One that does not render because the running build is behind its base branch
+  (Section 8.2's instructions hold) MUST be taken as it is, with no error. A first workflow that does
+  not render, with no good one to keep, is taken with its error. Until the ref has been read once, the local file is read
   with a warning, and readers switch to the ref without restart once it resolves.
 - `symphony.yml` is re-read through the config layer during runtime operations such as dispatch,
   watchdog handling, and snapshots. The Elixir implementation validates an edited `symphony.yml`
@@ -4615,7 +4621,18 @@ An issue is dispatch-eligible only if all are true:
     and the gate gives the same line. The first poll on a build that is not behind clears it, and
     the issue dispatches in that poll. A compare that fails changes nothing. A run whose first
     prompt fails to render while the build is behind ends in that hold, with no retry and no failed
-    attempt; on a current build the failure is a plain failure.
+    attempt.
+  - A run whose first prompt does not render on a build that is not behind (or when the compare
+    fails) MUST end in a hold of its ticket, with no retry, no failed attempt and no count toward the
+    dispatch-loop guard: neither the workflow nor the build changes by trying again. The ticket's
+    pause gets an `:environment` reason (`waits_on: {condition: "workflow_render:<digest>"}`, set by the
+    rule "WORKFLOW.md hold"): "The WORKFLOW.md of web can't be rendered: unknown variable
+    `run.phase`". The digest is of the workflow runs read and of the running build. The reason is
+    cleared, and the ticket dispatched, when a changed workflow is read from the ref, or in the first
+    cycle that finds another workflow or build, as after an update; never on a timer. It asks
+    nothing of a person, and holds the ticket's runs only, not what the PR watcher does to its pull
+    request. Its situation reads "Invalid WORKFLOW.md". A run on a pull request has no ticket to hold,
+    so it fails.
   - Neither hold waits on a fix ticket of a workflow that failed on `main` (Section 7.5.2): the
     build it would wait for cannot publish until its own fix lands. A reason it already holds is
     cleared.
@@ -6864,7 +6881,9 @@ instructions for:
 If prompt rendering fails:
 
 - Fail the run attempt immediately.
-- Let the orchestrator treat it like any other worker failure and decide retry behavior.
+- When the template is at fault, hold the ticket for the build or for the workflow it needs, with no
+  retry (Section 8.2, the instructions hold and the `WORKFLOW.md` hold).
+- Let the orchestrator treat any other error like any other worker failure and decide retry behavior.
 
 ## 13. Logging, Status, and Observability
 
@@ -7551,7 +7570,7 @@ Minimum endpoints:
     file is read directly for a repo with no running store); `found` is false only when missing,
     and `error` carries the load error. A store keeps serving the last good workflow while its
     file is missing or invalid. For `workflow_source: ref`, a `WORKFLOW.md` that is missing or
-    invalid on the base branch ref (or a ref that no longer resolves) is reported as `missing` or
+    invalid (its prompt not rendering included) on the base branch ref (or a ref that no longer resolves) is reported as `missing` or
     `invalid` with that error while the last good snapshot is kept, until the ref loads again;
     the error is kept next to the snapshot, so a restart still reports it.
   - `github_jobs` says which labels have a workflow's job run on this Symphony's VMs (`labels`: `symphony-linux` when a Linux VM takes
@@ -9239,7 +9258,7 @@ infrastructure.
   (`<file>.before-v<version>`) and a comment naming the ticket, and the service and `symphony run` do
   the same once at start, logging a note. It first prints its build on stderr, `Symphony <version>` and the short commit in
   parentheses when the build records one. For a `workflow_source: ref` repo it validates the `WORKFLOW.md` startup would use:
-  the file committed on the base branch ref when it parses (as last fetched; `check` does not fetch
+  the file committed on the base branch ref when it parses and renders (as last fetched; `check` does not fetch
   or write the snapshot), otherwise the last good snapshot or the file on disk. Errors name the
   file and key and never print secret values. A `workspace.source`
   repo whose clone does not exist yet is checked without its `WORKFLOW.md` (the service clones it

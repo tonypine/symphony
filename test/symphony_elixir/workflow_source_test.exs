@@ -299,6 +299,63 @@ defmodule SymphonyElixir.WorkflowSourceTest do
       assert {:ok, [%{workflow: %{found: true, status: "valid", error: nil}}]} = RepoStatus.list([])
     end
 
+    test "a workflow whose prompt does not render keeps the last known good one and names what is unknown", %{root: root} do
+      %{checkout: checkout, other: other} = git_repos!(root, "Good prompt")
+      write_symphony!(root, checkout)
+      {:ok, repo} = Config.repo("app")
+      assert WorkflowSource.refresh(repo) == :ok
+
+      push_workflow!(other, "Phase: {{ run.phase }}, {{ issue.foo }}\n")
+      current = [fetch: true, instructions_check: fn "app" -> {:ok, nil} end]
+      error = {:workflow_unrenderable, "unknown variable `run.phase`; unknown variable `issue.foo`"}
+      log = capture_log(fn -> assert WorkflowSource.refresh(repo, current) == {:error, error} end)
+
+      assert log =~ "keeping last known good workflow"
+      assert WorkflowSource.ref_error(repo) == error
+      assert {:ok, %{prompt: "Good prompt"}} = Config.workflow_for_repo("app")
+      assert {:ok, %{prompt: "Good prompt"}} = WorkflowSource.load_for_check(repo)
+
+      assert {:ok, [%{workflow: %{status: "invalid", error: message}}]} = RepoStatus.list([])
+
+      assert message ==
+               "WORKFLOW.md on the base branch does not load, so Symphony keeps the last good workflow: " <>
+                 "its prompt can't be rendered: unknown variable `run.phase`; unknown variable `issue.foo`"
+
+      # GitHub did not answer whether the build is behind: the file is still not taken.
+      unanswered = [instructions_check: fn "app" -> {:error, :github_down} end]
+      capture_log(fn -> assert WorkflowSource.refresh(repo, unanswered) == {:error, error} end)
+
+      push_workflow!(other, "Kind: {{ run.kind }}\n")
+      assert WorkflowSource.refresh(repo, current) == :ok
+      assert WorkflowSource.ref_error(repo) == nil
+      assert {:ok, %{prompt: "Kind: {{ run.kind }}"}} = Config.workflow_for_repo("app")
+    end
+
+    test "a workflow that does not render because the build is behind it is taken, with no error", %{root: root} do
+      %{checkout: checkout, other: other} = git_repos!(root, "Good prompt")
+      repo = repo(checkout)
+      assert WorkflowSource.refresh(repo) == :ok
+
+      push_workflow!(other, "Phase: {{ run.phase }}\n")
+      behind = fn "app" -> {:ok, %{commit: "d20a8a8", commits: [], total_commits: 1, files: [], branch: "main"}} end
+      assert WorkflowSource.refresh(repo, fetch: true, instructions_check: behind) == :ok
+      assert WorkflowSource.ref_error(repo) == nil
+      assert File.read!(WorkflowSource.read_path(repo)) == "Phase: {{ run.phase }}\n"
+    end
+
+    test "a first workflow that does not render is taken with its error, as there is no good one to keep", %{root: root} do
+      %{checkout: checkout} = git_repos!(root, "Phase: {{ run.phase }}")
+      write_symphony!(root, checkout)
+      {:ok, repo} = Config.repo("app")
+      File.write!(Path.join(checkout, "WORKFLOW.md"), "Uncommitted prompt\n")
+      assert {:ok, %{prompt: "Phase: {{ run.phase }}"}} = WorkflowSource.load_for_check(repo)
+
+      capture_log(fn -> assert WorkflowSource.refresh_all(Config.system!()) == :ok end)
+      assert WorkflowSource.ref_error(repo) == {:workflow_unrenderable, "unknown variable `run.phase`"}
+      assert {:ok, %{prompt: "Phase: {{ run.phase }}"}} = Config.workflow_for_repo("app")
+      assert Config.validate_repo_workflows() == :ok
+    end
+
     test "a workflow missing on the ref keeps the last known good workflow", %{root: root} do
       %{checkout: checkout, other: other} = git_repos!(root, "Good prompt")
       repo = repo(checkout)
