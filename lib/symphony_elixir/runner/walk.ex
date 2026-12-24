@@ -446,7 +446,7 @@ defmodule SymphonyElixir.Runner.Walk do
     check = PlaywrightBrowser.check(adapter, manifest, context.workspace, Keyword.get(options, :playwright_browser, []))
     :ok = PlaywrightBrowser.apply(check)
     for note <- PlaywrightBrowser.notes(check), do: RemoteSink.record_event(context, "note", %{text: note}, [])
-    %{context | prompt: (context.prompt || "") <> PlaywrightBrowser.words(check)} |> Map.put(:playwright_browser, check)
+    %{context | prompt: context.prompt <> PlaywrightBrowser.words(check)} |> Map.put(:playwright_browser, check)
   end
 
   defp playwright_browser(context, _manifest, _options), do: context
