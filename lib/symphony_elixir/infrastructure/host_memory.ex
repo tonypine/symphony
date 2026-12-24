@@ -80,13 +80,14 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   @doc """
   The memory the tickets' sandboxes on `host`, which works by `limits`, may use together beside `promises`, in MB:
   what the host has, less what is promised, what the system uses, the floor it keeps free and the reserve of each
-  GitHub job it takes. A ticket alone on the host may use all of it; the host's agent shares it between those that
-  run at once. Nil before the host's agent reported its memory.
+  place it always keeps for GitHub jobs. A ticket alone on the host may use all of it; the host's agent shares it
+  between those that run at once. A GitHub job beyond the kept places starts once the host has its reserve free, as a
+  ticket does (`SymphonyElixir.RemoteRuns.Places.low_memory/2`). Nil before the host's agent reported its memory.
   """
   @spec sandboxes_room_mb(map(), VmLimits.t(), [promise()]) :: non_neg_integer() | nil
   def sandboxes_room_mb(host, limits, promises) do
     with reported_mb when is_integer(reported_mb) <- reported_mb(host) do
-      kept_mb = reserved_mb(promises) + @system_memory_mb + limits.free_memory_floor_mb + limits.github_jobs * limits.place_reserve_mb
+      kept_mb = reserved_mb(promises) + @system_memory_mb + limits.free_memory_floor_mb + limits.kept_for_github * limits.place_reserve_mb
       max(reported_mb - kept_mb, 0)
     end
   end

@@ -715,12 +715,12 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert_receive {CommandStream, :command, %{type: "run.start", spec: spec, vm_limits: %{"place_max_mb" => 4096, "tickets" => 2}}}
       # 10 GB, less 1 GB for the system, the 1 GB kept free and the reserve of each of the two GitHub jobs.
-      assert spec.limits == %{cpus: 6, memory_mb: 10_240 - 1024 - 1024 - 2 * 2048, memory_reservation_mb: 2048}
+      assert spec.limits == %{cpus: 6, memory_mb: 10_240 - 1024 - 1024 - 2048, memory_reservation_mb: 2048}
     end
 
     test "a run on a host too small for more than its reserve gets its reserve, and one whose host said no size the most a place may use" do
       small = host!("linux", 2, 0, %{}, machine: %{vcpu: 2, ram_gb: 4})
-      {:ok, _host} = Infrastructure.change_host_limits(small, %{"places" => 1, "tickets" => 1, "github_jobs" => 1, "kept_for_github" => 0, "place_reserve_mb" => 2048, "place_max_mb" => 3000})
+      {:ok, _host} = Infrastructure.change_host_limits(small, %{"places" => 2, "tickets" => 1, "github_jobs" => 1, "kept_for_github" => 1, "place_reserve_mb" => 2048, "place_max_mb" => 3000})
       {:ok, _pending} = CommandStream.connect(small, nil)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}

@@ -103,8 +103,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
 
   test "the room a host has for its tickets' sandboxes is what the promises, the system, the free floor and the GitHub jobs leave", %{host: host} do
     limits = VmLimits.default(:linux, %{"memory_gb" => 20})
-    assert limits.github_jobs > 0
-    kept_mb = 1024 + limits.free_memory_floor_mb + limits.github_jobs * limits.place_reserve_mb
+    assert limits.github_jobs > limits.kept_for_github and limits.kept_for_github > 0
+    kept_mb = 1024 + limits.free_memory_floor_mb + limits.kept_for_github * limits.place_reserve_mb
     assert HostMemory.sandboxes_room_mb(host, limits, []) == 20_480 - kept_mb
 
     SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: ["site"]})

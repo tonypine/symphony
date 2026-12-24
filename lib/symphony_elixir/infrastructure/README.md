@@ -753,8 +753,8 @@ Runs tab's VMs that take work. A Linux VM takes both.
 
 On a Linux VM with limits a run's container may use every core of the VM, which the kernel shares among the containers
 that compete, and the memory the VM has for its tickets' sandboxes (`HostMemory.sandboxes_room_mb/3`: what the VM has, less
-what its environments are promised, 1 GB for the system, `free_memory_floor_mb` and `place_reserve_mb` for each GitHub job
-it takes), with no swap; `place_reserve_mb` of it is the run's own whatever the others use. A run alone has all of that
+what its environments are promised, 1 GB for the system, `free_memory_floor_mb` and `place_reserve_mb` for each place
+always kept for GitHub jobs, `kept_for_github`), with no swap; `place_reserve_mb` of it is the run's own whatever the others use. A run alone has all of that
 room. While several run, the VM's agent holds each to its part (`host_agent/internal/agent/memoryshare.go`,
 `capacity.FairShares`): a run that needs little (what it and its services use, 512 MB to grow in, never less than its
 reserve) has an even part, one that already uses more keeps what it needs, and a run that ends gives its part back at the
