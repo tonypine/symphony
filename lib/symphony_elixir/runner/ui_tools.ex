@@ -55,7 +55,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   what it shows, with no default (`SymphonyElixir.Runner.UiPictureTarget`): `ui_look` takes a
   `target`, and an action given `look`, the same choice, answers the view it left too (`view`, a
   shallow `ui_look`, kept as evidence). Arguments no schema would explain (a picture with no target,
-  a `ui_find` or `ui_wait_for` that names no element) are refused in words, with a call that works.
+  a `ui_find` or `ui_wait_for` that names no element, a handle written as a number,
+  `SymphonyElixir.Runner.UiElementArguments`) are refused in words, with a call that works.
   A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
@@ -82,7 +83,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
@@ -513,7 +514,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A tool that raises or exits (arguments of a shape it does not expect, a session gone) answers a
   # failed call with the pass as it was before it.
   defp run_guarded(name, arguments, state) do
-    run(name, arguments, state)
+    case UiElementArguments.read(name, arguments) do
+      {:ok, arguments} -> run(name, arguments, state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   rescue
     exception -> {{:error, "tool_failed", "#{ToolNames.marker_or_given(name)} failed: #{Exception.message(exception)}"}, state}
   catch
@@ -1538,9 +1542,6 @@ defmodule SymphonyElixir.Runner.UiTools do
       _handle_or_point -> {:cont, {:ok, params, state}}
     end
   end
-
-  defp located_target(state, _entry, locator) when map_size(locator) == 0,
-    do: {:answer, {:error, "invalid_params", "a target is {handle}, {point} or a locator: role, name, test_id, text, within"}, state}
 
   defp located_target(state, entry, locator) do
     case request(state, entry, "find", locator) do

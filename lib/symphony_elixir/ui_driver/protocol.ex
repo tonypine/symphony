@@ -12,7 +12,8 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   (`error_codes/0`); an adapter's own message rides in `data.detail` as plain text, so no vendor
   type or id crosses. Params and results are checked against the schema's
   `<method>_params` and `<method>_result` definitions, which allow no field they don't name. A value
-  outside a closed list is refused with the list, and a role outside it with the role to use instead.
+  outside a closed list is refused with the list, and a role outside it with the role to use instead; data
+  that fits none of a definition's shapes, with what keeps it from the nearest.
   """
 
   alias ExJsonSchema.Validator.Error
@@ -282,12 +283,20 @@ defmodule SymphonyElixir.UiDriver.Protocol do
     end
   end
 
-  defp problems(%Error{error: %{invalid: [_ | _] = shapes} = error, path: path}, definition, data) do
+  defp problems(%Error{error: %{invalid: [_ | _] = shapes}}, definition, data) do
     unlisted = for %{errors: errors} <- shapes, Enum.all?(errors, &match?(%Error{error: %Error.Enum{}}, &1)), problem <- errors, do: problem
-    if unlisted == [], do: ["#{path}: #{error}"], else: Enum.flat_map(unlisted, &problems(&1, definition, data))
+    if unlisted == [], do: nearest_shape_problems(shapes, definition, data), else: Enum.flat_map(unlisted, &problems(&1, definition, data))
   end
 
   defp problems(%Error{error: error, path: path}, _definition, _data), do: ["#{path}: #{error}"]
+
+  # What keeps the data from the shape it is nearest to, the one it breaks the fewest rules of, for each such
+  # shape: that none of the shapes matched tells nobody what to change.
+  defp nearest_shape_problems(shapes, definition, data) do
+    told = for %{errors: errors} <- shapes, do: Enum.flat_map(errors, &problems(&1, definition, data))
+    fewest = told |> Enum.map(&length/1) |> Enum.min()
+    [told |> Enum.filter(&(length(&1) == fewest)) |> Enum.map(&Enum.join(&1, "; ")) |> Enum.uniq() |> Enum.join(" Or ")]
+  end
 
   defp value_at(segment, items) when is_list(items), do: Enum.at(items, String.to_integer(segment))
   defp value_at(segment, fields), do: Map.fetch!(fields, segment)

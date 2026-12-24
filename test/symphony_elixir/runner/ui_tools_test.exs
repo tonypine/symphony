@@ -2312,6 +2312,21 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"drag", %{"from" => %{"handle" => "1:save"}, "to" => %{"point" => %{"x" => 5, "y" => 5}}}} = fake |> FakeAdapter.calls() |> List.last()
   end
 
+  test "a handle is told how it is written when it is given as a number, and taken as the target it is when given alone", context do
+    {fake, state} = started(context)
+    before = methods(fake)
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_scroll", %{"target" => 9.51, "x" => 200, "y" => 0})
+    assert detail =~ ~s|`target` is a number. A target is one of: {"handle":"9.51"}, a string|
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_look", %{"target" => "window", "within" => 9.51})
+    assert detail =~ "`within` is a number. A handle is a string"
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_upload", %{"target" => 9.51, "from" => ["rows.csv"]})
+    assert methods(fake) == before
+
+    {%{}, true, _state} = call!(state, "ui_click", %{"target" => "1:save"})
+    assert {"click", %{"target" => %{"handle" => "1:save"}}} = fake |> FakeAdapter.calls() |> List.last()
+  end
+
   test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
     {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})
