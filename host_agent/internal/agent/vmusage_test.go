@@ -28,6 +28,7 @@ func TestAMacsReportsSayWhatItsVMsUsedAndForWhom(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.runs.DownloadRunner, a.runs.DownloadClaudeCode, a.runs.Secret = runs.DownloadRunner, runs.DownloadClaudeCode, runs.Secret
+	a.runs.Restore(ctx)
 	if err := a.HandleVM(ctx, start(t, "run-1", runSpec)); err != nil {
 		t.Fatal(err)
 	}

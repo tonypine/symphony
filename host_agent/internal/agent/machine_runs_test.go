@@ -47,6 +47,7 @@ func macAgent(t *testing.T, fake *symphony) (*Agent, *ticketVMs) {
 	}
 	// The runners and secrets of the tests' runs.
 	a.runs.DownloadRunner, a.runs.DownloadClaudeCode, a.runs.Secret = runs.DownloadRunner, runs.DownloadClaudeCode, runs.Secret
+	a.runs.Restore(context.Background())
 	return a, vms
 }
 

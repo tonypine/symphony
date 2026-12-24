@@ -26,6 +26,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 )
 
@@ -677,6 +678,35 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 	}
 	if strings.Join(runSecrets, ",") != "run-1 CLAUDE_CODE_OAUTH_TOKEN,run-1 DATABASE_URL" {
 		t.Fatalf("secrets %v", fake.secrets)
+	}
+}
+
+// Every agent that starts has a restore to wait for, whatever its driver: a run command waits from the moment the agent
+// has its runs, so nothing Run or RunMachine does before the restore can let one through.
+func TestAStartedAgentCarriesOutNoRunCommandUntilItsRestoreIsOver(t *testing.T) {
+	for name, driver := range map[string]func(*sandboxes) sandbox.Driver{
+		"made again": func(made *sandboxes) sandbox.Driver { return made },
+		"taken on":   func(made *sandboxes) sandbox.Driver { return &ticketVMs{sandboxes: made} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := setup(t, &symphony{manifest: oneProject}, &docker{})
+			made := &sandboxes{}
+			runs, _, _, _ := newRuns(t, t.TempDir())
+			a.Sandboxes, a.Runners = driver(made), runs.Runners
+			if err := a.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			a.runs.DownloadRunner, a.runs.DownloadClaudeCode, a.runs.Secret = runs.DownloadRunner, runs.DownloadClaudeCode, runs.Secret
+			ended, end := context.WithCancel(context.Background())
+			end()
+			if err := a.handleHostCommand(ended, start(t, "run-1", runSpec)); !errors.Is(err, context.Canceled) || len(made.calls) != 0 || len(a.runs.SandboxKeys()) != 0 {
+				t.Fatalf("err %v, calls %v", err, made.calls)
+			}
+			a.runs.Restore(context.Background())
+			if err := a.handleHostCommand(context.Background(), start(t, "run-1", runSpec)); err != nil || made.count("create ") != 1 {
+				t.Fatalf("err %v, calls %v", err, made.calls)
+			}
+		})
 	}
 }
 

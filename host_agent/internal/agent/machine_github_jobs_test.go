@@ -26,6 +26,7 @@ func TestAMachineRunsGitHubJobsAndReportsThemAsAHostDoes(t *testing.T) {
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	a.runs.Restore(ctx)
 	if a.JobVMSettings() != nil {
 		t.Fatal("settings before Symphony said any")
 	}
