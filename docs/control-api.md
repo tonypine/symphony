@@ -1444,3 +1444,29 @@ equal to the one before it is listed too: its time bounds the interval. The stor
 Every parameter is optional: `provider` and `window` keep that provider's or window's readings, and
 `since` and `until` are inclusive ISO 8601 bounds on `received_at`. A `since` or `until` that is not
 ISO 8601 is `400` `invalid_query`. Like the other reads of `/api/v1`, it needs no token.
+
+# A Mac's VMs, and deleting a VM
+
+`GET /api/v1/infrastructure/hosts` lists the machines and their host VMs. A Mac's machine row (`kind` `machine`) also says:
+
+| Field | What it is |
+| --- | --- |
+| `ticket_vm` | what its next ticket VMs are made with (`cpu`, `memory_mb`), set or worked out from what the Mac has; null on another machine, before the Mac said what it has, and while its agent is from before it |
+| `job_vm` | what its next CI jobs VM is made with (`cpu`, `memory_mb`, `slots`) |
+| `macos_vms` | the ticket and job VMs that are there: `name`, `kind` (`ticket`, `job`), `key`, `state` (`making`, `starting`, `on`, `off`, `deleting`), `since`, `made_at`, `cpu`, `memory_mb`, `disk_gb`, `failed`, `repository`, `ticket` (`issue_id`, `identifier`, `title`), `deleting` (`by`, `at`), `delete`; null while the agent is from before it |
+| `macos_image` | the image they come from: `reference`, `macos_version`, `xcode_version`, `disk_gb`, `copy` (`state` `ready`, `making`, `failed` or `missing`, and `failed`) |
+| `first_vm_deleted_at` | when the machine's first host VM was deleted, on any machine; null for never |
+
+A `delete`, on a host VM's row and on each of `macos_vms`, is what a person confirms: `title`, `message`, `digest` and `refused`,
+the sentence that says why it can't be deleted now, or null.
+
+Each of these is a control call: it needs the control token and takes `by`, the person's name, except `ticket_vm`.
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `PUT /api/v1/control/infrastructure/hosts/:id/ticket_vm` | any of `cpu`, `memory_mb` | changes what the next ticket VMs are made with; `422` `makes_no_ticket_vms`, `no_machine_facts`, `agent_updating`, `invalid_settings` |
+| `DELETE /api/v1/control/infrastructure/hosts/:id/macos_vms/:name` | `confirmed` (the `digest`) | deletes a ticket's VM or a job VM; the next run or job makes its own; `422` `delete_refused`, `unknown_vm` |
+| `DELETE /api/v1/control/infrastructure/hosts/:id` | `confirmed` (the `digest`) | deletes a host VM for good, on any machine; its row stays, `recovery.step` `delete`, until the machine says it is gone; `422` `delete_refused`, `no_machine` |
+
+A `confirmed` that is not the `digest` of now is `409` `delete_changed`, whose message says what it does now. While a VM is being
+deleted any other action on it is `422` `vm_being_deleted`.

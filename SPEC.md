@@ -5604,6 +5604,20 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A host VM a person stopped stays stopped until a person starts it: the implementation does not restart or
   recreate it and places no run on it, and its machine's agent does not start it. A stop is refused while a
   run is on the VM.
+- A person MAY delete a host VM for good (Delete…), the machine's first one too, once they confirm what goes with it. It is
+  refused while a site or its data, a run, a GitHub job, a deploy, a replace or a move is on it. A stopped VM whose agent can't
+  say what it holds may be deleted when Symphony's own records place no site on it; the confirmation then says what is not
+  known. Its host stays, being deleted, and takes no work and no other action until its machine says the VM is gone; then its
+  tunnel, its secrets and its agent's credential go with it. A failure stays on the host, in the machine's words, and the
+  person MAY ask again. A report that merely lacks a VM MUST NOT be taken as its deletion.
+- A deleted VM MUST NOT come back by itself. The machine notes a deletion before it carries it out, and makes, starts or adopts
+  no VM under that host again; Symphony refuses a machine whose first VM was deleted another first VM, and says so in the answer
+  to each of its reports, so an agent that lost its notes makes none either. Only a person's Add a VM… makes one.
+- A command to delete is sent only to an agent that knows it. An agent from before it has the deletion refused as "is being
+  updated", never sent.
+- A person MAY delete a VM a Mac made on demand: a ticket's, which removes the ticket's sandbox on that Mac and leaves its other
+  sandboxes and its saved work, refused while a run is in it, about to be or paused in it; and GitHub's job VM of a
+  repository, refused while a runner of that repository is on the Mac. The next run or job makes its own.
 - A ticket's run on a host is given the files attached to the ticket and to every ticket it is a part of (the
   ticket files): the newest of each name, the ticket's own in place of a parent's. Its spec names them by SHA-256
   (`ticket_files`), and its runner fetches them through the Run API, which serves a run only the files its own spec
@@ -5757,7 +5771,19 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
-- A person's change of what a Mac's job VM is made with (Job VM…, `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
+- A person's change of what a Mac's ticket VMs are made with (Edit… on the machine's "Ticket VMs" row,
+  `PUT /api/v1/control/infrastructure/hosts/:id/ticket_vm`: `cpu`, `memory_mb`) records `person.action` (`change_ticket_vm`) and
+  `infrastructure.ticket_vm_changed` (`host_id`, `cpu`, `memory_mb`). Its agent hears it in the answer to each report
+  (`ticket_vm`), worked out from what the Mac has while nobody set it, and makes the next ticket VM with it: one that is there
+  keeps the size it was made with. Refused: more than the Mac has less the 4 GB it keeps, less than 4 GB, and as many at once as
+  its limits take whose memory together does not fit.
+- A Mac's agent reports the VMs it made on demand (`macos_vms`) and the image they are made from (`macos_image`), at once when
+  one is made, starts, stops or goes. A change of either, or a person's asking to delete one, records
+  `infrastructure.macos_vms_changed` (`host_id`; `name` and `asked_by` or `error` for a deletion).
+- A host VM's deletion records `person.action` (`delete_host`) and `infrastructure.host_vm_recovery` (`step` `delete`), a failure
+  `infrastructure.host_vm_step_failed`, and its end `infrastructure.host_vm_deleted` (`host_id`, `machine_id`, `name`).
+- A person's change of what a Mac's job VM is made with (Edit… on the machine's "CI jobs VM" row; Job VM… in its More menu while
+  the Mac's agent is from before that row; `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
   `cpu`, `memory_mb`, `slots`, the jobs it runs at once, 4 at most) records `person.action` (`change_job_vm`) and
   `infrastructure.job_vm_changed` (`host_id`, `cpu`, `memory_mb`, `slots`) on the infrastructure stream. Its agent hears it in the
   answer to each report (`job_vm`): `slots` holds at once, cores and memory from the next job VM the Mac makes.
