@@ -737,7 +737,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       recheck = %{recheck: [Map.put(cli, :earlier, "The exit status was 0.")]}
       answers(%{"plan" => [{:write, %{plan_with_cli() | walk: walk}}], "review" => [{:write, recheck}, {:verdict, @pass}]})
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{playbooks: @both, earlier_passes: "The last verdict: fail, on head abc.", open_items: ["i4", "i5"]})
+      job = %{playbooks: @both, earlier_passes: "The last verdict: fail, on head abc.", open_items: ["i4", "i5"]}
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, job)
       turns = Map.new(turns(), &{&1.id, &1.prompt})
 
       # The points an earlier run recorded for the pass: read before the plan, answered before the verdict.
