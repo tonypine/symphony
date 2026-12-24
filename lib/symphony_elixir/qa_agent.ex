@@ -612,15 +612,12 @@ defmodule SymphonyElixir.QaAgent do
     them on every merge to `#{base_ref}`. Judge a criterion that asks for tests, coverage or CI to
     pass by CI's runs on `#{job.sha}`, the commit you are on:
 
-    - Read the runs with `gh run list --commit #{job.sha} --json databaseId,workflowName,status,conclusion,url`
-      where `gh` is allowed, else through GitHub's public API:
-      `curl -fsS "https://api.github.com/repos/<owner>/<repo>/actions/runs?head_sha=#{job.sha}"`, with
-      `<owner>/<repo>` from `git remote get-url origin`.
+    - Read the runs with the `{{tool:github_ci_runs}}` tool (`commit`: `#{job.sha}`).
     - Every run completed with conclusion `success`: mark the criterion `pass` and put each run's URL
       and conclusion in `details`.
     - A run failed (any conclusion other than `success`, `skipped`, `neutral` or `cancelled`): mark
-      the criterion `fail`, and in `details` and `findings` name the failing workflow and job (`gh run view <id>
-      --json jobs`, or the run's `jobs_url`) with the run URL. A red `#{base_ref}` is a defect.
+      the criterion `fail`, and in `details` and `findings` name the failing workflow and job
+      (`{{tool:github_ci_runs}}` with its `run_id`) with the run URL. A red `#{base_ref}` is a defect.
       Read the failed job's log with the `{{tool:github_ci_log}}` tool (`run_id`, or `job_id`) before you
       say why it failed, and quote the lines that name the cause (the failing step's last lines and
       its annotations): never guess the cause from the job's name or the diff. Symphony quotes the
@@ -629,7 +626,7 @@ defmodule SymphonyElixir.QaAgent do
       for, and Symphony reruns it before your review. It is no defect: never fail the criterion or
       file a follow-up for it. Judge the criterion by the other runs, and name the cancelled run with
       its URL in `details`.
-    - Mark it `skipped` only when no run can be read (the commands are refused, or CI has no run for
+    - Mark it `skipped` only when no run can be read (the tool answers an error, or CI has no run for
       this commit) or a run is still in progress, and say which in `details`, with the run URL when
       there is one.
 
