@@ -114,7 +114,8 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Check search:** yes. Symphony proves a `removed` check itself: the plan's checks step searches the run's checkout for the check's text and records the proof when it finds nothing. `lib/symphony_elixir/check_search.ex`
 - **Check proofs:** yes. A plan check a run recorded as proved by a test or an attached file counts only on what Symphony saw: its own test steps and `run_tests` calls ran the test's file and did not skip the test, and the test or the file is still in the checkout. The plan's checks step judges it before the handoff and reopens a check whose proof does not hold. `lib/symphony_elixir/check_proof.ex`
 - **Audit log:** yes. What agents and Symphony did to outside systems, in daily hash-chained NDJSON files. `lib/symphony_elixir/audit_log.ex`
-- **Artifacts:** yes. Screenshots and transcripts in a content-addressed folder. `lib/symphony_elixir/artifacts.ex`
+- **Artifacts:** yes. Screenshots, transcripts and the files attached to tickets in a content-addressed folder. `lib/symphony_elixir/artifacts.ex`
+- **Ticket files:** yes. Files and folders a person sends with a new ticket or a message (`PUT /api/v1/control/files/:sha256`, then `attachments`): kept on the ticket's record, newest per name, and handed to its runs and its sub-tickets' runs, read-only beside the clone on a host. `lib/symphony_elixir/ticket_files.ex`, `lib/symphony_elixir/runner/ticket_files.ex`
 - **Config:** `symphony.yml` for the operator: the managed repositories, run profiles, slots. `WORKFLOW.md` and `.symphony/instructions/` per repository: what a run is told. `lib/symphony_elixir/config/schema.ex`
 - **Config migrations:** yes. They rewrite an older `symphony.yml`, not the store. `lib/symphony_elixir/config/migration.ex`
 - **Postgres or SQLite:** no.

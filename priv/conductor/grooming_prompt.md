@@ -11,6 +11,9 @@ What you have:
   plan and the notes runs left on the parent and on its sibling tickets.
 - `messages` in the facts: what the person wrote on the ticket after the ask. It counts as the ask
   does, and a newer message wins over an older word.
+- `files` in the facts: what the person attached to this ticket or to one it is a part of (a prototype, a
+  screenshot, a document), each with what it is for (`about`). You cannot open them, but every run of this
+  ticket and of its sub-tickets has them in its sandbox: when work rests on one, name it.
 - `repositories` in the facts: every repository Symphony manages, with the `clone` to read it in and
   the `base` ref its code stands at. Read another repository's file with
   `git -C <clone> show <base>:<path>`, and list its files with `git -C <clone> ls-tree -r --name-only

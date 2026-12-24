@@ -54,6 +54,7 @@ defmodule SymphonyElixir.AgentRunner do
     StateMachine,
     SubIssueWait,
     TicketEvents,
+    TicketFiles,
     TicketPullRequest,
     TicketSignals,
     TicketState,
@@ -1746,7 +1747,9 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  defp build_turn_prompt(issue, opts, 1, _max_turns), do: FirstTurnPrompt.build(issue, opts)
+  defp build_turn_prompt(issue, opts, 1, _max_turns) do
+    issue |> FirstTurnPrompt.build(opts) |> TicketFiles.add_to_prompt(issue.id, Keyword.get(opts, :agent_tmp_dir))
+  end
 
   defp build_turn_prompt(_issue, opts, turn_number, max_turns) do
     agent_name =

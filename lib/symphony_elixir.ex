@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Application do
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.Infrastructure.{Address, Tunnels}
   alias SymphonyElixir.RemoteRuns.SavedWork
+  alias SymphonyElixir.TicketFiles.Uploads
 
   @required_runtime_functions [
     {SymphonyElixir.ProjectGuidePrompt, :append_to_prompt, 4},
@@ -36,6 +37,8 @@ defmodule SymphonyElixir.Application do
     :ok = SymphonyElixir.LogFile.configure()
     # A piece of saved work whose upload was cut off by Symphony's stop.
     :ok = SavedWork.sweep_receiving()
+    # Files sent for a ticket over a day ago.
+    :ok = Uploads.sweep()
 
     children = child_specs_for_runtime()
 

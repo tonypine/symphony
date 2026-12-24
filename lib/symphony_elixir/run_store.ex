@@ -2178,7 +2178,8 @@ defmodule SymphonyElixir.RunStore do
   `opts[:after_parent]` a `:done` dependency on its parent, the one `add_dependency/3` refuses (a
   sub-ticket filed to do once its parent's own pull request merged,
   `SymphonyElixir.Conductor.Filing`), and moves it to
-  `opts[:place]` (`t:create_place/0`, default `:end`) as `move_in_queue/2` moves a ticket.
+  `opts[:place]` (`t:create_place/0`, default `:end`) as `move_in_queue/2` moves a ticket. The ticket's
+  `opts[:events]` are appended with it, so no reader sees the ticket without them.
 
   Any refusal on the way (a dependency `add_dependency/3` refuses, a neighbour not in the ticket's
   scope `{:error, :not_neighbours}`, an order that puts the ticket above one it depends on
@@ -2206,6 +2207,7 @@ defmodule SymphonyElixir.RunStore do
     for {on_issue_id, kind} <- Keyword.get(opts, :dependencies, []), do: created_or_abort(store_dependency(ticket_id, on_issue_id, kind))
     if Keyword.get(opts, :after_parent, false), do: created_or_abort(store_parent_dependency(ticket_id))
     created_or_abort(place_created(ticket_id, Keyword.get(opts, :place, :end)))
+    {:ok, _events} = write_ticket_events(repo_key, ticket_id, Keyword.get(opts, :events, []))
     {:ok, read_ticket_record(nil, ticket_id)}
   end
 

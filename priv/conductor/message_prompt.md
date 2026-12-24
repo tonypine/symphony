@@ -17,6 +17,9 @@ What you have, in the facts:
   (`kind: message`) with the reply it got.
 - `plan` and `checks`: the ticket's current plan and where each check stands (`open`, `proved`,
   `waived`). The checks of kind `outcome` bind the work.
+- `files` in the facts: what the person attached to this ticket or to one it is a part of (a prototype, a
+  screenshot, a document), each with what it is for (`about`). You cannot open them, but every run of this
+  ticket and of its sub-tickets has them in its sandbox: when work rests on one, name it.
 - `ticket`, `standing` and `last_run`: where the ticket is now and what the last run did.
 - `sub_tickets`: when the ticket has any, each with its state, its plan's summary and its checks.
 - `rules`: when it is there, it says what this turn is for. It comes first, before everything below.

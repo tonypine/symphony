@@ -6,7 +6,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   require Logger
 
-  alias SymphonyElixir.{AgentTmpDir, Config, GitConfigCommands, Messages, ProjectGuides, PromptSafety, SSH}
+  alias SymphonyElixir.{AgentTmpDir, Config, GitConfigCommands, Messages, ProjectGuides, PromptSafety, SSH, TicketFiles}
   alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Decisions
@@ -434,6 +434,7 @@ defmodule SymphonyElixir.ReviewAgent do
       prompt =
         issue
         |> reviewer_prompt(source, decision_opts, reasons, pull_request(issue, opts), harness)
+        |> TicketFiles.add_to_prompt(issue.id, Keyword.get(opts, :agent_tmp_dir))
         |> Messages.prepend_unread(Keyword.get(opts, :repo_key), issue.id, Keyword.get(opts, :run_id))
 
       message_collector = Keyword.get(opts, :review_agent_message_collector, self())

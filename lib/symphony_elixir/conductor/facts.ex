@@ -90,6 +90,12 @@ defmodule SymphonyElixir.Conductor.Facts do
   has one: its parts only (each one's id, kind, platforms and what it uses), what a turn that writes
   the plan again names the plan's `parts` and a new QA check's client and platform by.
 
+  At Grooming, on a groomed ticket's tree and in its conversation, `files` lists what a person attached to
+  the ticket and to the tickets it is a part of (`SymphonyElixir.TicketFiles`): each one's `name`, what it is
+  for (`about`), the ticket it came `from` when it is a parent's, how many files and their first `paths`.
+  Every run of the ticket and of its sub-tickets finds them in its sandbox and is told so, so a plan names
+  the ones a piece of work follows. A message sent with files names them (`files`).
+
   Every check in the document (the ticket's and each sub-ticket's) carries, once proved, how it was
   proved (`proved_by`: `by`, the `test` or `details`, and the proof's `event_id`); a split ticket
   whose final check passed has its checks proved `by: sub_tickets` (`SymphonyElixir.Conductor.Tree`).
@@ -108,7 +114,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.{QaPages, RepoManifest}
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
-  alias SymphonyElixir.{TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
+  alias SymphonyElixir.{TicketFiles, TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
   alias SymphonyElixir.TicketPlan.Opening
 
   @schema "symphony.conductor.facts/1"
@@ -299,6 +305,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       focus: Map.fetch!(@focus, junction),
       ticket: Map.merge(family_ticket(record), %{url: record.url, repo: record.repo_key}),
       asks: asks(events),
+      files: files(record),
       plan: plan_facts(TicketPlan.current(events)),
       checks: checks(events),
       sub_tickets: family(record, records),
@@ -333,6 +340,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       focus: Map.fetch!(@focus, junction),
       ticket: record |> family_ticket() |> Map.merge(%{url: record.url, repo: record.repo_key, parent: parent}) |> drop_nil(),
       conversation: Enum.flat_map(events, &said(&1, events)),
+      files: files(record),
       plan: plan_facts(TicketPlan.current(events)),
       checks: checks(events),
       standing: standing(record, events),
@@ -372,10 +380,25 @@ defmodule SymphonyElixir.Conductor.Facts do
   defp said(%Event{type: "message.sent", id: id} = message, events) do
     reply = Enum.find(events, &match?(%Event{type: "conductor.update", parent: ^id}, &1))
     reply = reply && %{event_id: reply.id, text: cut(payload(reply, :text), @text_max)}
-    [%{event_id: id, kind: "message", at: iso8601(message.at), by: Messages.writer(message.actor), text: cut(payload(message, :text), @message_text_max), reply: reply}]
+
+    [
+      %{
+        event_id: id,
+        kind: "message",
+        at: iso8601(message.at),
+        by: Messages.writer(message.actor),
+        text: cut(payload(message, :text), @message_text_max),
+        files: payload(message, :files) || [],
+        reply: reply
+      }
+    ]
   end
 
   defp said(_event, _events), do: []
+
+  # What a person attached to the ticket, and to the tickets it is a part of: every run of it, and of its
+  # sub-tickets, has them.
+  defp files(record), do: record.issue_id |> TicketFiles.for_run() |> TicketFiles.summary()
 
   defp family_ticket(record) do
     pull_request = Atom.to_string(SubIssueWait.pull_request(record.issue_id))
@@ -583,6 +606,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       focus: Map.fetch!(@focus, @grooming),
       ticket: %{identifier: record.issue_identifier, title: record.title, url: record.url, repo: record.repo_key, labels: record.labels},
       asks: for(ask <- TicketPlan.ask(events), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: ask.text})),
+      files: files(record),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       messages: messages(events),
       notes: person_notes(events),

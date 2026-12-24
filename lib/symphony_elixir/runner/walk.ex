@@ -82,10 +82,11 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
   alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
-  alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers}
+  alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers, TicketFiles}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
+  alias SymphonyElixir.TicketFiles, as: AttachedFiles
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UsageLimit
   alias SymphonyElixir.Workspace
@@ -462,6 +463,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     ticket = spec["ticket"] || %{}
     evidence_folder = QaEvidence.folder(workspace, ticket["issue_id"])
+    ticket_files_folder = TicketFiles.folder(workspace, ticket["issue_id"])
 
     %{
       repo_key: ticket["repo_key"],
@@ -490,7 +492,8 @@ defmodule SymphonyElixir.Runner.Walk do
       session_options: Keyword.get(options, :session_options, []),
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       evidence_folder: evidence_folder,
-      prompt: prompt(spec, evidence_folder),
+      ticket_files_folder: ticket_files_folder,
+      prompt: spec |> prompt(evidence_folder) |> AttachedFiles.fill_marker(ticket_files_folder),
       path_unlocks: path_unlocks(spec["path_unlocks"]),
       session_id: get_in(spec, ["session", "resume_id"]),
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
@@ -1055,7 +1058,14 @@ defmodule SymphonyElixir.Runner.Walk do
 
     prompt =
       PromptBuilder.open_message(
-        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes, agent_harness(context)),
+        Enum.join([
+          context.prompt <> "\n\n",
+          known_facts(context),
+          attached_files(context),
+          unlocked_words(context),
+          @push_words <> "\n\n",
+          PhaseSteps.prompt_section(step, carry, notes, agent_harness(context))
+        ]),
         steered(context) <> correction_section(step, corrections)
       )
 
@@ -1199,6 +1209,17 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp path_unlocks(_none), do: []
+
+  # The files attached to the ticket, where the runner put them. A QA pass's prompt names them itself,
+  # as the design it judges by (`SymphonyElixir.QaAgent`).
+  defp attached_files(%{kind: "qa"}), do: ""
+
+  defp attached_files(context) do
+    case AttachedFiles.prompt_section(AttachedFiles.from_spec(context.spec["ticket_files"]), context.ticket_files_folder) do
+      nil -> ""
+      section -> "\n\n" <> section
+    end
+  end
 
   # What Symphony already knows of the workspace, so the agent never probes for it.
   defp known_facts(context),

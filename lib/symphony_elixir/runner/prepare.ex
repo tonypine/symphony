@@ -30,8 +30,11 @@ defmodule SymphonyElixir.Runner.Prepare do
   4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
+  5. the files attached to the ticket (the spec's `ticket_files`) are fetched beside the clone
+       (`SymphonyElixir.Runner.TicketFiles`), right after it.
+
   Each part is reported as a setup step of the run as it begins and ends (`run.setup_step`: "Clone
-  the repository", "Install the runtimes", "Install dependencies"; a part with nothing to do is
+  the repository", "Fetch the attached files", "Install the runtimes", "Install dependencies"; a part with nothing to do is
   none). Then it reports `run.prepared`. Every git command carries the run token as
   `-c http.extraHeader=Authorization: Bearer <token>`: never in the URL, never in `.git/config`,
   and never in what a failure answers.
@@ -40,14 +43,15 @@ defmodule SymphonyElixir.Runner.Prepare do
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
-  alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, RunApiClient, Runtimes, SavedWork, SecretRedaction}
+  alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, RunApiClient, Runtimes, SavedWork}
+  alias SymphonyElixir.Runner.{SecretRedaction, TicketFiles}
   alias SymphonyElixir.Workspace
 
   @command_timeout_ms 1_800_000
   # The most of a failed setup step's output its report carries: its end.
   @error_max 2_000
 
-  @typedoc "Why preparing stopped: the step that failed (`clone`, `checkout`, `runtimes`, `install`, `prepare`) and its output."
+  @typedoc "Why preparing stopped: the step that failed (`clone`, `checkout`, `ticket_files`, `runtimes`, `install`, `prepare`) and its output."
   @type failure :: {:error, String.t(), String.t()}
 
   @doc """
@@ -74,6 +78,7 @@ defmodule SymphonyElixir.Runner.Prepare do
     download = Keyword.get(options, :saved_work_download, &RunApiClient.get_saved_work(&1, &2, RunApiClient))
 
     with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone({git, merging}, spec, workspace, download) end),
+         :ok <- fetch_ticket_files(spec, workspace, buffer, options),
          :ok <- setup_step(buffer, "Install the runtimes", runtimes?(toolchain), fn -> install_runtimes(toolchain, workspace, options) end),
          :ok <- install_dependencies(spec, workspace, options) do
       _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: buffer)
@@ -91,6 +96,17 @@ defmodule SymphonyElixir.Runner.Prepare do
     toolchain = toolchain(spec["manifest"])
     buffer = Keyword.get(options, :report_buffer, ReportBuffer)
     setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end)
+  end
+
+  # A run of a ticket with no files leaves none of an earlier run's behind, and tells no step.
+  defp fetch_ticket_files(spec, workspace, buffer, options) do
+    attachments = spec["ticket_files"] || []
+    folder = TicketFiles.folder(workspace, get_in(spec, ["ticket", "issue_id"]))
+    download = Keyword.get(options, :ticket_file_download, &RunApiClient.get_ticket_file(&1, &2, RunApiClient))
+
+    setup_step(buffer, "Fetch the attached files", attachments != [], fn ->
+      with {:error, why} <- TicketFiles.sync(attachments, folder, download), do: {:error, "ticket_files", "The files attached to the ticket could not be put in place: " <> why}
+    end)
   end
 
   defp clone({git, merging}, spec, workspace, download) do
