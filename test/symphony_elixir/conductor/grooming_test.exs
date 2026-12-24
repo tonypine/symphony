@@ -5,6 +5,8 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   alias SymphonyElixir.Conductor.{Facts, Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.DependsOn
+  alias SymphonyElixir.TicketFiles
+  alias SymphonyElixir.TicketFiles.Uploads
   alias SymphonyElixir.TicketIssuer
   alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketState
@@ -30,10 +32,17 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     def run_turn(_session, prompt, _issue, _opts) do
       %{pid: pid, turn: turn} = Application.fetch_env!(:symphony_elixir, :grooming_fake_agent)
       send(pid, {:turn, prompt})
-      turn
+      send(pid, {:attached, attached(prompt)})
+      if turn == :hang, do: Process.sleep(:infinity), else: turn
     end
 
     def stop_session(_session), do: :ok
+
+    # What the session reads in the folder its prompt says the ticket's files are in.
+    defp attached(prompt) do
+      with [_section, folder] <- Regex.run(~r/## Files attached to this ticket\n\nThey are in `(.+)\/`/, prompt),
+           do: {folder, File.read(Path.join(folder, "prototype/index.html"))}
+    end
   end
 
   defmodule NoWaitingState do
@@ -1104,6 +1113,39 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert TicketPlan.groomed?(ctx.issue_id)
     end
 
+    test "Grooming and the plan's reviewer read the files attached to the ticket and to its parent, in a folder removed after each", ctx do
+      attach!("parent-#{ctx.issue_id}", "<h1>Design</h1>")
+      parent = %{identifier: "PARENT-1", id: "parent-#{ctx.issue_id}", title: "Parent"}
+      :ok = RunStore.put_ticket_state(TicketState.new("default", parent.id, %{issue_identifier: parent.identifier, phase: "Todo"}))
+      :ok = RunStore.put_ticket_state(Map.put(ctx.record, :parent, parent))
+
+      root = Path.join(System.tmp_dir!(), "plan-files-#{ctx.issue_id}")
+      on_exit(fn -> File.rm_rf(root) end)
+      create = fn _issue, _host, _repo_key, _opts -> {File.mkdir_p!(root), root} end
+      step = fn -> Conductor.run(plan(ctx), ctx.issue, agent_module: FakeAgent, create_workspace: create) end
+
+      for _grooming_then_review <- 1..2 do
+        assert step.() == :again
+        assert_received {:attached, {folder, {:ok, "<h1>Design</h1>"}}}
+        assert_received {:turn, prompt}
+        assert prompt =~ "- `prototype` (from PARENT-1)"
+        # Never in the clone, and gone with the turn.
+        refute String.starts_with?(folder, root)
+        refute File.exists?(Path.dirname(folder))
+      end
+    end
+
+    test "a turn that runs over leaves no copy of the ticket's files", ctx do
+      attach!(ctx.issue_id, "<h1>Design</h1>")
+      Application.put_env(:symphony_elixir, :grooming_fake_agent, %{pid: self(), turn: :hang})
+      create = fn _issue, _host, _repo_key, _opts -> {:error, :disk_full} end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx, %{timeout_ms: 500}), ctx.issue, agent_module: FakeAgent, create_workspace: create) == :again end)
+
+      assert_received {:attached, {folder, {:ok, "<h1>Design</h1>"}}}
+      refute File.exists?(Path.dirname(folder))
+    end
+
     test "plans without the code when the workspace can't be made, in a folder that is removed", ctx do
       create = fn _issue, _host, _repo_key, _opts -> {:error, :disk_full} end
 
@@ -1115,6 +1157,15 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       refute File.exists?(folder)
       assert Grooming.workspace(ctx.issue, "default", worker_host: "elsewhere") == {:error, {:remote_worker, "elsewhere"}}
     end
+  end
+
+  defp attach!(issue_id, html) do
+    sha256 = :sha256 |> :crypto.hash(html) |> Base.encode16(case: :lower)
+    received = Uploads.receiving_file()
+    File.write!(received, html)
+    {:ok, _bytes} = Uploads.keep(received, sha256)
+    {:ok, attachments} = TicketFiles.check([%{"name" => "prototype", "files" => [%{"path" => "index.html", "sha256" => sha256}]}])
+    :ok = TicketFiles.attach("default", issue_id, attachments)
   end
 
   defp fresh!(ctx) do

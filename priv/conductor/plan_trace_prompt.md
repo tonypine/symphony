@@ -27,6 +27,10 @@ What you have, at the end of this prompt:
   a `run` line runs on the branch's build, a `workflow` in CI, on pull requests only when its
   file's `on:` names them: one that runs only at a release proves nothing before the merge) and `delivery` (for each part, the
   chain it ships in and what can be proved before the merge and what only after its delivery).
+- The files a person attached to the ticket, or to one it is a part of, when there are any: the section
+  that closes this prompt lists them and says where they are. Open the ones the plan rests on and check
+  the plan against them. Every coding, Code Review and QA run of this ticket and of its sub-tickets gets
+  the same files, in a folder its own prompt names: a plan that names the file has said where to find it.
 - `earlier_round`, sometimes: the `segments` an earlier trace of this plan walked, with their
   evidence, `flagged` where it found a gap, and what the plan `changed` since.
 
