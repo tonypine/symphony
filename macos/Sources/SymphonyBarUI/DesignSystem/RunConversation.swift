@@ -40,8 +40,8 @@ public struct RunConversationView: View {
 
     /// Between two entries.
     public static let entrySpacing: CGFloat = DesignTokens.Space.s3
-    /// Between two facts in a row with no minute line between them: a step list's row spacing, so the checks a step
-    /// proved read as rows at the pitch of the steps around them.
+    /// Between two facts in a row with no minute line between them: a step list's row spacing, so what a step
+    /// recorded reads as rows at the pitch of the steps around them.
     public static let factSpacing: CGFloat = StepListMetrics.rowSpacing
 
     static func spacing(_ previous: ConversationEntry, _ entry: ConversationEntry) -> CGFloat {
@@ -78,7 +78,7 @@ struct ConversationEntryView: View {
                 if let failure = entry.failure { ConversationActionRow(row: failure.row, repeats: entry.repeats) }
                 if entry.working { ConversationWorkingMark().padding(.top, RunConversationView.foldSpacing) }
             case .fact:
-                if let fact = entry.fact { ConversationFact(fact: fact) }
+                if let fact = entry.fact { ConversationFact(fact: fact, open: open, toggle: toggle) }
                 if entry.working { ConversationWorkingMark().padding(.top, RunConversationView.foldSpacing) }
             }
         }
@@ -157,19 +157,7 @@ public struct ConversationFoldLine: View {
 
     private var line: some View {
         FlowLayout(spacing: DesignTokens.Space.s1, lineSpacing: 2) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .frame(width: 12)
-            Text(gist.countText(soFar: working))
-                .font(DesignTokens.TypeStyle.secondary.font.weight(.semibold))
-                .foregroundStyle(hovered ? DesignTokens.TextColor.primary.color : DesignTokens.TextColor.secondary.color)
-            if !gist.parts.isEmpty {
-                Text(verbatim: "·")
-                    .font(DesignTokens.TypeStyle.secondary.font)
-                    .foregroundStyle(DesignTokens.TextColor.tertiary.color)
-            }
+            FoldLineCount(count: gist.countText(soFar: working), hasGist: !gist.parts.isEmpty, open: open, hovered: hovered)
             ForEach(Array(gist.parts.enumerated()), id: \.offset) { index, part in
                 partView(part, last: index == gist.parts.count - 1)
             }
@@ -204,6 +192,107 @@ public struct ConversationFoldLine: View {
 }
 
 extension ConversationFoldLine: NamedComponent {}
+
+/// A fold line's start: its chevron, how much it folds in bold, and the dot before its gist.
+private struct FoldLineCount: View {
+    let count: String
+    let hasGist: Bool
+    let open: Bool
+    let hovered: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .rotationEffect(.degrees(open ? 90 : 0))
+            .frame(width: 12)
+        Text(count)
+            .font(DesignTokens.TypeStyle.secondary.font.weight(.semibold))
+            .foregroundStyle(hovered ? DesignTokens.TextColor.primary.color : DesignTokens.TextColor.secondary.color)
+            .fixedSize()
+        if hasGist {
+            Text(verbatim: "·")
+                .font(DesignTokens.TypeStyle.secondary.font)
+                .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+        }
+    }
+}
+
+/// What a run recorded side by side, in one fold line: "10 checks proved · c17, c18, …", "3 notes · Choices: …". A
+/// click unfolds a line for each proof with its checks, each note whole, or a line for each event.
+public struct ConversationFactGroup: View {
+    public var componentName = "conversation-fact-group"
+
+    let group: RunFactGroup
+    let open: Bool
+    let toggle: () -> Void
+    @State private var hovered = false
+
+    public init(group: RunFactGroup, open: Bool, toggle: @escaping () -> Void = {}) {
+        self.group = group
+        self.open = open
+        self.toggle = toggle
+    }
+
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: toggle) { line }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(group.count + ", " + group.gist)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                .accessibilityAddTraits(.isButton)
+            if open {
+                VStack(alignment: .leading, spacing: group.content == .notes ? DesignTokens.Space.s3 : ConversationActionRow.rowSpacing) {
+                    ForEach(Array(group.rows.enumerated()), id: \.offset) { _, row in
+                        switch group.content {
+                        case .checks:
+                            ConversationProvedChecks(proof: row.text, checkIDs: row.checkIDs)
+                        case .notes:
+                            // Each note whole, behind its own hairline: where one ends and the next begins.
+                            HStack(alignment: .top, spacing: DesignTokens.Space.s2) {
+                                HairlineDivider(.vertical)
+                                ConversationNote(text: row.text)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                        case .events:
+                            Text(row.text)
+                                .font(DesignTokens.TypeStyle.secondary.font)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .padding(.top, DesignTokens.Space.s1)
+                .padding(.leading, DesignTokens.Space.s4)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private var line: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Space.s1) {
+            FoldLineCount(count: group.count, hasGist: !open, open: open, hovered: hovered)
+            if !open {
+                Text(group.gist)
+                    .font(DesignTokens.TypeStyle.secondary.font)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        // A step row's height: groups one after the other read at the pitch of the steps around them.
+        .frame(minHeight: StepListMetrics.rowHeight)
+        .contentShape(Rectangle())
+    }
+}
+
+extension ConversationFactGroup: NamedComponent {}
 
 /// A file written or edited, named in a fold line: its name after a document glyph, in a hairline capsule. A
 /// finding's file carries its lines after the name ("DoneRow.swift  70–79").
@@ -485,9 +574,13 @@ struct ConversationActionRows: View {
 /// the files and commits a run changed. Drawn from the fact's typed values alone.
 public struct ConversationFact: View {
     let fact: RunFact
+    let open: Bool
+    let toggle: () -> Void
 
-    public init(fact: RunFact) {
+    public init(fact: RunFact, open: Bool = false, toggle: @escaping () -> Void = {}) {
         self.fact = fact
+        self.open = open
+        self.toggle = toggle
     }
 
     public var body: some View {
@@ -503,9 +596,8 @@ public struct ConversationFact: View {
             ConversationEvidence(counts: counts, measures: measures, pictures: pictures)
         case let .testResult(result):
             ConversationTestResultLine(result: result)
-        case let .provedChecks(test, checkIDs):
-            ConversationProvedChecks(test: test, checkIDs: checkIDs)
-                .frame(minHeight: StepListMetrics.rowHeight)
+        case .provedChecks, .notes, .events:
+            if let group = RunFactGroup(fact.kind) { ConversationFactGroup(group: group, open: open, toggle: toggle) }
         case let .changes(changes):
             ConversationChanges(changes: changes)
         case let .conductor(message):
@@ -764,38 +856,38 @@ public struct ConversationTestResultLine: View {
 
 extension ConversationTestResultLine: NamedComponent {}
 
-/// The checks a test proves: the test, then each check's id as a chip.
+/// The checks one proof covers: the test (or "QA", "A search that found nothing"), then each check's id as a chip.
 public struct ConversationProvedChecks: View {
     public var componentName = "conversation-proved-checks"
 
-    let test: String
+    let proof: String
     let checkIDs: [String]
 
-    public init(test: String, checkIDs: [String]) {
-        self.test = test
+    public init(proof: String, checkIDs: [String]) {
+        self.proof = proof
         self.checkIDs = checkIDs
     }
 
     public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
-        // One line: the test in the body font, cut short at its end, and the checks it proves after it, whole.
+        // One line: the proof in the body font, cut short at its end, and the checks it proves after it, whole.
         HStack(alignment: .center, spacing: DesignTokens.Space.s1) {
             Image(systemName: "checkmark.seal")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(DesignTokens.Status.done.tint)
-            Text(test)
+            Text(proof)
                 .font(DesignTokens.TypeStyle.body.font)
                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help(test)
+                .help(proof)
             ForEach(checkIDs, id: \.self) { check in
                 ConversationFactChip(status: .done, symbol: DesignTokens.Status.done.symbol, title: check)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(test + " " + Self.covers + " " + checkIDs.joined(separator: ", "))
+        .accessibilityLabel(proof + " " + Self.covers + " " + checkIDs.joined(separator: ", "))
     }
 
     public static let covers = "covers"

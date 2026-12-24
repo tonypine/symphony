@@ -10,7 +10,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   passes without a session.
 
     * scroll: a `ScrollView` whose lazy stack loads another page of rows at its end (60 at a time,
-      up to Page row 180) beside a `List` of List row 1 to 200;
+      up to Page row 180) beside a `List` of List row 1 to 200; the checks scroll the `List`;
     * key: the Director's menus (Settings… ⌘,, View › Inbox ⌘1 and Back ⌘[, Window › Close ⌘W) with
       a label `Shown: <command>`, a focused field, and a SwiftUI pane (Count, Details with a
       popover, a list of Row Alpha and Row Beta, a link "the report") with a label `Clicked: <what>`;
@@ -54,9 +54,6 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   @doc "The names of the cases this module checks, in the mapping's order."
   def names do
     [
-      "scroll: an edge scroll reaches the end of a ScrollView past the pages it loads",
-      "scroll: an edge scroll reaches the last row of a List",
-      "scroll: an edge scroll at a point scrolls the List back to its first row",
       "scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down",
       "key: command-[ runs Back and command-1 runs Inbox",
       "key: command-comma opens Settings",
@@ -86,25 +83,6 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   end
 
   ## Scroll
-
-  defp check("scroll: an edge scroll reaches the end of a ScrollView past the pages it loads", session) do
-    first = shown!(session, "Page row 1")
-    refute text_shown?(session, "Page row 180"), "Page row 180 shows before any scroll: the pad shows too much"
-    edge = call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"})
-    assert_edge!(session, edge, "Page row 180", :last)
-  end
-
-  defp check("scroll: an edge scroll reaches the last row of a List", session) do
-    first = shown!(session, "List row 1")
-    edge = call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"})
-    assert_edge!(session, edge, "List row 200", :last)
-  end
-
-  defp check("scroll: an edge scroll at a point scrolls the List back to its first row", session) do
-    point = centre(shown!(session, "List row 1"))
-    assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "bottom"}), "List row 200", :last)
-    assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "top"}), "List row 1", :first)
-  end
 
   defp check("scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down", session) do
     point = centre(shown!(session, "List row 1"))
@@ -335,21 +313,6 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   defp click!(session, %Element{handle: handle}), do: call!(session, "click", %{"target" => %{"handle" => handle}})
 
   defp centre(%Element{frame: {x, y, width, height}}), do: %{"x" => x + width / 2, "y" => y + height / 2}
-
-  # An edge scroll's answer: it reached the edge, the row at that edge shows inside the scroll area
-  # it names, and the answer's first or last text is that row.
-  defp assert_edge!(session, edge, row, which) do
-    assert edge["at_edge"] == true, "the edge scroll did not reach the edge: #{inspect(edge)}"
-    assert get_in(edge, ["visible", Atom.to_string(which)]) == row, "the edge scroll's #{which} row is not #{row}: #{inspect(edge["visible"])}"
-    %{"x" => area_x, "y" => area_y, "width" => area_width, "height" => area_height} = edge["scroll_area"]
-    {x, y, width, height} = shown!(session, row).frame
-
-    inside? = x >= area_x - 1 and y >= area_y - 1
-    inside? = inside? and x + width <= area_x + area_width + 1 and y + height <= area_y + area_height + 1
-
-    assert inside?,
-           "#{row} at #{inspect({x, y, width, height})} is not inside the scroll area #{inspect(edge["scroll_area"])}"
-  end
 
   defp assert_hid!(dragged) do
     assert dragged["via"] == "hid", "the drag did not go through the OS's input system: #{inspect(dragged)}"

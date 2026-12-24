@@ -1734,18 +1734,171 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       do: {:ok, %{"data" => %{"documentUpdate" => %{"success" => true, "document" => @created_document}}}}
   end
 
+  describe "write_review_brief/3" do
+    setup do
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "## Goal\n\nShip it."})
+      {:ok, linear} = Agent.start_link(fn -> %{comments: %{}, description: nil} end)
+      %{linear: linear, client: brief_client(self(), linear), context: %{issue_id: "issue-current"}}
+    end
+
+    test "creates the comment once, under an id stored before Linear is asked, and edits it from any later run", ctx do
+      assert {:ok, %{"url" => url, "result" => "created"}} = Linear.write_review_brief(ctx.context, "First", linear_client: ctx.client)
+      assert_received {:linear_called, "SymphonyAgentCreateReviewBrief", %{id: id, issueId: "issue-current", body: "First"}, %{comment_id: id, url: nil}}
+      assert url == comment_url(id)
+      assert stored_brief() == %{comment_id: id, url: url}
+
+      # A later run is a session with a registry of its own, which never saw the comment.
+      {:ok, registry} = Linear.CommentRegistry.start_link()
+      later_run = Map.put(ctx.context, :comment_registry, registry)
+      assert {:ok, %{"url" => ^url, "result" => "edited"}} = Linear.write_review_brief(later_run, "Second", linear_client: ctx.client)
+      assert comments(ctx.linear) == %{id => "Second"}
+
+      # With no summary block yet, the description is left alone.
+      refute_received {:linear_called, "SymphonyAgentUpdateIssueDescription", _variables, _brief}
+    end
+
+    test "points the summary block at the comment, once, and the summary tool keeps the link", ctx do
+      opts = [linear_client: ctx.client, today: ~D[2026-10-06]]
+      assert {:ok, _summary} = Linear.update_issue_summary(ctx.context, %{"status" => "Working", "changelog_entry" => "Started"}, opts)
+      assert Agent.get(ctx.linear, & &1.description) =~ "**Review brief:** None yet."
+
+      assert {:ok, %{"url" => url}} = Linear.write_review_brief(ctx.context, "First", opts)
+      linked = Agent.get(ctx.linear, & &1.description)
+      assert linked =~ "**Review brief:** [Review brief](#{url})"
+      assert linked =~ "**Status:** Working"
+      assert RunStore.get_ticket_state("issue-current").shown_description == linked
+
+      flush_linear_calls()
+      assert {:ok, %{"result" => "edited"}} = Linear.write_review_brief(ctx.context, "Second", opts)
+      refute_received {:linear_called, "SymphonyAgentUpdateIssueDescription", _variables, _brief}
+
+      assert {:ok, _summary} = Linear.update_issue_summary(ctx.context, %{"status" => "PR open", "changelog_entry" => "Opened the PR"}, opts)
+      assert Agent.get(ctx.linear, & &1.description) =~ "**Review brief:** [Review brief](#{url})"
+    end
+
+    test "replaces a comment deleted by hand, and only one Linear says is gone", ctx do
+      assert {:ok, %{"url" => first}} = Linear.write_review_brief(ctx.context, "First", linear_client: ctx.client)
+      kept = stored_brief()
+
+      # The edit fails, but the comment is there, or whether it is can't be read.
+      for answer <- [{:ok, %{"data" => %{"comments" => %{"nodes" => [%{"id" => kept.comment_id}]}}}}, {:error, :linear_down}] do
+        failing = fn query, _variables, _opts -> if query =~ "SymphonyAgentExistingComment", do: answer, else: {:error, :edit_failed} end
+        assert {:error, :edit_failed} = Linear.write_review_brief(ctx.context, "Second", linear_client: failing)
+        assert stored_brief() == kept
+      end
+
+      Agent.update(ctx.linear, &%{&1 | comments: %{}})
+      assert {:ok, %{"url" => second, "result" => "created"}} = Linear.write_review_brief(ctx.context, "Second", linear_client: ctx.client)
+      assert second != first
+      assert Map.values(comments(ctx.linear)) == ["Second"]
+      assert stored_brief().url == second
+    end
+
+    test "a create whose answer was lost never leads to a second comment", ctx do
+      lost = fn query, variables, opts ->
+        _answer = ctx.client.(query, variables, opts)
+        {:error, :timeout}
+      end
+
+      assert {:error, :timeout} = Linear.write_review_brief(ctx.context, "First", linear_client: lost)
+      assert {:ok, %{"result" => "edited", "url" => url}} = Linear.write_review_brief(ctx.context, "Again", linear_client: ctx.client)
+      assert Map.values(comments(ctx.linear)) == ["Again"]
+      assert stored_brief().url == url
+    end
+
+    test "two calls at once write one comment", ctx do
+      calls = for body <- ["One", "Two"], do: Task.async(fn -> Linear.write_review_brief(ctx.context, body, linear_client: ctx.client) end)
+      results = for {:ok, %{"result" => result}} <- Task.await_many(calls), do: result
+
+      assert Enum.sort(results) == ["created", "edited"]
+      assert map_size(comments(ctx.linear)) == 1
+    end
+
+    test "refuses what a comment may not hold, and writes nothing without a record it can keep the comment on", ctx do
+      workspace = tmp_workspace!("linear-agent-review-brief-secret")
+      audit_dir = Path.join(workspace, "audit")
+      opts = [dir: audit_dir, linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
+      :ok = put_ticket_record("issue-secret")
+
+      try do
+        leaking = "key " <> openai_fixture()
+        assert {:error, :secret_pattern_detected} = Linear.write_review_brief(secret_context(workspace), leaking, opts)
+        assert [%{"field" => "body", "tool" => "linear_write_review_brief", "reason" => "secret_pattern_detected"}] = audit_events(audit_dir)
+      after
+        File.rm_rf(workspace)
+      end
+
+      assert {:error, :ruling_comment_body} = Linear.write_review_brief(ctx.context, "Decision: ship it", opts)
+
+      for body <- [nil, " \n"] do
+        assert {:error, :invalid_review_brief_body} = Linear.write_review_brief(ctx.context, body, opts)
+      end
+
+      assert {:error, :missing_current_issue} = Linear.write_review_brief(%{}, "Brief", opts)
+      assert {:error, :down} = Linear.write_review_brief(ctx.context, "Brief", [store: UnreadableStore] ++ opts)
+      assert stored_brief() == nil
+    end
+
+    defp stored_brief, do: RunStore.get_ticket_state("issue-current").review_brief
+    defp comments(linear), do: Agent.get(linear, & &1.comments)
+    defp comment_url(id), do: "https://linear.app/acme/issue/TP-7#comment-#{id}"
+
+    defp flush_linear_calls do
+      receive do
+        {:linear_called, _name, _variables, _brief} -> flush_linear_calls()
+      after
+        0 -> :ok
+      end
+    end
+
+    # A Linear that keeps the comments and the description it is given. Each call is reported with
+    # the brief the ticket's record held while Linear was asked.
+    defp brief_client(test_pid, linear) do
+      fn query, variables, _opts ->
+        [_match, name] = Regex.run(~r/(?:query|mutation) (\w+)/, query)
+        send(test_pid, {:linear_called, name, variables, stored_brief()})
+        brief_answer(name, variables, linear)
+      end
+    end
+
+    defp brief_answer("SymphonyAgentCreateReviewBrief", %{id: id, body: body}, linear) do
+      Agent.update(linear, &put_in(&1, [:comments, id], body))
+      {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => id, "url" => comment_url(id)}}}}}
+    end
+
+    defp brief_answer("SymphonyAgentUpdateComment", %{id: id, body: body}, linear) do
+      if is_map_key(comments(linear), id) do
+        Agent.update(linear, &put_in(&1, [:comments, id], body))
+        {:ok, %{"data" => %{"commentUpdate" => %{"success" => true, "comment" => %{"id" => id, "body" => body, "url" => comment_url(id)}}}}}
+      else
+        {:ok, %{"errors" => [%{"message" => "Entity not found: Comment"}], "data" => nil}}
+      end
+    end
+
+    defp brief_answer("SymphonyAgentExistingComment", %{ids: ids}, linear) do
+      nodes = for id <- ids, is_map_key(comments(linear), id), do: %{"id" => id}
+      {:ok, %{"data" => %{"comments" => %{"nodes" => nodes}}}}
+    end
+
+    defp brief_answer("SymphonyAgentUpdateIssueDescription", %{id: id, description: description}, linear) do
+      Agent.update(linear, &%{&1 | description: description})
+      {:ok, %{"data" => %{"issueUpdate" => %{"success" => true, "issue" => %{"id" => id}}}}}
+    end
+  end
+
   describe "update_issue_summary/3" do
     @summary_attrs %{
       "status" => "PR open, waiting on Auto Review",
       "links" => %{
-        "review_brief" => "https://linear.app/acme/issue/TP-7#comment-brief",
         "artifacts" => [%{"label" => "PR #12", "url" => "https://github.com/acme/app/pull/12"}]
       },
       "changelog_entry" => "Opened the PR"
     }
 
     test "builds the description from Symphony's record, never reading it from Linear, and keeps what it wrote" do
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "## Goal\n\nShip it."})
+      review_brief = %{comment_id: "comment-brief", url: "https://linear.app/acme/issue/TP-7#comment-brief"}
+      record = %{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "## Goal\n\nShip it."}
+      :ok = RunStore.put_ticket_state(Map.put(record, :review_brief, review_brief))
       linear = description_linear("Something else in Linear.")
       client = description_client(self(), linear)
       context = %{issue_id: "issue-current"}
@@ -1775,6 +1928,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert second =~ "**Status:** Merged"
       refute second =~ "PR open"
       refute second =~ "pull/12"
+      assert second =~ "**Review brief:** [Review brief](https://linear.app/acme/issue/TP-7#comment-brief)"
       assert second =~ "- 2026-10-07: Merged the PR\n- 2026-10-06: Opened the PR\n\n<!-- symphony:summary:end -->"
       assert RunStore.get_ticket_state("issue-current").shown_description == second
     end

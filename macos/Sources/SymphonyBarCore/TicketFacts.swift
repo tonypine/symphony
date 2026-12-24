@@ -215,18 +215,26 @@ public struct TicketTestResult: Equatable, Hashable {
 /// named it.
 public struct TicketProvedCheck: Equatable, Hashable {
     public var checkID: String
-    public var test: String
+    /// What proves it: the test by its name, else how it was proved ("QA", "A search that found nothing").
+    public var proof: String
 
-    public init(checkID: String, test: String) {
+    public init(checkID: String, proof: String) {
         self.checkID = checkID
-        self.test = test
+        self.proof = proof
     }
 
-    /// The check a payload proves by a test; nil when it is proved another way or names no check or no test.
+    /// The check a payload proves and by what; nil when it names no check, or says neither the test nor another way.
     init?(fields: BlockFields?) {
-        guard let fields, fields.text("by") == "test", let checkID = fields.text("checkId"), let test = fields.text("test") else { return nil }
-        self.init(checkID: checkID, test: test)
+        guard let fields, let checkID = fields.text("checkId"), let by = fields.text("by") else { return nil }
+        guard let proof = by == "test" ? fields.text("test") : Self.ways[by] ?? by.replacingOccurrences(of: "_", with: " ") else { return nil }
+        self.init(checkID: checkID, proof: proof)
     }
+
+    /// The ways other than a test, as Symphony records them (`by`).
+    static let ways = [
+        "qa": "QA", "design": "The design", "attached": "An attachment", "search": "A search that found nothing",
+        "sub_tickets": "Its sub-tickets",
+    ]
 }
 
 /// The facts an event of the ticket's history carries in a fixed shape, read from its fields as Symphony records them,

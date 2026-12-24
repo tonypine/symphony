@@ -546,7 +546,7 @@ answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no
 what every one of its platform has. On a Mac (`macuser.Driver.SetUpVM`): the Xcode `.xcode-version` names, at
 `/Applications/Xcode_<version>.app`, from the `.xip` a person put in `~/Library/Application Support/Symphony/images`
 (Apple gives it only to who signs in), which the guest reads while it is set up and not after; mise, shellcheck, minisign, socat, jq and
-xcodegen; the desktop user and what its sessions need; screen sharing off; the image's
+xcodegen; the agent's own Python, in `/opt/symphony/agent-tools` and on no PATH but the agent's shell's; the desktop user and what its sessions need; screen sharing off; the image's
 administrator with a random password kept nowhere; and the tart guest agent's RPC service, which answers `tart exec`, run
 as root from boot (`com.symphony.tart-guest-rpc`), with the image's job in a user's session left only the clipboard. The
 image runs it in the session of its administrator, who logs in by itself; at a copy's first boot nobody does, and the

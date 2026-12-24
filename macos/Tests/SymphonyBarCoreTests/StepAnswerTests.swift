@@ -19,9 +19,11 @@ final class StepAnswerTests: XCTestCase {
 
     private func history() throws -> TicketEventsPayload { try XCTUnwrap(TicketEventsPayload.decode(Data(contentsOf: Self.fixture))) }
 
-    private func answer(_ payload: String) throws -> StepAnswer? {
+    private func answer(_ payload: String) throws -> StepAnswer? { try self.payload(payload).answer }
+
+    private func payload(_ payload: String) throws -> TicketEventsPayload.Payload {
         let page = #"{"timeline":[{"kind":"run","run_id":"qa-1","run_kind":"qa","run_number":1,"status":"ended","started_at":"2026-10-08T09:00:00Z","events":[{"id":"e1","at":"2026-10-08T09:01:00Z","type":"step.completed","run_id":"qa-1","payload":\#(payload),"artifacts":[],"children":[]}]}]}"#
-        return try XCTUnwrap(TicketEventsPayload.decode(Data(page.utf8))).events[0].payload.answer
+        return try XCTUnwrap(TicketEventsPayload.decode(Data(page.utf8))).events[0].payload
     }
 
     // MARK: - Decoding
@@ -35,6 +37,18 @@ final class StepAnswerTests: XCTestCase {
         XCTAssertNil(StepAnswer.Result(status: "Passed", expected: nil, actual: nil).extraWord)
     }
 
+    func testAResultThatIsNotAPassReadsWhyNotWhatDidPass() throws {
+        let actual = "Passed: the bar is 60px high. Failed: the focus ring is clipped."
+        let read = try XCTUnwrap(answer(#"{"results":[{"step":11,"status":"fail","actual":"\#(actual)","why":"The focus ring is clipped"}]}"#))
+        XCTAssertEqual(read.results[0].result.actual, actual)
+        XCTAssertEqual(read.results[0].result.gist, "The focus ring is clipped")
+        XCTAssertEqual(read.results[0].accessibilityLabel, "Step 11, failed, The focus ring is clipped")
+
+        let one = try payload(#"{"step_id":"walk_3","outcome":"passed","result":{"status":"fail","actual":"\#(actual)","why":"The focus ring is clipped"}}"#)
+        XCTAssertEqual(RunGroupModel.completion(one).0, .failed)
+        XCTAssertEqual(RunGroupModel.completion(one).1, "The focus ring is clipped", "a single check's row reads why")
+    }
+
     func testAGroupedWalkReadsOneResultPerWalkthroughStep() throws {
         let read = try XCTUnwrap(answer(#"{"results":[{"step":1,"status":"pass","expected":"A","actual":"A"},{"step":2,"status":"fail","expected":"B","actual":"C"},{"step":3,"status":"plan_mismatch"},{"expected":"no status"},7]}"#))
         XCTAssertNil(read.result)
@@ -43,6 +57,7 @@ final class StepAnswerTests: XCTestCase {
         XCTAssertEqual(read.results.map(\.state), [.done, .failed, .done])
         XCTAssertEqual(read.results.map(\.word), ["Done", "Failed", "Done · plan_mismatch"])
         XCTAssertEqual(read.results[1].accessibilityLabel, "Step 2, failed, C")
+        XCTAssertEqual(read.results[1].result.gist, "C", "a result that does not say why reads what it saw")
         XCTAssertEqual(StepAnswer.CheckResult(step: nil, result: .init(status: "blocked")).title, "Check")
         XCTAssertEqual(read.judgement, .failed, "the step reads its worst check")
         XCTAssertFalse(read.isEmpty)

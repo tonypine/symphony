@@ -34,10 +34,6 @@ defmodule SymphonyElixir.TicketDescription do
   def written?(%{} = record, text), do: TicketState.normalize(record).shown_description == text
   def written?(_none, _text), do: false
 
-  @doc "The base (`base/1`) of the ticket `issue_id` as `store` (default `SymphonyElixir.RunStore`) holds its record now."
-  @spec read(String.t(), module()) :: {:ok, String.t()} | {:error, term()}
-  def read(issue_id, store \\ RunStore) when is_binary(issue_id), do: base(store.get_ticket_state(issue_id))
-
   @doc """
   Keeps `text` as the description Symphony last wrote to the ticket `issue_id`, in `store`'s
   record of it (default `SymphonyElixir.RunStore`).

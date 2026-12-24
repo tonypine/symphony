@@ -390,8 +390,8 @@ private struct CheckResultRow: View {
                     .font(DesignTokens.TypeStyle.body.font.weight(.medium))
                     .lineLimit(1)
                     .layoutPriority(1)
-                if let actual = check.result.actual {
-                    Text(actual)
+                if let gist = check.result.gist {
+                    Text(gist)
                         .font(DesignTokens.TypeStyle.secondary.font)
                         .foregroundStyle(DesignTokens.TextColor.secondary.color)
                         .lineLimit(1)

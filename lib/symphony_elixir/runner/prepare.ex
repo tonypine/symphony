@@ -52,7 +52,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   # The most of a failed setup step's output its report carries: its end.
   @error_max 2_000
 
-  @typedoc "Why preparing stopped: the step that failed (`clone`, `checkout`, `ticket_files`, `runtimes`, `install`, `prepare`) and its output."
+  @typedoc "Why preparing stopped: the step that failed (`clone`, `checkout`, `ticket_files`, `runtimes`, `install`, `prepare`) and its output; a command's ends with the command and how it ended."
   @type failure :: {:error, String.t(), String.t()}
 
   @doc """
@@ -97,6 +97,18 @@ defmodule SymphonyElixir.Runner.Prepare do
     toolchain = toolchain(spec["manifest"])
     buffer = Keyword.get(options, :report_buffer, ReportBuffer)
     setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end)
+  end
+
+  @doc """
+  Makes `checkout`, another checkout of the repository beside the run's workspace (the base a QA pass compares its
+  gallery with), ready to be built as a run's workspace is: `toolchain`'s runtimes, then its `install` and `prepare`
+  commands, with the host's package cache. It is no setup step of the run, and the agent's shell keeps the run's
+  own runtimes.
+  """
+  @spec prepare_checkout(Toolchain.t() | nil, Path.t(), keyword()) :: :ok | failure()
+  def prepare_checkout(toolchain, checkout, options) do
+    options = Keyword.put(options, :activate_runtimes, fn _runtimes -> :ok end)
+    with :ok <- install_runtimes(toolchain, checkout, options), do: install(toolchain, checkout, options)
   end
 
   # A run of a ticket with no files leaves none of an earlier run's behind, and tells no step.
@@ -389,7 +401,7 @@ defmodule SymphonyElixir.Runner.Prepare do
       :ok
     else
       {:error, detail} when is_binary(detail) -> {:error, "runtimes", detail}
-      failed -> {:error, "runtimes", failure_output(failed)}
+      failed -> {:error, "runtimes", failure_output(command, failed)}
     end
   end
 
@@ -422,14 +434,17 @@ defmodule SymphonyElixir.Runner.Prepare do
     |> Enum.reduce_while(:ok, fn command, :ok ->
       case run_in_box.(command) do
         {:ok, {_output, 0}} -> {:cont, :ok}
-        failed -> {:halt, {:error, box, failure_output(failed)}}
+        failed -> {:halt, {:error, box, failure_output(command, failed)}}
       end
     end)
   end
 
-  defp failure_output({:ok, {output, _status}}), do: output
-  defp failure_output({:timeout, output}), do: output
-  defp failure_output({:error, reason}), do: inspect(reason)
+  # What the command printed, then how it ended: what is kept of a long output is its end.
+  defp failure_output(command, {:ok, {output, status}}), do: ended(output, "`#{command}` exited with status #{status}")
+  defp failure_output(command, {:timeout, output}), do: ended(output, "`#{command}` had not ended after #{div(@command_timeout_ms, 60_000)} minutes")
+  defp failure_output(command, {:error, reason}), do: "`#{command}` could not run: #{inspect(reason)}"
+
+  defp ended(output, how), do: String.trim_leading(String.trim_trailing(output) <> "\n" <> how)
 
   defp run_command(command, workspace, timeout_ms),
     do: MemoryKills.run(fn -> Workspace.run_step_command(command, workspace, nil, %{}, timeout_ms) end)

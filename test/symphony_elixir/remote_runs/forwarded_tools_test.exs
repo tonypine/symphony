@@ -53,7 +53,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
         send(test_pid, {:linear_called, variables})
 
         cond do
-          query =~ "commentCreate" -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "brief", "body" => variables.body}}}}}
+          query =~ "commentCreate" -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "note", "body" => variables.body}}}}}
           query =~ "commentUpdate" -> {:ok, %{"data" => %{"commentUpdate" => %{"success" => true, "comment" => %{"id" => variables.id, "body" => variables.body}}}}}
           query =~ "commentDelete" -> {:ok, %{"data" => %{"commentDelete" => %{"success" => true}}}}
         end
@@ -75,8 +75,8 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     test "is the run's to edit at a later step, after the run paused on a question and went on", %{repo_key: repo_key} do
       client = comment_client(self())
 
-      # The code step posts the review brief.
-      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Review brief"}, linear_client: client)
+      # The code step posts a comment.
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Notes"}, linear_client: client)
 
       # The run pauses on a question, the Director answers, and the same run goes on.
       ExUnit.CaptureLog.capture_log(fn ->
@@ -84,10 +84,10 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
         assert {:ok, _answered} = Questions.answer({:ticket, repo_key, @issue_id}, question_id, "CSV")
       end)
 
-      # The handoff step edits the brief.
-      arguments = %{"comment_id" => "brief", "body" => "## Review brief\n\nCSV export."}
+      # The handoff step edits it.
+      arguments = %{"comment_id" => "note", "body" => "## Notes\n\nCSV export."}
       assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_update_comment", arguments, linear_client: client)
-      assert_received {:linear_called, %{id: "brief", body: "## Review brief\n\nCSV export."}}
+      assert_received {:linear_called, %{id: "note", body: "## Notes\n\nCSV export."}}
     end
 
     test "stays refused to another run, and to its own run once that run deleted it" do
@@ -95,17 +95,46 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       # Another run of the same ticket.
       :ok = RunStore.put_run_spec("run-2", %{RunStore.get_run_spec("run-1") | run_id: "run-2"})
       refused = fn _query, _variables, _opts -> flunk("Linear is not called for a comment the run does not own") end
-      arguments = %{"comment_id" => "brief", "body" => "Edited"}
+      arguments = %{"comment_id" => "note", "body" => "Edited"}
 
-      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Review brief"}, linear_client: client)
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Notes"}, linear_client: client)
 
       assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-2", "linear_update_comment", arguments, linear_client: refused)
       assert %{"error" => %{"code" => ":comment_not_owned_by_run"}} = output(result)
-      assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-2", "linear_delete_comment", %{"comment_id" => "brief"}, linear_client: refused)
+      assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-2", "linear_delete_comment", %{"comment_id" => "note"}, linear_client: refused)
 
-      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_delete_comment", %{"comment_id" => "brief"}, linear_client: client)
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_delete_comment", %{"comment_id" => "note"}, linear_client: client)
       assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-1", "linear_update_comment", arguments, linear_client: refused)
     end
+  end
+
+  test "the review brief a run wrote is edited in place by a later run of the ticket, and by no other ticket's" do
+    test_pid = self()
+
+    client = fn query, variables, _opts ->
+      field = if query =~ "commentCreate", do: "commentCreate", else: "commentUpdate"
+      send(test_pid, {:linear_called, field, variables})
+      {:ok, %{"data" => %{field => %{"success" => true, "comment" => %{"id" => variables.id, "url" => "https://linear.app/c/#{variables.id}"}}}}}
+    end
+
+    spec = RunStore.get_run_spec("run-1")
+    :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2"})
+    :ok = RunStore.put_run_spec("run-3", %{spec | run_id: "run-3", ticket: %{spec.ticket | issue_id: @other_issue_id, identifier: "SY-2"}})
+    write = fn run_id, body -> ForwardedTools.call(run_id, "linear_write_review_brief", %{"body" => body}, linear_client: client) end
+
+    assert {:ok, %{"isError" => false} = result} = write.("run-1", "## Review brief")
+    assert %{"result" => "created", "url" => url} = output(result)
+    assert_received {:linear_called, "commentCreate", %{id: comment_id, issueId: @issue_id}}
+
+    # The first run ended: its registry is gone, and the rework run starts with none.
+    :ok = CommentRegistry.forget_run("run-1")
+    assert {:ok, %{"isError" => false} = result} = write.("run-2", "## Review brief\n\nReworked.")
+    assert output(result) == %{"result" => "edited", "url" => url}
+    assert_received {:linear_called, "commentUpdate", %{id: ^comment_id, body: "## Review brief\n\nReworked."}}
+
+    assert {:ok, %{"isError" => false} = result} = write.("run-3", "## Review brief")
+    assert %{"result" => "created"} = output(result)
+    assert_received {:linear_called, "commentCreate", %{issueId: @other_issue_id}}
   end
 
   # Each forwarded call is a session of its own: what one call recorded, the next one finds in the
@@ -350,7 +379,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     forwarded = McpServer.forwarded_tool_names()
 
     assert local == ["run_checks", "run_tests", "list_tests", "manifest_check", "run_e2e_tests"]
-    assert Enum.all?(~w(linear_add_comment ticket_record ticket_events ticket_plan ticket_repo infrastructure_status github_get_pull_request), &(&1 in forwarded))
+    assert Enum.all?(~w(linear_add_comment linear_write_review_brief ticket_record ticket_events ticket_plan ticket_repo infrastructure_status github_get_pull_request), &(&1 in forwarded))
     assert "github_create_pull_request" in forwarded
     refute Enum.any?(~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file run_tests code_search code_read), &(&1 in forwarded))
     assert MapSet.disjoint?(MapSet.new(local), MapSet.new(forwarded))

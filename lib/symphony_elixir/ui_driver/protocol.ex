@@ -11,9 +11,11 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   adapter declares in its capabilities. Errors carry one of a closed list of codes
   (`error_codes/0`); an adapter's own message rides in `data.detail` as plain text, so no vendor
   type or id crosses. Params and results are checked against the schema's
-  `<method>_params` and `<method>_result` definitions, which allow no field they don't name.
+  `<method>_params` and `<method>_result` definitions, which allow no field they don't name. A value
+  outside a closed list is refused with the list, and a role outside it with the role to use instead.
   """
 
+  alias ExJsonSchema.Validator.Error
   alias SymphonyElixir.Runner.SecretRedaction
 
   @schema_path Path.expand("../../../priv/ui_driver/protocol.schema.json", __DIR__)
@@ -31,6 +33,11 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @codes_by_number Map.new(@error_numbers, fn {code, number} -> {number, code} end)
 
   @find_limit @document["definitions"]["find_result"]["properties"]["elements"]["allOf"] |> List.last() |> Map.fetch!("maxItems")
+
+  @roles @document["definitions"]["role"]["enum"]
+  # What an adapter maps a platform's role outside the list to (`page_model.mjs` for a web page's).
+  @role_to_use "A landmark (banner, navigation, main, region, search, form, contentinfo, complementary) is a group, " <>
+                 "and an element with none of these roles is other"
 
   @key {__MODULE__, :resolved}
 
@@ -188,13 +195,51 @@ defmodule SymphonyElixir.UiDriver.Protocol do
 
   defp validate(method, part, data) do
     if method == @handshake or Map.has_key?(@methods, method) do
-      case ExJsonSchema.Validator.validate_fragment(resolved(), "#/definitions/#{method}_#{part}", data) do
+      definition = "#{method}_#{part}"
+
+      case ExJsonSchema.Validator.validate_fragment(resolved(), "#/definitions/#{definition}", data, error_formatter: false) do
         :ok -> :ok
-        {:error, errors} -> {:error, Enum.map(errors, fn {message, path} -> "#{path}: #{message}" end)}
+        {:error, errors} -> {:error, Enum.flat_map(errors, &problems(&1, @document["definitions"][definition], data))}
       end
     else
       {:error, ["#{method} is not a method of the protocol"]}
     end
+  end
+
+  # The validator says neither the value nor the list when a value is outside a closed list, nor, for a
+  # definition of several shapes, that this is all that is wrong with the shape the data has.
+  defp problems(%Error{error: %Error.Enum{}, path: path}, definition, data) do
+    segments = path |> String.split("/") |> tl()
+    value = Enum.reduce(segments, data, &value_at/2)
+
+    for allowed <- definition |> lists_at(segments) |> Enum.uniq(), value not in allowed do
+      role = if allowed == @roles, do: ". #{@role_to_use}"
+      "#{path}: #{Jason.encode!(value)} is not one of #{Enum.join(allowed, ", ")}#{role}"
+    end
+  end
+
+  defp problems(%Error{error: %{invalid: [_ | _] = shapes} = error, path: path}, definition, data) do
+    unlisted = for %{errors: errors} <- shapes, Enum.all?(errors, &match?(%Error{error: %Error.Enum{}}, &1)), problem <- errors, do: problem
+    if unlisted == [], do: ["#{path}: #{error}"], else: Enum.flat_map(unlisted, &problems(&1, definition, data))
+  end
+
+  defp problems(%Error{error: error, path: path}, _definition, _data), do: ["#{path}: #{error}"]
+
+  defp value_at(segment, items) when is_list(items), do: Enum.at(items, String.to_integer(segment))
+  defp value_at(segment, fields), do: Map.fetch!(fields, segment)
+
+  # The closed lists the definition holds the value at a path to, in whichever of its shapes.
+  defp lists_at(%{"$ref" => "#/definitions/" <> name}, segments), do: lists_at(@document["definitions"][name], segments)
+
+  defp lists_at(node, segments) do
+    shapes = Enum.flat_map(~w(oneOf anyOf allOf), &Map.get(node, &1, []))
+    here(node, segments) ++ Enum.flat_map(shapes, &lists_at(&1, segments))
+  end
+
+  defp here(node, []), do: node |> Map.take(["enum"]) |> Map.values()
+
+  defp here(node, [segment | rest]) do
+    for below <- [node["properties"][segment], node["items"]], is_map(below), list <- lists_at(below, rest), do: list
   end
 
   defp resolved do

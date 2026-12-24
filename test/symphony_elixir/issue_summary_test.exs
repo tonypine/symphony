@@ -28,7 +28,6 @@ defmodule SymphonyElixir.IssueSummaryTest do
                  "status" => "  Waiting\non  review <!-- symphony:summary:end --> ",
                  "changelog_entry" => "Did\tthings",
                  "links" => %{
-                   "review_brief" => " https://linear.app/acme/issue/TP-7#comment-1 ",
                    "artifacts" => [%{"label" => "[Domain] brief", "url" => "https://linear.app/acme/document/x"}, %{"label" => "PR", "url" => "http://github.com/a/b/pull/1"}]
                  }
                })
@@ -36,7 +35,7 @@ defmodule SymphonyElixir.IssueSummaryTest do
       assert summary == %{
                status: "Waiting on review symphony:summary:end",
                entry: "Did things",
-               review_brief: "https://linear.app/acme/issue/TP-7#comment-1",
+               review_brief: nil,
                artifacts: [%{label: "Domain brief", url: "https://linear.app/acme/document/x"}, %{label: "PR", url: "http://github.com/a/b/pull/1"}]
              }
 
@@ -54,8 +53,8 @@ defmodule SymphonyElixir.IssueSummaryTest do
             {%{base | "status" => "<!---->"}, :invalid_summary_status},
             {%{base | "changelog_entry" => 3}, :invalid_summary_changelog_entry},
             {Map.put(base, "links", ["https://x.dev"]), :invalid_summary_links},
-            {Map.put(base, "links", %{"review_brief" => "javascript:alert(1)"}), {:invalid_summary_url, "javascript:alert(1)"}},
-            {Map.put(base, "links", %{"review_brief" => 7}), {:invalid_summary_url, nil}},
+            {Map.put(base, "links", %{"artifacts" => [%{"label" => "PR", "url" => "javascript:alert(1)"}]}), {:invalid_summary_url, "javascript:alert(1)"}},
+            {Map.put(base, "links", %{"artifacts" => [%{"label" => "PR", "url" => 7}]}), {:invalid_summary_url, nil}},
             {Map.put(base, "links", %{"artifacts" => "PR"}), :invalid_summary_artifacts},
             {Map.put(base, "links", %{"artifacts" => List.duplicate(artifact, 21)}), :invalid_summary_artifacts},
             {Map.put(base, "links", %{"artifacts" => [artifact, %{"label" => "PR"}]}), :invalid_summary_artifacts},
@@ -79,7 +78,7 @@ defmodule SymphonyElixir.IssueSummaryTest do
     end
 
     test "renders the status, the review brief, the artifacts and the changelog" do
-      summary = summary!(%{"links" => %{"review_brief" => "https://linear.app/b", "artifacts" => [%{"label" => "PR", "url" => "https://github.com/p"}]}})
+      summary = %{summary!(%{"links" => %{"artifacts" => [%{"label" => "PR", "url" => "https://github.com/p"}]}}) | review_brief: "https://linear.app/b"}
       assert {:ok, written} = IssueSummary.put("Goal", summary, ~D[2026-10-06])
 
       assert written ==
@@ -267,6 +266,23 @@ defmodule SymphonyElixir.IssueSummaryTest do
       {:ok, _event} = TicketEvents.record("repo-a", issue_id, "note", %{text: "skipped"}, [])
 
       assert [%Event{type: "attempt.pushed"}] = IssueSummary.history(issue_id)
+    end
+  end
+
+  describe "put_review_brief/2" do
+    test "points the block's link at the url and leaves every other byte alone" do
+      {:ok, description} = IssueSummary.put("**Review brief:** a person's line.", summary!(), ~D[2026-10-06])
+      linked = IssueSummary.put_review_brief(description, "https://linear.app/b")
+
+      assert linked == String.replace(description, "**Review brief:** None yet.", "**Review brief:** [Review brief](https://linear.app/b)")
+      assert IssueSummary.put_review_brief(linked, "https://linear.app/b") == linked
+      assert IssueSummary.put_review_brief(linked, "https://linear.app/c") == String.replace(linked, "linear.app/b", "linear.app/c")
+    end
+
+    test "leaves a description without a whole block as it is" do
+      for description <- ["No block.", "Goal #{@start} half"] do
+        assert IssueSummary.put_review_brief(description, "https://linear.app/b") == description
+      end
     end
   end
 

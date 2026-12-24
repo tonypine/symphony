@@ -286,6 +286,22 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
     assert run(ctx, ["/bin/bash", "-c", command]).output == "#{ctx.folder}/swift/swift\n"
   end
 
+  test "a login shell gets the agent's PATH back behind the wrappers, and any other keeps the one it is given", ctx do
+    agents = Path.join(ctx.root, "agents")
+    File.mkdir_p!(agents)
+    # No profile's folders have it, so only the agent's PATH leads to it.
+    # One name a call: dash's `command -v` reads only the first.
+    executable!(Path.join(agents, "agents-own"), "#!/bin/sh\n")
+    path = "#{ctx.bin}:/usr/bin:/bin"
+
+    for [shell, flag] <- shells() do
+      command = "SYMPHONY_AGENT_PATH=#{agents}:$PATH #{shell} #{flag} 'for name in agents-own swift; do command -v $name; done'"
+      found = run(ctx, ["/bin/bash", "-c", command], path).output |> String.split("\n", trim: true)
+      own = if flag == "-lc", do: [Path.join(agents, "agents-own")], else: []
+      assert {shell, flag, found} == {shell, flag, own ++ ["#{ctx.folder}/swift/swift"]}
+    end
+  end
+
   test "the session's PATH leads with the wrappers of the programs this machine has", ctx do
     path = TestCommandWrappers.session_env(ctx.folder, "/rest")["PATH"]
     assert String.ends_with?(path, ":/rest")

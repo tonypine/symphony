@@ -30,7 +30,8 @@ defmodule SymphonyElixir.Runner do
 
   Before any command runs, the runner points the tools' per-user state (Mix, Hex, rebar, Go, npm,
   RubyGems) at the sandbox user's home (`SymphonyElixir.Runner.ToolHomes`): mise would point some
-  of them into the host's read-only runtime cache.
+  of them into the host's read-only runtime cache. It also writes the env file of the agent's shell
+  (`SymphonyElixir.Runner.Runtimes.write_env_file/1`), which gives that shell alone its own `python3`.
 
   The runner then starts its tree (`SymphonyElixir.Runner.Application`), with its report buffer
   in `<home>/.symphony-runner/<run_id>`, and walks the run (`SymphonyElixir.Runner.Walk`: prepare
@@ -50,7 +51,7 @@ defmodule SymphonyElixir.Runner do
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, Mcp, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{SecretRedaction, ToolHomes, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -93,7 +94,8 @@ defmodule SymphonyElixir.Runner do
   take to reach Symphony before the run ends without them (until Symphony takes or refuses them by
   default; a stop meanwhile bounds the wait to `stop_delivery_wait_ms`, a cancel ends it), and
   `set_tool_homes`, which points the run's tools at folders of the sandbox user's home
-  (`ToolHomes.set/0` by default). `close_apps` stops the apps of the QA pass a walk that was killed (a
+  (`ToolHomes.set/0` by default), and `write_agent_env`, which writes the env file of the agent's
+  shell (`Runtimes.write_env_file/0` by default; the run does not start without it). `close_apps` stops the apps of the QA pass a walk that was killed (a
   cancel, a crash, a stop that did not end in time) may have left running, before the runner
   reports or exits (`AppEnvironment.close_owned/1` by default): a walk that ends closes its own. `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
   by default).
@@ -108,7 +110,8 @@ defmodule SymphonyElixir.Runner do
          {:ok, spec} <- read_spec(spec_path),
          {:ok, run_token} <- credentials(spec, env),
          {:ok, proxy_options} <- proxy_options(spec, env),
-         {:ok, connection_options} <- trusting(proxy_options, env) do
+         {:ok, connection_options} <- trusting(proxy_options, env),
+         :ok <- Keyword.get(options, :write_agent_env, &Runtimes.write_env_file/0).() do
       # Before any command runs: the tools' homes are the sandbox user's, never the runtime cache's.
       Keyword.get(options, :set_tool_homes, &ToolHomes.set/0).()
       read_run_token = fn -> run_token end

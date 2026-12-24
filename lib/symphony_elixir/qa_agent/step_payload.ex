@@ -19,14 +19,22 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
       the strings are trimmed;
     * `verdict_summary/1`: the review's own summary in plain words;
     * `reason/1`: why a step whose answer Symphony could not take ended `failed`, or what befell the app
-      it ran on, in `reason`, and whole in `reason_detail` when that is longer than `reason` takes.
+      it ran on, in `reason`, and whole in `reason_detail` when that is longer than `reason` takes;
+    * `failed_command/1`: the same of a machine step's error, when it has several lines: what failed, as its first
+      line says, with the end of what follows it, which is a failing command's own output.
   """
 
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.Runner.SecretRedaction
 
   @result_text 1_500
+  @why 300
   @reason_detail 4_000
+  @reason 300
+  # Of a failed command's reason: the most its output takes from what says what failed, and of its detail, the
+  # most that line takes.
+  @printed 140
+  @failed_line 1_000
   @title 120
   @check_expect 400
   @instruction 400
@@ -41,10 +49,11 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   @measure_unit 40
   @missing "not given"
 
-  @doc "`%{status, expected, actual}` of a check step's `answer`, or nil when it names no status."
+  @doc "`%{status, expected, actual}` of a check step's `answer`, with the `why` of one that is not a pass, or nil when it names no status."
   @spec result(map()) :: map() | nil
   def result(%{"status" => status} = answer) when is_binary(status) do
     result = %{status: status, expected: text(answer["expected"], @result_text), actual: text(answer["actual"], @result_text)}
+    result = if said?(answer["why"]), do: Map.put(result, :why, text(answer["why"], @why)), else: result
 
     case measures(answer["measures"]) do
       [] -> result
@@ -53,6 +62,8 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   end
 
   def result(_answer), do: nil
+
+  defp said?(text), do: is_binary(text) and String.trim(text) != ""
 
   @doc """
   One `%{step, status, expected, actual}` per walkthrough step a grouped walk judged (its checked
@@ -114,6 +125,40 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
       do: %{reason: reason},
       else: %{reason: reason, reason_detail: cut(whole, @reason_detail)}
   end
+
+  @doc """
+  `%{reason, reason_detail}` of a failed machine step's `output` of several lines, `%{}` for one line, which is the
+  step's reason as it is. The first line says what failed, and a command's own words end what follows: `reason` has
+  both, each cut to its share when they do not fit, and `reason_detail` the first line and the end of the rest.
+  """
+  @spec failed_command(String.t()) :: %{optional(:reason) => String.t(), optional(:reason_detail) => String.t()}
+  def failed_command(output) do
+    case output |> String.split("\n") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")) do
+      [failed, _next | _others] = lines ->
+        printed = lines |> tl() |> Enum.join(" ")
+        said = "#{cut_middle(failed, @reason - min(String.length(printed), @printed) - 1)} "
+
+        %{
+          reason: said <> cut_start(printed, @reason - String.length(said)),
+          reason_detail: cut_middle(failed, @failed_line) <> "\n" <> cut_start(lines |> tl() |> Enum.join("\n"), @reason_detail - @failed_line - 1)
+        }
+
+      _one_line ->
+        %{}
+    end
+  end
+
+  # The start of a line says what failed and its end how (a command's exit status): the middle gives way.
+  defp cut_middle(text, most) do
+    if String.length(text) <= most do
+      text
+    else
+      half = div(most - 3, 2)
+      SecretRedaction.first_characters(text, half) <> "..." <> SecretRedaction.last_characters(text, half)
+    end
+  end
+
+  defp cut_start(text, most), do: if(String.length(text) <= most, do: text, else: "..." <> SecretRedaction.last_characters(text, most - 3))
 
   # The measured values a step gave in their one shape, bounded: one in another shape is left out.
   defp measures(values) when is_list(values) do

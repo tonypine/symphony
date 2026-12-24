@@ -109,9 +109,10 @@ type Tools struct {
 	Sshd       string
 	Visudo     string
 	Sudo       string
-	// Xip, Brew and Kickstart set a new host VM up (vmsetup.go); Swiftc and Plutil check it (vmchecks.go).
+	// Xip, Brew, Curl and Kickstart set a new host VM up (vmsetup.go); Swiftc and Plutil check it (vmchecks.go).
 	Xip       string
 	Brew      string
+	Curl      string
 	Kickstart string
 	Swiftc    string
 	Plutil    string
@@ -160,6 +161,7 @@ func SystemTools() Tools {
 
 		Xip:       "/usr/bin/xip",
 		Brew:      "/opt/homebrew/bin/brew",
+		Curl:      "/usr/bin/curl",
 		Kickstart: "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
 		Swiftc:    "/usr/bin/swiftc",
 		Plutil:    "/usr/bin/plutil",

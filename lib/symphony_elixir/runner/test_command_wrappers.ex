@@ -388,8 +388,21 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
     # A function named by a path is bash's and zsh's alone, and bash's only outside its POSIX mode (`sh`).
     paths = quoted(paths_file(folder))
 
-    moves <>
+    restore_agent_path() <>
+      moves <>
       "unset symphony_wrapper\nexport PATH\nif [ -n \"${ZSH_VERSION-}\" ]; then . #{paths}; elif [ -n \"${BASH_VERSION-}\" ]; then case \":${SHELLOPTS-}:\" in *:posix:*) ;; *) . #{paths} ;; esac; fi\n"
+  end
+
+  # A login shell's profile set the PATH anew: the agent's is put back in front (`Runtimes`). `shopt`
+  # is bash's, which macOS's `sh` is too, and `[[ -o login ]]` zsh's.
+  defp restore_agent_path do
+    """
+    if [ -n "${SYMPHONY_AGENT_PATH-}" ]; then
+      if [ -n "${ZSH_VERSION-}" ]; then
+        if [[ -o login ]]; then PATH="$SYMPHONY_AGENT_PATH:$PATH"; fi
+      elif [ -n "${BASH_VERSION-}" ] && shopt -q login_shell; then PATH="$SYMPHONY_AGENT_PATH:$PATH"; fi
+    fi
+    """
   end
 
   defp paths_script(functions) do

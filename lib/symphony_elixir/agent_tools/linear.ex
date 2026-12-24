@@ -26,6 +26,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.IssueSummary
   alias SymphonyElixir.Linear.{Client, Issue, TransientRetry}
+  alias SymphonyElixir.LinearCopy
   alias SymphonyElixir.PathSafety
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.Pauses.Projector
@@ -169,6 +170,27 @@ defmodule SymphonyElixir.AgentTools.Linear do
         body
         url
       }
+    }
+  }
+  """
+
+  # The review brief's comment, under an id Symphony chose and stored first.
+  @create_review_brief_mutation """
+  mutation SymphonyAgentCreateReviewBrief($id: String!, $issueId: String!, $body: String!) {
+    commentCreate(input: { id: $id, issueId: $issueId, body: $body }) {
+      success
+      comment {
+        id
+        url
+      }
+    }
+  }
+  """
+
+  @existing_comment_query """
+  query SymphonyAgentExistingComment($ids: [ID!]!) {
+    comments(filter: { id: { in: $ids } }, first: 1) {
+      nodes { id }
     }
   }
   """
@@ -542,6 +564,104 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   def update_comment(_context, _comment_id, _body, _opts), do: {:error, :invalid_comment}
+
+  @doc """
+  Writes the ticket's one review brief: the first call creates its comment on the current issue, and
+  every later one, from any run of the ticket, edits that comment in place. The ticket's record says
+  which comment it is (`review_brief`, `SymphonyElixir.TicketState`): Symphony chooses the comment's
+  id and stores it before Linear is asked, so a call that failed at any point is safe to make again
+  and never posts a second brief. A stored comment Linear no longer has is replaced by a new one.
+
+  The link in the summary block of the issue's description is pointed at the comment when the
+  description has the block; `update_issue_summary/3` writes the same link with the block. The
+  description's lock (`SymphonyElixir.DescriptionLock`) is held throughout, so two calls at once
+  write one brief. The answer is the comment's `url` and whether it was `created` or `edited`.
+  """
+  @spec write_review_brief(context(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, term()}
+  def write_review_brief(context, body, opts \\ []) do
+    with {:ok, issue_id} <- current_issue_id(context),
+         :ok <- require_review_brief_body(body),
+         :ok <- reject_truncated_body(body),
+         :ok <- reject_ruling(body),
+         :ok <- SecretScanner.reject_fields_if_secret_pattern([body: body], context, "linear_write_review_brief", opts),
+         {:ok, linear_id} <- linear_issue(issue_id) do
+      DescriptionLock.locked(issue_id, fn -> write_review_brief_comment(issue_id, linear_id, body, opts) end)
+    end
+  end
+
+  defp require_review_brief_body(body) do
+    if is_binary(body) and String.trim(body) != "", do: :ok, else: {:error, :invalid_review_brief_body}
+  end
+
+  defp write_review_brief_comment(issue_id, linear_id, body, opts) do
+    store = Keyword.get(opts, :store, RunStore)
+    record = store.get_ticket_state(issue_id)
+    keep = &store.update_ticket_state(issue_id, %{review_brief: &1})
+    create = fn -> create_review_brief(linear_id, body, keep, opts) end
+
+    with {:ok, description} <- TicketDescription.base(record),
+         stored = TicketState.normalize(record).review_brief,
+         {:ok, result, %{url: url} = brief} <- edit_or_create_review_brief(stored, body, create, opts),
+         :ok <- keep.(brief),
+         :ok <- link_review_brief(issue_id, description, url, store, opts) do
+      {:ok, %{"url" => url, "result" => result}}
+    end
+  end
+
+  defp edit_or_create_review_brief(nil, _body, create, _opts), do: create.()
+
+  defp edit_or_create_review_brief(%{comment_id: comment_id}, body, create, opts) do
+    with {:error, _reason} = error <- edit_review_brief(comment_id, body, opts) do
+      if comment_gone?(comment_id, opts), do: create.(), else: error
+    end
+  end
+
+  # The id is kept before Linear is asked, so a create whose answer is lost is found by the next call.
+  defp create_review_brief(linear_id, body, keep, opts) do
+    comment_id = LinearCopy.new_linear_id()
+    variables = %{id: comment_id, issueId: linear_id, body: body}
+
+    with :ok <- keep.(%{comment_id: comment_id, url: nil}),
+         {:ok, response} <- graphql(@create_review_brief_mutation, variables, opts) do
+      written_review_brief(response, "commentCreate", "created", comment_id)
+    end
+  end
+
+  defp edit_review_brief(comment_id, body, opts) do
+    with {:ok, response} <- graphql(@update_comment_mutation, %{id: comment_id, body: body}, opts) do
+      written_review_brief(response, "commentUpdate", "edited", comment_id)
+    end
+  end
+
+  defp written_review_brief(response, field, result, comment_id) do
+    with {:ok, response} <- check_mutation_success(response, field) do
+      case get_in(response, ["data", field, "comment", "url"]) do
+        url when is_binary(url) -> {:ok, result, %{comment_id: comment_id, url: url}}
+        _none -> {:error, :review_brief_not_returned}
+      end
+    end
+  end
+
+  # Asked only after an edit failed. An answer that can't be read is no proof the comment is gone.
+  defp comment_gone?(comment_id, opts) do
+    case graphql(@existing_comment_query, %{ids: [comment_id]}, opts) do
+      {:ok, body} -> get_in(body, ["data", "comments", "nodes"]) == []
+      {:error, _reason} -> false
+    end
+  end
+
+  defp link_review_brief(issue_id, description, url, store, opts) do
+    case IssueSummary.put_review_brief(description, url) do
+      ^description ->
+        :ok
+
+      linked ->
+        case write_description(issue_id, linked, store, opts) do
+          {:ok, _response} -> :ok
+          {:error, reason} -> {:error, {:review_brief_link_failed, url, reason}}
+        end
+    end
+  end
 
   @spec delete_comment(context(), String.t()) :: {:ok, map()} | {:error, term()}
   def delete_comment(context, comment_id), do: delete_comment(context, comment_id, [])
@@ -1437,8 +1557,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   @doc """
   Writes the Symphony summary block at the end of the current issue's description: the status, the
-  review brief and artifact links, and one new changelog entry dated today (UTC) on top of the
-  ones the block holds, with a line for each push and verdict on the ticket's history
+  link to the review brief the ticket's record holds (`write_review_brief/3`), the artifact links,
+  and one new changelog entry dated today (UTC) on top of the ones the block holds, with a line for each push and verdict on the ticket's history
   (`IssueSummary.event_entries/1`), capped. The description is never read from Linear: the block is
   set in the description Symphony last wrote, else the one the record took at filing
   (`SymphonyElixir.TicketDescription`), and the whole text is written and kept on the record. That
@@ -1460,15 +1580,27 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # kept on it once written. A ticket with no record, or a store that can't be read, writes nothing.
   defp write_issue_summary(issue_id, summary, opts) do
     store = Keyword.get(opts, :store, RunStore)
+    record = store.get_ticket_state(issue_id)
 
-    with {:ok, base} <- TicketDescription.read(issue_id, store),
+    with {:ok, base} <- TicketDescription.base(record),
+         summary = %{summary | review_brief: review_brief_url(record)},
          {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
-         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- write_description(issue_id, description, store, opts) do
+      {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
+    end
+  end
+
+  defp review_brief_url(record) do
+    with %{url: url} <- TicketState.normalize(record).review_brief, do: url
+  end
+
+  defp write_description(issue_id, description, store, opts) do
+    with {:ok, linear_id} <- linear_issue(issue_id),
          variables = %{id: linear_id, description: description},
          {:ok, response} <- graphql(@update_issue_description_mutation, variables, opts),
          {:ok, response} <- check_mutation_success(response, "issueUpdate") do
       _ = TicketDescription.remember(issue_id, description, store)
-      {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
+      {:ok, response}
     end
   end
 
@@ -1575,7 +1707,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp summary_secret_fields(summary) do
     links = Enum.flat_map(summary.artifacts, &[artifact_label: &1.label, artifact_url: &1.url])
-    [status: summary.status, changelog_entry: summary.entry, review_brief: summary.review_brief || ""] ++ links
+    [status: summary.status, changelog_entry: summary.entry] ++ links
   end
 
   defp validate_subissue_fields(attrs) do

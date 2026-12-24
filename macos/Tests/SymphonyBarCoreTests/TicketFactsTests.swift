@@ -130,7 +130,7 @@ final class TicketFactsTests: XCTestCase {
         let payload = try XCTUnwrap(TicketEventsPayload.decode(Self.factsFeed()))
         let proved = try event(payload, "fx-18").facts
 
-        XCTAssertEqual(proved.provedCheck, TicketProvedCheck(checkID: "c1", test: "test/web_shop/filter_test.exs: keeps the filter after a relaunch"))
+        XCTAssertEqual(proved.provedCheck, TicketProvedCheck(checkID: "c1", proof: "test/web_shop/filter_test.exs: keeps the filter after a relaunch"))
         XCTAssertNil(proved.testResult)
     }
 
@@ -216,11 +216,12 @@ final class TicketFactsTests: XCTestCase {
         XCTAssertTrue(try event(payload, "o8").facts.isEmpty)
 
         // A test result missing a count, or with one of another type, is none, whatever text it carries; a check proved
-        // another way, or by a test it does not name, is none; and the counts or the check on another type are nothing.
+        // by a test it does not name is none; and the counts or the check on another type are nothing.
         for id in ["o9", "o10", "o11", "o12", "o13"] {
             XCTAssertNil(try event(payload, id).facts.testResult, id)
-            XCTAssertNil(try event(payload, id).facts.provedCheck, id)
+            if id != "o11" { XCTAssertNil(try event(payload, id).facts.provedCheck, id) }
         }
+        XCTAssertEqual(try event(payload, "o11").facts.provedCheck, TicketProvedCheck(checkID: "c2", proof: "QA"))
 
         // The timeline builds from the feed that holds them: one row each.
         XCTAssertEqual(steps(payload).count, 13)

@@ -13,7 +13,8 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
              ## What Symphony already knows
              - Branch: `auto/SY-11`, from `main`.
              - Pull request: none yet. Open it with `github_create_pull_request` at the `handoff` step; Symphony pushes the branch and does not open it.
-             - Runtimes on every command's PATH: elixir 1.19.5, erlang 28.1. Add another with `runtime_add`.
+             - Runtimes on every command's PATH: elixir 1.19.5, erlang 28.1. The repository's code runs on these, and another is added with `runtime_add`. \
+             `python3` is there for your own scripts.
              - Tests run through the `run_tests` tool and checks through `run_checks`; their results are recorded on the ticket.\
              """
 
@@ -46,7 +47,7 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
     section = KnownFacts.section(%{}, nil, %{url: "https://example.com/odd", state: nil}, false, nil)
     refute section =~ "Branch:"
     assert section =~ "- Pull request: https://example.com/odd, open."
-    assert section =~ "- The manifest names no runtimes."
+    assert section =~ "- The manifest names no runtimes: one the repository's code needs is added with `runtime_add`. `python3` is there for your own scripts."
     assert KnownFacts.section(%{"repo" => %{"branch" => "b"}}, %Toolchain{host: "linux", runtimes: %{}}, nil, false, nil) =~ "- Branch: `b`, from `main`."
   end
 end

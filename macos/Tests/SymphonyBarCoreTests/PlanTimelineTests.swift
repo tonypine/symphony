@@ -94,12 +94,13 @@ final class PlanTimelineTests: XCTestCase {
         XCTAssertEqual([ask.kind.rawValue, ask.title, ask.actor], ["ask", "Ask recorded", "Symphony"])
         XCTAssertNil(ask.detail)
 
-        // Two checks proved one after the other with the same words stay two lines.
-        let proved = entries(try history()).filter { $0.kind == .checkProved }
-        XCTAssertEqual(proved.map(\.eventIDs), [["k2"], ["k1"]])
-        XCTAssertEqual(proved.map(\.title), ["Check proved", "Check proved"])
-        XCTAssertEqual(proved.map(\.detail), [nil, nil])
-        XCTAssertEqual(proved.first?.actor, "Code #1")
+        // The checks a run proved are no lines of the timeline: its group holds them, as one fact group.
+        XCTAssertEqual(entries(try history()).filter { $0.kind == .checkProved }, [])
+        let run = try XCTUnwrap(TimelineModel.build(try history(), reference: reference, calendar: utc).items.compactMap(\.run).first { $0.title == "Code #1" })
+        let groups = RunConversation.entries([], facts: run.facts + run.steps.flatMap(\.facts)).compactMap { $0.fact.flatMap { RunFactGroup($0.kind) } }
+        XCTAssertEqual(groups.map(\.count), ["2 checks proved"])
+        XCTAssertEqual(groups.first?.gist, "c1, c2")
+        XCTAssertEqual(groups.first?.rows.map(\.text), ["PausedLineTests \u{203A} says why", "PausedLineTests \u{203A} says since when"])
 
         let waived = try entry("k3")
         XCTAssertEqual([waived.kind.rawValue, waived.title], ["checkWaived", "Check waived"])

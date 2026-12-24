@@ -266,8 +266,9 @@ struct ConductorReply: View {
     }
 }
 
-/// The Conductor inside a run's group. When it acted on the run (steered or stopped it) the message is drawn whole,
-/// under a line that says what it did and when it reaches the run; when it only watched, one quiet line.
+/// The Conductor inside a run's group. When it acted on the run (steered or stopped it) the message is drawn under a
+/// line that says what it did and when it reaches the run; when it only watched, one quiet line. A click on either
+/// shows the message whole.
 public struct ConductorRunNote: View {
     public var componentName = "conductor-run-note"
 
@@ -287,7 +288,7 @@ public struct ConductorRunNote: View {
 
     private var componentBody: some View {
         Group {
-            if message.actedOnRun { acted } else { quiet }
+            if message.actedOnRun || open { acted } else { quiet }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(message.accessibilityLabel(time: message.at.map(Self.clock)))
@@ -359,6 +360,15 @@ public struct ConductorRunNote: View {
     static let foldedLines = 2
 
     private var quiet: some View {
+        Button {
+            withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { open = true }
+        } label: {
+            quietLine.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var quietLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
             ConductorMark(size: .small)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }

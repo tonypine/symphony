@@ -188,6 +188,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # Item 20 is in the tree but not visible.
     {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "item-20", "timeout_ms" => 100})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
+
+    for {tool, arguments} <- [{"ui_wait_for", %{"role" => "banner"}}, {"ui_find", %{"role" => "banner"}}, {"ui_click", %{"target" => %{"role" => "banner"}}}] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => refusal}}, false, _state} = call!(state, tool, arguments)
+      assert refusal =~ ~s|#/role: "banner" is not one of button, link, |
+      assert refusal =~ "A landmark (banner, navigation, main, "
+    end
+
     {%{"element" => %{"test_id" => "save"}}, true, _state} = call!(state, "ui_wait_for", %{"test_id" => "save", "timeout_ms" => "soon"})
 
     replies = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"find", {:error, :app_crashed, "it quit"}}]
@@ -588,6 +595,120 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
           assert state.current == "Gallery"
           state
       end
+    end
+  end
+
+  describe "a catalog entry whose address carries its appearance" do
+    # The story draws the appearance its address names, and no switch of the browser's colour scheme.
+    defp storybook(context, address \\ "/iframe.html?id={component}--{state}&globals=theme:{appearance}", start \\ &FixtureApp.start/1) do
+      server = %App{start: step("sleep 300"), foreground: true, ready: "true"}
+      site = web("Site", app: server, catalog: %Catalog{kind: :storybook, product: "Stories", url_template: address})
+      stories = %{web("Stories") | kind: :catalog, app: server}
+      fake = start.(evidence_directory: context.evidence, follows_appearance: false)
+      records = Path.join(Path.dirname(context.workspace), "records")
+      state = new_state(context, [site, stories], %{"Stories" => fake}, app_options: [records_dir: records])
+      on_exit(fn -> UiTools.close(state) end)
+      {%{"state" => "running"}, true, state} = call!(put_in(state.waits.redraw_ms, 60), "ui_start_app", %{"product" => "Stories"})
+      {fake, state}
+    end
+
+    defp open_button(state), do: call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default", "appearance" => "light"}))
+    defp calls_after(fake, count), do: fake |> FakeAdapter.calls() |> Enum.drop(count)
+
+    test "is opened again in the one asked for, in the window as it is, with no redraw awaited", context do
+      {fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      {_resized, true, state} = call!(state, "ui_resize", %{"width" => 500, "height" => 700})
+      before = length(FakeAdapter.calls(fake))
+
+      {answer, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert %{"mode" => "dark", "was" => "light", "opened_again" => "Button/default, whose address" <> _} = answer
+      assert [{"appearance", %{"mode" => "dark"}}, {"open", entry}] = calls_after(fake, before)
+      assert entry == %{"component" => "Button", "state" => "default", "appearance" => "dark"}
+
+      # In the one it shows, nothing is opened: what was done in it stays.
+      before = length(FakeAdapter.calls(fake))
+      {same, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert same == %{"mode" => "dark", "was" => "dark"}
+      assert [{"appearance", _dark}] = calls_after(fake, before)
+
+      {%{"view" => %{"tree" => _tree}}, true, _state} = call!(state, "ui_appearance", %{"mode" => "light", "look" => "window"})
+      assert ["appearance", "open", "look"] = fake |> calls_after(before + 1) |> Enum.map(&elem(&1, 0)) |> Enum.take(3)
+    end
+
+    test "never holds back the next step's start: the app is reused, and the entry's next switch opens it again", context do
+      {fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      {_switched, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      {%{"reused" => true}, true, state} = call!(state, "ui_start_app", %{"product" => "Stories"})
+      assert Enum.count(methods(fake), &(&1 == "start")) == 1
+
+      before = length(FakeAdapter.calls(fake))
+      {%{"was" => "dark", "opened_again" => _again}, true, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+      assert [{"appearance", _light}, {"open", %{"appearance" => "light"}}] = calls_after(fake, before)
+    end
+
+    test "is no longer the view once a route, an earlier page, another tab or a fresh start opened, so a page that ignores the switch fails", context do
+      {_fake, state} = storybook(context)
+
+      leaves = [
+        {"ui_open", %{"route" => "/other"}},
+        {"ui_open", %{"back" => true}},
+        {"ui_tabs", %{"action" => "new", "url" => "/other"}},
+        {"ui_relaunch", %{}}
+      ]
+
+      for {tool, arguments} <- leaves, reduce: state do
+        state ->
+          {%{}, true, state} = call!(state, "ui_open", %{"route" => "/"})
+          {%{}, true, state} = open_button(state)
+          assert %{params: %{"component" => "Button"}} = state.appearances["Stories"].catalog_entry
+          {_left, true, state} = call!(state, tool, arguments)
+          assert state.appearances["Stories"].catalog_entry == nil
+          state = put_in(state.waits.redraw_ms, 0)
+          {%{"error" => %{"code" => "app_not_redrawn"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+          state
+      end
+    end
+
+    test "stays the view when there is no earlier page and when the tabs are only listed", context do
+      {_fake, state} = storybook(context)
+      {%{}, true, state} = open_button(state)
+      {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", %{"back" => true})
+      {%{"tabs" => _tabs}, true, state} = call!(state, "ui_tabs", %{"action" => "list"})
+      {%{"opened_again" => _again}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+    end
+
+    test "that does not open again fails the switch, and the next one opens it", context do
+      refuse_once = fn options ->
+        FakeAdapter.start(
+          fn
+            "open", %{"component" => "Button", "appearance" => "dark"}, %{refused: false} = state ->
+              {{:error, :adapter_fault, "the story did not draw"}, %{state | refused: true}}
+
+            "open", %{"component" => "Gone"}, state ->
+              {{:error, :not_found, "the catalog has no Gone"}, state}
+
+            method, params, state ->
+              FixtureApp.handle(method, params, state)
+          end,
+          Map.put(FixtureApp.initial_state(options), :refused, false)
+        )
+      end
+
+      {fake, state} = storybook(context, "/iframe.html?id={component}--{state}&globals=theme:{appearance}", refuse_once)
+      {%{}, true, state} = open_button(state)
+      # An entry the catalog does not have leaves the one shown.
+      {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Gone", "state" => "default"}))
+      {%{"error" => %{"detail" => "the story did not draw"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      {%{"mode" => "dark", "opened_again" => _again}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert Enum.count(FakeAdapter.calls(fake), &match?({"open", %{"component" => "Button", "appearance" => "dark"}}, &1)) == 2
+    end
+
+    test "is told from one whose address does not, which is switched as any page is", context do
+      {_fake, state} = storybook(context, "/iframe.html?id={component}--{state}")
+      {%{}, true, state} = open_button(state)
+      {%{"error" => %{"code" => "app_not_redrawn"}}, false, _state} = call!(put_in(state.waits.redraw_ms, 0), "ui_appearance", %{"mode" => "dark"})
     end
   end
 
@@ -1475,6 +1596,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [site, stories], %{"Stories" => fake}, app_options: [records_dir: records])
     assert UiTools.catalog_needs_no_app?(state.manifest, "Site")
     refute UiTools.catalog_needs_no_app?(state.manifest, "Stories")
+    two_catalogs = %{site | catalogs: site.catalogs ++ [%Catalog{kind: :url, product: "Site", url_template: "/parts/{component}"}]}
+    refute UiTools.catalog_needs_no_app?(%{state.manifest | products: [two_catalogs, stories]}, "Site")
 
     {%{"entries" => [_entry | _entries]}, true, state} = call!(state, "ui_catalog_list")
     assert File.exists?(Path.join(context.workspace, "built"))

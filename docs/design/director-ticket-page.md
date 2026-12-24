@@ -70,7 +70,7 @@ first screen without scrolling at both widths, tier 2 is visible on the page, ti
 | 9 | The pull request: number, state, head commit | most visits | decides | 2 |
 | 10 | The checks, by workflow, each with its state and time | some visits; every visit when red | acts when red | 2 when red, 3 when green |
 | 11 | Open findings from Code Review and QA, with screenshots | some visits | decides | 2 while open |
-| 12 | The timeline: runs, phase moves, pauses set and cleared, questions asked and answered, person actions, rule actions, verdicts | some visits | explains | 2 |
+| 12 | The timeline: runs, phase moves, pauses set and cleared, questions asked and answered, person actions, rule actions, verdicts. What a run recorded (its notes, the checks it proved, its tests, its pictures) is inside that run, grouped by kind, never a row of the timeline | some visits | explains | 2 |
 | 13 | A run's steps, unfolded into what it said, the tools it called and what they returned | some visits | explains | 3 |
 | 14 | Pauses now: each reason and since when, and whether the Director may release it | some visits | acts | 1 when paused (it is the situation) |
 | 15 | Blockers it waits on, open and resolved | some visits | decides | 2 when open, 3 when resolved |

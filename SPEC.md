@@ -6328,6 +6328,7 @@ Scoped Linear tool extension contract:
 - Tools MUST be scoped server-side to the current issue; prompt-supplied issue id arguments MUST be
   rejected.
 - Suggested baseline tools: `linear_update_state`, `linear_add_comment`, `linear_update_comment`, `linear_delete_comment`,
+  `linear_write_review_brief`,
   `linear_attach_url`, `linear_attach_file`, `linear_create_subissue`,
   `linear_add_blocked_by`, `linear_create_project_update`, `linear_create_document`,
   `linear_update_document`, `linear_get_document`, `linear_update_issue_summary`,
@@ -6335,6 +6336,13 @@ Scoped Linear tool extension contract:
   `linear_withdraw_human_action`.
 - `linear_add_comment` MAY take a `parent_id` naming a comment on the current issue; the comment is
   then posted as a reply under it.
+- `linear_write_review_brief` MUST accept only a non-blank `body`. The first call for a ticket creates
+  its review brief comment; every later call, from any run of the ticket, MUST edit that comment in
+  place. Which comment it is MUST come from Symphony's record of the ticket, where the comment's id is
+  stored before the comment is created, never from Linear's text or the agent; a stored comment
+  Linear no longer has is replaced by a new one. The body MUST pass the same checks as a comment's.
+  The tool also points the summary block's review brief link at the comment, and returns the
+  comment's `url` and whether it was `created` or `edited`.
 - No Linear tool an agent is given MUST return or change the title or description of a filed
   ticket, at any depth of a response. A run reads its ticket's ask and plan from Symphony's record (`ticket_plan`).
   `linear_create_subissue` is the one tool taking a ticket title and description, for the ticket it
@@ -6432,12 +6440,12 @@ Scoped Linear tool extension contract:
   recorded. `linear_update_issue_summary`
   MUST only write the Symphony summary block between `<!-- symphony:summary:start -->` and
   `<!-- symphony:summary:end -->`. It accepts only a one-line `status`, an optional `links` object
-  (`review_brief`, the URL of the review brief comment, and `artifacts`, a list of `label` and
-  `url`; URLs MUST be http(s)) and a one-line `changelog_entry`; every field MUST pass the same
+  (`artifacts`, a list of `label` and `url`; URLs MUST be http(s)) and a one-line `changelog_entry`; every field MUST pass the same
   secret scan as comments before any Linear call. It MUST read the description right before
   writing and leave every byte outside the block unchanged, appending the block at the end when the
   description has none; a start marker without an end marker MUST be refused with nothing written.
-  The block renders a `Symphony summary` heading with the status, the review brief link, the
+  The block renders a `Symphony summary` heading with the status, the link to the review brief the
+  ticket's record holds, the
   artifacts and a changelog of dated entries, newest first: each call replaces the status and links
   and prepends one entry dated with the UTC date, and the changelog MUST be capped (the Elixir cap
   is 20, older entries trimmed). Every reader of an issue description that reaches an agent (the

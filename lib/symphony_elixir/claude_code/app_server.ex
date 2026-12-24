@@ -5,7 +5,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
   require Logger
   alias SymphonyElixir.AgentCaches
-  alias SymphonyElixir.{AgentEnv, AgentMcp, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
+  alias SymphonyElixir.{AgentEnv, AgentMcp, AgentPython, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
   alias SymphonyElixir.{AgentPriority, AgentProcesses}
   alias SymphonyElixir.{AgentProviders, Infrastructure}
   alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig}
@@ -86,7 +86,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       {:ok,
        Map.merge(session, %{
          run_profile: run_profile,
-         extra_env: Keyword.get(opts, :extra_env, %{}),
+         extra_env: Map.merge(agent_python_env(worker_host, opts), Keyword.get(opts, :extra_env, %{})),
          endpoint_env: endpoint_env(settings, run_profile),
          credential_variables: Keyword.get(opts, :credential_variables, []),
          builtin_tools: Keyword.get(opts, :builtin_tools, true)
@@ -642,6 +642,14 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       %Schema{} = settings -> settings
       _settings -> Config.settings!()
     end
+  end
+
+  # The agent's own `python3` for a session on this machine that has a shell. In a host's sandbox
+  # (`sandbox: :host_provided`) the runner gives it (`SymphonyElixir.Runner.Runtimes`).
+  defp agent_python_env(worker_host, opts) do
+    if is_nil(worker_host) and Keyword.get(opts, :sandbox) != :host_provided and Keyword.get(opts, :builtin_tools, true),
+      do: AgentPython.prepare_session_env(),
+      else: %{}
   end
 
   defp create_session(workspace, worker_host, settings, mcp_session, {remote_socket_path, remote_shim_path}, session_opts) do

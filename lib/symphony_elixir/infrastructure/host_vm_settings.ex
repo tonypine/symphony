@@ -62,13 +62,15 @@ defmodule SymphonyElixir.Infrastructure.HostVmSettings do
   def new(%{} = params) do
     values = Map.new(@fields, &{&1, Map.get(params, Atom.to_string(&1), Map.get(params, &1))})
 
-    case for {field, value} <- values, not (is_integer(value) and value > 0), do: "#{label(field)} must be a whole number." do
+    case for field <- @fields, not whole_number?(Map.fetch!(values, field)), do: "#{label(field)} must be a whole number." do
       [] -> {:ok, struct!(__MODULE__, values)}
       errors -> {:error, errors}
     end
   end
 
   def new(_params), do: {:error, ["The settings must name cpu_cores, memory_gb and disk_gb."]}
+
+  defp whole_number?(value), do: is_integer(value) and value > 0
 
   @doc "The settings stored as `to_map/1` gave them; nil for none or a map that does not read."
   @spec read(term()) :: t() | nil
