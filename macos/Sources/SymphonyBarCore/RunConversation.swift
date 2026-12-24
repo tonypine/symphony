@@ -328,7 +328,7 @@ public struct ConversationEntry: Equatable, Identifiable {
 public enum RunConversation {
     /// The conversation of `lines`, top to bottom, with each of `facts` where the run recorded it: after the lines
     /// written up to its time, before the first written later; one with no time, or recorded after the last line, comes
-    /// last. Facts side by side of a kind that reads as one (evidence, the checks of one test, answers) are one entry.
+    /// last. Facts side by side of a kind that reads as one (evidence, proved checks, notes, answers) are one entry.
     /// `live`: the run works on the last entry.
     public static func entries(
         _ lines: [TranscriptLine], facts: [RunFact] = [], live: Bool = false, timeZone: TimeZone = .current
@@ -565,8 +565,12 @@ public struct RunFact: Equatable, Identifiable {
         case answer([Mark], measures: [TicketMeasure])
         case evidence(counts: [EvidenceCount], measures: [TicketMeasure], pictures: [TicketPicture])
         case testResult(TicketTestResult)
-        /// The checks one test proves, in the order the run proved them.
-        case provedChecks(test: String, checkIDs: [String])
+        /// The checks the run proved side by side, in the order it proved them.
+        case provedChecks([TicketProvedCheck])
+        /// The notes the run's agent left on the ticket side by side, each whole.
+        case notes([String])
+        /// What else the run recorded side by side, a line each ("Branch pushed to GitHub · auto/SY-136").
+        case events([String])
         case changes(RunChanges)
         /// The Conductor's words while it watched the run, with the guidance it sent.
         case conductor(ConductorMessage)
@@ -592,7 +596,7 @@ public struct RunFact: Equatable, Identifiable {
 
     /// The facts `event` gives, in the order they are drawn: a verdict, the evidence, the answer, a test result, the
     /// checks a test proves, the changes. None for an event that carries no fact.
-    public static func facts(_ event: TicketEventsPayload.Event) -> [RunFact] {
+    public static func facts(_ event: TicketEventsPayload.Event, runKind: String? = nil) -> [RunFact] {
         let facts = event.facts
         var kinds: [(String, Kind)] = []
         if event.type == "verdict.recorded", var verdict = verdict(kind: event.payload.kind, outcome: event.payload.outcome, findings: facts.findings) {
@@ -609,12 +613,36 @@ public struct RunFact: Equatable, Identifiable {
             if !marks.isEmpty || !measures.isEmpty { kinds.append(("answer", .answer(marks, measures: measures))) }
         }
         if let result = facts.testResult { kinds.append(("tests", .testResult(result))) }
-        if let proved = facts.provedCheck { kinds.append(("check", .provedChecks(test: proved.test, checkIDs: [proved.checkID]))) }
+        if let proved = facts.provedCheck { kinds.append(("check", .provedChecks([proved]))) }
         if let changes = facts.changes { kinds.append(("changes", .changes(changes))) }
+        if kinds.isEmpty, let kind = recorded(event, runKind: runKind) { kinds.append(("recorded", kind)) }
         return kinds.enumerated().map { index, kind in
             RunFact(id: index == 0 ? event.id : event.id + "|" + kind.0, date: event.date, kind: kind.1)
         }
     }
+
+    /// An event with no fact of its own that a run recorded, as its run draws it: a note its agent left, else its
+    /// summary's line. Nil for one the timeline draws, one the run's group already says, and Symphony's own note that
+    /// a file was kept (its pictures are drawn as pictures).
+    static func recorded(_ event: TicketEventsPayload.Event, runKind: String?) -> Kind? {
+        guard event.runID != nil, !event.bookkeeping, !TimelineModel.staysOnTimeline(event), !TimelineModel.runTypes.contains(event.type),
+              !saidByTheRun.contains(event.type), !TimelineModel.silent(event), !TimelineModel.isMachineNote(event, runKind: runKind)
+        else { return nil }
+        if event.type == "note" {
+            guard let text = event.payload.text?.trimmingWhitespace().nonEmpty else { return nil }
+            guard event.actor?.kind == "machine" else { return .notes([text]) }
+            return event.artifacts.isEmpty ? .events([text]) : nil
+        }
+        if event.type == "brief.written", let text = event.payload.text?.trimmingWhitespace().nonEmpty { return .notes([text]) }
+        guard let title = event.summary?.title?.trimmingWhitespace().nonEmpty else { return nil }
+        return .events([[title, event.summary?.detail?.trimmingWhitespace().nonEmpty].compactMap { $0 }.joined(separator: " · ")])
+    }
+
+    /// What a run's head and steps already say: that it was sent to its host, made ready, ended, and what was decided.
+    static let saidByTheRun: Set<String> = [
+        "run.dispatched", "run.prepared", "run.finished", "run.decided", "run.removed", "run.changed", "work.saved", "workspace.synced",
+        "workspace.rebuilt",
+    ]
 
     /// A verdict's word and state from its kind and outcome as Symphony records them: a review that sent the work back
     /// reads "Request changes" in the Sent back treatment, a blocked one "Blocked"; nil without an outcome.
@@ -644,7 +672,7 @@ public struct RunFact: Equatable, Identifiable {
     }
 
     /// `next` folded into this fact when they are drawn as one: evidence after evidence (their counts by step summed,
-    /// measures and pictures kept in order), the checks of the same test, one answer after another. Nil otherwise.
+    /// measures and pictures kept in order), proved checks, notes, events, one answer after another. Nil otherwise.
     func merged(with next: RunFact) -> RunFact? {
         var kind: Kind
         switch (self.kind, next.kind) {
@@ -654,14 +682,72 @@ public struct RunFact: Equatable, Identifiable {
                 if let index = summed.firstIndex(where: { $0.step == count.step }) { summed[index].count += count.count } else { summed.append(count) }
             }
             kind = .evidence(counts: summed, measures: measures + moreMeasures, pictures: pictures + morePictures)
-        case let (.provedChecks(test, checks), .provedChecks(nextTest, more)) where test == nextTest:
-            kind = .provedChecks(test: test, checkIDs: checks + more.filter { !checks.contains($0) })
+        case let (.provedChecks(checks), .provedChecks(more)):
+            kind = .provedChecks(checks + more.filter { !checks.contains($0) })
+        case let (.notes(notes), .notes(more)):
+            kind = .notes(notes + more)
+        case let (.events(events), .events(more)):
+            kind = .events(events + more)
         case let (.answer(marks, measures), .answer(more, moreMeasures)):
             kind = .answer(marks + more, measures: measures + moreMeasures)
         default:
             return nil
         }
         return RunFact(id: id, date: date, kind: kind)
+    }
+}
+
+/// Facts of one kind recorded side by side, as their one fold line says them: how many, then the first of them.
+public struct RunFactGroup: Equatable {
+    /// A line of the unfolded group: what proves the checks after it, a note, an event.
+    public struct Row: Equatable {
+        public var text: String
+        public var checkIDs: [String]
+    }
+
+    public enum Content: Equatable { case checks, notes, events }
+
+    public var content: Content
+    /// "10 checks proved", "3 notes", "1 event".
+    public var count: String
+    /// What shows after the count while it is folded: the checks' ids, or the first note's or event's first line.
+    public var gist: String
+    public var rows: [Row]
+
+    /// The group `kind` folds into; nil for a fact drawn whole.
+    public init?(_ kind: RunFact.Kind) {
+        switch kind {
+        case let .provedChecks(checks):
+            let rows: [Row] = checks.reduce(into: []) { rows, check in
+                if let index = rows.firstIndex(where: { $0.text == check.proof }) {
+                    rows[index].checkIDs.append(check.checkID)
+                } else {
+                    rows.append(Row(text: check.proof, checkIDs: [check.checkID]))
+                }
+            }
+            self.init(
+                content: .checks, count: ActionGist.counted(checks.count, "check") + " proved",
+                gist: checks.map(\.checkID).joined(separator: ", "), rows: rows
+            )
+        case let .notes(texts):
+            self.init(texts, content: .notes, noun: "note")
+        case let .events(texts):
+            self.init(texts, content: .events, noun: "event")
+        default:
+            return nil
+        }
+    }
+
+    private init(content: Content, count: String, gist: String, rows: [Row]) {
+        self.content = content
+        self.count = count
+        self.gist = gist
+        self.rows = rows
+    }
+
+    private init(_ texts: [String], content: Content, noun: String) {
+        let first = texts.first.flatMap { $0.split(whereSeparator: \.isNewline).first.map(String.init) } ?? ""
+        self.init(content: content, count: ActionGist.counted(texts.count, noun), gist: first, rows: texts.map { Row(text: $0, checkIDs: []) })
     }
 }
 

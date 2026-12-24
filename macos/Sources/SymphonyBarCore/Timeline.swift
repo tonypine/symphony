@@ -595,6 +595,22 @@ public struct TimelineModel: Equatable {
         "evidence", "checklist.answered", "conductor.steer", "run.setup_step", "git.push_failed",
     ]
 
+    /// What a run does to its ticket, not only to itself: the only events of a run that are entries of the timeline.
+    /// Every other type, one added later included, is drawn inside the run that recorded it.
+    static let ticketTypes: Set<String> = [
+        "ask.recorded", "check.waived", "conductor.instructions", "conductor.intervention", "conductor.update", "finding.confirmed",
+        "finding.recorded", "finding.resolved", "message.sent", "person.action", "phase.entered", "plan.drafted", "plan.traced", planType,
+        "rule.action", "run.started_by_person", "situation.changed",
+    ]
+    /// The families of such events: a question or a decision asked and answered, a pause, a move, a drift.
+    static let ticketTypePrefixes = ["question.", "decision.", "pause.", "hold.", "ticket.", "drift."]
+
+    /// Whether `event` is an entry of the timeline even when a run recorded it: it is the ticket's, or a person did it.
+    static func staysOnTimeline(_ event: TicketEventsPayload.Event) -> Bool {
+        ticketTypes.contains(event.type) || ticketTypePrefixes.contains { event.type.hasPrefix($0) }
+            || (event.type == "note" && event.actor?.kind == "person")
+    }
+
     /// Bookkeeping that changes nothing a person reads.
     static let silentTypes: Set<String> = ["note.read", "message.read"]
     /// Agent events that are only the runner's bookkeeping: the agent's session id, which the session reader uses.
@@ -653,7 +669,9 @@ public struct TimelineModel: Equatable {
                     drafts[index].entry.waitsForRun = false
                 }
             }
-            if let runID = event.runID, history.runs[runID] != nil, runTypes.contains(event.type) { continue }
+            // What a run recorded is drawn inside its group (`RunFact.facts`), when the page has the run. The notes
+            // Symphony wrote itself under it stay here, folded.
+            if let runID = event.runID, history.runs[runID] != nil, !staysOnTimeline(event), !isMachineNote(event, history: history) { continue }
             // What the Conductor said while it watched a run is drawn inside that run's group, when the page has the run.
             if let watched = ConductorMessage(event: event)?.watchedRunID, history.runs[watched] != nil { continue }
             // The Conductor's reply to a message is drawn under that message, when the page has it.
@@ -775,10 +793,15 @@ public struct TimelineModel: Equatable {
     /// of the old shapes that held a step's answer before the step carried it (`MachineNote`). A person's note is never
     /// one, and a wait note recorded before notes carried `status`, or a note under no run, is drawn as it was.
     static func isMachineNote(_ event: TicketEventsPayload.Event, history: TicketEventsPayload) -> Bool {
+        guard let runID = event.runID, let run = history.runs[runID] else { return event.type == "note" && event.actor?.kind != "person" && event.payload.isStatus }
+        return isMachineNote(event, runKind: run.runKind)
+    }
+
+    /// The same, for a note under a run of kind `runKind`.
+    static func isMachineNote(_ event: TicketEventsPayload.Event, runKind: String?) -> Bool {
         guard event.type == "note", event.actor?.kind != "person" else { return false }
         if event.payload.isStatus { return true }
-        guard let runID = event.runID, let run = history.runs[runID], let text = event.payload.text else { return false }
-        return MachineNote.isMachineWritten(text, runKind: run.runKind)
+        return event.payload.text.map { MachineNote.isMachineWritten($0, runKind: runKind) } ?? false
     }
 
     /// The rule actions that fold into the entry they caused: a pause they set or lifted, a move they made.

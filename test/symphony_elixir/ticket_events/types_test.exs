@@ -865,6 +865,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
                  %{name: "status", type: "enum"},
                  %{name: "expected", max: 1_500, optional: true},
                  %{name: "actual", optional: true},
+                 %{name: "why", max: 300, optional: true},
                  %{name: "measures"}
                ]
              } = Enum.find(Types.schema("step.completed").optional, &(&1.name == "result"))
@@ -946,7 +947,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:error, {:invalid_payload, [:result]}} = Types.validate("evidence", %{caption: "Step 2", result: bad}, :agent, "qa")
       great = %{caption: "Step 2", result: %{answer | status: "great"}}
       assert {:error, {:invalid_payload, [:result]}} = Types.validate("evidence", great, :agent, "qa")
-      assert {:map, [status: _, expected: _, actual: _, measures: _]} = Types.step_answer_spec()
+      assert {:map, [status: _, expected: _, actual: _, why: _, measures: _]} = Types.step_answer_spec()
     end
   end
 
@@ -974,7 +975,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert Types.named_shapes() == [
                {"measure", "{name: string(200), value: number, unit: string(40), expected?: number}"},
-               {"step_answer", "{status: pass|fail|blocked|skipped|unprovable|plan_mismatch, expected?: string(1500), actual?: string(1500), measures?: [measure] (at most 20)}"}
+               {"step_answer", "{status: pass|fail|blocked|skipped|unprovable|plan_mismatch, expected?: string(1500), actual?: string(1500), why?: string(300), measures?: [measure] (at most 20)}"}
              ]
 
       assert Types.shape("nope") == nil

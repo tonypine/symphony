@@ -5,7 +5,9 @@ package macuser
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/xml"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -125,6 +127,82 @@ func TestOnlyTheMissingToolsAreInstalledAsHomebrewsOwner(t *testing.T) {
 	before := f.seen()
 	if err := f.driver.ensureSetUpTools(context.Background(), &bytes.Buffer{}); err != nil || f.seen() != before {
 		t.Fatalf("err = %v, argv\n%s", err, f.seen())
+	}
+}
+
+// A Python that is not the pinned archive's is not installed, one of another version is replaced, and a second run does
+// nothing.
+func TestTheAgentsPythonIsInstalledWholeInItsOwnFolder(t *testing.T) {
+	f, _ := newSetUpFixture(t)
+	tools := filepath.Join(f.root, "agent-tools")
+	f.driver.ProvisioningPaths.AgentToolsFolder = tools
+	f.driver.Tools.Tar = "/usr/bin/tar"
+	if _, err := os.Stat(f.driver.Tools.Tar); err != nil {
+		f.driver.Tools.Tar = "/bin/tar"
+	}
+	python := func(folder, version string) {
+		bin := filepath.Join(folder, "python", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "python3"), []byte("#!/bin/sh\necho Python "+version+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	python(tools, "3.9.6")
+	python(filepath.Join(f.root, "published"), agentPythonVersion)
+	archive := filepath.Join(f.state, "python.tar.gz")
+	if said, err := exec.Command(f.driver.Tools.Tar, "-czf", archive, "-C", filepath.Join(f.root, "published"), "python").CombinedOutput(); err != nil {
+		t.Fatalf("%s", said)
+	}
+	f.driver.Tools.Curl = filepath.Join(f.root, "bin", "curl")
+	curl := `#!/bin/sh
+state="$(dirname "$(dirname "$0")")/s"
+echo "curl $*" >> "$state/argv"
+while [ "$1" != -o ]; do shift; done
+cp "$state/python.tar.gz" "$2"
+`
+	if err := os.WriteFile(f.driver.Tools.Curl, []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(content))
+	ensure := func(digest string) error {
+		return f.driver.ensureAgentPython(context.Background(), digest, &bytes.Buffer{})
+	}
+	installed := func() string {
+		said, _ := exec.Command(filepath.Join(tools, "python", "bin", "python3"), "--version").Output()
+		return strings.TrimSpace(string(said))
+	}
+
+	if err := ensure(agentPythonDigest); err == nil || !strings.Contains(err.Error(), "has the SHA-256 "+digest) || installed() != "Python 3.9.6" {
+		t.Fatalf("err = %v, installed %s", err, installed())
+	}
+	if err := ensure(digest); err != nil || installed() != "Python "+agentPythonVersion || !strings.Contains(f.seen(), agentPythonArchive) {
+		t.Fatalf("err = %v, installed %s, argv\n%s", err, installed(), f.seen())
+	}
+	before := f.seen()
+	if err := ensure(digest); err != nil || f.seen() != before {
+		t.Fatalf("err = %v: a second run does nothing", err)
+	}
+	if entries, _ := os.ReadDir(tools); len(entries) != 1 {
+		t.Fatalf("left %v", entries)
+	}
+}
+
+// A run has one Python for its scripts, in one folder, whatever it runs on.
+func TestTheAgentsPythonIsTheRunImages(t *testing.T) {
+	dockerfile, err := os.ReadFile("../../../../images/run/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range []string{"ARG PYTHON_VERSION=" + agentPythonVersion + "\n", "ARG PYTHON_RELEASE=" + agentPythonRelease + "\n", "-C " + agentToolsFolder + " "} {
+		if !strings.Contains(string(dockerfile), fact) {
+			t.Errorf("the run image has no %q", fact)
+		}
 	}
 }
 

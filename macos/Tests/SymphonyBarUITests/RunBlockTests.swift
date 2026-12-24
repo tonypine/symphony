@@ -47,12 +47,20 @@ final class RunBlockTests: XCTestCase {
         XCTAssertEqual(TicketEventsPayload.exitState("failed (exit 1)").0, .failed)
     }
 
-    func testTheChecksAStepProvedSitAtTheStepRowsPitch() throws {
+    func testTheChecksAStepProvedAreOneGroupAtTheStepRowsPitch() throws {
         let run = try run("long.json", reference: "2026-12-09T21:50:00Z")
         let code = try XCTUnwrap(run.steps.first)
-        let entries = RunConversation.entries([], facts: code.facts)
-        XCTAssertGreaterThan(entries.count, 1)
-        XCTAssertEqual(RunConversationView.spacing(entries[0], entries[1]), StepListMetrics.rowSpacing)
+        let proved = RunConversation.entries([], facts: code.facts).compactMap { $0.fact.flatMap { RunFactGroup($0.kind) } }
+            .filter { $0.content == .checks }
+        XCTAssertEqual(proved.count, 1, "every check the step proved is one fold line")
+        XCTAssertGreaterThan(proved[0].rows.flatMap(\.checkIDs).count, 1)
+
+        let at = TicketPage.date("2026-12-09T21:40:00Z")
+        let sideBySide = RunConversation.entries([], facts: [
+            RunFact(id: "t", date: at, kind: .testResult(TicketTestResult(passed: 3, failed: 0))),
+            RunFact(id: "p", date: at, kind: .provedChecks([TicketProvedCheck(checkID: "c1", proof: "a_test.exs")])),
+        ])
+        XCTAssertEqual(RunConversationView.spacing(sideBySide[0], sideBySide[1]), StepListMetrics.rowSpacing)
     }
 
     func testTheRunsTimeIsSaidOnceInItsHeader() throws {

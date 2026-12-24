@@ -4,6 +4,7 @@ package macuser
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 //   - the Xcode the repository pins, at /Applications/Xcode_<version>.app beside the image's own, from the archive in
 //     images, the machine's folder a person put it in;
 //   - the tools CI and the agent run (setUpTools), from Homebrew;
+//   - the agent's own Python (ensureAgentPython);
 //   - the desktop user and what its sessions need (EnsureDesktopUser, ProvisionDesktop), less what a VM has of its own;
 //   - no way in over the network that is not Symphony's: screen sharing off, and the image's administrator, whose
 //     password everyone knows, with a random one that is kept nowhere;
@@ -34,6 +36,9 @@ func (d *Driver) SetUpVM(ctx context.Context, xcodeVersion, images string, progr
 			return d.ensureXcode(ctx, xcodeVersion, images, progress)
 		}},
 		{name: "tools", run: d.ensureSetUpTools},
+		{name: "the agent's Python", run: func(ctx context.Context, progress io.Writer) error {
+			return d.ensureAgentPython(ctx, agentPythonDigest, progress)
+		}},
 		{name: "desktop user", run: func(ctx context.Context, _ io.Writer) error {
 			state, err := d.EnsureDesktopUser(ctx)
 			return errors.Join(err, state.Unset)
@@ -112,6 +117,63 @@ func (d *Driver) ensureSetUpTools(ctx context.Context, progress io.Writer) error
 		return err
 	}
 	printInstalled(progress, strings.Join(missing, ", "))
+	return nil
+}
+
+// The agent's own Python, for the scripts it writes: the run image's version (images/run/Dockerfile), from
+// python-build-standalone. It is in a folder only the agent's shell has on its PATH (SymphonyElixir.Runner.Runtimes),
+// before /usr/bin, where Xcode's python3 is years older.
+const (
+	agentToolsFolder   = "/opt/symphony/agent-tools"
+	agentPythonVersion = "3.15.3"
+	agentPythonRelease = "20261215"
+	agentPythonDigest  = "84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646"
+	agentPythonArchive = "https://github.com/astral-sh/python-build-standalone/releases/download/" + agentPythonRelease +
+		"/cpython-" + agentPythonVersion + "+" + agentPythonRelease + "-aarch64-apple-darwin-install_only_stripped.tar.gz"
+)
+
+// ensureAgentPython installs the agent's Python, its archive checked against digest, whole or not at all, in place of
+// one of another version.
+func (d *Driver) ensureAgentPython(ctx context.Context, digest string, progress io.Writer) error {
+	what, tools := "the agent's Python "+agentPythonVersion, d.ProvisioningPaths.AgentToolsFolder
+	folder := filepath.Join(tools, "python")
+	version := stepCommand{tool: filepath.Join(folder, "bin", "python3"), args: []string{"--version"}}
+	if said, err := runStepCommand(ctx, version); err == nil && strings.TrimSpace(string(said)) == "Python "+agentPythonVersion {
+		printSkipped(progress, what, "at "+folder)
+		return nil
+	}
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(tools, ".python")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	archive := filepath.Join(work, "python.tar.gz")
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Curl, args: []string{"-fsSL", "--retry", "5", "-o", archive, agentPythonArchive}}); err != nil {
+		return err
+	}
+	content, err := os.ReadFile(archive)
+	if err != nil {
+		return err
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(content)); got != digest {
+		return fmt.Errorf("%s has the SHA-256 %s, not %s", agentPythonArchive, got, digest)
+	}
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Tar, args: []string{"-xzf", archive, "-C", work, "--no-same-owner"}}); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		return err
+	}
+	if err := os.Rename(filepath.Join(work, "python"), folder); err != nil {
+		return err
+	}
+	if _, err := runStepCommand(ctx, version); err != nil {
+		return err
+	}
+	printInstalled(progress, what+" at "+folder)
 	return nil
 }
 

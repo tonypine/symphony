@@ -524,16 +524,44 @@ defmodule SymphonyElixir.Runner.PrepareTest do
       command, workspace, timeout -> recording_runner(ran).(command, workspace, timeout)
     end
 
-    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: failing) == {:error, "install", "boom"}
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: failing) ==
+             {:error, "install", "boom\n`echo installed` exited with status 1"}
+
     assert Agent.get(ran, & &1) == []
   end
 
   test "a command that times out or cannot start stops preparing at its box", %{spec: spec, workspace: workspace, server: server} do
     timing_out = fn _command, _workspace, _timeout -> {:timeout, "slow"} end
-    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: timing_out) == {:error, "install", "slow"}
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: timing_out) ==
+             {:error, "install", "slow\n`echo installed` had not ended after 30 minutes"}
 
     failing = fn _command, _workspace, _timeout -> {:error, :enoent} end
-    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: failing) == {:error, "install", ":enoent"}
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: failing) ==
+             {:error, "install", "`echo installed` could not run: :enoent"}
+  end
+
+  test "another checkout of the repository is prepared as the run's is, in no setup step, and the agent's runtimes stay", %{workspace: workspace, server: server} do
+    ran = start_recording()
+    {:ok, activate} = Agent.start_link(fn -> :never end)
+    options = [report_buffer: server, command_runner: recording_runner(ran), activate_runtimes: fn _runtimes -> Agent.update(activate, fn _never -> :activated end) end]
+    toolchain = Prepare.toolchain(manifest(install: ["pnpm install"], prepare: ["pnpm generate"], runtimes: %{"node" => "24"}))
+
+    assert Prepare.prepare_checkout(toolchain, workspace, options) == :ok
+
+    assert Agent.get(ran, & &1) == [
+             "mise where node@24 >/dev/null 2>&1 || mise install node@24",
+             "mise exec node@24 -- sh -c 'pnpm install'",
+             "mise exec node@24 -- sh -c 'pnpm generate'"
+           ]
+
+    assert Agent.get(activate, & &1) == :never
+    assert ReportBuffer.journal(server) == []
+    assert Prepare.prepare_checkout(nil, workspace, options) == :ok
+
+    failing = Keyword.put(options, :command_runner, fn _command, _workspace, _timeout -> {:ok, {"no such tool\n", 1}} end)
+    assert {:error, "runtimes", "no such tool\n`mise where node@24" <> _how} = Prepare.prepare_checkout(toolchain, workspace, failing)
   end
 
   test "toolchain commands run through mise with the manifest's runtimes", %{spec: spec, workspace: workspace, server: server} do
@@ -568,7 +596,9 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute File.exists?(Path.join(workspace, "installed.txt"))
 
     cannot_start = fn _command, _workspace, _timeout -> {:error, :enoent} end
-    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: cannot_start) == {:error, "runtimes", ":enoent"}
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: cannot_start) ==
+             {:error, "runtimes", "`mise where symphony-no-such-tool@0 >/dev/null 2>&1 || mise install symphony-no-such-tool@0` could not run: :enoent"}
   end
 
   test "the commands of the run, mise's install among them, see neither the run token nor the model credential",

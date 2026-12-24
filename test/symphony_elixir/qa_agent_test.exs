@@ -318,6 +318,7 @@ defmodule SymphonyElixir.QaAgentTest do
       refute Selection.unplaced?([labelled_placed])
       assert Selection.trace_reach(["lib/a.ex"], %{}, nil) == nil
       assert Selection.pass_name(%{part: "cli", platform: nil}) == "cli"
+      assert Selection.pass_name(nil) == "the other playbooks"
     end
 
     test "glob matching keeps single stars inside one directory" do

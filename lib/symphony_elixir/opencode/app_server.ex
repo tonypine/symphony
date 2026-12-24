@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Opencode.AppServer do
 
   require Logger
 
-  alias SymphonyElixir.{AgentCaches, AgentEnv, AgentMcp, AgentPriority, AgentProcesses, AgentProviders}
+  alias SymphonyElixir.{AgentCaches, AgentEnv, AgentMcp, AgentPriority, AgentProcesses, AgentProviders, AgentPython}
   alias SymphonyElixir.{Config, McpServer, PathSafety, ProjectGuidePrompt}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Harnesses.{EventStream, ToolSession}
@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Opencode.AppServer do
          {:ok, mcp_session} <- ToolSession.start(workspace, nil, @harness, opts) do
       case prepare(workspace, settings, mcp_session, opts) do
         {:ok, session} ->
-          {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{})})}
+          {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Map.merge(AgentPython.prepare_session_env(), Keyword.get(opts, :extra_env, %{}))})}
 
         {:error, reason} ->
           McpServer.stop_session(mcp_session)
@@ -288,6 +288,7 @@ defmodule SymphonyElixir.Opencode.AppServer do
          :ok <- File.write(prompt_path, prompt),
          {:ok, command} <- command(settings.execution.command, session, prompt_path),
          sandbox = sandbox_opts(session),
+         command = AgentPython.prefix_command(command, session_env(session)),
          {:ok, [executable | args], _dirs} <- DevServerSandbox.build_command(command, workspace, home, sandbox) do
       open_port(executable, args, workspace, Map.merge(session_env(session), env), session, settings.execution.command)
     end

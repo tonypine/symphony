@@ -41,8 +41,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
   defp pass_end(verdict, extra \\ %{}), do: Map.merge(%{verdict: verdict, gaps: [], app_started: true, error: nil, files: %{}}, extra)
 
-  defp apply_pass(pass_end, head \\ String.duplicate("c", 40)) do
-    opts = [settings: settings!(), repo_key: @repo_key, run_id: "run-qa", fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
+  defp apply_pass(pass_end, head \\ String.duplicate("c", 40), run_id \\ "run-qa") do
+    opts = [settings: settings!(), repo_key: @repo_key, run_id: run_id, fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
     QaVerification.apply_host_pass(issue(), pass(head), pass_end, opts)
   end
 
@@ -261,6 +261,20 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "cli: pass; mac on macos: fail; the other playbooks: pass. mac on macos: The row is gone."
       assert report =~ "mac on macos: Save"
+
+      # The next QA run gives each pass what the earlier one judged of its own steps, never another pass's.
+      again = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy) end)
+      assert_receive {:host_dispatched, cli_again, _ticket, :qa, cli_opts}, 10_000
+      assert cli_opts[:prompt] =~ "- Open the page: pass"
+      refute cli_opts[:prompt] =~ "- Save: fail"
+      end_pass(cli_again, cli_opts, @passed)
+      assert_receive {:host_dispatched, mac_again, _ticket, :qa, mac_opts}, 10_000
+      assert mac_opts[:prompt] =~ "- Save: fail: no row"
+      refute mac_opts[:prompt] =~ "- Open the page: pass"
+      end_pass(mac_again, mac_opts, @passed)
+      assert_receive {:host_dispatched, rest_again, _ticket, :qa, rest_opts}, 10_000
+      end_pass(rest_again, rest_opts, @passed)
+      assert Task.await(again) == :ok
     end
 
     defp journey(opts), do: opts[:prompt] |> String.split("Journeys to verify") |> Enum.at(1) |> String.split("This ticket has a plan") |> hd()
@@ -483,7 +497,55 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_step_list: [review]) end)
 
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
-      assert {:ok, %{steps: [%{id: "review"}], job: %{on_host: true}}} = SteppedQa.read_pass(opts[:qa].stepped)
+      assert {:ok, %{steps: [%{id: "review"}], job: job}} = SteppedQa.read_pass(opts[:qa].stepped)
+      assert %{on_host: true, earlier_passes: nil} = job
+      refute opts[:prompt] =~ "had QA passes before"
+
+      :ok = HostRun.notify_end(run_id, :decided)
+      assert Task.await(task) == :ok
+    end
+
+    defp commit!(clone, file) do
+      File.write!(Path.join(clone, file), "changed")
+      {_out, 0} = System.cmd("git", ["add", "."], cd: clone)
+      {_out, 0} = System.cmd("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", file], cd: clone)
+      {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: clone)
+      String.trim(head)
+    end
+
+    defp failed_on(details, finding) do
+      step = %{"name" => "Walkthrough step 11: Header", "status" => "fail", "details" => details}
+      found = %{"step" => "Step 11", "expected" => "right", "actual" => finding}
+      %{"verdict" => "fail", "summary" => "No.", "steps" => [step], "findings" => [found]}
+    end
+
+    test "carries what the ticket's earlier passes decided, an older ruling the last verdict lacks with it, in the steps and in the one prompt" do
+      {clone, first} = clone_at_head!()
+      gap = %{"name" => "Step 11: Header", "status" => "pass", "details" => "Remark: links 24px apart, the prototype has 22.4px."}
+      frame = %{"step" => "Step 16", "expected" => "48px above the footer", "actual" => "80px"}
+      apply_pass(pass_end(%{"verdict" => "fail", "summary" => "No.", "steps" => [gap], "findings" => [frame]}), first)
+      [%{id: finding_id}] = TicketEvents.query(@issue_id, types: ["finding.recorded"])
+      second = commit!(clone, "shell.css")
+      answer = %{finding_id: finding_id, how: "The footer's margin is 16px."}
+      {:ok, _resolved} = TicketEvents.record(@repo_key, @issue_id, "finding.resolved", answer, actor: {:agent, "run-rework", "rework"}, head_sha: second)
+      apply_pass(pass_end(failed_on("The Pressed story shows a stray outline.", "a stray outline")), second, "run-qa-2")
+      HostDispatchDouble.qa_head_at({:ok, %{clone: clone, head: commit!(clone, "header.css")}})
+
+      review = %Step{id: "review", title: "Review", mode: "orchestrated", prompt: "Give the verdict."}
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_step_list: [review]) end)
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+      assert {:ok, %{job: %{earlier_passes: earlier}}} = SteppedQa.read_pass(opts[:qa].stepped)
+
+      for text <- [earlier, opts[:prompt]] do
+        assert text =~ "The last verdict: fail, on head #{String.slice(second, 0, 12)}. Files changed since, by a rework or a merge of the base branch (1): header.css."
+        assert text =~ "- Walkthrough step 11: Header: fail: The Pressed story shows a stray outline."
+        assert text =~ "An earlier verdict: fail, on head #{String.slice(first, 0, 12)}. Files changed since, by a rework or a merge of the base branch (2): header.css, shell.css."
+        assert text =~ "- Step 11: Header: pass: Remark: links 24px apart, the prototype has 22.4px."
+        assert text =~ "It was answered on head #{String.slice(second, 0, 12)}: The footer's margin is 16px."
+        assert text =~ "Open: no run answered it."
+      end
+
+      assert opts[:prompt] =~ "This ticket had QA passes before this one."
 
       :ok = HostRun.notify_end(run_id, :decided)
       assert Task.await(task) == :ok

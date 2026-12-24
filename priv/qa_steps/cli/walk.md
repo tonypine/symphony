@@ -32,6 +32,8 @@ Answer with:
   command in the brief cannot run as written.
 - `expected`: what the brief said must be true.
 - `actual`: what the commands did, with each exit status.
+- `why` (whenever `status` is not `pass`): one sentence naming the defect, or what was missing. It is
+  the line people read first, so it never opens with what did pass.
 - `details`: the commands you ran and the output that bears on it.
 - `evidence`: `{{evidence_folder}}/cli-transcript.md`.
 - `measures` (only when you measured something, such as a run's duration or a file's size): one
@@ -40,5 +42,5 @@ Answer with:
 
 When you walk several steps in one session, run each step's commands in turn and answer with
 `results` in place of the fields above: one object per step, each with `step` (its number) and that
-step's own `status`, `expected`, `actual`, `details`, `evidence` and `measures`. Symphony refuses an answer that
+step's own `status`, `expected`, `actual`, `why`, `details`, `evidence` and `measures`. Symphony refuses an answer that
 misses a step and asks once more; a step still without a result is not judged, never passed.

@@ -408,6 +408,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     status: {:enum, @step_statuses},
     expected: {:optional, {:string, 1_500}},
     actual: {:optional, {:string, 1_500}},
+    why: {:optional, {:string, 300}},
     measures: {:optional, @measures}
   ]
   @step_answer {:map, @step_answer_fields}

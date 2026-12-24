@@ -64,7 +64,8 @@ existing document instead of creating a second one.
 The ticket's ask and plan are Symphony's record, read with `{{ "ticket_plan" | tool_name }}()`. The one
 part of the Linear issue description an agent writes is the Symphony summary block
 at its end, through `{{ "linear_update_issue_summary" | tool_name }}(status, links, changelog_entry)`
-(see `Review brief`).
+(see `Review brief`). The review brief itself is written with
+`{{ "linear_write_review_brief" | tool_name }}(body)`, which takes no comment id.
 
 Images and files attached to the ticket appear in its comments as
 `https://uploads.linear.app/...` links that Symphony has pre-signed, so they download

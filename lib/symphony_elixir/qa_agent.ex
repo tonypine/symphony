@@ -27,7 +27,7 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, PromptSafety, QaModeContract, ReviewAgent}
-  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms}
+  alias SymphonyElixir.QaAgent.{EarlierPasses, PlanCheck, PromptTerms}
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.{TicketFiles, TicketJourney}
   alias SymphonyElixir.Walkthrough
@@ -86,6 +86,8 @@ defmodule SymphonyElixir.QaAgent do
             optional(:groomed) => true
           },
           optional(:proofs) => [Walkthrough.step()],
+          # What the ticket's earlier QA passes decided (`SymphonyElixir.QaAgent.EarlierPasses.fact/3`), nil on its first.
+          optional(:earlier_passes) => String.t() | nil,
           optional(:unprovable) => unprovable(),
           # Each part of the prompt by name, on a pass sent to a host (`SymphonyElixir.RemoteRuns.SteppedQa`).
           optional(:prompt_parts) => %{atom() => String.t()}
@@ -216,7 +218,7 @@ defmodule SymphonyElixir.QaAgent do
     Title: #{PromptSafety.linear_issue_title(issue.title || "")}
     #{issue_text(issue)}#{conductor_section(job)}
     #{decisions_rule(issue, job)}#{parent_section(parent)}#{design_section(job, parent)}#{epic_section(job)}
-    #{qa_jobs_section()}#{scope_section(job)}#{qa_mode_section(job)}
+    #{qa_jobs_section()}#{scope_section(job)}#{qa_mode_section(job)}#{earlier_passes_section(job)}
     Playbooks to follow:
 
     #{Enum.map_join(job.playbooks, "\n\n", & &1.prompt)}
@@ -313,6 +315,13 @@ defmodule SymphonyElixir.QaAgent do
   defp prompt_part(:qa_mode, job, _parent), do: qa_mode_section(job)
   defp prompt_part(:qa_mode_in_setting, job, _parent), do: setting_qa_mode_section(job)
   defp prompt_part(:unprovable, job, _parent), do: unprovable_rule(job)
+
+  defp earlier_passes_section(job) do
+    case EarlierPasses.section(Map.get(job, :earlier_passes), :pass) do
+      "" -> ""
+      section -> "\n" <> section <> "\n"
+    end
+  end
 
   # The Conductor's instructions written for this pass alone: those after the newest run that started
   # before it (`Conductor.prompt_section/2`'s `for_run:`), never ones written for another run.

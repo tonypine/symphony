@@ -104,9 +104,9 @@
       "additionalProperties": false,
       "properties": {
         "role": { "$ref": "#/definitions/role" },
-        "name": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"], "description": "The accessible name: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control." },
         "test_id": { "type": ["string", "null"] },
-        "text": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"], "description": "The whole visible text of a text, a heading, a list item, a cell, a button, a link, a menu item or a tab, its children's included, what each of its lines or blocks says apart from the next; null for every other role." },
         "value": { "type": ["string", "number", "boolean", "null"] },
         "states": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/state" } },
         "frame": { "$ref": "#/definitions/frame" },
@@ -358,6 +358,7 @@
     "find_params": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Each field given must hold: the whole name, test id or text as the element has it, case-sensitive, never a part of it.",
       "anyOf": [{ "required": ["role"] }, { "required": ["name"] }, { "required": ["test_id"] }, { "required": ["text"] }],
       "properties": {
         "role": { "$ref": "#/definitions/role" },

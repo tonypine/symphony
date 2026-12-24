@@ -21,6 +21,9 @@ harness spells a tool's name its own way: it says what each does and what it tak
 - The tool that adds a comment, with `{"body": "..."}`: adds a comment to the current
   issue and records ownership for this run. Add `"parent_id": "<comment id>"`
   to reply under a comment on the current issue.
+- The tool that writes the review brief, with `{"body": "..."}`: creates the ticket's one
+  review brief comment the first time and edits that same comment after that, from any
+  run of the ticket. It takes no comment id. Use it for the brief, never the comment tools.
 - The tool that updates a comment, with `{"comment_id": "...", "body": "..."}`: only for
   comments created earlier by this run.
 - The tool that deletes a comment, with `{"comment_id": "..."}`: only for comments

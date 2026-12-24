@@ -40,7 +40,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   `gallery_changes/1` compares the catalog of the change with its base's, as the Mac driver does:
   the base is the merge-base of the base branch on `origin` with `HEAD`, checked out beside the
   workspace; a second pass of `ui_*` sessions (`open_base`) asks the base's catalog there, as its own manifest
-  says, so its own build is made as the change's is. The change's app is stopped before: the two passes are two
+  says, so its dependencies are installed and its own build is made as the change's are. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
   target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
   without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason. Each side's
@@ -81,6 +81,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   @undrawn_reasons_shown 3
   @undrawn_names_shown 3
   @undrawn_reason_max 200
+  # Of the output of a command the base's checkout is prepared with: its end.
+  @unprepared_output_max 2_000
   @launch_arguments ~w(environment api_fixtures appearance page ticket)
   @left_to_app_words %{window: "a window size", appearance: "an appearance"}
 
@@ -632,6 +634,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
           # What it could not close is kept by the pass's own note (`QaSteps.driver_options/3`).
           _result = state.close_base.(sessions)
         end
+
+      {:error, {:not_prepared, part, output}} ->
+        kept = SecretRedaction.last_characters(output, @unprepared_output_max)
+        gallery_failed("the base's checkout could not be prepared (#{part}):\n#{kept}")
 
       {:error, reason} ->
         gallery_failed("the base's app could not be started: #{inspect(reason)}")

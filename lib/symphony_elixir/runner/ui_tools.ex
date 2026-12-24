@@ -17,6 +17,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   answers once its proof is on screen (`SymphonyElixir.UiDriver.PlaceOpening`): the app stays open,
   unless the place needs other `launch_settings`, when it is started again in them and the answer says
   so (`restarted`). `ui_places` lists them, with the one `showing`.
+  `ui_appearance` waits until the app drew the switch; on a catalog entry whose address carries its
+  appearance (`{appearance}` in the catalog's `url_template`), which no switch of the system draws again, it
+  opens the entry again in the one asked for (`opened_again`).
   `ui_catalog_list` and `ui_catalog_draw` ask the catalog's product too, and leave the current
   product as it was; a catalog with `draw_args` of a desktop app QA builds answers them by its built
   program, with no app started (`catalog_needs_no_app?/2`). A product whose `ui.target` names a `build` starts that build's artifact, built
@@ -625,7 +628,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     case UiPictureTarget.read("ui_appearance", "look", arguments) do
       {:ok, picture} ->
         on_current(state, "ui_appearance", Protocol.asked_variants("appearance", action), fn entry, state ->
-          set_appearance(state, entry, action, picture)
+          switch_appearance(state, entry, appearance_of(state, entry.product).catalog_entry, action, picture)
         end)
 
       {:error, detail} ->
@@ -660,6 +663,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
       # The app's own log begins again with it.
       state = %{state | earlier_logs: Map.new(state.earlier_logs, fn {name, logs} -> {name, if(name == entry.product.name, do: %{logs | entries: 0}, else: logs)} end)}
+      state = left_catalog_entry(state, entry.product)
       state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
@@ -759,7 +763,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_open", %{"back" => true}, state) do
-    on_current(state, "ui_open", ["ui_open.back"], fn entry, state -> request(state, entry, "open", %{"back" => true}) end)
+    on_current(state, "ui_open", ["ui_open.back"], fn entry, state ->
+      case request(state, entry, "open", %{"back" => true}) do
+        {{:ok, back}, state} -> {{:ok, back}, left_catalog_entry(state, entry.product)}
+        not_back -> not_back
+      end
+    end)
   end
 
   defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "{{tool:ui_open}} takes a place, a route, a component and a state, or back"}, state}
@@ -934,6 +943,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp altered_by(state, %{product: %{name: name}}, "appearance", %{"reduced_motion" => _asked}), do: altered(state, name, "reduced motion changed")
   defp altered_by(state, _entry, _method, _arguments), do: state
 
+  # Another tab is another page than the catalog entry the one before it showed.
+  defp left_by(state, entry, "tabs", %{"action" => action}) when action != "list", do: left_catalog_entry(state, entry.product)
+  defp left_by(state, _entry, _method, _arguments), do: state
+
   # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
   # appearance, when it declares one. Neither has a default, so a call without is refused before
   # anything starts, with what to choose from.
@@ -1074,6 +1087,50 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
+  defp switch_appearance(state, entry, nil, action, picture), do: set_appearance(state, entry, action, picture)
+
+  # A catalog entry whose address carries its appearance is drawn in it by that address, never by the
+  # platform's switch: it is opened again in the one asked for, in the window as it is, and answers once it
+  # drew. In the one it shows already nothing is opened, so what was done in it stays.
+  defp switch_appearance(state, entry, shown, %{"mode" => mode} = action, picture) do
+    with {{:ok, result}, state} <- set_platform_appearance(state, entry, action),
+         {{:ok, opened}, state} <- in_catalog_entry_appearance(state, entry, shown, mode) do
+      answer = {{:ok, Map.merge(%{result | "was" => shown.appearance || result["was"]}, opened)}, state}
+      if picture, do: with_view(answer, entry, picture), else: answer
+    end
+  end
+
+  defp in_catalog_entry_appearance(state, _entry, %{appearance: mode}, mode), do: {{:ok, %{}}, state}
+
+  defp in_catalog_entry_appearance(state, entry, %{params: %{"component" => component, "state" => entry_state} = params}, mode) do
+    with {{:ok, _opened}, state} <- open_catalog_entry_at(state, entry, params, mode) do
+      {{:ok, %{"opened_again" => "#{component}/#{entry_state}, whose address carries its appearance: what was done in it since it opened is gone"}}, state}
+    end
+  end
+
+  # What the page shows after an entry that did not open is not known: the entry remembered, the one before
+  # it when the catalog has none by that name, has no appearance then, so the next switch opens it again.
+  defp open_catalog_entry_at(state, entry, params, mode) do
+    asked = %{params: Map.take(params, ~w(component state)), appearance: mode}
+    before = appearance_of(state, entry.product).catalog_entry
+    {answer, state} = request(state, entry, "open", Map.put(params, "appearance", mode))
+
+    shown =
+      case answer do
+        {:ok, _opened} -> asked
+        {:error, "not_found", _detail} -> before && %{before | appearance: nil}
+        _did_not_open -> %{asked | appearance: nil}
+      end
+
+    {answer, showing_catalog_entry(state, entry.product, shown)}
+  end
+
+  # The platform's own switch alone, for a view it does not draw again.
+  defp set_platform_appearance(state, entry, action) do
+    with {{:ok, result}, state} <- act(state, entry, "appearance", action, nil),
+         do: {{:ok, result}, now_in(state, entry.product, result["mode"])}
+  end
+
   defp redrawn(state, _entry, _before, %{"mode" => mode, "was" => mode}), do: {:ok, state}
 
   defp redrawn(state, entry, before, result) do
@@ -1128,7 +1185,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   # platform may show in another appearance, it is brought forward and put in its own first. Failing
   # that, the other product stays the current one, so a later call tries again.
   defp open_route(state, entry, route) do
-    with {{:ok, _forward}, state} <- brought_forward(state, entry), do: request(state, entry, "open", %{"location" => route})
+    with {{:ok, _forward}, state} <- brought_forward(state, entry),
+         do: state |> left_catalog_entry(entry.product) |> request(entry, "open", %{"location" => route})
   end
 
   defp brought_forward(state, entry) do
@@ -1160,7 +1218,7 @@ defmodule SymphonyElixir.Runner.UiTools do
          {{:ok, restarted}, state} <- in_settings(state, entry, destination.place.launch_settings),
          entry = state.sessions[entry.product.name],
          # From here a failure is the app's on its way to the place, no longer of making it ready.
-         state = put_in(state.places.opening, true),
+         state = put_in(state.places.opening, true) |> left_catalog_entry(entry.product),
          {{:ok, opened}, state} <- PlaceOpening.open(destination, place_session(state, entry), state) do
       {{:ok, Map.merge(opened, restarted)}, put_in(state.places.opened[entry.product.name], destination)}
     end
@@ -1296,12 +1354,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # Each product's appearance: the one it was launched in and the one it is in now, nil when neither
-  # whoever opened it nor its platform said.
-  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, %{at_launch: nil, now: nil})
+  # whoever opened it nor its platform said. `catalog_entry` is the entry it shows when the entry's address
+  # carries its appearance: its `params` (component, state) and the `appearance` it was opened in.
+  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, %{at_launch: nil, now: nil, catalog_entry: nil})
 
-  defp launched_in(state, product, mode), do: %{state | appearances: Map.put(state.appearances, product.name, %{at_launch: mode, now: mode})}
+  defp launched_in(state, product, mode), do: with_appearance(state, product, %{at_launch: mode, now: mode, catalog_entry: nil})
+  defp now_in(state, product, mode), do: with_appearance(state, product, %{now: mode})
+  defp showing_catalog_entry(state, product, shown), do: with_appearance(state, product, %{catalog_entry: shown})
+  defp left_catalog_entry(state, product), do: showing_catalog_entry(state, product, nil)
 
-  defp now_in(state, product, mode), do: %{state | appearances: Map.put(state.appearances, product.name, %{appearance_of(state, product) | now: mode})}
+  defp with_appearance(state, product, known),
+    do: %{state | appearances: Map.put(state.appearances, product.name, Map.merge(appearance_of(state, product), known))}
 
   # The app's window now, as its picture's bytes, for a comparison: never kept as evidence.
   defp window_picture(state, entry) do
@@ -1353,7 +1416,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         acted = state |> altered_by(entry, method, arguments) |> request(entry, method, params) |> keep_report(entry),
+         state = state |> altered_by(entry, method, arguments) |> left_by(entry, method, arguments),
+         acted = state |> request(entry, method, params) |> keep_report(entry),
          {{:ok, result}, state} <- after_action(acted, entry, method) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
@@ -1633,7 +1697,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A reused app was opened at its window's size first, which brings it to the front: then it is in the
   # appearance asked for, else the one it was launched in, and what it asked its server for before
-  # this start is left behind, so `ui_requests` answers this start's alone, as `ui_logs` does.
+  # this start is left behind, so `ui_requests` answers this start's alone, as `ui_logs` does. A catalog
+  # entry left open whose address carries its appearance keeps it, and holds nothing back: the system is in
+  # the one asked for, for what opens next, and an entry always opens in the one its call names.
   defp made_ready({{:ok, %{"reused" => true} = result}, state}, entry, picks) do
     appearance = picks["appearance"] || appearance_of(state, entry.product).at_launch
 
@@ -1649,10 +1715,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp in_appearance(state, _entry, none) when none in [nil, false], do: {{:ok, %{}}, state}
 
   defp in_appearance(state, entry, mode) do
-    case Capabilities.status(entry.capabilities, "ui_appearance") do
+    case {Capabilities.status(entry.capabilities, "ui_appearance"), appearance_of(state, entry.product).catalog_entry} do
       # No one switched it, so it is in the one it was launched in.
-      {:unsupported, _reason} -> {{:ok, %{}}, state}
-      _switched -> set_appearance(state, entry, %{"mode" => mode}, nil)
+      {{:unsupported, _reason}, _shown} -> {{:ok, %{}}, state}
+      {_switched, nil} -> set_appearance(state, entry, %{"mode" => mode}, nil)
+      {_switched, _shown} -> set_platform_appearance(state, entry, %{"mode" => mode})
     end
   end
 
@@ -2058,7 +2125,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     case {choose_catalog(product, arguments["catalog"]), opening_window(product, arguments), unnamed_appearance(arguments)} do
       {{:ok, catalog}, {:ok, size}, nil} ->
         entry_params = arguments |> Map.take(~w(component state appearance)) |> put_present("window", window_params(size))
-        open_catalog_entry(state, primary, catalog, {entry_params, size})
+        open_catalog_entry(state, primary, catalog, {catalog, entry_params, size})
 
       {{:ok, _catalog}, window, appearance} ->
         problems = for({:error, problem} <- [window], do: problem) ++ List.wrap(appearance)
@@ -2156,8 +2223,13 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
 
-  defp open_entry_at_size(state, entry, {entry_params, size}) do
-    case request(state, entry, "open", entry_params) do
+  defp open_entry_at_size(state, entry, {catalog, entry_params, size}) do
+    opened =
+      if is_binary(catalog.url_template) and String.contains?(catalog.url_template, "{appearance}"),
+        do: open_catalog_entry_at(state, entry, entry_params, entry_params["appearance"]),
+        else: state |> left_catalog_entry(entry.product) |> request(entry, "open", entry_params)
+
+    case opened do
       {{:ok, opened}, state} -> state |> now_in(entry.product, entry_params["appearance"]) |> open_at(entry, opened, size)
       failed -> failed
     end
@@ -2626,6 +2698,11 @@ defmodule SymphonyElixir.Runner.UiTools do
     "enum" => UiPictureTarget.targets(),
     "description" => "Answer the view the action left too (view: a {{tool:ui_look}}'s picture and shallow tree), and what its picture shows. " <> UiPictureTarget.guide()
   }
+  @role %{
+    "type" => "string",
+    "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other),
+    "description" => "A landmark (banner, navigation, main, region) is a group; an element with none of these roles is other."
+  }
   @target %{
     "type" => "object",
     "description" =>
@@ -2633,7 +2710,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
-      "role" => %{"type" => "string"},
+      "role" => @role,
       "name" => %{"type" => "string"},
       "test_id" => %{"type" => "string"},
       "text" => %{"type" => "string"},
@@ -2652,13 +2729,20 @@ defmodule SymphonyElixir.Runner.UiTools do
       %{"type" => "object", "required" => ["width", "height"], "properties" => %{"width" => %{"type" => "integer"}, "height" => %{"type" => "integer"}}}
     ]
   }
-  @role %{"type" => "string", "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)}
   @element_state %{"type" => "string", "enum" => @element_states}
   @locator %{
     "role" => @role,
-    "name" => %{"type" => "string", "description" => "The accessible name."},
+    "name" => %{
+      "type" => "string",
+      "description" =>
+        "The whole accessible name, case-sensitive: the visible words of a heading, a button, a link, a list item, a menu item or a tab, the label of a control. Plain text (role text) is found by text."
+    },
     "test_id" => %{"type" => "string", "description" => "The element's test id; the adapter knows which attribute holds it."},
-    "text" => %{"type" => "string"},
+    "text" => %{
+      "type" => "string",
+      "description" =>
+        "The whole visible text, case-sensitive, never a part of it: of role text, heading, listitem, cell, button, link, menuitem and tab; no other role has one. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
+    },
     "within" => @handle
   }
   @hold %{"type" => "integer", "minimum" => 0, "maximum" => 10_000, "description" => "Milliseconds to hold."}
@@ -2820,7 +2904,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_appearance",
-        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. A menu that is open keeps its old colours: close it and open it again after the switch. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. A catalog entry whose address carries its appearance is opened again in the new one, in the same window, and the answer says so (opened_again). A menu that is open keeps its old colours: close it and open it again after the switch. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
         %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
         ["mode"]
       )

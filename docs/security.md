@@ -212,7 +212,8 @@ macOS, which holds its Hex home, its `elixir_make` cache and Dialyxir's core PLT
 so one run can change what a later run reads: Hex checks each package tarball against the checksums
 in `mix.lock`, and `elixir_make` checks each precompiled archive against the package's checksum
 file, before using it. The host's own `~/.hex` and `~/Library/Caches` stay read-only, and the
-folder never holds `hex.config`, which can hold Hex API and repo keys.
+folder never holds `hex.config`, which can hold Hex API and repo keys. The agents' own `python3`
+is kept beside it, in `~/Library/Caches/symphony/tools`, which they may read and run but not write.
 
 ### Workflow and instruction files
 

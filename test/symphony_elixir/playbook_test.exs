@@ -195,11 +195,10 @@ defmodule SymphonyElixir.PlaybookTest do
     flat = String.replace(body, ~r/\s+/, " ")
 
     assert flat =~ "At every handoff, leave one comment written for whoever judges the work next"
-    assert flat =~ "One brief per ticket."
 
     assert flat =~
-             "Only the first handoff creates it, with `linear_add_comment`; " <>
-               "each later one edits it in place with `linear_update_comment`, never posting a second brief."
+             "Write it with `linear_write_review_brief(body)`, at every handoff. A ticket has one brief: " <>
+               "Symphony creates the comment the first time and edits that same comment after that, whichever run calls it."
 
     assert flat =~ "Write it before the state move that hands the ticket over."
 
@@ -250,16 +249,16 @@ defmodule SymphonyElixir.PlaybookTest do
     refute flat =~ "Approve Plan"
 
     assert flat =~
-             "Only the first handoff creates it, with `linear_add_comment`; " <>
-               "each later one edits it in place with `linear_update_comment`, never posting a second brief."
+             "Write it with `linear_write_review_brief(body)`, at every handoff. A ticket has one brief: " <>
+               "Symphony creates the comment the first time and edits that same comment after that, whichever run calls it."
 
     # PR to Code Review.
     assert flat =~
              "The review brief is left before the push (see `Review brief`): it links the PR and says what to check. " <>
-               "On a later handoff (review comments addressed, a rework verdict answered), the existing brief is edited in place with `linear_update_comment`"
+               "On a later handoff (review comments addressed, a rework verdict answered), write the whole brief again with `linear_write_review_brief`"
 
     # Human-action handoffs.
-    assert flat =~ "After a `linear_request_human_action` request, leave the review brief (see `Review brief`) pointing to the request"
+    assert flat =~ "After a `linear_request_human_action` request, write the review brief (see `Review brief`) so it points to the request."
 
     assert flat =~ "The one comment written for the person is the review brief, edited in place at each handoff."
   end
@@ -304,7 +303,7 @@ defmodule SymphonyElixir.PlaybookTest do
     end
 
     assert {:ok, review_brief} = fetch("review_brief")
-    assert String.replace(review_brief, ~r/\s+/, " ") =~ "each later one edits it in place with `linear_update_comment`"
+    assert String.replace(review_brief, ~r/\s+/, " ") =~ "Write it with `linear_write_review_brief(body)`, at every handoff."
   end
 
   test "scoped_tools lists the document tools for a ticket's long-lived artifacts" do
@@ -474,6 +473,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
     assert flat.("guardrails") =~ "Do not edit the issue body/description except through `linear_update_issue_summary`"
     assert flat.("review_brief") =~ "Next to the brief, update the summary block at the end of the issue description with `linear_update_issue_summary`"
+    assert flat.("scoped_tools") =~ "The review brief itself is written with `linear_write_review_brief(body)`, which takes no comment id."
     assert flat.("scoped_tools") =~ "`linear_update_issue_summary(status, links, changelog_entry)`"
   end
 

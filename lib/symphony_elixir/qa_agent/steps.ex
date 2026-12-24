@@ -86,6 +86,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   them (`qa_gallery`, once the build step built it), and, in its screen rules, the element names
   (the playbook's "QA names").
 
+  On a ticket QA judged before, the plan, the design check and the review are given what the earlier passes
+  decided (`SymphonyElixir.QaAgent.EarlierPasses`), and a walk its step's share in the brief (`earlier`).
+
   **Each session's app**: before every agent step that drives the app (a walk, a recheck, the
   design check), Symphony gives it the app in the step's setting. The app stays open from one step to
   the next: one that runs on the same build in the same launch settings is handed on, its window and
@@ -159,7 +162,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
-  alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
+  alias SymphonyElixir.QaAgent.{EarlierPasses, PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places}
   alias SymphonyElixir.Runner.{QaEvidence, SecretRedaction}
@@ -177,6 +180,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @design_check "design_check"
   @design_check_ids [@design_check, @design_check <> "_fresh"]
   @statuses ~w(pass fail blocked unprovable plan_mismatch)
+  @why_asked "say in one sentence, in `why`, the defect or what was missing; `actual` stays the whole account"
   @max_rechecks 3
   @max_recheck_briefs 12
   @max_recheck_rounds 2
@@ -709,7 +713,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # What the pass's own commands print reaches the review with the step's end.
   defp kept(run) do
     fn context ->
-      {:ok, {output, _status}} = result = run.(context)
+      result = run.(context)
+      {output, _status} = elem(result, 1)
       Process.put(@output_key, String.trim(output))
       result
     end
@@ -737,9 +742,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp build(state) do
     case tool(state, "qa_build", %{}) do
       {:ok, %{"exit_status" => 0} = result} -> {:ok, {Map.get(result, "output", "") <> "\n", 0}}
-      {:ok, %{"exit_status" => status} = result} -> {:ok, {ended_by_reason(Map.get(result, "output", "") <> "\n"), status}}
+      {:ok, %{"exit_status" => status} = result} -> failed_with(Map.get(result, "output", "") <> "\n", status)
       {:ok, result} -> {:ok, {Jason.encode!(result) <> "\n", 0}}
-      {:error, error} -> {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+      {:error, error} -> error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -753,7 +758,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       output = "Launched: #{Jason.encode!(launched)}\nqa_check_app: #{Jason.encode!(health)}\n"
       {:ok, {output, if(health["healthy"] == true, do: 0, else: 1)}}
     else
-      {:error, error} -> {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+      {:error, error} -> error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -768,7 +773,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         {:ok, {opened <> Enum.map_join(failed, "", &"- `#{&1["place"]}` failed: #{&1["problem"]}\n"), if(failed == [], do: 0, else: 1)}}
 
       {:error, error} ->
-        {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+        error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -795,7 +800,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         {:ok, {gallery_output(changes) <> record_pictures(state, changes), 0}}
 
       {:error, error} ->
-        {:ok, {error |> tool_error() |> ended_by_reason(), 1}}
+        error |> tool_error() |> failed_with(1)
     end
   end
 
@@ -1066,11 +1071,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp tool_error(other), do: "#{inspect(other)}\n"
 
   # A failed step's reason is the last line it printed (`PhaseSteps.failure_reason/1`): an error of several lines, such
-  # as one that quotes an app's log, says what failed in its first, which comes again at its end.
-  defp ended_by_reason(output) do
-    case String.split(output, "\n", trim: true) do
-      [reason, _next | _others] -> String.trim_trailing(output) <> "\n" <> reason <> "\n"
-      _one_line -> output
+  # as one that quotes a command's output, says what failed in its first and why at its end, so it says its own.
+  defp failed_with(output, status) do
+    case StepPayload.failed_command(output) do
+      said when said == %{} -> {:ok, {output, status}}
+      said -> {:ok, {output, status}, said}
     end
   end
 
@@ -1401,7 +1406,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp after_turn({:partial, _answer, why}, state, step, run, notes, 1), do: after_turn({:error, why}, state, step, run, notes, 1)
 
   defp after_turn({:partial, answer, why}, state, step, run, _notes, _attempt) do
-    Logger.info("QA step #{step.id} of #{state.job.issue.identifier} answered its group in part (#{why}); the checks with no result are blocked")
+    Logger.info("QA step #{step.id} of #{state.job.issue.identifier} answered in part (#{why}); taken as it is, a check with no result blocked")
     passed(state, step, run, answer)
   end
 
@@ -1713,9 +1718,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp check_one(%{"status" => status} = answer) do
-    if status in @statuses,
-      do: {:ok, answer},
-      else: {:error, "`status` must be one of #{Enum.join(@statuses, ", ")}"}
+    cond do
+      status not in @statuses -> {:error, "`status` must be one of #{Enum.join(@statuses, ", ")}"}
+      unexplained?(answer) -> {:partial, answer, "`status` is #{status} and `why` is missing: #{@why_asked}"}
+      true -> {:ok, answer}
+    end
   end
 
   defp check_one(answer), do: {:ok, answer}
@@ -1737,16 +1744,33 @@ defmodule SymphonyElixir.QaAgent.Steps do
     unjudged = Enum.reject(numbers, &Map.has_key?(judged, &1))
     answer = Map.put(answer, "results", Enum.map(numbers, &Map.get_lazy(judged, &1, fn -> not_judged(&1) end)))
 
-    case unjudged do
-      [] ->
+    unexplained = for number <- numbers, unexplained?(Map.get(judged, number, %{})), do: number
+
+    case {unjudged, unexplained} do
+      {[], []} ->
         {:ok, answer}
 
-      missing ->
+      {[], unexplained} ->
+        {:partial, answer, "the result of walkthrough step #{Enum.join(unexplained, ", ")} is not a pass and has no `why`: #{@why_asked}"}
+
+      {missing, _unexplained} ->
         {:partial, answer,
          "`results` has no result with a `status` of #{Enum.join(@statuses, ", ")} for walkthrough step #{Enum.join(missing, ", ")} of this group: " <>
            "give one result per step, each with its `step`"}
     end
   end
+
+  # A result that is not a pass says why in one sentence (`why`), which is what its row reads: `actual`
+  # is the whole account, and often opens with what did pass. Asked once more; the second time the
+  # result is taken as it is, since its status is the judgement.
+  defp unexplained?(%{"status" => status} = result) when status != "pass" do
+    case result["why"] do
+      why when is_binary(why) -> String.trim(why) == ""
+      _none -> true
+    end
+  end
+
+  defp unexplained?(_result), do: false
 
   defp not_judged(number) do
     %{
@@ -1754,6 +1778,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "status" => "blocked",
       "expected" => "a result for walkthrough step #{number}",
       "actual" => "the walk gave no result Symphony takes for this step, so it was not judged",
+      "why" => "The walk gave no result for this step",
       "details" => "",
       "evidence" => []
     }
@@ -1986,6 +2011,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     [
       state.services.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode, :unprovable]),
       plan_facts(state),
+      earlier_passes(state, :plan),
       command_line_plan(state),
       screen_rules(state)
     ]
@@ -1998,6 +2024,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
+      earlier_passes(state, :review),
       catalog_apps_fact(state),
       around_text(@around_texts, :review_answer, path: answer_path(state, %Step{id: @review}))
     ]
@@ -2019,10 +2046,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
+  # What the ticket's earlier QA passes decided, as each session reads it; "" on its first.
+  defp earlier_passes(state, reader), do: EarlierPasses.section(Map.get(state.job, :earlier_passes), reader)
+
   defp walk_context(state, %{target: target, brief: brief}) do
     [
       target_text(target),
       if(brief, do: "Your brief, from the lead QA agent:\n" <> json(brief), else: "The plan gave no brief for this step: walk it from its text and the ticket."),
+      earlier_passes(state, :walk),
       surface_lines(state, brief)
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2039,7 +2070,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
         "screen and an app state. Reach the place once, then judge each step in turn, with its own `evidence` events, each naming its step. " <>
         "A screenshot already taken in this session serves every step it shows: take another only for what none shows.",
       Enum.map_join(walked, "\n\n", &target_text(&1.target)),
-      "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief)),
+      "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief), @fact_bytes * 2),
+      earlier_passes(state, :walk),
       surface_lines(state, hd(walked).brief),
       "Answer with `results`: one object per step above, each with `step` (its number), `status`, `expected`, `actual`, `details` and " <>
         "`evidence`, judged on its own: one step's failure never changes another's status. Symphony refuses an answer that misses a step or " <>
@@ -2117,6 +2149,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
       gallery_pictures(state.gallery),
       "The plan's briefs, for the screens and fixtures to use:\n" <> json(Map.get(plan, "walk", [])),
+      earlier_passes(state, :design_check),
       state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode, :conductor])
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2425,9 +2458,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  defp json(value) do
+  defp json(value, bytes \\ @fact_bytes) do
     text = Jason.encode!(value, pretty: true)
-    if byte_size(text) > @fact_bytes, do: String.slice(text, 0, @fact_bytes) <> "\n…", else: text
+    if byte_size(text) > bytes, do: String.slice(text, 0, bytes) <> "\n…", else: text
   end
 
   defp tail(output) when byte_size(output) > 2_000, do: "…" <> SecretRedaction.last_characters(output, 2_000)

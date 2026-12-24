@@ -64,7 +64,7 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     assert_received :asked
     assert_received {:added, "/agent.sock", [%{name: "redis", image: "redis:7", env: %{}, port: 6379}], "run-1"}
     assert_received {:set_env, %{"REDIS_URL" => "redis://redis:6379"}}
-    assert File.read!(Runtimes.env_file(home)) == "export REDIS_URL='redis://redis:6379'\n"
+    assert File.read!(Runtimes.env_file(home)) == Runtimes.env_script(%{}, %{"REDIS_URL" => "redis://redis:6379"})
     assert decode(RunServices.call("services", nil, "run-1", %{"service" => "redis"}, options)) == started
 
     # One the manifest does not declare starts too, and the answer says to declare it.
@@ -104,7 +104,7 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     # The next run has none: its list and its shell's variables are empty, and nothing is written twice.
     assert RunServices.provisioned([], options) == :ok
     assert RunServices.running(home) == []
-    assert File.read!(Runtimes.env_file(home)) == ""
+    assert File.read!(Runtimes.env_file(home)) == Runtimes.env_script(%{}, %{})
     list = Path.join(home, ".config/symphony/services.json")
     File.rm!(list)
     assert RunServices.provisioned([], options) == :ok

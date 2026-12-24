@@ -34,6 +34,7 @@ defmodule SymphonyElixir.IssueSummary do
   # A heading with nothing in it at the end of a text: what Linear made of a marker line written
   # right above `---` (a setext heading), never a person's text.
   @empty_heading ~r/(^|\n)#+[ \t]*\s*\z/
+  @review_brief_line ~r/^\*\*Review brief:\*\*.*$/m
   @entry_date ~r/^- (\d{4}-\d{2}-\d{2})\b/
   @event_types ["attempt.pushed", "verdict.recorded", "run.ended"]
   @kind_names %{"qa" => "QA", "ci_fix" => "CI Fix", "code_review" => "Code Review", "epic_review" => "Epic Review"}
@@ -55,8 +56,10 @@ defmodule SymphonyElixir.IssueSummary do
 
   @doc """
   Builds a summary from the tool's arguments: a non-blank `status` and `changelog_entry`, and
-  `links` with an optional `review_brief` URL and an optional list of `artifacts`, each a `label`
-  and a `url`. URLs must be http(s). Text is folded onto one line and loses comment markers, so it
+  `links` with an optional list of `artifacts`, each a `label` and a `url`. URLs must be http(s).
+  Its `review_brief` is nil: the ticket's record says which comment the brief is
+  (`SymphonyElixir.AgentTools.Linear.write_review_brief/3`), and the caller sets its URL.
+  Text is folded onto one line and loses comment markers, so it
   cannot close the block early.
   """
   @spec new(map()) :: {:ok, t()} | {:error, term()}
@@ -66,9 +69,8 @@ defmodule SymphonyElixir.IssueSummary do
     with {:ok, status} <- text_field(Map.get(attrs, "status"), :invalid_summary_status),
          {:ok, entry} <- text_field(Map.get(attrs, "changelog_entry"), :invalid_summary_changelog_entry),
          true <- is_map(links) || {:error, :invalid_summary_links},
-         {:ok, review_brief} <- review_brief_field(Map.get(links, "review_brief")),
          {:ok, artifacts} <- artifacts_field(Map.get(links, "artifacts") || []) do
-      {:ok, %{status: status, review_brief: review_brief, artifacts: artifacts, entry: entry}}
+      {:ok, %{status: status, review_brief: nil, artifacts: artifacts, entry: entry}}
     end
   end
 
@@ -115,6 +117,22 @@ defmodule SymphonyElixir.IssueSummary do
   end
 
   def put_changelog(description, _events), do: description
+
+  @doc """
+  Points the block's review brief link at `url`. A description with no block, or whose link is
+  `url` already, comes back unchanged, byte for byte; nothing else is rewritten.
+  """
+  @spec put_review_brief(String.t(), String.t()) :: String.t()
+  def put_review_brief(description, url) when is_binary(description) and is_binary(url) do
+    case split(description) do
+      {:block, before, block, rest} ->
+        linked = Regex.replace(@review_brief_line, block, fn _line -> review_brief_line(url) end, global: false)
+        before <> linked <> rest
+
+      _no_block ->
+        description
+    end
+  end
 
   @doc "The types of the events a changelog line comes from (`event_entries/1`)."
   @spec event_types() :: [String.t()]
@@ -281,7 +299,7 @@ defmodule SymphonyElixir.IssueSummary do
         "",
         "**Status:** " <> summary.status,
         "",
-        "**Review brief:** " <> review_brief_line(summary.review_brief),
+        review_brief_line(summary.review_brief),
         "",
         "**Artifacts:**",
         "",
@@ -297,8 +315,8 @@ defmodule SymphonyElixir.IssueSummary do
     )
   end
 
-  defp review_brief_line(nil), do: "None yet."
-  defp review_brief_line(url), do: "[Review brief](#{url})"
+  defp review_brief_line(nil), do: "**Review brief:** None yet."
+  defp review_brief_line(url), do: "**Review brief:** [Review brief](#{url})"
 
   defp artifact_lines([]), do: "- None yet."
   defp artifact_lines(artifacts), do: Enum.map_join(artifacts, "\n", &"- [#{&1.label}](#{&1.url})")
@@ -331,9 +349,6 @@ defmodule SymphonyElixir.IssueSummary do
     |> String.replace(~r/\s+/u, " ")
     |> String.trim()
   end
-
-  defp review_brief_field(nil), do: {:ok, nil}
-  defp review_brief_field(url), do: url_field(url)
 
   defp artifacts_field(artifacts) when is_list(artifacts) and length(artifacts) <= @artifact_cap do
     Enum.reduce_while(Enum.reverse(artifacts), {:ok, []}, fn artifact, {:ok, acc} ->
