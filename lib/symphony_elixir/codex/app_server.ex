@@ -11,6 +11,7 @@ defmodule SymphonyElixir.Codex.AppServer do
   alias SymphonyElixir.AgentPriority
   alias SymphonyElixir.AgentProcesses
   alias SymphonyElixir.AgentProviders
+  alias SymphonyElixir.AgentPython
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.TicketRepo
@@ -611,6 +612,7 @@ defmodule SymphonyElixir.Codex.AppServer do
     AgentCaches.env()
     |> Map.merge(AgentEnv.gradle_env(workspace))
     |> Map.put("CODEX_HOME", codex_home.home_path)
+    |> Map.merge(AgentPython.prepare_session_env())
     |> Map.merge(extra_env)
   end
 

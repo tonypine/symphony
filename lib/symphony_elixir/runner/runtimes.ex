@@ -22,6 +22,12 @@ defmodule SymphonyElixir.Runner.Runtimes do
   the run's runtimes comes before the agent's own. The runner writes the file before a run's walk
   starts (`write_env_file/1`), so the first command has it.
 
+  A login shell the agent starts (`bash -lc`) loses that PATH: Debian's `/etc/profile` sets it anew, and
+  macOS's puts the system's folders first. So the file also exports it as `SYMPHONY_AGENT_PATH`, which
+  only the agent's shell has, and the profile sets it back: the run image's
+  `/etc/profile.d/symphony-agent-path.sh`, and in a coding run `path.sh`
+  (`SymphonyElixir.Runner.TestCommandWrappers`). The runner's own login shells have no such variable.
+
   The same file exports the run's variables (`set_variables/2`): the addresses of the services
   started for it (`SymphonyElixir.Runner.RunServices`), so each of the agent's commands has them.
 
@@ -160,7 +166,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
         "export #{name}='#{String.replace(to_string(value), "'", ~S('\''))}'\n"
       end
 
-    IO.iodata_to_binary([path | exports])
+    IO.iodata_to_binary([path, ~s(export SYMPHONY_AGENT_PATH="$PATH"\n) | exports])
   end
 
   defp read_runtimes(known), do: read_map(known)

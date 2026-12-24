@@ -93,6 +93,18 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
     end
   end
 
+  test "a login shell of the agent's gets its PATH back from the run image's profile; one of Symphony's own has none to get", %{root: root} do
+    dockerfile = File.read!(Path.expand("../../../images/run/Dockerfile", __DIR__))
+    assert [[_line, profile]] = Regex.scan(~r{echo '(.+)' >/etc/profile\.d/symphony-agent-path\.sh}, dockerfile)
+    # What the profile does: Debian's sets the PATH anew, then reads /etc/profile.d.
+    login = "PATH=/usr/bin:/bin; #{profile}; "
+
+    assert agent_path(Runtimes.env_script(%{"python" => "3.12"}, %{}, {:unix, :linux}) <> login, Path.join(root, "bin")) ==
+             ["/declared/python", Path.join(root, "bin"), "/usr/bin", "/bin", Runtimes.agent_python_folder()]
+
+    assert agent_path(login, Path.join(root, "bin")) == ["/usr/bin", "/bin"]
+  end
+
   test "the run image installs the agent's Python in that folder and leaves it off its PATH" do
     dockerfile = File.read!(Path.expand("../../../images/run/Dockerfile", __DIR__))
     assert dockerfile =~ "tar -xzf /tmp/python.tar.gz -C #{Runtimes.agent_python_folder() |> Path.dirname() |> Path.dirname()}"

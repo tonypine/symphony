@@ -55,6 +55,9 @@ if config_env() == :test do
     # The download of cloudflared (`SymphonyElixir.Infrastructure.Cloudflared`) goes to the plug a
     # test stubs under this name: no test downloads it from GitHub.
     cloudflared: [req_options: [plug: {Req.Test, SymphonyElixir.Infrastructure.Cloudflared}]],
+    # No test installs the agent's own Python for the sessions it starts
+    # (`SymphonyElixir.AgentPython`); its own tests do, from a stand-in archive.
+    agent_python: false,
     # The agent channel's address an enrolment's cloud-init carries: fixed in tests, so no test asks
     # this machine's Tailscale (`SymphonyElixir.Infrastructure.AgentUrl`). No HTTPS listener for
     # hosts binds a port in tests (`SymphonyElixir.Infrastructure.HostsListener`); its tests start one.
