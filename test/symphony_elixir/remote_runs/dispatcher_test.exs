@@ -1571,6 +1571,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       spec = RunStore.get_run_spec("run-qa")
       assert %{host_id: ^host_id, kind: "qa", qa: ^qa, image: "ghcr.io/tonypine/symphony-run:" <> _tree} = spec
       assert [%{name: "web-playwright"}] = spec.adapters
+      # A pass drives its app through its adapters: it names no browser for its commands.
+      assert spec.browser_adapter == nil
       # The pass's prompt leaves with each tool named as the run's agent calls it (the runner's harness,
       # when the run names none); only the evidence folder stays a marker, which the runner fills.
       assert "Verify it with `mcp__symphony__ui_look`, keeping {{evidence_folder}}.\n\n## The products this pass drives" <> products = spec.prompt
@@ -1734,6 +1736,38 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       mac = host!("macos", 2, 0)
       assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :implementation, run_id: "run-2", prompt: "Fix it.\n") == {:ok, "run-2"}
       assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec("run-2")
+    end
+
+    @tag manifest: @web_and_mac_apps
+    test "a coding run of a web product names the web adapter's browser for its host to fetch on Linux and on a Mac, where it opens no ui_* tool",
+         %{root: root, clone: clone} do
+      _web = ticket_branch!(root, clone, "auto/SY-1", fn seed -> File.mkdir_p!(Path.join(seed, "web")) && File.write!(Path.join(seed, "web/page.js"), "page\n") end)
+      linux = host!("linux", 2, 0)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
+      linux_spec = RunStore.get_run_spec("run-1")
+      assert %{host_id: ^linux, adapters: [%{name: "web-playwright"} = adapter], browser_adapter: adapter} = linux_spec
+      assert %{tree: tree, artifact: artifact} = adapter
+      assert tree == BuildInfo.adapter_tree("web-playwright") and artifact == BuildInfo.adapter_artifact("web-playwright")
+
+      # On a Mac the host fetches the browser, and the run's adapters, which open the ui_* tools, stay empty.
+      _mac = ticket_branch!(root, clone, "auto/SY-2", fn seed -> File.mkdir_p!(Path.join(seed, "macos")) && File.write!(Path.join(seed, "macos/App.swift"), "app\n") end)
+      mac = host!("macos", 2, 0)
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :rework, run_id: "run-2", prompt: "Fix it.\n") == {:ok, "run-2"}
+      assert %{host_id: ^mac, adapters: [], browser_adapter: %{name: "web-playwright", tree: ^tree}, prompt: "Fix it.\n"} = RunStore.get_run_spec("run-2")
+    end
+
+    @tag manifest: "formbricks"
+    test "a CI Fix run of a web product names no browser adapter" do
+      _host_id = host!("linux", 2, 0)
+      assert Dispatcher.dispatch(@ticket, :ci_fix, run_id: "run-ci", prompt: "Fix it.\n") == {:ok, "run-ci"}
+      assert %{browser_adapter: nil} = RunStore.get_run_spec("run-ci")
+    end
+
+    @tag manifest: @android_app
+    test "a coding run of a repository with no web product names no browser adapter" do
+      _host_id = host!("linux", 2, 0)
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
+      assert %{browser_adapter: nil} = RunStore.get_run_spec("run-1")
     end
   end
 

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -615,5 +616,43 @@ func TestWhatASessionLeftIsLookedForAgainAtThePassesEnd(t *testing.T) {
 	}
 	if body := end(); body != `{"checked":true,"closed":true}` {
 		t.Fatal(body)
+	}
+}
+
+func TestTheDriverFetchesARunsBrowserAdapterIntoTheCacheItsSandboxesMount(t *testing.T) {
+	f := setup(t)
+	var _ sandbox.AdapterFetcher = f.driver
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	if f.driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatal("an empty cache holds the adapter")
+	}
+	if err := f.driver.FetchAdapter(context.Background(), "web-playwright", adapterTree, "ghcr.io/tonypine/symphony-ui-adapter-web-playwright:"+adapterTree); err != nil {
+		t.Fatal(err)
+	}
+	if !f.driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatal("the fetched adapter is not in the cache")
+	}
+}
+
+func TestABrowserAdapterFetchThatFailsOrIsCutShortLeavesNoAdapterInTheCache(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", "")
+	if err := f.driver.FetchAdapter(context.Background(), "web-playwright", adapterTree, ""); err == nil || f.driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatalf("a missing artifact was fetched: %v", err)
+	}
+
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	t.Setenv("FAKE_CP_SECONDS", "30")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if err := f.driver.FetchAdapter(ctx, "web-playwright", adapterTree, ""); err == nil || f.driver.HasAdapter("web-playwright", adapterTree) {
+		t.Fatalf("a fetch past its bound was taken: %v", err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("the fetch outlived its bound: %s", took)
+	}
+	if _, err := os.Stat(filepath.Join(f.driver.AdapterRoot, "web-playwright-"+adapterTree)); !os.IsNotExist(err) {
+		t.Fatalf("a half-copied adapter is in the cache: %v", err)
 	}
 }

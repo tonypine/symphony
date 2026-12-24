@@ -82,7 +82,7 @@ create)
   echo "$image" > "$state/image-of-$name"
   for argument; do case "$argument" in "type=bind,src="*",dst=/run/symphony") control="${argument#type=bind,src=}"; echo "${control%,dst=/run/symphony}" > "$state/control-src-$name" ;; esac; done
   echo created > "$state/container-$name"; exit 0 ;;
-cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
+cp) [ -z "$FAKE_CP_SECONDS" ] || exec sleep "$FAKE_CP_SECONDS"; [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
 start)
   # As Docker, it refuses a container whose control folder, a bind source, is gone.
   if [ -f "$state/control-src-$last" ] && [ ! -d "$(cat "$state/control-src-$last")" ]; then

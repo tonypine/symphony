@@ -469,3 +469,16 @@ func (d *Driver) fetcher() *adapterFetcher {
 	}
 	return d.adapterFetcher
 }
+
+// HasAdapter says the folder of adapter at tree is in the host's adapter cache (sandbox.AdapterFetcher).
+func (d *Driver) HasAdapter(adapter, tree string) bool {
+	_, err := os.Stat(filepath.Join(d.AdapterRoot, adapter+"-"+tree, "bin", "adapter"))
+	return err == nil
+}
+
+// FetchAdapter copies the folder of adapter at tree out of its artifact into the host's adapter
+// cache, as a UI session's start does (sandbox.AdapterFetcher): a run's commands use its browser.
+func (d *Driver) FetchAdapter(ctx context.Context, adapter, tree, _ string) error {
+	_, err := d.fetcher().Fetch(ctx, adapter, tree)
+	return err
+}
