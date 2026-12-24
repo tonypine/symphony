@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -357,5 +358,86 @@ func TestAMacsJobVMsAreToldWhenSymphonySaysOtherSettings(t *testing.T) {
 		if got := told(); !slices.Equal(got, pass.told) {
 			t.Fatalf("after the answer %q, told with slots %v, not %v", pass.answer, got, pass.told)
 		}
+	}
+}
+
+// madeOnDemand are a Mac's job VMs that are listed and deleted (jobvm.Machine).
+type madeOnDemand struct {
+	jobs
+	vms     []manifest.MacosVM
+	fails   error
+	deleted []string
+}
+
+func (m *madeOnDemand) MacosVMs(context.Context) ([]manifest.MacosVM, error) { return m.vms, m.fails }
+func (m *madeOnDemand) MacosImage(context.Context) *manifest.MacosImage {
+	return &manifest.MacosImage{Reference: "the image", Copy: manifest.MacosCopy{State: manifest.MacosCopyReady}}
+}
+func (m *madeOnDemand) Delete(repository, madeAt string) error {
+	m.deleted = append(m.deleted, repository+" "+madeAt)
+	return m.fails
+}
+
+// ticketVMsListed are tickets' VMs that are listed (ticketvm.Driver).
+type ticketVMsListed struct {
+	*ticketVMs
+	vms []manifest.MacosVM
+}
+
+func (v ticketVMsListed) MacosVMs(context.Context) ([]manifest.MacosVM, error) { return v.vms, nil }
+
+func TestAMacReportsTheVMsItMadeOnDemandAndWhatFrom(t *testing.T) {
+	fake := &symphony{answer: `{"ticket_vm":{"cpu":3,"memory_mb":6144}}`}
+	a, vms := macAgent(t, fake)
+	a.MachinePass(context.Background())
+	if report := fake.lastReport(); report.MacosVMs != nil || report.MacosImage != nil {
+		t.Fatalf("a Mac that lists none: %+v %+v", report.MacosVMs, report.MacosImage)
+	}
+	if said := a.TicketVMSettings(); said == nil || said.CPU != 3 || said.MemoryMB != 6144 {
+		t.Fatalf("the ticket VM's settings: %+v", said)
+	}
+	made := &madeOnDemand{vms: []manifest.MacosVM{{Name: "symphony-job-greet", Kind: manifest.MacosVMForJobs, Key: "greet", State: manifest.MacosVMOn}}}
+	a.Sandboxes, a.GitHubJobs = ticketVMsListed{ticketVMs: vms}, made
+	fake.answers(`[]`, "")
+	a.MachinePass(context.Background())
+	report := fake.lastReport()
+	if report.MacosVMs == nil || !slices.Equal(*report.MacosVMs, made.vms) || report.MacosImage == nil || report.MacosImage.Copy.State != "ready" {
+		t.Fatalf("%+v %+v", report.MacosVMs, report.MacosImage)
+	}
+	// An answer that says nothing of the ticket VM leaves what was said.
+	if said := a.TicketVMSettings(); said == nil || said.CPU != 3 {
+		t.Fatalf("the ticket VM's settings: %+v", said)
+	}
+	made.vms = nil
+	a.MachinePass(context.Background())
+	if report := fake.lastReport(); report.MacosVMs == nil || len(*report.MacosVMs) != 0 {
+		t.Fatalf("with none left: %+v", report.MacosVMs)
+	}
+	// Some that can't be read are not said to be gone.
+	made.fails = errors.New("tart list failed")
+	a.MachinePass(context.Background())
+	if report := fake.lastReport(); report.MacosVMs != nil {
+		t.Fatalf("unread: %+v", report.MacosVMs)
+	}
+}
+
+func TestAMacDeletesTheJobVMAPersonAskedTo(t *testing.T) {
+	a, _ := macAgent(t, &symphony{})
+	ask := map[string]any{"id": 61, "type": "job_vm.delete", "name": "symphony-job-greet", "repository": "greet", "made_at": "2026-12-24T02:49:10Z"}
+	if err := a.HandleVM(context.Background(), command(t, ask)); !declined(err) {
+		t.Fatalf("with no job VMs: %v", err)
+	}
+	made := &madeOnDemand{}
+	a.GitHubJobs = made
+	if err := a.HandleVM(context.Background(), command(t, ask)); err != nil || !slices.Equal(made.deleted, []string{"greet 2026-12-24T02:49:10Z"}) {
+		t.Fatalf("%v, deleted %q", err, made.deleted)
+	}
+	made.fails = errors.New("A GitHub job runs in it, or is about to.")
+	if err := a.HandleVM(context.Background(), command(t, ask)); !declined(err) || !strings.Contains(err.Error(), "A GitHub job runs in it") {
+		t.Fatalf("%v", err)
+	}
+	ask["made_at"] = 7
+	if err := a.HandleVM(context.Background(), command(t, ask)); err == nil || declined(err) {
+		t.Fatalf("%v", err)
 	}
 }

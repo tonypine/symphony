@@ -55,6 +55,8 @@ struct FieldStepper: View {
 /// `accepts` widens what typed text may set, for a page that says why a typed value is out of range or brings it in
 /// range itself with a note: the field then shows the typed value as it is, and the stepper still keeps to `range`.
 ///
+/// `unitRoom` keeps the room of that unit after a field with none, so that it ends where the fields beside it do.
+///
 /// `drawnAs` draws the field still in a state, for the Component Gallery; it is live otherwise.
 public struct NumberField: View {
     public var componentName = "number-field"
@@ -65,6 +67,7 @@ public struct NumberField: View {
     var accepts: ClosedRange<Int>?
     var step: Int
     var unit: String?
+    var unitRoom: String?
     var help: String?
     var error: String?
     var disabledReason: String?
@@ -84,7 +87,7 @@ public struct NumberField: View {
     /// `drawnStepperHover` draws a half of the stepper under the pointer, for the gallery: 1 for up, -1 for down.
     public init(
         _ label: String? = nil, value: Binding<Int>, in range: ClosedRange<Int>, accepts: ClosedRange<Int>? = nil, step: Int = 1,
-        unit: String? = nil, help: String? = nil, error: String? = nil, disabledReason: String? = nil,
+        unit: String? = nil, unitRoom: String? = nil, help: String? = nil, error: String? = nil, disabledReason: String? = nil,
         size: DesignTokens.Control = .medium, drawnAs: DesignTokens.Field.State? = nil, drawnStepperHover: Int? = nil
     ) {
         self.label = label
@@ -93,6 +96,7 @@ public struct NumberField: View {
         self.accepts = accepts
         self.step = max(step, 1)
         self.unit = unit
+        self.unitRoom = unitRoom
         self.help = help
         self.error = error
         self.disabledReason = disabledReason
@@ -144,6 +148,11 @@ public struct NumberField: View {
                         .foregroundStyle((disabled ? DesignTokens.TextColor.tertiary : DesignTokens.TextColor.secondary).color)
                         .lineLimit(1)
                         .accessibilityHidden(true)
+                } else if let unitRoom {
+                    Text(unitRoom)
+                        .font(size.inputFont)
+                        .lineLimit(1)
+                        .hidden()
                 }
             }
             .fixedSize(horizontal: true, vertical: false)

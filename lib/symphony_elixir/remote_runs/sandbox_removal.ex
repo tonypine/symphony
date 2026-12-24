@@ -31,7 +31,7 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   nothing of it is removed or forgotten, whichever trigger asks.
 
   A removal sends `run.stop` then `run.remove` and records `run.removed` on the ticket, with why (`reason`:
-  `ticket_ended`, `start_over` or `run_ended`; `SymphonyElixir.RemoteRuns.Dispatcher.remove_run_sandbox/3`). A host's
+  `ticket_ended`, `start_over`, `run_ended` or `vm_deleted`; `SymphonyElixir.RemoteRuns.Dispatcher.remove_run_sandbox/3`). A host's
   agent removes a sandbox only for the latest run it holds in it, and acks a removal that names any other run without
   doing anything, so the removal names the run the host reports for that sandbox (its `runs` entry), else the latest
   run the ticket's events sent there (`SymphonyElixir.RemoteRuns.Placement.runs_on/2`). Start over, which may come
@@ -73,7 +73,8 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
       whatever the report's time; and each ticket Symphony keeps saved work of is asked whether it ended, so the work
       of one whose trigger was missed, and that no host lists any more, is forgotten.
 
-  Start over removes the ticket's sandbox from every host whatever its state (`remove_from_every_host/1`).
+  Start over removes the ticket's sandbox from every host whatever its state (`remove_from_every_host/1`), and a person
+  who deletes a ticket's VM on a Mac removes it from that one (`remove_from_host/2`).
 
   A removal that fails never fails what called it: a move that was made stays made, a report is taken, a run's end
   goes on. What it raised is logged with its cause, and the next report of a host that lists the sandbox decides again.
@@ -85,6 +86,8 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, Places, SavedWork}
 
+  # A pull request's run: its repository and the pull request's number.
+  @pull_request_run ~r/\Apr-(.+)-(\d+)-\d+-\d+\z/
   @event_types ~w(run.dispatched work.save_asked run.finished run.removed)
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t()}
@@ -341,6 +344,61 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   end
 
   @doc """
+  Removes the sandbox `name` from `host`, whatever the ticket's state, as a person asks who deletes the ticket's VM there:
+  the ticket's other sandboxes and its saved work stay. The removal names the run the host reports in it and the last one
+  the ticket's events sent there, and is sent again when one of them was asked before. `:unknown_ticket` for a name
+  Symphony does not know, `:no_run_known` when nothing says which run it is of; else why it could not be read or sent.
+  """
+  @spec remove_from_host(String.t(), map()) :: :ok | {:error, term()}
+  def remove_from_host(name, %{id: host_id} = host) when is_binary(name) do
+    with {ticket, sandbox, ended?} <- identify(name, host, reported_at(host)) || {:error, :unknown_ticket},
+         {:ok, facts, _hosts} <- read_facts(ticket, ended?) do
+      asked = for event <- facts.events, removal_on?(event, host_id), do: run_of(event)
+      latest = if sandbox.own?, do: [], else: facts.events |> Placement.runs_on(host_id) |> Enum.take(1)
+
+      case Enum.uniq(List.wrap(sandbox.run_id) ++ latest) do
+        [] -> {:error, :no_run_known}
+        run_ids -> remove_each(ticket, host_id, run_ids, asked)
+      end
+    end
+  end
+
+  defp remove_each(ticket, host_id, run_ids, asked) do
+    removals = for run_id <- run_ids, do: {run_id, if(run_id in asked, do: :remove_lost, else: :vm_deleted)}
+    removed = for {run_id, reason} <- removals, do: remove(ticket, host_id, run_id, reason)
+    Enum.find(removed, :ok, &match?({:error, _reason}, &1))
+  end
+
+  @typedoc "The ticket a sandbox was made for: its `identifier` and `title` as Symphony's record has them, nil where it has none."
+  @type named_ticket :: %{
+          repo_key: String.t(),
+          issue_id: String.t(),
+          identifier: String.t() | nil,
+          title: String.t() | nil
+        }
+
+  @doc "The ticket, or the pull request, the sandbox `name` was made for; nil for a name Symphony does not know."
+  @spec find_ticket(String.t()) :: named_ticket() | nil
+  def find_ticket("run-" <> run_id) do
+    with [_run_id, repo_key, number] <- Regex.run(@pull_request_run, run_id) do
+      issue_id = PrRun.issue_id(repo_key, String.to_integer(number))
+      %{repo_key: repo_key, issue_id: issue_id, identifier: "#{repo_key} ##{number}", title: nil}
+    end
+  end
+
+  def find_ticket(name) when is_binary(name) do
+    Enum.find_value(repo_keys(), fn repo_key ->
+      with true <- String.starts_with?(name, repo_key <> "-"),
+           issue_id = String.replace_prefix(name, repo_key <> "-", ""),
+           %{repo_key: ^repo_key} = record <- RunStore.get_ticket_state(issue_id) do
+        %{repo_key: repo_key, issue_id: issue_id, identifier: Map.get(record, :issue_identifier), title: Map.get(record, :title)}
+      else
+        _another_repository_or_unknown -> nil
+      end
+    end)
+  end
+
+  @doc """
   Runs `reconcile/0` in a task of `SymphonyElixir.TaskSupervisor` (started before the orchestrator, which calls this at
   its start), so startup does not wait on it.
   """
@@ -431,7 +489,7 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   # The ticket and the sandbox a listed name stands for, and whether the ticket ended; nil for a name Symphony does not
   # know, which is left alone.
   defp identify("run-" <> run_id, host, reported_at) do
-    with [_run_id, repo_key, number] <- Regex.run(~r/\Apr-(.+)-(\d+)-\d+-\d+\z/, run_id) do
+    with [_run_id, repo_key, number] <- Regex.run(@pull_request_run, run_id) do
       ticket = %{repo_key: repo_key, issue_id: PrRun.issue_id(repo_key, String.to_integer(number))}
       {ticket, %{host_id: host.id, run_id: run_id, listed_at: reported_at, own?: true}, false}
     end

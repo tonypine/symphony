@@ -132,6 +132,19 @@ final class EnvironmentFormTests: XCTestCase {
         XCTAssertEqual(short.parts.last?.amount, "0.4 GB")
     }
 
+    func testTheChosenHostSaysItsMachineOnlyWhileAnotherHasItsName() throws {
+        var form = try form("new")
+        XCTAssertNil(form.hostLabel, "no answer yet")
+        var check = try check("new")
+        form.answered(check, about: try XCTUnwrap(form.draft))
+        let host = try XCTUnwrap(form.host)
+        XCTAssertEqual(form.hostLabel, HostLabel("sites", system: .linux))
+        for index in check.hosts.indices { check.hosts[index].name = "symphony-host" }
+        form.answered(check, about: try XCTUnwrap(form.draft))
+        XCTAssertEqual(form.hostLabel, HostLabel("symphony-host", system: .linux, machine: host.machine))
+        XCTAssertNotNil(host.machine)
+    }
+
     func testEditKeepsTheNameTheHostAndALimitThatCannotChange() throws {
         var form = try form("edit", edits: true)
         XCTAssertEqual(form.title, "Edit production")

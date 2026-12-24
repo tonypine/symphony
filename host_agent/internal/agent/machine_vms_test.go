@@ -62,7 +62,7 @@ func changes(vm *fakeVM) string {
 	var found []string
 	for _, call := range strings.Fields(vm.seen()) {
 		switch call {
-		case "restart", "stop", "start", "reconfigure", "recreate", "create", "owner":
+		case "restart", "stop", "start", "reconfigure", "recreate", "create", "owner", "delete":
 			found = append(found, call)
 		}
 	}
@@ -94,7 +94,7 @@ func TestCommandForOneVMLeavesTheOther(t *testing.T) {
 		a.MachinePass(context.Background())
 		a.machine.work.Wait()
 		report := fake.reports[len(fake.reports)-1]
-		outcomes := []*manifest.HostVMCommand{report.HostVMs[0].LastCommand, report.HostVMs[1].LastCommand}
+		outcomes := []*manifest.HostVMCommand{(*report.HostVMs)[0].LastCommand, (*report.HostVMs)[1].LastCommand}
 		told, silent := 0, 1
 		if c.android != "" {
 			told, silent = 1, 0
@@ -154,10 +154,10 @@ func TestAMachineReportsAndPreparesEachOfItsVMs(t *testing.T) {
 	a.machine.work.Wait()
 	a.MachinePass(context.Background())
 	report := fake.reports[len(fake.reports)-1]
-	if len(report.HostVMs) != 2 || !reflect.DeepEqual(*report.HostVM, report.HostVMs[0]) || report.HostVMs[0].HostID != "hst_vm" || report.HostVMs[0].Name != "symphony-host" {
+	if len(*report.HostVMs) != 2 || !reflect.DeepEqual(*report.HostVM, (*report.HostVMs)[0]) || (*report.HostVMs)[0].HostID != "hst_vm" || (*report.HostVMs)[0].Name != "symphony-host" {
 		t.Fatalf("report = %+v, host VM %+v", report, report.HostVM)
 	}
-	if got := report.HostVMs[1]; got.HostID != "hst_android" || got.Name != "android" || got.State != "Off" || got.Address != "192.168.231.11" {
+	if got := (*report.HostVMs)[1]; got.HostID != "hst_android" || got.Name != "android" || got.State != "Off" || got.Address != "192.168.231.11" {
 		t.Fatalf("android = %+v", got)
 	}
 	if report.Error != "android: Set-VM failed" || strings.Count(first.seen(), "autostart") != 1 || strings.Count(android.seen(), "autostart") != 1 {
@@ -230,9 +230,9 @@ func reportedVM(fake *symphony, name string) *manifest.HostVM {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	last := fake.reports[len(fake.reports)-1]
-	for i := range last.HostVMs {
-		if last.HostVMs[i].Name == name {
-			return &last.HostVMs[i]
+	for i, vm := range *last.HostVMs {
+		if vm.Name == name {
+			return &(*last.HostVMs)[i]
 		}
 	}
 	return nil
@@ -281,7 +281,7 @@ func TestAStoppedVMStaysStopped(t *testing.T) {
 	if changes(android) != "stop" || strings.Contains(android.seen(), "autostart") || changes(first) != "" {
 		t.Fatalf("android %q, first %q", android.seen(), first.seen())
 	}
-	if got := fake.reports[len(fake.reports)-1].HostVMs[1]; !got.Stopped || got.State != "Off" {
+	if got := (*fake.reports[len(fake.reports)-1].HostVMs)[1]; !got.Stopped || got.State != "Off" {
 		t.Fatalf("android = %+v", got)
 	}
 	for kind, data := range map[string]string{"named_vm.recreate": named, "named_vm.reconfigure": `{"host_id":"hst_android","name":"android","cpu_cores":2,"memory_gb":4,"disk_gb":60}`} {

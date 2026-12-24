@@ -800,12 +800,12 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   # The tunnel has the host's id in its name, as hosts may share a name. That Symphony is about to make it is
   # kept first: one found by that name with nothing kept is someone else's, and one whose making was cut short
   # before Cloudflare's answer is the host's.
-  defp tunnel(input, %{"account_id" => account_id}, %{host: host, now: now}) do
+  defp tunnel(input, %{"account_id" => account_id, "domain_provider_account_id" => domain_account_id}, %{host: host, now: now}) do
     name = "symphony-host-#{host.id}"
-    making = %{"making" => name, "account_id" => account_id}
+    making = %{"making" => name, "account_id" => account_id, "domain_provider_account_id" => domain_account_id}
 
     with nil <- HostProjects.tunnel(host),
-         :ok <- if(host.tunnel == making, do: :ok, else: unused(input, account_id, name)),
+         :ok <- if(match?(%{"making" => ^name, "account_id" => ^account_id}, host.tunnel), do: :ok, else: unused(input, account_id, name)),
          :ok <- update_host(host.id, %{tunnel: making}, now),
          {:ok, %{id: id}} <- Cloudflare.ensure_tunnel(input, account_id, name) do
       {:ok, id}

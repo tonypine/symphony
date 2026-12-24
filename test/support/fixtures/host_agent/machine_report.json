@@ -57,7 +57,28 @@
           "error": "Resize-VHD: the disk is in use."
         }
       ]
+    },
+    {
+      "state": "Running",
+      "heartbeat": "OkApplicationsUnknown",
+      "guest_reachable": false,
+      "host_id": "hst_third",
+      "name": "linux-3",
+      "deleting": true
+    },
+    {
+      "state": "Deleted",
+      "guest_reachable": false,
+      "host_id": "hst_fourth",
+      "name": "linux-4",
+      "deleted": true,
+      "last_command": {
+        "type": "vm.delete",
+        "ok": true,
+        "step_id": "vms_4"
+      }
     }
   ],
+  "deletes_vms": true,
   "github_runners": null
 }

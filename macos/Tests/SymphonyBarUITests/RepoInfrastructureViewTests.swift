@@ -96,7 +96,7 @@ final class RepoInfrastructureViewTests: XCTestCase {
         var pressed: [String] = []
         let sheet = { (phase: InfrastructureMoveSheet.Phase) in
             AnyView(InfrastructureMoveSheetView(
-                sheet: InfrastructureMoveSheet(environmentID: "e", name: "production", targets: [.init(id: "b", name: "b")], targetID: "b", phase: phase),
+                sheet: InfrastructureMoveSheet(environmentID: "e", name: "production", targets: [.init(id: "b", label: HostLabel("b"))], targetID: "b", phase: phase),
                 confirm: { pressed.append("move") }, cancel: {}, checkAgain: { pressed.append("check") }
             ))
         }

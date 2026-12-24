@@ -205,11 +205,13 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 	if err != nil {
 		return nil, err
 	}
-	vm = &jobVM{name: name, repository: repository, copy: m.jobCopyName()}
+	now := m.timeNow()
+	vm = &jobVM{name: name, repository: repository, copy: m.jobCopyName(), made: making{MadeAt: now, Since: now, CPUs: settings.CPUs, MemoryMB: settings.MemoryMB}}
 	// Not ready until it passed its checks: an agent started again meanwhile deletes it.
-	if err := m.writeVMRecord(name, vmRecord{Repository: repository, State: stateMaking, Copy: vm.copy}); err != nil {
+	if err := m.writeVMRecord(name, vmRecord{Repository: repository, State: stateMaking, Copy: vm.copy, making: vm.made}); err != nil {
 		return nil, err
 	}
+	m.tellChanged()
 	defer func() {
 		if err != nil {
 			vm, err = nil, m.deleteFailed(context.WithoutCancel(ctx), name, err)
@@ -224,6 +226,11 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 	if err := m.writeJob(name, disk); err != nil {
 		return nil, err
 	}
+	vm.made.Since = m.timeNow()
+	if err := m.writeVMRecord(name, vmRecord{Repository: repository, State: stateMaking, Copy: vm.copy, Starting: true, making: vm.made}); err != nil {
+		return nil, err
+	}
+	m.tellChanged()
 	// A job of this name that an earlier VM left loaded, its VM gone, would refuse the load.
 	_, _ = m.Run.Run(ctx, nil, m.Launchctl, "bootout", m.domain()+"/"+m.label(name))
 	if _, err := m.Run.Run(ctx, nil, m.Launchctl, "bootstrap", m.domain(), m.jobPath(name)); err != nil {
@@ -232,9 +239,11 @@ func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err
 	if err := m.readyVM(ctx, vm); err != nil {
 		return nil, err
 	}
+	vm.made.Since = m.timeNow()
 	if err := m.writeVMRecord(name, vm.record()); err != nil {
 		return nil, err
 	}
+	m.tellChanged()
 	return vm, nil
 }
 
@@ -622,7 +631,7 @@ func (m *Machine) recoverLeftovers(ctx context.Context) error {
 				why = "Its job VM did not answer when the agent started again; it was deleted: " + err.Error()
 				break
 			}
-			vm := &jobVM{name: name, repository: repository, copy: kept.Copy, stale: kept.Copy != current, untrusted: kept.Untrusted, had: kept.Runners}
+			vm := &jobVM{name: name, repository: repository, copy: kept.Copy, stale: kept.Copy != current, untrusted: kept.Untrusted, had: kept.Runners, made: kept.making}
 			if kept.State == stateSpent {
 				if vm.spent = kept.Why; vm.spent == "" {
 					vm.spent = "the Mac's record says it is spent"

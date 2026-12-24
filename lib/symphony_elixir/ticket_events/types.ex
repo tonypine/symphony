@@ -94,8 +94,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `failed_then_skipped` the tests that failed earlier in the round and this run skipped. `workspace_state` is the state of the workspace they ran in
   (`SymphonyElixir.AgentTools.WorkspaceState`), which the tool reads to refuse an identical rerun. Single
   tests are an event of their own, with the `tests` that ran and the `failed_tests` and `tests_without_result` among them, each
-  `<file>: <name>`, and no `files`: a proof by a test counts only on a run of its whole file or a test
-  step's (`SymphonyElixir.CheckProof`). A call of the
+  `<file>: <name>`, and no `files`. A call of the
   `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
   `scenario` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
   `files`; the tool counts its runs by test as `run_tests` counts them by file.
@@ -143,7 +142,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`) and the ones whose command gave no result (`files_without_result`). A test step of the central list that ran names the test files it was given (`test_files`, at most 100) and how many tests it skipped or excluded (`tests_skipped`), with those of its files it can name (`tests_not_run`; a file alone when none of its tests ran): what a proof by a test rests on (`SymphonyElixir.CheckProof`). Those fields are `conditional`: each is
+  the central list names the test files that failed (`failed_files`), which the next pass runs first. An event from before 2026-12-24, or from a runner of before it, also
+  names what the step ran (`test_files`, `files_without_result`, `coverage_gap`, `tests_skipped`, `tests_not_run`), which nothing reads. The outcome's fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
   (`SymphonyElixir.Artifacts`) on its `step.completed`; an agent step's slice of the session
@@ -331,7 +331,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.reopened` is
   machine-only: a proved check (`check_id`) whose proof Symphony found not to hold, with the
   `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
-  `nothing_attached`, `found_again`: `SymphonyElixir.CheckProof`) and its `text` (at most 600); the check is open
+  `nothing_attached`, `found_again`: `SymphonyElixir.CheckProof`; the first three only in events from
+  before 2026-12-24, when a proof by a test needed a run of it) and its `text` (at most 600); the check is open
   again until a later proof names it. `check.waived` is
   machine-only: a check (`check_id`) nobody has to prove any more, and why (`reason`, at most
   1,000). `check.waiver_requested` is an agent's, in a coding run: it asks the Conductor to waive an
@@ -384,8 +385,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @host_vm_steps ~w(create restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits change_job_vm)
+  @host_vm_steps ~w(create restart recreate stop start delete)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host rename_host attach_host_vm change_host_vm_settings change_host_limits change_job_vm change_ticket_vm delete_host delete_macos_vm)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -530,6 +531,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
     idempotency: :writer
   }
   @note_machine_fields @machine_fields ++ Keyword.keys(@status)
+  # What a test step ran, which a runner of before 2026-12-24 still reports and nothing reads.
+  @earlier_test_run_fields [:files_without_result, :coverage_gap, :test_files, :tests_skipped, :tests_not_run]
+  @step_machine_fields @machine_fields ++ @earlier_test_run_fields
   # The model and effort the run profile resolved at dispatch (`run.started`, copied onto `run.ended`).
   @run_profile [model: :string, effort: :string]
   @drift [record_phase: :string, linear_phase: :string]
@@ -568,7 +572,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # The tests a test run skipped or excluded (`SymphonyElixir.TestRunner.not_run_of_picked/1`).
   @test_not_run {:map, [file: {:string, 500}, line: {:optional, :non_neg_integer}, name: {:optional, {:string, 500}}]}
   @tests_not_run {:list, @test_not_run, 100}
-  # `SymphonyElixir.CheckProof.reasons/0`: why a proof by a test, an attachment or a search does not hold.
+  # `SymphonyElixir.CheckProof.reasons/0`, why a proof by a test, an attachment or a search does not
+  # hold, with the first three, which only events from before 2026-12-24 hold.
   @unproved_reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached found_again)
   # How a check was proved: as a plan says, or by the sub-tickets a split ticket finished through
   # (the machine's, when its final check passed on them).
@@ -765,7 +770,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, host_id: :string],
-      optional: [reason: {:enum, ~w(ticket_ended start_over run_ended)}] ++ @signal,
+      optional: [reason: {:enum, ~w(ticket_ended start_over run_ended vm_deleted)}] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     "run.prepared" => %{
@@ -1186,7 +1191,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     },
     # A `run_tests` call's result: its counts, and the test files it ran; or a `run_e2e_tests` call's:
     # its counts, the scenario, the end-to-end tests it ran and the failed ones. The tools record it for
-    # the run; `ticket_record` never takes it, so every one is a run Symphony saw (`SymphonyElixir.CheckProof`).
+    # the run; `ticket_record` never takes it, so every one is a run Symphony saw.
     "tests.ran" => %{
       writers: [:agent],
       run_kinds: :any,
@@ -1827,6 +1832,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [host_id: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.host_renamed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, name: :string, previous_name: :string, by: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_limits_changed" => %{
       writers: [:machine],
       run_kinds: [],
@@ -1848,6 +1860,28 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer, slots: :non_neg_integer],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.ticket_vm_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # A Mac's ticket VMs, job VMs or saved copy changed, or a person asked to delete one (`name`).
+    "infrastructure.macos_vms_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string],
+      optional: [name: :string, asked_by: :string, error: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_deleted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, name: :string],
       optional: @signal,
       idempotency: :writer
     },
@@ -2363,6 +2397,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   defp agent_values(_type, _entry, _normalized, _actor_kind), do: :ok
 
   defp machine_fields("note"), do: @note_machine_fields
+  defp machine_fields("step.completed"), do: @step_machine_fields
   defp machine_fields(_type), do: @machine_fields
 
   defp agent_field_values(type, entry, normalized) do

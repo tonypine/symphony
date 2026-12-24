@@ -34,6 +34,7 @@
         }
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,
@@ -58,7 +59,12 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "first_vm_deleted_at": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "delete": null
     },
     {
       "id": "hst_01M8X6M",
@@ -89,6 +95,7 @@
         }
       },
       "kind": "host",
+      "system": "linux",
       "machine_id": null,
       "recovery": null,
       "vm_settings": null,
@@ -113,7 +120,12 @@
       "sites": [],
       "desktop": null,
       "replace": null,
-      "vm_replace": null
+      "vm_replace": null,
+      "first_vm_deleted_at": null,
+      "ticket_vm": null,
+      "macos_vms": null,
+      "macos_image": null,
+      "delete": null
     }
   ]
 }

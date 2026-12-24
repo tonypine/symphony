@@ -24,20 +24,20 @@ final class VmSessionWindows: NSObject, NSWindowDelegate {
         self.person = person
     }
 
-    /// A login shell on the VM `run` is in, on the host `hostID` (named `name`), in a terminal sized as the window.
-    func openShell(hostID: String, name: String, run: InfrastructureRuns.Run) {
-        let model = VmSessionModel(api: sessions, vm: name, hostID: hostID, kind: .shell, person: person(), runID: run.id)
-        show(VmShellWindowView(model: model), title: "\(name) \(VmSessionModel.shellWord)", size: Self.shellSize) {
+    /// A login shell on the VM `run` is in, the host `hostID`, in a terminal sized as the window.
+    func openShell(hostID: String, vm: HostLabel, run: InfrastructureRuns.Run) {
+        let model = VmSessionModel(api: sessions, vm: vm, hostID: hostID, kind: .shell, person: person(), runID: run.id)
+        show(VmShellWindowView(model: model), title: "\(vm.text) \(VmSessionModel.shellWord)", size: Self.shellSize) {
             Task { await model.close() }
         }
     }
 
-    /// Watches the VM `hostID` (named `name`), from `run` when it was opened from one: a Mac's desktop live, a Linux VM's
+    /// Watches the VM `hostID`, from `run` when it was opened from one: a Mac's desktop live, a Linux VM's
     /// run's newest picture.
-    func openWatch(hostID: String, name vm: String, mac: Bool, run: InfrastructureRuns.Run?) {
+    func openWatch(hostID: String, vm: HostLabel, run: InfrastructureRuns.Run?) {
         let detail = run.map { "\($0.name) \($0.what) · \($0.step)" }
-        let title = "\(VmSessionModel.watchWord) \(vm)"
-        if mac {
+        let title = "\(VmSessionModel.watchWord) \(vm.text)"
+        if vm.system == .macos {
             let model = VmSessionModel(api: sessions, vm: vm, hostID: hostID, kind: .watch, person: person(), runID: run?.id)
             Task { await model.open(cols: 1, rows: 1) }
             show(title: title, size: Self.watchSize, onClose: { Task { await model.close() } }) { window, fullScreen in
@@ -52,9 +52,9 @@ final class VmSessionWindows: NSObject, NSWindowDelegate {
         }
     }
 
-    private static func actions(_ window: NSWindow?, vm: String) -> VmWatchActions {
+    private static func actions(_ window: NSWindow?, vm: HostLabel) -> VmWatchActions {
         VmWatchActions(
-            keepScreenshot: { picture in Self.saveToDownloads(picture, vm: vm) },
+            keepScreenshot: { picture in Self.saveToDownloads(picture, vm: vm.name) },
             toggleFullScreen: { window?.toggleFullScreen(nil) }
         )
     }

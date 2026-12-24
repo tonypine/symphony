@@ -32,9 +32,16 @@ public struct InfrastructurePageActions {
     public var addVM: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
-    /// Job VM… on a Mac's machine, and Install the network fence… on this Mac's, by the machine's id.
+    /// Edit… on a Mac's CI jobs VM or Job VM… in its machine's More, and Install the network fence… on this Mac's, by the machine's id.
     public var jobVM: (String) -> Void = { _ in }
     public var installFence: (String) -> Void = { _ in }
+    /// Edit… on a Mac's Ticket VMs, by the machine's id.
+    public var ticketVM: (String) -> Void = { _ in }
+    /// Delete… on a host VM, by its id, and on a VM a Mac made, each with the digest of what its confirmation showed.
+    public var deleteHost: (String, _ confirmed: String) -> Void = { _, _ in }
+    public var deleteMacVM: (InfrastructurePage.MacVMRow, _ confirmed: String) -> Void = { _, _ in }
+    /// Rename… on a machine or a host VM, by its id.
+    public var rename: (String) -> Void = { _ in }
     /// The tab picked, and the Runs tab's filter.
     public var selectTab: (InfrastructurePage.Tab) -> Void = { _ in }
     public var filterRuns: (InfrastructureRuns.Filter) -> Void = { _ in }
@@ -166,7 +173,7 @@ public struct InfrastructurePageView: View {
             column {
                 if let detail = page.detail(selection) {
                     InfrastructureDetailView(
-                        detail: detail, acting: acting == detail.id, actingHost: actingHost,
+                        detail: detail, acting: acting == detail.id, now: page.now, ticking: scrolls, actingHost: actingHost,
                         notice: notice.flatMap { $0.accountID == detail.id ? $0.message : nil }, actions: actions
                     )
                     .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
@@ -264,7 +271,10 @@ public struct InfrastructurePageView: View {
 struct InfrastructureDetailView: View {
     let detail: InfrastructurePage.Detail
     let acting: Bool
-    /// The host VM a Restart or Recreate is on its way for: its row shows the working mark.
+    /// When the page was read, and whether its times go on from then.
+    let now: Date
+    let ticking: Bool
+    /// The host VM an action is on its way for: its row shows the working mark.
     var actingHost: String? = nil
     let notice: String?
     let actions: InfrastructurePageActions
@@ -367,15 +377,18 @@ struct InfrastructureDetailView: View {
         ForEach(detail.hosts) { host in
             VStack(alignment: .leading, spacing: 0) {
                 InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
-                if let failure = host.failure { InfrastructureFailureLine(host: host.name, why: failure, inVM: host.hostVM) }
+                if let failure = host.failure { InfrastructureFailureLine(hostID: host.id, why: failure, inVM: host.hostVM, hasIcon: host.label.system != nil) }
                 if let desktop = host.desktop {
                     InfrastructureHostDetailLine(glyph: "display", name: InfrastructurePage.desktopTitle, value: desktop, inVM: host.hostVM)
-                        .qaName("infrastructure-desktop-" + QAElementNames.slug(host.name))
+                        .qaName("infrastructure-desktop-" + QAElementNames.slug(host.id))
                 }
                 ForEach(host.sites) { site in
                     InfrastructureHostDetailLine(glyph: "globe", name: site.name, value: site.uses, inVM: host.hostVM)
                         .qaName("infrastructure-site-" + QAElementNames.slug(site.name))
                 }
+            }
+            if let macVMs = host.macVMs {
+                InfrastructureMacVMRows(host: host, macVMs: macVMs, now: now, ticking: ticking, acting: actingHost, actions: actions)
             }
         }
     }
@@ -401,19 +414,19 @@ struct InfrastructureDetailView: View {
 
 /// Why a host's last step, settings or check failed, under it: its whole text on hover when it is long.
 struct InfrastructureFailureLine: View {
-    let host: String
+    let hostID: String
     let why: String
     let inVM: Bool
+    /// The host's name has its system's icon before it.
+    let hasIcon: Bool
 
     var body: some View {
-        FieldFootnote(footnote: .error(why))
-            .lineLimit(3)
-            .textSelection(.enabled)
-            .help(why)
-            .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
-            .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
-            .padding(.bottom, DesignTokens.Space.s3)
-            .qaName("infrastructure-failure-" + QAElementNames.slug(host))
+        InfrastructureFailureText(why: why, inVM: inVM, hasIcon: hasIcon)
+            .padding(.horizontal, DesignTokens.SettingsRow.horizontalPadding)
+            .padding(.bottom, DesignTokens.SettingsRow.verticalPadding)
+            // The host's line ends with its own padding: the text is as close under it as under a live VM's.
+            .padding(.top, DesignTokens.Space.s1 - DesignTokens.SettingsRow.verticalPadding)
+            .qaName("infrastructure-failure-" + QAElementNames.slug(hostID))
     }
 }
 
@@ -451,7 +464,7 @@ struct InfrastructureHostDetailLine: View {
 /// shows the memory its host VMs have; each VM is drawn under it, indented, with its size, then Restart and Stop (confirmed
 /// when something more than sandboxes goes offline), or Start once it is stopped, and More: VM settings…, Replace… (confirmed:
 /// its tickets' work is saved and it is made again; off, with why, while a site is on it) and Recreate… (confirmed: its
-/// sandboxes are lost, and what else the engine says lives on it).
+/// sandboxes are lost, and what else the engine says lives on it), and Delete… (confirmed: the VM and its disk go).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
     /// A Restart or Recreate is on its way for it.
@@ -460,6 +473,7 @@ struct InfrastructureHostLine: View {
     @State private var confirmingRecreate = false
     @State private var confirmingStop = false
     @State private var confirmingReplace = false
+    @State private var confirmingDelete = false
 
     var body: some View {
         SettingsLine {
@@ -470,16 +484,21 @@ struct InfrastructureHostLine: View {
                         .accessibilityHidden(true)
                 }
                 StatusDot(host.dot, live: host.reporting)
-                Text(host.name)
-                    .textStyle(.rowTitle)
+                // Its machine is the row above it.
+                HostLabelView(HostLabel(host.name, system: host.label.system), style: .rowTitle)
+                    .layoutPriority(1)
+                if let spec = host.spec {
+                    // Whole, or cut to what a long name leaves, or not at all: a Text offered less than its "…" draws over
+                    // its neighbours.
+                    ViewThatFits(in: .horizontal) {
+                        Text(spec)
+                        Text(spec).frame(idealWidth: DesignTokens.ProvidersPage.hostSpecMinWidth, maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .textStyle(.body)
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
                     .lineLimit(1)
-                    .fixedSize()
-                if let spec = host.spec {
-                    Text(spec)
-                        .textStyle(.body)
-                        .foregroundStyle(DesignTokens.TextColor.primary.color)
-                        .lineLimit(1)
+                    .layoutPriority(0.5)
                 }
                 if let repositories = host.repositories {
                     Text(repositories)
@@ -536,7 +555,7 @@ struct InfrastructureHostLine: View {
                 if host.hostVM || host.recreate != nil, acting {
                     InfrastructureWorkingMark()
                 }
-                // A Mac's machine: Install the network fence… and Job VM… in its More, as Limits… is in a VM's.
+                // A machine's More: Rename…, and on a Mac's Install the network fence… and Job VM…, as Limits… is in a VM's.
                 if !host.hostVM, !machineItems.isEmpty {
                     MenuButton(
                         InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
@@ -554,6 +573,9 @@ struct InfrastructureHostLine: View {
                         .qaPart("recreate")
                 }
             }
+            // As high with no button as with them, and its words end where a button's do.
+            .frame(minHeight: DesignTokens.ReposPage.rowControl.height)
+            .padding(.trailing, hasAction ? 0 : DesignTokens.ReposPage.rowControl.padding)
         }
         .modifier(VMConfirmation(erasure: host.recreate, action: host.recreate?.action ?? "", isPresented: $confirmingRecreate) {
             actions.recreateHost(host.id, $0.digest)
@@ -564,11 +586,22 @@ struct InfrastructureHostLine: View {
         .modifier(VMConfirmation(erasure: host.replace, action: "Replace", isPresented: $confirmingReplace) {
             actions.replaceHost(host.id, $0.digest)
         })
+        .modifier(VMConfirmation(erasure: host.delete, action: InfrastructurePage.deleteAction, isPresented: $confirmingDelete) {
+            actions.deleteHost(host.id, $0.digest)
+        })
+        .opacity(host.deleting ? DesignTokens.ProvidersPage.deletingOpacity : 1)
         .accessibilityElement(
-            children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable || host.jobVMEditable || host.fenceInstallable
+            children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable || host.renameable
+                || host.jobVMEditable || host.fenceInstallable
                 ? .contain : .combine
         )
-        .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
+        .qaName("infrastructure-host-" + QAElementNames.slug(host.id))
+    }
+
+    /// A button is at the row's end.
+    private var hasAction: Bool {
+        if host.hostVM { return host.isStopped || host.recreate != nil || host.stop != nil || !moreItems.isEmpty }
+        return host.vmSettingsEditable || host.newVM.map { $0.refusal == nil } == true || host.recreate != nil || !machineItems.isEmpty
     }
 
     @ViewBuilder private var vmActions: some View {
@@ -602,19 +635,24 @@ struct InfrastructureHostLine: View {
             .qaPart(part)
     }
 
-    /// A Mac's machine's More: Install the network fence… while this Mac's fetched fence waits for it, and Job VM….
+    /// A machine's More: Rename…, and on a Mac's Install the network fence… while this Mac's fetched fence waits for it, and Job VM….
     private var machineItems: [MenuItem] {
-        var items: [MenuItem] = []
+        var items = renameItems
         if host.fenceInstallable { items.append(MenuItem(InfrastructureFenceInstall.title) { actions.installFence(host.id) }) }
         if host.jobVMEditable { items.append(MenuItem(InfrastructurePage.jobVMTitle) { actions.jobVM(host.id) }) }
         return items
     }
 
+    private var renameItems: [MenuItem] {
+        host.renameable ? [MenuItem(InfrastructurePage.renameTitle) { actions.rename(host.id) }] : []
+    }
+
     private var moreItems: [MenuItem] {
-        var items: [MenuItem] = []
+        var items = renameItems
         if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
         if host.workLimitsEditable { items.append(MenuItem(InfrastructurePage.workLimitsTitle) { actions.workLimits(host.id) }) }
-        if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil {
+        let offersDelete = host.delete != nil || host.deleteRefusal != nil
+        if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil || offersDelete {
             if !items.isEmpty { items.append(.separator) }
         }
         if host.replace != nil || host.replaceRefusal != nil {
@@ -623,12 +661,15 @@ struct InfrastructureHostLine: View {
         if host.recreate != nil {
             items.append(MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) { confirmingRecreate = true })
         }
+        if offersDelete {
+            items.append(MenuItem(InfrastructurePage.deleteTitle, destructive: true, disabledReason: host.deleteRefusal) { confirmingDelete = true })
+        }
         return items
     }
 }
 
-/// Asks before a host VM's Recreate or Stop, in the engine's words: what goes, and the button that does it.
-private struct VMConfirmation: ViewModifier {
+/// Asks before a VM's Recreate, Replace, Stop or Delete, in the engine's words: what goes, and the button that does it.
+struct VMConfirmation: ViewModifier {
     let erasure: InfrastructureErasure?
     let action: String
     @Binding var isPresented: Bool
@@ -638,12 +679,12 @@ private struct VMConfirmation: ViewModifier {
         content.confirmationDialog(erasure?.title ?? "", isPresented: $isPresented, titleVisibility: .visible, presenting: erasure) { erasure in
             Button(action, role: .destructive) { confirm(erasure) }
                 .directorButton(.destructiveFilled)
-            // Return never erases, nor stops.
+            // Return never erases, deletes nor stops.
             Button("Cancel", role: .cancel) {}
                 .directorButton(.quiet)
                 .keyboardShortcut(.defaultAction)
         } message: { erasure in
-            Text(erasure.message)
+            if !erasure.message.isEmpty { Text(erasure.message) }
         }
     }
 }
@@ -986,11 +1027,11 @@ public struct InfrastructureJobVMSheet: View {
                 .accessibilityAddTraits(.isHeader)
             SettingsGroup {
                 SettingsRow(InfrastructureJobVMDraft.slotsLabel) {
-                    NumberField(value: binding(\.slots), in: InfrastructureJobVMSettings.slotsRange, size: .small)
+                    NumberField(value: binding(\.slots), in: InfrastructureJobVMSettings.slotsRange, unitRoom: "GB", size: .small)
                         .controlLabel(InfrastructureJobVMDraft.slotsLabel)
                 }
                 SettingsRow(InfrastructureJobVMDraft.cpuLabel) {
-                    NumberField(value: binding(\.cpu), in: draft.cpuRange, unit: "cores", size: .small)
+                    NumberField(value: binding(\.cpu), in: draft.cpuRange, unitRoom: "GB", size: .small)
                         .controlLabel("Cores")
                 }
                 SettingsRow(InfrastructureJobVMDraft.memoryLabel, error: draft.refusal) {
@@ -1024,7 +1065,7 @@ struct InfrastructureVMSizeRows: View {
 
     var body: some View {
         SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
-            NumberField(value: $size.cpuCores, in: limits.cpuCores, unit: "cores", size: .small)
+            NumberField(value: $size.cpuCores, in: limits.cpuCores, unitRoom: "GB", size: .small)
                 .controlLabel("Cores")
         }
         SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
@@ -1150,7 +1191,7 @@ struct InfrastructureWorkLimitsGroups: View {
                 SettingsRow(row.label, error: error(row)) {
                     NumberField(
                         value: Binding(get: { limits[keyPath: row.value] }, set: { limits = limits.setting(row.value, to: $0, ticketsOnly: !showsMemory) }),
-                        in: row.range, size: .small
+                        in: row.range, unitRoom: showsMemory ? "GB" : nil, size: .small
                     )
                     .controlLabel(row.label)
                 }
@@ -1182,6 +1223,51 @@ struct InfrastructureWorkLimitsGroups: View {
 
     private func error(_ row: InfrastructureWorkLimits.Row) -> String? {
         row.id == refused?.id ? refusal : nil
+    }
+}
+
+/// The rename sheet of a machine or a host VM: the name typed, and why Symphony refused one.
+public struct InfrastructureRenameSheet: View {
+    let draft: InfrastructureRenameDraft
+    let edit: ((inout InfrastructureRenameDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureRenameDraft, edit: @escaping ((inout InfrastructureRenameDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup {
+                SettingsRow(InfrastructureRenameDraft.nameLabel) {
+                    DirectorTextField(
+                        nil, text: Binding(get: { draft.name }, set: { name in edit { $0.name = name } }), error: draft.refusal, size: .small
+                    )
+                    .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                }
+            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureRenameDraft.savingTitle : InfrastructureRenameDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-rename-save", save: submit, cancel: cancel
+            )
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-rename-sheet")
     }
 }
 

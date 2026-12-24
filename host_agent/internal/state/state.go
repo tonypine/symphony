@@ -34,14 +34,19 @@ func Load(dir string) (enrolled Enrolled, ok bool, err error) {
 
 // Save stores the identity in dir, readable by its owner only.
 func Save(dir string, enrolled Enrolled) error {
+	return write(dir, file, enrolled)
+}
+
+// write puts value in dir's file called name, in the place of the one before, readable by its owner only.
+func write(dir, name string, value any) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(enrolled)
+	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, file)
+	path := filepath.Join(dir, name)
 	temporary := path + ".tmp"
 	if err := os.WriteFile(temporary, data, 0o600); err != nil {
 		return err

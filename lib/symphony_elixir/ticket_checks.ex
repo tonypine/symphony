@@ -12,8 +12,8 @@ defmodule SymphonyElixir.TicketChecks do
   before the branch's last change still counts. It is `:waived` when no proof names it and a
   `check.waived` does, and `:open` otherwise.
 
-  A proof stops counting when Symphony finds that what it rests on does not hold (its test was
-  skipped or never ran, its attached file left the branch: `SymphonyElixir.CheckProof`) and records
+  A proof stops counting when Symphony finds that what it rests on does not hold (its test is not
+  in the checkout, its attached file left the branch: `SymphonyElixir.CheckProof`) and records
   a `check.reopened` for the check (`reopen/4`): only the proofs recorded after it count, so the
   check is `:open` again, with why (`reopened`), until it is proved anew.
 

@@ -334,7 +334,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 	}
 	if makeJobs != nil {
 		jobs := makeJobs(a.JobVMSettings, logger)
-		a.GitHubJobs = jobs
+		a.GitHubJobs, jobs.Changed = jobs, a.WakeUp
 		symphonyTrust, err := trust.Load(configDir)
 		if err != nil {
 			return err
@@ -343,7 +343,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		defer proxy.Close()
 		a.Trust, a.HostKind = symphonyTrust, capacity.HostKind("darwin")
 		a.Runners = &runnerrelease.Cache{Root: filepath.Join(stateDir, "runner-releases")}
-		a.Sandboxes = ticketVMs(jobs, proxy, a.Runners.Root, executable, caBundle(logger, symphonyTrust, configDir), logger)
+		a.Sandboxes = ticketVMs(jobs, a.TicketVMSettings, a.WakeUp, proxy, a.Runners.Root, executable, caBundle(logger, symphonyTrust, configDir), logger)
 	}
 	if runtime.GOOS == "windows" && executable != "" {
 		a.SetupProgram = filepath.Join(filepath.Dir(executable), installer.SetupProgram)

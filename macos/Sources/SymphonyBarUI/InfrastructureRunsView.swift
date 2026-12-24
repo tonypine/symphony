@@ -57,7 +57,7 @@ public struct InfrastructureRunsView: View {
     @ViewBuilder
     private func content(elapsed: Int) -> some View {
         if let openRun, let run = runs.running.first(where: { $0.id == openRun }) {
-            InfrastructureRunPageView(run: run, elapsed: elapsed, actions: actions)
+            InfrastructureRunPageView(run: run, vm: page.hosts.label(of: run), elapsed: elapsed, actions: actions)
         } else {
             VStack(alignment: .leading, spacing: DesignTokens.ProvidersPage.groupGap) {
                 if !runs.running.isEmpty { running(elapsed) }
@@ -69,7 +69,7 @@ public struct InfrastructureRunsView: View {
 
     private func running(_ elapsed: Int) -> some View {
         let columns: [DataTableColumn<InfrastructureRuns.Run>] = [
-            DataTableColumn(InfrastructureRuns.runColumn, width: .share(1.2), sortable: false, measuredAs: .rowTitle, text: { "\($0.name) \($0.what)" }) { run in
+            DataTableColumn(InfrastructureRuns.runColumn, width: .share(1.6), sortable: false, measuredAs: .rowTitle, text: { "\($0.name) \($0.what)" }) { run in
                 HStack(spacing: DesignTokens.Space.s2) {
                     Text(run.name).textStyle(.rowTitle).lineLimit(1)
                     DataTableText(run.what, secondary: true)
@@ -77,14 +77,17 @@ public struct InfrastructureRunsView: View {
             },
             DataTableColumn(InfrastructureRuns.forColumn, width: .share(2), sortable: false) { $0.title ?? "" },
             DataTableColumn(InfrastructureRuns.stepColumn, width: .share(1.8), sortable: false) { $0.step },
-            DataTableColumn(InfrastructureRuns.vmColumn, sortable: false) { $0.vm ?? "" },
+            DataTableColumn(
+                InfrastructureRuns.vmColumn, sortable: false, fitExtra: Self.labelExtra(runs.running.map(page.hosts.label)),
+                fitLimit: DesignTokens.HostLabel.columnLimit, text: { page.hosts.label(of: $0).text }
+            ) { HostLabelView(page.hosts.label(of: $0)) },
             DataTableColumn(InfrastructureRuns.onItColumn, alignment: .number, sortable: false, fitExtra: DesignTokens.Space.s2, text: { InfrastructureRuns.clock($0.stepSeconds + elapsed) }) { run in
                 clock(run.stepSeconds + elapsed, slow: run.slow || isSlow(run.stepSeconds + elapsed, usual: run.usualSeconds))
             },
             DataTableColumn(InfrastructureRuns.usuallyColumn, alignment: .number, sortable: false) { $0.usualSeconds.map(InfrastructureRuns.clock) ?? "" },
             DataTableColumn(InfrastructureRuns.totalColumn, alignment: .number, sortable: false) { InfrastructureRuns.clock($0.totalSeconds + elapsed) },
             DataTableColumn("", id: "watch", sortable: false, fitExtra: DesignTokens.Control.small.height, text: { _ in "" }) { run in
-                if Self.watchable(run) {
+                if run.isWatchable {
                     IconButton("play.display", help: InfrastructureRuns.watchTitle, size: .small) { actions.watch(run) }
                         .qaName("infrastructure-run-watch-\(run.id)")
                 } else {
@@ -127,10 +130,9 @@ public struct InfrastructureRunsView: View {
     private var vms: some View {
         let vms = page.runsVMs
         let columns: [DataTableColumn<InfrastructurePage.RunsVM>] = [
-            DataTableColumn(InfrastructureRuns.nameColumn, width: .share(1.2), sortable: false, measuredAs: .rowTitle, text: { $0.name }) { vm in
-                Text(vm.name).textStyle(.rowTitle).lineLimit(1)
+            DataTableColumn(InfrastructureRuns.nameColumn, width: .share(1.2), sortable: false, measuredAs: .rowTitle, text: { $0.label.text }) { vm in
+                HostLabelView(vm.label, style: .rowTitle)
             },
-            DataTableColumn(InfrastructurePage.systemColumn, sortable: false) { $0.system },
             DataTableColumn(InfrastructureRuns.symphonyRunsColumn, sortable: false) { $0.symphonyRuns },
             DataTableColumn(InfrastructureRuns.githubJobsColumn, sortable: false) { $0.githubJobs },
             DataTableColumn(InfrastructureRuns.stateColumn, width: .share(1.6), sortable: false, text: { $0.state }) { vm in
@@ -145,6 +147,11 @@ public struct InfrastructureRunsView: View {
         }
     }
 
+    /// What a fitted column of hosts takes beyond their words.
+    private static func labelExtra(_ labels: [HostLabel]) -> Double {
+        labels.contains { $0.system != nil } ? HostLabelView.iconExtra(.body) : 0
+    }
+
     /// A titled table, as tall as its rows: the page scrolls, not the table.
     private func group<Table: View>(_ title: String, rows: Int, @ViewBuilder table: () -> Table) -> some View {
         VStack(alignment: .leading, spacing: ZoneTitle.gap) {
@@ -154,9 +161,6 @@ public struct InfrastructureRunsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
         }
     }
-
-    /// A QA pass shows a screen to watch.
-    static func watchable(_ run: InfrastructureRuns.Run) -> Bool { run.what == "QA" && run.hasShell }
 
     private func isSlow(_ seconds: Int, usual: Int?) -> Bool { usual.map { Double(seconds) > Double($0) * 1.5 } ?? false }
 
@@ -173,6 +177,7 @@ public struct InfrastructureRunsView: View {
 /// from), its steps each with its time beside its usual time, and its VM.
 struct InfrastructureRunPageView: View {
     let run: InfrastructureRuns.Run
+    let vm: HostLabel
     let elapsed: Int
     let actions: InfrastructureRunsActions
 
@@ -190,7 +195,7 @@ struct InfrastructureRunPageView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 SettingsGroup {
-                    SettingsRow(InfrastructureRuns.vmColumn) { Text(run.vm ?? "").textStyle(.body) }
+                    SettingsRow(InfrastructureRuns.vmColumn, labelMinWidth: DesignTokens.HostLabel.rowLabelWidth) { HostLabelView(vm) }
                     if let repository = run.repository {
                         SettingsRow(InfrastructureRuns.repositoryLabel) { Text(repository).textStyle(.body) }
                     }
@@ -215,7 +220,7 @@ struct InfrastructureRunPageView: View {
                 .foregroundStyle((slow ? DesignTokens.Status.you : DesignTokens.Status.working).textColor.color)
             Text(run.step).textStyle(.body).foregroundStyle(DesignTokens.TextColor.secondary.color).lineLimit(1)
             Spacer(minLength: DesignTokens.Space.s3)
-            if InfrastructureRunsView.watchable(run) {
+            if run.isWatchable {
                 Button(InfrastructureRuns.watchTitle) { actions.watch(run) }
                     .directorButton(.secondary, size: .medium, glyph: "play.display").fixedSize()
                     .qaName("infrastructure-run-page-watch")

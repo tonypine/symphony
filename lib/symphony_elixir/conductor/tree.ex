@@ -70,7 +70,8 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   A groomed ticket in the waiting state closes by one rule (`due/3`): its own pull request merged
   or it never had one, and none of its sub-tickets is left outside Done or Canceled (one in
-  `Backlog` holds it). Then the Conductor's `final_check` turn is owed: it reads the whole tree and
+  `Backlog` holds it). A ticket with no sub-ticket at all and nothing merged delivered nothing: it
+  never closes by itself, and a final check that passes it asks the person. Then the Conductor's `final_check` turn is owed: it reads the whole tree and
   answers `done`, which moves the ticket to `Done` (`final_check_pass`) and records each check of
   its plan still open as proved by the sub-tickets that ended Done (`by: sub_tickets`, naming them),
   so a parent's facts read it as finished through them, or adds sub-tickets
@@ -690,17 +691,23 @@ defmodule SymphonyElixir.Conductor.Tree do
   def due(issue, terminal_states), do: due(issue, terminal_states, [])
 
   # Every sub-ticket ended (or none is left): the ticket closes, after its final check when one is owed.
-  # Only a final check that cannot run at all (the Conductor or its junction is off) is skipped. A
+  # Only a final check that cannot run at all (the Conductor or its junction is off) is skipped, and
+  # then a ticket that never had a sub-ticket or a merge waits for a person. A
   # ticket whose own pull request has not merged does not close: it waited on a sub-ticket that
   # blocked it (TP-1692), and the turn on the sub-ticket that ended decides where it goes on.
   defp due_ended(%Issue{id: issue_id, sub_issues: sub_issues}, settings, unmerged) do
     cond do
       RunStore.merged_wait?(issue_id) != true and SubIssueWait.pull_request(issue_id) == :unmerged -> unmerged.()
-      sub_issues == [] -> :close
+      sub_issues == [] and delivered?(issue_id) -> :close
       turn?(settings, "final_check") -> :final_check
+      sub_issues == [] -> nil
       true -> :close
     end
   end
+
+  # Whether the ticket's own pull request merged. One with no sub-ticket left and nothing merged
+  # delivered nothing, so it never closes by itself: its final check decides, and asks the person.
+  defp delivered?(issue_id), do: RunStore.merged_wait?(issue_id) == true or SubIssueWait.pull_request(issue_id) == :merged
 
   # Its pull request is not merged: a sub-ticket that ended and no turn looked at yet is owed a look.
   defp due_unmerged(issue, {terminal_states, settings}, {:ok, events}) do
@@ -998,6 +1005,65 @@ defmodule SymphonyElixir.Conductor.Tree do
   def intent(%{plan: %{} = plan} = answer, _issue_id), do: %{answer | plan: Map.delete(plan, :sub_tickets)}
   def intent(answer, _issue_id), do: answer
 
+  @doc """
+  The turn's `answer` on the ticket `issue_id`, which has no sub-tickets, with the split its `plan`
+  makes: a plan of shape `split` written outside Grooming is Grooming's split, whose `sub_tickets`
+  are the ones the plan lists (or, when it lists none, those of a split not carried out yet) and
+  then the ones its `tree` adds (an `add`'s `before` is its place in the list). Its `tree` is then empty:
+  `split/3` creates them all and has the ticket wait on them, and takes up a split that stopped
+  half way. `{:error, why}`, for the Conductor to correct, when the ticket has a pull request or is
+  too deep to be split, when the split names no sub-ticket or one that doesn't exist, when an
+  operation is no `add`, and when a `single` plan lists sub-tickets. An answer with no plan, or
+  with a `single` one, is unchanged.
+  """
+  @spec split_plan(map(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def split_plan(%{plan: %{shape: "split"} = plan, tree: operations} = answer, issue_id) when is_binary(issue_id) do
+    listed = Map.get(plan, :sub_tickets) || planned_split(issue_id)
+    {adds, others} = Enum.split_with(operations, &(&1.op == "add"))
+    unknown = for(entry <- listed, identifier = Map.get(entry, :identifier), do: identifier) ++ Enum.map(others, & &1.ticket)
+    entries = adds |> Enum.with_index(length(listed) + 1) |> Enum.reduce(listed, &placed_entry/2)
+
+    with :ok <- splittable(issue_id) do
+      cond do
+        unknown != [] -> {:error, "the ticket has no sub-tickets, so #{Enum.join(unknown, ", ")} can't be changed or kept: a split only adds them"}
+        entries == [] -> {:error, "`plan.shape` is `split`, but the answer creates no sub-ticket: give an `add` operation in `tree` for each part, in the order they are built"}
+        true -> {:ok, %{answer | tree: [], plan: Map.put(plan, :sub_tickets, entries)}}
+      end
+    end
+  end
+
+  def split_plan(%{plan: %{sub_tickets: [_ | _]}}, _issue_id),
+    do: {:error, "`plan.shape` is `single`, but the plan lists sub-tickets: write `split`, or leave them out"}
+
+  def split_plan(answer, _issue_id), do: {:ok, answer}
+
+  @doc "Whether every sub-ticket the split plan of the ticket `issue_id` names exists; true for a ticket whose plan is no split."
+  @spec split_made?(String.t()) :: boolean()
+  def split_made?(issue_id) when is_binary(issue_id), do: Enum.all?(planned_split(issue_id), &is_binary(Map.get(&1, :identifier)))
+
+  # The sub-tickets of a split Grooming wrote and its sub-tickets, those of any split plan.
+  defp planned_split(issue_id) do
+    case TicketPlan.current(issue_id) do
+      %{shape: "split", sub_tickets: entries} -> entries
+      _single -> []
+    end
+  end
+
+  defp splittable(issue_id) do
+    case {SubIssueWait.pull_request(issue_id), room(issue_id)} do
+      {:none, :ok} -> :ok
+      {:none, {:error, why}} -> {:error, "the ticket can't be split: it #{why}"}
+      _pull_request -> {:error, "the ticket has a pull request, so it can't be split: file the work that is left as sub-tickets of a `single` plan"}
+    end
+  end
+
+  # A sub-ticket to add as the plan's entry, in front of the one it goes `before`, else last.
+  defp placed_entry({add, place}, entries) do
+    entry = add |> Map.take([:title, :ask, :after, :repo]) |> Map.put(:key, add[:key] || "s#{place}")
+    {front, back} = Enum.split_while(entries, &(&1.key != add[:before]))
+    front ++ [entry | back]
+  end
+
   defp adds(%{identifier: _identifier}, _named, _reason), do: []
 
   defp adds(entry, named, reason) do
@@ -1135,8 +1201,10 @@ defmodule SymphonyElixir.Conductor.Tree do
   # turn can add one meanwhile, but a person or a run can) keeps the ticket open, and it waits on it.
   defp pass(repo_key, %Issue{id: issue_id} = issue, opts) do
     case open_now(issue_id, repo_key, opts) do
-      {:ok, [], fresh} ->
-        done(repo_key, issue, fresh, opts)
+      {:ok, [], %Issue{sub_issues: sub_issues} = fresh} ->
+        if sub_issues == [] and not delivered?(issue_id),
+          do: {:ask, :stuck, stuck_question(issue_id, "it passed, but it has no sub-tickets and no merged pull request, so nothing was delivered")},
+          else: done(repo_key, issue, fresh, opts)
 
       {:ok, open, _fresh} ->
         names = Enum.map_join(open, ", ", &(Map.get(&1, :identifier) || "one without an identifier"))

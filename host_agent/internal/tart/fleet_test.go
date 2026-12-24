@@ -2,6 +2,7 @@ package tart
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,5 +130,72 @@ func TestAVMMadeAfterAStopRuns(t *testing.T) {
 	}
 	if seen := run.seen(); vm.stop().Noted() || !strings.Contains(seen, "launchctl enable") || strings.Index(seen, "launchctl enable") > strings.Index(seen, "launchctl bootstrap") {
 		t.Fatalf("commands %s", seen)
+	}
+}
+
+// A deletion takes the VM and all the Mac keeps of it, so a VM of its name made later starts from nothing; the machine's
+// others, the set-up's copy and the folder they share stay.
+func TestDeleteTakesTheVMAndWhatTheMacKeepsOfItAlone(t *testing.T) {
+	for _, name := range []string{"symphony-host", "ios"} {
+		run := &fakeRunner{answers: map[string]string{listLocal: `[{"Name":"symphony-host"},{"Name":"ios"}]`}}
+		first := testVM(t, run)
+		opened, err := Fleet{First: first}.Open("ios", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ios := opened.(*VM)
+		deleted, other := first, ios
+		if name == "ios" {
+			deleted, other = ios, first
+		}
+		for _, vm := range []*VM{first, ios} {
+			if err := errors.Join(vm.LockDown(context.Background()), vm.writeJob(), vm.stop().Note(), vm.making().Begin(),
+				os.WriteFile(vm.ownerPath(), nil, 0o600), os.WriteFile(vm.runLog(), nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run.lines = nil
+		if err := deleted.Delete(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		want := "launchctl bootout gui/501/" + deleted.label() + "\ntart stop " + name + "\n" + listLocal + "\ntart delete " + name + "\nlaunchctl enable gui/501/" + deleted.label()
+		if run.seen() != want {
+			t.Fatalf("commands:\n%s", run.seen())
+		}
+		for _, gone := range []string{deleted.ownerPath(), deleted.jobPath(), deleted.runLog(), deleted.stop().Path, deleted.making().Path} {
+			if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s: %v", gone, err)
+			}
+		}
+		for _, kept := range []string{other.ownerPath(), other.jobPath(), other.runLog(), other.stop().Path, other.making().Path} {
+			if _, err := os.Stat(kept); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Asked again, there is nothing to delete.
+		run.answers[listLocal], run.lines = noVM, nil
+		if err := deleted.Delete(context.Background()); err != nil || strings.Contains(run.seen(), "delete") {
+			t.Fatalf("%v, commands:\n%s", err, run.seen())
+		}
+	}
+}
+
+func TestADeletionThatFailsSaysWhy(t *testing.T) {
+	for _, fail := range []string{listLocal, "tart delete", "launchctl enable"} {
+		run := &fakeRunner{answers: map[string]string{listLocal: oneVM}, fail: map[string]int{fail: -1}}
+		vm := testVM(t, run)
+		if err := errors.Join(vm.LockDown(context.Background()), vm.stop().Note()); err != nil {
+			t.Fatal(err)
+		}
+		if err := vm.Delete(context.Background()); err == nil || !strings.Contains(err.Error(), fail+" refused") {
+			t.Fatalf("%s: %v", fail, err)
+		}
+	}
+	vm := testVM(t, &fakeRunner{answers: map[string]string{listLocal: noVM}})
+	if err := os.MkdirAll(filepath.Join(vm.ownerPath(), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.Delete(context.Background()); err == nil || !strings.Contains(err.Error(), "deleting the host VM") {
+		t.Fatalf("%v", err)
 	}
 }

@@ -21,9 +21,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       does not hold, the `head` it met them on, and `missing_files`, the attached files of the
       repository its checkout no longer holds): the refusal `SymphonyElixir.ChecksHold.refused/4`
       records, on the checks of those ids that are still open and on those whose proof Symphony
-      finds not to hold (`SymphonyElixir.CheckProof.unproved/3`, the proofs by a test judged again
-      from its own record), with `missing_tests`, the ids of the checks whose proof names a test
-      its checkout does not hold, and `found_again`, the ids of the proved `removed` checks whose
+      finds not to hold (`SymphonyElixir.CheckProof.unproved/4`), with `missing_tests`, the ids of
+      the checks whose proof names a test its checkout does not hold, and `found_again`, the ids of the proved `removed` checks whose
       search finds their text in the checkout again;
     * `checks.searched` (`check_ids`, the open `removed` checks of the plan whose search found
       nothing in the run's checkout, and the `head`): each is recorded as proved by the search
@@ -313,13 +312,12 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   defp keep(run_id, progress, %{type: "checks.refused", payload: payload}) do
-    events = with {:error, _reason} <- RunStore.list_ticket_events(progress.issue_id, []), do: []
     claims = Enum.filter(TicketJourney.proof_claims(progress.issue_id), &(&1.id in payload.check_ids))
-    # Reports are applied in order, so the record holds every test run the runner saw before it
-    # refused: the proofs are judged here again, and only what the checkout holds on the runner's word.
+    # The proofs are judged here again from the ticket's record: only what the checkout holds is on
+    # the runner's word, so a runner of before that refused a proof because its test never ran reopens nothing.
     searched = fn claim -> if claim.id in payload.found_again, do: "the search for `#{claim.search}` finds it in the run's checkout again." end
     missing_test = fn claim -> if claim.id in payload.missing_tests, do: "the run's checkout does not hold `#{claim.proved_by.test}`" end
-    failing = CheckProof.unproved(claims, events, &(&1 not in payload.missing_files), searched, missing_test)
+    failing = CheckProof.unproved(claims, &(&1 not in payload.missing_files), searched, missing_test)
     open = Enum.filter(TicketJourney.unproved(progress.issue_id), &(&1.id in payload.check_ids))
 
     # What follows a refusal (`:retry` or `:ask`) the runner reads from `GET unproved_checks`.

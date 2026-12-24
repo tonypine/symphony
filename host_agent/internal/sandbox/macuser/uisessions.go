@@ -372,6 +372,17 @@ func (d *Driver) VMCapabilities() (map[string]string, error) {
 	return offered, nil
 }
 
+// MacosVersion is the version of the macOS that runs, as "26.2".
+func (d *Driver) MacosVersion() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), vmCapabilitiesTimeout)
+	defer cancel()
+	output, err := d.run(ctx, d.Tools.SwVers, "-productVersion")
+	if err != nil {
+		return "", fmt.Errorf("macOS did not say its version: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
 // installed are the capabilities that come with what is installed: Xcode, Node and the grants of the screen.
 func (d *Driver) installed(ctx context.Context) map[string]string {
 	offered := map[string]string{}

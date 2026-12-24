@@ -8,6 +8,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   reads the one it knows. An entry of a VM another pairing made (state `Foreign`) names that pairing
   (`owner_machine_id`, `owner_host_id`) and no `host_id`.
 
+  A VM the agent deletes says so (`deleting`), and has an entry once it is gone too, `deleted`, while Symphony names it. That a machine's first VM was deleted the
+  agent keeps for good and says of the machine itself (`first_vm_deleted?/1`).
+
   The VM those earlier agents know is the one called #{inspect("symphony-host")} (`first_name/0`): it keeps
   that name on every machine, and any other VM has another.
   """
@@ -16,8 +19,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   @text_fields ~w(host_id name state heartbeat address owner_machine_id owner_host_id)
   # The VM's settings now and, on a Mac, the least disk a VM made now has (its image's, `image_disk_gb`).
   @whole_number_fields ~w(cpu_cores memory_gb disk_gb image_disk_gb)
-  @yes_or_no_fields ~w(guest_reachable stopped making)
-  @steps ~w(create restart recreate reconfigure stop start)
+  @yes_or_no_fields ~w(guest_reachable stopped making deleting deleted)
+  @steps ~w(create restart recreate reconfigure stop start delete)
   @command_types Enum.map(@steps, &("vm." <> &1))
 
   @typedoc "What an agent says of one VM: string keys, only the ones above."
@@ -147,6 +150,14 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   """
   @spec tells_vms_apart?(map()) :: boolean()
   def tells_vms_apart?(machine), do: is_list(last_report(machine)["host_vms"])
+
+  @doc "Whether the agent of `machine` deletes a VM when asked (`deletes_vms`); one from before says nothing, and is asked for none."
+  @spec deletes_vms?(map()) :: boolean()
+  def deletes_vms?(machine), do: last_report(machine)["deletes_vms"] == true
+
+  @doc "Whether `machine`'s agent keeps that a person deleted the machine's first VM (`first_vm_deleted`)."
+  @spec first_vm_deleted?(map()) :: boolean()
+  def first_vm_deleted?(machine), do: last_report(machine)["first_vm_deleted"] == true
 
   defp last_report(machine), do: Map.get(machine, :last_report) || %{}
 end

@@ -742,7 +742,12 @@ open questions what ended answered), and
 their answer's `tree` operations and `done` are carried out by Symphony; every turn on a ticket with
 sub-tickets, whatever its junction, reads one form that adds, rewrites, cancels, stops, reorders
 and sets the dependencies of the sub-tickets that have not ended and writes the parent's plan again
-without listing them, and what Symphony refused or did not carry out of an answer reaches the next
+without listing them; on a ticket with no sub-tickets and no pull request the same form splits it, a
+plan of shape `split` with one `add` for each part, which Symphony MUST carry out in the turn as it
+does Grooming's; an answer with an operation Symphony can't read, or a `split` that creates no
+sub-ticket, MUST go back to the Conductor with no part of it carried out; a ticket MUST NOT be moved
+to `Waiting on sub-tickets` while it has no sub-ticket or its split is half made, and one there with
+no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused or did not carry out of an answer reaches the next
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
 `conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
@@ -764,8 +769,9 @@ newest one is the ticket's plan, and a ticket is groomed exactly when it holds o
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
 `check.reopened` (machine only: a proved check whose proof Symphony found not to hold, with the
-`reason`, `skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
-`nothing_attached` or `found_again`, and its `text`; only the proofs recorded after it count, so the check is open
+`reason`, `test_not_found`, `attachment_removed`,
+`nothing_attached` or `found_again` (`skipped`, `never_ran` and `failed` are still read in events from
+before 2026-12-24), and its `text`; only the proofs recorded after it count, so the check is open
 again until it is proved anew),
 `check.waived` (machine only: a check nobody has to prove any more, and why; an `outcome` check is
 waived only by the person's own decision, and a plan version may reword one only after a new ask
@@ -2667,12 +2673,11 @@ The QA agent:
   `check.proved` (`by: qa` or `design`) for each check it saw pass. The ticket MUST NOT be handed
   off to Code Review while a check a test or a search proves is open. A proof by a test or by
   an attached file of the repository is a run's claim, and the `plan_checks` step MUST judge it
-  before the handoff from what Symphony itself saw, never from what a run wrote: a proof by a test
-  counts only when the newest run that was given its test file (a test step of the step list, whose
-  `step.completed` names its `test_files`, `failed_files`, `files_without_result` and `tests_skipped`, or a `run_tests` call's `tests.ran`)
-  passed that file and did not skip or exclude the test; a file no such run was given never ran (a
-  manifest with no test runner runs none), and a `test` that names no file, or one the checkout does
-  not hold, is not found. A proof by
+  before the handoff against the run's checkout, never from what a run wrote: a proof by a test
+  counts while the checkout holds the test file and the test it names. Whether a step, a tool or CI
+  ran that test, passed it or skipped it MUST NOT be asked: a failing test step returns the run to
+  the code, and a red check on the pull request goes to CI Fix. A `test` that names no file, or one
+  the checkout does not hold, is not found. A proof by
   an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
   holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
   `check.reopened`, so the check reads open. While every check still open has a request of the run to
@@ -2681,9 +2686,7 @@ The QA agent:
   request at once, whatever its watch's limits, and answer each check: waived, or refused with what
   the run should do instead, on which the step fails with those words. The person is asked only when
   the Conductor or its watch is off, or its turn on the request ended without an answer twice (a turn its provider did not take is none). A
-  request still waiting after a restart is looked at then. When the run names the tests it left out
-  (`tests_not_run`), one of them, or any test of a file it left out whole, proves nothing; when it
-  does not, a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
+  request still waiting after a restart is looked at then. A plan whose layers
   hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
@@ -4189,7 +4192,7 @@ States and owners:
 | `Merging` | Machine | QA pass, or an approve that skipped QA (with manual review on, after its confirmation), never while a check of the plan the merge waits on is open | Merged → `Done`, or `Waiting on sub-tickets` while started sub-tickets are open; red head or conflict → `CI Fix`; the plan holds the merge → `Rework` |
 | `Rework` | Agent | A rework verdict; a QA fail; a substantive CI Fix; a plan change | The handoff → `Code Review`; every finding of a QA fail answered on the unchanged head → `QA` |
 | `CI Fix` | Agent (mechanical lane) | A red head or a conflict in `Code Review`, `QA`, `Merging` or `Rework` | A green head → the recorded origin, approvals carried (none once a plan version was written after the code: → `Rework`); substantive → `Rework`; access needed → `Needs Decision` hold |
-| `Waiting on sub-tickets` | Machine | A grooming split; a merge with started sub-tickets open | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
+| `Waiting on sub-tickets` | Machine | A split; a merge with started sub-tickets open; a move of a ticket that has sub-tickets | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
 | `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Resolves the checks of the epic's plan on the record; pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
 | `Done` | — | A merge; an epic review pass | — |
 
@@ -5604,6 +5607,20 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A host VM a person stopped stays stopped until a person starts it: the implementation does not restart or
   recreate it and places no run on it, and its machine's agent does not start it. A stop is refused while a
   run is on the VM.
+- A person MAY delete a host VM for good (Delete…), the machine's first one too, once they confirm what goes with it. It is
+  refused while a site or its data, a run, a GitHub job, a deploy, a replace or a move is on it. A stopped VM whose agent can't
+  say what it holds may be deleted when Symphony's own records place no site on it; the confirmation then says what is not
+  known. Its host stays, being deleted, and takes no work and no other action until its machine says the VM is gone; then its
+  tunnel, its secrets and its agent's credential go with it. A failure stays on the host, in the machine's words, and the
+  person MAY ask again. A report that merely lacks a VM MUST NOT be taken as its deletion.
+- A deleted VM MUST NOT come back by itself. The machine notes a deletion before it carries it out, and makes, starts or adopts
+  no VM under that host again; Symphony refuses a machine whose first VM was deleted another first VM, and says so in the answer
+  to each of its reports, so an agent that lost its notes makes none either. Only a person's Add a VM… makes one.
+- A command to delete is sent only to an agent that knows it. An agent from before it has the deletion refused as "is being
+  updated", never sent.
+- A person MAY delete a VM a Mac made on demand: a ticket's, which removes the ticket's sandbox on that Mac and leaves its other
+  sandboxes and its saved work, refused while a run is in it, about to be or paused in it; and GitHub's job VM of a
+  repository, refused while a runner of that repository is on the Mac. The next run or job makes its own.
 - A ticket's run on a host is given the files attached to the ticket and to every ticket it is a part of (the
   ticket files): the newest of each name, the ticket's own in place of a parent's. Its spec names them by SHA-256
   (`ticket_files`), and its runner fetches them through the Run API, which serves a run only the files its own spec
@@ -5757,7 +5774,26 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
-- A person's change of what a Mac's job VM is made with (Job VM…, `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
+- A host's `name` is what people read, and a person's to change (Rename…, `PUT /api/v1/control/infrastructure/hosts/:id/name`:
+  `name`, `by`): trimmed, 1 to 40 characters on one line, and no other host's, in capitals or not. It records `person.action`
+  (`rename_host`) and `infrastructure.host_renamed` (`host_id`, `name`, `previous_name`, `by`) on the infrastructure stream.
+  Nothing is found by it but a host a person types: a VM has its own name on its machine (`vm_name`), and neither a report nor
+  an enrolment changes a host's name. An event of the past keeps the name it was recorded with.
+- The hosts read says each host's `system` (`macos`, `windows`, `linux`, null while nothing says it) and the runs read that of
+  the VM each run or job is in: what its agent reports, else what its VMs or its machine say of it.
+- A person's change of what a Mac's ticket VMs are made with (Edit… on the machine's "Ticket VMs" row,
+  `PUT /api/v1/control/infrastructure/hosts/:id/ticket_vm`: `cpu`, `memory_mb`) records `person.action` (`change_ticket_vm`) and
+  `infrastructure.ticket_vm_changed` (`host_id`, `cpu`, `memory_mb`). Its agent hears it in the answer to each report
+  (`ticket_vm`), worked out from what the Mac has while nobody set it, and makes the next ticket VM with it: one that is there
+  keeps the size it was made with. Refused: more than the Mac has less the 4 GB it keeps, less than 4 GB, and as many at once as
+  its limits take whose memory together does not fit.
+- A Mac's agent reports the VMs it made on demand (`macos_vms`) and the image they are made from (`macos_image`), at once when
+  one is made, starts, stops or goes. A change of either, or a person's asking to delete one, records
+  `infrastructure.macos_vms_changed` (`host_id`; `name` and `asked_by` or `error` for a deletion).
+- A host VM's deletion records `person.action` (`delete_host`) and `infrastructure.host_vm_recovery` (`step` `delete`), a failure
+  `infrastructure.host_vm_step_failed`, and its end `infrastructure.host_vm_deleted` (`host_id`, `machine_id`, `name`).
+- A person's change of what a Mac's job VM is made with (Edit… on the machine's "CI jobs VM" row; Job VM… in its More menu while
+  the Mac's agent is from before that row; `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
   `cpu`, `memory_mb`, `slots`, the jobs it runs at once, 4 at most) records `person.action` (`change_job_vm`) and
   `infrastructure.job_vm_changed` (`host_id`, `cpu`, `memory_mb`, `slots`) on the infrastructure stream. Its agent hears it in the
   answer to each report (`job_vm`): `slots` holds at once, cores and memory from the next job VM the Mac makes.
@@ -5901,12 +5937,11 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   until its result.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
-  what it `rests_on`). The runner judges them against the test runs of its own reports and its
-  checkout; its `checks.refused` report names the attached files the checkout lost
+  what it `rests_on`). The runner judges them against its checkout; its `checks.refused` report names the attached files the checkout lost
   (`missing_files`), the checks whose proof names a test the checkout does not hold
   (`missing_tests`) and the proved `removed` checks whose text its search found again
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
-  nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
+  nothing, which Symphony records as proved, and Symphony judges the proofs again on those names when it
   applies the report.
   It also names the checks the run asked to waive (`waiver_requests`: `check_id`, and `refusal`, the
   Conductor's words, once refused).

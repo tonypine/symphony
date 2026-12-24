@@ -115,22 +115,22 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertNil(vm.vmSettings)
 
         let offline = InfrastructurePage.HostRow(
-            id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
+            id: "h", label: HostLabel("symphony-host"), spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
         )
         XCTAssertEqual(offline.dot, .problem)
         // A step that failed will not proceed: a problem, never a step under way.
         for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed, InfrastructurePage.silentAfterRestart, InfrastructurePage.stopFailed, InfrastructurePage.startFailed] {
-            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
+            let row = InfrastructurePage.HostRow(id: "h", label: HostLabel("symphony-host"), spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
             XCTAssertEqual(row.dot, .problem, failed)
         }
         XCTAssertEqual(["Restart failed", "Recreate failed", "Settings failed"], [
             InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed,
         ])
         for working in ["Restarting host", "Stopping host", "Starting host", "Recreating host", "Applying settings", "Applying settings · waiting for 1 run"] {
-            let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: working)
+            let row = InfrastructurePage.HostRow(id: "h", label: HostLabel("symphony-host"), spec: nil, repositories: nil, trail: "", reporting: true, status: working)
             XCTAssertEqual(row.dot, .working, working)
         }
-        XCTAssertEqual(InfrastructurePage.HostRow(id: "h", name: "n", spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
+        XCTAssertEqual(InfrastructurePage.HostRow(id: "h", label: HostLabel("n"), spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
         // Recreate… asks in the engine's words, and its button says Erase unless the VM is known to hold nothing.
         XCTAssertEqual(vm.recreate?.title, "Erase symphony-host on tony-pc?")
         XCTAssertEqual(
@@ -151,14 +151,16 @@ final class InfrastructurePageTests: XCTestCase {
     func testAMachineShowsEachOfItsVMs() throws {
         let page = try page("infrastructure-vms")
         let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
-        XCTAssertEqual(rows.map(\.name), ["windows-vm", "tony-pc", "symphony-host", "android", "web"])
-        XCTAssertEqual(rows.map(\.hostVM), [false, false, true, true, true])
+        XCTAssertEqual(rows.map(\.name), ["windows-vm", "tony-pc", "symphony-host", "android", "web", "studio-mac", "symphony-host"])
+        XCTAssertEqual(rows.map(\.hostVM), [false, false, true, true, true, false, true])
+        XCTAssertEqual(rows.map(\.label.system), [.linux, .windows, .linux, .linux, .linux, .macos, .macos])
         XCTAssertEqual(rows[1].vmSettings, "VMs 11 + 11 + 4 of 27 GB")
-        XCTAssertEqual(rows[2...].map(\.spec), [
+        XCTAssertNil(rows[5].vmSettings, "a Mac's host VMs are only a part of the VMs on it")
+        XCTAssertEqual(rows[2...4].map(\.spec), [
             "6 cores · 11 GB · 100 GB · 5 at once", "6 cores · 11 GB · 100 GB · 5 at once", "4 cores · 4 GB · 100 GB",
         ])
         // Stop asks where something more than sandboxes goes offline.
-        XCTAssertEqual(rows[2...].map(\.stopAsks), [true, false, false])
+        XCTAssertEqual(rows[2...4].map(\.stopAsks), [true, false, false])
         XCTAssertEqual(rows[2].stop?.message, "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume")
         // A stopped VM is started, and nothing else is done to it.
         let stopped = rows[4]
@@ -169,24 +171,29 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertFalse(stopped.vmSettingsEditable)
         XCTAssertNil(stopped.recreate)
         XCTAssertNil(stopped.stop)
-        XCTAssertEqual(page.hostCards.first { $0.id == "pac_owned" }?.fact, "2 machines")
+        XCTAssertEqual(page.hostCards.first { $0.id == "pac_owned" }?.fact, "3 machines")
         // The size of each alone, when the machine did not say what it has.
-        let unlimited = page.hosts.hosts.filter { $0.machineID != nil }.map { vm in
+        let unlimited = page.hosts.hosts.filter { $0.machineID == "hst_01M8X7A" }.map { vm in
             var vm = vm
             vm.vmSettingsLimits = nil
             return vm
         }
         XCTAssertEqual(InfrastructurePage.memoryLine(unlimited), "VMs 11 + 11 + 4 GB")
         XCTAssertNil(InfrastructurePage.memoryLine([]))
+        // A Mac whose agent does not say its tickets' and jobs' VMs keeps the line.
+        var hosts = page.hosts
+        hosts.hosts[try XCTUnwrap(hosts.hosts.firstIndex { $0.id == "hst_01M8X8A" })].macosVMs = nil
+        let older = InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now)
+        XCTAssertEqual(older.detail("pac_owned")?.hosts.first { $0.id == "hst_01M8X8A" }?.vmSettings, "VM 4 of 28 GB")
     }
 
     /// Watch and Shell open their windows on the run's VM by its name, a Mac's watched live.
     func testWatchAndShellOpenTheirWindowsOnTheRunsVM() async throws {
         let settings = settings("infrastructure-vms")
-        var watched: [(String, String, Bool, String?)] = []
+        var watched: [(String, HostLabel, String?)] = []
         var shells: [String] = []
-        settings.openWatchWindow = { watched.append(($0, $1, $2, $3?.id)) }
-        settings.openShellWindow = { shells.append("\($0) \($1) \($2.id)") }
+        settings.openWatchWindow = { watched.append(($0, $1, $2?.id)) }
+        settings.openShellWindow = { shells.append("\($0) \($1.text) \($2.id)") }
         let run = try XCTUnwrap(InfrastructureRuns.decode(Data(contentsOf: Self.fixtures.appendingPathComponent("infrastructure-vms/api/v1/infrastructure/runs.json")))).running[0]
         settings.watch(run)
         settings.shell(run)
@@ -198,10 +205,10 @@ final class InfrastructurePageTests: XCTestCase {
         settings.shell(Self.run(on: "hst_none"))
         let vm = try XCTUnwrap(settings.page?.runsVMs.first { $0.id == run.hostId })
         XCTAssertEqual(watched.map(\.0), [run.hostId])
-        XCTAssertEqual(watched.map(\.1), [vm.name])
-        XCTAssertEqual(watched.map(\.2), [vm.system == "macOS"])
-        XCTAssertEqual(watched.map(\.3), [run.id])
-        XCTAssertEqual(shells, ["\(run.hostId) \(vm.name) \(run.id)"])
+        XCTAssertEqual(watched.map(\.1), [vm.label])
+        XCTAssertEqual(vm.label, HostLabel("symphony-host", system: .linux, machine: "tony-pc"))
+        XCTAssertEqual(watched.map(\.2), [run.id])
+        XCTAssertEqual(shells, ["\(run.hostId) symphony-host tony-pc \(run.id)"])
     }
 
     private static func run(on hostID: String) -> InfrastructureRuns.Run {
@@ -222,9 +229,9 @@ final class InfrastructurePageTests: XCTestCase {
         let runs = InfrastructureRuns(running: [Self.run(on: "tony-mac")], waiting: [])
         let page = InfrastructurePage(providers: try self.page("infrastructure").providers, hosts: hosts, now: Date(), runs: runs)
         XCTAssertEqual(page.runsVMs.map(\.id), ["tony-mac"])
-        XCTAssertEqual(page.runsVMs.map(\.system), ["macOS"])
+        XCTAssertEqual(page.runsVMs.map(\.label), [HostLabel("tony-mac", system: .macos)], "a Symphony older than `system` says it in the capacity")
         XCTAssertEqual(page.runsVMs.map(\.symphonyRuns), ["1"])
-        XCTAssertEqual(InfrastructureSettings.vmName(of: Self.run(on: "tony-mac"), on: hosts.hosts[0]), "WEB-7 on tony-mac")
+        XCTAssertEqual(InfrastructureSettings.vmLabel(of: Self.run(on: "tony-mac"), on: hosts.hosts[0], among: hosts), HostLabel("WEB-7 on tony-mac", system: .macos))
     }
 
     /// Stop and Start of a VM go to that VM, with who asked, and VM settings… sends its id.
@@ -289,6 +296,66 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(row.trail, "enrolled 15 min ago · VM running · 10 s ago")
         XCTAssertEqual(row.vmSettings, "VM 4 cores · 8 GB · 120 GB")
         XCTAssertTrue(row.vmSettingsEditable)
+    }
+
+    /// Delete… is on every host VM, off with why; one being deleted takes nothing else, and one whose deletion failed only
+    /// another Delete….
+    func testDeleteOnAHostVMIsConfirmedOrOffWithWhyAndLeavesNothingElseWhileItGoes() async throws {
+        let page = try page("infrastructure-vms")
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        XCTAssertEqual(rows.map { $0.delete != nil || $0.deleteRefusal != nil }, rows.map(\.hostVM))
+        XCTAssertEqual(rows.first { $0.name == "web" }?.delete?.title, "Delete web on tony-pc?")
+        let busy = try XCTUnwrap(rows.first { $0.id == "hst_01M8X7C" })
+        XCTAssertNil(busy.delete)
+        XCTAssertEqual(busy.deleteRefusal, "symphony-host has 2 runs on it: delete it once they ended.")
+
+        let rowSaying = { (status: String, why: String?) in
+            var hosts = page.hosts.hosts
+            let index = try XCTUnwrap(hosts.firstIndex { $0.name == "web" })
+            (hosts[index].status, hosts[index].stepFailed) = (status, why)
+            let changed = InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
+            return try XCTUnwrap(changed.detail("pac_owned")?.hosts.first { $0.name == "web" })
+        }
+        let deleting = try rowSaying("Deleting VM", nil)
+        XCTAssertTrue(deleting.deleting)
+        XCTAssertEqual(deleting.trail, "Deleting")
+        XCTAssertEqual(deleting.dot, .working)
+        XCTAssertNil(deleting.delete)
+        XCTAssertFalse(deleting.renameable || deleting.vmSettingsEditable || deleting.workLimitsEditable || deleting.isStopped)
+        let failed = try rowSaying("Delete failed", "Its disk is in use.")
+        XCTAssertFalse(failed.deleting)
+        XCTAssertEqual(failed.trail, "Delete failed")
+        XCTAssertEqual(failed.failure, "Its disk is in use.")
+        XCTAssertEqual(failed.dot, .problem)
+        XCTAssertNotNil(failed.delete)
+        XCTAssertFalse(failed.renameable || failed.vmSettingsEditable || failed.workLimitsEditable || failed.isStopped)
+        XCTAssertTrue(failed.recreate == nil && failed.stop == nil && failed.replace == nil)
+
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        await settings.deleteHost("hst_01M8X7G", confirmed: "4be1")
+        XCTAssertEqual(requests.filter { $0.hasPrefix("DELETE") }, ["DELETE /api/v1/control/infrastructure/hosts/hst_01M8X7G"])
+        let delete = InfrastructureControl.deleteHost(hostID: "h", by: "pat", confirmed: "4be1")
+        XCTAssertEqual(delete.body as? [String: String], ["by": "pat", "confirmed": "4be1"])
+        XCTAssertEqual(delete.failurePrefix, "Couldn't delete the VM")
+    }
+
+    /// A machine whose first VM was deleted has none, and none on its way: no settings of it, and no state.
+    func testAMachineWhoseFirstVMWasDeletedSaysNothingOfOne() throws {
+        let page = try page("infrastructure-vms")
+        var machine = try XCTUnwrap(page.hosts.hosts.first { $0.id == "hst_01M8X7A" })
+        let row = { (machine: InfrastructureHost) in
+            try XCTUnwrap(InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: [machine]), now: page.now).detail("pac_owned")?.hosts.first)
+        }
+        XCTAssertTrue(try row(machine).trail.contains("VM running"))
+        XCTAssertTrue(try row(machine).vmSettingsEditable)
+        machine.firstVMDeleted = true
+        XCTAssertFalse(try row(machine).trail.contains("VM"))
+        XCTAssertNil(try row(machine).vmSettings)
+        XCTAssertFalse(try row(machine).vmSettingsEditable)
+        let read = try XCTUnwrap(InfrastructureHosts.decode(Data(
+            #"{"hosts":[{"id":"m","name":"pc","provider_account_id":"pac_owned","kind":"machine","first_vm_deleted_at":"2026-12-03T06:00:00Z"}]}"#.utf8)))
+        XCTAssertTrue(read.hosts[0].firstVMDeleted)
     }
 
     /// Replace… is offered as the engine says: open with what it does, off with why, and sent with who asked.
@@ -839,6 +906,93 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertNil(edited.refusal)
     }
 
+    /// A VM renamed still has its own name on its machine: a new VM can't take it, and can take the one it was given.
+    func testAddAVMTakesNoNameAVMHasOnItsMachine() async throws {
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let file = Self.fixtures.appendingPathComponent("infrastructure" + request.url!.path + ".json")
+                    let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+                        .replacingOccurrences(of: #""name": "symphony-host""#, with: #""name": "tickets""#)
+                    return (Data(text.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            now: { APIFixtures.clockStart }, copy: { _ in }
+        )
+        await settings.read()
+        XCTAssertEqual(settings.page?.hosts.hosts.first { $0.id == "hst_01M8X7C" }?.name, "tickets")
+        settings.openNewVM("hst_01M8X7A")
+        settings.editNewVM { $0.name = "symphony-host" }
+        guard case let .newVM(taken)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(taken.nameError, "Already used.")
+        settings.editNewVM { $0.name = "tickets" }
+        guard case let .newVM(free)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(free.nameError)
+    }
+
+    /// Rename… on a machine or a VM: the name goes to that host by its id, with who gave it, and a refusal stays under
+    /// the field until the name changes.
+    func testRenameSendsTheNameToItsHostAndKeepsARefusalUnderTheField() async throws {
+        var sent: [(path: String, body: [String: String])] = []
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let answer = { (status: Int, data: Data) in
+                        (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                    }
+                    guard request.httpMethod == "PUT" else {
+                        return answer(200, try Data(contentsOf: Self.fixtures.appendingPathComponent("infrastructure-vms" + request.url!.path + ".json")))
+                    }
+                    let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String] ?? [:]
+                    sent.append((request.url!.path, body))
+                    guard body["name"] == "tony-pc" else { return answer(200, Data(#"{"host":{}}"#.utf8)) }
+                    return answer(422, Data(#"{"error":{"code":"host_name_refused","message":"Another host is called tony-pc."}}"#.utf8))
+                }
+            ),
+            now: { APIFixtures.clockStart }, person: { "pat" }, copy: { _ in }
+        )
+        settings.openRename("hst_01M8X7C")
+        XCTAssertNil(settings.sheet, "nothing opens before the page is read")
+        await settings.read()
+        XCTAssertEqual(settings.page?.detail("pac_owned")?.hosts.allSatisfy(\.renameable), true, "every machine and every VM")
+        XCTAssertEqual(settings.page?.detail("pac_01M8X6A")?.hosts.contains(where: \.renameable), false)
+
+        settings.openRename("hst_01M8X7A")
+        guard case let .rename(machine)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(machine.title, "Rename tony-pc")
+        settings.openRename("hst_01M8X7C")
+        guard case let .rename(opened)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(opened.title, "Rename symphony-host on tony-pc", "another host has its name")
+        XCTAssertEqual(opened.name, "symphony-host")
+        XCTAssertTrue(opened.canSubmit)
+
+        settings.editRename { $0.name = "  " }
+        guard case let .rename(empty)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(empty.waitReason, "Enter a name")
+        await settings.submitRename()
+        XCTAssertTrue(sent.isEmpty)
+
+        settings.editRename { $0.name = "tony-pc" }
+        await settings.submitRename()
+        guard case let .rename(refused)? = settings.sheet else { return XCTFail("the sheet closed on a refusal") }
+        XCTAssertEqual(refused.refusal, "Another host is called tony-pc.")
+        settings.editRename { $0.name = " Tickets " }
+        guard case let .rename(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(edited.refusal)
+
+        await settings.submitRename()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(sent.map(\.path), Array(repeating: "/api/v1/control/infrastructure/hosts/hst_01M8X7C/name", count: 2))
+        XCTAssertEqual(sent.last?.body, ["name": "Tickets", "by": "pat"])
+        XCTAssertEqual(InfrastructureControl.renameHost(hostID: "h", name: "n", by: "pat").failurePrefix, "Couldn't rename the host")
+        var saving = opened
+        saving.phase = .saving
+        XCTAssertEqual(saving.waitReason, "Renaming")
+        XCTAssertFalse(saving.canSubmit)
+    }
+
     func testAFullMachineSaysWhyItTakesNoVM() async throws {
         let machine = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")?.hosts.first { $0.name == "tony-pc" })
         XCTAssertEqual(machine.newVM?.refusal, "1 GB is left beside the machine's other VMs, and a VM takes at least 4.")
@@ -943,7 +1097,7 @@ final class InfrastructurePageTests: XCTestCase {
 
     func testLimitsChangesOnlyTheOnesChosen() async throws {
         let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts
-        XCTAssertEqual(rows.map(\.workLimitsEditable), [false, false, true, true, true])
+        XCTAssertEqual(rows.map(\.workLimitsEditable), [false, false, true, true, true, false, true])
 
         let settings = settings("infrastructure-vms")
         await settings.read()

@@ -481,7 +481,7 @@ defmodule SymphonyElixir.Conductor.Message do
   def limited(answer, %{message: %{finished: true}}) do
     answer
     |> Map.merge(%{instructions: nil, ask_person: nil, steer: nil, stop: nil, route: nil})
-    |> Map.merge(%{plan: nil, done: false, tree: [], dropped: [], ask: false, waive: [], resume: false})
+    |> Map.merge(%{plan: nil, done: false, tree: [], ask: false, waive: [], resume: false})
   end
 
   def limited(%{tree: [], plan: nil, ask_person: nil} = answer, %{junction: @child_junction}), do: %{answer | update: nil, refs: [], blocks: []}
@@ -489,8 +489,9 @@ defmodule SymphonyElixir.Conductor.Message do
 
   @doc """
   Records the plan the turn `plan` answered (`answer.plan`) as the next version of the ticket's
-  plan (`by: recalibration`), keeping the ticket's shape and sub-tickets, which change only through
-  `tree` operations, and then, when the message changed what is asked (`answer.ask`), the message's
+  plan (`by: recalibration`). A ticket with sub-tickets keeps its shape and its list of them, which
+  change only through `tree` operations; one with none takes the shape answered, with the
+  sub-tickets of a split (`SymphonyElixir.Conductor.Tree.split_plan/2`). Then, when the message changed what is asked (`answer.ask`), the message's
   words as an ask. Any turn outside Grooming writes the plan this way: a message's, and every turn on
   a ticket with sub-tickets. A plan that gives a `reason` of its own may change the outcomes,
   dropping or rewording one (`TicketPlan.write/4`'s `change_outcomes`); one without a reason may
@@ -500,7 +501,7 @@ defmodule SymphonyElixir.Conductor.Message do
   @spec write_plan(map(), Issue.t(), Answer.t(), String.t()) :: :ok | {:error, String.t()}
   def write_plan(%{issue_id: issue_id, repo_key: repo_key} = plan, %Issue{}, %{plan: %{} = answered} = answer, run_id) do
     current = TicketPlan.current(issue_id) || %{}
-    kept = Map.take(current, [:shape, :sub_tickets])
+    kept = if Tree.family?(issue_id), do: Map.take(current, [:shape, :sub_tickets]), else: Map.take(answered, [:shape, :sub_tickets])
     reason = Map.get(answered, :reason) || reason(plan)
     next = answered |> Map.delete(:sub_tickets) |> Map.merge(kept) |> Map.merge(%{by: "recalibration", reason: reason})
     messages = answered(plan) ++ List.wrap(get_in(plan, [:message, :event]))

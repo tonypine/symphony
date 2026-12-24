@@ -62,7 +62,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
   alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.Infrastructure.{AgentBinary, HostReading, RunnerTarball}
+  alias SymphonyElixir.Infrastructure.{AgentBinary, HostReading, HostVm, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.Places
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
@@ -192,7 +192,9 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       host_vm: Infrastructure.host_vm_summary(host.id),
       host_vms: Infrastructure.host_vm_views(host.id),
       vm_settings: Infrastructure.host_vm_settings(host.id),
+      first_vm_deleted: HostVm.first_vm_deleted?(host),
       job_vm: Infrastructure.job_vm_settings(host.id),
+      ticket_vm: Infrastructure.ticket_vm_settings(host.id),
       job_vm_keep: Runners.list_kept_job_vms(host.id),
       installer_sha256: installer_sha256(host)
     }

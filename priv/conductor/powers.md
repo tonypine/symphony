@@ -94,9 +94,12 @@ search of the checkout for the check's `search` text, `qa_step` and `design_matc
 run's steps come in a fixed order: `code`, the machine checks, `plan_checks`, then `handoff`,
 which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
 `removed` check is proved or waived, so those are proved in the run's own work, before the pull
-request exists. A proof by a test counts on what Symphony saw: its own test steps or the run's test tool
-ran the test's file with no test skipped. One whose proof does not hold is open again, and its
-`reopened` says why (`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `found_again`).
+request exists. A proof by a test counts while the run's checkout holds the test it names,
+whether or not anything ran it: a test that fails comes back by itself, from the step that runs it or
+from the pull request's red check. One whose proof does not hold is open again, and its `reopened`
+says why (`reason`: `test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`). An
+older one may say `skipped`, `never_ran` or `failed`, from when the test had to run first: the run
+only records the proof again.
 `check_notes` holds the newest notes the runs wrote and the waivers they asked for, which is where a
 run says that a check cannot be proved that way. When you agree that nobody can prove a check the way the plan says,
 waive it (`waive`): Symphony records it with your reason, and the handoff no longer waits on it. Do
@@ -154,9 +157,9 @@ later run starts with them running. Your `{{tool:services}}` tool reads them: wh
 what is attached, what is running. After a run that lacked a service, attach it and send the ticket
 back (`route`).
 
-The sub-tickets (`tree`). On a ticket that has sub-tickets you can add, rewrite, cancel, stop,
-reorder and re-link them, in the form given with the facts when it has any. On a ticket without
-sub-tickets, new work is filed with the ticket route.
+The sub-tickets (`tree`). You can split a ticket that has no pull request into sub-tickets, and add,
+rewrite, cancel, stop, reorder and re-link the ones it has, in the form Changing the sub-tickets
+and the plan gives. New work that is not part of this ticket is filed with the ticket route.
 
 A working run (`steer`, `stop`). When a run is working on the ticket now (the facts hold `live`, or
 `standing` says so), `steer` gives it a message: `next_turn` puts it at the top of the run's next

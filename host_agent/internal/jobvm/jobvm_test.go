@@ -529,7 +529,7 @@ func TestAtTheStartAJobVMWithoutTheMacsReadyRecordIsDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := filepath.Join(earlier.Dir, "job-vms", NamePrefix+"greet.json")
-		if kept, err := os.ReadFile(path); err != nil || string(kept) != `{"repository":"greet","state":"ready","copy":"`+jobCopy()+`","runners":["rnr_1"]}` {
+		if kept, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(kept), `{"repository":"greet","state":"ready","copy":"`+jobCopy()+`","runners":["rnr_1"],"made_at":"`) {
 			t.Fatalf("the Mac's record of its job VM: %s %v", kept, err)
 		}
 		if err := os.Remove(path); err != nil {

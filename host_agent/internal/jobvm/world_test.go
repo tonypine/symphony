@@ -229,10 +229,13 @@ func (w *world) Run(ctx context.Context, stdin io.Reader, program string, args .
 func (w *world) tart(args []string, stdin string) (string, error) {
 	switch args[0] {
 	case "list":
-		type listed struct{ Name, State string }
+		type listed struct {
+			Name, State string
+			Size        int
+		}
 		vms := []listed{}
 		for name, vm := range w.vms {
-			vms = append(vms, listed{name, vm.state})
+			vms = append(vms, listed{name, vm.state, 81})
 		}
 		data, _ := json.Marshal(vms)
 		return string(data), nil
@@ -311,7 +314,7 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 		return "", nil
 	case line == "/usr/bin/sudo -n "+agentProgram+" "+CapabilitiesCommand:
 		vm.recipe = append(vm.recipe, CapabilitiesCommand)
-		return "a grant could not be read\n" + `{"xcode":"27.1","node":"22"}` + "\n", nil
+		return "a grant could not be read\n" + `{"xcode":"27.1","node":"22","macos-version":"26.2"}` + "\n", nil
 	case len(command) > 5 && command[0] == "/bin/sh" && command[3] == "fence":
 		said := w.fence
 		for _, address := range command[6:] {

@@ -1663,6 +1663,10 @@ public enum DesignTokens {
     /// 8 pt apart with 8 pt more under it; the meters 12 pt apart. The page sits 24 pt from the top, 32 pt from the
     /// sides and 40 pt from the bottom, as Runs.
     public enum ProvidersPage {
+        /// The least of what a host is that its line shows beside a long name.
+        public static let hostSpecMinWidth: Double = 64
+        /// A VM's line while it is being deleted.
+        public static let deletingOpacity: Double = 0.5
         /// How far a host's line sits in under its account: one step, two for a VM under its machine.
         public static func hostIndent(inVM: Bool) -> Double { Space.s6 * (inVM ? 2 : 1) }
         public static let listWidth: Double = 340
@@ -1711,6 +1715,16 @@ public enum DesignTokens {
 
     /// The Repos page's Infrastructure section: the environments with their versions and services, the page that makes
     /// or edits one, and their sheets.
+    /// How a host is named: its system's icon beside its name.
+    public enum HostLabel {
+        /// The icon's box over the size of the text beside it.
+        public static let iconScale: Double = 12 / 13
+        public static let gap: Double = 6
+        /// The most a table's column of hosts gives to their names, and what is left to the label of a narrow card's row.
+        public static let columnLimit: Double = 240
+        public static let rowLabelWidth: Double = 32
+    }
+
     public enum RepoInfrastructure {
         /// The whole page, in the middle of a wider window.
         public static let pageMaxWidth: Double = 1240
@@ -1742,7 +1756,7 @@ public enum DesignTokens {
         public static let stateGlyph: Double = 13
         public static let stateGap: Double = 7
         public static let stateWeight = 600
-        public static let environmentColumns: [Column] = [.share(0.18), .rest, .share(0.16), .share(0.28), .fixed(56)]
+        public static let environmentColumns: [Column] = [.share(0.18), .rest, .share(0.22), .share(0.28), .fixed(56)]
         public static let versionColumns: [Column] = [.rest, .fixed(86), .fixed(196), .fixed(124), .fixed(116)]
         public static let serviceColumns: [Column] = [.share(0.15), .share(0.17), .share(0.11), .rest, .share(0.14), .share(0.11)]
         public static let environmentMenuWidth: Double = 150
@@ -1821,8 +1835,6 @@ public enum DesignTokens {
         public static let selectionRing: Double = 2
         public static let selectionHalo: Double = 3
         public static let hostLineGap: Double = 2
-        public static let systemGlyph: Double = 12
-        public static let systemGap: Double = 6
         public static let specLeading = Space.s2
         public static let barHeight: Double = 10
         public static let barRadius: Double = 5

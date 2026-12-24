@@ -238,11 +238,16 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 		AgentArch:      "windows-amd64",
 		AgentStartedAt: "2026-12-07T09:00:00Z",
 		HostVM:         &first,
-		HostVMs: []HostVM{first, {
+		HostVMs: &[]HostVM{first, {
 			HostID: "hst_second", Name: "android", Stopped: true, State: "Off", Heartbeat: "NoContact", Address: "192.168.231.11",
 			CPUCores: 4, MemoryGB: 4, DiskGB: 100,
 			EarlierFailures: []*HostVMCommand{{Type: "vm.reconfigure", Error: "Resize-VHD: the disk is in use."}},
+		}, {
+			HostID: "hst_third", Name: "linux-3", State: "Running", Heartbeat: "OkApplicationsUnknown", Deleting: true,
+		}, {
+			HostID: "hst_fourth", Name: "linux-4", State: "Deleted", Deleted: true, LastCommand: &HostVMCommand{Type: "vm.delete", OK: true, StepID: "vms_4"},
 		}},
+		DeletesVMs: true,
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {
@@ -283,5 +288,37 @@ func TestNothingStoppingIsSaidApartFromNotKnown(t *testing.T) {
 		if want != "" && !strings.Contains(string(encoded), want) || want == "" && strings.Contains(string(encoded), "stopping") {
 			t.Fatalf("report = %s", encoded)
 		}
+	}
+}
+
+// A Mac whose first VM a person deleted: no host VM is said as an empty list, and what it made on demand beside.
+func TestAMacsReportEncodesAsTheContractMacReport(t *testing.T) {
+	report := Report{
+		Status: StatusLive, Services: map[string]string{}, Machine: Machine{VCPU: 12, RAMGB: 32, DiskGB: 931},
+		AgentVersion: "0.3.0", AgentDigest: "9c1d000000000000000000000000000000000000000000000000000000000000", AgentArch: "darwin-arm64", AgentStartedAt: "2026-12-07T09:00:00Z",
+		HostVMs: &[]HostVM{}, DeletesVMs: true, FirstVMDeleted: true,
+		MacosVMs: &[]MacosVM{{
+			Name: "symphony-ticket-greet-01MA098SYBNEAD3PP5SMV4CQD6", Kind: MacosVMForTicket, Key: "greet-01MA098SYBNEAD3PP5SMV4CQD6", State: MacosVMOn,
+			Since: "2026-12-24T02:51:02Z", MadeAt: "2026-12-24T02:48:40Z", CPU: 6, MemoryMB: 8192, DiskGB: 79,
+		}, {
+			Name: "symphony-job-greet", Kind: MacosVMForJobs, Key: "greet", State: MacosVMDeleting,
+			Since: "2026-12-24T02:51:02Z", MadeAt: "2026-12-24T02:49:10Z", CPU: 8, MemoryMB: 6144, DiskGB: 81, Failed: "tart delete: the VM is locked",
+		}},
+		MacosImage: &MacosImage{Reference: "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c46", MacosVersion: "26.2", XcodeVersion: "26.6", DiskGB: 77,
+			Copy: MacosCopy{State: MacosCopyFailed, Failed: "the disk is full"}},
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(contract(t, "mac_report.json"), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("report = %s", encoded)
 	}
 }

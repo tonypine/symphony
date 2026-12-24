@@ -173,7 +173,9 @@ func (m *Machine) Offered(ctx context.Context) map[string]string {
 		return nil
 	}
 	defer done()
-	return m.offered(name)
+	offered := m.offered(name)
+	delete(offered, MacosVersionKey)
+	return offered
 }
 
 func (m *Machine) offeredPath(copied string) string {
@@ -194,6 +196,10 @@ func (m *Machine) offered(copied string) map[string]string {
 
 // CapabilitiesCommand is the command of this agent's program that prints, in the job copy's VM, what its clones offer a run.
 const CapabilitiesCommand = "vm-capabilities"
+
+// MacosVersionKey names the VM's macOS version among what CapabilitiesCommand prints. It is the Mac's own knowledge of its
+// copy (MacosImage) and offered to no run.
+const MacosVersionKey = "macos-version"
 
 // readOffered keeps what the job copy's VM says its clones offer a run.
 func (m *Machine) readOffered(ctx context.Context) error {

@@ -30,6 +30,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     EnvironmentServices,
     Host,
     HostMemory,
+    HostVm,
     Store
   }
 
@@ -367,19 +368,17 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     adds_mb = max(HostMemory.saved_mb(environment || %{}, services), live_mb)
     own_id = environment && environment.id
 
-    for host <- Store.all(Host), takes_environments?(host) do
+    hosts = Store.all(Host)
+
+    for host <- hosts, takes_environments?(host) do
       promises = HostMemory.promises(host.id)
       own = Enum.find(promises, &(&1.environment_id == own_id))
       others = Enum.reject(promises, &(&1.environment_id == own_id))
       fit = HostMemory.fit(host, others, adds_mb)
-      machine = host[:machine_id] && Store.get(Host, host.machine_id)
 
-      %{
-        id: host.id,
-        name: host.name,
-        machine: machine && machine.name,
-        system: system(machine, host),
-        spec: spec(host, machine),
+      host
+      |> named_host(hosts)
+      |> Map.merge(%{
         total_mb: fit.total_mb,
         environments: Enum.map(others, &Map.take(&1, [:label, :memory_mb])),
         adds_mb: adds_mb,
@@ -390,21 +389,29 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
         missing_mb: fit.missing_mb,
         # One that is there already may stay, as long as it takes no more than it has.
         selectable: fit.missing_mb == 0 or (own != nil and adds_mb <= own.memory_mb)
-      }
+      })
     end
   end
 
-  # A machine runs its host VM, a Mac's VM runs no Linux containers, and one that never said its memory can't be counted
+  # What a card says the host is: its name and system, and those of the machine it is a VM on.
+  defp named_host(host, hosts) do
+    machine = host[:machine_id] && Enum.find(hosts, &(&1.id == host.machine_id))
+
+    %{
+      id: host.id,
+      name: host.name,
+      machine: machine && machine.name,
+      system: Infrastructure.host_system(host, hosts),
+      machine_system: machine && Infrastructure.host_system(machine, hosts),
+      spec: spec(host, machine)
+    }
+  end
+
+  # A machine runs its host VM, a Mac's VM runs no Linux containers, a VM that is being deleted takes nothing more, and
+  # one that never said its memory can't be counted
   # on.
-  defp takes_environments?(host), do: host.kind != "machine" and get_in(host, [:last_report, "capacity", "host_kind"]) != "macos" and HostMemory.reported_mb(host) != nil
-
-  defp system(machine, host) do
-    case get_in(machine || %{}, [:last_report, "vm_platform"]) || host.last_report["vm_platform"] do
-      "hyperv" -> "windows"
-      "orbstack" -> "macos"
-      _other -> nil
-    end
-  end
+  defp takes_environments?(host),
+    do: host.kind != "machine" and not HostVm.being_deleted?(host) and get_in(host, [:last_report, "capacity", "host_kind"]) != "macos" and HostMemory.reported_mb(host) != nil
 
   defp spec(host, machine) do
     cores = if is_number(host.last_report["vcpu"]), do: ", #{trunc(host.last_report["vcpu"])} cores", else: ""

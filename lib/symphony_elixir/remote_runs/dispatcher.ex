@@ -516,7 +516,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Removes the sandbox run `run_id` is the latest of from host `host_id`: sends `run.stop` then `run.remove` for it, records
   `run.removed` on `ticket` and cleans up after that run as `finish/1` does. Which sandbox goes, and when, is
   `SymphonyElixir.RemoteRuns.SandboxRemoval`'s to decide; this is how it goes. Option `reason` is why, kept on
-  `run.removed` (`:ticket_ended`, `:start_over`, `:run_ended`); `record: false` sends the commands again for a removal the
+  `run.removed` (`:ticket_ended`, `:start_over`, `:run_ended`, `:vm_deleted`); `record: false` sends the commands again for a removal the
   ticket already holds, and records nothing.
 
   Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the ledger takes

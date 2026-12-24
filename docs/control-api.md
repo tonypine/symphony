@@ -617,8 +617,8 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
 - Information a run needs is passed to the working run (`conductor.steer`, `trigger: "message"`) or,
   when none works or steering is off, recorded as `conductor.instructions` for the next run. A run
   whose work the message makes wrong is stopped (`conductor.intervention`, `action: "stopped"`).
-- On a ticket with sub-tickets the answer may change them (the tree operations), and it may waive a
-  check nobody can prove (`check.waived`).
+- The answer may split a ticket that has no pull request into sub-tickets and change the ones it has
+  (the tree operations), and it may waive a check nobody can prove (`check.waived`).
 - A turn that fails, times out or answers something Symphony cannot read is counted on the message
   in a status note, and the message stays owed its turn: the next poll tries again. After 3 failed
   tries Symphony leaves its own reply under the message: "The Conductor could not read this message
@@ -684,7 +684,7 @@ and the asks it has, if any.
 | `plan` | The newest `plan.written`, without its checks: `version`, `reason`, `by` (`grooming`, `recalibration`, `parent`, `run`), `shape` (`single`, `split`), `layers`, `summary` (for a person), `text` (for agents), `size` (`tokens`, `runs`), `sub_tickets` for a split (each `key`, `title`, `ask`, `after`, `repo`, `identifier`), the event's id as `event_id` and when it was written as `at`. Null for a ticket with no plan. |
 | `checks` | The plan's checks, in its order: `id` (the same across plan versions), `kind` (`outcome`, `evidence`, and `qa` in a plan written before checks had types), `statement`, `type` (`test`, `qa_step`, `design_match`, `removed`; a stored check of an older plan that fits none of them is not listed), `proof` (`test`, `qa`, `design`, `search`), for a `removed` check the `search` text and its optional `path`, and for a `qa_step` check `needs` (the app state it needs), `action`, `expect`, `size` and `story`. |
 | `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head, and no `check.reopened` came after it) or `waived` (no proof names it and a `check.waived` does). |
-| `checks[].reopened` | For an open check whose proof Symphony found not to hold: the `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`), its `text`, the `event_id` and `at`. Null otherwise. |
+| `checks[].reopened` | For an open check whose proof Symphony found not to hold: the `reason` (`test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`; `skipped`, `never_ran` and `failed` only in events from before 2026-12-24), its `text`, the `event_id` and `at`. Null otherwise. |
 | `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
 | `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
@@ -713,7 +713,7 @@ required, integers of 0 or more) and, when known, `skipped`, `duration_ms`, the 
 ran, the `failed_files` among them and their skipped or excluded tests (`tests_not_run`) when the framework names them. A test command that broke counts as one failed test, with all its files in `failed_files`; one that gave no result leaves its files in `files_without_result` (`tests_without_result` for single tests), and `command_errors` says why. An end-to-end test that reached no result is in `tests_without_result` too. `failed_then_skipped` names the tests that failed earlier in the round and were skipped in this run. A run of single tests holds `tests` and the `failed_tests` among them, each `<file>: <name>`, and no `files`; `workspace_state` is a digest of the files and services the tests ran on. A call that repeated adds `repeat` (how many times it was asked to),
 `repeats_passed` and, when one failed, `failed_repeat` (its number), and its title ends "20 of 20 repeats passed" or "repeat 7 of 20 failed". The `run_tests` tool records it for the run, with the counts its test framework's results state and
 the files it ran. The tool alone records it (`ticket_record` refuses the type), so each one is a
-test run Symphony saw: what a check proved by a test rests on. In
+test run Symphony saw. In
 the events feed (`GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events`, with or without
 `group=run`) the event sits in its run's group, its `payload` holding those fields as recorded, and its
 `summary.title` reads "Tests ran: 1 failed, 41 passed, 2 skipped" (the failed and skipped counts only
@@ -1444,3 +1444,56 @@ equal to the one before it is listed too: its time bounds the interval. The stor
 Every parameter is optional: `provider` and `window` keep that provider's or window's readings, and
 `since` and `until` are inclusive ISO 8601 bounds on `received_at`. A `since` or `until` that is not
 ISO 8601 is `400` `invalid_query`. Like the other reads of `/api/v1`, it needs no token.
+
+# Hosts
+
+`GET /api/v1/infrastructure/hosts` answers each machine and VM, and `GET /api/v1/infrastructure/runs` what runs on them. The
+rest of both, and every other infrastructure route, is in `lib/symphony_elixir/infrastructure/README.md`.
+
+`system` is on each host, and on each running run or job for the VM it is in: `macos`, `windows` or `linux`, null while
+nothing says it. A job in a Mac's job VM, and a ticket's run in a VM of its own on a Mac, are `macos`.
+
+`PUT /api/v1/control/infrastructure/hosts/:id/name` gives a machine or a VM the name people read:
+
+```json
+{"name": "Studio VM", "by": "tonypine"}
+```
+
+It answers `{"host": …}`. `by` is who asked, "the Director" when absent. A VM's name on its machine (`vm_name`) stays as it is.
+A name is trimmed. A refusal is `422` `host_name_refused`, its `message` one of:
+
+| Message | When |
+| --- | --- |
+| `Enter a name.` | It is empty |
+| `A name has 40 characters at most.` | It is longer |
+| `A name is one line of text.` | It has a line break or another control character |
+| `Another host is called <name>.` | Another host has it, in capitals or not |
+
+An id no host has is `422` `unknown_host`. A change records `person.action` (`rename_host`) and
+`infrastructure.host_renamed` (`host_id`, `name`, `previous_name`, `by`); the name a host has already records nothing.
+
+# A Mac's VMs, and deleting a VM
+
+`GET /api/v1/infrastructure/hosts` lists the machines and their host VMs. A Mac's machine row (`kind` `machine`) also says:
+
+| Field | What it is |
+| --- | --- |
+| `ticket_vm` | what its next ticket VMs are made with (`cpu`, `memory_mb`), set or worked out from what the Mac has; null on another machine, before the Mac said what it has, and while its agent is from before it |
+| `job_vm` | what its next CI jobs VM is made with (`cpu`, `memory_mb`, `slots`) |
+| `macos_vms` | the ticket and job VMs that are there: `name`, `kind` (`ticket`, `job`), `key`, `state` (`making`, `starting`, `on`, `off`, `deleting`), `since`, `made_at`, `cpu`, `memory_mb`, `disk_gb`, `failed`, `repository`, `ticket` (`issue_id`, `identifier`, `title`), `deleting` (`by`, `at`), `delete`; null while the agent is from before it |
+| `macos_image` | the image they come from: `reference`, `macos_version`, `xcode_version`, `disk_gb`, `copy` (`state` `ready`, `making`, `failed` or `missing`, and `failed`) |
+| `first_vm_deleted_at` | when the machine's first host VM was deleted, on any machine; null for never |
+
+A `delete`, on a host VM's row and on each of `macos_vms`, is what a person confirms: `title`, `message`, `digest` and `refused`,
+the sentence that says why it can't be deleted now, or null.
+
+Each of these is a control call: it needs the control token and takes `by`, the person's name, except `ticket_vm`.
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `PUT /api/v1/control/infrastructure/hosts/:id/ticket_vm` | any of `cpu`, `memory_mb` | changes what the next ticket VMs are made with; `422` `makes_no_ticket_vms`, `no_machine_facts`, `agent_updating`, `invalid_settings` |
+| `DELETE /api/v1/control/infrastructure/hosts/:id/macos_vms/:name` | `confirmed` (the `digest`) | deletes a ticket's VM or a job VM; the next run or job makes its own; `422` `delete_refused`, `unknown_vm` |
+| `DELETE /api/v1/control/infrastructure/hosts/:id` | `confirmed` (the `digest`) | deletes a host VM for good, on any machine; its row stays, `recovery.step` `delete`, until the machine says it is gone; `422` `delete_refused`, `no_machine` |
+
+A `confirmed` that is not the `digest` of now is `409` `delete_changed`, whose message says what it does now. While a VM is being
+deleted any other action on it is `422` `vm_being_deleted`.

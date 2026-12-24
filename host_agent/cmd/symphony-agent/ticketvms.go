@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/jobvm"
@@ -18,8 +19,9 @@ import (
 const ticketVMProxyPort = 43128
 
 // ticketVMs are a Mac's tickets' VMs, made from the job copy of jobs and started in the places they share with its job VMs.
-// releases is the cache the runs' runners come from.
-func ticketVMs(jobs *jobvm.Machine, proxy *egress.Proxy, releases, agent, roots string, logger *log.Logger) *ticketvm.Driver {
+// releases is the cache the runs' runners come from; said is what Symphony says a ticket's VM is made with
+// (Agent.TicketVMSettings), and changed is told that one was made, started, stopped or went.
+func ticketVMs(jobs *jobvm.Machine, said func() *channel.TicketVMSettings, changed func(), proxy *egress.Proxy, releases, agent, roots string, logger *log.Logger) *ticketvm.Driver {
 	return &ticketvm.Driver{
 		Tart: jobs.Tart, Launchctl: jobs.Launchctl, Dir: filepath.Join(jobs.Dir, "ticket-vms"), UID: jobs.UID, Path: jobs.Path, Run: jobs.Run,
 		Proxy: proxy, ProxyPort: ticketVMProxyPort, Gateway: ticketvm.MacGateway,
@@ -32,7 +34,13 @@ func ticketVMs(jobs *jobvm.Machine, proxy *egress.Proxy, releases, agent, roots 
 			}
 			return started, err
 		},
-		Size:        func() ticketvm.Size { return ticketVMSize(jobs.MacCores(), jobs.MacMemoryMB()) },
+		Size: func() ticketvm.Size {
+			if settings := said(); settings != nil {
+				return ticketvm.Size{CPUs: settings.CPU, MemoryMB: settings.MemoryMB}
+			}
+			return ticketVMSize(jobs.MacCores(), jobs.MacMemoryMB())
+		},
+		Changed:     changed,
 		FreeDiskGB:  freeDiskGB,
 		DiskFloorGB: 20,
 		Releases:    releases, AgentProgram: agent, CABundle: roots,
@@ -41,7 +49,8 @@ func ticketVMs(jobs *jobvm.Machine, proxy *egress.Proxy, releases, agent, roots 
 	}
 }
 
-// ticketVMSize is what a ticket's VM has of a Mac of cores and memoryMB: two run at once, 6 cores and 8 GB each where the Mac
+// ticketVMSize is what a ticket's VM is made with when Symphony says nothing of it, as one from before the setting: of a Mac
+// of cores and memoryMB, two run at once, 6 cores and 8 GB each where the Mac
 // has them beside 8 GB of its own.
 func ticketVMSize(cores, memoryMB int) ticketvm.Size {
 	return ticketvm.Size{CPUs: max(2, min(6, cores/2)), MemoryMB: max(4096, min(8192, (memoryMB-8192)/2))}

@@ -325,7 +325,7 @@ public final class VmSessionModel: ObservableObject {
     /// A write the VM did not take, shown until the next one goes.
     @Published public private(set) var failure: String?
 
-    public let vm: String
+    public let vm: HostLabel
     public let kind: VmSessionKind
     /// What the terminal shows: the shell's output as it comes.
     public var output: (Data) -> Void = { _ in }
@@ -348,7 +348,7 @@ public final class VmSessionModel: ObservableObject {
 
     /// A session on the VM `vm` names (`hostID`, when known, is what Symphony is asked for).
     public init(
-        api: VmSessionAPI, vm: String, hostID: String? = nil, kind: VmSessionKind, person: String, runID: String? = nil, retryDelay: Duration = .seconds(1)
+        api: VmSessionAPI, vm: HostLabel, hostID: String? = nil, kind: VmSessionKind, person: String, runID: String? = nil, retryDelay: Duration = .seconds(1)
     ) {
         self.api = api
         self.vm = vm
@@ -361,7 +361,7 @@ public final class VmSessionModel: ObservableObject {
 
     /// A window that shows what it is given and opens nothing: the gallery's pictures of it.
     public static func showing(
-        vm: String, kind: VmSessionKind, state: State, picture: Data? = nil, desktop: VmDesktopState = VmDesktopState(), view: VmWatchView = .desktop
+        vm: HostLabel, kind: VmSessionKind, state: State, picture: Data? = nil, desktop: VmDesktopState = VmDesktopState(), view: VmWatchView = .desktop
     ) -> VmSessionModel {
         let model = VmSessionModel(api: .none, vm: vm, kind: kind, person: "")
         model.state = state
@@ -373,7 +373,7 @@ public final class VmSessionModel: ObservableObject {
 
     /// Opens the session sized `cols` x `rows` (a watch's are its own), and follows it.
     public func open(cols: Int, rows: Int) async {
-        let control = InfrastructureControl.openSession(vm: hostID ?? vm, kind: kind, cols: cols, rows: rows, person: person, runID: runID)
+        let control = InfrastructureControl.openSession(vm: hostID ?? vm.name, kind: kind, cols: cols, rows: rows, person: person, runID: runID)
         let answer = await api.open(control)
         // The window closed while it opened: what opened ends at once, never left with no one to see it.
         if case .ended = state {
@@ -538,7 +538,7 @@ public final class RunPictureModel: ObservableObject {
     /// Nothing to show yet, and why.
     @Published public private(set) var notice: String? = RunPictureModel.noPictureText
 
-    public let vm: String
+    public let vm: HostLabel
     public let runID: String
     private let api: InfrastructureAPI
     private var shownID: String?
@@ -548,7 +548,7 @@ public final class RunPictureModel: ObservableObject {
     public static let noPictureText = "The run's QA pass has kept no picture yet"
     public static let unreadText = "Symphony's picture of the run couldn't be read"
 
-    public init(api: InfrastructureAPI, vm: String, runID: String, every: Duration = .seconds(2)) {
+    public init(api: InfrastructureAPI, vm: HostLabel, runID: String, every: Duration = .seconds(2)) {
         self.api = api
         self.vm = vm
         self.runID = runID
@@ -556,7 +556,7 @@ public final class RunPictureModel: ObservableObject {
     }
 
     /// A window that shows `picture`, or `notice`, and reads nothing: the gallery's pictures of it.
-    public static func showing(vm: String, runID: String, picture: Data?, notice: String?) -> RunPictureModel {
+    public static func showing(vm: HostLabel, runID: String, picture: Data?, notice: String?) -> RunPictureModel {
         let model = RunPictureModel(api: VmSessionAPI.none.api, vm: vm, runID: runID)
         model.picture = picture
         model.notice = notice

@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher}
-  alias SymphonyElixir.{TicketPlan, TicketState}
+  alias SymphonyElixir.{SubIssueWait, TicketPlan, TicketRecord, TicketState}
 
   @on %Schema.Conductor{enabled: true}
 
@@ -84,6 +84,9 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
   # What the ticket is owed is run now, as the orchestrator's task does.
   defp answer(record, _message, opts), do: with(_left <- Message.tend(record.issue_id, opts), do: :ok)
+
+  # The records of the ticket's sub-tickets.
+  defp sub_tickets(ctx), do: for(%{parent: %{identifier: parent}} = record when parent == ctx.record.issue_identifier <- RunStore.list_all_ticket_states(), do: record)
 
   defp status_notes(issue_id), do: for(%{type: "note", payload: %{status: true, text: text}} <- Facts.events(issue_id), do: text)
 
@@ -176,7 +179,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     test "a message that changes the ask records the new plan, then the message as an ask", ctx do
       {:ok, _proof} = TicketChecks.prove("default", ctx.issue_id, %{check_id: "c1", by: "test", test: "list_test › keeps the filter"})
       message = say!(ctx.issue_id, "Keep the search text too.")
-      answer = reply(%{"ask" => true, "plan" => answered_plan(%{"shape" => "split", "sub_tickets" => [%{"title" => "x", "ask" => "y"}]})})
+      answer = reply(%{"ask" => true, "plan" => answered_plan()})
 
       assert answer(ctx.record, message, opts(%{"message" => answer})) == :ok
 
@@ -186,6 +189,92 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert [_linear, %{source: "message", from: from, text: "Keep the search text too."}] = TicketPlan.ask(ctx.issue_id)
       assert from == message.id
       assert [%{parent: ^from}] = events(ctx.issue_id, "conductor.update")
+    end
+
+    # MA-21: a person asked for a groomed ticket to be split. Its six `add`s had no `reason`, all six
+    # were left out, and the ticket was moved to wait on sub-tickets it did not have, then to Done.
+    test "a message that asks for a split creates every sub-ticket and has the ticket wait on them; an answer with one it can't read goes back whole", ctx do
+      parts = ["The tokens", "The charts", "The map"]
+      add = fn title, extra -> Map.merge(%{"op" => "add", "title" => title, "ask" => "Build #{title}.", "key" => title}, extra) end
+      chained = parts |> Enum.with_index() |> Enum.map(fn {title, n} -> add.(title, if(n == 0, do: %{}, else: %{"after" => [Enum.at(parts, n - 1)]})) end)
+
+      answer = fn tree ->
+        reply(%{"plan" => answered_plan(%{"shape" => "split"}), "tree" => tree, "move" => %{"stage" => "Waiting on sub-tickets", "reason" => "It is split."}, "update" => "I split it in three."})
+      end
+
+      {:ok, answers} = Agent.start_link(fn -> [answer.(chained), answer.(Enum.map(chained, &Map.put(&1, "reason", "One part.")))] end)
+      test = self()
+
+      turn = fn _plan, _issue, _run_id, prompt ->
+        # What the ticket holds while the Conductor answers again: nothing of the refused answer.
+        phase = RunStore.get_ticket_state(ctx.issue_id).phase
+        send(test, {:asked, prompt, TicketPlan.current(ctx.issue_id).shape, sub_tickets(ctx), phase})
+        Agent.get_and_update(answers, fn [reply | rest] -> {reply, rest} end)
+      end
+
+      message = say!(ctx.issue_id, "Split this ticket in three.")
+      capture_log(fn -> assert answer(ctx.record, message, opts(%{}, turn: turn, creation: [linear: :later])) == :ok end)
+
+      assert_received {:asked, first, "single", [], "In Progress"}
+      assert first =~ "To split a ticket that has no sub-tickets"
+      assert_received {:asked, second, "single", [], "In Progress"}
+      for n <- 1..3, do: assert(second =~ "`tree[#{n}]`: it needs a `reason`, a non-blank string")
+
+      created = Enum.sort_by(sub_tickets(ctx), & &1.created_at, DateTime)
+      assert [tokens, charts, map] = Enum.map(created, & &1.issue_identifier)
+
+      assert %{shape: "split", sub_tickets: [first, second, third]} = TicketPlan.current(ctx.issue_id)
+      assert %{title: "The tokens", identifier: ^tokens} = first
+      assert %{identifier: ^charts, after: ["The tokens"]} = second
+      assert %{identifier: ^map, after: ["The charts"]} = third
+
+      assert Enum.map(sub_tickets(ctx), & &1.phase) == ["Todo", "Todo", "Todo"]
+      assert RunStore.get_ticket_state(ctx.issue_id).phase == "Waiting on sub-tickets"
+      assert [%{payload: %{text: "I split it in three."}}] = events(ctx.issue_id, "conductor.update")
+
+      # It waits on them: nothing closes it while they are open.
+      {:ok, waiting} = TicketRecord.fetch(ctx.issue_id)
+      refute SubIssueWait.close?(waiting, ["done", "canceled"], Config.settings!())
+    end
+
+    test "a split that names no sub-ticket goes back, and one on a ticket in Backlog waits for its dispatch", ctx do
+      :ok = RunStore.update_ticket_state(ctx.issue_id, %{phase: "Backlog"})
+      add = %{"op" => "add", "title" => "The tokens", "ask" => "Build them.", "reason" => "One part."}
+      answers = for tree <- [[], [add]], do: reply(%{"plan" => answered_plan(%{"shape" => "split"}), "tree" => tree})
+      {:ok, answers} = Agent.start_link(fn -> answers end)
+      test = self()
+
+      turn = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked, prompt})
+        Agent.get_and_update(answers, fn [reply | rest] -> {reply, rest} end)
+      end
+
+      message = say!(ctx.issue_id, "Split this ticket.")
+      capture_log(fn -> assert answer(ctx.record, message, opts(%{}, turn: turn, creation: [linear: :later])) == :ok end)
+
+      assert_received {:asked, _first}
+      assert_received {:asked, second}
+      assert second =~ "`plan.shape` is `split`, but the answer creates no sub-ticket"
+      assert %{shape: "split", sub_tickets: [%{title: "The tokens"}]} = TicketPlan.current(ctx.issue_id)
+      assert sub_tickets(ctx) == []
+      assert RunStore.get_ticket_state(ctx.issue_id).phase == "Backlog"
+      assert Grooming.split_due?("implementation", Facts.events(ctx.issue_id))
+    end
+
+    test "a split that stops half way is said, does not leave the ticket waiting on part of it, and is taken up again", ctx do
+      tree = for title <- ["The tokens", "The charts"], do: %{"op" => "add", "title" => title, "ask" => "Build it.", "repo" => if(title == "The charts", do: "nowhere"), "reason" => "One part."}
+      answer = reply(%{"plan" => answered_plan(%{"shape" => "split"}), "tree" => tree, "move" => %{"stage" => "Waiting on sub-tickets", "reason" => "It is split."}})
+      message = say!(ctx.issue_id, "Split this ticket.")
+
+      capture_log(fn -> assert answer(ctx.record, message, opts(%{"message" => answer}, creation: [linear: :later])) == :ok end)
+
+      assert [%{title: "The tokens"}] = sub_tickets(ctx)
+      assert RunStore.get_ticket_state(ctx.issue_id).phase == "In Progress"
+      assert [%{payload: %{text: text}}] = events(ctx.issue_id, "conductor.update")
+      assert text =~ "Symphony did not carry out: the split into sub-tickets (sub-ticket s2 could not be created:"
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "sub-tickets that don't all exist yet, so it can't move to Waiting on sub-tickets"))
+      # The ticket's next dispatch carries the split on, and starts no run.
+      assert Grooming.split_due?("implementation", Facts.events(ctx.issue_id))
     end
 
     test "a message as long as TP-1597's new ask (5,296 characters) reaches the turn whole and becomes the ask word for word (TP-1621)", ctx do

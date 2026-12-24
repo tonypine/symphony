@@ -61,6 +61,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostVmReplace,
     HostVmReports,
     JobVmSettings,
+    MacosVms,
     OperatorKey,
     OperatorSession,
     Pairing,
@@ -71,6 +72,7 @@ defmodule SymphonyElixir.Infrastructure do
     Seed,
     ServiceUsage,
     Store,
+    TicketVmSettings,
     VmCheck,
     VmLimits,
     VmSetUp
@@ -135,6 +137,8 @@ defmodule SymphonyElixir.Infrastructure do
     vm_being_made: "The host VM is being made again: wait for it to report.",
     not_a_machine: "That host isn't a machine.",
     not_a_mac: "Only a Mac has a job VM.",
+    makes_no_ticket_vms: "Only a Mac makes ticket VMs.",
+    unknown_vm: "This Mac has no such VM.",
     invalid_report: "The host's report isn't valid.",
     invalid_command: "That command isn't valid.",
     invalid_key: "Symphony's key for its saved secrets isn't valid.",
@@ -193,6 +197,8 @@ defmodule SymphonyElixir.Infrastructure do
   @vm_platforms ~w(hyperv orbstack none)
   # The kinds of runs a host's agent takes (`capacity.host_kind`), as a repository manifest names them.
   @host_kinds ~w(linux macos)
+  # The most characters in the name a person gives a host.
+  @host_name_max 40
 
   # What the host and the domain accounts differ by: their entities, the field naming their provider
   # and the types of their events.
@@ -445,6 +451,26 @@ defmodule SymphonyElixir.Infrastructure do
   def stop_host_vm(host_id, by, why, events \\ [], confirmed \\ nil) when is_binary(host_id) and is_binary(by),
     do: HostVm.stop(host_id, by, why, now(), events, confirmed)
 
+  @doc "What deleting host VM `host` asks a person, or why it can't be deleted now (`HostVm.deletion/1`); nil for a host that is no machine's VM."
+  @spec delete_offer(record()) :: HostContents.deletion() | nil
+  def delete_offer(host) when is_map(host), do: HostVm.deletion(host)
+
+  @doc """
+  Deletes host VM `host_id` for good as `by` (a person's name) asks, through its machine (`HostVm.delete/5`), with `events`
+  in the same transaction, once `confirmed` is the digest of what they were shown.
+  """
+  @spec delete_host_vm(String.t(), String.t(), [Event.t()], String.t() | nil) :: {:ok, record()} | error()
+  def delete_host_vm(host_id, by, events, confirmed) when is_binary(host_id) and is_binary(by), do: HostVm.delete(host_id, by, now(), events, confirmed)
+
+  @doc """
+  Deletes the VM `name` the Mac `machine_id` made on demand, a ticket's or a repository's job VM, as `by` asks
+  (`SymphonyElixir.Infrastructure.MacosVms.delete/6`), with `events` in the same transaction, once `confirmed` is the
+  digest of what they were shown.
+  """
+  @spec delete_macos_vm(String.t(), String.t(), String.t(), [Event.t()], String.t() | nil) :: {:ok, record()} | error()
+  def delete_macos_vm(machine_id, name, by, events, confirmed) when is_binary(machine_id) and is_binary(name) and is_binary(by),
+    do: MacosVms.delete(machine_id, name, by, now(), events, confirmed)
+
   @doc "Starts host VM `host_id`, which a person stopped, as `by` asks (`HostVm.start/4`), with `events` in the same transaction."
   @spec start_host_vm(String.t(), String.t(), [Event.t()]) :: {:ok, record()} | error()
   def start_host_vm(host_id, by, events \\ []) when is_binary(host_id) and is_binary(by), do: HostVm.start(host_id, by, now(), events)
@@ -458,6 +484,86 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host) || AgentUpdate.status(host)
+
+  @doc """
+  The system `host` runs: `macos`, `windows` or `linux`, nil while nothing says it. `hosts` is every host there is. Its
+  agent's word stands first (`capacity`, then the build it is), then what its VMs say of it: a machine whose VMs are
+  Hyper-V's is Windows. A VM that has not reported runs what its machine makes: macOS on a Mac, else Linux.
+  """
+  @spec host_system(record(), [record()]) :: String.t() | nil
+  def host_system(host, hosts) when is_map(host) and is_list(hosts) do
+    capacity = (Map.get(host, :last_report) || %{})["capacity"] || %{}
+
+    capacity["host_kind"] || platform_system(capacity["platform"]) || platform_system(Map.get(host, :agent_arch)) ||
+      system_beside(host, hosts)
+  end
+
+  @doc """
+  The system of the VM a run placed on `host` is in (`host_system/2`): on a machine, which gives a run a VM of its own,
+  the one its VMs run.
+  """
+  @spec run_system(record(), [record()]) :: String.t() | nil
+  def run_system(%{kind: "machine"} = machine, hosts), do: machine |> host_system(hosts) |> guest_system()
+  def run_system(host, hosts), do: host_system(host, hosts)
+
+  defp platform_system("darwin-" <> _processor), do: "macos"
+  defp platform_system("windows-" <> _processor), do: "windows"
+  defp platform_system("linux-" <> _processor), do: "linux"
+  # The agent's builds for Linux are named by their processor alone.
+  defp platform_system(processor) when processor in ~w(amd64 arm64), do: "linux"
+  defp platform_system(_unsaid), do: nil
+
+  defp system_beside(%{kind: "machine", id: id} = machine, hosts) do
+    Enum.find_value([machine | Enum.filter(hosts, &(Map.get(&1, :machine_id) == id))], &hypervisor_system((Map.get(&1, :last_report) || %{})["vm_platform"]))
+  end
+
+  defp system_beside(host, hosts) do
+    machine = Enum.find(hosts, &(&1.id == Map.get(host, :machine_id)))
+    machine && machine |> host_system(hosts) |> guest_system()
+  end
+
+  defp hypervisor_system("hyperv"), do: "windows"
+  defp hypervisor_system("orbstack"), do: "macos"
+  defp hypervisor_system(_none), do: nil
+
+  defp guest_system("windows"), do: "linux"
+  defp guest_system(system), do: system
+
+  @doc """
+  Gives host `host_id` the name a person chose, as `by` asks, with `events` in the same transaction. The name is what
+  people read, and nothing finds a host by it but a person who types it: a VM keeps its own on its machine (`vm_name`).
+  Refused, in words (`{:host_name_refused, sentence}`): an empty name, one of more than #{@host_name_max} characters, one
+  with a control character, and one another host has, in capitals or not. The name it has already changes nothing.
+  """
+  @spec rename_host(String.t(), String.t(), String.t(), [Event.t()]) :: {:ok, record()} | error()
+  def rename_host(host_id, name, by, events \\ []) when is_binary(host_id) and is_binary(name) and is_binary(by) do
+    now = now()
+    name = String.trim(name)
+
+    with {:ok, host, _events} <- Store.write(fn -> record_name(Store.get(Host, host_id), host_id, name, by, now, events) end), do: {:ok, host}
+  end
+
+  defp record_name(nil, host_id, _name, _by, _now, _events), do: {:error, {:unknown_host, host_id}}
+  defp record_name(%{name: name} = host, _host_id, name, _by, _now, _events), do: {:ok, host, []}
+
+  defp record_name(%{name: previous} = host, _host_id, name, by, now, events) do
+    with :ok <- usable_host_name(name, host.id) do
+      {:ok, host} = Store.update(Host, host.id, %{name: name}, now)
+      {:ok, host, events ++ [event("infrastructure.host_renamed", %{host_id: host.id, name: name, previous_name: previous, by: by}, now)]}
+    end
+  end
+
+  defp usable_host_name(name, host_id) do
+    taken = Host |> Store.all() |> Enum.find(&(&1.id != host_id and String.downcase(&1.name) == String.downcase(name)))
+
+    cond do
+      name == "" -> {:error, {:host_name_refused, "Enter a name."}}
+      String.length(name) > @host_name_max -> {:error, {:host_name_refused, "A name has #{@host_name_max} characters at most."}}
+      name =~ ~r/\p{Cc}/u -> {:error, {:host_name_refused, "A name is one line of text."}}
+      taken != nil -> {:error, {:host_name_refused, "Another host is called #{taken.name}."}}
+      true -> :ok
+    end
+  end
 
   @doc "What machine `machine_id` reads of its host VM with each report: nil before it has one."
   @spec host_vm_summary(String.t()) :: map() | nil
@@ -678,13 +784,11 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  # The name the guest takes: the host's that enrols, its VM's name on the machine first; nil for a new host under an
+  # The name the guest takes: its VM's on the machine, never the one a person gave the host; nil for a new host under an
   # account.
   defp computer_name(owner_id) do
-    case Store.get(Host, owner_id) do
-      %{} = host -> Map.get(host, :vm_name) || host.name
-      nil -> nil
-    end
+    host = Store.get(Host, owner_id)
+    host && HostVmReports.name_of(host)
   end
 
   # Made the first time a macOS host VM is provisioned; a Linux one has no such access.
@@ -717,8 +821,9 @@ defmodule SymphonyElixir.Infrastructure do
   `attrs`' `created_by` `symphony` marks a machine Symphony enrolled itself (the Mac it runs on:
   `SymphonyElixir.Infrastructure.ThisMac`); a paired one is a person's. Such a machine names its
   hardware (`machine_identity`, the Mac's hardware UUID): when Symphony already enrolled a machine of
-  that identity, that machine gets a new credential (the old one stops authenticating) and its name,
-  and no second machine is made (`infrastructure.machine_credential_reissued`).
+  that identity, that machine gets a new credential (the old one stops authenticating), keeps the name it has,
+  which is a person's to change (`rename_host/4`), and no second machine is made
+  (`infrastructure.machine_credential_reissued`).
   """
   @spec enrol_machine(String.t(), map()) :: {:ok, %{host: record(), agent_credential: String.t()}} | error()
   def enrol_machine(owner_id, attrs) when is_binary(owner_id) and is_map(attrs) do
@@ -735,7 +840,7 @@ defmodule SymphonyElixir.Infrastructure do
   defp enrolled_machine(owner_id, enrolment, attrs, now) do
     case symphonys_machine(attr(attrs, :created_by), attr(attrs, :machine_identity)) do
       nil -> paired_machine(owner_id, enrolment, attrs, now)
-      machine -> reissued_credential(machine, enrolment, attrs, now)
+      machine -> reissued_credential(machine, enrolment, now)
     end
   end
 
@@ -748,12 +853,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp symphonys_machine(_created_by, _identity), do: nil
 
-  defp reissued_credential(machine, enrolment, attrs, now) do
-    with {:ok, name} <- name(attrs) do
-      changes = %{name: name, agent_credential_id: enrolment.credential_id, agent_credential_hash: enrolment.hash}
-      {:ok, host} = Store.update(Host, machine.id, changes, now)
-      {:ok, host, [event("infrastructure.machine_credential_reissued", %{host_id: host.id, name: name}, now)]}
-    end
+  defp reissued_credential(machine, enrolment, now) do
+    {:ok, host} = Store.update(Host, machine.id, %{agent_credential_id: enrolment.credential_id, agent_credential_hash: enrolment.hash}, now)
+    {:ok, host, [event("infrastructure.machine_credential_reissued", %{host_id: host.id, name: host.name}, now)]}
   end
 
   defp paired_machine(owner_id, enrolment, attrs, now) do
@@ -851,6 +953,56 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp record_job_vm(_no_mac, _host_id, _settings, _now), do: {:error, :not_a_mac}
+
+  @doc """
+  Changes what the Mac `host_id`'s ticket VMs are made with to `settings` (`SymphonyElixir.Infrastructure.TicketVmSettings`'s
+  names; any left out stays), with a `person.action` (`change_ticket_vm`) in the same transaction: from the next ticket VM the
+  Mac makes. Refused: a host that is no Mac (`:makes_no_ticket_vms`), a Mac that has not said what it has
+  (`:no_machine_facts`), one whose agent is from before these settings (`{:agent_updating, name}`), and settings that do not
+  fit it (`{:invalid_settings, reasons}`).
+  """
+  @spec change_ticket_vm(String.t(), map()) :: {:ok, record()} | error()
+  def change_ticket_vm(host_id, settings) when is_binary(host_id) and is_map(settings) do
+    now = now()
+    with {:ok, host, _events} <- Store.write(fn -> record_ticket_vm(Store.get(Host, host_id), host_id, settings, now) end), do: {:ok, host}
+  end
+
+  defp record_ticket_vm(nil, host_id, _settings, _now), do: {:error, {:unknown_host, host_id}}
+
+  defp record_ticket_vm(%{kind: "machine", agent_arch: "darwin-" <> _processor} = host, _host_id, settings, now) do
+    with %{} = mac <- TicketVmSettings.mac(host) || {:error, :no_machine_facts},
+         true <- HostVmReports.deletes_vms?(host) || {:error, {:agent_updating, host.name}},
+         {:ok, wanted} <- TicketVmSettings.change(TicketVmSettings.of(host), settings, mac, most_tickets_at_once(host)) do
+      {:ok, host} = Store.update(Host, host.id, %{ticket_vm: TicketVmSettings.to_map(wanted)}, now)
+      {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+      {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_ticket_vm", host_id: host.id}, actor: {:person, "the Director"}, at: now)
+      {:ok, host, [action, event("infrastructure.ticket_vm_changed", %{host_id: host.id, cpu: wanted.cpu, memory_mb: wanted.memory_mb}, now)]}
+    else
+      {:error, reasons} when is_list(reasons) -> {:error, {:invalid_settings, reasons}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp record_ticket_vm(_no_mac, _host_id, _settings, _now), do: {:error, :makes_no_ticket_vms}
+
+  # A Mac that has not said yet that it takes runs has no limits: it may take as many as a Mac can.
+  defp most_tickets_at_once(host), do: with(nil <- VmLimits.of(host), do: %{tickets: TicketVmSettings.most_at_once()}).tickets
+
+  @doc """
+  What the Mac `host_id`'s ticket VMs are made with (`SymphonyElixir.Infrastructure.TicketVmSettings.of/1`); nil for a host that
+  is no Mac, one that has not said what it has, and one whose agent is from before these settings and makes them as it
+  sees fit: the agent that takes them is the first that deletes VMs (`HostVmReports.deletes_vms?/1`).
+  """
+  @spec ticket_vm_settings(String.t()) :: %{String.t() => pos_integer()} | nil
+  def ticket_vm_settings(host_id) when is_binary(host_id) do
+    with %{kind: "machine", agent_arch: "darwin-" <> _processor} = host <- Store.read(fn -> Store.get(Host, host_id) end),
+         true <- HostVmReports.deletes_vms?(host),
+         %TicketVmSettings{} = settings <- TicketVmSettings.of(host) do
+      TicketVmSettings.to_map(settings)
+    else
+      _no_mac_or_an_earlier_agent -> nil
+    end
+  end
 
   @doc "What the Mac `host_id`'s job VM is made with (`SymphonyElixir.Infrastructure.JobVmSettings.of/1`); nil for a host that is no Mac."
   @spec job_vm_settings(String.t()) :: %{String.t() => pos_integer()} | nil
@@ -1086,8 +1238,10 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message(:takes_no_runs), do: "This host takes no runs, or its agent has not said so yet."
   def refusal_message(:name_the_vm), do: "This machine has several host VMs: say which one."
   def refusal_message({:one_vm_agent, machine}), do: "The agent on #{machine} is too old for a second VM: it updates itself within minutes."
+  def refusal_message({:agent_updating, machine}), do: "The agent on #{machine} is being updated: try again in a few minutes."
   def refusal_message({:agent_too_old, machine}), do: "The agent on #{machine} is too old to stop a VM: it updates itself within minutes."
   def refusal_message({:no_first_vm, machine}), do: "#{machine} has not made its first VM yet."
+  def refusal_message({:host_name_refused, sentence}), do: sentence
   def refusal_message(:vm_name_invalid), do: "A VM's name has lowercase letters, digits and hyphens, 40 at most."
   def refusal_message({:vm_name_taken, name}), do: "This machine has a VM called #{name}."
   def refusal_message({:no_free_address, machine}), do: "#{machine} has no address left for another VM."
@@ -1096,6 +1250,9 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:vm_not_stopped, name}), do: "#{name} isn't stopped."
   def refusal_message({:vm_being_replaced, name}), do: "#{name} is being replaced: stop it once the replace ended."
   def refusal_message({:runs_on_vm, sentence}), do: sentence
+  def refusal_message({:vm_being_deleted, name}), do: "#{name} is being deleted."
+  def refusal_message({tag, sentence}) when tag in [:delete_refused, :first_vm_deleted], do: sentence
+  def refusal_message({:delete_changed, %{title: title, message: message}}), do: String.trim_trailing("What Delete does changed: #{title}\n#{message}")
   def refusal_message({:registration, sentence}), do: sentence
   def refusal_message({:stop_takes_offline, %{title: _title} = outage}), do: HostContents.text(outage)
   def refusal_message(:settings_being_applied), do: "The host VM is applying its settings; change them once it has."
@@ -2028,6 +2185,10 @@ defmodule SymphonyElixir.Infrastructure do
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVmReports.read_vm(attr(report, :host_vm)),
          host_vms: listed_vms(attr(report, :host_vms), host_vm_entries),
+         deletes_vms: true_or_nil(attr(report, :deletes_vms)),
+         first_vm_deleted: true_or_nil(attr(report, :first_vm_deleted)),
+         macos_vms: MacosVms.read_report(attr(report, :macos_vms)),
+         macos_image: MacosVms.read_image(attr(report, :macos_image)),
          hardware_id: text_or_nil(attr(report, :hardware_id)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          contents: HostContents.read_report(attr(report, :contents), now),
@@ -2102,6 +2263,10 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
           |> put_present("host_vms", report.host_vms)
+          |> put_present("deletes_vms", report.deletes_vms)
+          |> put_present("first_vm_deleted", report.first_vm_deleted)
+          |> put_present("macos_vms", report.macos_vms)
+          |> put_present("macos_image", report.macos_image)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
           |> put_present("contents", HostContents.keep((Map.get(host, :last_report) || %{})["contents"], report.contents))
           |> put_present("host_commands", report.host_commands)
@@ -2130,7 +2295,9 @@ defmodule SymphonyElixir.Infrastructure do
         build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
         heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered) |> Map.merge(HostVm.heard(host, now))
         heartbeat = put_present(heartbeat, :hardware_id, report.hardware_id)
-        vm_events = host_vm_state_events(host, last_report, now) ++ desktop_events(host, last_report, now)
+        heartbeat = Map.put(heartbeat, :macos_vm_deletes, MacosVms.deletes_after(host, last_report))
+        changes = [&host_vm_state_events/3, &macos_vm_events/3, &desktop_events/3]
+        vm_events = Enum.flat_map(changes, & &1.(host, last_report, now))
         host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
         :ok = ServiceUsage.record(host_id, report.usage, now)
@@ -2155,6 +2322,11 @@ defmodule SymphonyElixir.Infrastructure do
       event("infrastructure.host_vm_state_changed", payload, now)
     end
   end
+
+  # A Mac whose ticket VMs, job VMs or saved copy changed since its last report: an event, so a client showing them
+  # the host again.
+  defp macos_vm_events(machine, last_report, now),
+    do: if(MacosVms.changed?(machine, last_report), do: [MacosVms.event(%{host_id: machine.id}, now)], else: [])
 
   # A host whose desktop is held, held by another program or free again, or has another's turn or others
   # waiting, since its last report: an event, so a client showing the host reads it again. A program that

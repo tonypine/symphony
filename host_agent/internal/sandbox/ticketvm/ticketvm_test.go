@@ -211,7 +211,7 @@ func (m *mac) agent(dir string) *Driver {
 		}
 		return path
 	}
-	return &Driver{
+	d := &Driver{
 		Tart: "/opt/homebrew/bin/tart", Launchctl: "/bin/launchctl", Dir: dir, UID: 501, Run: m, Proxy: proxy,
 		Copy: func(context.Context) (string, func(), error) { return "copy", func() {}, nil },
 		Place: func(context.Context, string) (func(), error) {
@@ -230,6 +230,16 @@ func (m *mac) agent(dir string) *Driver {
 		Connect:     func(vm string) Guest { return m.server(vm) },
 		StartWithin: time.Second, StopWithin: time.Second, UnusedFor: time.Hour, Poll: time.Millisecond, Log: log.New(m.logged, "", 0),
 	}
+	// A VM that is being shut down is let come to its end before the test's folder goes.
+	m.t.Cleanup(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, known := range d.tickets {
+			known.life.Lock()
+			known.life.Unlock()
+		}
+	})
+	return d
 }
 
 func specOf(issue, host string) sandbox.Spec {
@@ -511,6 +521,7 @@ func TestAVMThatStopsUnderItsRunnerEndsTheRunner(t *testing.T) {
 	if end, _ := d.RunnerEnd(box); end.Status != "its VM stopped" {
 		t.Fatalf("end %+v", end)
 	}
+	eventually(t, "the Mac keeps that it is off", func() bool { kept, _ := d.kept(greet1); return kept.State == "off" })
 }
 
 // goneGuest is a VM's server that no longer answers.

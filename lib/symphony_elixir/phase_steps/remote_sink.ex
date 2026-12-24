@@ -172,9 +172,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   @impl true
   def proof_claims(context), do: context |> read_checks() |> elem(2)
 
-  # Symphony judges the proofs by a test again from its own record when it applies the report; only
-  # the runner sees the checkout, so the report names the attached files
-  # it no longer holds and the proofs whose test it does not hold.
+  # Symphony judges the proofs again when it applies the report; only the runner sees the checkout, so
+  # the report names the attached files it no longer holds and the proofs whose test it does not hold.
   @impl true
   def prove_searched(context, checks), do: append(context, "checks.searched", %{check_ids: Enum.map(checks, & &1.id), head: head(context)}, nil, nil)
 

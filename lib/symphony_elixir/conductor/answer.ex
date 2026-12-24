@@ -93,13 +93,14 @@ defmodule SymphonyElixir.Conductor.Answer do
       `rewrite` (`ticket`, its new `ask`, and `stop: true` to stop its run first), `stop`
       (`ticket`), `reorder` (`ticket` and where it goes among its siblings: `before` another one, or
       `to` `first` or `last`) and `depend` (`ticket` and the complete list of siblings it waits
-      `after`, `[]` for none). An operation that misses its shape is left out, and why is kept in
-      `dropped` (`"tree[2] was left out: ..."`), which Symphony tells the person and the next turn;
-      it never fails the answer. Such a turn's `instructions` may be null.
-    * `plan` outside Grooming (`sub_tickets: :kept` on a ticket with sub-tickets, `:ignored`
-      elsewhere): the sub-tickets are Symphony's to keep, so the plan needs no `sub_tickets`,
-      whatever its shape, and `:ignored` reads none. With `:kept`, when it lists them anyway they are read as
-      the same intent as `tree` (`SymphonyElixir.Conductor.Tree.intent/2`): an entry with an
+      `after`, `[]` for none). An operation that misses its shape refuses the answer, and so do more
+      than 10: carrying out the rest would leave a split half made, and the turn would tell the
+      person of sub-tickets that don't exist. The refusal names every operation at fault. Such a
+      turn's `instructions` may be null.
+    * `plan` outside Grooming (`sub_tickets: :kept`): the sub-tickets are Symphony's to keep, so the
+      plan needs no `sub_tickets`, whatever its shape. When it lists them anyway they are read as
+      the same intent as `tree` (`SymphonyElixir.Conductor.Tree.intent/2`, and on a ticket with no
+      sub-tickets `SymphonyElixir.Conductor.Tree.split_plan/2`): an entry with an
       `identifier` keeps that sub-ticket, with a new `ask` when it gives one, and the `after` it
       gives; one with no `identifier` is a new sub-ticket and needs a `title` and an `ask` (else the
       answer is refused with what to write instead); the order of the entries is the order wanted.
@@ -257,7 +258,6 @@ defmodule SymphonyElixir.Conductor.Answer do
           plan: plan() | nil,
           done: boolean(),
           tree: [operation()],
-          dropped: [String.t()],
           ask: boolean(),
           new_ticket: new_ticket() | nil,
           waive: [%{check_id: String.t(), reason: String.t()}],
@@ -373,7 +373,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -409,6 +409,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       answers: if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: {:ok, []}),
       items: if(Keyword.get(opts, :items, false), do: items(Map.get(answer, "items")), else: {:ok, []}),
       new_ticket: if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket")), else: {:ok, nil}),
+      tree: if(Keyword.get(opts, :tree, false), do: operations(Map.get(answer, "tree")), else: {:ok, []}),
       plan: answered_plan(answer, asked, opts)
     ]
   end
@@ -422,15 +423,12 @@ defmodule SymphonyElixir.Conductor.Answer do
     plan(Map.get(answer, "plan"), plan_read(Keyword.get(opts, :plan, false), asks?, answer), ask_person, read_plan)
   end
 
-  # What only some turns' answers are read for: the tree, the waivers, the hold.
+  # What only some turns' answers are read for: the final check's `done`, the waivers, the hold.
   defp extras(answer, opts) do
     tree? = Keyword.get(opts, :tree, false)
-    {operations, dropped} = if tree?, do: operations(Map.get(answer, "tree")), else: {[], []}
 
     %{
       done: tree? and Map.get(answer, "done") == true,
-      tree: operations,
-      dropped: dropped,
       waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive"), "waive"), else: []),
       refuse_waiver: if(Keyword.get(opts, :refuse_waiver, false), do: waivers(Map.get(answer, "refuse_waiver"), "refuse_waiver"), else: []),
       settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
@@ -600,21 +598,22 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp kept(entry, _where), do: [entry]
 
-  # The operations that are well formed, the first ten, and why each other one was left out.
+  # The operations, all or none: one that can't be read refuses the answer, which goes back to the
+  # Conductor naming each one at fault.
+  defp operations(operations) when is_list(operations) and length(operations) > @operations_max,
+    do: {:error, "`tree` lists #{length(operations)} operations, and an answer holds at most #{@operations_max}"}
+
   defp operations(operations) when is_list(operations) do
     read = operations |> Enum.with_index(1) |> Enum.map(fn {operation, place} -> {operation(operation, "tree[#{place}]"), place} end)
-    kept = for({{:ok, operation}, _place} <- read, do: operation)
-    dropped = for {{:error, why}, place} <- read, do: "tree[#{place}] was left out: #{why}"
 
-    over =
-      for operation <- Enum.drop(kept, @operations_max), do: "the #{operation.op} of #{operation[:ticket] || operation[:title]} was left out: an answer holds at most #{@operations_max} operations"
-
-    for why <- dropped ++ over, do: Logger.warning("Conductor answer's #{why}")
-    {Enum.take(kept, @operations_max), dropped ++ over}
+    case for {{:error, why}, place} <- read, do: "`tree[#{place}]`: #{why}" do
+      [] -> {:ok, for({{:ok, operation}, _place} <- read, do: operation)}
+      refused -> {:error, Enum.join(refused, "; ")}
+    end
   end
 
-  defp operations(nil), do: {[], []}
-  defp operations(_operations), do: {[], ["`tree` was left out: it must be a list of operations"]}
+  defp operations(nil), do: {:ok, []}
+  defp operations(_operations), do: {:error, "`tree` must be a list of operations"}
 
   defp operation(%{"op" => op} = operation, where) when op in @operations do
     with {:reason, reason} when is_binary(reason) <- {:reason, optional_text(operation, "reason", @reason_max, where)},
@@ -1037,7 +1036,6 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   # Outside Grooming the sub-tickets are Symphony's to keep: none need be listed, and the ones
   # listed are read as what the turn wants of them (`kept_entry/2`).
-  defp sub_tickets(_entries, _shape, :ignored), do: {:ok, nil}
   defp sub_tickets(entries, _shape, :kept) when entries in [nil, []], do: {:ok, nil}
   defp sub_tickets(entries, _shape, :kept), do: entries(entries, "plan.sub_tickets", TicketPlan.max_sub_tickets(), &kept_entry/2)
   defp sub_tickets(_entries, "single", :required), do: {:ok, nil}

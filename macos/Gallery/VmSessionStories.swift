@@ -55,20 +55,20 @@ private func sized(_ view: some View, _ size: CGSize) -> some View {
 func vmSessionStories() -> [(name: String, view: AnyView)] {
     let open = VmSessionModel.State.open
     return [
-        ("vm-shell", AnyView(sized(VmShellWindowView(model: .showing(vm: "linux-1", kind: .shell, state: open), sample: shellSample), shellWindow))),
+        ("vm-shell", AnyView(sized(VmShellWindowView(model: .showing(vm: HostLabel("linux-1", system: .linux), kind: .shell, state: open), sample: shellSample), shellWindow))),
         (
             "vm-shell-ended",
-            AnyView(sized(VmShellWindowView(model: .showing(vm: "linux-1", kind: .shell, state: .ended("The shell ended with status 130.")), sample: shellSample), shellWindow))
+            AnyView(sized(VmShellWindowView(model: .showing(vm: HostLabel("linux-1", system: .linux), kind: .shell, state: .ended("The shell ended with status 130.")), sample: shellSample), shellWindow))
         ),
-        ("vm-watch-opening", AnyView(sized(VmWatchWindowView(model: .showing(vm: "macos-1", kind: .watch, state: open), detail: watchedRun), watchWindow))),
+        ("vm-watch-opening", AnyView(sized(VmWatchWindowView(model: .showing(vm: HostLabel("macos-1", system: .macos), kind: .watch, state: open), detail: watchedRun), watchWindow))),
         (
             "vm-watch",
-            AnyView(sized(VmWatchWindowView(model: .showing(vm: "macos-1", kind: .watch, state: open, picture: desktopPicture()), detail: watchedRun), watchWindow))
+            AnyView(sized(VmWatchWindowView(model: .showing(vm: HostLabel("macos-1", system: .macos), kind: .watch, state: open, picture: desktopPicture()), detail: watchedRun), watchWindow))
         ),
         (
             "vm-watch-app-window",
             AnyView(sized(
-                VmWatchWindowView(model: .showing(vm: "macos-1", kind: .watch, state: open, picture: desktopPicture(appWindow: true), view: .app), detail: watchedRun),
+                VmWatchWindowView(model: .showing(vm: HostLabel("macos-1", system: .macos), kind: .watch, state: open, picture: desktopPicture(appWindow: true), view: .app), detail: watchedRun),
                 watchWindow
             ))
         ),
@@ -76,7 +76,7 @@ func vmSessionStories() -> [(name: String, view: AnyView)] {
             "vm-watch-controlled-run-waiting",
             AnyView(sized(
                 VmWatchWindowView(
-                    model: .showing(vm: "macos-1", kind: .watch, state: open, picture: desktopPicture(), desktop: VmDesktopState(runWaiting: true, controlled: true)),
+                    model: .showing(vm: HostLabel("macos-1", system: .macos), kind: .watch, state: open, picture: desktopPicture(), desktop: VmDesktopState(runWaiting: true, controlled: true)),
                     detail: watchedRun
                 ),
                 watchWindow
@@ -87,7 +87,7 @@ func vmSessionStories() -> [(name: String, view: AnyView)] {
             AnyView(sized(
                 VmWatchWindowView(
                     model: .showing(
-                        vm: "macos-1", kind: .watch, state: open, picture: desktopPicture(),
+                        vm: HostLabel("macos-1", system: .macos), kind: .watch, state: open, picture: desktopPicture(),
                         desktop: VmDesktopState(refusal: "This VM has no input helper yet: recreate it to control its desktop.")
                     ),
                     detail: watchedRun
@@ -98,17 +98,17 @@ func vmSessionStories() -> [(name: String, view: AnyView)] {
         (
             "vm-watch-refused",
             AnyView(sized(
-                VmWatchWindowView(model: .showing(vm: "macos-1", kind: .watch, state: .refused("macos-1's agent is not connected to Symphony.")), detail: watchedRun),
+                VmWatchWindowView(model: .showing(vm: HostLabel("macos-1", system: .macos), kind: .watch, state: .refused("macos-1's agent is not connected to Symphony.")), detail: watchedRun),
                 watchWindow
             ))
         ),
         (
             "vm-watch-linux",
-            AnyView(sized(RunPictureWindowView(model: .showing(vm: "linux-1", runID: "SY-63-qa-1", picture: desktopPicture(appWindow: true), notice: nil), detail: "SY-63 QA · Walk the story"), watchWindow))
+            AnyView(sized(RunPictureWindowView(model: .showing(vm: HostLabel("linux-1", system: .linux), runID: "SY-63-qa-1", picture: desktopPicture(appWindow: true), notice: nil), detail: "SY-63 QA · Walk the story"), watchWindow))
         ),
         (
             "vm-watch-linux-none",
-            AnyView(sized(RunPictureWindowView(model: .showing(vm: "linux-1", runID: "SY-63-qa-1", picture: nil, notice: RunPictureModel.noPictureText), detail: "SY-63 QA · Start the app"), watchWindow))
+            AnyView(sized(RunPictureWindowView(model: .showing(vm: HostLabel("linux-1", system: .linux), runID: "SY-63-qa-1", picture: nil, notice: RunPictureModel.noPictureText), detail: "SY-63 QA · Start the app"), watchWindow))
         ),
     ]
 }

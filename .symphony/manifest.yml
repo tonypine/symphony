@@ -588,7 +588,7 @@ toolchain:
       cost: slow
       env:
         MIX_ENV: dev
-      tool: other
+      tool: dialyzer
       source: ".github/workflows/backend-ci.yml dialyzer (mix dialyzer --format short)"
     - name: swift build
       check: swift build --disable-sandbox --build-system native

@@ -56,7 +56,7 @@ final class RepoInfrastructureTests: XCTestCase {
         let rows = try section("behind").rows("shop")
         XCTAssertEqual(rows.map(\.name), ["production", "preview"])
         XCTAssertEqual(rows.map(\.hostnames), [["shop.example.com"], ["preview.example.com"]])
-        XCTAssertEqual(rows.map(\.host), ["apps", "sites"])
+        XCTAssertEqual(rows.map(\.host), [HostLabel("apps", system: .linux), HostLabel("sites", system: .linux)])
         XCTAssertEqual(rows.map(\.serving), [.version(hash: "8cfc666", behind: 3), .version(hash: "c749c2d", behind: 0)])
         XCTAssertEqual(rows.map(\.status), [.done, .done])
         XCTAssertTrue(rows.allSatisfy { $0.opens && $0.editReason == nil && $0.removeReason == nil })

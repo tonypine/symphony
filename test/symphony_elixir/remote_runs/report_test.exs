@@ -316,29 +316,39 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert text =~ "[c1] It works."
     end
 
-    test "of a proof that does not hold reopens the check: a test judged from Symphony's own record, an attached file on the runner's word" do
+    test "of an attached file the checkout lost reopens the check, and of a proof that holds reopens nothing, though no run of its test is on the record" do
       agent = {:agent, @run_id, "implementation"}
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}, actor: agent)
-      ran = %{passed: 0, failed: 0, skipped: 2, files: ["test/it_test.exs"], failed_files: []}
-      {:ok, _ran} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", ran, actor: agent, run_id: @run_id)
 
+      # A runner of before refuses a proof whose test never ran, and names nothing the checkout lacks.
       assert Report.apply(@run_id, [report(1), report(2, "checks.refused", %{"check_ids" => ["c1"], "head" => @sha, "missing_files" => []})]) == {:ok, 2}
+      assert events(["check.reopened"]) == []
+      assert [%{state: :proved}] = SymphonyElixir.TicketChecks.list(@issue_id)
 
-      assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events(["check.reopened"])
-      assert [%{state: :open, reopened: %{reason: "skipped"}}] = SymphonyElixir.TicketChecks.list(@issue_id)
-      assert [%{payload: %{text: text}}] = events(["note"])
-      assert text =~ "[c1] It works. (test). Its proof does not hold: skipped:"
-
-      # The same file run with nothing skipped, and proved again: a refusal that names it finds it proved.
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "attached", evidence: "docs/it.md"}, actor: agent)
       assert Report.apply(@run_id, [report(3, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => ["docs/other.md"]})]) == {:ok, 3}
-      assert [_one] = events(["check.reopened"])
+      assert events(["check.reopened"]) == []
 
       assert Report.apply(@run_id, [report(4, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => ["docs/it.md"]})]) == {:ok, 4}
-      assert [_skipped, %{payload: %{check_id: "c1", reason: "attachment_removed"}}] = events(["check.reopened"])
+      assert [%{payload: %{check_id: "c1", reason: "attachment_removed"}}] = events(["check.reopened"])
+      assert [%{state: :open, reopened: %{reason: "attachment_removed"}}] = SymphonyElixir.TicketChecks.list(@issue_id)
     end
 
-    test "of a proof by a test the runner's checkout does not hold reopens the check, though its file ran green" do
+    test "a test step of a runner of before, which says what it ran, is recorded" do
+      ran = %{
+        "test_files" => ["test/a_test.exs"],
+        "tests_skipped" => 1,
+        "tests_not_run" => [%{"file" => "test/a_test.exs"}],
+        "files_without_result" => ["test/b_test.exs"],
+        "coverage_gap" => ["App 50.00%"]
+      }
+
+      step = %{"step_id" => "tests_changed", "title" => "Changed tests", "mode" => "machine", "outcome" => "passed"}
+      assert Report.apply(@run_id, [report(1, "step.completed", Map.merge(step, ran))]) == {:ok, 1}
+      assert [%{payload: %{step_id: "tests_changed", test_files: ["test/a_test.exs"]}}] = events(["step.completed"])
+    end
+
+    test "of a proof by a test the runner's checkout does not hold reopens the check" do
       {answer, buffer} = checks_step_on_a_host("test/it_test.exs", ~s(test "it runs", do: :ok\n), "it works")
       assert {:failed, output} = answer
       assert output =~ "test not found: `it works` is not in `test/it_test.exs`"
@@ -362,8 +372,6 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     defp checks_step_on_a_host(file, text, name) do
       agent = {:agent, @run_id, "implementation"}
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "#{file}: #{name}"}, actor: agent)
-      ran = %{passed: 1, failed: 0, files: [file], failed_files: []}
-      {:ok, ran} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", ran, actor: agent, run_id: @run_id)
 
       workspace = Path.join(System.tmp_dir!(), "report-#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm_rf(workspace) end)
@@ -397,7 +405,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         sink: PhaseSteps.RemoteSink,
         report_buffer: buffer,
         run_api: client[:name],
-        ticket_context: %{TicketContext.empty() | events: [ran]}
+        ticket_context: TicketContext.empty()
       }
 
       {PhaseSteps.run_machine_step(Enum.find(steps, &(&1.id == "plan_checks")), context), buffer}

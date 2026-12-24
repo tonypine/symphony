@@ -75,7 +75,7 @@ final class RepoMoveTests: XCTestCase {
         let model = model(symphony)
         await model.read()
         let environment = try XCTUnwrap(model.section?.environments(of: "shop").first)
-        XCTAssertEqual(model.section?.moveTargets(environment).map(\.name), ["sites"], "every host but its own")
+        XCTAssertEqual(model.section?.moveTargets(environment).map(\.label), [HostLabel("sites", system: .linux)], "every host but its own")
         XCTAssertTrue(try row(model).movable)
 
         await model.openMove(production)

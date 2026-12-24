@@ -4,7 +4,7 @@ import SymphonyBarUI
 
 // Settings › Infrastructure (SY-8) in the window: the page is drawn from what `InfrastructureSettings` read last, read
 // each time the section shows and again on each notice of an infrastructure write while it shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
-// The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…, the run image's pull credential) open over the window.
+// The sheets (add a host or a domain provider, Add a machine…, a host's Rename…, a machine's VM settings…, the run image's pull credential) open over the window.
 
 /// The page, its sheets, or why there is no page.
 struct InfrastructureContent: View {
@@ -55,6 +55,14 @@ struct InfrastructureContent: View {
                     InfrastructureJobVMSheet(
                         draft: draft, edit: { settings.editJobVM($0) }, submit: { Task { await settings.submitJobVM() } }, cancel: close
                     )
+                case let .ticketVM(draft)?:
+                    InfrastructureTicketVMSheet(
+                        draft: draft, edit: { settings.editTicketVM($0) }, submit: { Task { await settings.submitTicketVM() } }, cancel: close
+                    )
+                case let .rename(draft)?:
+                    InfrastructureRenameSheet(
+                        draft: draft, edit: { settings.editRename($0) }, submit: { Task { await settings.submitRename() } }, cancel: close
+                    )
                 case let .newVM(draft)?:
                     InfrastructureNewVMSheet(
                         draft: draft, edit: { settings.editNewVM($0) }, submit: { Task { await settings.submitNewVM() } }, cancel: close
@@ -95,7 +103,11 @@ struct InfrastructureContent: View {
             setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
         actions.selectTab = { [weak settings] in settings?.showTab($0) }
+        actions.rename = { [weak settings] in settings?.openRename($0) }
         actions.jobVM = { [weak settings] in settings?.openJobVM($0) }
+        actions.ticketVM = { [weak settings] in settings?.openTicketVM($0) }
+        actions.deleteHost = { [weak settings] id, confirmed in Task { await settings?.deleteHost(id, confirmed: confirmed) } }
+        actions.deleteMacVM = { [weak settings] vm, confirmed in Task { await settings?.deleteMacVM(vm, confirmed: confirmed) } }
         actions.installFence = { [weak settings] id in Task { await settings?.installFence(id) } }
         actions.filterRuns = { [weak settings] in settings?.runFilter = $0 }
         actions.runs = InfrastructureRunsActions(

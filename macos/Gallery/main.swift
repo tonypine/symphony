@@ -2352,7 +2352,8 @@ MainActor.assumeIsolated {
         // account whose check was refused, Owned, a domain account, a Remove refused, the empty pool; then the add
         // sheet, its check running and its refusal, the domain provider's sheet, and Add a machine….
         for (name, page, selection, notice) in infrastructureStates {
-            renderScreen(scheme, to: name) { infrastructureScreen(page, selection: selection, notice: notice, window: $0) }
+            let height = name == infrastructureMacVMsChanging ? infrastructureWindowHeight : nil
+            renderScreen(scheme, to: name, height: height) { infrastructureScreen(page, selection: selection, notice: notice, window: $0) }
         }
         for (name, page, tab, filter, run) in infrastructureRunsStates {
             renderScreen(scheme, to: name) { infrastructureScreen(page, selection: "pac_owned", tab: tab, runFilter: filter, openRun: run, window: $0) }
@@ -2388,8 +2389,23 @@ MainActor.assumeIsolated {
         render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
         render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
         render(infrastructureNewVMSheet(name: "mac-2", macOS: true), scheme, to: "infrastructure-new-vm-macos-\(suffix).png")
+        render(infrastructureRenameSheet(), scheme, to: "infrastructure-rename-\(suffix).png")
+        render(infrastructureRenameSheet("hst_01M8X7E", name: "tickets"), scheme, to: "infrastructure-rename-typed-\(suffix).png")
+        render(
+            infrastructureRenameSheet("hst_01M8X7E", name: "tony-pc", refused: "Another host is called tony-pc."), scheme,
+            to: "infrastructure-rename-refused-\(suffix).png"
+        )
         render(infrastructureMachineMore(), scheme, to: "infrastructure-machine-more-\(suffix).png")
         render(infrastructureMachineMore(fenceReady: false), scheme, to: "infrastructure-machine-more-installed-\(suffix).png")
+        render(infrastructureVMMore(), scheme, to: "infrastructure-vm-more-\(suffix).png")
+        render(infrastructureDeleteConfirmations(), scheme, to: "infrastructure-vm-delete-\(suffix).png")
+        render(infrastructureTicketVMSheet(), scheme, to: "infrastructure-ticket-vms-\(suffix).png")
+        render(
+            infrastructureTicketVMSheet(
+                memoryGB: 20,
+                refused: "Two ticket VMs at once would take 40 GB of memory, and the Mac can give 28 GB: lower their memory, or run one at a time."
+            ), scheme, to: "infrastructure-ticket-vms-refused-\(suffix).png"
+        )
         render(infrastructureJobVMSheet(), scheme, to: "infrastructure-job-vm-\(suffix).png")
         render(infrastructureJobVMSheet(changed: true), scheme, to: "infrastructure-job-vm-changed-\(suffix).png")
         render(

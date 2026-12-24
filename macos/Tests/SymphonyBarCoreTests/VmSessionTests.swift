@@ -62,7 +62,7 @@ final class VmSessionTests: XCTestCase {
     func testAShellOpensSizedAsTheTerminalShowsWhatThePrintsSendsWhatIsTypedAndEndsWithItsStatus() async {
         let symphony = Symphony()
         symphony.reads = [(200, [line(["number": 1, "output": Data("hello\r\n".utf8).base64EncodedString()]), "{}", line(["ended": ["exit_status": 3, "cause": NSNull()]])])]
-        let model = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony", retryDelay: .zero)
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("linux-1"), kind: .shell, person: "tony", retryDelay: .zero)
         var printed = Data()
         model.output = { printed.append($0) }
         await model.open(cols: 120, rows: 30)
@@ -94,7 +94,7 @@ final class VmSessionTests: XCTestCase {
     func testARefusalIsSymphonysSentenceAndAReadThatDropsIsTakenUpAfterItsLastFrame() async {
         let symphony = Symphony()
         symphony.openAnswer = (422, #"{"error":{"code":"operator_session_refused","message":"linux-1's agent is not connected to Symphony."}}"#)
-        let refused = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony")
+        let refused = VmSessionModel(api: symphony.api, vm: HostLabel("linux-1"), kind: .shell, person: "tony")
         await refused.open(cols: 80, rows: 24)
         XCTAssertEqual(refused.state, .refused("linux-1's agent is not connected to Symphony."))
 
@@ -104,7 +104,7 @@ final class VmSessionTests: XCTestCase {
 
         symphony.openAnswer = (200, #"{"session_id":"vms_1"}"#)
         symphony.reads = [(200, [line(["number": 4, "output": Data("a".utf8).base64EncodedString()])]), (200, [line(["number": 5, "output": "bm90IGJhc2U2NA"])])]
-        let model = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony", retryDelay: .zero)
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("linux-1"), kind: .shell, person: "tony", retryDelay: .zero)
         await model.open(cols: 80, rows: 24)
         await until { model.state != .open }
         XCTAssertEqual(symphony.readAfter, ["0", "4", "4"])
@@ -118,7 +118,7 @@ final class VmSessionTests: XCTestCase {
             (200, [output(1, "a"), output(2, "b")]),
             (200, [output(2, "b"), output(3, "c"), line(["ended": ["exit_status": 0, "cause": NSNull()]])]),
         ]
-        let model = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony", retryDelay: .zero)
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("linux-1"), kind: .shell, person: "tony", retryDelay: .zero)
         var printed = Data()
         model.output = { printed.append($0) }
         await model.open(cols: 80, rows: 24)
@@ -130,13 +130,13 @@ final class VmSessionTests: XCTestCase {
     func testAReadThatKeepsDroppingIsTheConnectionLost() async {
         let symphony = Symphony()
         symphony.reads = Array(repeating: (200, []), count: VmSessionModel.rereads + 1)
-        let model = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony", retryDelay: .zero)
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("linux-1"), kind: .shell, person: "tony", retryDelay: .zero)
         await model.open(cols: 80, rows: 24)
         await until { model.state != .open }
         XCTAssertEqual(model.state, .ended(VmSessionModel.lostText))
 
         symphony.reads = [(503, [])]
-        let busy = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony", retryDelay: .zero)
+        let busy = VmSessionModel(api: symphony.api, vm: HostLabel("linux-1"), kind: .shell, person: "tony", retryDelay: .zero)
         await busy.open(cols: 80, rows: 24)
         await until { busy.state != .open }
         XCTAssertEqual(busy.state, .ended("Symphony answered the session's read with HTTP 503."))
@@ -149,7 +149,7 @@ final class VmSessionTests: XCTestCase {
             line(["number": 1, "picture": jpeg.base64EncodedString()]),
             line(["number": 2, "desktop": ["run_waiting": true, "controlled": true]]),
         ]), (200, [line(["number": 3, "desktop": ["controlled": false, "refusal": "this VM has no input helper"]])])]
-        let model = VmSessionModel(api: symphony.api, vm: "mac-1", hostID: "hst_mac", kind: .watch, person: "tony", runID: "SY-61-qa-1", retryDelay: .zero)
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("mac-1"), hostID: "hst_mac", kind: .watch, person: "tony", runID: "SY-61-qa-1", retryDelay: .zero)
         model.send(.typed("x"))
         symphony.holding = true
         await model.open(cols: 1, rows: 1)
@@ -187,7 +187,7 @@ final class VmSessionTests: XCTestCase {
         let symphony = Symphony()
         symphony.reads = [(200, ["{}"])]
         symphony.holding = true
-        let model = VmSessionModel(api: symphony.api, vm: "mac-1", kind: .watch, person: "tony", retryDelay: .zero)
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("mac-1"), kind: .watch, person: "tony", retryDelay: .zero)
         await model.open(cols: 1, rows: 1)
         model.show(.app)
         model.takeControl()
@@ -197,7 +197,7 @@ final class VmSessionTests: XCTestCase {
         symphony.holding = false
         await model.close()
 
-        let closing = VmSessionModel(api: symphony.api, vm: "mac-1", kind: .watch, person: "tony", retryDelay: .zero)
+        let closing = VmSessionModel(api: symphony.api, vm: HostLabel("mac-1"), kind: .watch, person: "tony", retryDelay: .zero)
         let opening = Task { await closing.open(cols: 1, rows: 1) }
         await closing.close()
         await opening.value
@@ -211,7 +211,7 @@ final class VmSessionTests: XCTestCase {
         symphony.reads = [(200, ["{}"])]
         symphony.holding = true
         symphony.inputAnswer = (409, #"{"error":{"code":"ended","message":"The session has ended."}}"#)
-        let model = VmSessionModel(api: symphony.api, vm: "mac-1", kind: .watch, person: "tony", retryDelay: .milliseconds(200))
+        let model = VmSessionModel(api: symphony.api, vm: HostLabel("mac-1"), kind: .watch, person: "tony", retryDelay: .milliseconds(200))
         await model.open(cols: 1, rows: 1)
         model.show(.desktop)
         await until { model.failure != nil }
@@ -278,17 +278,17 @@ final class VmSessionTests: XCTestCase {
 
     func testAStillWindowShowsWhatItIsGivenAndOpensNothing() async {
         let model = VmSessionModel.showing(
-            vm: "mac-1", kind: .watch, state: .open, picture: Data([1]), desktop: VmDesktopState(runWaiting: true, controlled: true), view: .app
+            vm: HostLabel("mac-1"), kind: .watch, state: .open, picture: Data([1]), desktop: VmDesktopState(runWaiting: true, controlled: true), view: .app
         )
         XCTAssertEqual(model.state, .open)
         XCTAssertEqual(model.picture, Data([1]))
         XCTAssertTrue(model.desktop.runWaiting)
         XCTAssertEqual(model.view, .app)
-        let refused = VmSessionModel(api: .none, vm: "mac-1", kind: .watch, person: "tony")
+        let refused = VmSessionModel(api: .none, vm: HostLabel("mac-1"), kind: .watch, person: "tony")
         await refused.open(cols: 1, rows: 1)
         XCTAssertEqual(refused.state, .refused("Couldn't watch the VM: Symphony isn't answering"))
 
-        let pictures = RunPictureModel.showing(vm: "linux-1", runID: "run-qa", picture: nil, notice: "none yet")
+        let pictures = RunPictureModel.showing(vm: HostLabel("linux-1"), runID: "run-qa", picture: nil, notice: "none yet")
         XCTAssertEqual(pictures.notice, "none yet")
         XCTAssertNil(pictures.picture)
     }
@@ -303,7 +303,7 @@ final class VmSessionTests: XCTestCase {
             let (status, body) = answers[request.url!.path] ?? (500, Data())
             return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
-        let model = RunPictureModel(api: api, vm: "linux-1", runID: "run-qa", every: .milliseconds(5))
+        let model = RunPictureModel(api: api, vm: HostLabel("linux-1"), runID: "run-qa", every: .milliseconds(5))
         await model.read()
         XCTAssertEqual(model.notice, RunPictureModel.noPictureText)
         XCTAssertNil(model.picture)
@@ -327,7 +327,7 @@ final class VmSessionTests: XCTestCase {
         XCTAssertEqual(model.picture, Data([0xFF, 0xD8]))
         XCTAssertNil(model.notice)
 
-        let fresh = RunPictureModel(api: api, vm: "linux-1", runID: "run-gone", every: .milliseconds(5))
+        let fresh = RunPictureModel(api: api, vm: HostLabel("linux-1"), runID: "run-gone", every: .milliseconds(5))
         fresh.start()
         fresh.start()
         await until { fresh.notice == RunPictureModel.unreadText }

@@ -43,13 +43,57 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     assert %{running: [run], waiting: []} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
 
     assert %{id: "run-1", by: "symphony", name: "SY-1", what: "Coding", title: "Export a trip", repository: "web", host_id: ^host} = run
-    assert %{vm: "vm-linux", step: "Code", step_seconds: 400, usual_seconds: 200, slow: true, total_seconds: 460} = run
+    assert %{vm: "vm-linux", system: "linux", step: "Code", step_seconds: 400, usual_seconds: 200, slow: true, total_seconds: 460} = run
 
     assert [
              %{title: "Set up", seconds: 60, usual_seconds: 30, state: "done", slow: true},
              %{title: "Code", seconds: 400, usual_seconds: 200, state: "now"},
              %{title: "Hand off", seconds: nil, state: "next", slow: false}
            ] = run.steps
+  end
+
+  test "a run sent back by a check is on the step it went back to; what came after is to come again, and each pass has its own time" do
+    host = host!("linux")
+    :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("web", "issue-1"))
+    steps = for id <- ~w(prepare code lint build checks handoff), do: %{id: id, title: id}
+    ticket = %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host, kind: "implementation", ticket: ticket, steps: steps})
+    at = &DateTime.add(@now, &1)
+    started = &record!("issue-1", "step.started", step(&1), "run-1", at.(&2))
+    completed = &record!("issue-1", "step.completed", Map.put(step(&1), :outcome, &2), "run-1", at.(&3))
+    read = fn -> hd(RunRecords.read(@now, snapshot: %{}, job_waits: %{}).running) end
+    states = fn run -> Enum.map(run.steps, &{&1.title, &1.state, &1.seconds}) end
+
+    record!("issue-1", "run.dispatched", %{run_id: "run-1", host_id: host, kind: "implementation"}, "run-1", at.(-1000))
+    started.("code", -940)
+    completed.("code", "passed", -640)
+    started.("lint", -630)
+    completed.("lint", "passed", -610)
+    # Nothing to run: it ends without a start.
+    completed.("build", "empty", -610)
+    started.("checks", -600)
+    record!("issue-1", "step.completed", Map.merge(step("checks"), %{outcome: "failed", returns_to: "code"}), "run-1", at.(-590))
+    started.("code", -580)
+
+    back = read.()
+    assert %{step: "code", step_seconds: 580} = back
+    to_come = for title <- ~w(lint build checks handoff), do: {title, "next", nil}
+    assert states.(back) == [{"Set up", "done", 60}, {"prepare", "done", nil}, {"code", "now", 580} | to_come]
+
+    completed.("code", "passed", -100)
+    # Passed before and nothing changed since: skipped, with the time it took when it ran.
+    skipped = Map.merge(step("lint"), %{outcome: "skipped", reason: "It passed before"})
+    record!("issue-1", "step.completed", skipped, "run-1", at.(-90))
+    completed.("build", "empty", -90)
+
+    between = read.()
+    assert %{step: "checks", step_seconds: 0} = between
+
+    assert [{"code", "done", 480}, {"lint", "done", 20}, {"build", "done", nil}, {"checks", "next", nil} | _handoff] =
+             Enum.drop(states.(between), 2)
+
+    # The passes of the code step took 300 and 480 seconds.
+    assert Enum.find(between.steps, &(&1.title == "code")).usual_seconds == 390
   end
 
   test "the usual time is read from the repository's most recently updated tickets only, never all of its past" do
@@ -170,26 +214,33 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
 
     assert %{running: running} = RunRecords.read(@now, snapshot: :unavailable, job_waits: %{})
     assert %{"run-2" => run, "run-3" => quiet} = Map.new(running, &{&1.id, &1})
-    assert %{title: nil, step: "look", step_seconds: 50, usual_seconds: nil, slow: false, total_seconds: 0} = run
+    assert %{title: nil, system: nil, step: "look", step_seconds: 50} = run
+    assert %{usual_seconds: nil, slow: false, total_seconds: 0} = run
     assert [%{title: "Set up", seconds: nil}, %{title: "look", state: "now"}, %{title: "code", state: "next", usual_seconds: 100}] = run.steps
     assert %{title: nil, total_seconds: 0} = quiet
   end
 
-  test "a GitHub job on a Mac runs in the job VM of its repository, which its record names" do
+  test "a GitHub job on a Mac runs in the job VM of its repository, which its record names; it and a ticket's own VM are macOS" do
     now = DateTime.utc_now()
-    mac = Entity.new(Host, %{name: "tony-mac", kind: "machine", provider_account_id: "pac_owned", created_by: "symphony"}, now)
+    mac = Entity.new(Host, %{name: "tony-mac", kind: "machine", agent_arch: "darwin-arm64", provider_account_id: "pac_owned", created_by: "symphony"}, now)
     {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, mac), []} end)
     job!("ghj-1", "in_progress", started: -60, labels: ["self-hosted", "symphony-macos"])
     runner!(mac.id, 1)
 
     assert %{running: [job]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
-    assert %{host_id: host_id, vm: "symphony-job-web", job_vm: true} = job
+    assert %{host_id: host_id, vm: "symphony-job-web", system: "macos", job_vm: true} = job
     assert host_id == mac.id
+
+    # A ticket's run placed on the Mac itself, which makes the VM it is in.
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: mac.id, kind: "implementation", ticket: %{repo_key: "web", issue_id: "issue-1"}, steps: [%{id: "code"}]})
+    %{running: running} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
+    assert %{vm: "tony-mac", system: "macos", job_vm: false} = Enum.find(running, &(&1.id == "run-1"))
+    :ok = RunStore.delete_run_spec("run-1")
 
     # A job on a VM runs on the VM itself.
     linux = host!("linux")
     {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Runner, "rnr-1", %{host_id: linux}, now), do: {:ok, row, []}) end)
-    assert %{running: [%{vm: "vm-linux", job_vm: false}]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
+    assert %{running: [%{vm: "vm-linux", system: "linux", job_vm: false}]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
   end
 
   test "a job GitHub has not said started yet has been on it no time" do

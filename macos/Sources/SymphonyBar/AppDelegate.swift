@@ -277,11 +277,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
         )
         settingsPage.infrastructure?.openTicket = { [weak self] identifier in self?.symphonyWindow.model?.openTicket(identifier) }
-        settingsPage.infrastructure?.openWatchWindow = { [weak self] hostID, name, mac, run in
-            self?.vmSessionWindows?.openWatch(hostID: hostID, name: name, mac: mac, run: run)
+        settingsPage.infrastructure?.openWatchWindow = { [weak self] hostID, vm, run in
+            self?.vmSessionWindows?.openWatch(hostID: hostID, vm: vm, run: run)
         }
-        settingsPage.infrastructure?.openShellWindow = { [weak self] hostID, name, run in
-            self?.vmSessionWindows?.openShell(hostID: hostID, name: name, run: run)
+        settingsPage.infrastructure?.openShellWindow = { [weak self] hostID, vm, run in
+            self?.vmSessionWindows?.openShell(hostID: hostID, vm: vm, run: run)
         }
         settingsPage.address = SymphonyAddressModel(api: infrastructureAPI)
         // A change of this Mac's network brings Symphony's address back at once.

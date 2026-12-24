@@ -173,6 +173,9 @@ type Machine struct {
 	// MacCores and MacMemoryMB are what this Mac has, 0 when unknown: a job VM is never set to more (MacHardware).
 	MacCores, MacMemoryMB func() int
 
+	// Changed, when set, is told that a job VM was made, started, or went, or the job copy did: the Mac's report is due.
+	Changed func()
+
 	// background is the agent's life, which the job copy is made in; started is when this machine began, which KeepFor
 	// counts from until Symphony answers.
 	background context.Context
@@ -248,6 +251,16 @@ type jobVM struct {
 	untrusted        bool
 	had              []string
 	silentSince      time.Time
+	made             making
+}
+
+// making is when a job VM was made, with which size, and since when it stands as its record says, times in RFC 3339; empty
+// of one an earlier agent made.
+type making struct {
+	MadeAt   string `json:"made_at,omitempty"`
+	Since    string `json:"since,omitempty"`
+	CPUs     int    `json:"cpus,omitempty"`
+	MemoryMB int    `json:"memory_mb,omitempty"`
 }
 
 // unusable is why no runner starts in the VM any more, "" while one may.
@@ -263,7 +276,7 @@ func (v *jobVM) unusable() string {
 
 // record is the Mac's record of the VM as it stands: ready, or spent.
 func (v *jobVM) record() vmRecord {
-	kept := vmRecord{Repository: v.repository, State: stateReady, Copy: v.copy, Untrusted: v.untrusted, Runners: v.had}
+	kept := vmRecord{Repository: v.repository, State: stateReady, Copy: v.copy, Untrusted: v.untrusted, Runners: v.had, making: v.made}
 	if v.spent != "" {
 		kept.State, kept.Why = stateSpent, v.spent
 	}
@@ -468,17 +481,36 @@ func FetchGitHubRunner(programs *runnerrelease.Cache, download runnerrelease.Dow
 
 // localVMs are the VMs tart holds, by name, with their state.
 func (m *Machine) localVMs(ctx context.Context) (map[string]string, error) {
+	listed, err := m.ownVMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	states := make(map[string]string, len(listed))
+	for name, vm := range listed {
+		states[name] = vm.State
+	}
+	return states, nil
+}
+
+// ownVM is a VM as tart lists it: its state, and what it uses of the disk in GB.
+type ownVM struct {
+	Name, State string
+	Size        int
+}
+
+// ownVMs are the VMs tart holds, by name.
+func (m *Machine) ownVMs(ctx context.Context) (map[string]ownVM, error) {
 	output, err := m.Run.Run(ctx, nil, m.Tart, "list", "--source", "local", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
-	var listed []struct{ Name, State string }
+	var listed []ownVM
 	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &listed); err != nil {
 		return nil, fmt.Errorf("tart list answered %q: %w", tail(output, 500), err)
 	}
-	vms := map[string]string{}
+	vms := map[string]ownVM{}
 	for _, vm := range listed {
-		vms[vm.Name] = vm.State
+		vms[vm.Name] = vm
 	}
 	return vms, nil
 }
@@ -584,6 +616,9 @@ type vmRecord struct {
 	Why        string   `json:"why,omitempty"`
 	Untrusted  bool     `json:"untrusted,omitempty"`
 	Runners    []string `json:"runners,omitempty"`
+	// Starting: a VM still making was cloned, and starts.
+	Starting bool `json:"starting,omitempty"`
+	making
 }
 
 func (m *Machine) vmRecordPath(name string) string { return filepath.Join(m.vmFolder(), name+".json") }
@@ -926,8 +961,13 @@ func (m *Machine) discard(ctx context.Context, name, why string) error {
 	if kept.Repository == "" {
 		kept.Repository = strings.TrimPrefix(name, NamePrefix)
 	}
+	if kept.State != stateDeleting {
+		kept.Since = m.timeNow()
+	}
 	kept.State, kept.Why = stateDeleting, why
 	noted := m.writeVMRecord(name, kept)
+	m.tellChanged()
+	defer m.tellChanged()
 	err := m.destroy(ctx, name)
 	if err != nil {
 		err = errors.Join(err, noted)

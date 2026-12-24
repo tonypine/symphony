@@ -288,10 +288,20 @@ defmodule SymphonyElixir.Infrastructure.Address do
       cleanup_error: Map.get(record, :cleanup_error),
       cleanup_stopped: (Map.get(record, :left_behind) || []) != [] and (Map.get(record, :cleanup_tries) || 0) >= @cleanup_tries,
       checks: record.checks || %{},
-      consumers: record.consumers || %{},
+      consumers: named_as_now(record.consumers || %{}),
       updated_at: record.updated_at
     }
   end
+
+  # The hosts it waits for or skipped, by the names they have now: a person may have changed one since.
+  defp named_as_now(%{"hosts" => entry} = consumers) do
+    names = Store.read(fn -> Map.new(Store.all(Host), &{&1.id, &1.name}) end)
+    renamed = fn hosts -> Enum.map(hosts, &Map.put(&1, "name", names[&1["id"]] || &1["name"])) end
+    entry = Enum.reduce(["waiting", "skipped"], entry, fn key, entry -> if entry[key], do: Map.update!(entry, key, renamed), else: entry end)
+    %{consumers | "hosts" => if(entry["waiting"], do: still_waiting(entry, entry["waiting"]), else: entry)}
+  end
+
+  defp named_as_now(consumers), do: consumers
 
   @doc "The networks and domains the address can come through: each Tailscale network account and each Cloudflare domain account."
   @spec choices(deps()) :: [map()]
@@ -396,6 +406,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def host_enrolled(host_id, hostname, server \\ __MODULE__) when is_binary(host_id) and is_binary(hostname),
     do: GenServer.cast(server, {:host_enrolled, host_id, hostname})
 
+  @doc "Host `host_id` was deleted: an old address no longer waits for it."
+  @spec host_removed(String.t(), GenServer.server()) :: :ok
+  def host_removed(host_id, server \\ __MODULE__) when is_binary(host_id), do: GenServer.cast(server, {:host_removed, host_id})
+
   @doc "A host's agent declined `agent.address`, saying `why`: the active address names it."
   @spec host_declined(String.t(), String.t(), GenServer.server()) :: :ok
   def host_declined(host_id, why, server \\ __MODULE__) when is_binary(host_id) and is_binary(why),
@@ -498,6 +512,11 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   def handle_cast({:run_ended, run_id}, state) do
     if waited_for_left?("runs", run_id, nil), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
+  end
+
+  def handle_cast({:host_removed, host_id}, state) do
+    state = %{state | reached: Map.delete(state.reached, host_id)}
+    if waited_for_left?("hosts", host_id, nil), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
   end
 
   def handle_cast({:host_declined, host_id, why}, state) do

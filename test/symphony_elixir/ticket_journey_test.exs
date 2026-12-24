@@ -466,7 +466,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert for_claude =~
                "record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, named `<test file>: <test name>` as `mcp__symphony__list_tests` names it)"
 
-      assert for_claude =~ "(a test step of the step list, or `mcp__symphony__run_tests`)"
+      assert for_claude =~ "it counts while this checkout holds the test."
       assert SymphonyElixir.BareToolNames.in_text(for_claude) == []
       assert TicketJourney.unproved_message(unproved, "codex") == message
       refute message =~ "—"

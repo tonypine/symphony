@@ -156,6 +156,7 @@ defmodule SymphonyElixir.DirectorMoves do
     RunStore,
     SignInHold,
     StateMachine,
+    SubIssueWait,
     TicketEvents,
     TicketMoves,
     TicketPlan,
@@ -169,7 +170,7 @@ defmodule SymphonyElixir.DirectorMoves do
   }
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
-  alias SymphonyElixir.Conductor.PlanTrace
+  alias SymphonyElixir.Conductor.{PlanTrace, Tree}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.GitHub.PullRequest
@@ -275,11 +276,52 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
+  @doc """
+  A person's Delete of host VM `host_id` (`SymphonyElixir.Infrastructure.delete_host_vm/4`), recorded as `recover_host/3` is.
+  `opts`: `:by`, the person's name, `:confirmed`, the digest of what they were shown, and `:audit_log`.
+  """
+  @spec delete_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def delete_host(host_id, opts) when is_binary(host_id) do
+    action = host_action("delete_host", host_id)
+
+    with {:ok, host} <- Infrastructure.delete_host_vm(host_id, person_name(opts), [action], opts[:confirmed]) do
+      record_host_audit("delete_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  A person's Delete of VM `name` of the Mac `machine_id`, a ticket's or a job VM
+  (`SymphonyElixir.Infrastructure.delete_macos_vm/5`), recorded as `delete_host/2` is, with its `opts`.
+  """
+  @spec delete_macos_vm(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def delete_macos_vm(machine_id, name, opts) when is_binary(machine_id) and is_binary(name) do
+    action = host_action("delete_macos_vm", machine_id)
+    deleted = Infrastructure.delete_macos_vm(machine_id, name, person_name(opts), [action], opts[:confirmed])
+
+    with {:ok, machine} <- deleted do
+      record_host_audit("delete_macos_vm", machine, opts)
+      {:ok, machine}
+    end
+  end
+
   @doc "A person's Start of host VM `host_id`, which they stopped, recorded as `stop_host/2` is. `opts`: `:by` and `:audit_log`."
   @spec start_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def start_host(host_id, opts) when is_binary(host_id) do
     with {:ok, host} <- Infrastructure.start_host_vm(host_id, person_name(opts), [host_action("start_host", host_id)]) do
       record_host_audit("start_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  Gives host `host_id`, a machine or a VM, the name a person chose (`SymphonyElixir.Infrastructure.rename_host/4`), recorded
+  as `stop_host/2` is. `opts`: `:by` and `:audit_log`.
+  """
+  @spec rename_host(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def rename_host(host_id, name, opts) when is_binary(host_id) and is_binary(name) do
+    with {:ok, host} <- Infrastructure.rename_host(host_id, name, person_name(opts), [host_action("rename_host", host_id)]) do
+      record_host_audit("rename_host", host, opts)
       {:ok, host}
     end
   end
@@ -351,6 +393,18 @@ defmodule SymphonyElixir.DirectorMoves do
   def change_job_vm(host_id, settings, opts \\ []) when is_binary(host_id) and is_map(settings) do
     with {:ok, host} <- Infrastructure.change_job_vm(host_id, settings) do
       record_host_audit("change_job_vm", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  Changes what a Mac's ticket VMs are made with (`SymphonyElixir.Infrastructure.change_ticket_vm/2`), recorded as
+  `change_job_vm/3` is.
+  """
+  @spec change_ticket_vm(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def change_ticket_vm(host_id, settings, opts \\ []) when is_binary(host_id) and is_map(settings) do
+    with {:ok, host} <- Infrastructure.change_ticket_vm(host_id, settings) do
+      record_host_audit("change_ticket_vm", host, opts)
       {:ok, host}
     end
   end
@@ -1016,10 +1070,26 @@ defmodule SymphonyElixir.DirectorMoves do
   defp free_move(issue, to, note, opts) do
     settings = Config.settings!()
 
-    with {:ok, to_state} <- repo_phase(issue, to, settings) do
-      if same_state?(issue.state, to_state),
-        do: {:ok, unmoved(issue)},
-        else: make_free_move(issue, to_state, note, settings, opts)
+    with {:ok, to_state} <- repo_phase(issue, to, settings),
+         {:moves?, true} <- {:moves?, not same_state?(issue.state, to_state)},
+         :ok <- waits_on_sub_tickets(issue, to_state, settings) do
+      make_free_move(issue, to_state, note, settings, opts)
+    else
+      {:moves?, false} -> {:ok, unmoved(issue)}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  # A ticket waits on its sub-tickets only when it has them all: with none, it would close with
+  # nothing built, and one whose split is half made would close without the rest (MA-21).
+  defp waits_on_sub_tickets(%Issue{} = issue, to_state, settings) do
+    waiting = SubIssueWait.state(settings)
+
+    cond do
+      is_nil(waiting) or not same_state?(to_state, waiting) -> :ok
+      issue.sub_issues in [[], nil] -> conflict("#{issue.identifier} has no sub-tickets, so it can't move to #{to_state}")
+      not Tree.split_made?(issue.id) -> conflict("#{issue.identifier}'s plan splits it into sub-tickets that don't all exist yet, so it can't move to #{to_state}")
+      true -> :ok
     end
   end
 

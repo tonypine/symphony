@@ -1,0 +1,53 @@
+{
+  "status": "live",
+  "services": {},
+  "machine": {
+    "vcpu": 12,
+    "ram_gb": 32,
+    "disk_gb": 931
+  },
+  "runs": null,
+  "agent_version": "0.3.0",
+  "agent_digest": "9c1d000000000000000000000000000000000000000000000000000000000000",
+  "agent_arch": "darwin-arm64",
+  "agent_started_at": "2026-12-07T09:00:00Z",
+  "host_vms": [],
+  "deletes_vms": true,
+  "first_vm_deleted": true,
+  "macos_vms": [
+    {
+      "name": "symphony-ticket-greet-01MA098SYBNEAD3PP5SMV4CQD6",
+      "kind": "ticket",
+      "key": "greet-01MA098SYBNEAD3PP5SMV4CQD6",
+      "state": "on",
+      "since": "2026-12-24T02:51:02Z",
+      "made_at": "2026-12-24T02:48:40Z",
+      "cpu": 6,
+      "memory_mb": 8192,
+      "disk_gb": 79
+    },
+    {
+      "name": "symphony-job-greet",
+      "kind": "job",
+      "key": "greet",
+      "state": "deleting",
+      "since": "2026-12-24T02:51:02Z",
+      "made_at": "2026-12-24T02:49:10Z",
+      "cpu": 8,
+      "memory_mb": 6144,
+      "disk_gb": 81,
+      "failed": "tart delete: the VM is locked"
+    }
+  ],
+  "macos_image": {
+    "reference": "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c46",
+    "macos_version": "26.2",
+    "xcode_version": "26.6",
+    "disk_gb": 77,
+    "copy": {
+      "state": "failed",
+      "failed": "the disk is full"
+    }
+  },
+  "github_runners": null
+}

@@ -32,7 +32,7 @@ struct ComponentStory {
 /// Every component story the gallery draws, in its order: each is the variation `<component>-<id>`.
 @MainActor
 var allComponentStories: [ComponentStory] {
-    componentStories + badgeStories + rowStories + menuStories + fieldStories + tableStories + foldStories + markStories
+    componentStories + badgeStories + rowStories + menuStories + fieldStories + tableStories + foldStories + markStories + hostLabelStories
         + factoryStories + windowStories + sidebarStatusStories + controlBarStories + settingsStories + homeQueueStories
         + runConversationStories
 }

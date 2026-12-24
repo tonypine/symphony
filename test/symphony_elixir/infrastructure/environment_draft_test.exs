@@ -177,11 +177,15 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     row!(Host, world.host.id, %{machine_id: machine.id})
     mac = DeployWorld.host!("mac")
     row!(Host, mac.id, %{last_report: %{"ram_gb" => 16, "capacity" => %{"host_kind" => "macos"}}})
+    going = DeployWorld.host!("going")
+    row!(Host, going.id, %{machine_id: machine.id, recovery: %{"step" => "delete"}})
 
     assert %{hosts: [pc, short], fits: true, memory_mb: 2432} = check!(new(world))
-    assert %{name: "pc", machine: "studio-pc", system: "windows", spec: "Linux VM, 8 cores", adds_mb: 2432, missing_mb: 0, selectable: true} = pc
+    assert %{name: "pc", machine: "studio-pc", system: "linux", machine_system: "windows"} = pc
+    assert %{spec: "Linux VM, 8 cores", adds_mb: 2432, missing_mb: 0, selectable: true} = pc
     assert pc.environments == [%{label: "shop, production", memory_mb: 2432}]
-    assert %{name: "small", machine: nil, system: nil, spec: "Linux server, 2 cores", total_mb: 1792, missing_mb: 640, selectable: false} = short
+    assert %{name: "small", machine: nil, system: nil, machine_system: nil} = short
+    assert %{spec: "Linux server, 2 cores", total_mb: 1792, missing_mb: 640, selectable: false} = short
 
     on_small = new(world, %{host_id: small.id})
     assert %{fits: false, can_save: false} = check!(on_small)
@@ -193,7 +197,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     {:ok, %{environment: %{id: id}}} = EnvironmentDraft.save(on_small, "tony")
     row!(Host, small.id, %{last_report: %{"ram_gb" => 2, "vm_platform" => "orbstack"}})
     assert %{fits: true, hosts: hosts} = check!(Map.put(on_small, :environment_id, id))
-    assert %{system: "macos", spec: "Linux server", missing_mb: 640} = Enum.find(hosts, &(&1.name == "small"))
+    assert %{spec: "Linux server", missing_mb: 640} = Enum.find(hosts, &(&1.name == "small"))
     assert %{fits: false} = check!(Map.merge(on_small, %{environment_id: id, services: %{"site" => %{"memory_mb" => 1024}}}))
   end
 

@@ -12,6 +12,8 @@ public enum MenuControlContent: Equatable {
     case popUp(label: String?, value: String, marked: Bool = false)
     /// A pop-up whose value has a code before it, in the mono face, and a quiet word at its end.
     case codedPopUp(code: String, value: String, detail: String)
+    /// A pop-up whose value is a host.
+    case hostPopUp(HostLabel)
 }
 
 /// One state of a pop-up or a menu button: the secondary button's face with the label (and a pop-up's value in the
@@ -73,6 +75,16 @@ public struct MenuControlFace: View {
                 Text(title).capCentered(size)
             case .codedPopUp:
                 EmptyView()
+            case let .hostPopUp(host):
+                HStack(alignment: .capCenter, spacing: DesignTokens.HostLabel.gap) {
+                    if let system = host.system { HostSystemIcon(system, textSize: size.fontSize) }
+                    Text(host.name).capCentered(size)
+                    if let machine = host.machine {
+                        Text(machine)
+                            .foregroundStyle((state.disabled ? DesignTokens.TextColor.tertiary : DesignTokens.TextColor.secondary).color)
+                            .capCentered(size)
+                    }
+                }
             case let .popUp(label, value, marked):
                 if let label, !label.isEmpty, !joined {
                     Text(label)
@@ -451,6 +463,14 @@ public struct PopUpChoice<Value: Hashable> {
     public var title: String
     public var disabledReason: String?
     public var separatorBefore: Bool
+    /// The host the choice is, drawn as one; nil for any other choice.
+    public private(set) var host: HostLabel?
+
+    /// A choice that is a host.
+    public init(_ value: Value, host: HostLabel) {
+        self.init(value, host.text)
+        self.host = host
+    }
 
     public init(_ value: Value, _ title: String, disabledReason: String? = nil, separatorBefore: Bool = false) {
         self.value = value
@@ -508,19 +528,25 @@ public struct PopUp<Value: Hashable>: View {
             if chosen { current = items.count }
             let value = choice.value
             let binding = $selection
-            items.append(MenuItem(choice.title, checked: chosen, disabledReason: choice.disabledReason) { binding.wrappedValue = value })
+            var item = MenuItem(choice.title, checked: chosen, disabledReason: choice.disabledReason) { binding.wrappedValue = value }
+            item.host = choice.host
+            items.append(item)
         }
         return (items, current)
     }
 
     private var shown: String { value ?? choices.first { $0.value == selection }?.title ?? "" }
     private var spoken: String { accessibilityText ?? label ?? "" }
+    private var content: MenuControlContent {
+        if value == nil, let host = choices.first(where: { $0.value == selection })?.host { return .hostPopUp(host) }
+        return .popUp(label: label, value: shown)
+    }
 
     public var body: some View { componentBody.componentGroup(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(
-            content: .popUp(label: label, value: shown), size: size, quiet: false, inheritedValue: inherited, alignment: .leading,
+            content: content, size: size, quiet: false, inheritedValue: inherited, alignment: .leading,
             label: spoken.isEmpty ? shown : spoken, drawnOpen: drawnOpen && disabledReason == nil, role: .popUpButton,
             spokenValue: shown, reason: disabledReason, items: menu
         )

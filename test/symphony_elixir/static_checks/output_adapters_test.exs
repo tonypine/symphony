@@ -2,7 +2,7 @@ defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.StaticChecks
-  alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, EslintJson, MixCompile, MixFormat}
+  alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, Dialyzer, EslintJson, MixCompile, MixFormat}
   alias SymphonyElixir.StaticChecks.{OutputAdapter, PlainLines, Prettier, Tsc}
 
   @biome ~s"""
@@ -145,6 +145,27 @@ defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
              %{file: "src/sum.ts", line: 3, message: "TS2322: Type 'string' is not assignable to type 'number'."},
              %{file: "src/App.tsx", line: 10, message: "TS2304: Cannot find name 'x'."}
            ]
+  end
+
+  test "Dialyzer's short lines are the findings, not what Erlang prints while the types of its own applications are built" do
+    building = "Creating PLT\nxmerl_ucs.erl:58: Warning: missing specification for function is_iso10646/1\n"
+
+    short = """
+    Total errors: 2, Skipped: 0, Unnecessary Skips: 0
+    lib/app.ex:12:7:no_return Function run/1 has no local return.
+    lib/app/store.ex:40:unmatched_return The expression produces multiple types, but none are matched.
+    done (warnings were emitted)
+    """
+
+    assert StaticChecks.adapter("dialyzer") == Dialyzer
+    assert OutputAdapter.report_arguments(Dialyzer) == []
+
+    assert Dialyzer.read(building <> short, 2) == [
+             %{file: "lib/app.ex", line: 12, message: "no_return Function run/1 has no local return."},
+             %{file: "lib/app/store.ex", line: 40, message: "unmatched_return The expression produces multiple types, but none are matched."}
+           ]
+
+    assert Dialyzer.read(building, 1) == []
   end
 
   test "the JSON a tool printed is the first that decodes from a line that opens one" do

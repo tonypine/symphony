@@ -56,6 +56,8 @@ final class DataTableTests: XCTestCase {
         let badges = DataTableColumn<Item>("Id", id: "id", sortable: false, fitExtra: 30, text: \.id) { Text($0.id) }
         let widest = items.map { DataTableCache<Item>.width($0.id, font: DesignTokens.TypeStyle.body.nsFont) }.max() ?? 0
         XCTAssertEqual(DataTableCache<Item>.measure(badges, rows: items), (widest + 30 + padding).rounded(.up), accuracy: 1)
+        let limited = DataTableColumn<Item>("Id", id: "id", sortable: false, fitExtra: 30, fitLimit: 1, text: \.id) { Text($0.id) }
+        XCTAssertLessThan(DataTableCache<Item>.measure(limited, rows: items), DataTableCache<Item>.measure(badges, rows: items), "words past the limit are cut")
     }
 
     func testTheRowsAreMeasuredAgainOnlyWhenTheyOrTheSortChange() {

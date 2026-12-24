@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   Every process Symphony runs on a VM has one record (`t:record/0`): a ticket's or a pull request's run (its spec,
   `SymphonyElixir.RunStore.list_run_specs/0`, and its steps on the ticket's ledger) and a GitHub job (its row and the
   runner that took it, `SymphonyElixir.Infrastructure.GitHubJob`, `SymphonyElixir.Infrastructure.Runner`). A record
-  names its owner, its VM (a Mac's job VM for a GitHub job on a Mac, `job_vm`, which has no agent of Symphony's in it), the step it is on and how long it has been on it, its total, and each step with its time and
+  names its owner, its VM (a Mac's job VM for a GitHub job on a Mac, `job_vm`, which has no agent of Symphony's in it) and that VM's system, the step it is on and how long it has been on it, its total, and each step with its time and
   its usual time: the median of the last #{20} of the same step for the same repository and system, read from its
   #{50} most recently updated tickets, so a page read costs the same however long the repository's past (a GitHub job is
   one step: its job). A step is slow at 1.5 times its usual time.
@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   ahead of each in the dispatch order, and the GitHub jobs queued for a runner, with why (`SymphonyElixir.GitHubRunners.waits/1`).
   """
 
-  alias SymphonyElixir.{Artifacts, GitHubRunners, Orchestrator, RunStore, TicketEvents}
+  alias SymphonyElixir.{Artifacts, GitHubRunners, Infrastructure, Orchestrator, RunStore, TicketEvents}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.GitHubRunners.Jobs
   alias SymphonyElixir.Infrastructure.{GitHubJob, Host, Runner, Store}
@@ -46,6 +46,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
           repository: String.t() | nil,
           host_id: String.t(),
           vm: String.t() | nil,
+          system: String.t() | nil,
           job_vm: boolean(),
           step: String.t(),
           step_seconds: non_neg_integer(),
@@ -103,7 +104,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
       host = hosts[spec.host_id]
       events = run_events(spec.ticket.issue_id, spec.run_id)
       steps = steps(spec, events, Map.get(usual, {spec.ticket.repo_key, host_kind(host)}, %{}), now)
-      now_step = Enum.find(steps, &(&1.state == "now")) || List.last(steps)
+      now_step = current_step(steps)
 
       %{
         id: spec.run_id,
@@ -114,6 +115,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
         repository: spec.ticket.repo_key,
         host_id: spec.host_id,
         vm: host && host.name,
+        system: host && Infrastructure.run_system(host, Map.values(hosts)),
         job_vm: false,
         step: now_step.title,
         step_seconds: now_step.seconds || 0,
@@ -127,6 +129,9 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
     end
   end
 
+  # The step under way, else the next to come, else the last one done.
+  defp current_step(steps), do: Enum.find(steps, &(&1.state == "now")) || Enum.find(steps, &(&1.state == "next")) || List.last(steps)
+
   defp run_events(issue_id, run_id), do: List.wrap(TicketEvents.query(issue_id, types: @step_types, run_id: run_id, limit: :all))
 
   defp dispatched_at(events), do: Enum.find_value(events, &(&1.type == "run.dispatched" && &1.at))
@@ -138,24 +143,61 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
     end
   end
 
-  # The run's set-up (from its dispatch to its first step), then each step of its list, done, under way or to come.
+  # The run's set-up (from its dispatch to its first step), then each step of its list, done, under way or to come. The
+  # step the run's newest event names is where it is: the ones before it are done, and the ones after it are to come,
+  # also when they ran before a check sent the run back.
   defp steps(spec, events, usual, now) do
-    started = for %{type: "step.started", payload: %{step_id: id}, at: at} <- events, into: %{}, do: {id, at}
-    completed = for %{type: "step.completed", payload: %{step_id: id}, at: at} <- events, into: %{}, do: {id, at}
-    listed = for step <- List.wrap(spec[:steps]), id = step[:id] || step["id"], do: {id, step[:title] || step["title"] || id}
-    first = listed |> Enum.map(&started[elem(&1, 0)]) |> Enum.reject(&is_nil/1) |> Enum.min(DateTime, fn -> nil end)
+    listed = listed_steps(spec)
+    spans = spans(events)
+    newest = Enum.find_value(Enum.reverse(events), &(&1.type != "run.dispatched" && &1.payload.step_id))
+    reached = Enum.find_index(listed, fn {id, _title} -> id == newest end) || -1
     dispatched = dispatched_at(events)
 
-    setup = step(@setup, dispatched, first, usual[@setup], now)
-    [setup | for({id, title} <- listed, do: step(title, started[id], completed[id], usual[id], now))]
+    steps =
+      for {{id, title}, index} <- Enum.with_index(listed) do
+        span = if index <= reached, do: Map.get(spans, id, {nil, nil})
+        step(title, span, usual[id], now)
+      end
+
+    [step(@setup, dispatched && {dispatched, first_start(events)}, usual[@setup], now) | steps]
   end
 
-  defp step(title, nil, _ended, usual, _now), do: %{title: title, seconds: nil, usual_seconds: usual, state: "next", slow: false}
+  defp listed_steps(spec) do
+    for step <- List.wrap(spec[:steps]), id = step[:id] || step["id"], do: {id, step[:title] || step["title"] || id}
+  end
 
-  defp step(title, started, ended, usual, now) do
+  # When each step last started and ended, by its id: no end while it is under way. A step that ended without a start of
+  # its own (skipped, or with nothing to run) keeps the time it took when it last ran, and has none (`{nil, nil}`) when
+  # it never did.
+  defp spans(events) do
+    Enum.reduce(events, %{}, fn
+      %{type: "step.started", payload: %{step_id: id}, at: at}, spans ->
+        Map.put(spans, id, {at, nil})
+
+      %{type: "step.completed", payload: %{step_id: id}, at: at}, spans ->
+        Map.update(spans, id, {nil, nil}, &ended(&1, at))
+
+      _dispatched, spans ->
+        spans
+    end)
+  end
+
+  defp ended({%DateTime{} = started, nil}, at), do: {started, at}
+  defp ended(span, _at), do: span
+
+  defp first_start(events), do: Enum.find_value(events, &(&1.type == "step.started" && &1.at))
+
+  defp step(title, nil, usual, _now), do: untimed_step(title, usual, "next")
+  defp step(title, {nil, nil}, usual, _now), do: untimed_step(title, usual, "done")
+
+  defp step(title, {started, ended}, usual, now) do
     seconds = since(started, ended || now)
     state = if ended, do: "done", else: "now"
     %{title: title, seconds: seconds, usual_seconds: usual, state: state, slow: slow?(seconds, usual)}
+  end
+
+  defp untimed_step(title, usual, state) do
+    %{title: title, seconds: nil, usual_seconds: usual, state: state, slow: false}
   end
 
   defp slow?(_seconds, nil), do: false
@@ -183,17 +225,23 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
     end
   end
 
-  # Each step a run ended, and its set-up once its first step started: `{id, ended at, seconds}`.
+  # Each time a run ended a step it had started, and its set-up once its first step started: `{id, ended at, seconds}`.
   defp run_durations(events) do
-    started = for %{type: "step.started", payload: %{step_id: id}, at: at} <- events, into: %{}, do: {id, at}
+    {steps, _under_way} =
+      Enum.flat_map_reduce(events, %{}, fn
+        %{type: "step.started", payload: %{step_id: id}, at: at}, under_way ->
+          {[], Map.put(under_way, id, at)}
 
-    steps =
-      for %{type: "step.completed", payload: %{step_id: id}, at: at} <- events, from = started[id], do: {id, at, since(from, at)}
+        %{type: "step.completed", payload: %{step_id: id}, at: at}, under_way ->
+          {started, under_way} = Map.pop(under_way, id)
+          {if(started, do: [{id, at, since(started, at)}], else: []), under_way}
 
-    first = started |> Map.values() |> Enum.min(DateTime, fn -> nil end)
+        _dispatched, under_way ->
+          {[], under_way}
+      end)
 
-    case {dispatched_at(events), first} do
-      {%DateTime{} = dispatched, %DateTime{}} -> [{@setup, first, since(dispatched, first)} | steps]
+    case {dispatched_at(events), first_start(events)} do
+      {%DateTime{} = dispatched, %DateTime{} = first} -> [{@setup, first, since(dispatched, first)} | steps]
       _not_both -> steps
     end
   end
@@ -252,6 +300,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
         repository: job.repository_id,
         host_id: host_id,
         vm: job_vm(hosts[host_id], runner) || (hosts[host_id] && hosts[host_id].name),
+        system: hosts[host_id] && Infrastructure.run_system(hosts[host_id], Map.values(hosts)),
         job_vm: job_vm(hosts[host_id], runner) != nil,
         step: job.name,
         step_seconds: seconds,

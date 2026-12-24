@@ -27,6 +27,9 @@ public struct DataTableColumn<Item: Identifiable> {
     public let firstAscending: Bool
     /// Room a fitted column's custom cell takes beyond its words (a badge's padding and glyph).
     public let fitExtra: Double
+    /// The most a fitted column's words are given: longer ones are cut in their cell, which leaves the other columns
+    /// their room. Nil, the column is as wide as its widest words.
+    public let fitLimit: Double?
     /// The text style its words are drawn in, which a fitted column is measured in: body unless a custom cell draws
     /// them otherwise (a ticket's id in the row title's weight, an id in mono).
     public let measuredAs: DesignTokens.TypeStyle
@@ -52,6 +55,7 @@ public struct DataTableColumn<Item: Identifiable> {
         descendingWords = descending
         self.firstAscending = firstAscending ?? (alignment == .text)
         fitExtra = 0
+        fitLimit = nil
         measuredAs = .body
         tabular = alignment == .number
         self.text = text
@@ -64,7 +68,7 @@ public struct DataTableColumn<Item: Identifiable> {
     public init<Cell: View>(
         _ title: String, id: String? = nil, alignment: DesignTokens.Table.Alignment = .text,
         width: DesignTokens.Table.Width = .fit, sortable: Bool = true, ascending: String = "ascending",
-        descending: String = "descending", firstAscending: Bool? = nil, fitExtra: Double = 0,
+        descending: String = "descending", firstAscending: Bool? = nil, fitExtra: Double = 0, fitLimit: Double? = nil,
         measuredAs: DesignTokens.TypeStyle = .body, tabular: Bool = false,
         sortKey: ((Item) -> String)? = nil, text: @escaping (Item) -> String, @ViewBuilder cell: @escaping (Item) -> Cell
     ) {
@@ -77,6 +81,7 @@ public struct DataTableColumn<Item: Identifiable> {
         descendingWords = descending
         self.firstAscending = firstAscending ?? (alignment == .text)
         self.fitExtra = fitExtra
+        self.fitLimit = fitLimit
         self.measuredAs = measuredAs
         self.tabular = tabular || alignment == .number
         self.text = text
@@ -406,7 +411,8 @@ final class DataTableCache<Item: Identifiable> {
         let title = width(column.title, font: label.nsFont, tracking: label.tracking * label.scaledSize(by: DesignTokens.TypeStyle.textScale))
             + (column.sortable ? DesignTokens.Table.sortGap + DesignTokens.Table.sortGlyph + DesignTokens.Table.headerButtonOutset : 0)
         let font = font(column.measuredAs, tabular: column.tabular)
-        let widest = rows.reduce(0.0) { max($0, width(column.text($1), font: font)) } + column.fitExtra
+        let words = rows.reduce(0.0) { max($0, width(column.text($1), font: font)) }
+        let widest = min(words, column.fitLimit ?? words) + column.fitExtra
         return (max(title, widest) + 2 * DesignTokens.Table.cellPadding).rounded(.up)
     }
 

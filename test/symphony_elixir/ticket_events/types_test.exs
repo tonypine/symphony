@@ -28,7 +28,8 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.environment_adopted infrastructure.environment_removing infrastructure.environment_removed infrastructure.published_images_read
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_vm_kept infrastructure.sandbox_not_removed infrastructure.host_vm_erase_allowed infrastructure.host_vm_attached infrastructure.github_job_not_rerun infrastructure.github_runners_failing infrastructure.github_job_changed infrastructure.github_runner_changed infrastructure.host_recovered infrastructure.host_vm_replace infrastructure.host_vm_replace_stopped infrastructure.host_vm_replaced infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued
-    infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed infrastructure.host_limits_changed infrastructure.job_vm_changed
+    infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed infrastructure.host_limits_changed infrastructure.host_renamed infrastructure.job_vm_changed
+    infrastructure.ticket_vm_changed infrastructure.macos_vms_changed infrastructure.host_vm_deleted
     infrastructure.operator_session_started infrastructure.operator_session_ended
     infrastructure.host_silent infrastructure.host_heard_again infrastructure.host_vm_state_changed infrastructure.host_desktop_changed
   )
@@ -264,8 +265,8 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:error, {:invalid_payload, [:slots]}} = Types.validate("infrastructure.job_vm_changed", Map.delete(payload, :slots), :machine, nil)
     end
 
-    test "a person's change of a Mac's job VM, and of a host's limits, are person actions" do
-      for action <- ~w(change_host_limits change_job_vm) do
+    test "a person's change of a Mac's VMs, and of a host's limits or name, are person actions" do
+      for action <- ~w(change_host_limits change_job_vm change_ticket_vm delete_host delete_macos_vm rename_host) do
         payload = %{action: action, host_id: "hst_1"}
         assert Types.validate("person.action", payload, :person, nil) == {:ok, payload}, action
       end

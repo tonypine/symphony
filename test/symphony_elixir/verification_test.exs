@@ -352,6 +352,32 @@ defmodule SymphonyElixir.VerificationTest do
              )
   end
 
+  test "a launcher that is slow to start on a busy machine is waited for" do
+    port = FreePort.pick()
+
+    config = %DevServerConfig{
+      start_cmd: "sleep 1",
+      health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/healthz",
+      health_timeout_ms: 5_000,
+      stop_signal: "TERM",
+      stop_timeout_ms: 100
+    }
+
+    # It answers after more than a second, then ends: the start goes on to the dev server's own end.
+    slow = "sleep 1.2; echo __SYMPHONY_DEV_SERVER_PGID__=$$:1; exit 3"
+
+    assert {:error, {:verification_failed, {:dev_server_exit, 3}}} =
+             DevServer.start(
+               run_id: "slow-launcher-run",
+               port: port,
+               workspace: System.tmp_dir!(),
+               config: config,
+               env: Verification.env(%{port: port}),
+               owner: self(),
+               launcher: fn -> {:ok, System.find_executable("sh"), ["-c", slow], [], true} end
+             )
+  end
+
   test "dev server reports verification_failed when Python is unavailable" do
     port = FreePort.pick()
 

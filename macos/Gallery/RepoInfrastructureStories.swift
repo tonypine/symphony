@@ -130,9 +130,31 @@ private func infrastructureMoveSheet(_ phase: (InfrastructureMovePlan) -> Infras
         from: "apps", to: "sites-2", steps: moveSteps(current: 0).map(\.title), savingOffSeconds: 96,
         data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"
     )
-    let targets = [InfrastructureMoveSheet.Target(id: "hst_sites_2", name: "sites-2")]
+    let targets = [InfrastructureMoveSheet.Target(id: "hst_sites_2", label: HostLabel("sites-2", system: .linux))]
     return infrastructureMove(moves: false)
         .moving(InfrastructureMoveSheet(environmentID: "env_01M8X6R", name: "production", targets: targets, targetID: "hst_sites_2", phase: phase(plan)))
+}
+
+/// Production on a host whose name another host has too, and its move's sheet, whose targets share one.
+@MainActor
+private func infrastructureSharedNames(moving: Bool) -> RepoInfrastructureContent {
+    var content = infrastructureMove(moves: false)
+    guard let section = content.section, let environment = section.environments(of: "shop").first else { return content }
+    var hosts = section.hosts
+    for place in hosts.hosts.indices where [environment.hostID, "hst_sites_2"].contains(hosts.hosts[place].id) {
+        hosts.hosts[place].name = "symphony-host"
+        hosts.hosts[place].machineID = hosts.hosts[place].id == "hst_sites_2" ? "hst_mac" : "hst_pc"
+    }
+    hosts.hosts += [
+        InfrastructureHost(id: "hst_pc", name: "tony-pc", accountID: "pac_owned", kind: "machine", system: .windows),
+        InfrastructureHost(id: "hst_mac", name: "studio-mac", accountID: "pac_owned", kind: "machine", system: .macos),
+    ]
+    content.section = RepoInfrastructure(environments: section.environments, hosts: hosts, now: infrastructureNow, calendar: infrastructureCalendar)
+    let targets = [
+        InfrastructureMoveSheet.Target(id: "hst_a", label: HostLabel("sites", system: .linux, machine: "tony-pc")),
+        InfrastructureMoveSheet.Target(id: "hst_b", label: HostLabel("sites", system: .linux, machine: "studio-mac")),
+    ]
+    return moving ? content.moving(InfrastructureMoveSheet(environmentID: environment.id, name: environment.name, targets: targets, targetID: "hst_a")) : content
 }
 
 struct RepoInfrastructureStory {
@@ -258,6 +280,8 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("move-starting", infrastructureMoveSheet { .starting($0) }),
         .init("move-unanswered", infrastructureMoveSheet { _ in .unanswered }),
         .init("move-refused", infrastructureMoveSheet { _ in .refused(["sites-2 is offline: turn it on, or check its connection."]) }),
+        .init("shared-names", infrastructureSharedNames(moving: false)),
+        .init("move-shared-names", infrastructureSharedNames(moving: true)),
         .init("moving", moving),
         .init("move-not-stopped", moving.moving(nil, stopRefusal: "The site is on its new host already, and may have saved there. Move it back instead.")),
         .init("not-moved", infrastructureMove { environment, move in

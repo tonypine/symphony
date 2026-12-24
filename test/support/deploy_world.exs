@@ -373,6 +373,9 @@ defmodule SymphonyElixir.DeployWorld do
     {{200, %{"id" => id}}, %{state | tunnels: Map.put(state.tunnels, id, name), next: state.next + 1}}
   end
 
+  defp cloudflare(state, "DELETE", ["accounts", "a1", "cfd_tunnel", _id, "connections"], _query, _body), do: {{200, %{}}, state}
+  defp cloudflare(state, "DELETE", ["accounts", "a1", "cfd_tunnel", id], _query, _body), do: {{200, %{}}, %{state | tunnels: Map.delete(state.tunnels, id)}}
+
   defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "token"], _query, _body), do: {{200, "token-of-" <> id}, state}
 
   defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, _body),

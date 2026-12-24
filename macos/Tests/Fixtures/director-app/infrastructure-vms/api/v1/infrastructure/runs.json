@@ -9,6 +9,7 @@
       "repository": "example/symphony",
       "host_id": "hst_01M8X7C",
       "vm": "symphony-host",
+      "system": "linux",
       "job_vm": false,
       "step": "Walk the story",
       "step_seconds": 252,
@@ -33,6 +34,7 @@
       "repository": "example/symphony",
       "host_id": "hst_01M8X7C",
       "vm": "symphony-host",
+      "system": "linux",
       "job_vm": false,
       "step": "Changed tests",
       "step_seconds": 70,
@@ -57,6 +59,7 @@
       "repository": "example/symphony",
       "host_id": "hst_01M8X7E",
       "vm": "android",
+      "system": "linux",
       "job_vm": false,
       "step": "elixir checks",
       "step_seconds": 312,
@@ -67,6 +70,74 @@
       "url": "https://github.com/example/symphony/actions/runs/1/job/9001",
       "steps": [
         {"title": "elixir checks", "seconds": 312, "usual_seconds": 420, "state": "now", "slow": false}
+      ]
+    },
+    {
+      "id": "job-9003",
+      "by": "github",
+      "name": "macos checks (app)",
+      "what": "Job",
+      "title": "feat: run records",
+      "repository": "example/symphony",
+      "host_id": "hst_01M8X8A",
+      "vm": "symphony-job-symphony",
+      "system": "macos",
+      "job_vm": true,
+      "step": "macos checks (app)",
+      "step_seconds": 205,
+      "usual_seconds": 540,
+      "slow": false,
+      "total_seconds": 205,
+      "issue_id": null,
+      "url": "https://github.com/example/symphony/actions/runs/1/job/9003",
+      "steps": [
+        {"title": "macos checks (app)", "seconds": 205, "usual_seconds": 540, "state": "now", "slow": false}
+      ]
+    },
+    {
+      "id": "job-9004",
+      "by": "github",
+      "name": "macos checks (package)",
+      "what": "Job",
+      "title": "feat: run records",
+      "repository": "example/symphony",
+      "host_id": "hst_01M8X8A",
+      "vm": "symphony-job-symphony",
+      "system": "macos",
+      "job_vm": true,
+      "step": "macos checks (package)",
+      "step_seconds": 131,
+      "usual_seconds": 240,
+      "slow": false,
+      "total_seconds": 131,
+      "issue_id": null,
+      "url": "https://github.com/example/symphony/actions/runs/1/job/9004",
+      "steps": [
+        {"title": "macos checks (package)", "seconds": 131, "usual_seconds": 240, "state": "now", "slow": false}
+      ]
+    },
+    {
+      "id": "SY-64-coding-1",
+      "by": "symphony",
+      "name": "SY-64",
+      "what": "Coding",
+      "title": "The menu bar shows what waits on you",
+      "repository": "example/symphony",
+      "host_id": "hst_01M8X8A",
+      "vm": "studio-mac",
+      "system": "macos",
+      "job_vm": false,
+      "step": "Agent turn",
+      "step_seconds": 190,
+      "usual_seconds": 1500,
+      "slow": false,
+      "total_seconds": 248,
+      "issue_id": "issue-64",
+      "url": null,
+      "steps": [
+        {"title": "Set up", "seconds": 58, "usual_seconds": 60, "state": "done", "slow": false},
+        {"title": "Agent turn", "seconds": 190, "usual_seconds": 1500, "state": "now", "slow": false},
+        {"title": "Push", "seconds": null, "usual_seconds": 20, "state": "next", "slow": false}
       ]
     }
   ],

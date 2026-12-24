@@ -167,12 +167,6 @@ public struct EnvironmentDraft: Equatable {
 
 /// What a draft comes to on one host: what is there, what it adds and what it leaves.
 public struct EnvironmentHostRoom: Equatable, Identifiable {
-    public enum System: String, Equatable {
-        case windows, macos
-
-        public var word: String { self == .windows ? "Windows" : "macOS" }
-    }
-
     public struct Neighbour: Equatable {
         public var label: String
         public var memoryMB: Int
@@ -185,9 +179,10 @@ public struct EnvironmentHostRoom: Equatable, Identifiable {
 
     public var id: String
     public var name: String
-    /// The computer it is on.
+    /// The machine it is on, and each one's system.
     public var machine: String?
-    public var system: System?
+    public var system: HostSystem?
+    public var machineSystem: HostSystem?
     public var spec: String?
     public var totalMB: Int
     public var environments: [Neighbour]
@@ -202,13 +197,14 @@ public struct EnvironmentHostRoom: Equatable, Identifiable {
     public var selectable: Bool
 
     public init(
-        id: String, name: String, machine: String? = nil, system: System? = nil, spec: String? = nil, totalMB: Int, environments: [Neighbour] = [],
+        id: String, name: String, machine: String? = nil, system: HostSystem? = nil, machineSystem: HostSystem? = nil, spec: String? = nil, totalMB: Int, environments: [Neighbour] = [],
         addsMB: Int, tickets: Int = 0, ticketsNow: Int = 0, ticketMemoryMB: Int = 0, leftMB: Int, missingMB: Int = 0, selectable: Bool = true
     ) {
         self.id = id
         self.name = name
         self.machine = machine
         self.system = system
+        self.machineSystem = machineSystem
         self.spec = spec
         self.totalMB = totalMB
         self.environments = environments
@@ -303,6 +299,7 @@ public struct EnvironmentCheck: Equatable {
                 let name: String
                 let machine: String?
                 let system: String?
+                let machineSystem: String?
                 let spec: String?
                 let totalMb: Int
                 let environments: [Neighbour]?
@@ -334,7 +331,8 @@ public struct EnvironmentCheck: Equatable {
             running: check.running.map(Set.init), memoryMB: check.memoryMb,
             hosts: check.hosts.map { host in
                 EnvironmentHostRoom(
-                    id: host.id, name: host.name, machine: host.machine, system: host.system.flatMap(EnvironmentHostRoom.System.init), spec: host.spec,
+                    id: host.id, name: host.name, machine: host.machine, system: host.system.flatMap(HostSystem.init),
+                    machineSystem: host.machineSystem.flatMap(HostSystem.init), spec: host.spec,
                     totalMB: host.totalMb, environments: (host.environments ?? []).map { .init(label: $0.label, memoryMB: $0.memoryMb) },
                     addsMB: host.addsMb, tickets: host.tickets ?? 0, ticketsNow: host.ticketsNow ?? 0, ticketMemoryMB: host.ticketMemoryMb ?? 0,
                     leftMB: host.leftMb ?? 0, missingMB: host.missingMb ?? 0, selectable: host.selectable ?? true
@@ -505,6 +503,15 @@ public struct EnvironmentForm: Equatable {
 
     /// The host chosen, as the last answer has it.
     public var host: EnvironmentHostRoom? { check?.hosts.first { $0.id == hostID } }
+
+    /// How the host it goes on is named: with its machine when another host has the same name.
+    public var hostLabel: HostLabel? {
+        host.map { host in
+            let name = host.name.lowercased()
+            let shared = check?.hosts.contains { $0.id != host.id && $0.name.lowercased() == name } == true
+            return HostLabel(host.name, system: host.system, machine: shared ? host.machine : nil)
+        }
+    }
 
     /// What the summary says of the draft: each question with whether it is settled.
     public struct Verdict: Equatable {

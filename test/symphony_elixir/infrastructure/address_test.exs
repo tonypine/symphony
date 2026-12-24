@@ -600,6 +600,13 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert Enum.sort(Enum.map(waiting, & &1["name"])) == ["tp-linux-1", "tp-never", "tp-windows"]
       assert skipped == [%{"id" => quiet.id, "name" => "tp-quiet", "why" => "gone"}]
 
+      # A host a person renamed since is named as it is now, though what the switch kept has the name it had.
+      {:ok, _host} = Infrastructure.rename_host(quiet.id, "Old laptop", "tony")
+      {:ok, _host} = Infrastructure.rename_host(windows.id, "Studio PC", "tony")
+      %{active: %{consumers: %{"hosts" => shown}}} = Address.view(name: ctx.server, tailscale: FakeTailscale.runner(ctx.tailscale))
+      assert %{"waiting" => waiting_now, "skipped" => [%{"name" => "Old laptop"}]} = shown
+      assert Enum.sort(Enum.map(waiting_now, & &1["name"])) == ["Studio PC", "tp-linux-1", "tp-never"]
+
       for host <- [linux, windows, ctx.hosts.never] do
         assert_receive {:command, host_id, %{type: "agent.address", host_id: host_id, url: "https://symphony.tp.dev.br/agent"}} when host_id == host.id
       end
@@ -629,6 +636,23 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
       assert %{"result" => "moved", "skipped" => [%{"name" => "tp-quiet"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
       refute FakeTailscale.funnel?(ctx.tailscale)
+    end
+
+    test "a host a person deleted is waited for no longer", ctx do
+      :ok = switch(tailscale(ctx), ctx.deps)
+      %{linux: linux, windows: windows} = ctx.hosts
+      for host <- [linux, windows], do: :ok = Address.host_reached(host.id, @dns, ctx.server)
+      assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
+      assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
+
+      # One it did not wait for changes nothing.
+      :ok = Address.host_removed(ctx.hosts.lan.id, ctx.server)
+      :ok = Address.host_removed(windows.id, ctx.server)
+      assert wait_until(fn -> match?(%{"waiting" => [%{"name" => "tp-linux-1"}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      refute is_map_key(:sys.get_state(ctx.server).reached, windows.id)
+      :ok = Address.host_removed(linux.id, ctx.server)
+      assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
     end
 
     test "a host not heard from since Symphony restarted is moved by the address it last reached, or none kept", ctx do
