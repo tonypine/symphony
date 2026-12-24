@@ -1701,6 +1701,105 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"requests" => [%{"method" => "GET"}], "root" => 1}, true, _state} = call!(state, "ui_requests", %{"method" => "get", "path" => "/api/items"})
   end
 
+  describe "a catalog entry named as the code names it" do
+    # A Storybook whose ids are lower case, and which draws and opens nothing by another name.
+    setup context do
+      listed = %{"component" => "pageband", "states" => ["default", "with-lead"]}
+
+      answer = fn
+        "catalog_list", _params, state ->
+          {{:result, %{"entries" => [listed]}}, state}
+
+        "open", %{"component" => component, "state" => entry} = params, state ->
+          if component == "pageband" and entry in listed["states"],
+            do: FixtureApp.handle("open", params, state),
+            else: {{:error, :not_found, "the catalog has no #{component} in #{entry}"}, state}
+
+        "catalog_draw", %{"entries" => entries}, state ->
+          drawn =
+            for %{"component" => component, "state" => entry} <- entries do
+              if component == "pageband" and entry in listed["states"],
+                do: %{"pictures" => ["#{component}-#{entry}.png"]},
+                else: %{"error" => %{"code" => "not_found", "detail" => "the catalog has no #{component} in #{entry}"}}
+            end
+
+          {{:result, %{"drawn" => drawn}}, state}
+
+        method, params, state ->
+          FixtureApp.handle(method, params, state)
+      end
+
+      fake = FakeAdapter.start(answer, FixtureApp.initial_state(evidence_directory: context.evidence))
+      catalog = %Catalog{kind: :storybook, url_template: "/iframe.html?id={component}--{state}&globals=theme:{appearance}"}
+      {_started, true, state} = context |> new_state([web("Web", catalog: catalog)], %{"Web" => fake}) |> call!("ui_start_app")
+      %{fake: fake, state: state}
+    end
+
+    test "is opened by the catalog's own name, which the answer says, and again by it in the other appearance", %{fake: fake, state: state} do
+      {opened, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "PageBand", "state" => "Default"}))
+      assert %{"component" => "pageband", "state" => "default"} = opened
+
+      {%{"opened_again" => "pageband/default" <> _why}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
+
+      {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "PageBand", "state" => "Gone"}))
+      assert detail == "the catalog has no pageband in Gone"
+      {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Card", "state" => "Default"}))
+      assert detail == "the catalog has no Card in Default"
+
+      {named, true, _state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "pageband", "state" => "with-lead"}))
+      refute Map.has_key?(named, "component")
+      assert Enum.count(methods(fake), &(&1 == "catalog_list")) == 3
+    end
+
+    test "is drawn by it, alone and in a list, beside the entries the catalog lacks", %{fake: fake, state: state} do
+      {drawn, true, state} = call!(state, "ui_catalog_draw", %{"component" => "PageBand", "state" => "WithLead", "width" => 400, "appearance" => "dark"})
+      assert drawn == %{"component" => "pageband", "state" => "with-lead", "pictures" => ["pageband-with-lead.png"]}
+
+      entries = for {component, name} <- [{"pageband", "default"}, {"Card", "Default"}, {"PageBand", "Default"}], do: %{"component" => component, "state" => name, "appearance" => "dark"}
+      {%{"drawn" => [first, second, third]}, true, state} = call!(state, "ui_catalog_draw", %{"width" => 400, "entries" => entries})
+      assert %{"component" => "pageband", "pictures" => [_picture]} = first
+      assert %{"component" => "Card", "state" => "Default", "error" => %{"code" => "not_found"}} = second
+      assert third == %{"component" => "pageband", "state" => "default", "appearance" => "dark", "pictures" => ["pageband-default.png"]}
+
+      {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "Card", "state" => "Default", "width" => 400, "appearance" => "dark"})
+      assert {"catalog_draw", %{"width" => 400, "entries" => [%{"component" => "pageband", "state" => "default", "appearance" => "dark"}]}} in FakeAdapter.calls(fake)
+    end
+
+    test "that a second draw fails is answered as the first draw answered it", context do
+      card = %{"component" => "Button", "states" => ["default"]}
+      missing = %{"drawn" => [%{"error" => %{"code" => "not_found", "detail" => "no button"}}]}
+
+      replies = [
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+        {"catalog_draw", {:result, missing}},
+        {"catalog_list", {:result, %{"entries" => [card]}}},
+        {"catalog_draw", {:error, :timeout, "busy"}}
+      ]
+
+      {_started, true, state} = context |> new_state([web("Web", catalog: %Catalog{kind: :storybook})], %{"Web" => FakeAdapter.scripted(replies)}) |> call!("ui_start_app")
+      {%{"error" => error}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "button", "state" => "default", "width" => 400, "appearance" => "dark"})
+      assert error == %{"code" => "not_found", "detail" => "no button"}
+    end
+
+    test "on a page that lists nothing is refused as the page refuses it, with no gap", context do
+      replies = [
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+        {"open", {:error, :not_found, "no page at /parts/PageBand"}},
+        {"catalog_list", {:error, :gap, "a page lists no components"}}
+      ]
+
+      catalog = %Catalog{kind: :url, url_template: "/parts/{component}?state={state}"}
+      {_started, true, state} = context |> new_state([web("Web", catalog: catalog)], %{"Web" => FakeAdapter.scripted(replies)}) |> call!("ui_start_app")
+      {%{"error" => %{"detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "PageBand", "state" => "Default"}))
+      assert detail == "no page at /parts/PageBand"
+      assert UiTools.gaps(state) == []
+    end
+  end
+
   test "a catalog its built program draws is listed and drawn with no app started, and the gallery is started only to be opened", context do
     catalog = %Catalog{kind: :gallery, product: "Gallery", launch_args: ["--follow", "{request}"], draw_args: ["--shot-list", "{list}"]}
     built = %App{builds: [%{name: "gallery app", run: "touch built", artifact: "build/Gallery.app"}]}

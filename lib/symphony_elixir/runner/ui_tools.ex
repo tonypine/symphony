@@ -84,7 +84,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
   alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
-  alias SymphonyElixir.UiDriver.{Capabilities, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
+  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
 
@@ -2200,11 +2200,46 @@ defmodule SymphonyElixir.Runner.UiTools do
         with {:ok, catalog_product} <- find_product(state, catalog.product || product.name),
              :ok <- same_host(state, product, catalog_product),
              {:ok, entry, params, state} <- catalog_session(state, owner, catalog_product, catalog, params) do
-          on_session(state, entry, tool, [], &catalog_request(&1, &2, method, params))
+          on_session(state, entry, tool, [], &ask_catalog(&1, &2, method, params))
         else
           {:error, code, detail} -> {{:error, code, detail}, state}
           {:halt, body, state} -> {body, state}
         end
+    end
+  end
+
+  # A catalog's answer. An entry it does not have by the name asked, and lists under the same name written
+  # another way (`CatalogEntries`), is drawn by the listed one, which its answer then says.
+  defp ask_catalog(entry, state, "catalog_draw", params) do
+    with {{:ok, %{"drawn" => drawn}}, state} <- catalog_request(entry, state, "catalog_draw", params) do
+      {drawn, state} = redraw_by_listed_names(state, entry, params, drawn)
+      {{:ok, %{"drawn" => drawn}}, state}
+    end
+  end
+
+  defp ask_catalog(entry, state, method, params), do: catalog_request(entry, state, method, params)
+
+  defp redraw_by_listed_names(state, entry, %{"entries" => asked} = params, drawn) do
+    unknown = for {names, {%{"error" => %{"code" => "not_found"}}, position}} <- Enum.zip(asked, Enum.with_index(drawn)), do: {position, names}
+    listed = if unknown == [], do: [], else: listed_entries(state, entry, Map.take(params, ["target"]))
+    renamed = for {position, names} <- unknown, named = Map.merge(names, CatalogEntries.listed_names(listed, names)), named != names, do: {position, named}
+
+    with [_ | _] <- renamed,
+         {{:ok, %{"drawn" => drawn_again}}, state} <- catalog_request(entry, state, "catalog_draw", %{params | "entries" => Enum.map(renamed, &elem(&1, 1))}) do
+      answers = Enum.zip_with(renamed, drawn_again, fn {position, named}, answer -> {position, named |> Map.take(~w(component state)) |> Map.merge(answer)} end)
+      {Enum.reduce(answers, drawn, fn {position, answer}, drawn -> List.replace_at(drawn, position, answer) end), state}
+    else
+      [] -> {drawn, state}
+      {_not_drawn, state} -> {drawn, state}
+    end
+  end
+
+  # What the catalog lists, none when it can't: a page that is no Storybook lists nothing, which is no gap of
+  # the call that asked for an entry by name.
+  defp listed_entries(state, entry, params) do
+    case Session.call(entry.session, "catalog_list", params, call_timeout_ms(state, entry, "catalog_list")) do
+      {:ok, %{"entries" => entries}} -> entries
+      {:error, _not_listed} -> []
     end
   end
 
@@ -2316,15 +2351,30 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
 
   defp open_entry_at_size(state, entry, {catalog, entry_params, size}) do
-    opened =
-      if is_binary(catalog.url_template) and String.contains?(catalog.url_template, "{appearance}"),
-        do: open_catalog_entry_at(state, entry, entry_params, entry_params["appearance"]),
-        else: state |> left_catalog_entry(entry.product) |> request(entry, "open", entry_params)
-
-    case opened do
+    case open_by_listed_names(state, entry, catalog, entry_params) do
       {{:ok, opened}, state} -> state |> now_in(entry.product, entry_params["appearance"]) |> open_at(entry, opened, size)
       failed -> failed
     end
+  end
+
+  # An entry the catalog does not have by the name asked, and lists under the same name written another way
+  # (`CatalogEntries`), is opened by the listed one, which the answer then says.
+  defp open_by_listed_names(state, entry, catalog, params) do
+    with {{:error, "not_found", _detail}, state} = not_found <- open_entry_named(state, entry, catalog, params) do
+      names = state |> listed_entries(entry, %{}) |> CatalogEntries.listed_names(params)
+
+      if names == Map.take(params, ~w(component state)) do
+        not_found
+      else
+        with {{:ok, opened}, state} <- open_entry_named(state, entry, catalog, Map.merge(params, names)), do: {{:ok, Map.merge(opened, names)}, state}
+      end
+    end
+  end
+
+  defp open_entry_named(state, entry, catalog, params) do
+    if is_binary(catalog.url_template) and String.contains?(catalog.url_template, "{appearance}"),
+      do: open_catalog_entry_at(state, entry, params, params["appearance"]),
+      else: state |> left_catalog_entry(entry.product) |> request(entry, "open", params)
   end
 
   defp open_catalog_product(state, primary, catalog_name, catalog, opened) do

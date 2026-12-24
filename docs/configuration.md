@@ -2186,7 +2186,9 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `ui_catalog_draw` when the product declares a `catalog`. An entry is opened (`ui_open` with its
 `component` and `state`) in the `window` and `appearance` the call names, and drawn at the `width` and
 `appearance` it names, a size by the name the app declares or in px: none has a default, and a call
-without one is refused with what there is to choose from. A catalog with `draw_args`, of an app with
+without one is refused with what there is to choose from. A component or a state may be written as the code
+names it (`PageBand`, `WithLead`): when one listed entry has that name but for case, spaces, dashes and
+underscores (`pageband`, `with-lead`), it is that entry, and the answer says the listed name. A catalog with `draw_args`, of an app with
 its own `ui.target.build`, is listed and drawn by that build's program, with no app started and no window
 opened. One whose `launch_args` hold `{request}` is a gallery that stays open: each entry is shown in the
 gallery that runs, which is an app of its own and can be open beside the product's. A tool the adapter does not offer answers
