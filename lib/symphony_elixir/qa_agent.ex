@@ -86,7 +86,9 @@ defmodule SymphonyElixir.QaAgent do
             optional(:groomed) => true
           },
           optional(:proofs) => [Walkthrough.step()],
-          optional(:unprovable) => unprovable()
+          optional(:unprovable) => unprovable(),
+          # Each part of the prompt by name, on a pass sent to a host (`SymphonyElixir.RemoteRuns.SteppedQa`).
+          optional(:prompt_parts) => %{atom() => String.t()}
         }
   @type run_result :: %{result: result(), tokens: map()}
 
