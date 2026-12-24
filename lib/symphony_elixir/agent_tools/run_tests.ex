@@ -63,6 +63,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   A file of an end-to-end suite (`scenarios[].test_files`) is no runner's: it is refused, naming
   `run_e2e_tests`, which runs its tests, and is never a source of the related tests either.
 
+  The runners are the ones of the manifest the run started with, and the ones the change adds to the
+  workspace's manifest since (an entry of `toolchain.tests` under a new name), so the run that adds a
+  kind of test file runs it with this tool. An added runner reads no secret of its own.
+
   A file no runner takes, or none on this host, is refused with what the tool looked for, the
   manifest's runners with the files each takes, and `manifest_check`
   (`SymphonyElixir.AgentTools.ManifestCheck`), which reads the manifest as Symphony does.
@@ -76,6 +80,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
   alias SymphonyElixir.Runner.{MissingRuntimes, PlaywrightBrowser}
+
+  @manifest_path ".symphony/manifest.yml"
 
   # A file or a test that failed this many times in a row no longer holds the code step.
   @failures_until_released 4
@@ -148,6 +154,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          {:ok, workspace} <- local_workspace(context),
          {:ok, ticket} <- ticket(context),
          {:ok, toolchain} <- toolchain(context),
+         toolchain = with_runners_added(toolchain, workspace),
          all_files = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0))),
          :ok <- in_workspace(all_files, workspace),
          :ok <- test_files(toolchain, all_files, context.manifest),
@@ -336,8 +343,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     if holding == [], do: :ok, else: {:refused, handoff_message(holding)}
   end
 
-  defp can_run_again?(%{workspace: workspace, host: _host, manifest: %RepoManifest{toolchains: [toolchain | _rest]}} = context, file, key) when is_binary(workspace) do
+  defp can_run_again?(%{workspace: workspace, host: _host, manifest: %RepoManifest{toolchains: [started | _rest]}} = context, file, key) when is_binary(workspace) do
     opts = runner_opts(workspace, context, [])
+    toolchain = with_runners_added(started, workspace)
 
     if key == file do
       TestRunner.counts_as_run?(toolchain, file, opts)
@@ -515,6 +523,29 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
+  # The run's manifest is the one it started with. A test runner the change adds to the workspace's manifest
+  # (`toolchain.tests`, an entry whose name the start's has not) is read too, so a new kind of test file is run by
+  # this tool in the run that adds it, not by hand. Such a runner names no secret of its own: it reads what the
+  # start's manifest gives every runner of the toolchain. A manifest that does not parse adds none
+  # (`SymphonyElixir.AgentTools.ManifestCheck` says why).
+  defp with_runners_added(%{tests: started} = toolchain, workspace) do
+    names = MapSet.new(started, & &1["name"])
+
+    added =
+      for entry <- workspace_runners(workspace), is_binary(entry["name"]), entry["name"] not in names, do: Map.delete(entry, "secrets")
+
+    %{toolchain | tests: started ++ added}
+  end
+
+  defp workspace_runners(workspace) do
+    with {:ok, yaml} <- File.read(Path.join(workspace, @manifest_path)),
+         {:ok, %RepoManifest{toolchains: [%{tests: tests} | _rest]}} <- RepoManifest.parse(yaml, read_file: &File.read(Path.join(workspace, &1))) do
+      tests
+    else
+      _unreadable -> []
+    end
+  end
+
   defp in_workspace(files, workspace) do
     case Enum.find(files, &(not plain_file?(&1, workspace))) do
       nil -> :ok
@@ -557,10 +588,12 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     refusal(
       "invalid_files",
       "#{inspect(file)} is not a test file of any test runner in the repository's manifest. " <>
-        "{{tool:run_tests}} looked in the manifest this run started with for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
-        "The manifest's runners: #{runners(toolchain)}. " <>
-        "An entry such as `{name, tool, run, test_files: [<glob of the file>]}` in `toolchain.tests` would run it. " <>
-        "Call {{tool:manifest_check}} to see the runners Symphony reads from the workspace's manifest, and its format."
+        "{{tool:run_tests}} looked in the manifest this run started with, and in the workspace's for runners added since, " <>
+        "for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
+        "The runners: #{runners(toolchain)}. " <>
+        "Add an entry such as `{name, tool, run, test_files: [<glob of the file>]}` to `toolchain.tests` in .symphony/manifest.yml, " <>
+        "under a name no runner has: the next call of this tool reads it and runs the file. " <>
+        "Call {{tool:manifest_check}} to check the manifest and read its format."
     )
   end
 

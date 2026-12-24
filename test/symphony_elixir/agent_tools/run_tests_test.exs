@@ -1008,6 +1008,67 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert_received {:ran, "mix test test/a_test.exs"}
   end
 
+  @added_runner """
+  version: 6
+  status: mapped
+  facts_hash: abcdef12
+  products:
+    - name: web
+      kind: frontend
+      platform: web
+      path: apps/web
+      source: src
+  toolchain:
+    host: linux
+    runtimes: {node: "22"}
+    install:
+      - run: pnpm install --frozen-lockfile
+        source: src
+    tests:
+      - name: exunit
+        tool: exunit
+        run: mix test --changed-by-the-run {files}
+        test_files: ["test/**/*_test.exs"]
+        source: src
+      - name: gallery
+        tool: playwright
+        run: pnpm exec playwright test {files}
+        test_files: ["gallery/**/*.spec.ts"]
+        secrets: [GALLERY_TOKEN]
+        source: src
+  """
+
+  test "a runner the change adds to the workspace's manifest runs its files in the run that adds it", ctx do
+    write!(ctx.workspace, "gallery/states.spec.ts")
+    parent = self()
+
+    runner = fn command, _dir, env, _timeout_ms ->
+      send(parent, {:ran, command, env})
+      {:ok, {"1 passed\n", 0}}
+    end
+
+    session = session(ctx, test_command_runner: runner, secrets: fn name -> {:ok, "secret-of-" <> name} end)
+    # The run started with a manifest that has no runner for the file.
+    assert {false, %{"error" => %{"reason" => "invalid_files"}}} = call(%{"files" => ["gallery/states.spec.ts"]}, session)
+
+    File.mkdir_p!(Path.join(ctx.workspace, ".symphony"))
+    File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), @added_runner)
+    assert {true, _result} = call(%{"files" => ["gallery/states.spec.ts"]}, session)
+    assert_received {:ran, command, env}
+    assert command =~ "pnpm exec playwright test gallery/states.spec.ts"
+    # It names no secret of its own.
+    refute Enum.any?(env, fn {_name, value} -> value == "secret-of-GALLERY_TOKEN" end)
+
+    # A runner the run started with is run as it started, whatever the workspace's manifest says of it now.
+    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session)
+    assert_received {:ran, command, _env}
+    refute command =~ "--changed-by-the-run"
+
+    # A manifest that does not parse adds none.
+    File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), "version: [")
+    assert {false, %{"error" => %{"reason" => "invalid_files"}}} = call(%{"files" => ["gallery/states.spec.ts"]}, session)
+  end
+
   test "it refuses what it cannot run, naming why", ctx do
     refused = fn args, opts ->
       assert {false, %{"error" => %{"reason" => reason, "message" => message}}} = call(args, opts)
@@ -1026,13 +1087,15 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "a `toolchain.tests` entry whose `test_files` globs match the file"
 
     assert message =~
-             "The manifest's runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
+             "The runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
+
+    assert message =~ "under a name no runner has: the next call of this tool reads it and runs the file."
 
     assert message =~ "Call {{tool:manifest_check}}"
 
     no_runners = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}]}
     assert {"invalid_files", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: no_runners))
-    assert message =~ "The manifest's runners: none (`toolchain.tests` is empty)."
+    assert message =~ "The runners: none (`toolchain.tests` is empty)."
 
     # A file of an end-to-end suite is the suite's to run, never a runner's.
     suite = %Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test", dir: "app", test_files: ["app/UITests/**"]}
