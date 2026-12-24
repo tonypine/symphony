@@ -75,6 +75,9 @@ public struct InfrastructureMacVM: Equatable {
     public var delete: InfrastructureErasure?
     public var deleteRefusal: String?
 
+    var toBeDeleted: Bool { state == .deleting || deletionAsked }
+    var isOn: Bool { state == .on && !toBeDeleted }
+
     public init(
         name: String, kind: Kind, key: String, state: State, since: Date? = nil, cpu: Int? = nil, memoryMb: Int? = nil, failed: String? = nil,
         repository: String? = nil, ticket: Ticket? = nil, deletionAsked: Bool = false, delete: InfrastructureErasure? = nil, deleteRefusal: String? = nil
@@ -215,7 +218,7 @@ extension InfrastructurePage {
         let rows = { (kind: InfrastructureMacVM.Kind, template: any InfrastructureVMTemplate) in
             vms.filter { $0.kind == kind }.map { self.macVMRow($0, on: host, template: template) }
         }
-        let on = vms.filter { $0.kind == .ticket && $0.state != .off }.count
+        let on = vms.filter { $0.kind == .ticket && $0.isOn }.count
         return MacVMs(
             ticketVMs: VMTemplateRow(
                 title: Self.ticketVMsTitle, spec: Self.join([Self.size(ticketVM), host.workLimits.map { "\($0.tickets) at once" }]),
@@ -242,19 +245,18 @@ extension InfrastructurePage {
     static let makingCopyFailed = "Making a copy failed"
 
     private func macVMRow(_ vm: InfrastructureMacVM, on host: InfrastructureHost, template: any InfrastructureVMTemplate) -> MacVMRow {
-        let toBeDeleted = vm.state == .deleting || vm.deletionAsked
+        let toBeDeleted = vm.toBeDeleted
         // A deletion that failed is tried again by the Mac, and can be asked again.
         let deleting = toBeDeleted && vm.failed == nil
-        let isOn = vm.state == .on && !toBeDeleted
         let size: String? = vm.cpu.flatMap { cpu in
             vm.memoryMb.flatMap { cpu == template.cpu && $0 == template.memoryMb ? nil : Self.size(cpu: cpu, memoryMb: $0) }
         }
         return MacVMRow(
             id: "\(host.id)/\(vm.name)", machineID: host.id, vmName: vm.name,
             name: (vm.kind == .ticket ? vm.ticket?.identifier : vm.repository) ?? vm.key, title: vm.ticket?.title, size: size,
-            state: deleting ? Self.deletingWord : toBeDeleted ? Self.deleteFailed : Self.word(vm.state), onSince: isOn ? vm.since : nil,
+            state: deleting ? Self.deletingWord : toBeDeleted ? Self.deleteFailed : Self.word(vm.state), onSince: vm.isOn ? vm.since : nil,
             dot: deleting ? .working : vm.failed != nil ? .problem : Self.dot(vm.state), deleting: deleting, failure: vm.failed,
-            watch: isOn ? watchableRun(in: vm, on: host) : nil, delete: deleting ? nil : vm.delete, deleteRefusal: deleting ? nil : vm.deleteRefusal
+            watch: vm.isOn ? watchableRun(in: vm, on: host) : nil, delete: deleting ? nil : vm.delete, deleteRefusal: deleting ? nil : vm.deleteRefusal
         )
     }
 

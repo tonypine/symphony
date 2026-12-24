@@ -479,7 +479,7 @@ public struct InfrastructurePage: Equatable {
             repositories: host.repositories.isEmpty || !host.sites.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, state, Self.shortStatus(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
             reporting: host.lastReportedAt != nil && !silent, status: host.status, failure: Self.failure(of: host), hostVM: hostVM,
-            vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? (host.firstVMDeleted ? nil : host.vmSettings.map { "VM \($0.line)" }),
+            vmSettings: hostVM ? nil : vmsLine(of: host, vms: vms),
             vmSettingsEditable: (hostVM || makesFirstVM) && host.vmSettingsLimits != nil && !host.isStopped,
             workLimitsEditable: hostVM && host.workLimits != nil, renameable: owned, jobVMEditable: host.runsJobVMs && macVMs?.ciJobsVM == nil,
             fenceInstallable: Self.fenceInstallable(host), recreate: host.isStopped || replacing ? nil : host.recreate, stop: replacing ? nil : host.stop,
@@ -534,6 +534,13 @@ public struct InfrastructurePage: Equatable {
         let total = limited.map { vm in vm.vmSettingsLimits!.memoryGB.upperBound + given.reduce(0, +) - vm.vmSettings!.memoryGB }
         let line = given.map(String.init).joined(separator: " + ") + (total.map { " of \($0)" } ?? "")
         return "\(vms.count == 1 ? "VM" : "VMs") \(line) GB"
+    }
+
+    /// What a machine's VMs take of its memory, or what its first one is made with. Not of a Mac whose tickets' and jobs' VMs
+    /// are known: its host VMs are only a part of what runs on it.
+    private func vmsLine(of host: InfrastructureHost, vms: [InfrastructureHost]) -> String? {
+        if vms.isEmpty { return host.firstVMDeleted ? nil : host.vmSettings.map { "VM \($0.line)" } }
+        return host.macosVMs == nil ? Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" } : nil
     }
 
     /// The engine's statuses of a step its machine's agent could not carry out.
@@ -976,8 +983,8 @@ public struct InfrastructureJobVMDraft: Equatable {
         return (1...max(cores, 1), leastMemoryGB...max(memory, leastMemoryGB))
     }
 
-    /// "Job VM · tony-mac".
-    public var title: String { "Job VM · \(machineName)" }
+    /// "CI jobs VM · tony-mac".
+    public var title: String { "\(InfrastructurePage.ciJobsVMTitle) · \(machineName)" }
 
     /// Why Save is off: a value outside what the Mac has, nothing changed, or the change on its way.
     public var waitReason: String? {

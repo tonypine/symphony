@@ -21,7 +21,7 @@ struct InfrastructureMacVMRows: View {
             template(jobVM, part: "ci-jobs-vm") { actions.jobVM(host.id) }
         }
         if let image = macVMs.baseImage {
-            InfrastructureMacLine(title: InfrastructurePage.baseImageTitle, spec: image.spec) {
+            InfrastructureMacLine(title: InfrastructurePage.baseImageTitle, spec: image.spec, hasAction: false) {
                 if let progress = image.progress { InfrastructureTrailText(progress) }
                 if let failure = image.failure {
                     Text(failure)
@@ -39,7 +39,7 @@ struct InfrastructureMacVMRows: View {
 
     @ViewBuilder
     private func template(_ row: InfrastructurePage.VMTemplateRow, part: String, edit: @escaping () -> Void) -> some View {
-        InfrastructureMacLine(title: row.title, spec: row.spec) {
+        InfrastructureMacLine(title: row.title, spec: row.spec, hasAction: true) {
             if let trail = row.trail { InfrastructureTrailText(trail) }
             Button(InfrastructurePage.editTitle, action: edit)
                 .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
@@ -87,6 +87,33 @@ private struct InfrastructureVMLead: View {
     }
 }
 
+/// Why a step on a host failed, from where the host's name starts.
+struct InfrastructureFailureText: View {
+    let why: String
+    let inVM: Bool
+    let hasIcon: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
+            if inVM { InfrastructureVMLead(arrow: false) } else { InfrastructureEmptyDot() }
+            InfrastructureFailureWords(why: why)
+                .padding(.leading, hasIcon ? HostLabelView.iconExtra(.rowTitle) : 0)
+        }
+    }
+}
+
+/// Why a step failed: its whole text on hover when it is long.
+private struct InfrastructureFailureWords: View {
+    let why: String
+
+    var body: some View {
+        FieldFootnote(footnote: .error(why))
+            .lineLimit(3)
+            .textSelection(.enabled)
+            .help(why)
+    }
+}
+
 /// The room of a row's dot.
 private struct InfrastructureEmptyDot: View {
     var body: some View {
@@ -99,6 +126,8 @@ private struct InfrastructureEmptyDot: View {
 private struct InfrastructureMacLine<Trailing: View>: View {
     let title: String
     let spec: String
+    /// A button is at the row's end.
+    let hasAction: Bool
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
@@ -117,6 +146,8 @@ private struct InfrastructureMacLine<Trailing: View>: View {
                 trailing()
             }
             .frame(minHeight: DesignTokens.ReposPage.rowControl.height)
+            // Words with no button after them end where a button's do.
+            .padding(.trailing, hasAction ? 0 : DesignTokens.ReposPage.rowControl.padding)
         }
     }
 }
@@ -170,7 +201,7 @@ private struct InfrastructureMacVMLine: View {
                             .accessibilityLabel("\(InfrastructureRuns.watchTitle) \(vm.name)")
                             .qaPart("watch")
                     }
-                    if vm.delete != nil || vm.deleteRefusal != nil {
+                    if hasMore {
                         MenuButton(
                             InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
                             accessibilityLabel: "\(InfrastructurePage.moreTitle), \(vm.name)"
@@ -181,14 +212,12 @@ private struct InfrastructureMacVMLine: View {
                     }
                 }
                 .frame(minHeight: DesignTokens.ReposPage.rowControl.height)
+                .padding(.trailing, vm.watch != nil || hasMore ? 0 : DesignTokens.ReposPage.rowControl.padding)
                 if let failure = vm.failure {
                     HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
                         lead
                         InfrastructureEmptyDot()
-                        FieldFootnote(footnote: .error(failure))
-                            .lineLimit(3)
-                            .textSelection(.enabled)
-                            .help(failure)
+                        InfrastructureFailureWords(why: failure)
                     }
                 }
             }
@@ -200,6 +229,8 @@ private struct InfrastructureMacVMLine: View {
         .accessibilityElement(children: .contain)
         .qaName("infrastructure-mac-vm-" + QAElementNames.slug(vm.vmName))
     }
+
+    private var hasMore: Bool { vm.delete != nil || vm.deleteRefusal != nil }
 
     /// Everything before the name of the row it is under.
     @ViewBuilder private var lead: some View {
@@ -246,7 +277,7 @@ public struct InfrastructureTicketVMSheet: View {
             SettingsGroup {
                 SettingsRow(InfrastructureTicketVMDraft.cpuLabel, error: draft.refusal(of: .cores)) {
                     NumberField(
-                        value: Binding(get: { draft.chosen.cpu }, set: { cores in edit { $0.chosen.cpu = cores } }), in: draft.cpuRange, unit: "cores",
+                        value: Binding(get: { draft.chosen.cpu }, set: { cores in edit { $0.chosen.cpu = cores } }), in: draft.cpuRange, unitRoom: "GB",
                         size: .small
                     )
                     .controlLabel("Cores")
@@ -260,8 +291,11 @@ public struct InfrastructureTicketVMSheet: View {
                 }
                 if let atOnce = draft.atOnce {
                     SettingsRow(InfrastructureTicketVMDraft.atOnceLabel, error: draft.refusal(of: .atOnce)) {
-                        NumberField(value: Binding(get: { atOnce }, set: { count in edit { $0.atOnce = count } }), in: draft.atOnceRange, size: .small)
-                            .controlLabel(InfrastructureTicketVMDraft.atOnceLabel)
+                        NumberField(
+                            value: Binding(get: { atOnce }, set: { count in edit { $0.atOnce = count } }), in: draft.atOnceRange, unitRoom: "GB",
+                            size: .small
+                        )
+                        .controlLabel(InfrastructureTicketVMDraft.atOnceLabel)
                     }
                 }
             }

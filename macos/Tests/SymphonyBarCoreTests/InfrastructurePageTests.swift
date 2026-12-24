@@ -155,6 +155,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(rows.map(\.hostVM), [false, false, true, true, true, false, true])
         XCTAssertEqual(rows.map(\.label.system), [.linux, .windows, .linux, .linux, .linux, .macos, .macos])
         XCTAssertEqual(rows[1].vmSettings, "VMs 11 + 11 + 4 of 27 GB")
+        XCTAssertNil(rows[5].vmSettings, "a Mac's host VMs are only a part of the VMs on it")
         XCTAssertEqual(rows[2...4].map(\.spec), [
             "6 cores · 11 GB · 100 GB · 5 at once", "6 cores · 11 GB · 100 GB · 5 at once", "4 cores · 4 GB · 100 GB",
         ])
@@ -179,6 +180,11 @@ final class InfrastructurePageTests: XCTestCase {
         }
         XCTAssertEqual(InfrastructurePage.memoryLine(unlimited), "VMs 11 + 11 + 4 GB")
         XCTAssertNil(InfrastructurePage.memoryLine([]))
+        // A Mac whose agent does not say its tickets' and jobs' VMs keeps the line.
+        var hosts = page.hosts
+        hosts.hosts[try XCTUnwrap(hosts.hosts.firstIndex { $0.id == "hst_01M8X8A" })].macosVMs = nil
+        let older = InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now)
+        XCTAssertEqual(older.detail("pac_owned")?.hosts.first { $0.id == "hst_01M8X8A" }?.vmSettings, "VM 4 of 28 GB")
     }
 
     /// Watch and Shell open their windows on the run's VM by its name, a Mac's watched live.

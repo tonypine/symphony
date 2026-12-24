@@ -159,7 +159,7 @@ final class InfrastructureJobVMTests: XCTestCase {
 
     func testTheJobVMDraftStartsFromWhatIsSetOrTheDefaultsWithinWhatTheMacHas() throws {
         var draft = InfrastructureJobVMDraft(machine: try mac(Self.hostsJSON(fence: Self.ready)))
-        XCTAssertEqual(draft.title, "Job VM · tony-mac")
+        XCTAssertEqual(draft.title, "CI jobs VM · tony-mac")
         XCTAssertEqual(draft.current, InfrastructureJobVMSettings(cpu: 8, memoryMb: 6_144, slots: 1))
         XCTAssertEqual(draft.chosen.memoryGB, 6)
         XCTAssertEqual(draft.cpuRange, 1...12)
@@ -323,7 +323,7 @@ final class InfrastructureJobVMTests: XCTestCase {
         ]
         let macVMs = try XCTUnwrap(row(Self.macJSON("[" + vms.joined(separator: ",") + "]")).macVMs)
         let rows = macVMs.ticketVMs.vms
-        XCTAssertEqual(macVMs.ticketVMs.trail, "5 on", "every one but the ones that are off")
+        XCTAssertEqual(macVMs.ticketVMs.trail, "1 on", "not one on its way there, or being deleted")
         XCTAssertEqual(rows.map(\.name), ["SY-131", "key-making", "key-starting", "key-off", "key-asked", "key-stuck"], "a state this app does not know has no row")
         XCTAssertEqual(rows.map { $0.trail(now: now) }, ["on for 24 min", "Making", "Starting", "Off", "Deleting", "Delete failed"])
         XCTAssertEqual(rows[0].trail(now: now.addingTimeInterval(120)), "on for 26 min")

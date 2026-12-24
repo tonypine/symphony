@@ -377,7 +377,7 @@ struct InfrastructureDetailView: View {
         ForEach(detail.hosts) { host in
             VStack(alignment: .leading, spacing: 0) {
                 InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
-                if let failure = host.failure { InfrastructureFailureLine(hostID: host.id, why: failure, inVM: host.hostVM) }
+                if let failure = host.failure { InfrastructureFailureLine(hostID: host.id, why: failure, inVM: host.hostVM, hasIcon: host.label.system != nil) }
                 if let desktop = host.desktop {
                     InfrastructureHostDetailLine(glyph: "display", name: InfrastructurePage.desktopTitle, value: desktop, inVM: host.hostVM)
                         .qaName("infrastructure-desktop-" + QAElementNames.slug(host.id))
@@ -417,15 +417,15 @@ struct InfrastructureFailureLine: View {
     let hostID: String
     let why: String
     let inVM: Bool
+    /// The host's name has its system's icon before it.
+    let hasIcon: Bool
 
     var body: some View {
-        FieldFootnote(footnote: .error(why))
-            .lineLimit(3)
-            .textSelection(.enabled)
-            .help(why)
-            .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
-            .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
-            .padding(.bottom, DesignTokens.Space.s3)
+        InfrastructureFailureText(why: why, inVM: inVM, hasIcon: hasIcon)
+            .padding(.horizontal, DesignTokens.SettingsRow.horizontalPadding)
+            .padding(.bottom, DesignTokens.SettingsRow.verticalPadding)
+            // The host's line ends with its own padding: the text is as close under it as under a live VM's.
+            .padding(.top, DesignTokens.Space.s1 - DesignTokens.SettingsRow.verticalPadding)
             .qaName("infrastructure-failure-" + QAElementNames.slug(hostID))
     }
 }
@@ -573,8 +573,9 @@ struct InfrastructureHostLine: View {
                         .qaPart("recreate")
                 }
             }
-            // As high with no button as with them.
+            // As high with no button as with them, and its words end where a button's do.
             .frame(minHeight: DesignTokens.ReposPage.rowControl.height)
+            .padding(.trailing, hasAction ? 0 : DesignTokens.ReposPage.rowControl.padding)
         }
         .modifier(VMConfirmation(erasure: host.recreate, action: host.recreate?.action ?? "", isPresented: $confirmingRecreate) {
             actions.recreateHost(host.id, $0.digest)
@@ -595,6 +596,12 @@ struct InfrastructureHostLine: View {
                 ? .contain : .combine
         )
         .qaName("infrastructure-host-" + QAElementNames.slug(host.id))
+    }
+
+    /// A button is at the row's end.
+    private var hasAction: Bool {
+        if host.hostVM { return host.isStopped || host.recreate != nil || host.stop != nil || !moreItems.isEmpty }
+        return host.vmSettingsEditable || host.newVM.map { $0.refusal == nil } == true || host.recreate != nil || !machineItems.isEmpty
     }
 
     @ViewBuilder private var vmActions: some View {
@@ -1020,11 +1027,11 @@ public struct InfrastructureJobVMSheet: View {
                 .accessibilityAddTraits(.isHeader)
             SettingsGroup {
                 SettingsRow(InfrastructureJobVMDraft.slotsLabel) {
-                    NumberField(value: binding(\.slots), in: InfrastructureJobVMSettings.slotsRange, size: .small)
+                    NumberField(value: binding(\.slots), in: InfrastructureJobVMSettings.slotsRange, unitRoom: "GB", size: .small)
                         .controlLabel(InfrastructureJobVMDraft.slotsLabel)
                 }
                 SettingsRow(InfrastructureJobVMDraft.cpuLabel) {
-                    NumberField(value: binding(\.cpu), in: draft.cpuRange, unit: "cores", size: .small)
+                    NumberField(value: binding(\.cpu), in: draft.cpuRange, unitRoom: "GB", size: .small)
                         .controlLabel("Cores")
                 }
                 SettingsRow(InfrastructureJobVMDraft.memoryLabel, error: draft.refusal) {

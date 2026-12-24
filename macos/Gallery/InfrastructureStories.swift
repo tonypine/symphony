@@ -259,7 +259,10 @@ func infrastructureMacVMsChangingPage() -> InfrastructurePage {
             ticketVM("SY-71", "Watch a VM's screen while a run uses it, in its own window beside the page", .deleting, nil),
             ticketVM("SY-73", "Keep a stopped run's workspace", .off, "The VM did not start: it has no address after 5 minutes."),
             ticketVM("SY-74", "Rename a host", .deleting, "The VM could not be deleted: its disk is in use."),
-            InfrastructureMacVM(name: "symphony-job-symphony", kind: .job, key: "symphony", state: .starting, cpu: 8, memoryMb: 6_144, repository: "symphony"),
+            InfrastructureMacVM(
+                name: "symphony-job-symphony", kind: .job, key: "symphony", state: .starting, cpu: 8, memoryMb: 6_144, repository: "symphony",
+                deleteRefusal: "A GitHub runner waits in it for its job: delete it once it ended."
+            ),
         ]
         mac.macosImage?.copy = InfrastructureMacImage.Copy(state: "making")
     }
