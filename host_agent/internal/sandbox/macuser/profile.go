@@ -113,12 +113,12 @@ func Render(profile Profile) (string, error) {
 func quote(path string) string { return `"` + path + `"` }
 
 // systemReads are what every sandbox reads besides its home: the system, the command line tools,
-// Xcode, Homebrew's tools, the runner's release and mise's shared installs.
+// Xcode, Homebrew's tools, the agent's own, the runner's release and mise's shared installs.
 func systemReads(runnerRoot, miseShared string) []string {
 	paths := []string{
 		"/usr", "/bin", "/sbin", "/System", "/private/etc",
 		"/private/var/db/timezone", "/private/var/select", "/private/var/db/xcode_select_link",
-		"/Library/Developer", "/Library/Apple", "/Library/Preferences/com.apple.dt.Xcode.plist", "/Applications/Xcode.app", "/opt/homebrew",
+		"/Library/Developer", "/Library/Apple", "/Library/Preferences/com.apple.dt.Xcode.plist", "/Applications/Xcode.app", "/opt/homebrew", agentToolsFolder,
 		runnerRoot, miseShared,
 	}
 	resolved := make([]string, 0, len(paths)+1)

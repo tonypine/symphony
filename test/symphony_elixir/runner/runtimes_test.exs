@@ -67,10 +67,37 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
     assert Runtimes.activate(%{"node" => "24"}, home) == :ok
     assert Runtimes.activate(%{"python" => "3.12", "node" => "22"}, home) == :ok
 
-    assert File.read!(Runtimes.env_file(home)) == ~s[eval "$(mise env -s bash node@22 python@3.12 2>/dev/null)"\n]
+    assert File.read!(Runtimes.env_file(home)) == Runtimes.env_script(%{"node" => "22", "python" => "3.12"}, %{})
     assert home |> Path.join(".config/symphony/runtimes.json") |> File.read!() |> Jason.decode!() == %{"node" => "22", "python" => "3.12"}
     # What every command of the run reads (`Prepare.in_runtimes/3`).
     assert Runtimes.added(home) == %{"node" => "22", "python" => "3.12"}
+  end
+
+  # The PATH the env file `script` leaves a shell with, where the run's mise (a stand-in in `bin`)
+  # puts its Python first, as `mise env` does.
+  defp agent_path(script, bin) do
+    File.mkdir_p!(bin)
+    File.write!(Path.join(bin, "mise"), ~s(#!/bin/sh\necho 'export PATH="/declared/python:'"$PATH"'"'\n))
+    File.chmod!(Path.join(bin, "mise"), 0o755)
+    {path, 0} = System.cmd("/bin/sh", ["-c", script <> ~s(printf %s "$PATH")], env: [{"PATH", bin <> ":/usr/bin:/bin"}])
+    String.split(path, ":")
+  end
+
+  test "the agent's shell has its own Python in every run, behind the run's and, on a Mac, before Xcode's", %{root: root} do
+    bin = Path.join(root, "bin")
+    own = Runtimes.agent_python_folder()
+
+    for {os_type, plain} <- [{{:unix, :linux}, [bin, "/usr/bin", "/bin", own]}, {{:unix, :darwin}, [own, bin, "/usr/bin", "/bin"]}] do
+      assert agent_path(Runtimes.env_script(%{}, %{}, os_type), bin) == plain
+      assert agent_path(Runtimes.env_script(%{"python" => "3.12"}, %{}, os_type), bin) == ["/declared/python" | plain]
+    end
+  end
+
+  test "the run image installs the agent's Python in that folder and leaves it off its PATH" do
+    dockerfile = File.read!(Path.expand("../../../images/run/Dockerfile", __DIR__))
+    assert dockerfile =~ "tar -xzf /tmp/python.tar.gz -C #{Runtimes.agent_python_folder() |> Path.dirname() |> Path.dirname()}"
+    assert [[path]] = Regex.scan(~r/^\s+PATH=\S+$/m, dockerfile)
+    refute path =~ "agent-tools"
   end
 
   test "a run that added no runtime has none added, and an entry no runtime has never reaches a command", %{home: home} do
@@ -119,17 +146,17 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
   test "the env file exports the run's variables after its runtimes, each set in place of the last", %{home: home} do
     assert Runtimes.variables(home) == %{}
     assert Runtimes.set_variables(%{"REDIS_URL" => "redis://redis:6379", "NOTE" => "it's", "not.a.name" => "x"}, home) == :ok
-    assert File.read!(Runtimes.env_file(home)) == "export NOTE='it'\\''s'\nexport REDIS_URL='redis://redis:6379'\n"
+    assert String.ends_with?(File.read!(Runtimes.env_file(home)), "\nexport NOTE='it'\\''s'\nexport REDIS_URL='redis://redis:6379'\n")
     assert Runtimes.variables(home) == %{"REDIS_URL" => "redis://redis:6379", "NOTE" => "it's", "not.a.name" => "x"}
 
     assert Runtimes.activate(%{"node" => "24"}, home) == :ok
     assert Runtimes.set_variables(%{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}, home) == :ok
 
     assert File.read!(Runtimes.env_file(home)) ==
-             ~s[eval "$(mise env -s bash node@24 2>/dev/null)"\nexport DATABASE_URL='postgres://postgres@postgres:5432/postgres'\n]
+             Runtimes.env_script(%{"node" => "24"}, %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"})
 
     assert Runtimes.set_variables(%{}, home) == :ok
-    assert File.read!(Runtimes.env_file(home)) == ~s[eval "$(mise env -s bash node@24 2>/dev/null)"\n]
+    assert File.read!(Runtimes.env_file(home)) == Runtimes.env_script(%{"node" => "24"}, %{})
 
     File.write!(Path.join(home, "blocked"), "")
     assert {:error, "the agent's variables could not be written: " <> _reason} = Runtimes.set_variables(%{}, Path.join(home, "blocked"))

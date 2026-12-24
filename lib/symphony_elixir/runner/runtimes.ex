@@ -14,6 +14,14 @@ defmodule SymphonyElixir.Runner.Runtimes do
   agent's commands, and the file puts them on the command's PATH (`mise env`). Neither mise's shims
   nor its global config serve: both are the image's, root's.
 
+  The file also puts the agent's own Python on that PATH (`agent_python_folder/0`): `python3` for
+  the scripts it writes, in every run, whatever the manifest declares. It is on no other PATH. A
+  command of the repository's (`run_tests`, `run_checks`, the machine steps, the app environment)
+  runs on the runner's PATH and never reads this file, so a Python the repository needs and does not
+  declare still counts as missing there (`SymphonyElixir.Runner.MissingRuntimes`). A Python among
+  the run's runtimes comes before the agent's own. The runner writes the file before a run's walk
+  starts (`write_env_file/1`), so the first command has it.
+
   The same file exports the run's variables (`set_variables/2`): the addresses of the services
   started for it (`SymphonyElixir.Runner.RunServices`), so each of the agent's commands has them.
 
@@ -29,6 +37,9 @@ defmodule SymphonyElixir.Runner.Runtimes do
   # A fill downloads and unpacks a runtime: as long as prepare's own install may take.
   @fill_timeout_ms 15 * 60_000
   @shared_versions "/usr/local/share/mise/versions"
+  # Off the default PATH of the run image (images/run/Dockerfile) and of a macOS host's VMs
+  # (host_agent/internal/sandbox/macuser/vmsetup.go), which install it there.
+  @agent_python_folder "/opt/symphony/agent-tools/python/bin"
   @tool_pattern ~r/\A[a-z0-9][a-z0-9-]*\z/
   @version_pattern ~r/\A[A-Za-z0-9][A-Za-z0-9._+-]*\z/
   @tool_spec %{
@@ -52,6 +63,17 @@ defmodule SymphonyElixir.Runner.Runtimes do
   @spec env_file(Path.t()) :: Path.t()
   def env_file(home \\ System.user_home!()), do: Path.join([home, ".config", "symphony", "runtimes.sh"])
 
+  @doc "The folder of the agent's own Python, on the PATH of its shell alone."
+  @spec agent_python_folder() :: Path.t()
+  def agent_python_folder, do: @agent_python_folder
+
+  @doc """
+  Writes the agent's env file for a run that starts, with the runtimes and variables the sandbox
+  user's `home` has so far: a run whose manifest declares no runtime has the agent's Python too.
+  """
+  @spec write_env_file(Path.t()) :: :ok | {:error, String.t()}
+  def write_env_file(home \\ System.user_home!()), do: activate(%{}, home)
+
   @doc """
   Adds `runtimes` (name -> version) to the agent's runtimes: its env file puts every one of them on
   the PATH of each of its commands from the next. `home` is the sandbox user's home, where the file lives.
@@ -64,7 +86,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
 
     with :ok <- File.mkdir_p(Path.dirname(file)),
          :ok <- File.write(known, Jason.encode!(all)),
-         :ok <- write_env_file(file) do
+         :ok <- write_env_script(file) do
       :ok
     else
       {:error, reason} -> {:error, "the agent's runtimes could not be written: #{:file.format_error(reason)}"}
@@ -100,7 +122,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
 
     with :ok <- File.mkdir_p(Path.dirname(file)),
          :ok <- File.write(variables_file(file), Jason.encode!(variables)),
-         :ok <- write_env_file(file) do
+         :ok <- write_env_script(file) do
       :ok
     else
       {:error, reason} -> {:error, "the agent's variables could not be written: #{:file.format_error(reason)}"}
@@ -113,17 +135,32 @@ defmodule SymphonyElixir.Runner.Runtimes do
 
   defp variables_file(file), do: Path.rootname(file) <> ".variables.json"
 
-  # The env file: the runtimes on the PATH, when there are any, then the variables.
-  defp write_env_file(file) do
-    tools = (Path.rootname(file) <> ".json") |> read_map() |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
-    runtimes = if tools == "", do: [], else: [~s[eval "$(mise env -s bash #{tools} 2>/dev/null)"\n]]
+  defp write_env_script(file), do: File.write(file, env_script(read_map(Path.rootname(file) <> ".json"), file |> variables_file() |> read_map()))
+
+  @doc """
+  The text of the agent's env file: `runtimes` on the PATH, when there are any, the agent's own
+  Python behind them, then `variables`. On Linux that Python is the last of the PATH, where no other
+  is. On a Mac (`os_type`, `:os.type/0`'s answer) it comes before the system's folders: Xcode's
+  older `python3` is in `/usr/bin`.
+  """
+  @spec env_script(%{optional(String.t()) => term()}, %{optional(String.t()) => term()}, {atom(), atom()}) :: String.t()
+  def env_script(runtimes, variables, os_type \\ :os.type()) do
+    tools = runtimes |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
+    declared = if tools == "", do: "", else: ~s[eval "$(mise env -s bash #{tools} 2>/dev/null)"\n]
+
+    path =
+      case os_type do
+        # `mise env` puts the runtimes first on the PATH it finds.
+        {:unix, :darwin} -> ~s(export PATH="#{@agent_python_folder}:$PATH"\n) <> declared
+        _other -> declared <> ~s(export PATH="$PATH:#{@agent_python_folder}"\n)
+      end
 
     exports =
-      for {name, value} <- file |> variables_file() |> read_map() |> Enum.sort(), name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/ do
+      for {name, value} <- Enum.sort(variables), name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/ do
         "export #{name}='#{String.replace(to_string(value), "'", ~S('\''))}'\n"
       end
 
-    File.write(file, runtimes ++ exports)
+    IO.iodata_to_binary([path | exports])
   end
 
   defp read_runtimes(known), do: read_map(known)

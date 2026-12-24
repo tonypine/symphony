@@ -151,6 +151,8 @@ type DesktopProvisioningPaths struct {
 	// ApplicationsFolder holds the Xcodes, TestSigningFolder the VM's test certificate (vmsetup.go).
 	ApplicationsFolder string
 	TestSigningFolder  string
+	// AgentToolsFolder holds the agent's own Python (vmsetup.go, ensureAgentPython).
+	AgentToolsFolder string
 	// GuestAgentProgram is the image's tart guest agent, which answers `tart exec`. GuestAgentDaemon is the job that
 	// runs its RPC service as root from boot, and GuestAgentSessionJob the image's job that runs it in a user's session
 	// (vmsetup.go, ensureGuestAgentAtBoot).
@@ -171,6 +173,7 @@ func DefaultDesktopProvisioningPaths() DesktopProvisioningPaths {
 		DisplaySettingsFile:  "/Library/Preferences/com.apple.windowserver.displays.plist",
 		ApplicationsFolder:   "/Applications",
 		TestSigningFolder:    "/opt/symphony/test-signing",
+		AgentToolsFolder:     agentToolsFolder,
 		GuestAgentProgram:    "/opt/homebrew/bin/tart-guest-agent",
 		GuestAgentDaemon:     "/Library/LaunchDaemons/com.symphony.tart-guest-rpc.plist",
 		GuestAgentSessionJob: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",

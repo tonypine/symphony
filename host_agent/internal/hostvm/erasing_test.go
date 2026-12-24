@@ -41,7 +41,7 @@ var erasing = map[string]struct {
 	"internal/sandbox/macuser/macuser.go":             {1, "a ticket's folders"},
 	"internal/githubrunner/containers.go":             {3, "an ended GitHub job's container and network, by its runner's id, its caches stay; and older images of the runner"},
 	"internal/githubrunner/disks.go":                  {2, "an ended GitHub job's volumes, by its runner's label, and the uncapped volumes its repository's jobs had in the place before; the files under them stay for its repository's next job, made again for another size, and removed, those unused longest first and never one a runner has, when the VM has no room for the next job's"},
-	"internal/sandbox/macuser/vmsetup.go":             {2, "temporary folders of a new VM's set-up"},
+	"internal/sandbox/macuser/vmsetup.go":             {4, "temporary folders of a new VM's set-up, and the agent's own Python of another version, which only the set-up puts there"},
 	"internal/sandbox/macuser/vmchecks.go":            {1, "a temporary folder"},
 	"internal/sandbox/macuser/adapters.go":            {3, "a fetched adapter"},
 	"internal/sandbox/macuser/runtimes.go":            {1, "a fetched runtime"},
