@@ -3,6 +3,7 @@ defmodule SymphonyElixir.WorkflowSourceTest do
 
   import ExUnit.CaptureLog
 
+  alias SymphonyElixir.Setup.Checks.WorkflowRef
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.{Cache, SystemSchema}
   alias SymphonyElixir.{Paths, Workflow, WorkflowSource, WorkflowStore, Workspace}
@@ -318,8 +319,10 @@ defmodule SymphonyElixir.WorkflowSourceTest do
       assert {:ok, [%{workflow: %{status: "invalid", error: message}}]} = RepoStatus.list([])
 
       assert message ==
-               "WORKFLOW.md on the base branch does not load, so Symphony keeps the last good workflow: " <>
-                 "its prompt can't be rendered: unknown variable `run.phase`; unknown variable `issue.foo`"
+               "WORKFLOW.md on the base branch can't be rendered, so no run takes it: " <>
+                 "unknown variable `run.phase`; unknown variable `issue.foo`"
+
+      assert [%{consequence: "No run for app takes this WORKFLOW.md until it is fixed."}] = WorkflowRef.run(%{system: Config.system!()})
 
       # GitHub did not answer whether the build is behind: the file is still not taken.
       unanswered = [instructions_check: fn "app" -> {:error, :github_down} end]
