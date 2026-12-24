@@ -2417,14 +2417,45 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert detail =~ "Vila Aurora. 865 unidades"
     end
 
-    test "is not found when it left the screen before it was found by its whole name", context do
-      frame = %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}
+    test "is not gone while it is on the screen, and is once nothing can be it", %{fake: fake, state: state} do
+      wait = &call!(state, "ui_wait_for", Map.merge(%{"absent" => true, "timeout_ms" => 80}, &1))
 
-      shown = fn handle, role, name, children ->
-        %{"handle" => handle, "role" => role, "name" => name, "states" => ["visible"], "frame" => frame, "children" => children}
+      for {name, left} <- [{"MiniMap", ~s|"minimap--default"|}, {"Vila Aurora", ~s|"Vila Aurora. 865 unidades"|}, {"expand", ~s|"Expand 2024", "Expand 2025"|}] do
+        {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = wait.(%{"name" => name})
+        assert detail =~ ~s|was gone within 80 ms. Still on the screen, and "#{name}" can stand for it: #{left}. Give the whole name|
       end
 
-      tree = shown.("1:window", "window", "Web", [shown.("1:save", "button", "Save a copy", [])])
+      assert {%{}, true, _state} = wait.(%{"name" => "Loading"})
+      # Of another role than the one asked, or no more than letters of a longer word, it is another element.
+      assert {gone, true, _state} = wait.(%{"name" => "MiniMap", "role" => "button"})
+      assert gone == %{}
+      assert {%{}, true, _state} = wait.(%{"name" => "Auro"})
+      assert "look" in methods(fake)
+    end
+
+    test "is gone once the element of that name in another case leaves, and never by a screen that can't be read", context do
+      gone = {:error, :not_found, "nothing matches"}
+      picture = %{"picture" => "look.png", "picture_size" => %{"width" => 9, "height" => 9}, "pixel_density" => 1, "frame" => %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}}
+      shown = fn names -> {:result, Map.put(picture, "tree", labelled_window(names))} end
+
+      waited = fn replies, timeout_ms ->
+        opened = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", {:result, %{"width" => 1280, "height" => 800}}}]
+        state = new_state(context, [web("Web")], %{"Web" => FakeAdapter.scripted(opened ++ replies)})
+        {_started, true, state} = call!(state, "ui_start_app")
+        {answer, success?, _state} = call!(state, "ui_wait_for", %{"name" => "loading", "absent" => true, "timeout_ms" => timeout_ms})
+        {answer, success?}
+      end
+
+      assert waited.([{"find", gone}, {"look", shown.(["Loading"])}, {"find", gone}, {"look", shown.(["Ready"])}], 5_000) == {%{}, true}
+
+      unread = List.duplicate([{"find", gone}, {"look", {:error, :adapter_fault, "no tree"}}], 50)
+      assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false} = waited.(List.flatten(unread), 60)
+      assert detail =~ "the screen could not be read for one like it"
+    end
+
+    test "is not found when it left the screen before it was found by its whole name", context do
+      frame = %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}
+      tree = labelled_window(["Save a copy"])
       gone = {:error, :not_found, "nothing matches"}
 
       fake =
@@ -2441,6 +2472,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, "ui_find", %{"name" => "Save"})
       assert detail =~ ~s|nothing matches. Nearest on the screen: {"name":"Save a copy","role":"button"}|
     end
+  end
+
+  # A window as a look answers it, holding a button of each name.
+  defp labelled_window(names) do
+    element = fn handle, role, name, children ->
+      %{"handle" => handle, "role" => role, "name" => name, "states" => ["visible"], "children" => children, "frame" => %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}}
+    end
+
+    element.("1:window", "window", "Web", for(name <- names, do: element.("1:#{name}", "button", name, [])))
   end
 
   test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do

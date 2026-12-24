@@ -1537,7 +1537,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp wait_for_element(arguments, state) do
     timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
-    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
+    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms, left: []}
 
     on_current(state, "ui_wait_for", [], fn entry, state ->
       wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
@@ -2796,15 +2796,46 @@ defmodule SymphonyElixir.Runner.UiTools do
     if remaining <= 0 do
       expected = if condition.absent, do: "gone", else: condition.state
       waited_in_vain = {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
-      if condition.absent, do: waited_in_vain, else: with_names_after_wait(waited_in_vain, entry, condition.locator)
+      if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition.locator)
     else
       {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
 
       case wait_outcome(answer, condition) do
-        :again -> wait_again(state, entry, condition, deadline)
+        :again -> wait_again(state, entry, %{condition | left: []}, deadline)
+        :unmatched -> gone_unless_named(state, entry, condition, deadline)
         {:done, body} -> {body, state}
       end
     end
+  end
+
+  # Gone is that nothing shown can be the element asked for, as a find would take its name
+  # (`found_by_part_of_name/3`): "Loading" on the screen is no proof that "loading" is gone, nor is a screen
+  # that can't be read.
+  defp gone_unless_named(state, entry, condition, deadline) do
+    case names_left(state, entry, Protocol.with_listed_roles(condition.locator)) do
+      {[], state} -> {{:ok, %{}}, state}
+      {left, state} -> wait_again(state, entry, %{condition | left: left}, deadline)
+    end
+  end
+
+  defp names_left(state, entry, %{"name" => _name} = locator) do
+    case searched_tree(state, entry, locator) do
+      {nil, state} -> {:not_read, state}
+      {tree, state} -> {NearestNames.names_with(locator, tree), state}
+    end
+  end
+
+  defp names_left(state, _entry, _locator), do: {[], state}
+
+  defp with_names_left({{:error, "timeout", detail}, state}, condition) do
+    told =
+      case condition.left do
+        [] -> ""
+        :not_read -> ". Nothing has that name, and the screen could not be read for one like it"
+        names -> ". " <> NearestNames.describe_left(condition.locator["name"], names)
+      end
+
+    {{:error, "timeout", detail <> told}, state}
   end
 
   # An element that is there and never reached the state is no misnamed one.
@@ -2835,7 +2866,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: {:done, {:ok, %{}}}
+  defp wait_outcome({:error, "not_found", _detail}, %{absent: true}), do: :unmatched
   defp wait_outcome({:error, code, _detail}, _condition) when code in ["not_found", "timeout"], do: :again
   defp wait_outcome(answer, _condition), do: {:done, answer}
 
@@ -3128,7 +3159,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
+        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 

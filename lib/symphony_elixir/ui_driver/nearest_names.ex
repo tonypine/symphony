@@ -92,14 +92,26 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   def names_with(_locator, _tree), do: []
 
+  # A short name is only ever itself.
   defp holds_words?(name, words),
-    do: String.length(words) >= @least_contained_length and name =~ Regex.compile!("(?<![\\p{L}\\p{N}])#{Regex.escape(words)}(?![\\p{L}\\p{N}])", "u")
+    do: name == words or (String.length(words) >= @least_contained_length and name =~ Regex.compile!("(?<![\\p{L}\\p{N}])#{Regex.escape(words)}(?![\\p{L}\\p{N}])", "u"))
 
   @doc "That several `names` hold the one asked, as a tool's error says it: at most eight of them, shortened."
   @spec describe_several(String.t(), [String.t()]) :: String.t()
   def describe_several(asked, names) do
+    "No element is named #{Jason.encode!(asked)}, and #{length(names)} names hold it: #{told_names(names)}. Give one of them whole."
+  end
+
+  @doc "That `names` still on the screen can be the one asked to be gone, as a tool's error says it."
+  @spec describe_left(String.t(), [String.t()]) :: String.t()
+  def describe_left(asked, names),
+    do:
+      "Still on the screen, and #{Jason.encode!(asked)} can stand for it: #{told_names(names)}. Give the whole name of the one to be gone, " <>
+        "or its role, test_id or within when it is none of these."
+
+  defp told_names(names) do
     told = names |> Enum.take(@most_of_role) |> Enum.map_join(", ", &Jason.encode!(shortened(&1, @most_name_told)))
-    "No element is named #{Jason.encode!(asked)}, and #{length(names)} names hold it: #{told}#{if length(names) > @most_of_role, do: " and others"}. Give one of them whole."
+    if length(names) > @most_of_role, do: told <> " and others", else: told
   end
 
   defp likeness(element, asked) do

@@ -34,6 +34,9 @@ defmodule SymphonyElixir.UiDriver.NearestNamesTest do
 
     both = %{"children" => for(name <- ["Save", "save"], do: %{"role" => "button", "name" => name})}
     assert names(%{"name" => "SAVE"}, both) == ["Save", "save"]
+
+    short = %{"children" => for(name <- ["OK", "ok", "ok then"], do: %{"role" => "button", "name" => name})}
+    assert names(%{"name" => "Ok"}, short) == ["OK", "ok"]
   end
 
   test "of many names that hold it, the first eight are told" do
