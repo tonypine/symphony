@@ -3420,9 +3420,8 @@ not require recognizing or validating extension fields unless that extension is 
   be able to write to it, and gets only the packages of a registry its allow list has. No credential
   or cookie of a sandbox MUST reach it or a registry through it. A stored file MUST be checked
   against its SHA-256 before it is served. Only the manifest's `install` commands and the
-  browser downloads above use it. A cache
-  that is empty, damaged or missing MUST NOT make an install fail, and an install through it MUST
-  leave the lockfiles as an install without it would.
+  browser downloads above use it. A cache that is empty, damaged or missing MUST NOT make an install
+  fail, and an install through it MUST leave the lockfiles as an install without it would.
 - `notifications.enabled`: boolean, default `false`
 - `notifications.redact_titles`: boolean, default `false`
 - `notifications.channels`: list of Slack/webhook channel configs, default `[]`
