@@ -530,18 +530,21 @@ func (m *Machine) inGuest(ctx context.Context, name string, command ...string) (
 // with no standard input has AnswerWithin to end; one with it lasts as long as what it is sent takes, and its caller
 // bounds it: a runner's launch by LaunchWithin (Start), the job copy's making by the agent's life.
 func (m *Machine) asRoot(ctx context.Context, name string, stdin io.Reader, script, what string, args ...string) (string, error) {
-	argv := append([]string{"exec"}, name)
-	if stdin != nil {
-		argv = []string{"exec", "-i", name}
-	}
-	argv = append(argv, "/usr/bin/sudo", "-n", "/bin/sh", "-c", script, what)
-	argv = append(argv, args...)
 	if stdin == nil {
-		ctx, cancel := context.WithTimeout(ctx, m.AnswerWithin)
-		defer cancel()
-		return m.Run.Run(ctx, nil, m.Tart, argv...)
+		return m.asRootWithin(ctx, m.AnswerWithin, name, script, what, args...)
 	}
-	return m.Run.Run(ctx, stdin, m.Tart, argv...)
+	return m.Run.Run(ctx, stdin, m.Tart, append([]string{"exec", "-i", name}, rootCommand(script, what, args)...)...)
+}
+
+// asRootWithin runs script as asRoot does, with no standard input, for at most within.
+func (m *Machine) asRootWithin(ctx context.Context, within time.Duration, name, script, what string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	return m.Run.Run(ctx, nil, m.Tart, append([]string{"exec", name}, rootCommand(script, what, args)...)...)
+}
+
+func rootCommand(script, what string, args []string) []string {
+	return append([]string{"/usr/bin/sudo", "-n", "/bin/sh", "-c", script, what}, args...)
 }
 
 // recover finds the job VMs and runners an earlier agent left, by the Mac's own records of them: a job VM whose record

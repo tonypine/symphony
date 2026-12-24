@@ -153,8 +153,9 @@ type Machine struct {
 	FetchRetry time.Duration
 	// GuestWait is how long a VM's guest has to answer once it started, its desktop session to come, its cache disk to
 	// mount and the job copy's VM to stop; RecoverWait is how long a job VM an earlier agent left has to answer, at this
-	// agent's start. LaunchWithin is how long the guest has to end a runner's launch (two minutes when 0).
-	GuestWait, RecoverWait, LaunchWithin time.Duration
+	// agent's start. LaunchWithin is how long the guest has to end a runner's launch (two minutes when 0), and
+	// RemoveWithin a runner's removal (five minutes when 0), which deletes all its job built.
+	GuestWait, RecoverWait, LaunchWithin, RemoveWithin time.Duration
 	// CopyRetry is the least time between two tries at the job copy, once one failed.
 	CopyRetry time.Duration
 	// Now is the time (time.Now).
@@ -333,9 +334,9 @@ func New(dir, tartPath, image string, logger *log.Logger) *Machine {
 		RootSetUID:  rootSetUID,
 		GuestWait:   10 * time.Minute,
 		RecoverWait: 30 * time.Second, ListFor: 2 * time.Second, AnswerWithin: 30 * time.Second, Poll: 5 * time.Second,
-		LaunchWithin: defaultLaunchWithin,
-		Sleep:        time.Sleep,
-		Log:          logger, KeepFor: 10 * time.Minute, Addresses: MacAddresses, MacCores: macCores, MacMemoryMB: macMemoryMB,
+		LaunchWithin: defaultLaunchWithin, RemoveWithin: defaultRemoveWithin,
+		Sleep: time.Sleep,
+		Log:   logger, KeepFor: 10 * time.Minute, Addresses: MacAddresses, MacCores: macCores, MacMemoryMB: macMemoryMB,
 		started: time.Now(),
 	}
 }
@@ -350,6 +351,10 @@ func (m *Machine) settings() Settings {
 // defaultLaunchWithin is how long a guest has to end a runner's launch: a sweep of at most six seconds, a few files, and
 // at most a minute until launchd starts the job (startedFunction).
 const defaultLaunchWithin = 2 * time.Minute
+
+// defaultRemoveWithin is how long a runner's removal may take: a macOS app's checkout and build are gigabytes of small
+// files, deleted while the VM's other job goes on.
+const defaultRemoveWithin = 5 * time.Minute
 
 // Ready is githubrunner.Machine: one answer for the whole Mac. It is nil while a job VM is there that a runner can start
 // in (neither spent nor stale): a start for its repository needs nothing else, and one for another repository is Start's
