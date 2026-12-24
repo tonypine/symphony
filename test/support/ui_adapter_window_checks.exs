@@ -55,7 +55,6 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   def names do
     [
       "scroll: an edge scroll reaches the end of a ScrollView past the pages it loads",
-      "scroll: an edge scroll reaches the last row of a List, and at a point its first row again",
       "scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down",
       "key: command-[ runs Back and command-1 runs Inbox",
       "key: command-comma opens Settings",
@@ -90,14 +89,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     first = shown!(session, "Page row 1")
     refute text_shown?(session, "Page row 180"), "Page row 180 shows before any scroll: the pad shows too much"
     edge = call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"})
-    assert_edge!(session, edge, "Page row 180", :last)
-  end
-
-  defp check("scroll: an edge scroll reaches the last row of a List, and at a point its first row again", session) do
-    first = shown!(session, "List row 1")
-    point = centre(first)
-    assert_edge!(session, call!(session, "scroll", %{"target" => %{"handle" => first.handle}, "to" => "bottom"}), "List row 200", :last)
-    assert_edge!(session, call!(session, "scroll", %{"target" => %{"point" => point}, "to" => "top"}), "List row 1", :first)
+    assert_reached_bottom!(session, edge, "Page row 180")
   end
 
   defp check("scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down", session) do
@@ -330,11 +322,11 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   defp centre(%Element{frame: {x, y, width, height}}), do: %{"x" => x + width / 2, "y" => y + height / 2}
 
-  # An edge scroll's answer: it reached the edge, the row at that edge shows inside the scroll area
-  # it names, and the answer's first or last text is that row.
-  defp assert_edge!(session, edge, row, which) do
+  # An answer of a scroll to the bottom: it got there, the last row shows inside the scroll area it names, and is the
+  # answer's last text.
+  defp assert_reached_bottom!(session, edge, row) do
     assert edge["at_edge"] == true, "the edge scroll did not reach the edge: #{inspect(edge)}"
-    assert get_in(edge, ["visible", Atom.to_string(which)]) == row, "the edge scroll's #{which} row is not #{row}: #{inspect(edge["visible"])}"
+    assert get_in(edge, ["visible", "last"]) == row, "the edge scroll's last row is not #{row}: #{inspect(edge["visible"])}"
     %{"x" => area_x, "y" => area_y, "width" => area_width, "height" => area_height} = edge["scroll_area"]
     {x, y, width, height} = shown!(session, row).frame
 

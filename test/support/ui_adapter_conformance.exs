@@ -508,7 +508,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   # An edge scroll leaves the list at its bottom, where a scroll by lines down moves nothing; it is
   # scrolled back up, so the group's next tool finds the list as its own case does.
-  defp scroll_to_top(session), do: call!(session, "scroll", %{"target" => items_target(session), "to" => "top"})
+  defp scroll_to_top(session) do
+    result = call!(session, "scroll", %{"target" => items_target(session), "to" => "top"})
+    assert result["at_edge"] == true, "the scroll to the top never reached it: #{inspect(result)}"
+    assert get_in(result, ["visible", "first"]) == "Item 1", "the list's first row shown is not Item 1: #{inspect(result)}"
+  end
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
