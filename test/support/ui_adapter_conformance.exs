@@ -682,6 +682,15 @@ defmodule SymphonyElixir.UiAdapterConformance do
     {crop_size, whole_size} = {cropped["picture_size"], whole["picture_size"]}
     assert crop_size["width"] < whole_size["width"] and crop_size["height"] < whole_size["height"], "the crop is as large as the window: #{inspect(cropped)}"
     assert cropped["frame"] == %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}, "the crop shows another region than asked: #{inspect(cropped["frame"])}"
+
+    # An element's frame is a crop as it is, also below the fold of a page.
+    if long_page = context.fixture["long_page"] do
+      call!(session, "open", %{"location" => long_page["location"]})
+      %{"elements" => [%{"frame" => frame}]} = call!(session, "find", %{"test_id" => long_page["end"]})
+      pictured = call!(session, "look", %{"target" => "crop", "crop" => frame})
+      assert pictured["frame"] == frame, "the crop of #{inspect(frame)}, below the window, shows #{inspect(pictured["frame"])}"
+      assert_picture_of_frame(context, pictured)
+    end
   end
 
   # The window's picture holds the app's elements and, opened over it, a menu: the menu is in the

@@ -89,7 +89,10 @@ to `registry.yml`.
   `opens_new_tab` and `placeholder`; an element without one leaves the field out. Only a browser says a
   link's `url`: neither WebDriverAgentMac's nor UiAutomator2's elements hold it.
 - Layout px only: every coordinate, frame, size and distance on the wire is in the px the app is laid
-  out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. Density is stated
+  out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. They are counted from one
+  corner, the screen's, or the window's on a headless browser: a frame one call answers is another's crop as
+  it is. A crop below a web page's fold is taken there, with nothing scrolled; a point outside the window,
+  where no mouse can be, is `not_shown`. Density is stated
   apart: a look's picture keeps the screen's full resolution, `pixel_density` says how many of the
   screen's pixels one px takes, and `picture_size` is the file's own. Only when the
   look asks for one (`preview`), and its picture is over 1568 pixels a side, the answer's `preview` may

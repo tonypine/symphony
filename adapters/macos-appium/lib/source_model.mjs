@@ -167,7 +167,7 @@ export function isVisible(node) {
 const FLOATING = new Set(["Sheet", "Popover", "Menu", "Dialog", "Alert"]);
 
 const isShown = (frame) => frame.width > 0 && frame.height > 0;
-const overlaps = (first, second) =>
+export const overlaps = (first, second) =>
   first.x <= second.x + second.width && second.x <= first.x + first.width && first.y <= second.y + second.height && second.y <= first.y + first.height;
 
 function unionOf(first, second) {

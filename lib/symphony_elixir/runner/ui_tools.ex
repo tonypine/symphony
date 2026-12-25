@@ -3051,7 +3051,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @target %{
     "type" => "object",
     "description" =>
-      "{handle}, {point: {x, y}} in px, as elements' frames are, or a locator as {{tool:ui_find}} takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+      "{handle}, {point: {x, y}} in px, as elements' frames are, inside the window, or a locator as {{tool:ui_find}} takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
@@ -3064,7 +3064,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   }
   @frame %{
     "type" => "object",
-    "description" => "The region to show when the picture's target is crop, in px, as elements' frames are. Only with crop.",
+    "description" => "The region to show when the picture's target is crop, in px: an element's frame as it was answered. Only with crop.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
@@ -3161,7 +3161,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_look",
         "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree holds what is shown, with the fields that say something, and is cut to a few levels unless full is true. " <>
-          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. A small crop comes magnified. " <>
+          "Answers the frame it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. A small crop comes magnified. " <>
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
@@ -3232,7 +3232,13 @@ defmodule SymphonyElixir.Runner.UiTools do
       )
 
   defp tool_spec("ui_measure"),
-    do: spec("ui_measure", "The frames of elements and the space between each one and the next.", %{"handles" => %{"type" => "array", "items" => @handle, "minItems" => 1}}, ["handles"])
+    do:
+      spec(
+        "ui_measure",
+        "The frames of elements, each a {{tool:ui_look}}'s crop as it is, and the space between each one and the next.",
+        %{"handles" => %{"type" => "array", "items" => @handle, "minItems" => 1}},
+        ["handles"]
+      )
 
   defp tool_spec("ui_drag"),
     do:

@@ -147,9 +147,9 @@ test("an evaluate the page never answers is a bounded timeout naming the page as
   });
 });
 
-test("look at the window is the viewport; at a crop, the part of it inside the viewport; each says the region it shows, the screen's density and the file's size", async () => {
-  // The page's density when asked for it, else its tree.
-  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { id: 1, role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
+test("look at the window is the viewport; at a crop, the part of it on the page; each says the region it shows, the screen's density and the file's size", async () => {
+  // The page's density when asked for it, where it is in the window, else its tree.
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : String(asked).includes("pageTop") ? { x: 0, y: 0, width: 1280, height: 3000 } : { id: 1, role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
   const playwright = fakePlaywright({ evaluate });
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1280, height: 800 } });
@@ -161,7 +161,16 @@ test("look at the window is the viewport; at a crop, the part of it inside the v
   assert.deepEqual(cropped.picture_size, { width: 160, height: 100 });
   assert.deepEqual(cropped.frame, { x: 1200, y: 0, width: 80, height: 50 });
   assert.deepEqual(playwright.calls.filter(([name]) => name === "screenshot").map(([, clip]) => clip), [null, cropped.frame]);
-  await assert.rejects(driver.look({ target: "crop", crop: { x: 1300, y: 0, width: 10, height: 10 } }), (error) => error.code === "not_found");
+  await assert.rejects(driver.look({ target: "crop", crop: { x: 1300, y: 0, width: 10, height: 10 } }), (error) => error.code === "not_found" && /x 0 to 1280 and y 0 to 3000, in px from the window's top left corner/.test(error.detail));
+});
+
+test("a point outside the window is refused with the window's size, and no mouse is moved", async () => {
+  const driver = await driverWith(fakePlaywright({ evaluate: async () => null }));
+  await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1280, height: 800 } });
+  const target = { point: { x: 100, y: 1010 } };
+  for (const act of [() => driver.click({ target }), () => driver.hover({ target }), () => driver.context_menu({ target }), () => driver.type({ target, text: "a" }), () => driver.scroll({ target, y: 10 }), () => driver.drag({ from: target, to: { point: { x: 1, y: 1 } } })]) {
+    await assert.rejects(act(), (error) => error.code === "not_shown" && /the point 100, 1010 is outside the window \(1280 by 800 px\), so nothing was done/.test(error.detail));
+  }
 });
 
 test("a look asked for a preview has one when its picture is over 1568 pixels a side, the same shot at one pixel a CSS px; a smaller one, one at that density already, and one not asked have none", async () => {

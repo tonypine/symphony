@@ -948,6 +948,7 @@ test("look at a crop keeps the region at full resolution, and says which region 
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, picture))), { width: 10, height: 8 });
   const clamped = await driver.look({ target: "crop", crop: { x: 18, y: -1, width: 10, height: 4 }, depth: 1 });
   assert.deepEqual(clamped.frame, { x: 18, y: 0, width: 2, height: 3 }, "the frame is what the picture shows, not what was asked");
+  await assert.rejects(driver.look({ target: "crop", crop: { x: 2, y: 30, width: 5, height: 4 }, depth: 1 }), (error) => error.code === "not_found" && /off the screen \(20 by 10 px, counted from its top left corner\).*ui_scroll with reveal/.test(error.detail));
 });
 
 // A screen of 200 by 100 points at 2 pixels each.

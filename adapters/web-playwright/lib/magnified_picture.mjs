@@ -18,14 +18,14 @@ const setMetrics = (session, { width, height, deviceScaleFactor }) =>
     screenOrientation: { angle: 0, type: "landscapePrimary" },
   });
 
-export async function captureMagnified(page, frame, density, metrics) {
+export async function captureMagnified(page, frame, density, metrics, beyondWindow) {
   if (!sessions.has(page)) sessions.set(page, await page.context().newCDPSession(page));
   const session = sessions.get(page);
   await setMetrics(session, metrics);
   // The clip is on the page, and the frame in the window.
   const scrolled = await page.evaluate(() => ({ x: window.visualViewport.pageLeft, y: window.visualViewport.pageTop }));
   const clip = { x: frame.x + scrolled.x, y: frame.y + scrolled.y, width: frame.width, height: frame.height, scale: density / metrics.deviceScaleFactor };
-  const { data } = await session.send("Page.captureScreenshot", { format: "png", clip });
+  const { data } = await session.send("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: beyondWindow });
   const png = Buffer.from(data, "base64");
   // A PNG's header gives its width and height at bytes 16 and 20.
   return { png, size: { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } };
