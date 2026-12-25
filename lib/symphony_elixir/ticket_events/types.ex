@@ -319,11 +319,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
   an `ask` (at most 20,000), the sibling keys whose merge it waits on (`after`), a `repo` when it is
   not the parent's and the `identifier` Symphony fills once the ticket exists.
 
-  Three types, all machine-only, are the loop a first plan goes through before it is written
+  Four types, all machine-only, are the loop a first plan goes through before it is written
   (`SymphonyElixir.Conductor.PlanTrace`): `plan.drafted` (what `plan.written` holds, when the turn
   that wrote it `began_at`, its `answers` to the gaps of the last trace, and the `update` and
   `services` its publishing carries out), `plan.traced` (a reviewer's trace of the draft `draft_id`,
-  `SymphonyElixir.TraceRecord`) and `plan.publish_refused` (the draft Symphony could not publish,
+  `SymphonyElixir.TraceRecord`), `plan.trace_read` (that trace as soon as it is read, when it still has
+  the gaps of the trace before to mark: the `plan.traced` that follows holds it whole) and `plan.publish_refused` (the draft Symphony could not publish,
   with the `reason`).
 
   `check.proved` is an agent's, in any run, or the machine's: a check of the current plan
@@ -2123,6 +2124,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
     },
     # One trace of a draft (`SymphonyElixir.TraceRecord`), by a fresh reviewer.
     "plan.traced" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [draft_id: {:string, 40}] ++ TraceRecord.event_fields(),
+      optional: @signal,
+      idempotency: :writer
+    },
+    # A trace whose turn has yet to mark the earlier gaps, kept so that a turn that ends there loses none of it.
+    "plan.trace_read" => %{
       writers: [:machine],
       run_kinds: [],
       required: [draft_id: {:string, 40}] ++ TraceRecord.event_fields(),

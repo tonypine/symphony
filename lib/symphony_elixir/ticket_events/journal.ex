@@ -108,6 +108,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "plan.written" => "note",
     "plan.drafted" => "note",
     "plan.traced" => "note",
+    "plan.trace_read" => "note",
     "reach.traced" => "note",
     "qa_pass.judged" => "note",
     "plan.publish_refused" => "note",

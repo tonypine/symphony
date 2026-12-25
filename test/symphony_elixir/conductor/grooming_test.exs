@@ -714,6 +714,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       refute marking =~ "ViewState.swift"
       assert timeout_ms <= 5_000
       assert [_first, %{run_id: ^run_id, payload: traced}] = events(ctx.issue_id, "plan.traced")
+      assert [%{run_id: ^run_id, payload: %{earlier: []}}] = events(ctx.issue_id, "plan.trace_read")
       assert %{gaps: [], earlier: [%{id: "g1", state: "closed"}]} = traced
       assert %{payload: %{tokens: 120}} = List.last(events(ctx.issue_id, "run.ended"))
 
@@ -993,13 +994,125 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert String.length(missing) == 5_000
     end
 
-    test "a session on the earlier gaps that marks none is a step that failed", ctx do
+    test "marks that fail lose no trace: it is stored before they are asked for, and they are asked again alone", ctx do
       rounds(ctx, [1])
       assert step(ctx, 0) == :again
+      flush()
       # The reviewer's own answer again, which marks nothing.
       log = capture_log(fn -> assert groom(ctx, planned()) == :again end)
       assert log =~ "the answer holds no `earlier`"
       assert [_first] = events(ctx.issue_id, "plan.traced")
+      assert [%{run_id: traced_by, payload: read}] = events(ctx.issue_id, "plan.trace_read")
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "the gaps found in its plan before were not marked: unreadable answer: the answer holds no `earlier`"
+
+      # The next step reads no plan again: a fresh session gives the marks, beside the trace that was stored.
+      assert step(ctx, 1) == :again
+      refute_received {:review, _facts}
+      assert_received {:earlier, %{"trace" => %{"segments" => [_segment], "gaps" => []}, "earlier_gaps" => [%{"id" => "g1"}], "plan" => _plan}}
+      assert [_first, %{run_id: marked_by, payload: marked}] = events(ctx.issue_id, "plan.traced")
+      assert marked_by != traced_by
+      assert Map.delete(marked, :earlier) == Map.delete(read, :earlier)
+      assert [%{id: "g1", state: "closed"}] = marked.earlier
+      assert groom(ctx, planned()) == :ok
+    end
+
+    test "marks their provider cannot give now wait, and the trace waits with them", ctx do
+      rounds(ctx, [1])
+      assert step(ctx, 0) == :again
+
+      limited = fn
+        _plan, _issue, _run_id, "You check" <> _rest -> {:error, {:usage_limited, %{}}, 0}
+        _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace())], 7}
+      end
+
+      assert {:wait, "the Conductor's provider is at its usage limit"} =
+               Conductor.run(plan(ctx), ctx.issue, turn: limited, worker_host: "elsewhere", usage_limit_seen: fn _info, _identifier -> :ok end)
+
+      assert status_notes(ctx.issue_id) == []
+      assert %{payload: %{tokens: 7}} = List.last(events(ctx.issue_id, "run.ended"))
+      assert [_read] = events(ctx.issue_id, "plan.trace_read")
+      assert step(ctx, 1) == :again
+      assert [_first, %{payload: %{gaps: [], earlier: [%{state: "closed"}]}}] = events(ctx.issue_id, "plan.traced")
+    end
+
+    test "a trace that cannot be stored asks for no marks, and its turn's tokens still count", ctx do
+      rounds(ctx, [1])
+      assert step(ctx, 0) == :again
+      test = self()
+
+      refusing = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked, prompt})
+        {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
+        {:ok, [Jason.encode!(trace())], 7}
+      end
+
+      on_exit(fn -> :mnesia.change_table_access_mode(@events_table, :read_write) end)
+      traced = fn -> Conductor.run(plan(ctx), ctx.issue, turn: refusing, worker_host: "elsewhere") end
+      log = capture_log(fn -> assert {:wait, "a failed step of Grooming could not be counted" <> _why} = traced.() end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_write)
+      assert log =~ "its plan was not traced: the trace of its plan could not be recorded"
+      assert_received {:asked, _review}
+      refute_received {:asked, _marks}
+      assert events(ctx.issue_id, "plan.trace_read") == []
+    end
+
+    # One trace of a first draft whose answers are `answers`, one per prompt: what each prompt was asked with.
+    defp traced_with(ctx, answers) do
+      assert step(ctx, 0) == :again
+      test = self()
+      {:ok, left} = Agent.start_link(fn -> answers end)
+
+      script = fn plan, _issue, run_id, prompt ->
+        send(test, {:asked, run_id, plan[:resume_session_id], prompt})
+        Agent.get_and_update(left, fn [answer | rest] -> {answer, rest} end)
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere") == :again end)
+      assert Agent.get(left, & &1) == []
+    end
+
+    test "a trace that cannot be read goes back to its session once, with why, in the same run", ctx do
+      unread = Jason.encode!(%{trace() | "segments" => []})
+      traced_with(ctx, [{:ok, [unread], 5, "sess-trace"}, {:ok, [Jason.encode!(trace())], 6, "sess-trace"}])
+
+      assert_received {:asked, run_id, nil, _review}
+      assert_received {:asked, ^run_id, "sess-trace", given_back}
+      assert given_back =~ "Symphony refused your answer to this turn, and nothing of it was recorded or sent: `segments` must hold at least one entry"
+      assert [%{run_id: ^run_id, payload: %{segments: [%{id: "p1"}]}}] = events(ctx.issue_id, "plan.traced")
+      assert %{payload: %{tokens: 11}} = List.last(events(ctx.issue_id, "run.ended"))
+      assert status_notes(ctx.issue_id) == []
+    end
+
+    test "a second trace that cannot be read is a step that failed, with why on the ticket", ctx do
+      # A harness that resumes no session is asked with the whole prompt and the answer it gave.
+      traced_with(ctx, [{:ok, ["I read it all."], 5}, {:ok, [Jason.encode!(%{trace() | "segments" => []})], 6}])
+      assert_received {:asked, run_id, nil, review}
+      assert_received {:asked, ^run_id, nil, again}
+      assert String.starts_with?(again, review)
+      assert again =~ "I read it all."
+      assert again =~ "the answer holds no JSON object"
+      assert events(ctx.issue_id, "plan.traced") == []
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "its plan was not traced: unreadable answer: `segments` must hold at least one entry"
+      assert %{payload: %{tokens: 11}} = List.last(events(ctx.issue_id, "run.ended"))
+    end
+
+    test "a second try that ends with no answer tells both: what could not be read, and how it ended", ctx do
+      traced_with(ctx, [{:ok, ["I read it all."], 5}, {:error, :timeout, 0}])
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "the answer holds no JSON object; asked again, the turn ran past its time limit"
+    end
+
+    test "a second try its provider cannot take now waits", ctx do
+      assert step(ctx, 0) == :again
+
+      limited = fn _plan, _issue, _run_id, prompt ->
+        if prompt =~ "Symphony refused your answer", do: {:error, {:usage_limited, %{}}, 0}, else: {:ok, ["I read it all."], 5}
+      end
+
+      assert {:wait, "the Conductor's provider is at its usage limit"} =
+               Conductor.run(plan(ctx), ctx.issue, turn: limited, worker_host: "elsewhere", usage_limit_seen: fn _info, _identifier -> :ok end)
     end
 
     test "a trace that leaves a segment's evidence out is read, as what could not be read", ctx do

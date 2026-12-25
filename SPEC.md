@@ -715,7 +715,10 @@ not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh rea
 Symphony's tools that read the code, its CI and its services and none that reads the ticket's record or its pull
 request, traces the newest draft from end to end (`plan.traced`: the segments of its
 path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
-closed or open by the same session in the same turn, told of them only once its own trace is written), a draft with an open major gap is drafted again, and one with none is written as
+closed or open by the same session in the same turn, told of them only once its own trace is written and
+stored, `plan.trace_read`, so marks that fail are asked again alone; an answer that holds no trace
+Symphony can read goes back once in the same turn), a draft with an open major gap is drafted again, and
+one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
 next draft reads). A segment that is not there is a major gap only when the trace names no owner for it;
 one a limit of the plan covers, or that is the pipeline's own (a run on `main`, a published build), needs

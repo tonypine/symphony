@@ -3280,7 +3280,9 @@ exactly as before.
   (`plan.traced`). While it traces it is told of no gap found before. It reads the protected paths too: a plan that changes one
   without saying that the person must allow it has a major gap. When the trace before left major
   gaps, the same session is asked about them once its own trace is written, in the same turn, and marks each one
-  closed, partly closed or open. A trace after a redraft that cuts the same slice of the map gets the segments
+  closed, partly closed or open. An answer that holds no trace Symphony can read goes back to its session
+  once, with why, in the same turn. The trace is stored as soon as it is read (`plan.trace_read`), so when the
+  turn ends without the marks, the next step asks a fresh session for those alone. A trace after a redraft that cuts the same slice of the map gets the segments
   read before and the passages the redraft changed: it reads again what those touch and what had a gap, and
   the other segments stand as they were read. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
