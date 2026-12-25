@@ -908,11 +908,49 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{state: "waiting"}, %{state: "busy"}] = Runners.list_unended()
 
       said = [%{"id" => waiting.id, "state" => "running"}, %{"id" => busy.id, "state" => "running"}]
-      report = fn -> report!(host, said) end
+
+      # The report has the process look too: that look ends before the rows are back, as they come back one by one.
+      report = fn ->
+        report!(host, said)
+        :sys.get_state(GitHubRunners)
+      end
+
       log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, report) end)
       refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
       assert log =~ "The runners a report listed were left as they are host_id=#{host} reason="
       assert [%{state: "waiting"}, %{state: "busy"}] = Runners.list_unended()
+    end
+
+    test "a look that can't read the runners starts none, though they can be read again as it places them", %{github: github} = world do
+      host!("linux-1", %{"github_jobs" => 3})
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      started = Enum.map(Runners.list_unended(), & &1.id)
+      assert length(started) == 2
+      test = self()
+
+      # A look that counted the runners as none waits here to place more, until the rows are back.
+      holder =
+        spawn(fn ->
+          Placement.exclusively(fn ->
+            send(test, :held)
+            receive do: (:go -> :ok)
+          end)
+        end)
+
+      assert_receive :held
+
+      look_unread = fn ->
+        :ok = GitHubRunners.wake()
+        refute_receive :never, 200
+      end
+
+      log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, look_unread) end)
+      send(holder, :go)
+      _state = :sys.get_state(GitHubRunners)
+      assert log =~ "The GitHub runners could not be read"
+      assert Enum.map(Runners.list_unended(), & &1.id) == started
+      assert waits_by_job() == %{}
     end
 
     test "a VM with too little memory says how much" do

@@ -15,7 +15,8 @@ defmodule SymphonyElixir.GitHubRunners do
   Nothing of GitHub is asked while no VM takes GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`). Pauses of Symphony's queue
   hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
   without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`), and while a job whose code is not known to be the
-  repository's own is queued, the runners that have all its labels and no job yet are taken away from GitHub.
+  repository's own is queued, the runners that have all its labels and no job yet are taken away from GitHub. A look that
+  can't read the runners starts none, and leaves why each job waits as it was.
 
   A job or runner row that changes sends a notice on the live channel (`SymphonyElixir.GitHubRunners.Jobs`,
   `SymphonyElixir.GitHubRunners.Runners`), and so does a queued job whose wait a look changed (`waits/1`): an open Runs
@@ -287,8 +288,16 @@ defmodule SymphonyElixir.GitHubRunners do
       Runners.withdraw_free_runners(repository, labels, why, now, state.gh_opts)
     end
 
+    case Runners.fetch_unended() do
+      {:ok, unended} -> place_missing(state, Demand.missing(jobs, unended, githubs), jobs, held, by_key, now)
+      # Counted as none, each queued job would get a second runner: the next look starts what is missing.
+      {:error, _reason} -> %{state | waits: Map.merge(state.waits, held)}
+    end
+  end
+
+  defp place_missing(state, missing, jobs, held, by_key, now) do
     unstarted =
-      for missing <- jobs |> Demand.missing(Runners.list_unended(), githubs) |> in_queue_order(jobs),
+      for missing <- in_queue_order(missing, jobs),
           do: {missing, start(missing, by_key[missing.repository_id], state, now)}
 
     waits =

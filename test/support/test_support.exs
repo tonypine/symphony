@@ -631,7 +631,7 @@ defmodule SymphonyElixir.TestSupport do
   # gone), as a store refusal looks to every reader, then puts the table and its rows back.
   def run_specs_unreadable(fun), do: run_store_table_unreadable(:symphony_run_store_totals, fun)
 
-  @doc "Runs `fun` with the run store's mnesia `table` gone, so every read of it fails; the table and its rows come back after."
+  @doc "Runs `fun` with the run store's mnesia `table` gone, so every read of it fails; the table comes back after, then its rows: what `fun` has another process read must end in `fun`."
   def run_store_table_unreadable(table, fun) do
     create_opts = [
       attributes: :mnesia.table_info(table, :attributes),
