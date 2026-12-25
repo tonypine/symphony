@@ -10,6 +10,8 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
     * A pull request that could not be opened for a reason Symphony found on GitHub
       (`SymphonyElixir.AgentTools.GitHub.create_pull_request/5`) says what to do next.
     * What Linear refused carries Linear's messages.
+    * An argument of another shape than the tool's schema gives (`SymphonyElixir.AgentTools.ArgumentShape`)
+      is `argument_shape`, with the shape wanted.
     * Any other error has its tag as `code`, and as message its sentence
       (`SymphonyElixir.ErrorSentence`), else the tag in words with the text it carries. That error is
       logged whole.
@@ -47,6 +49,8 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
     do:
       "This branch's pull request is already open: #{url}. No other was opened, and what is pushed to the branch goes into it. " <>
         "Change its description with {{tool:github_update_pull_request_body}}."
+
+  def words({:argument_shape, message}), do: message
 
   def words({:branch_not_on_github, branch, pushed_by}),
     do: "The branch #{branch} is not on GitHub yet, so no pull request can be opened from it. #{push_first(pushed_by)}"

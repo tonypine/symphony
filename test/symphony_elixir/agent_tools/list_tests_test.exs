@@ -100,7 +100,8 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
       reason
     end
 
-    for files <- [[], "a", [1], Enum.map(1..51, &"test/#{&1}_test.exs")], do: assert(reason.(%{"files" => files}, session) == "invalid_files")
+    assert {false, %{"error" => %{"code" => "argument_shape"}}} = call(%{"files" => "a"}, session)
+    for files <- [[], [1], Enum.map(1..51, &"test/#{&1}_test.exs")], do: assert(reason.(%{"files" => files}, session) == "invalid_files")
     assert reason.(%{"files" => ["a"]}, Keyword.delete(session, :workspace)) == "no_workspace"
     assert reason.(%{"files" => ["a"]}, Keyword.delete(session, :manifest)) == "no_manifest"
   end

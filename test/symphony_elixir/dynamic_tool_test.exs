@@ -860,7 +860,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
             {%{"title" => " ", "description" => "body"}, "invalid_subissue_title"},
             {%{"title" => "Slice", "description" => nil}, "invalid_subissue_description"},
             {%{"title" => "Slice", "description" => "body", "priority" => 9}, "invalid_subissue_priority"},
-            {%{"title" => "Slice", "description" => "body", "blocked_by" => "TP-1"}, "invalid_subissue_blocked_by"}
+            {%{"title" => "Slice", "description" => "body", "blocked_by" => "TP-1"}, "argument_shape"},
+            {%{"title" => "Slice", "description" => "body", "blocked_by" => [" "]}, "invalid_subissue_blocked_by"}
           ] do
         response = DynamicTool.execute("linear_create_subissue", args, opts)
         assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
@@ -1194,7 +1195,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       for {args, code} <- [
             {%{base | "status" => " "}, "invalid_summary_status"},
             {%{base | "changelog_entry" => " "}, "invalid_summary_changelog_entry"},
-            {Map.put(base, "links", []), "invalid_summary_links"},
+            {Map.put(base, "links", []), "argument_shape"},
             {Map.put(base, "links", %{"artifacts" => [%{"label" => "PR"}]}), "invalid_summary_artifacts"},
             {Map.put(base, "links", %{"artifacts" => [%{"label" => "PR", "url" => "ftp://x"}]}), "invalid_summary_url"}
           ] do

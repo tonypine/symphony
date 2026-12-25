@@ -6,6 +6,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   require Logger
 
   alias SymphonyElixir.AgentTools.{
+    ArgumentShape,
     CodeLookup,
     FailureAnswer,
     GitHub,
@@ -843,11 +844,19 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     with {:ok, args} <- normalize_arguments(arguments),
          :ok <- reject_scope_arguments(tool, args),
          :ok <- validate_argument_keys(args, allowed_keys),
+         :ok <- ArgumentShape.check_call(tool, input_schema(tool), args),
          {:ok, result} <- fun.(args) do
       success_response(result)
     else
       {:error, reason} -> failure_response(tool_error_payload(reason))
     end
+  end
+
+  # A tool only a scope lists has its schema there; one listed nowhere takes any shape.
+  defp input_schema(tool) do
+    [:default, :conductor, :qa, :read_only]
+    |> Enum.find_value(%{}, fn scope -> Enum.find(tool_specs(scope), &(&1["name"] == tool)) end)
+    |> Map.get("inputSchema", %{})
   end
 
   defp execute_tool("linear_" <> _rest = tool, context, args, opts), do: execute_linear_tool(tool, context, args, opts)

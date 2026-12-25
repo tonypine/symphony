@@ -1513,6 +1513,39 @@ defmodule SymphonyElixir.McpServerTest do
     end
   end
 
+  test "an argument of another shape is refused in words before a remote run's tool or Symphony's own reads it" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+    test = self()
+
+    forward = fn tool, arguments -> send(test, {:forwarded, tool, arguments}) end
+    remote = %{issue_id: "issue-1", workspace: System.tmp_dir!(), forward_tool: forward}
+
+    for context <- [remote, Map.delete(remote, :forward_tool)] do
+      session = start_transport_session!(context, server)
+      socket = connect_session!(session)
+
+      try do
+        # The two calls of MA-46's run: the decision as text, and its options as the text of a list.
+        for {decision, argument} <- [
+              {~s(\n<parameter name="question">Should the sandbox reach the host?), "`decision` must be an object"},
+              {%{"question" => "Allow it?", "options" => ~s([{"label":"Allow the host"}])}, "`decision.options` must be a list"}
+            ] do
+          arguments = %{"title" => "Allow the host", "why" => "It is blocked", "if_unanswered" => "Waits", "decision" => decision}
+          response = request!(socket, 1, "tools/call", %{"name" => "linear_request_human_action", "arguments" => arguments})
+          assert %{"isError" => true, "content" => [%{"text" => text}]} = response["result"]
+          assert %{"error" => %{"code" => "argument_shape", "message" => message}} = Jason.decode!(text)
+          assert message =~ argument
+        end
+      after
+        close_socket(socket)
+        McpServer.stop_session(session, server: server)
+      end
+    end
+
+    refute_received {:forwarded, _tool, _arguments}
+  end
+
   test "a tool that exits answers that Symphony failed, with the reference its log line carries" do
     server = unique_server()
     start_supervised!({McpServer, name: server})

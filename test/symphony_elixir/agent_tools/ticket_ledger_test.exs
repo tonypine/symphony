@@ -250,7 +250,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         assert message =~ why
       end
 
-      assert {false, %{"error" => %{"reason" => "invalid_artifact", "message" => message}}} =
+      assert {false, %{"error" => %{"code" => "argument_shape", "message" => message}}} =
                call("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => "a.png"}, session(ctx))
 
       assert message =~ "must be a list"
@@ -485,10 +485,12 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     end
 
     test "an argument out of shape is refused, naming it", ctx do
-      for {key, value} <- [{"since", "yesterday"}, {"limit", 500}, {"limit", 0}, {"types", [1]}, {"types", "note"}, {"open_findings", "yes"}, {"run_id", 3}] do
+      for {key, value} <- [{"since", "yesterday"}, {"limit", 500}, {"limit", 0}, {"types", [1]}, {"open_findings", "yes"}, {"run_id", 3}] do
         assert {false, %{"error" => %{"reason" => "invalid_argument", "message" => message}}} = call("ticket_events", %{key => value}, session(ctx))
         assert message =~ "`#{key}`"
       end
+
+      assert {false, %{"error" => %{"code" => "argument_shape", "message" => "`types` must be a list of strings" <> _sent}}} = call("ticket_events", %{"types" => "note"}, session(ctx))
     end
   end
 

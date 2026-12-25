@@ -5,8 +5,7 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
-  alias SymphonyElixir.AgentTools.RunEndToEndTests
+  alias SymphonyElixir.AgentTools.{ArgumentShape, FailureAnswer, RunEndToEndTests}
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
@@ -934,7 +933,7 @@ defmodule SymphonyElixir.McpServer do
     task =
       Task.async(fn ->
         try do
-          {:ok, in_its_turn(tool, context, serving, fn -> execute_tool(tool, arguments, context) end)}
+          {:ok, in_its_turn(tool, context, serving, fn -> run_listed_tool(tool, arguments, context) end)}
         catch
           kind, reason -> {:raised, kind, reason, __STACKTRACE__}
         end
@@ -1274,6 +1273,17 @@ defmodule SymphonyElixir.McpServer do
 
   defp tool_specs_for_context(%{tool_scope: scope}), do: DynamicTool.tool_specs(scope)
   defp tool_specs_for_context(_context), do: tool_specs()
+
+  # An argument of another shape than the tool's schema gives is refused before anything reads it, here
+  # and in the runner alike.
+  defp run_listed_tool(tool, arguments, context) do
+    spec = Enum.find(tool_specs_for_context(context), %{}, &(&1["name"] == tool))
+
+    case ArgumentShape.check_call(tool, Map.get(spec, "inputSchema", %{}), arguments) do
+      :ok -> execute_tool(tool, arguments, context)
+      {:error, reason} -> %{"success" => false, "output" => Jason.encode!(%{"error" => FailureAnswer.answer(reason)})}
+    end
+  end
 
   defp execute_tool(tool, arguments, %{runner_tools: %{specs: specs, call: call}} = context) do
     if Enum.any?(specs, &(&1["name"] == tool)),
