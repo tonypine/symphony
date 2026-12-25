@@ -1437,7 +1437,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       runner = gh_runner(runs)
       log = capture_log(fn -> assert {:error, {:ci_pending, _info}} = run(epic(), gh_runner: runner, now: @now) end)
 
-      assert_received {:gh, ["run", "list", "--commit", @sha, "--limit", "100", "--json", "databaseId,workflowName,status,conclusion,url,createdAt"], _cwd}
+      assert_received {:gh, ["run", "list", "--commit", @sha, "--limit", "100", "--json", "databaseId,attempt,workflowName,status,conclusion,url,createdAt"], _cwd}
       refute_received {:qa_agent_run, _job, _settings, _opts}
 
       assert log =~ "Epic review for TP-823 waits for CI on c0ffee001122"

@@ -173,25 +173,40 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       assert {:ok, %{jobs: [%{log: "bad ? byte"}]}} = read({:run, "101"}, [], Map.put(no_steps, @log, {<<"bad ", 0xFF, " byte">>, 0}))
     end
 
-    test "a failed step followed by steps that print more reads the failed step's own end, whether gh names its step or not" do
-      for step_column <- [:unknown, :named] do
-        overrides = %{
-          @jobs => jobs([desktop_lock_job(JobLogs.steps(:snake))]),
-          @log => {JobLogs.log(step_column: step_column), 0}
-        }
+    test "a failed step followed by steps that print more reads the failed step's own end" do
+      overrides = %{@jobs => jobs([desktop_lock_job(JobLogs.steps(:snake))]), @log => {JobLogs.log(), 0}}
+      assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [], overrides)
+      assert %{failed_steps: ["Test the desktop lock"], log_of: "failed_steps", notice: nil} = job
+      assert %{first_line: 1, last_line: 5, total_lines: 5, truncated: false} = job
 
-        assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [], overrides)
-        assert %{failed_steps: ["Test the desktop lock"], log_of: "failed_steps", notice: nil} = job
-        assert %{first_line: 1, last_line: 5, total_lines: 5, truncated: false} = job
-
-        assert job.log ==
-                 "##[group]Run scripts/test-desktop-lock.sh\n##[endgroup]\nTesting the desktop lock\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1."
-      end
+      assert job.log ==
+               "##[group]Run scripts/test-desktop-lock.sh\n##[endgroup]\nTesting the desktop lock\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1."
 
       # One job reads the same, and the line limit keeps the step's end.
       overrides = %{@job => json(desktop_lock_job(JobLogs.steps(:snake))), @log => {JobLogs.log(), 0}}
       assert {:ok, %{jobs: [job]}} = read({:job, "201"}, [line_limit: 2], overrides)
       assert %{log: "#{JobLogs.failure()}\n##[error]Process completed with exit code 1.", total_lines: 5, truncated: true} == Map.take(job, [:log, :total_lines, :truncated])
+    end
+
+    test "several jobs are read by their ids, each failed, whole and without annotations when asked" do
+      long = Enum.map_join(1..500, "\n", &"2026-12-02T07:22:05.0Z line #{&1}")
+      answers = fn id, conclusion -> json(test_job(%{"id" => id, "conclusion" => conclusion, "steps" => []})) end
+      job = fn id -> ["api", "repos/acme/app/actions/jobs/#{id}"] end
+      logs = fn id -> ["api", "repos/acme/app/actions/jobs/#{id}/logs"] end
+      ids = Enum.map(301..312, &to_string/1)
+      overrides = Map.merge(Map.new(ids, &{job.(&1), answers.(&1, "failure")}), Map.new(ids, &{logs.(&1), {long, 0}}))
+
+      assert {:ok, read} = read({:jobs, ids}, [whole: true, annotations: false], overrides)
+      assert %{target: "jobs 301, 302" <> _more, omitted_jobs: 0} = read
+      assert length(read.jobs) == 12
+      assert Enum.all?(read.jobs, &(&1.total_lines == 500 and not &1.truncated and &1.annotations == []))
+
+      # An agent's read of them is bounded.
+      assert {:ok, %{omitted_jobs: 2, jobs: [first | _more]}} = read({:jobs, ids}, [annotations: false], overrides)
+      assert first.truncated
+
+      passed = Map.put(overrides, job.("302"), answers.("302", "success"))
+      assert read({:jobs, ["301", "302"]}, [], passed) == {:error, {:job_not_failed, "302", "SUCCESS"}}
     end
 
     test "several failed steps each give their own lines, in order" do

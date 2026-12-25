@@ -709,22 +709,14 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
     end
   end
 
-  test "fetch_failed_log and rerun_failed use gh run commands" do
+  test "rerun_failed uses the gh run command" do
     runner = fn
-      ["run", "view", "987", "--log-failed"], opts ->
-        assert opts[:stderr_to_stdout]
-        {"failed log", 0}
-
       ["run", "rerun", "987", "--failed"], opts ->
         assert opts[:stderr_to_stdout]
         {"", 0}
     end
 
-    assert {:ok, "failed log"} = PullRequest.fetch_failed_log("987", gh_runner: runner)
     assert :ok = PullRequest.rerun_failed("987", gh_runner: runner)
-
-    other_repo = fn ["run", "view", "987", "--log-failed", "-R", "acme/cycle"], _opts -> {"other log", 0} end
-    assert {:ok, "other log"} = PullRequest.fetch_failed_log("987", gh_runner: other_repo, repo: "acme/cycle")
   end
 
   test "rerun reruns every job of a run, in the named repository" do
@@ -763,12 +755,13 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
 
   test "list_branch_runs reads the latest workflow runs on a branch in one request" do
     runner = fn
-      ["run", "list", "-R", "acme/cycle", "--branch", "main", "--limit", "50", "--json", "databaseId,workflowName,status,conclusion,url,createdAt"], opts ->
+      ["run", "list", "-R", "acme/cycle", "--branch", "main", "--limit", "50", "--json", "databaseId,attempt,workflowName,status,conclusion,url,createdAt"], opts ->
         assert opts[:stderr_to_stdout]
 
         {Jason.encode!([
            %{
              "databaseId" => 12,
+             "attempt" => 2,
              "workflowName" => "Release",
              "status" => "completed",
              "conclusion" => "failure",
@@ -787,6 +780,7 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
 
     assert release == %{
              id: "12",
+             attempt: 2,
              workflow_name: "Release",
              status: "COMPLETED",
              conclusion: "FAILURE",
@@ -868,33 +862,6 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
     assert PullRequest.job_log("acme", "7001", gh_runner: runner) == {:error, :invalid_github_repo}
   end
 
-  test "run_steps reads each job of the run with the steps it ran, and refuses an answer without jobs" do
-    runner = fn
-      ["run", "view", "21", "--json", "jobs"], _opts ->
-        jobs = [
-          %{"name" => "release", "conclusion" => "failure", "steps" => [%{"name" => "Checkout", "conclusion" => "success"}, %{"name" => "Build", "conclusion" => "failure"}, "no step"]},
-          %{"name" => "notes"},
-          "not a job"
-        ]
-
-        {Jason.encode!(%{"jobs" => jobs}), 0}
-
-      ["run", "view", "23", "--json", "jobs"], _opts ->
-        {Jason.encode!(%{"headSha" => "abc"}), 0}
-    end
-
-    assert PullRequest.run_steps("21", gh_runner: runner) ==
-             {:ok,
-              [
-                %{name: "release", conclusion: "FAILURE", steps: [step("Checkout", "SUCCESS"), step("Build", "FAILURE")]},
-                %{name: "notes", conclusion: nil, steps: []}
-              ]}
-
-    assert PullRequest.run_steps("23", gh_runner: runner) == {:error, :invalid_run_jobs_payload}
-  end
-
-  defp step(name, conclusion), do: %{name: name, number: nil, conclusion: conclusion, started_at: nil, completed_at: nil}
-
   test "branch_workflow_run reads the newest push run of a workflow on a branch, with its commit" do
     fields = "databaseId,number,attempt,status,conclusion,url,createdAt,updatedAt,headSha"
 
@@ -924,7 +891,7 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
 
   test "list_commit_runs reads the workflow runs on one commit, of the repo given or the checkout's" do
     runner = fn
-      ["run", "list", "--commit", "abc123", "--limit", "100", "--json", "databaseId,workflowName,status,conclusion,url,createdAt"], opts ->
+      ["run", "list", "--commit", "abc123", "--limit", "100", "--json", "databaseId,attempt,workflowName,status,conclusion,url,createdAt"], opts ->
         assert opts[:stderr_to_stdout]
         {Jason.encode!([%{"databaseId" => 21, "workflowName" => "macos", "status" => "in_progress", "conclusion" => ""}]), 0}
 

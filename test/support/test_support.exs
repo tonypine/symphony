@@ -1938,8 +1938,7 @@ end
 
 defmodule SymphonyElixir.TestSupport.JobLogs do
   @moduledoc """
-  A job log shaped like run 46831620106's `release gate / mac checks (app)` job, as `gh run view
-  --log-failed` printed it when it could not match the log to the steps: step 7, `Test the desktop
+  A job log shaped like run 46831620106's `release gate / mac checks (app)` job: step 7, `Test the desktop
   lock`, fails after 13 s with a few lines ending in its failure line, and the steps that run after
   it (an installer with progress bars, the build-store prune) print well over 400 lines. The steps
   before and after it share its first and last second, as GitHub's second-precision step times let
@@ -1954,18 +1953,10 @@ defmodule SymphonyElixir.TestSupport.JobLogs do
   def failure, do: @failure
 
   @doc """
-  The job's log, each line `job<TAB>step<TAB>timestamp line`. `step_column: :unknown` (the default)
-  names every line's step `UNKNOWN STEP`, as `gh` does when it cannot match them; `:named` names
-  each step. `job` names the job column.
+  The job's log as the jobs API serves it, each line `timestamp line`.
   """
-  @spec log(keyword()) :: String.t()
-  def log(opts \\ []) do
-    job = Keyword.get(opts, :job, "release gate / mac checks (app)")
-    named? = Keyword.get(opts, :step_column, :unknown) == :named
-
-    for({step, lines} <- sections(), {at, line} <- lines, do: "#{job}\t#{if named?, do: step, else: "UNKNOWN STEP"}\t#{@day}#{at}.1234567Z #{line}")
-    |> Enum.join("\n")
-  end
+  @spec log() :: String.t()
+  def log, do: for({_step, lines} <- sections(), {at, line} <- lines, do: "#{@day}#{at}.1234567Z #{line}") |> Enum.join("\n")
 
   @doc """
   The job's steps as `gh run view --json jobs` (`:camel`) or the jobs API (`:snake`) lists them,
@@ -2006,6 +1997,17 @@ defmodule SymphonyElixir.TestSupport.JobLogs do
   end
 
   defp clock(seconds), do: :io_lib.format("~2..0B:~2..0B:~2..0B", [div(seconds, 3600), rem(div(seconds, 60), 60), rem(seconds, 60)]) |> IO.iodata_to_binary()
+end
+
+defmodule SymphonyElixir.TestSupport.CiLogAnswer do
+  @moduledoc "What `SymphonyElixir.GitHub.CiLog.read/3` answers for one failed job, for a stand-in of GitHub that answers only logs."
+
+  @doc "The read of the job of `target` whose failed steps printed `log`."
+  @spec of(SymphonyElixir.GitHub.CiLog.target(), String.t()) :: {:ok, map()}
+  def of(target, log), do: {:ok, %{jobs: for(id <- ids(target), do: %{job_id: id, name: "specs", log: log, notice: nil}), omitted_jobs: 0}}
+
+  defp ids({:jobs, ids}), do: ids
+  defp ids({_kind, id}), do: [id]
 end
 
 defmodule SymphonyElixir.TestSupport.RerunRun do

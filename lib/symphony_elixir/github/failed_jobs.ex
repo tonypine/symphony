@@ -12,7 +12,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   `if: always()`) does. Jobs whose times GitHub does not give are all causes.
 
   Each failed job's log is read whole (`SymphonyElixir.GitHub.PullRequest.job_log/3`), and its
-  failed step's lines are cut out of it by their times (`SymphonyElixir.GitHub.StepLog.isolate/3`).
+  failed step's lines are cut out of it by their times (`SymphonyElixir.GitHub.StepLog.isolate/2`).
   When they cannot be, the job's lines up to its first `##[error]` line stand in, and the evidence
   says so (`isolated: false`). The lines are read by the test runners' own readers, the first that
   finds a result: ExUnit's (`SymphonyElixir.TestRunner.ExUnit.parse/1`), `go test -json`'s
@@ -217,7 +217,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   end
 
   defp step_lines(log, %{} = step) do
-    case StepLog.isolate(log, nil, step) do
+    case StepLog.isolate(log, step) do
       {:ok, lines} -> {true, lines}
       :error -> {false, up_to_first_error(log)}
     end

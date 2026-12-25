@@ -99,6 +99,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
 
   @type workflow_run :: %{
           id: String.t() | nil,
+          attempt: pos_integer() | nil,
           workflow_name: String.t() | nil,
           status: String.t() | nil,
           conclusion: String.t() | nil,
@@ -186,7 +187,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   @summary_fields "number,url,title,body,state,reviewDecision,changedFiles,additions,deletions,headRefName,headRefOid,statusCheckRollup"
   @page_fields @summary_fields <> ",createdAt,mergedAt,files,commits"
 
-  @run_fields "databaseId,workflowName,status,conclusion,url,createdAt"
+  @run_fields "databaseId,attempt,workflowName,status,conclusion,url,createdAt"
 
   @doc "Whether a fetched PR conflicts with its base: `mergeable` is `CONFLICTING` or `mergeStateStatus` is `DIRTY`."
   @spec conflicting?(map()) :: boolean()
@@ -626,19 +627,6 @@ defmodule SymphonyElixir.GitHub.PullRequest do
     }
   end
 
-  def fetch_failed_log(run_id, opts \\ [])
-
-  @doc """
-  The failed-step log of a workflow run. The repository is the checkout in `:cwd`, or `:repo`
-  (`owner/repo` or `host/owner/repo`) when given.
-  """
-  @spec fetch_failed_log(String.t() | integer(), keyword()) :: {:ok, String.t()} | {:error, term()}
-  def fetch_failed_log(run_id, opts) when (is_binary(run_id) or is_integer(run_id)) and is_list(opts) do
-    run_gh(["run", "view", to_string(run_id), "--log-failed"] ++ repo_args(opts), opts)
-  end
-
-  def fetch_failed_log(_run_id, _opts), do: {:error, :invalid_run_id}
-
   @doc """
   The latest workflow runs on `branch` of `repo` (`owner/repo` or `host/owner/repo`), newest
   first, in one request: at most `:limit` runs (default 50).
@@ -763,32 +751,6 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   defp positive(value) when is_integer(value) and value > 0, do: value
   defp positive(_value), do: nil
 
-  @typedoc "A job of a workflow run's latest attempt, with the steps it ran: what `run_steps/2` reads."
-  @type run_job_steps :: %{
-          name: String.t() | nil,
-          conclusion: String.t() | nil,
-          steps: [StepLog.step()]
-        }
-
-  @doc """
-  The jobs of workflow run `run_id`'s latest attempt, each with the steps it ran: their names,
-  numbers, conclusions (upcased) and start and end times (`SymphonyElixir.GitHub.StepLog.steps/1`). A job GitHub cancelled while it waited for a machine ran no step. The
-  repository is `:repo` when given.
-  """
-  @spec run_steps(String.t(), keyword()) :: {:ok, [run_job_steps()]} | {:error, term()}
-  def run_steps(run_id, opts \\ []) when is_binary(run_id) do
-    with {:ok, output} <- run_gh(["run", "view", run_id, "--json", "jobs"] ++ repo_args(opts), opts) do
-      case Jason.decode(output) do
-        {:ok, %{"jobs" => jobs}} when is_list(jobs) -> {:ok, for(%{} = job <- jobs, do: normalize_job_steps(job))}
-        _other -> {:error, :invalid_run_jobs_payload}
-      end
-    end
-  end
-
-  defp normalize_job_steps(job) do
-    %{name: job["name"], conclusion: upcase(job["conclusion"]), steps: StepLog.steps(job["steps"])}
-  end
-
   @typedoc "A job of one attempt of a workflow run, as the jobs API lists it: what `attempt_jobs/4` reads."
   @type attempt_job :: %{
           id: String.t() | nil,
@@ -856,6 +818,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   defp normalize_workflow_run(run) do
     %{
       id: normalize_id(run["databaseId"]),
+      attempt: positive(run["attempt"]),
       workflow_name: run["workflowName"],
       status: upcase(run["status"]),
       conclusion: upcase(run["conclusion"]),

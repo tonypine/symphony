@@ -1,149 +1,98 @@
 defmodule SymphonyElixir.GitHub.FailedLog do
   @moduledoc """
-  The failed log of a red head's workflow runs, cut down for a CI Fix run's prompt: the last lines
-  of each run's `gh run view --log-failed`, and the first of them that reads like an error alone, which
-  the red backstop's fix ticket quotes as evidence. The excerpt keeps the lines before that one: the
-  line that names the cause need not read like an error.
+  The failed log of a red check or run, read from the ids Symphony holds of it: the id of the job a
+  check ran as, which is one attempt's, or a run's id with the attempt that was red. It is read through
+  `SymphonyElixir.GitHub.CiLog`, as `github_ci_log` reads it, so a rerun that starts in between never
+  changes which attempt's log it is.
 
-  `gh run view --log-failed` starts each line with the job, the step and a timestamp, tab separated.
-  The first error line drops them: the timestamp changes every run, and the line is the failure
-  signature the same-failure streak compares between runs.
-
-  With `isolate_steps: true`, each run's jobs are read too (`run_steps/2`) and the excerpt is cut
-  from the failed steps' own lines (`SymphonyElixir.GitHub.StepLog`): when `gh` cannot match a log
-  to its steps it prints the whole job, whose end is the steps that ran after the failure. When the
-  failed steps' lines cannot be told apart, the excerpt says so and names them, and there is no
-  first error line rather than another step's.
+  `read/3` cuts it down for a CI Fix run's prompt: the last lines of each failed job's failed steps, and
+  the first of them that reads like an error alone, which the red backstop's fix ticket quotes as
+  evidence and which is the failure signature the same-failure streak compares between runs. The excerpt
+  keeps the lines before that one: the line that names the cause need not read like an error. `text/2` is the
+  whole of it, for a reader that looks for something in it: the tests it names (`failed_tests/1`), a missing
+  secret (`SymphonyElixir.HumanActions.CiSecrets`).
   """
 
-  alias SymphonyElixir.GitHub.{PullRequest, StepLog}
+  alias SymphonyElixir.GitHub.{CiLog, StepLog}
 
-  @no_run_id "No GitHub Actions run id was available for the failed check."
+  @no_job_id "The failed checks name no GitHub Actions job, so there is no log of theirs to read."
   @error_line ~r/(error|failed|failure|exception|stacktrace|traceback|panic)/i
   @failed_test [~r/\A\d+\) (test .+ \([\w.]+\))\z/, ~r/\ATest Case '(.+)' failed/, ~r/\AFAILED (\S+)/]
-  @gh_prefix ~r/\A\s*(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/u
 
   @typedoc "The excerpt for the prompt and the first error line in it."
   @type log :: %{excerpt: String.t(), error: String.t()}
 
   @doc """
-  The excerpt of the failed logs of `run_ids`, at most `line_limit` lines each, with the first error
-  line found. One run gives its excerpt alone; several are each headed by their run id. No run id
-  gives a line saying so. `opts[:github]` replaces `SymphonyElixir.GitHub.PullRequest`;
-  `opts[:isolate_steps]` cuts each excerpt from the failed steps' own lines, as the moduledoc says;
-  the other `opts` go to `gh`.
+  The ids of the jobs `checks` ran as, once each. A check that is no GitHub Actions job (a status context,
+  another app's) has none.
   """
-  @spec read([String.t()], pos_integer(), keyword()) :: {:ok, log()} | {:error, term()}
-  def read(run_ids, line_limit, opts \\ []) when is_list(run_ids) do
-    github = Keyword.get(opts, :github, PullRequest)
-    isolate? = Keyword.get(opts, :isolate_steps, false)
-    gh_opts = Keyword.drop(opts, [:github, :isolate_steps])
-
-    run_ids
-    |> Enum.reduce_while({:ok, []}, fn run_id, {:ok, logs} ->
-      case github.fetch_failed_log(run_id, gh_opts) do
-        {:ok, log} -> {:cont, {:ok, [run_excerpt(github, run_id, log, line_limit, isolate?, gh_opts) | logs]}}
-        {:error, reason} -> {:halt, {:error, {:failed_log_unavailable, run_id, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, []} -> {:ok, %{excerpt: @no_run_id, error: @no_run_id}}
-      {:ok, logs} -> {:ok, joined(Enum.reverse(logs))}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  # A run's excerpt, and the error line to quote in place of its first one: "" when its failed
-  # steps' lines could not be told apart, so no other step's line is quoted as theirs.
-  defp run_excerpt(github, run_id, log, line_limit, true, gh_opts) do
-    with {:ok, jobs} <- github.run_steps(run_id, gh_opts),
-         [_ | _] = failed <- for(job <- jobs, step <- StepLog.failed(job.steps), do: {job.name, step}) do
-      {excerpt, error} = isolated_excerpt(Enum.map(failed, fn {job, step} -> {job, step, StepLog.isolate(log, job, step)} end), line_limit)
-      {run_id, excerpt, error}
-    else
-      _unknown -> run_excerpt(github, run_id, log, line_limit, false, gh_opts)
-    end
-  end
-
-  defp run_excerpt(_github, run_id, log, line_limit, false, _gh_opts), do: {run_id, excerpt(log, line_limit), nil}
-
-  defp isolated_excerpt(isolated, line_limit) do
-    case for({job, step, :error} <- isolated, do: "“#{step.name}” (job “#{job}”)") do
-      [] -> {isolated |> Enum.flat_map(fn {_job, _step, {:ok, lines}} -> lines end) |> Enum.join("\n") |> excerpt(line_limit), nil}
-      unseparated -> {unseparated_notice(unseparated), ""}
-    end
-  end
-
-  defp unseparated_notice(steps) do
-    "The lines of the failed step #{Enum.join(steps, ", ")} could not be separated from the job's log: GitHub's log names " <>
-      "no step for them and the step's times do not place them, so no line of it is quoted here."
-  end
-
-  defp joined([{_run_id, excerpt, error}]), do: %{excerpt: excerpt, error: error || first_error(excerpt)}
-
-  defp joined([{_run_id, first, first_override} | _rest] = logs) do
-    %{
-      excerpt: Enum.map_join(logs, "\n\n", fn {run_id, excerpt, _error} -> "Run #{run_id} failed log:\n#{excerpt}" end),
-      error: Enum.find_value(logs, &isolated_error/1) || first_override || first_error(first)
-    }
-  end
-
-  defp isolated_error({_run_id, excerpt, nil}), do: error_line(excerpt)
-  defp isolated_error(_unseparated), do: nil
+  @spec job_ids([map()]) :: [String.t()]
+  def job_ids(checks), do: for(%{job_id: id} when is_integer(id) or (is_binary(id) and id != "") <- checks, uniq: true, do: to_string(id))
 
   @doc """
-  The tests job `job` reports failed in `log`, a `gh run view --log-failed` output, once each in
-  order: ExUnit's `1) test … (Module)` headers, XCTest's failed test cases and pytest's `FAILED`
-  lines. None when the job names no failing test (a compile error, a lint) or isn't in the log.
+  The excerpt of the failed logs of jobs `job_ids`, at most `line_limit` lines each, with the first error
+  line found. One job gives its excerpt alone; several are each headed by their name and id. No job id
+  gives a line saying so. `opts[:repo]` is the repository (`owner/repo` or `host/owner/repo`),
+  `opts[:github]` a module whose `read_ci_log/3` replaces `SymphonyElixir.GitHub.CiLog.read/3`; the other
+  `opts` go to `gh`.
   """
-  @spec failed_tests(term(), String.t()) :: [String.t()]
-  def failed_tests(log, job) when is_binary(log) and is_binary(job) do
+  @spec read([String.t()], pos_integer(), keyword()) :: {:ok, log()} | {:error, term()}
+  def read([], _line_limit, _opts), do: {:ok, %{excerpt: @no_job_id, error: @no_job_id}}
+
+  def read(job_ids, line_limit, opts) when is_list(job_ids) do
+    case read_ci_log({:jobs, job_ids}, [line_limit: line_limit], opts) do
+      {:ok, %{jobs: jobs}} -> {:ok, %{excerpt: excerpt(jobs, job_ids), error: first_error(jobs)}}
+      {:error, reason} -> {:error, {:failed_log_unavailable, Enum.join(job_ids, ", "), reason}}
+    end
+  end
+
+  @doc """
+  The whole failed log of `target` (`SymphonyElixir.GitHub.CiLog.target/0`), its jobs' failed steps in
+  order. `opts` are `read/3`'s, and `:attempt` names a run's.
+  """
+  @spec text(CiLog.target(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def text(target, opts) do
+    with {:ok, %{jobs: jobs}} <- read_ci_log(target, [whole: true], opts), do: {:ok, Enum.map_join(jobs, "\n", & &1.log)}
+  end
+
+  defp read_ci_log(target, read_opts, opts) do
+    {repo, opts} = Keyword.pop(opts, :repo)
+    {github, opts} = Keyword.pop(opts, :github)
+    read = if github, do: &github.read_ci_log/3, else: &CiLog.read/3
+    read.(repo || "", target, [failed_only: true, annotations: false] ++ read_opts ++ opts)
+  end
+
+  defp excerpt([job], [_job_id]), do: job_excerpt(job)
+
+  defp excerpt(jobs, job_ids) do
+    shown = Enum.map(jobs, &"Job #{&1.name} (job_id #{&1.job_id}) failed log:\n#{job_excerpt(&1)}")
+
+    case job_ids -- Enum.map(jobs, & &1.job_id) do
+      [] -> shown
+      more -> shown ++ ["#{length(more)} more failed jobs are not quoted here: job_id #{Enum.join(more, ", ")}."]
+    end
+    |> Enum.join("\n\n")
+  end
+
+  # What the log is, when it is not the failed steps' own lines, or why there is none, then the log.
+  defp job_excerpt(job), do: [job.notice, job.log] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join("\n\n")
+
+  defp first_error(jobs), do: Enum.find_value(jobs, &error_line(&1.log)) || Enum.find_value(jobs, "", &first_line(&1.log))
+
+  @doc "The tests a job's `log` reports failed, once each in order: ExUnit's `1) test … (Module)` headers, XCTest's failed test cases and pytest's `FAILED` lines."
+  @spec failed_tests(String.t()) :: [String.t()]
+  def failed_tests(log) when is_binary(log) do
     log
-    |> sanitize_utf8()
-    |> String.split("\n")
-    |> Enum.filter(&String.starts_with?(&1, job <> "\t"))
-    |> Enum.flat_map(fn line -> Enum.find_value(@failed_test, [], &Regex.run(&1, content(line), capture: :all_but_first)) end)
+    |> lines()
+    |> Enum.flat_map(fn line -> Enum.find_value(@failed_test, [], &Regex.run(&1, line, capture: :all_but_first)) end)
     |> Enum.uniq()
   end
 
-  def failed_tests(_log, _job), do: []
-
-  @doc "The last `line_limit` lines of `log`."
-  @spec excerpt(term(), pos_integer()) :: String.t()
-  def excerpt(log, line_limit) when is_binary(log) and is_integer(line_limit) and line_limit > 0 do
-    log
-    |> sanitize_utf8()
-    |> String.split("\n")
-    |> Enum.take(-line_limit)
-    |> Enum.join("\n")
-  end
-
-  def excerpt(_log, _line_limit), do: ""
-
-  @doc """
-  The first line of `excerpt` that reads like an error, trimmed and without `gh`'s job, step and
-  timestamp columns; else its first line.
-  """
-  @spec first_error(String.t()) :: String.t()
-  def first_error(excerpt) when is_binary(excerpt), do: error_line(excerpt) || excerpt |> lines() |> List.first("")
-
-  @doc """
-  The first line of `excerpt` that reads like an error, trimmed and without `gh`'s job, step and
-  timestamp columns; nil when none does.
-  """
+  @doc "The first line of `log` that reads like an error, trimmed and without its timestamp; nil when none does."
   @spec error_line(String.t()) :: String.t() | nil
-  def error_line(excerpt) when is_binary(excerpt), do: excerpt |> lines() |> Enum.find(&String.match?(&1, @error_line))
+  def error_line(log) when is_binary(log), do: log |> lines() |> Enum.find(&String.match?(&1, @error_line))
 
-  defp lines(excerpt), do: excerpt |> String.split("\n") |> Enum.map(&content/1) |> Enum.reject(&(&1 == ""))
+  defp first_line(log), do: log |> lines() |> List.first()
 
-  # The line without `gh`'s job, step and timestamp columns, trimmed.
-  defp content(line), do: line |> String.replace(@gh_prefix, "") |> String.trim()
-
-  defp sanitize_utf8(binary) do
-    if String.valid?(binary), do: binary, else: replace_invalid_bytes(binary, <<>>)
-  end
-
-  defp replace_invalid_bytes(<<>>, acc), do: acc
-  defp replace_invalid_bytes(<<char::utf8, rest::binary>>, acc), do: replace_invalid_bytes(rest, <<acc::binary, char::utf8>>)
-  defp replace_invalid_bytes(<<_byte, rest::binary>>, acc), do: replace_invalid_bytes(rest, <<acc::binary, ??::utf8>>)
+  defp lines(log), do: log |> StepLog.lines() |> Enum.map(&(&1 |> StepLog.plain() |> String.trim())) |> Enum.reject(&(&1 == ""))
 end

@@ -48,20 +48,6 @@ defmodule SymphonyElixir.CiPollerTest do
       :ok
     end
 
-    def fetch_failed_log(run_id, _opts) do
-      recipient = Application.fetch_env!(:symphony_elixir, :ci_test_recipient)
-      send(recipient, {:fetch_failed_log, run_id})
-
-      case Application.get_env(:symphony_elixir, :ci_test_failed_log_error) do
-        nil ->
-          logs_by_run_id = Application.get_env(:symphony_elixir, :ci_test_failed_logs_by_run_id, %{})
-          {:ok, Map.get(logs_by_run_id, run_id, Application.get_env(:symphony_elixir, :ci_test_failed_log, "line 1\nERROR: failed\nline 3"))}
-
-        reason ->
-          {:error, reason}
-      end
-    end
-
     defp next_status do
       case Application.get_env(:symphony_elixir, :ci_test_statuses, []) do
         [status | rest] ->
@@ -86,8 +72,6 @@ defmodule SymphonyElixir.CiPollerTest do
         _ -> :ok
       end
     end
-
-    def fetch_failed_log(run_id, opts), do: FakeGitHub.fetch_failed_log(run_id, opts)
   end
 
   # Reads the head's CI through `PullRequest.fetch_ci_status/2`, from the status check rollups in
@@ -113,7 +97,6 @@ defmodule SymphonyElixir.CiPollerTest do
     end
 
     def rerun_failed(run_id, opts), do: FakeGitHub.rerun_failed(run_id, opts)
-    def fetch_failed_log(run_id, opts), do: FakeGitHub.fetch_failed_log(run_id, opts)
   end
 
   defmodule FailingGitHub do
@@ -219,9 +202,6 @@ defmodule SymphonyElixir.CiPollerTest do
       Application.delete_env(:symphony_elixir, :ci_test_statuses)
       Application.delete_env(:symphony_elixir, :ci_test_rollups)
       Application.delete_env(:symphony_elixir, :ci_test_required_checks)
-      Application.delete_env(:symphony_elixir, :ci_test_failed_log)
-      Application.delete_env(:symphony_elixir, :ci_test_failed_log_error)
-      Application.delete_env(:symphony_elixir, :ci_test_failed_logs_by_run_id)
       Application.delete_env(:symphony_elixir, :ci_test_rerun_error_run_id)
       Application.delete_env(:symphony_elixir, :ci_test_recipient)
       Application.delete_env(:symphony_elixir, :ci_test_review_activity)
@@ -616,7 +596,6 @@ defmodule SymphonyElixir.CiPollerTest do
       assert [%{status: "watching", last_observed_conclusion: "IN_PROGRESS"}] = RunStore.list_ci_checks()
 
       refute_received {:rerun_failed, _run_id}
-      refute_received {:fetch_failed_log, _run_id}
       refute_received {:issue_state_update, _issue_id, _state}
     end
 
@@ -682,7 +661,6 @@ defmodule SymphonyElixir.CiPollerTest do
 
     put_issues!([issue], "secondary")
     Application.put_env(:symphony_elixir, :ci_test_statuses, [failed_status("abc123"), failed_status("abc123")])
-    Application.put_env(:symphony_elixir, :ci_test_failed_log, "line 1\nERROR: non-default repo failed\nstack")
 
     assert :ok =
              RunStore.put_run(%{

@@ -146,7 +146,7 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
 
   test "a failed step that names no test gives its own lines and its first error, colours removed" do
     gate = %{name: "release gate", url: "https://github.com/acme/x/actions/runs/1/job/2", steps: StepLog.steps(JobLogs.steps(:snake))}
-    log = JobLogs.log(job: "release gate") |> String.replace("Testing the desktop lock", "\e[36;1mTesting the desktop lock\e[0m")
+    log = JobLogs.log() |> String.replace("Testing the desktop lock", "\e[36;1mTesting the desktop lock\e[0m")
 
     assert %{isolated: true, tests: [], tool: nil, reproduce: [], excerpt: excerpt, error: error, step_url: "https://github.com/acme/x/actions/runs/1/job/2#step:7:1"} =
              FailedJobs.evidence(gate, log)

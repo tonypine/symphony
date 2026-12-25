@@ -138,7 +138,7 @@ defmodule SymphonyElixir.MainWorkflows do
   @type failure :: %{job: String.t() | nil, step: String.t() | nil}
 
   @doc """
-  Where a run whose `jobs` (as `SymphonyElixir.GitHub.PullRequest.run_steps/2` or `attempt_jobs/4`
+  Where a run whose `jobs` (as `SymphonyElixir.GitHub.PullRequest.attempt_jobs/4`
   reads them) failed: the first job with a failed step, and that step; else the first failed job,
   with no step; else nil. The jobs that caused the failure come first
   (`SymphonyElixir.GitHub.FailedJobs.causes/1`): a job that only sums up the others' results is

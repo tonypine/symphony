@@ -86,6 +86,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
   defmodule GitHub do
     alias SymphonyElixir.PrWatch.SwitchTest.World
+    alias SymphonyElixir.TestSupport.CiLogAnswer
 
     def list_open_pull_requests(_pr_url, _opts) do
       case World.get(:open_pulls) do
@@ -102,7 +103,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       if run_id == "41", do: {:error, :gone}, else: :ok
     end
 
-    def fetch_failed_log(_run_id, _opts), do: {:ok, World.get(:log)}
+    def read_ci_log(_repo, target, _opts), do: CiLogAnswer.of(target, World.get(:log))
 
     def enable_auto_merge(pr_url, request, _opts) do
       World.call(:arm, {pr_url, request.head_sha})
@@ -205,7 +206,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     }
   end
 
-  defp red, do: [ci: :red, failing_check: "specs", failed_checks: [%{name: "specs", run_id: "77", workflow_name: "ci", conclusion: "FAILURE"}]]
+  defp red, do: [ci: :red, failing_check: "specs", failed_checks: [%{name: "specs", run_id: "77", job_id: 770, workflow_name: "ci", conclusion: "FAILURE"}]]
   defp dirty, do: [mergeable: :dirty]
 
   # Red only on `protected-paths-check`, which a person clears; `past` is what the other checks say.

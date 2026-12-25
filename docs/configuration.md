@@ -3688,9 +3688,9 @@ lists:
   post to, and its workflow runs are not read. Only the secret's name is taken from the log, never a
   value.
 
-  Each read costs one `gh run list` per repository, plus one `gh run view --log-failed` per
-  workflow whose latest run is newly red twice in a row: a run's log is read once, as the CI poller
-  reads a PR's. Finding the repository's projects costs one Linear request per repository, the
+  Each read costs one `gh run list` per repository, plus a read of the
+  failed jobs and their logs per workflow whose latest run is newly red twice in a row: each attempt's
+  log is read once, at the attempt the list gave the failure for. Finding the repository's projects costs one Linear request per repository, the
   first time one of its workflows fails this way. When GitHub or Linear cannot be read, the
   repository's last actions stay listed.
 

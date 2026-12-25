@@ -6599,7 +6599,10 @@ Scoped GitHub tool extension contract:
   is its end, or the lines from `from_line` on, and MUST say which lines those are and how to read
   the others. A read GitHub refuses MUST carry how `gh` ended and what GitHub said, never a status alone.
   `github_get_failed_run_log`, if exposed, MUST be this read for the latest failing run among the
-  session's pull request's checks, never one that picks the attempt another way. With
+  session's pull request's checks, never one that picks the attempt another way. Symphony's own reads
+  of a failed log (a red pull request's for its CI Fix run and the same-failure streak, its base's to
+  compare them, a base branch workflow's for a missing secret) MUST be this read too, by the job id of
+  the failed check, or by the run's id and the attempt that was seen red. With
   `failed_only`, the log MUST be the failed steps' own
   lines, cut out by the steps' start and end times, even when later
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the

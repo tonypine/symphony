@@ -353,7 +353,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     jobs = fn times -> jobs([job("release gate", nil, %{steps: JobLogs.steps(:snake, times: times)})]) end
     gate = build(%{failure: %{job: "release gate", step: "Test the desktop lock"}})
 
-    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(true)}))
+    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(), 0}, jobs: jobs.(true)}))
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "* First error: `#{JobLogs.failure()}`"
@@ -366,7 +366,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
     # Without the step's times, its lines cannot be told apart: the job's lines up to its first error
     # stand in, and the ticket says so.
-    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(false)}))
+    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(), 0}, jobs: jobs.(false)}))
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "GitHub's log did not place the failed step's lines, so these are read from the job's lines up to its first error."
