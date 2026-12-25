@@ -125,6 +125,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   More options: `records_dir` (`records_dir/1`), `signal` (`signal/2` by default), `stop_grace_ms`,
   `agent_socket` (the host agent's, which names a port's holder on macOS) and `port_holder` (a
   function of a port answering as `SymphonyElixir.Runner.PortHolder.lookup/2`).
+
+  The output an error carries is the end of what the command that failed printed itself, never what the
+  product's earlier commands (its build) left in the log before it.
   """
   @typedoc "Why a start failed (see `start/2`)."
   @type start_error :: String.t() | missing_secrets() | build_failed() | port_held()
@@ -230,6 +233,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   defp run_steps([], _label, _started, _options), do: :ok
 
   defp run_steps([step | rest], label, started, options) do
+    started = printing_from_here(started)
+
     case run_command(step, started, options) do
       {:ok, 0} -> run_steps(rest, label, started, options)
       {:ok, status} -> {:error, "#{label} `#{step["run"]}` exited with status #{status}: #{redacted_tail(started)}"}
@@ -242,6 +247,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   defp run_prepare([], _started, _options), do: :ok
 
   defp run_prepare([step | rest], started, options) do
+    started = printing_from_here(started)
+
     case run_command(step, started, options) do
       {:ok, 0} -> run_prepare(rest, started, options)
       {:ok, status} -> {:error, {:build_failed, build(step, status, started)}}
@@ -254,6 +261,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   defp run_start(%App{start: nil}, _name, started, _options), do: {:ok, started}
 
   defp run_start(%App{start: step, foreground: true}, name, started, options) do
+    started = printing_from_here(started)
     record = %{directory: records_dir(options), product: name, command: step["run"]}
     {:ok, keeper} = __MODULE__.Keeper.start_link(spawn_options(step, started, options), started.log, record)
     {:ok, %{started | keeper: keeper}}
@@ -278,13 +286,13 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   defp poll_ready(ready, started, options, deadline) do
     cond do
       exited = exit_status(started.keeper) ->
-        {:error, "exited with status #{exited} before `#{ready}` answered: #{redacted_tail(started)}", started}
+        {:error, "exited with status #{exited} before `#{ready}` answered: #{printed(started)}", started}
 
       ready?(ready, started, options) ->
         :ok
 
       System.monotonic_time(:millisecond) >= deadline ->
-        {:error, "was not ready: `#{ready}` did not answer within #{Keyword.get(options, :ready_timeout_ms, @ready_timeout_ms)} ms", started}
+        {:error, "was not ready: `#{ready}` did not answer within #{Keyword.get(options, :ready_timeout_ms, @ready_timeout_ms)} ms: #{printed(started)}", started}
 
       true ->
         Process.sleep(@ready_poll_ms)
@@ -343,13 +351,23 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   end
 
   defp redacted_log(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values)
-  defp redacted_tail(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values) |> last_part()
+
+  # What `started`'s log holds now came before the command about to run: its own output starts after it.
+  defp printing_from_here(started), do: Map.put(started, :earlier_bytes, byte_size(read_log(started.log)))
+
+  # The end of what the last command wrote to the log (see `start/2`).
+  defp redacted_tail(%{earlier_bytes: earlier} = started) do
+    log = read_log(started.log)
+    log |> binary_part(min(earlier, byte_size(log)), max(byte_size(log) - earlier, 0)) |> SecretRedaction.redact(started.secret_values) |> last_part()
+  end
+
+  defp printed(started), do: with("" <- started |> redacted_tail() |> String.trim_trailing(), do: "it printed nothing")
 
   @doc """
   Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
   variables `product`'s app gets, as `ui_install` builds one of its `app.builds`: its exit status,
   or why it could not run. What it prints is added to the product's log; a step that exits
-  non-zero also answers the end of that log, secrets redacted. `options` as `start/2`'s.
+  non-zero also answers the end of what it printed, secrets redacted. `options` as `start/2`'s.
   """
   @spec run_step(Product.t(), map(), keyword()) ::
           {:ok, 0} | {:exited, pos_integer(), String.t()} | {:error, String.t()}
@@ -358,7 +376,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     File.mkdir_p!(Path.dirname(log))
 
     with {:ok, environment, secret_values} <- environment(app || %App{}, options),
-         started = %{log: log, environment: environment, secret_values: secret_values, directory: Keyword.fetch!(options, :workspace)},
+         started = printing_from_here(%{log: log, environment: environment, secret_values: secret_values, directory: Keyword.fetch!(options, :workspace)}),
          {:ok, status} when status != 0 <- run_command(step, started, options) do
       {:exited, status, redacted_tail(started)}
     else
