@@ -101,7 +101,7 @@ defmodule SymphonyElixir.EpicReview do
 
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.EpicReview.{CiRerun, MainCi}
-  alias SymphonyElixir.GitHub.{CiLog, PullRequest}
+  alias SymphonyElixir.GitHub.{CiLog, CiRefusal, PullRequest}
   alias SymphonyElixir.Linear.{Issue, TransientRetry}
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Selection}
@@ -737,8 +737,8 @@ defmodule SymphonyElixir.EpicReview do
   # at it (TP-1126). The commit's runs are read once, and only when a gap is about CI.
   defp ci_logs(texts, outcome, opts) do
     if Enum.any?(texts, &ci_gap?/1) do
-      runs = failed_runs(outcome.sha, opts)
-      Enum.map(texts, &if(ci_gap?(&1), do: ci_log_section(runs_named(&1, runs), outcome.sha, opts), else: ""))
+      failed = failed_runs(outcome.sha, opts)
+      Enum.map(texts, &if(ci_gap?(&1), do: ci_log_of(&1, failed, outcome.sha, opts), else: ""))
     else
       Enum.map(texts, fn _text -> "" end)
     end
@@ -749,11 +749,11 @@ defmodule SymphonyElixir.EpicReview do
   defp failed_runs(sha, opts) do
     case PullRequest.list_commit_runs(sha, ci_opts(opts)) do
       {:ok, runs} ->
-        Enum.filter(runs, &(is_binary(&1.id) and CiLog.failed?(&1.conclusion)))
+        {:ok, Enum.filter(runs, &(is_binary(&1.id) and CiLog.failed?(&1.conclusion)))}
 
       {:error, reason} ->
         Logger.warning("Epic review could not read CI on #{short_sha(sha)} for its follow-up: #{inspect(reason)}")
-        []
+        {:error, reason}
     end
   end
 
@@ -764,6 +764,11 @@ defmodule SymphonyElixir.EpicReview do
     named = Enum.filter(runs, &Regex.match?(~r{/actions/runs/#{Regex.escape(&1.id)}(?!\d)}, text))
     Enum.take(if(named == [], do: runs, else: named), @ci_log_runs)
   end
+
+  defp ci_log_of(text, {:ok, runs}, sha, opts), do: text |> runs_named(runs) |> ci_log_section(sha, opts)
+
+  defp ci_log_of(_text, {:error, reason}, sha, _opts),
+    do: "## CI log\n\n#{CiRefusal.describe_failure("Symphony could not read the CI runs of `#{short_sha(sha)}`.", reason)}\n\n"
 
   defp ci_log_section([], _sha, _opts), do: ""
 
@@ -779,7 +784,7 @@ defmodule SymphonyElixir.EpicReview do
 
       {:error, reason} ->
         Logger.warning("Epic review could not read the failed log of run #{run.id}: #{inspect(reason)}")
-        "### #{run_name(run)}\n\n#{run.url}\n\n#{ErrorSentence.describe_failure("Symphony could not read this run's failed log.", reason)}\n"
+        "### #{run_name(run)}\n\n#{run.url}\n\n#{CiRefusal.describe_failure("Symphony could not read this run's failed log.", reason)}\n"
     end
   end
 

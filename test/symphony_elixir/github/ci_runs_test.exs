@@ -126,7 +126,7 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
     answers = %{"actions/runs?per_page=10" => runs([run(%{"run_attempt" => 7})])}
     assert {:ok, %{runs: [%{attempt_count: 7, earlier_attempts: earlier}]}} = read(%{}, answers)
     assert [%{attempt: 6, unread: unread} | _older] = earlier
-    assert unread == "GitHub answered: HTTP 404: actions/runs/101/attempts/6"
+    assert unread == "gh ended with status 1. GitHub answered: HTTP 404: actions/runs/101/attempts/6"
     assert Enum.map(earlier, & &1.attempt) == [6, 5, 4, 3]
   end
 
