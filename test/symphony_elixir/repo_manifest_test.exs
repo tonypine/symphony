@@ -44,6 +44,30 @@ defmodule SymphonyElixir.RepoManifestTest do
     dir
   end
 
+  describe "design_documents" do
+    @no_designs "version: 7\nstatus: empty\n"
+
+    test "are read by path and what they cover, and a manifest without them has none" do
+      declared = @no_designs <> "design_documents:\n  - {path: docs/look.md, covers: The tokens.}\n"
+      assert {:ok, %RepoManifest{version: 7, design_documents: [%{path: "docs/look.md", covers: "The tokens."}]}} = RepoManifest.parse(declared)
+      assert {:ok, %RepoManifest{version: 7, design_documents: []}} = RepoManifest.parse(@no_designs)
+
+      for refused <- ["[]", "[docs/look.md]", "[{path: docs/look.md}]", ~S([{path: docs/look.md, covers: "two\nlines"}])] do
+        assert {:error, {:invalid, [problem | _]}} = RepoManifest.parse(@no_designs <> "design_documents: #{refused}\n")
+        assert problem =~ "#/design_documents"
+      end
+    end
+
+    test "are the branch's own: its checkout holds them" do
+      {:ok, base} = RepoManifest.parse(@no_designs <> "design_documents: [{path: old.md, covers: Old.}]\n")
+      {:ok, branch} = RepoManifest.parse(@no_designs <> "design_documents: [{path: new.md, covers: New.}]\n")
+      {:ok, none} = RepoManifest.parse(@no_designs)
+
+      assert {:ok, %{design_documents: [%{path: "new.md"}]}} = RepoManifest.with_software_of(base, branch)
+      assert {:ok, %{design_documents: []}} = RepoManifest.with_software_of(base, none)
+    end
+  end
+
   describe "with_software_of/2" do
     @rules """
     version: 7

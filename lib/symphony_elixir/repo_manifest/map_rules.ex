@@ -33,7 +33,8 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   a workflow pull requests run whose `ci` entries name jobs, every job is one's `job` (or calls a
   workflow a `ci` entry names), so a check is never left out by being listed beside its workflow;
   every part's and `shared` entry's path, and every scenario's `test_files` and `workflow`, matches
-  a file, and so does every glob of a place's `files` (`SymphonyElixir.RepoManifest.Places`); a repository
+  a file, and so does every glob of a place's `files` (`SymphonyElixir.RepoManifest.Places`); every
+  `design_documents` path is a file; a repository
   with a `package.json` names a runtime that runs it (node, bun or deno), so no agent finds the program
   missing in the middle of a run. A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
   that still has the form before it goes on, and its pass's Gallery step says what to do
@@ -99,7 +100,8 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   def tree_findings(document, files, read_file) do
     workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
     of_apps = draw_problems(document) ++ appearance_problems(document) ++ Places.tree_problems(document, files)
-    others = workflows ++ stale_claims(document, files) ++ runtime_problems(document, files) ++ of_apps
+    of_paths = stale_claims(document, files) ++ missing_design_documents(document, files)
+    others = workflows ++ of_paths ++ runtime_problems(document, files) ++ of_apps
     ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
   end
 
@@ -490,6 +492,12 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
 
     for({at, owner, path} <- parts ++ shared ++ tests, not Enum.any?(files, &Ownership.matches?(path, &1)), do: "#{at}: #{owner} claims #{path}, which matches no file of the repository") ++
       workflows
+  end
+
+  defp missing_design_documents(document, files) do
+    for {%{"path" => path}, index} <- indexed(document["design_documents"]), path not in files do
+      "#/design_documents/#{index}/path: the design document #{path} is no file of the repository"
+    end
   end
 
   defp with_problem(problems, true, problem), do: problems ++ [problem]

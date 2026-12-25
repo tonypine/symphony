@@ -273,6 +273,8 @@ entry owns, a removed path a part still claims).
   apps it connects to first.
 - `scenarios`: the end-to-end workflows, what each `covers` (parts or `from>to` connections), and
   its `run` line or the CI `workflow` it runs in.
+- `design_documents` (optional): the documents that say how the interface must look, each a `path`
+  and what it `covers` in one line; QA judges by them after the ticket's own designs.
 - `shared`: paths no part owns and the parts a change to them reaches.
 - `services`: what production needs (postgres, redis...), which a Linux run starts beside its
   sandbox.
@@ -1814,7 +1816,9 @@ files on `uploads.linear.app`, the newest attachment of each title, up to 20 per
 per file) into `design/` in the pass's temp folder, and the prompt names each file's path, or says
 none is attached. A file it cannot download is logged and left out. The prompt names where the
 design comes from, in order: the ticket's and the parent's Screens documents and HTML screens, then
-`docs/design/design-system.md` and `docs/design/director-app-screens.md` in the worktree.
+the documents the repository's manifest declares (`design_documents`, each by its path and what it
+covers, as the head's manifest has them). For a repository that declares none, the prompt says so and
+names what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
 
 QA never runs the test suite, `make all`, coverage or Dialyzer: a pass starts only once CI is green
 on the PR head, so the prompt and every built-in playbook tell the agent to rely on CI and to build

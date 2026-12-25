@@ -18,7 +18,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       entries; `run_tests`: the test runners with their `test_files`), the map (`parts`, each with
       its kind, platforms and paths; `connections`; `scenarios`, each with what it covers, its run
       line or workflow), the `products` (their app environment's commands, services and builds,
-      their UI adapter) and the `services`. `in_use` says whether the run's tools and steps already use this manifest: they use
+      their UI adapter), the `services` and the `design_documents` QA judges by. `in_use` says whether the run's tools and steps already use this manifest: they use
       the one the run started with (the session's `manifest`), so a manifest the run changed takes
       effect for the runs that start after it reaches the base branch, but for the test runners it adds,
       which `run_tests` and `list_tests` read at once, and its services, which `start_service` does.
@@ -191,7 +191,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "run_checks" => toolchain && run_checks_json(toolchain),
       "run_tests" => toolchain && run_tests_json(toolchain),
       "products" => Enum.map(products, &product_json/1),
-      "services" => Map.get(raw, "services", [])
+      "services" => Map.get(raw, "services", []),
+      "design_documents" => Map.get(raw, "design_documents", [])
     }
     |> Map.merge(map)
     |> Map.reject(fn {_key, value} -> is_nil(value) end)

@@ -556,6 +556,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert_received {:qa_agent_run, job, %Schema{}, _agent_opts}
       assert "web" in Enum.map(job.playbooks, & &1.kind)
       refute "macos_app" in Enum.map(job.playbooks, & &1.kind)
+      assert job.design_references == %{documents: [], catalog?: false}
     end
 
     test "a verdict from a run given no id names the id its QA agent ran as" do

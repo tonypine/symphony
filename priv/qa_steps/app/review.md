@@ -9,8 +9,8 @@ Do not fail a pass for:
 
 - behaviour or data the checks do not state and that is not a visible flaw of the interface: that
   is a remark in the step's `details`;
-- something that looks wrong only because the fixture does not hold what a real Symphony always
-  serves: name the fixture and the missing data in the step's `details`, and judge the step on
+- something that looks wrong only because the fixture does not hold what the real app is always
+  given: name the fixture and the missing data in the step's `details`, and judge the step on
   what the check asks. When the pull request itself changes that fixture or the code that serves
   it, the fault is the change's and is a defect;
 - an expectation your own brief added and the check does not state: the brief was wrong, not the
