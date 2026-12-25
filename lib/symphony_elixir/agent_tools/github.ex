@@ -146,8 +146,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   @doc """
   Opens the pull request of the session's branch and records it, with the handoff, on the run's
-  ticket. When GitHub refuses it, Symphony tells why from what it reads there, never from the refusal's
-  words, which name several causes at once: the base branch itself (`:branch_is_base`), a pull request that is open already
+  ticket. When GitHub refuses it, Symphony tells why from what it reads there, not from the refusal's
+  words, which name several causes at once: the base branch itself (`:branch_is_base`, read from
+  the words only for a session that records no base branch, since `gh` then picks it), a pull request that is open already
   (`{:pull_request_already_open, url}`, which records no handoff: the push into it is the handoff), a
   branch that is not on GitHub yet (`:branch_not_on_github`) or one with no commits of its own
   (`:no_commits_for_pull_request`), the last two with who pushes the branch
@@ -183,8 +184,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  defp or_why_not_opened({:error, {:gh_failed, _args, _status, _output}} = refused, repo, branch, context, opts) do
-    with nil <- base_itself(branch, context),
+  defp or_why_not_opened({:error, {:gh_failed, _args, _status, output}} = refused, repo, branch, context, opts) do
+    with nil <- base_itself(branch, context, output),
          nil <- already_open(context, opts),
          nil <- not_on_github(repo, branch, context, opts),
          nil <- no_commits(repo, branch, context, opts),
@@ -193,8 +194,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp or_why_not_opened(answer, _repo, _branch, _context, _opts), do: answer
 
-  defp base_itself(branch, context) do
-    if branch == Map.get(command_security(context), :base_branch), do: {:error, {:branch_is_base, branch}}
+  # With no base branch recorded, `gh` opened it into the repository's default branch: only its words name that one.
+  defp base_itself(branch, context, output) do
+    base? =
+      case Map.get(command_security(context), :base_branch) do
+        base when is_binary(base) and base != "" -> branch == base
+        _none -> output =~ ~s(head branch "#{branch}" is the same as base branch "#{branch}")
+      end
+
+    if base?, do: {:error, {:branch_is_base, branch}}
   end
 
   defp already_open(context, opts) do

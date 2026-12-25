@@ -244,6 +244,16 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert open.(on_base, %{refusal: "head branch \"main\" is the same as base branch \"main\", cannot create a pull request\n"}) == {:error, {:branch_is_base, "main"}}
     end
 
+    test "names the base branch from GitHub's words only when the session records none", %{open: open, context: context, on_host: on_host} do
+      same = &%{refusal: "head branch \"#{&1}\" is the same as base branch \"#{&1}\", cannot create a pull request\n", ahead: 0}
+      own = "auto/ACME-3051"
+
+      assert open.(context, same.(own)) == {:error, {:branch_is_base, own}}
+      assert open.(context, same.("main")) == {:error, {:no_commits_for_pull_request, own, nil, :push_tool}}
+      # One that records it is judged by it, whatever the words.
+      assert open.(on_host, same.(own)) == {:error, {:no_commits_for_pull_request, own, "develop", :handoff_step}}
+    end
+
     test "names the pull request that is open already, and records no handoff", %{open: open, context: context} do
       url = "https://github.com/acme/symphony/pull/3051"
       state = %{refusal: "a pull request for branch \"auto/ACME-3051\" into branch \"main\" already exists:\n#{url}\n", pull_request: {Jason.encode!(%{"state" => "OPEN", "url" => url}), 0}}
