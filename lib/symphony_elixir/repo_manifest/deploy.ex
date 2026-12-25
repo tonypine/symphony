@@ -2,7 +2,8 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   @moduledoc """
   A repo manifest's `deploy` block: what Symphony needs to run the repository on a host
   (`SymphonyElixir.Infrastructure.Deploys`). It names each app service (its image without a tag,
-  the port it listens on, its plain environment, what it `needs` and the names of its `stack`), its web
+  the port it listens on, its plain environment, the `secrets` a person sets for each environment, what it is told
+  of a web app's address (`address_env`), what it `needs` and the names of its `stack`), its web
   apps (`public`, each reached at an address of its own; the manifest may name one or list several) and the
   migration run once before a new version starts (`migrate`: the service whose image holds it, its command, the
   glob its files are at, which a plan names the new ones of, and how it is undone, `undo`: a command and the glob
@@ -11,7 +12,7 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   `problems/1` holds what the JSON schema cannot say: every service named is declared, what
   services need does not come back round, and no service sets the variables Symphony gives it
   itself, and none has a name Symphony gives its own (`DATABASE_URL_FILE` and `REDIS_URL_FILE`, or the plain ones, which would put a secret in
-  an environment variable).
+  an environment variable). A service has each variable from one place only, and is told the address of a web app only.
   """
 
   @data_services ~w(postgres redis)
@@ -23,13 +24,15 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
     @moduledoc "One app service of a `deploy` block."
 
     @enforce_keys [:name, :image, :port]
-    defstruct [:name, :image, :port, env: %{}, needs: [], stack: []]
+    defstruct [:name, :image, :port, env: %{}, secrets: %{}, address_env: %{}, needs: [], stack: []]
 
     @type t :: %__MODULE__{
             name: String.t(),
             image: String.t(),
             port: pos_integer(),
             env: %{optional(String.t()) => String.t()},
+            secrets: %{optional(String.t()) => %{min_length: pos_integer()}},
+            address_env: %{optional(String.t()) => %{service: String.t(), value: String.t()}},
             needs: [String.t()],
             stack: [String.t()]
           }
@@ -66,8 +69,16 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   defp undo(%{"command" => command, "files" => files}), do: %{command: command, files: files}
 
   defp service(name, %{"image" => image, "port" => port} = service) do
-    given = %Service{name: name, image: image, port: port, env: service["env"] || %{}}
-    %{given | needs: service["needs"] || [], stack: service["stack"] || []}
+    %Service{
+      name: name,
+      image: image,
+      port: port,
+      env: service["env"] || %{},
+      secrets: Map.new(service["secrets"] || %{}, fn {secret, limits} -> {secret, %{min_length: limits["min_length"] || 1}} end),
+      address_env: Map.new(service["address_env"] || %{}, fn {variable, from} -> {variable, %{service: from["service"], value: from["value"]}} end),
+      needs: service["needs"] || [],
+      stack: service["stack"] || []
+    }
   end
 
   @doc "What is wrong with a document's `deploy` block beyond its schema (see the moduledoc), each naming its place."
@@ -75,7 +86,7 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   def problems(document) do
     case from_document(document) do
       nil -> []
-      deploy -> reserved(deploy) ++ undeclared(deploy) ++ loops(deploy) ++ given(deploy)
+      deploy -> reserved(deploy) ++ undeclared(deploy) ++ loops(deploy) ++ given(deploy) ++ given_twice(deploy) ++ not_web_apps(deploy)
     end
   end
 
@@ -111,8 +122,30 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   end
 
   defp given(deploy) do
-    for {name, service} <- sorted(deploy), variable <- Enum.sort(Map.keys(service.env)), variable in @given do
-      "#/deploy/services/#{name}/env/#{variable}: Symphony gives it, as a file, to a service that needs postgres or redis; leave it out"
+    for {name, service} <- sorted(deploy), {place, variables} <- places(service), variable <- variables, variable in @given do
+      "#/deploy/services/#{name}/#{place}/#{variable}: Symphony gives it, as a file, to a service that needs postgres or redis; leave it out"
+    end
+  end
+
+  defp places(service), do: [{"env", names(service.env)}, {"secrets", names(service.secrets)}, {"address_env", names(service.address_env)}]
+  defp names(variables), do: variables |> Map.keys() |> Enum.sort()
+
+  # A secret takes its plain name too: beside its file, a plain variable of that name would be read in its place.
+  defp given_twice(deploy) do
+    for {name, service} <- sorted(deploy),
+        plain = names(service.env) ++ names(service.address_env),
+        {place, variable} <- [
+          {"address_env", Enum.find(names(service.address_env), &is_map_key(service.env, &1))},
+          {"secrets", Enum.find(names(service.secrets), &(&1 in plain or (&1 <> "_FILE") in plain))}
+        ],
+        variable != nil do
+      "#/deploy/services/#{name}/#{place}/#{variable}: #{name} is given #{variable} twice; name it in one place"
+    end
+  end
+
+  defp not_web_apps(deploy) do
+    for {name, service} <- sorted(deploy), variable <- names(service.address_env), web_app = service.address_env[variable].service, web_app not in deploy.public do
+      "#/deploy/services/#{name}/address_env/#{variable}: #{web_app} is no web app of this deploy, so it has no address"
     end
   end
 

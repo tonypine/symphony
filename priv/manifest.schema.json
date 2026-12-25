@@ -2220,7 +2220,54 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Its plain environment. Never a secret: postgres and redis come as DATABASE_URL_FILE and REDIS_URL_FILE, files Symphony writes. Another service is reached by its name, as http://api:3001."
+          "description": "Its plain environment. Never a secret: postgres and redis come as DATABASE_URL_FILE and REDIS_URL_FILE, files Symphony writes. Another service is reached by its name, as http://api:3001. A value only a person has goes in secrets, one made from a web app's address in address_env."
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Z][A-Z0-9_]{0,63}$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min_length": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024,
+                  "description": "The fewest characters the service takes."
+                }
+              }
+            }
+          },
+          "description": "The secrets a person sets for each environment before a version that needs them is deployed, by name (SETUP_SECRET: {min_length: 16}). The service reads each from the file its NAME_FILE variable names; Symphony knows nothing else of them. A name several services have is one value."
+        },
+        "address_env": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Z][A-Z0-9_]{0,63}$": {
+              "type": "object",
+              "required": [
+                "service",
+                "value"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "service": {
+                  "type": "string",
+                  "description": "The web app whose address it is, one of public."
+                },
+                "value": {
+                  "enum": [
+                    "origin",
+                    "hostname"
+                  ],
+                  "description": "origin is https://shop.example.com, hostname is shop.example.com."
+                }
+              }
+            }
+          },
+          "description": "Plain variables Symphony makes from the address a web app has in the environment, by name (PUBLIC_ORIGIN: {service: site, value: origin})."
         },
         "needs": {
           "type": "array",

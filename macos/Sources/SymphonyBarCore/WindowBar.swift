@@ -11,19 +11,22 @@ public enum CrumbTarget: Hashable {
     case initiative(String)
     /// The Repos page's list, on the repository shown.
     case repos
-    /// The repository's Infrastructure section, from the page of an environment.
+    /// The repository's Infrastructure section, from an environment or the page that makes or edits one.
     case repoInfrastructure
 }
 
-/// Where the Repos page is past its list: a repository's Infrastructure section, or the page that makes or edits an
-/// environment there.
+/// Where the Repos page is past its list: a repository's Infrastructure section, one of its environments, or the page
+/// that makes or edits one.
 public struct RepoInfrastructurePlace: Equatable {
     public var repository: String
-    /// The title of the environment's page; nil on the section.
+    /// The environment open, by its name; nil on the section.
+    public var environmentName: String?
+    /// The title of the page that makes or edits an environment; nil while it is closed.
     public var formTitle: String?
 
-    public init(repository: String, formTitle: String? = nil) {
+    public init(repository: String, environmentName: String? = nil, formTitle: String? = nil) {
         self.repository = repository
+        self.environmentName = environmentName
         self.formTitle = formTitle
     }
 }
@@ -58,18 +61,21 @@ public struct WindowBreadcrumb: Equatable {
 
     /// The breadcrumb at `place`, over the sidebar's page `shownFrom` (a page pushed over a view keeps it), with the
     /// ticket's `epic` when its page knows one.
-    /// On the Repos page `repoInfrastructure` says how far in it is: "Factory › Repos › shop › Infrastructure".
+    /// On the Repos page `repoInfrastructure` says how far in it is: "Factory › Repos › shop › Infrastructure › production".
     public init(place: WindowPlace, shownFrom: SymphonyView, epic: EpicChip? = nil, repoInfrastructure: RepoInfrastructurePlace? = nil) {
         let origin = Crumb(shownFrom.toolbarTitle, target: .view(shownFrom))
         switch place {
         case let .view(view):
             crumbs = [Crumb(view.toolbarTitle)]
             if view == .repos, let repoInfrastructure {
+                let past = repoInfrastructure.formTitle ?? repoInfrastructure.environmentName
+                let environmentOpen = repoInfrastructure.formTitle == nil && past != nil
                 crumbs = [
                     Crumb(Destination.factory.title, target: .repos), Crumb(view.toolbarTitle, target: .repos),
                     Crumb(repoInfrastructure.repository, target: repoInfrastructure.formTitle == nil ? .repos : .repoInfrastructure),
-                    Crumb(repoInfrastructure.formTitle ?? RepoSection.infrastructure.title),
                 ]
+                if environmentOpen { crumbs.append(Crumb(RepoSection.infrastructure.title, target: .repoInfrastructure)) }
+                crumbs.append(Crumb(past ?? RepoSection.infrastructure.title))
             }
         case let .ticket(identifier):
             let epicCrumb = epic.map {

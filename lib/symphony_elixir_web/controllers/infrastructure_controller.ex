@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/infrastructure/runs          -> {"running": [record], "waiting": [waiting]}: what runs on the VMs and what waits for them (`SymphonyElixir.Infrastructure.RunRecords`)
       GET  /api/v1/infrastructure/runs/:run_id/picture -> {"picture": {artifact_id, captured_at} | null}: the newest picture the run's QA pass kept, what a Linux VM's Watch window shows
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption + move + removal + behind ...]}: the version that is live, the last deploy and whether a site is being taken over, nil for none (`Payload.environment/1`)
-      GET  /api/v1/infrastructure/environments/:id -> {"environment", "versions": {problem, list}, "services"}: the versions it can be taken to, newest first, and what each service used in the last day
+      GET  /api/v1/infrastructure/environments/:id -> {"environment", "versions": {problem, list}, "services", "variables": {set_by_person, given}}: the versions it can be taken to, newest first, the variables its services are given, and what each service used in the last day
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
       GET  /api/v1/infrastructure/address       -> {"active", "pending", "retiring", "choices", "funnel_ports"}: Symphony's public address (`SymphonyElixir.Infrastructure.Address.view/1`)
@@ -42,6 +42,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/environments                 a draft, {repository_id, environment_id?, name, host_id, services: {name: {memory_mb}}, addresses: {web app: {subdomain, domain, account_id}}, takes_over?, by?} -> {"environment", "revision"}: created, or saved again with its id; nothing is deployed
       GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest when absent)&undo_migrations=true -> {"plan"}: what a deploy, or a rollback to a version that ran there, would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?, revision_id?, live_id?, undo_migrations?} -> {"deploy"}: a person deploys or rolls back; 409 `deploy_running` while another one runs on the host, `plan_outdated` when the plan was read with another revision or live deploy
+      POST /api/v1/control/infrastructure/environments/:id/variables   {name, value} -> {"set": name}: a person sets a secret the repository's manifest names, or sets it again, and the services of the live version that read it are started again; never the value; 409 while a deploy, a move or a removal is under way (`SymphonyElixir.Infrastructure.EnvironmentVariables`)
       POST /api/v1/control/infrastructure/environments/:id/remove      {name, by?} -> {"environment"}: a person removes it, with its data, by typing its name; asked again it goes on from the step that failed
       GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/adoption    {project, confirmed: digest, by?} -> {"deploy"}: it is taken over as it was read
@@ -96,6 +97,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     EnvironmentMove,
     EnvironmentRemoval,
     EnvironmentServices,
+    EnvironmentVariables,
     HostsListener,
     HostsTls,
     JobVmSettings,
@@ -220,17 +222,34 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   end
 
   @spec environments(Conn.t(), map()) :: Conn.t()
-  def environments(conn, _params), do: json(conn, %{environments: for(view <- Infrastructure.environments(:all), do: view |> standing() |> Payload.environment())})
+  def environments(conn, _params) do
+    views = Infrastructure.environments(:all)
+    manifests = for id <- Enum.uniq(for(view <- views, do: view.environment.repository_id)), into: %{}, do: {id, EnvironmentServices.manifest(id)}
+
+    listed =
+      for view <- views do
+        manifest = manifests[view.environment.repository_id]
+        view |> standing(manifest) |> Payload.listed_environment(manifest)
+      end
+
+    json(conn, %{environments: listed})
+  end
 
   @spec environment(Conn.t(), map()) :: Conn.t()
   def environment(conn, %{"id" => id}) do
     with {:ok, %{environment: %{repository_id: repository_id}} = view} <- Infrastructure.environment(id) do
-      {:ok, view |> standing() |> Payload.environment_page(Versions.list(repository_id, view.deploys, view.revision), EnvironmentServices.manifest(repository_id))}
+      manifest = EnvironmentServices.manifest(repository_id)
+      {:ok, view |> standing(manifest) |> Payload.environment_page(Versions.list(repository_id, view.deploys, view.revision), manifest)}
     end
     |> answer(conn)
   end
 
-  defp standing(%{environment: environment, live: live} = view), do: Map.put(view, :standing, Versions.standing(environment.repository_id, live))
+  defp standing(%{environment: %{repository_id: repository_id}} = view), do: standing(view, EnvironmentServices.manifest(repository_id))
+
+  # Beside what the newest version of the repository, whose manifest is `manifest`, has and needs.
+  defp standing(%{environment: environment, revision: revision, live: live} = view, manifest) do
+    Map.merge(view, %{standing: Versions.standing(environment.repository_id, live), missing_variables: EnvironmentVariables.missing(environment, revision, manifest)})
+  end
 
   @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
   def image_pull_credential(conn, _params) do
@@ -561,6 +580,16 @@ defmodule SymphonyElixirWeb.InfrastructureController do
          {:ok, _removing} <- EnvironmentRemoval.start(id, %{name: name, by: by}),
          {:ok, view} <- Infrastructure.environment(id) do
       {:ok, %{environment: view |> standing() |> Payload.environment()}}
+    end
+    |> answer(conn)
+  end
+
+  @spec set_environment_variable(Conn.t(), map()) :: Conn.t()
+  def set_environment_variable(conn, %{"id" => id} = params) do
+    with {:ok, name} <- field(params, "name"),
+         {:ok, value} <- field(params, "value"),
+         :ok <- Infrastructure.set_environment_variable(id, name, value) do
+      {:ok, %{set: name}}
     end
     |> answer(conn)
   end

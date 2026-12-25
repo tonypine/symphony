@@ -1,7 +1,7 @@
 import Foundation
 
-// The Repos page's Infrastructure section: the repository's environments, the versions and the services of the one
-// picked, and a deploy, a rollback or a removal while it runs. This file says what each row and line says, so it is
+// The Repos page's Infrastructure section: the repository's environments, each on a card, and of the one that is open
+// its versions, its variables, what its services use, and a deploy, a rollback or a removal while it runs. This file says what each row and line says, so it is
 // tested without a window; `RepoInfrastructureModel` reads and writes it.
 
 /// The section's last read, put in words.
@@ -19,7 +19,6 @@ public struct RepoInfrastructure: Equatable {
     }
 
     public static let addTitle = "Add an Environment…"
-    public static let environmentsTitle = "Environments"
     public static let noEnvironmentTitle = "No environment"
     public static let attentionTitle = "Needs attention"
     public static let editTitle = "Edit…"
@@ -32,6 +31,12 @@ public struct RepoInfrastructure: Equatable {
     public static let removingReason = "It is being removed"
     public static let deployingReason = "A deploy is running"
     public static let movingReason = "It is moving"
+    public static let notDeployedTitle = "Not deployed"
+    public static let noVariablesTitle = "No variables"
+    public static let setByPersonTitle = "Set by you"
+    public static let givenTitle = "Set by Symphony"
+    public static let generateTitle = "Generate"
+    public static let replaceTitle = "Replace…"
 
     /// The repository's environments, oldest first.
     public func environments(of repository: String) -> [InfrastructureEnvironment] {
@@ -47,8 +52,8 @@ public struct RepoInfrastructure: Equatable {
 
     // MARK: The environments
 
-    /// An environment's row.
-    public struct EnvironmentRow: Equatable, Identifiable {
+    /// An environment's card, and the head of its page.
+    public struct EnvironmentCard: Equatable, Identifiable {
         /// What serves: a version and where it stands, or why there is none.
         public enum Serving: Equatable {
             case version(hash: String, behind: Int?)
@@ -59,6 +64,12 @@ public struct RepoInfrastructure: Equatable {
         public let name: String
         public let status: DesignTokens.Status
         public let hostnames: [String]
+        /// What runs on it, what stopped or what is not right, in a few words; nil when nothing is to be said.
+        public struct Flag: Equatable {
+            public let status: DesignTokens.Status
+            public let text: String
+        }
+
         /// Its addresses answer, so they can be opened.
         public let opens: Bool
         public let host: HostLabel?
@@ -68,20 +79,63 @@ public struct RepoInfrastructure: Equatable {
         public let removeReason: String?
         /// Whether there is another host it can be moved to now.
         public let movable: Bool
+        public let flag: Flag?
+        /// The secrets nobody has set.
+        public let missingVariables: Int
+        /// What serves, each with its health; none before the first deploy.
+        public let services: [ServiceRow]
+        /// What its services use together.
+        public let cpu: ServiceRow.Usage?
+        public let memory: ServiceRow.Usage?
     }
 
-    public func rows(_ repository: String) -> [EnvironmentRow] {
-        environments(of: repository).map { environment in
-            let removing = environment.removal?.state == .running
-            return EnvironmentRow(
-                id: environment.id, name: environment.name, status: status(environment), hostnames: environment.hostnames,
-                opens: environment.serves && environment.removal == nil, host: hostLabel(environment), serving: serving(environment),
-                editReason: environment.removal != nil ? Self.removingReason : environment.runningMove != nil ? Self.movingReason : nil,
-                removeReason: removing ? Self.removingReason : environment.runningMove != nil ? Self.movingReason
-                    : environment.busy ? Self.deployingReason : removalSilence(environment),
-                movable: !moveTargets(environment).isEmpty
-            )
+    public func cards(_ repository: String) -> [EnvironmentCard] { environments(of: repository).map(card) }
+
+    public func card(_ environment: InfrastructureEnvironment) -> EnvironmentCard {
+        let removing = environment.removal?.state == .running
+        let services = serviceRows(environment.services, of: environment)
+        return EnvironmentCard(
+            id: environment.id, name: environment.name, status: status(environment), hostnames: environment.hostnames,
+            opens: environment.serves && environment.removal == nil, host: hostLabel(environment), serving: serving(environment),
+            editReason: environment.removal != nil ? Self.removingReason : environment.runningMove != nil ? Self.movingReason : nil,
+            removeReason: removing ? Self.removingReason : environment.runningMove != nil ? Self.movingReason
+                : environment.busy ? Self.deployingReason : removalSilence(environment),
+            movable: !moveTargets(environment).isEmpty, flag: flag(environment), missingVariables: environment.missingVariables.count,
+            services: services, cpu: total(of: environment, \.cpu, cpuUsage), memory: total(of: environment, \.memory) { usage, silent in
+                let limits = environment.services.compactMap(\.memoryLimitMB)
+                return memoryUsage(usage, silent: silent) { "\(MemoryText.limit(Int($0.rounded()))) of \(MemoryText.limit(limits.reduce(0, +)))" }
+            }
+        )
+    }
+
+    /// The services' usages as one: what they use at the same time, added up. Nil while none has told any.
+    private func total(
+        of environment: InfrastructureEnvironment, _ measure: KeyPath<EnvironmentService, ServiceUsage?>, _ words: (ServiceUsage, _ silent: Bool) -> ServiceRow.Usage
+    ) -> ServiceRow.Usage? {
+        guard environment.serves else { return nil }
+        let usages = environment.services.compactMap { $0[keyPath: measure] }
+        guard !usages.isEmpty else { return nil }
+        return words(ServiceUsage.total(usages), environment.hostSilent)
+    }
+
+    /// What is said on the card of an environment: what runs or stopped first, then what is wrong, a secret nobody has
+    /// set, and what else needs attention.
+    private func flag(_ environment: InfrastructureEnvironment) -> EnvironmentCard.Flag? {
+        if let removal = environment.removal { return removal.state == .running ? .init(status: .working, text: "Removing") : .init(status: .problem, text: "Not removed") }
+        switch environment.adoption {
+        case .running?: return .init(status: .working, text: "Taking over")
+        case .failed?: return .init(status: .problem, text: "Not taken over")
+        case nil: break
         }
+        if let move = environment.runningMove { return .init(status: .working, text: "Moving to \(move.to)") }
+        if environment.busy { return .init(status: .working, text: "Deploying\(environment.deploy?.hash.map { " \($0)" } ?? "")") }
+        if environment.failedMove != nil { return .init(status: .problem, text: "Not moved") }
+        if environment.status == "failed" { return .init(status: .problem, text: "Deploy failed") }
+        let attention = attention(environment)
+        if let problem = attention.first(where: { $0.status == .problem }) { return .init(status: .problem, text: problem.sentence) }
+        let missing = environment.missingVariables.count
+        if missing > 0 { return .init(status: .you, text: "\(missing) variable\(missing == 1 ? "" : "s") missing") }
+        return attention.first.map { .init(status: $0.status, text: $0.sentence) }
     }
 
     /// "1 version behind", "3 versions behind", "Latest".
@@ -98,13 +152,13 @@ public struct RepoInfrastructure: Equatable {
         return environment.hostSilent ? .you : .done
     }
 
-    private func serving(_ environment: InfrastructureEnvironment) -> EnvironmentRow.Serving {
+    private func serving(_ environment: InfrastructureEnvironment) -> EnvironmentCard.Serving {
         if let removal = environment.removal { return .word(removal.state == .running ? "Removing" : "Not removed") }
         if environment.runningMove?.saving == false { return .word("Down for maintenance") }
         if let live = environment.live {
             return live.hash.map { .version(hash: $0, behind: environment.versionsBehind) } ?? .word("Put up by hand")
         }
-        guard environment.busy else { return .word("Not deployed") }
+        guard environment.busy else { return .word(Self.notDeployedTitle) }
         return .word(environment.adoption == .running ? "Taking over" : "Deploying")
     }
 
@@ -294,12 +348,14 @@ public struct RepoInfrastructure: Equatable {
         }
     }
 
-    private static func formatted(_ date: Date, _ format: String, _ calendar: Calendar) -> String {
+    private static func formatted(_ date: Date, _ format: String, _ calendar: Calendar) -> String { formatter(format, calendar).string(from: date) }
+
+    private static func formatter(_ format: String, _ calendar: Calendar) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = calendar.timeZone
         formatter.dateFormat = format
-        return formatter.string(from: date)
+        return formatter
     }
 
     // MARK: The services
@@ -316,9 +372,23 @@ public struct RepoInfrastructure: Equatable {
             public let nowText: String?
             public let highestText: String
             public let peakHelp: String
+            /// Each reading of the line, for the one under the pointer.
+            public var readings: [Reading] = []
 
             public var line: [(x: Double, y: Double)] { usage.line(upTo: lineEnd, top: top, sinceFirst: lineSinceFirst) }
+
+            /// The reading nearest to `x`, from 0 at the left of the line to 1 at its right.
+            public func reading(at x: Double) -> Reading? { readings.min { abs($0.x - x) < abs($1.x - x) } }
         }
+
+        /// A point of a line with its words: "14%" at "09:00".
+        public struct Reading: Equatable {
+            public let x: Double
+            public let y: Double
+            public let value: String
+            public let time: String
+        }
+
 
         public var id: String { name }
         public let name: String
@@ -334,9 +404,10 @@ public struct RepoInfrastructure: Equatable {
     /// The room over the highest value of a line.
     static let headroom: Double = 1.1
 
-    public func serviceRows(_ detail: EnvironmentDetail, of environment: InfrastructureEnvironment) -> [ServiceRow] {
+    /// The services of an environment that serves, as its page or the list of environments has them.
+    public func serviceRows(_ services: [EnvironmentService], of environment: InfrastructureEnvironment) -> [ServiceRow] {
         guard environment.serves else { return [] }
-        return detail.services.map { service in
+        return services.map { service in
             let health = environment.hostSilent ? nil : service.health
             let status: DesignTokens.Status = switch health {
             case "healthy"?, "running"?: .done
@@ -345,24 +416,33 @@ public struct RepoInfrastructure: Equatable {
             default: .problem
             }
             return ServiceRow(
-                name: service.name, status: status, health: health,
-                cpu: service.cpu.map { usage in
-                    ServiceRow.Usage(
-                        usage: usage, top: max(Self.leastCPUTop, usage.highest * Self.headroom), lineEnd: now,
-                        nowText: environment.hostSilent ? nil : usage.now.map(percent), highestText: percent(usage.highest), peakHelp: peak(usage, percent(usage.highest))
-                    )
-                },
+                name: service.name, status: status, health: health, cpu: service.cpu.map { cpuUsage($0, silent: environment.hostSilent) },
                 memory: service.memory.map { usage in
-                    let highest = MemoryText.limit(Int(usage.highest.rounded()))
-                    return ServiceRow.Usage(
-                        usage: usage, top: usage.highest * Self.headroom, lineEnd: now,
-                        nowText: environment.hostSilent ? nil : usage.now.map { MemoryText.used($0, of: service.memoryLimitMB) }, highestText: highest,
-                        peakHelp: peak(usage, highest)
-                    )
+                    memoryUsage(usage, silent: environment.hostSilent) { MemoryText.used($0, of: service.memoryLimitMB) }
                 },
                 storage: service.storageMB.map(MemoryText.limit)
             )
         }
+    }
+
+    private func cpuUsage(_ usage: ServiceUsage, silent: Bool) -> ServiceRow.Usage {
+        row(usage, top: max(Self.leastCPUTop, usage.highest * Self.headroom), nowText: silent ? nil : usage.now.map(percent), words: percent)
+    }
+
+    private func memoryUsage(_ usage: ServiceUsage, silent: Bool, now: (Double) -> String) -> ServiceRow.Usage {
+        row(usage, top: usage.highest * Self.headroom, nowText: silent ? nil : usage.now.map(now)) { MemoryText.limit(Int($0.rounded())) }
+    }
+
+    private func row(_ usage: ServiceUsage, top: Double, nowText: String?, words: (Double) -> String) -> ServiceRow.Usage {
+        let formatter = Self.formatter("HH:mm", calendar)
+        let readings = usage.points.compactMap { point in
+            ServiceUsage(now: nil, highest: 0, points: [point]).line(upTo: now, top: top).first.map {
+                ServiceRow.Reading(x: $0.x, y: $0.y, value: words(point.value), time: formatter.string(from: point.at))
+            }
+        }
+        return ServiceRow.Usage(
+            usage: usage, top: top, lineEnd: now, nowText: nowText, highestText: words(usage.highest), peakHelp: peak(usage, words(usage.highest)), readings: readings
+        )
     }
 
     private func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
@@ -376,5 +456,66 @@ public struct RepoInfrastructure: Equatable {
     static func and(_ names: [String]) -> String {
         guard names.count > 1 else { return names.first ?? "" }
         return names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
+    }
+
+    // MARK: The variables
+
+    /// A secret a person sets.
+    public struct SetVariableRow: Equatable, Identifiable {
+        public var id: String { variable.name }
+        public let variable: EnvironmentVariables.SetByPerson
+        /// "api, worker".
+        public let services: String
+        /// The day it was set, nil when nobody has.
+        public let set: String?
+    }
+
+    public func setVariableRows(_ detail: EnvironmentDetail) -> [SetVariableRow] {
+        detail.variables.setByPerson.map { SetVariableRow(variable: $0, services: $0.services.joined(separator: ", "), set: $0.setAt.map(day)) }
+    }
+
+    /// One Symphony fills in.
+    public struct GivenVariableRow: Equatable {
+        public enum Value: Equatable {
+            case shown(String), secret, none
+        }
+
+        public let name: String
+        public let value: Value
+        public let services: String
+        /// "Address", "Manifest", or the data service's own name.
+        public let from: String
+    }
+
+    public static func givenVariableRows(_ detail: EnvironmentDetail) -> [GivenVariableRow] {
+        detail.variables.given.map { given in
+            let from = switch given.from {
+            case "address": "Address"
+            case "manifest": "Manifest"
+            default: given.from
+            }
+            return GivenVariableRow(
+                name: given.name, value: given.secret ? .secret : given.value.map { .shown($0) } ?? .none, services: given.services.joined(separator: ", "), from: from
+            )
+        }
+    }
+}
+
+/// The parts of an environment's page.
+public enum EnvironmentTab: String, CaseIterable, Equatable {
+    case releases, variables, metrics
+
+    public var title: String {
+        switch self {
+        case .releases: "Releases"
+        case .variables: "Variables"
+        case .metrics: "Metrics"
+        }
+    }
+
+    /// Where an environment opens: on its variables while one is missing and nothing runs or stopped on it.
+    static func first(of environment: InfrastructureEnvironment) -> EnvironmentTab {
+        let quiet = !environment.busy && environment.status != "failed" && environment.removal == nil
+        return quiet && !environment.missingVariables.isEmpty ? .variables : .releases
     }
 }

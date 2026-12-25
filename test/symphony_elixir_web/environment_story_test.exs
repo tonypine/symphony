@@ -24,7 +24,7 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
     services:
       site: {image: ghcr.io/acme/shop-site, port: 3000, needs: [api], stack: [Next.js, React]}
       admin: {image: ghcr.io/acme/shop-admin, port: 3002, needs: [api]}
-      api: {image: ghcr.io/acme/shop-api, port: 3001, needs: [postgres, redis]}
+      api: {image: ghcr.io/acme/shop-api, port: 3001, needs: [postgres, redis], secrets: {MAIL_API_KEY: {}}}
     public: [site, admin]
     migrate: {service: api, command: [bin/migrate, up], files: "db/*.sql", undo: {command: [bin/undo], files: "db/undo/*.sql"}}
   """
@@ -106,6 +106,7 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
 
   test "created, deployed, updated, rolled back, kept through a failure and removed, and another never notices", world do
     first = merge!(world, %{"db/0001_first.sql" => ""}, "Orders can be exported as a spreadsheet")
+    assert %{"set" => "MAIL_API_KEY"} = told(world, "/#{world.environment_id}/variables", %{name: "MAIL_API_KEY", value: "production's"})
     DeployWorld.finish!(world, DeployWorld.start!(world))
     untouched = neighbour(world)
     production = world.environment_id
@@ -151,6 +152,12 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
 
     assert versions(preview) == [{"Orders can be exported as a spreadsheet", nil, "deploy"}, {"First version", nil, nil}] or
              versions(preview) |> hd() == {"Orders can be exported as a spreadsheet", nil, "deploy"}
+
+    # Its variables first: each environment has its own.
+    assert %{"error" => %{"problems" => [%{"message" => "MAIL_API_KEY is not set.", "fix" => "variables"}]}} = asked(world, "/#{preview}/plan", %{}, 422)
+    told(world, "/#{preview}/variables", %{name: "MAIL_API_KEY", value: "preview's"})
+    assert page(preview)["environment"]["missing_variables"] == []
+    assert [_one] = secrets("shop/preview/variables/MAIL_API_KEY")
 
     # The first deploy.
     %{"plan" => plan} = asked(world, "/#{preview}/plan", %{})

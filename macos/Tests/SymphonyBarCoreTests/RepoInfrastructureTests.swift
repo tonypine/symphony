@@ -53,20 +53,20 @@ final class RepoInfrastructureTests: XCTestCase {
     // MARK: The environments
 
     func testEachEnvironmentSaysItsAddressItsHostAndHowFarItsVersionIsBehind() throws {
-        let rows = try section("behind").rows("shop")
+        let rows = try section("behind").cards("shop")
         XCTAssertEqual(rows.map(\.name), ["production", "preview"])
         XCTAssertEqual(rows.map(\.hostnames), [["shop.example.com"], ["preview.example.com"]])
         XCTAssertEqual(rows.map(\.host), [HostLabel("apps", system: .linux), HostLabel("sites", system: .linux)])
         XCTAssertEqual(rows.map(\.serving), [.version(hash: "8cfc666", behind: 3), .version(hash: "c749c2d", behind: 0)])
         XCTAssertEqual(rows.map(\.status), [.done, .done])
         XCTAssertTrue(rows.allSatisfy { $0.opens && $0.editReason == nil && $0.removeReason == nil })
-        XCTAssertTrue(try section("behind").rows("docs-site").isEmpty)
+        XCTAssertTrue(try section("behind").cards("docs-site").isEmpty)
         XCTAssertEqual([0, 1, 3].map(RepoInfrastructure.standing), ["Latest", "1 version behind", "3 versions behind"])
     }
 
     func testAnEnvironmentThatNeverRanHasNoAddressToOpenAndOffersTheLatestVersion() throws {
         let (section, preview) = try environment("created", "preview")
-        let row = try XCTUnwrap(section.rows("shop").last)
+        let row = try XCTUnwrap(section.cards("shop").last)
         XCTAssertEqual(row.hostnames, ["preview.example.com"])
         XCTAssertFalse(row.opens)
         XCTAssertEqual(row.serving, .word("Not deployed"))
@@ -74,11 +74,11 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertNil(section.progress(preview, detail: nil))
         XCTAssertTrue(section.attention(preview).isEmpty)
         XCTAssertEqual(section.latestOffer(preview)?.primary, true)
-        XCTAssertTrue(section.serviceRows(try detail("created"), of: preview).isEmpty)
+        XCTAssertTrue(section.serviceRows(try detail("created").services, of: preview).isEmpty)
     }
 
     func testEachOfAnEnvironmentsAddressesShows() throws {
-        XCTAssertEqual(try section("two-addresses").rows("shop").first?.hostnames, ["shop.example.com", "admin.example.com"])
+        XCTAssertEqual(try section("two-addresses").cards("shop").first?.hostnames, ["shop.example.com", "admin.example.com"])
     }
 
     // MARK: A deploy, a rollback, a removal
@@ -90,7 +90,7 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(progress.title, "Deploying c749c2d")
         XCTAssertEqual(progress.steps.map(\.state), [.done, .done, .current, .pending, .pending, .pending, .pending])
         XCTAssertNil(progress.retry)
-        let row = try XCTUnwrap(section.rows("shop").last)
+        let row = try XCTUnwrap(section.cards("shop").last)
         XCTAssertEqual(row.status, .working)
         XCTAssertEqual(row.serving, .word("Deploying"))
         XCTAssertEqual(row.removeReason, "A deploy is running")
@@ -145,7 +145,7 @@ final class RepoInfrastructureTests: XCTestCase {
         var (section, preview) = try environment("removing", "preview")
         XCTAssertEqual(section.progress(preview, detail: nil)?.title, "Removing preview")
         XCTAssertNil(section.progress(preview, detail: nil)?.retry)
-        var row = try XCTUnwrap(section.rows("shop").last)
+        var row = try XCTUnwrap(section.cards("shop").last)
         XCTAssertEqual([row.editReason, row.removeReason], ["It is being removed", "It is being removed"])
         XCTAssertFalse(row.opens)
 
@@ -154,7 +154,7 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(progress.title, "Could not remove preview")
         XCTAssertEqual(progress.retry, .removeAgain)
         XCTAssertNotNil(progress.cause)
-        row = try XCTUnwrap(section.rows("shop").last)
+        row = try XCTUnwrap(section.cards("shop").last)
         XCTAssertEqual(row.status, .problem)
         XCTAssertNil(row.removeReason)
     }
@@ -172,7 +172,7 @@ final class RepoInfrastructureTests: XCTestCase {
             let (section, production) = try environment(name, "production")
             XCTAssertEqual(section.attention(production).map(\.sentence), [sentence], name)
             XCTAssertEqual(section.attention(production).first?.status, status, name)
-            XCTAssertEqual(section.rows("shop").first?.status, dot, name)
+            XCTAssertEqual(section.cards("shop").first?.status, dot, name)
         }
         let (failed, kept) = try environment("not-taken-over", "production")
         XCTAssertEqual(failed.attention(kept).map(\.sentence), ["The site put up by hand was not taken over", "postgres does not answer on apps."])
@@ -187,7 +187,7 @@ final class RepoInfrastructureTests: XCTestCase {
         let (section, production) = try environment("host-silent", "production")
         let reason = "apps has not answered since 14:02 UTC"
         XCTAssertEqual(section.deployOffReason(production), reason)
-        let row = try XCTUnwrap(section.rows("shop").first)
+        let row = try XCTUnwrap(section.cards("shop").first)
         XCTAssertEqual([row.editReason, row.removeReason], [nil, reason])
         let versions = section.versionRows(try detail("host-silent"), of: production)
         XCTAssertEqual(versions.compactMap(\.standing).filter { $0 == .quiet("Live at 14:02") }.count, 1)
@@ -205,7 +205,7 @@ final class RepoInfrastructureTests: XCTestCase {
         preview.hostSilent = true
         XCTAssertEqual(created.attention(preview).count, 1, "said of one not deployed yet too")
         created = RepoInfrastructure(environments: InfrastructureEnvironments(environments: [preview]), hosts: created.hosts, now: created.now)
-        XCTAssertNil(created.rows("shop").first?.removeReason, "it has nothing on its host")
+        XCTAssertNil(created.cards("shop").first?.removeReason, "it has nothing on its host")
     }
 
     func testATimeIsSaidWithItsDayWhenItWasNotToday() throws {
@@ -222,9 +222,80 @@ final class RepoInfrastructureTests: XCTestCase {
     }
 
     func testASiteAPersonPutUpIsTakenOverAndHasNoVersion() throws {
-        XCTAssertEqual(try section("taking-over").rows("shop").first?.serving, .word("Taking over"))
-        XCTAssertEqual(try section("by-hand").rows("shop").first?.serving, .word("Put up by hand"))
-        XCTAssertEqual(try section("by-hand").rows("shop").first?.opens, true)
+        XCTAssertEqual(try section("taking-over").cards("shop").first?.serving, .word("Taking over"))
+        XCTAssertEqual(try section("by-hand").cards("shop").first?.serving, .word("Put up by hand"))
+        XCTAssertEqual(try section("by-hand").cards("shop").first?.opens, true)
+    }
+
+    // MARK: The cards and the variables
+
+    func testACardSaysWhatItsServicesUseTogetherAndWhatIsMissing() throws {
+        let cards = try section("variable-missing").cards("shop")
+        let production = try XCTUnwrap(cards.first)
+        XCTAssertEqual(production.missingVariables, 1)
+        XCTAssertEqual(production.flag, .init(status: .you, text: "1 variable missing"))
+        XCTAssertEqual(production.services.map(\.name), ["site", "api", "worker", "postgres", "redis"])
+        XCTAssertEqual(production.cpu?.nowText, "5%")
+        XCTAssertEqual(production.memory?.nowText, "189 MB of 2.9 GB")
+        XCTAssertNil(cards.last?.flag)
+        XCTAssertEqual(EnvironmentTab.first(of: try XCTUnwrap(section("variable-missing").environments(of: "shop").first)), .variables)
+        let deploying = try XCTUnwrap(section("deploying").cards("shop").last)
+        XCTAssertEqual(deploying.flag, .init(status: .working, text: "Deploying c749c2d"))
+        XCTAssertNil(deploying.cpu)
+        XCTAssertNil(deploying.memory)
+        let flags = ["removing": "Removing", "remove-failed": "Not removed", "step-fails": "Deploy failed", "changes-waiting": "Saved changes are not deployed"]
+        for (name, text) in flags { XCTAssertEqual(try section(name).cards("shop").last?.flag?.text, text, name) }
+        let first = ["taking-over": "Taking over", "not-taken-over": "Not taken over", "unhealthy": "api is unhealthy", "host-silent": "apps has not answered since 14:02 UTC"]
+        for (name, text) in first { XCTAssertEqual(try section(name).cards("shop").first?.flag?.text, text, name) }
+    }
+
+    func testAReadingUnderThePointerIsTheNearestOne() throws {
+        let (section, production) = try environment("behind", "production")
+        let usage = try XCTUnwrap(section.serviceRows(try detail("behind").services, of: production).first?.cpu)
+        XCTAssertEqual(usage.reading(at: 1), usage.readings.last)
+        XCTAssertEqual(usage.reading(at: -1), usage.readings.first)
+        XCTAssertEqual(usage.readings.map(\.value).contains("14%"), true)
+    }
+
+    func testVariablesSayWhoSetsThemAndASecretIsNeverShown() throws {
+        let (section, _) = try environment("behind", "production")
+        let set = section.setVariableRows(try detail("behind"))
+        XCTAssertEqual(set.map(\.id), ["MAIL_API_KEY", "SETUP_SECRET"])
+        XCTAssertEqual(set.map(\.set), ["Dec 9", "Dec 9"])
+        XCTAssertNil(section.setVariableRows(try detail("variable-missing")).last?.set)
+        let given = RepoInfrastructure.givenVariableRows(try detail("behind"))
+        XCTAssertEqual(given.map(\.from), ["Address", "Address", "Manifest", "postgres", "redis"])
+        XCTAssertEqual(given.map(\.services), ["api", "api", "site", "api, worker", "api, worker"])
+        XCTAssertEqual(given[1].value, .shown("https://shop.example.com"))
+        XCTAssertEqual(given[3].value, .secret)
+        var detail = try detail("behind")
+        detail.variables.given = [.init(name: "PUBLIC_ORIGIN", services: ["api"], from: "address")]
+        XCTAssertEqual(RepoInfrastructure.givenVariableRows(detail).first?.value, RepoInfrastructure.GivenVariableRow.Value.none)
+    }
+
+    func testAValueIsSavedOnceItIsLongEnough() {
+        var draft = EnvironmentVariableDraft()
+        XCTAssertEqual(draft.offReason(minLength: 1), "No value")
+        draft.write("fifteen letters\n")
+        XCTAssertEqual(draft.offReason(minLength: 16), "At least 16 characters", "a line break at the end does not count")
+        XCTAssertNil(draft.offReason(minLength: 1))
+        draft.saving = true
+        XCTAssertEqual(draft.offReason(minLength: 1), "Saving…")
+        let generated = EnvironmentVariableDraft.generate(minLength: 16)
+        XCTAssertNil(generated.offReason(minLength: 32))
+        XCTAssertTrue(generated.generated)
+        XCTAssertNotEqual(generated, .generate(minLength: 16))
+        XCTAssertEqual(EnvironmentVariableDraft.generate(minLength: 64).value.count, 64)
+        var typed = generated
+        typed.write(generated.value + "x")
+        XCTAssertFalse(typed.generated)
+        XCTAssertEqual(EnvironmentVariableSheet(environmentID: "e", variable: .init(name: "KEY", services: ["api"])).confirmTitle, "Save")
+    }
+
+    func testARefusedDeploySendsToTheVariables() throws {
+        let problems = try XCTUnwrap(InfrastructureDeployRefusal.problems(Self.data("plan/variable-missing")))
+        XCTAssertEqual(problems.map(\.fix), [.variables])
+        XCTAssertEqual(problems.first?.message, "SETUP_SECRET is not set.")
     }
 
     // MARK: The versions
@@ -246,7 +317,7 @@ final class RepoInfrastructureTests: XCTestCase {
 
     func testEachServiceSaysWhatItUsesNowAndAtMost() throws {
         let (section, production) = try environment("behind", "production")
-        let rows = section.serviceRows(try detail("behind"), of: production)
+        let rows = section.serviceRows(try detail("behind").services, of: production)
         XCTAssertEqual(rows.map(\.name), ["site", "api", "worker", "postgres", "redis"])
         XCTAssertEqual(rows.map { $0.cpu?.nowText }, ["2%", "1%", "1%", "1%", "0%"])
         XCTAssertEqual(rows.map { $0.cpu?.highestText }, ["14%", "9%", "8%", "6%", "1%"])
@@ -289,16 +360,16 @@ final class RepoInfrastructureTests: XCTestCase {
 
     func testAServiceWhoseHostToldNothingIsNotSaidWell() throws {
         let (section, production) = try environment("host-silent", "production")
-        XCTAssertEqual(section.serviceRows(try detail("host-silent"), of: production).map(\.status), Array(repeating: .idle, count: 5))
+        XCTAssertEqual(section.serviceRows(try detail("host-silent").services, of: production).map(\.status), Array(repeating: .idle, count: 5))
         // A value a Symphony still sends as current is not said as one either.
         for name in ["host-silent", "behind"] {
-            let rows = section.serviceRows(try detail(name), of: production)
+            let rows = section.serviceRows(try detail(name).services, of: production)
             XCTAssertTrue(rows.allSatisfy { $0.cpu?.nowText == nil && $0.memory?.nowText == nil }, name)
             XCTAssertEqual(rows.first?.memory?.highestText, "88 MB", "the day's highest stays")
         }
-        let line = try XCTUnwrap(section.serviceRows(try detail("host-silent"), of: production).first?.cpu?.line)
+        let line = try XCTUnwrap(section.serviceRows(try detail("host-silent").services, of: production).first?.cpu?.line)
         XCTAssertEqual(try XCTUnwrap(line.last?.x), 1 - (9 + 22.0 / 60) / 24, accuracy: 0.001, "the line ends at 14:02")
-        let silent = section.serviceRows(try detail("no-usage"), of: production)
+        let silent = section.serviceRows(try detail("no-usage").services, of: production)
         XCTAssertTrue(silent.allSatisfy { $0.cpu == nil && $0.memory == nil && $0.storage == nil })
     }
 }

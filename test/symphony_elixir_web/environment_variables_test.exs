@@ -1,0 +1,174 @@
+defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
+  # The variables an environment's services are given, through the API: listed, set before the first deploy, handed to
+  # the host's agent as files, and set again while a version is live, which starts again only the services that read them.
+  use SymphonyElixir.TestSupport
+
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, json_response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Environment, EnvironmentVariables, Host, HostManifest, Store}
+  alias SymphonyElixir.RemoteRuns.RepoClone
+
+  @endpoint SymphonyElixirWeb.Endpoint
+  @value "a-marker-value-0123"
+
+  setup {Req.Test, :set_req_test_to_shared}
+
+  setup do
+    config = :symphony_elixir |> Application.get_env(@endpoint, []) |> Keyword.merge(server: false, secret_key_base: String.duplicate("s", 64))
+    Application.put_env(:symphony_elixir, @endpoint, config)
+    start_supervised!({@endpoint, []})
+    world = DeployWorld.start()
+
+    api = "needs: [postgres, redis], secrets: {SETUP_SECRET: {min_length: 16}}, address_env: {PUBLIC_ORIGIN: {service: site, value: origin}}}"
+    push!(world, String.replace(DeployWorld.manifest(), "needs: [postgres, redis]}", api), "The api needs a secret")
+    world
+  end
+
+  defp push!(world, manifest, title) do
+    commit = DeployWorld.commit!(world.upstream, manifest, title)
+    :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
+    commit
+  end
+
+  defp control do
+    token = with :unresolved <- :persistent_term.get(SymphonyElixirWeb.Plugs.BearerToken, :unresolved), do: ControlToken.current()
+    build_conn() |> put_req_header("authorization", "Bearer " <> token) |> put_req_header("content-type", "application/json")
+  end
+
+  defp set(world, name, value, status \\ 200) do
+    "/api/v1/control/infrastructure/environments/#{world.environment_id}/variables"
+    |> then(&post(control(), &1, Jason.encode!(%{name: name, value: value})))
+    |> json_response(status)
+  end
+
+  defp refused(world, name, value, status) do
+    %{"error" => %{"message" => message}} = set(world, name, value, status)
+    refute message =~ value
+    message
+  end
+
+  defp page(world), do: build_conn() |> get("/api/v1/infrastructure/environments/#{world.environment_id}") |> json_response(200)
+  defp set_by_person(world), do: page(world)["variables"]["set_by_person"]
+
+  defp missing do
+    %{"environments" => [environment]} = build_conn() |> get("/api/v1/infrastructure/environments") |> json_response(200)
+    environment["missing_variables"]
+  end
+
+  defp agent_reads(world, path, params \\ %{}), do: build_conn() |> put_req_header("authorization", "Bearer " <> world.credential) |> get(path, params) |> json_response(200)
+
+  # The labels of the live version's containers, by service, as its host is told.
+  defp labels(manifest, deploy) do
+    given = Enum.find(manifest["deploys"], &(&1["id"] == deploy.id))
+    services = Jason.decode!(given["project"]["files"]["compose.yml"])["services"]
+    for service <- ~w(api site), into: %{}, do: {service, services[Compose.app_service(service, deploy.id)]["labels"]}
+  end
+
+  defp change!(entity, id, changes) do
+    {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(entity, id, changes, DateTime.utc_now()), do: {:ok, row, []}) end)
+  end
+
+  test "set, then deployed, then set again while live", world do
+    assert missing() == ["SETUP_SECRET"]
+
+    assert page(world)["variables"] == %{
+             "set_by_person" => [%{"name" => "SETUP_SECRET", "services" => ["api"], "min_length" => 16, "set_at" => nil, "restarts" => [], "restarting" => false}],
+             "given" => [
+               %{"name" => "PUBLIC_ORIGIN", "services" => ["api"], "value" => "https://shop.example.com", "secret" => false, "from" => "address"},
+               %{"name" => "API_URL", "services" => ["site"], "value" => "http://api:3001", "secret" => false, "from" => "manifest"},
+               %{"name" => "DATABASE_URL", "services" => ["api"], "value" => nil, "secret" => true, "from" => "postgres"},
+               %{"name" => "REDIS_URL", "services" => ["api"], "value" => nil, "secret" => true, "from" => "redis"}
+             ]
+           }
+
+    assert {:error, {:cannot_deploy, [%{variable: "SETUP_SECRET"}]}} = Infrastructure.start_deploy(world.environment_id, %{commit: nil, by: "tony"})
+
+    assert set(world, "SETUP_SECRET", @value) == %{"set" => "SETUP_SECRET"}
+    assert missing() == []
+    assert [%{"set_at" => first, "restarts" => [], "restarting" => false}] = set_by_person(world)
+    refute Jason.encode!(page(world)) =~ @value
+
+    deploy = DeployWorld.start!(world)
+    # A value is not changed under a deploy that hands it over.
+    assert refused(world, "SETUP_SECRET", @value, 409) =~ "is being deployed"
+    live = DeployWorld.finish!(world, deploy)
+
+    manifest = agent_reads(world, "/agent/manifest")
+    assert %{"value" => @value} = agent_reads(world, "/agent/secrets", %{name: "shop/production/variables/SETUP_SECRET"})
+    refute Jason.encode!(manifest) =~ @value
+    assert labels(manifest, live) == %{"api" => %{"symphony.variables_set_at" => first}, "site" => nil}
+    applied = %{"host_manifest_id" => manifest["id"], "deploys" => [DeployWorld.said(live, "started")]}
+    DeployWorld.report!(world.host, applied)
+    assert [%{"restarts" => ["api"], "restarting" => false}] = set_by_person(world)
+
+    # Set again: the host is told at once, and only the api's container is another.
+    :ok = CommandStream.withdraw(world.host.id, "environments.changed")
+    assert DeployWorld.listen(world.host) == []
+    assert set(world, "SETUP_SECRET", @value <> "-again")
+    assert_receive {CommandStream, :command, %{type: "environments.changed"}}
+    assert [%{"set_at" => second, "restarting" => true}] = set_by_person(world)
+    assert second > first
+    changed = agent_reads(world, "/agent/manifest")
+    assert changed["id"] != manifest["id"]
+    assert labels(changed, live) == %{"api" => %{"symphony.variables_set_at" => second}, "site" => nil}
+    assert %{"value" => @value <> "-again"} = agent_reads(world, "/agent/secrets", %{name: "shop/production/variables/SETUP_SECRET"})
+
+    DeployWorld.report!(world.host, %{applied | "host_manifest_id" => changed["id"]} |> Map.put("status", "applying"))
+    assert [%{"restarting" => true}] = set_by_person(world)
+    api = "#{live.plan["app"]["project"]["name"]}/#{Compose.app_service("api", live.id)}"
+    DeployWorld.report!(world.host, %{applied | "host_manifest_id" => changed["id"]} |> Map.put("services", %{api => "starting"}))
+    assert [%{"restarting" => true}] = set_by_person(world)
+    DeployWorld.report!(world.host, %{applied | "host_manifest_id" => changed["id"]} |> Map.put("services", %{api => "healthy"}))
+    assert [%{"restarting" => false}] = set_by_person(world)
+
+    # Nor is it changed while the live version's host undoes migrations.
+    change!(Deploy, live.id, %{stage: "undo_migrations", plan: Map.put(live.plan, "undo", %{"files" => []})})
+    assert refused(world, "SETUP_SECRET", @value, 409) == "The migrations of production are being undone."
+    change!(Deploy, live.id, %{stage: live.stage, plan: live.plan})
+
+    # A host nobody hears from says nothing of a restart.
+    assert set(world, "SETUP_SECRET", @value)
+    assert [%{"restarting" => true}] = set_by_person(world)
+    change!(Host, world.host.id, %{last_reported_at: DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()})
+    assert [%{"restarting" => false}] = set_by_person(world)
+  end
+
+  test "a version live since before variables is told nothing new, and its host's manifest stays the one it has", world do
+    push!(world, DeployWorld.manifest(), "Without a secret")
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    change!(Deploy, live.id, %{plan: Map.delete(live.plan, "variables")})
+    before = agent_reads(world, "/agent/manifest")
+    push!(world, String.replace(DeployWorld.manifest(), "needs: [postgres, redis]}", "needs: [postgres, redis], secrets: {SETUP_SECRET: {}}}"), "With one")
+    assert set(world, "SETUP_SECRET", "x")
+    assert agent_reads(world, "/agent/manifest") == before
+    assert [%{"restarts" => [], "restarting" => false, "min_length" => 1}] = set_by_person(world)
+    assert Store.read(fn -> length(Store.where(HostManifest, :host_id, world.host.id)) end) > 0
+  end
+
+  test "a value that does not fit, a name the manifest has not, and an environment that is not there or is going are refused", world do
+    assert refused(world, "SETUP_SECRET", "short-value", 422) == "SETUP_SECRET needs 16 characters or more."
+    assert refused(world, "OTHER_KEY", @value, 422) == "shop's .symphony/manifest.yml names no secret OTHER_KEY."
+    assert refused(world, "SETUP_SECRET", String.duplicate("y", 32_769), 422) == "SETUP_SECRET is longer than a secret can be."
+    assert refused(world, "SETUP_SECRET", @value <> "\0", 422) == "SETUP_SECRET has characters a secret can't have."
+    assert %{"error" => %{"code" => "missing_field"}} = set(world, "SETUP_SECRET", "", 422)
+    assert %{"error" => %{"code" => "not_found"}} = set(%{environment_id: "env_none"}, "SETUP_SECRET", @value, 404)
+    assert set_by_person(world) |> hd() |> Map.fetch!("set_at") == nil
+
+    change!(Environment, world.environment_id, %{removal: %{"state" => "running", "steps" => []}})
+    assert refused(world, "SETUP_SECRET", @value, 409) == "production is being removed."
+    change!(Environment, world.environment_id, %{removal: nil})
+
+    push!(world, nil, "No manifest")
+    assert refused(world, "SETUP_SECRET", @value, 422) == "shop has no .symphony/manifest.yml."
+    assert missing() == nil
+    assert page(world)["variables"] == %{"set_by_person" => [], "given" => []}
+    assert EnvironmentVariables.missing(DeployWorld.environment(world), []) == []
+  end
+
+  test "a web app with no address yet gives a variable with no value", world do
+    DeployWorld.save_unchecked!(world, %{services: ["site", "api"], addresses: %{}})
+    assert %{"value" => nil, "secret" => false, "from" => "address"} = hd(page(world)["variables"]["given"])
+  end
+end

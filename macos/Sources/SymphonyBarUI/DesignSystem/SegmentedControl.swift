@@ -8,6 +8,8 @@ import SymphonyBarCore
 /// slides to it, hover and pressed on the others, the focus ring on the selected one, and a disabled form.
 public struct SegmentedFace: View {
     let titles: [String]
+    /// How many things of each segment ask for the person, drawn after its word; none for a segment past the list's end.
+    var counts: [Int]
     /// The selected segment; none draws no thumb (a value the segments don't hold, such as a custom range).
     let selected: Int?
     var size: DesignTokens.Control
@@ -18,10 +20,11 @@ public struct SegmentedFace: View {
     let reduceMotion: Bool
 
     public init(
-        titles: [String], selected: Int?, size: DesignTokens.Control = .medium, hovered: Int? = nil, pressed: Int? = nil,
+        titles: [String], counts: [Int] = [], selected: Int?, size: DesignTokens.Control = .medium, hovered: Int? = nil, pressed: Int? = nil,
         focused: Bool = false, disabled: Bool = false, reduceMotion: Bool
     ) {
         self.titles = titles
+        self.counts = counts
         self.selected = selected
         self.size = size
         self.hovered = hovered
@@ -55,11 +58,14 @@ public struct SegmentedFace: View {
     private func segment(_ index: Int, _ title: String) -> some View {
         let isSelected = index == selected
         let surface: DesignTokens.StateSurface? = disabled || isSelected ? nil : index == pressed ? .pressed : index == hovered ? .hover : nil
-        return Text(title)
-            .font(size.labelFont)
-            .lineLimit(1)
-            .lineHeight(.exact(points: size.labelLineHeight))
-            .foregroundStyle(foreground(index))
+        return HStack(spacing: DesignTokens.Segmented.countGap) {
+            Text(title)
+                .font(size.labelFont)
+                .lineLimit(1)
+                .lineHeight(.exact(points: size.labelLineHeight))
+                .foregroundStyle(foreground(index))
+            if counts.indices.contains(index), counts[index] > 0 { CountBadge(counts[index], role: .you) }
+        }
             .padding(.horizontal, size.padding * DesignTokens.Segmented.paddingScale)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { if let surface { Capsule().fill(surface.fill) } }
@@ -129,10 +135,15 @@ struct EqualSegments: Layout {
 public struct Segment<Value: Hashable>: Hashable {
     public var value: Value
     public var title: String
+    /// How many of its things ask for the person, and how VoiceOver says so: "1 missing".
+    public var count: Int
+    public var spokenCount: String
 
-    public init(_ value: Value, _ title: String) {
+    public init(_ value: Value, _ title: String, count: Int = 0, spokenCount: String = "") {
         self.value = value
         self.title = title
+        self.count = count
+        self.spokenCount = spokenCount
     }
 }
 
@@ -148,6 +159,8 @@ public struct SegmentedControl<Value: Hashable>: View {
     let segments: [Segment<Value>]
     var size: DesignTokens.Control
     var disabledReason: String?
+    /// Wider than its words need, for one that must not change its width with a count.
+    var width: Double?
 
     @State private var hovered: Int?
     @State private var pressed: Int?
@@ -159,13 +172,14 @@ public struct SegmentedControl<Value: Hashable>: View {
     /// app: a page's tabs are read again for one frame as the window leaves for a page with a single one (Home).
     public init(
         _ label: String, selection: Binding<Value>, segments: [Segment<Value>], size: DesignTokens.Control = .medium,
-        disabledReason: String? = nil
+        disabledReason: String? = nil, width: Double? = nil
     ) {
         self.label = label
         _selection = selection
         self.segments = segments
         self.size = size
         self.disabledReason = disabledReason
+        self.width = width
     }
 
     private var selectedIndex: Int? { segments.firstIndex { $0.value == selection } }
@@ -175,9 +189,10 @@ public struct SegmentedControl<Value: Hashable>: View {
 
     @ViewBuilder private var componentBody: some View {
         SegmentedFace(
-            titles: segments.map(\.title), selected: selectedIndex, size: size, hovered: hovered, pressed: pressed,
+            titles: segments.map(\.title), counts: segments.map(\.count), selected: selectedIndex, size: size, hovered: hovered, pressed: pressed,
             focused: focused, disabled: disabled, reduceMotion: reduceMotion
         )
+        .frame(width: width.map { CGFloat($0) })
         .overlay { targets }
         .fixedSize()
         .focusable(!disabled)
@@ -198,7 +213,7 @@ public struct SegmentedControl<Value: Hashable>: View {
                     .contentShape(Capsule())
                     .accessibilityElement()
                     .accessibilityLabel(segments[index].title)
-                    .accessibilityValue("\(index + 1) of \(segments.count)")
+                    .accessibilityValue((segments[index].count > 0 ? "\(segments[index].spokenCount), " : "") + "\(index + 1) of \(segments.count)")
                     .accessibilityAddTraits(index == selectedIndex ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { if !disabled { pick(index) } }
                     .onHover { inside in

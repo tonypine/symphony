@@ -41,6 +41,11 @@ final class WindowBarTests: XCTestCase {
         let section = WindowBreadcrumb(place: .view(.repos), shownFrom: .repos, repoInfrastructure: RepoInfrastructurePlace(repository: "shop"))
         XCTAssertEqual(section.crumbs.map(\.title), ["Factory", "Repos", "shop", "Infrastructure"])
         XCTAssertEqual(section.crumbs.map(\.target), [.repos, .repos, .repos, nil])
+        let environment = WindowBreadcrumb(
+            place: .view(.repos), shownFrom: .repos, repoInfrastructure: RepoInfrastructurePlace(repository: "shop", environmentName: "production")
+        )
+        XCTAssertEqual(environment.crumbs.map(\.title), ["Factory", "Repos", "shop", "Infrastructure", "production"])
+        XCTAssertEqual(environment.crumbs[3].target, .repoInfrastructure)
         let form = WindowBreadcrumb(
             place: .view(.repos), shownFrom: .repos, repoInfrastructure: RepoInfrastructurePlace(repository: "shop", formTitle: "New environment")
         )

@@ -923,6 +923,8 @@ public enum InfrastructureControl: Equatable {
     case checkEnvironment(EnvironmentDraft)
     /// Takes an environment away with its data; `name` is what the person typed.
     case removeEnvironment(environmentID: String, name: String, by: String)
+    /// Sets a variable of an environment, for the first time or again: the services that serve and read it start again.
+    case setVariable(environmentID: String, name: String, value: String)
     /// Ends as not undone the undo of migrations the environment's host is late with.
     case endUndo(environmentID: String, by: String)
     /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
@@ -991,6 +993,7 @@ public enum InfrastructureControl: Equatable {
         case .setUpEnvironment: Self.prefix + "environments/setup"
         case .checkEnvironment: Self.prefix + "environments/check"
         case let .removeEnvironment(id, _, _): Self.prefix + "environments/\(id)/remove"
+        case let .setVariable(id, _, _): Self.prefix + "environments/\(id)/variables"
         case let .endUndo(id, _): Self.prefix + "environments/\(id)/undo/end"
         case let .planDeploy(id, _, _): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
@@ -1036,6 +1039,8 @@ public enum InfrastructureControl: Equatable {
             return draft.body
         case let .removeEnvironment(_, name, by), let .renameHost(_, name, by):
             return ["name": name, "by": by]
+        case let .setVariable(_, name, value):
+            return ["name": name, "value": value]
         case let .endUndo(_, by):
             return ["by": by]
         case let .recreateHost(_, confirmed):
@@ -1131,6 +1136,7 @@ public enum InfrastructureControl: Equatable {
         case .setUpEnvironment: "Couldn't read the repository's services"
         case .checkEnvironment: "Couldn't check the environment"
         case .removeEnvironment: "Couldn't remove the environment"
+        case let .setVariable(_, name, _): "Couldn't set \(name)"
         case .endUndo: "Couldn't end the undo"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"

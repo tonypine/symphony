@@ -49,6 +49,7 @@ defmodule SymphonyElixir.Infrastructure do
     EnvironmentMove,
     EnvironmentRemoval,
     EnvironmentRevision,
+    EnvironmentVariables,
     Host,
     HostCommand,
     HostContents,
@@ -1309,7 +1310,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
   def refusal_message({tag, sentences}) when tag in [:cannot_adopt, :cannot_move, :cannot_save], do: Enum.join(sentences, "\n")
   def refusal_message({tag, sentence}) when tag in [:deploy_running, :move_running, :plan_outdated, :no_undo_to_end], do: sentence
-  def refusal_message({tag, sentence}) when tag in [:environment_deployed, :environment_removing, :cannot_remove], do: sentence
+  def refusal_message({tag, sentence}) when tag in [:environment_deployed, :environment_removing, :cannot_remove, :cannot_set_variable], do: sentence
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(reason), do: "Symphony couldn't do that: " <> cause(reason)
@@ -1355,13 +1356,13 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Every environment (`:all`) or those of the repository `repository_id`, oldest first, each with its
-  current revision, its host and its deploys.
+  current revision, its host, its deploys and what it used in the last day (`usage`).
   """
   @spec environments(:all | String.t()) :: [environment_view()] | error()
-  def environments(:all), do: Store.read(fn -> Environment |> Store.all() |> Enum.map(&environment_view/1) end)
+  def environments(:all), do: Store.read(fn -> Environment |> Store.all() |> Enum.map(&used_environment_view/1) end)
 
   def environments(repository_id) when is_binary(repository_id),
-    do: Store.read(fn -> Environment |> Store.where(:repository_id, repository_id) |> Enum.map(&environment_view/1) end)
+    do: Store.read(fn -> Environment |> Store.where(:repository_id, repository_id) |> Enum.map(&used_environment_view/1) end)
 
   @doc "The environment `environment_id`, with its current revision, its host, its deploys (`deploys`, oldest first) and what it used in the last day (`usage`)."
   @spec environment(String.t()) :: {:ok, map()} | error()
@@ -1369,7 +1370,7 @@ defmodule SymphonyElixir.Infrastructure do
     Store.read(fn ->
       case Store.get(Environment, environment_id) do
         nil -> {:error, {:not_found, environment_id}}
-        environment -> {:ok, Map.merge(environment_view(environment), %{deploys: Deploys.of_environment(environment_id), usage: Store.where(ServiceUsage, :environment_id, environment_id)})}
+        environment -> {:ok, environment |> used_environment_view() |> Map.put(:deploys, Deploys.of_environment(environment_id))}
       end
     end)
   end
@@ -1399,6 +1400,10 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "Ends as not undone the undo of migrations the environment's host is late with (`SymphonyElixir.Infrastructure.Deploys.end_undo/2`)."
   @spec end_undo(String.t(), String.t() | nil) :: {:ok, record()} | error()
   defdelegate end_undo(environment_id, by), to: Deploys
+
+  @doc "Sets a variable of an environment that a person sets, for the first time or again: `SymphonyElixir.Infrastructure.EnvironmentVariables.put/3`."
+  @spec set_environment_variable(String.t(), String.t(), String.t()) :: :ok | error()
+  defdelegate set_environment_variable(environment_id, name, value), to: EnvironmentVariables, as: :put
 
   @doc """
   What the host `host_id` must run, as its agent fetches it: what the deploys placed on it need
@@ -2588,6 +2593,8 @@ defmodule SymphonyElixir.Infrastructure do
   defp application_secret(name), do: Enum.find(Store.where(Secret, :kind, "application_secret"), &(&1.name == name))
 
   # Environments
+
+  defp used_environment_view(environment), do: environment |> environment_view() |> Map.put(:usage, Store.where(ServiceUsage, :environment_id, environment.id))
 
   defp environment_view(environment) do
     deploys = Deploys.of_environment(environment.id)

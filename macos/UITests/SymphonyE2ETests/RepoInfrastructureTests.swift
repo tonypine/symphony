@@ -1,7 +1,7 @@
 import XCTest
 
 // A repository's Infrastructure page in the Director's window, driven as a person drives it: an environment is made,
-// its deploy is looked at and left, and it is about to be removed. The fixture (director-app/repos-infrastructure)
+// its secret is set, its deploy is looked at and left, and it is about to be removed. The fixture (director-app/repos-infrastructure)
 // answers the reads after the environment is made with it in the list, as Symphony does. How a hover, a focus and an
 // open menu look in a live window is kept as pictures with the result; the words and the rules are unit tests.
 
@@ -45,8 +45,19 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertTrue(page.wait(for: create, "isEnabled == true"), "Symphony checked the draft, and it can't be made")
         create.click()
 
-        // It is the one picked, and nothing of it was deployed.
-        _ = try page.found("label == 'Versions on preview' OR value == 'Versions on preview'", "the new environment, picked")
+        // Its page opens on what it needs first: the secret nobody has set. Saved, it is asked for no more.
+        let secret = try page.named("infrastructure-variable-setup-secret")
+        XCTAssertFalse(try page.button("Save").isEnabled, "Save is on with no value")
+        try page.button("Generate").click()
+        page.keepPicture("a generated secret")
+        XCTAssertTrue(page.wait(for: try page.button("Save"), "isEnabled == true"), "Save stays off with a generated secret")
+        try page.button("Save").click()
+        _ = try page.found("label == 'Replace SETUP_SECRET…'", "the secret, set")
+        XCTAssertTrue(secret.exists)
+
+        // Back leads to the environments, and a card to its page, on the releases now.
+        try page.button("Infrastructure").click()
+        try page.found("label == 'preview' AND elementType == \(XCUIElement.ElementType.button.rawValue)", "preview's card").click()
         try page.button("Deploy Latest…").click()
         XCTAssertTrue(page.wait(for: try page.button("Deploy"), "isEnabled == true"), "the plan never came")
         page.keepPicture("the deploy's sheet")

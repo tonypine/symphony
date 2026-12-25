@@ -5,7 +5,7 @@ import SymphonyBarCore
 // read before anything does it, and the one that takes an environment away.
 
 /// A sheet's head, what it holds and its foot.
-private struct InfrastructureSheet<Content: View, Buttons: View>: View {
+struct InfrastructureSheet<Content: View, Buttons: View>: View {
     let title: String
     let width: Double
     @ViewBuilder let content: Content
@@ -38,7 +38,7 @@ private struct InfrastructureSheet<Content: View, Buttons: View>: View {
 }
 
 /// Rows on a sheet: the raised card with a hairline between them.
-private struct SheetRows<Content: View>: View {
+struct SheetRows<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {

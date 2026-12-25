@@ -34,10 +34,12 @@ struct ReposContent: View {
             actions: Self.actions(repos),
             infrastructure: RepoInfrastructureContent(
                 repository: repository ?? "", section: infrastructure.section, readError: infrastructure.readError,
-                pickedID: infrastructure.environment?.id, detail: infrastructure.detail, detailError: infrastructure.detailError,
+                openedID: infrastructure.environment?.id, detail: infrastructure.detail, detailError: infrastructure.detailError,
                 form: infrastructure.form, deploySheet: infrastructure.deploySheet, removalSheet: infrastructure.removalSheet,
                 retrying: infrastructure.retrying, retryProblems: infrastructure.retryProblems
-            ).moving(infrastructure.moveSheet, oldCopy: infrastructure.oldCopySheet, stopRefusal: infrastructure.stopRefusal),
+            )
+            .on(infrastructure.tab, drafts: infrastructure.variableDrafts, variableSheet: infrastructure.variableSheet)
+            .moving(infrastructure.moveSheet, oldCopy: infrastructure.oldCopySheet, stopRefusal: infrastructure.stopRefusal),
             infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
         .task(id: repository) { await infrastructure.show(repository: repository) }
@@ -58,7 +60,7 @@ struct ReposContent: View {
 
     private var place: RepoInfrastructurePlace? {
         guard repos.section == .infrastructure, let repository else { return nil }
-        return RepoInfrastructurePlace(repository: repository, formTitle: infrastructure.form?.title)
+        return RepoInfrastructurePlace(repository: repository, environmentName: infrastructure.environment?.name, formTitle: infrastructure.form?.title)
     }
 
     /// What the page's controls do: the old window's actions, through its model.
@@ -90,7 +92,16 @@ struct ReposContent: View {
         }
         var actions = RepoInfrastructureActions()
         actions.selectSection = { [weak repos] in repos?.section = $0 }
-        actions.pick = { id in run { await $0.pick(id) } }
+        actions.openEnvironment = { id in run { await $0.openEnvironment(id) } }
+        actions.showTab = { [weak infrastructure] in infrastructure?.show(tab: $0) }
+        actions.writeVariable = { [weak infrastructure] in infrastructure?.writeVariable($0, $1) }
+        actions.generateVariable = { [weak infrastructure] in infrastructure?.generateVariable($0) }
+        actions.saveVariable = { name in run { await $0.saveVariable(name) } }
+        actions.openVariableSheet = { [weak infrastructure] in infrastructure?.openVariableSheet($0) }
+        actions.writeReplacement = { [weak infrastructure] in infrastructure?.writeReplacement($0) }
+        actions.generateReplacement = { [weak infrastructure] in infrastructure?.generateReplacement() }
+        actions.saveReplacement = { run { await $0.saveReplacement() } }
+        actions.dismissVariableSheet = { [weak infrastructure] in infrastructure?.dismissVariableSheet() }
         actions.openNewForm = { [weak repos] in
             guard let key = repos?.selected?.key ?? repos?.window.repos.first?.key else { return }
             run { await $0.openNewForm(in: key) }
@@ -117,7 +128,7 @@ struct ReposContent: View {
         actions.dismissRemoveOldCopy = { [weak infrastructure] in infrastructure?.dismissRemoveOldCopy() }
         actions.retryDeploy = { id in run { await $0.retryDeploy(id) } }
         actions.endUndo = { id in run { await $0.endUndo(id) } }
-        actions.openRemoval = { id in run { await $0.openRemoval(id) } }
+        actions.openRemoval = { [weak infrastructure] in infrastructure?.openRemoval($0) }
         actions.typeRemovalName = { [weak infrastructure] in infrastructure?.typeRemovalName($0) }
         actions.confirmRemoval = { run { await $0.confirmRemoval() } }
         actions.dismissRemoval = { [weak infrastructure] in infrastructure?.dismissRemoval() }

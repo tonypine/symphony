@@ -54,6 +54,28 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
     assert ["#/deploy/services/api/env/DATABASE_URL: Symphony gives it, as a file" <> _] = problems(secret)
   end
 
+  test "a service names the secrets a person sets and what it is told of a web app's address" do
+    api = Map.merge(@api, %{"secrets" => %{"SETUP_SECRET" => %{"min_length" => 16}, "MAIL_KEY" => %{}}, "address_env" => %{"PUBLIC_ORIGIN" => %{"service" => "site", "value" => "origin"}}})
+    assert {:ok, %RepoManifest{deploy: deploy}} = RepoManifest.from_document(document(put_in(@deploy, ["services", "api"], api)))
+    assert deploy.services["api"].secrets == %{"SETUP_SECRET" => %{min_length: 16}, "MAIL_KEY" => %{min_length: 1}}
+    assert deploy.services["api"].address_env == %{"PUBLIC_ORIGIN" => %{service: "site", value: "origin"}}
+    assert %{secrets: none, address_env: none} = deploy.services["site"]
+    assert none == %{}
+  end
+
+  test "a variable has one source, is not Symphony's own, and an address is a web app's" do
+    api = &problems(put_in(@deploy, ["services", "api"], Map.merge(@api, &1)))
+    from = %{"service" => "site", "value" => "hostname"}
+
+    assert api.(%{"env" => %{"HOST" => "x"}, "address_env" => %{"HOST" => from}}) == ["#/deploy/services/api/address_env/HOST: api is given HOST twice; name it in one place"]
+    assert api.(%{"env" => %{"KEY_FILE" => "x"}, "secrets" => %{"KEY" => %{}}}) == ["#/deploy/services/api/secrets/KEY: api is given KEY twice; name it in one place"]
+    assert api.(%{"address_env" => %{"KEY" => from}, "secrets" => %{"KEY" => %{}}}) == ["#/deploy/services/api/secrets/KEY: api is given KEY twice; name it in one place"]
+    assert ["#/deploy/services/api/secrets/REDIS_URL: Symphony gives it, as a file" <> _] = api.(%{"secrets" => %{"REDIS_URL" => %{}}})
+    assert api.(%{"address_env" => %{"HOST" => %{from | "service" => "api"}}}) == ["#/deploy/services/api/address_env/HOST: api is no web app of this deploy, so it has no address"]
+
+    for wrong <- [%{"secrets" => %{"key" => %{}}}, %{"secrets" => %{"KEY" => %{"min_length" => 0}}}, %{"address_env" => %{"HOST" => %{from | "value" => "port"}}}], do: assert(api.(wrong) != [])
+  end
+
   test "several web apps, names of its own, a stack and undo scripts are read" do
     admin = %{@web | "image" => "ghcr.io/acme/shop-admin"} |> Map.put("stack", ["Next.js", "React"])
     migrate = Map.merge(@deploy["migrate"], %{"files" => "db/*.sql", "undo" => %{"command" => ["bin/undo"], "files" => "db/undo/*.sql"}})

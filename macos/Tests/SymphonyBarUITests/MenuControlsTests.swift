@@ -251,6 +251,17 @@ final class MenuControlsTests: XCTestCase {
         XCTAssertEqual(three, longWord, accuracy: 0.5, "each segment is as wide as the widest")
     }
 
+    func testACountBesideASegmentsWordMakesTheControlWiderUnlessItsWidthIsGiven() {
+        let control = { (count: Int, width: Double?) in
+            self.fittingSize(SegmentedControl(
+                "Tabs", selection: .constant(0), segments: [Segment(0, "Releases"), Segment(1, "Variables", count: count, spokenCount: "\(count) missing")], width: width
+            ))
+        }
+        XCTAssertGreaterThan(control(1, nil).width, control(0, nil).width)
+        XCTAssertEqual(control(1, nil).height, control(0, nil).height)
+        XCTAssertEqual([control(1, 380).width, control(0, 380).width], [380, 380])
+    }
+
     func testTheOpenMenuIsAsTallAsItsItemsSaySoVoiceOverFindsThem() {
         let items = moves()
         let size = fittingSize(MenuList(items: items))

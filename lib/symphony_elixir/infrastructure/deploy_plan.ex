@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   Everything that can be known to fail is refused here, each with a sentence that says what to do and, where
   Symphony has the place to do it, that place (`t:problem/0`), before anything changes: no
   deploy block in the repository's manifest, no web app switched on or one that is needed switched off, an image the registry does not hold for the commit or for the host's platform, a
-  credential that is missing or refused, a DNS record someone else made, a host that is not there, has too little
+  credential that is missing or refused, a secret of the version nobody has set, a DNS record someone else made, a host that is not there, has too little
   memory or whose agent is too old to carry deploys out.
   """
 
@@ -21,6 +21,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   alias SymphonyElixir.Infrastructure.{
     Compose,
     DatabaseMigrations,
+    EnvironmentVariables,
     HostMemory,
     HostProjects,
     HostVm,
@@ -56,9 +57,10 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   @typedoc """
   What stands in the way: the sentence a person reads, and where they put it right (`fix`): the environment's own
-  form (`environment`), Symphony's infrastructure settings (`settings`), or nil for a place that is not Symphony's.
+  form (`environment`), its variables (`variables`, with the one that is missing), Symphony's infrastructure settings
+  (`settings`), or nil for a place that is not Symphony's.
   """
-  @type problem :: %{message: String.t(), fix: String.t() | nil}
+  @type problem :: %{required(:message) => String.t(), required(:fix) => String.t() | nil, optional(:variable) => String.t()}
 
   @doc "The path of a web service that says it is well, unless the environment's `rollout` names another."
   @spec health_path() :: String.t()
@@ -80,13 +82,13 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       found = %{id: id, version: version, before: before, deploy: deploy, services: services, data: data}
       {images, image_problems} = images(found, platform)
       {addresses, address_problems} = addresses(subject, deploy, services)
-      found = Map.merge(found, %{images: images, addresses: addresses})
+      found = Map.merge(found, %{images: images, addresses: addresses, wanted: hostnames_of(subject.revision, services)})
       database = database(clone, subject, found)
       {undo, undo_problems} = chosen_undo(database, asked[:undo_migrations] == true)
 
       room_problems = room(subject, services ++ data, asked[:moving?] == true)
 
-      case image_problems ++ address_problems ++ room_problems ++ undo_problems do
+      case image_problems ++ address_problems ++ unnamed_addresses(found) ++ missing_variables(subject.environment, found, undo) ++ room_problems ++ undo_problems do
         [] -> {:ok, subject |> plan(Map.put(found, :undo, undo)) |> Map.merge(compared_with_live(clone, subject, found, database)) |> Map.put("unread", unread(newest, commit))}
         problems -> refuse(problems)
       end
@@ -296,6 +298,8 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     end
   end
 
+  defp hostnames_of(revision, services), do: for({name, %{"name" => hostname}} <- revision.addresses || %{}, name in services, into: %{}, do: {name, hostname})
+
   defp accounts_apart(found) do
     case found |> Enum.uniq_by(fn {_service, address} -> address["account_id"] end) do
       [{_one, one}, {_other, other} | _more] -> [problem("#{one["hostname"]} and #{other["hostname"]} are in two Cloudflare accounts: choose domains of one.", "environment")]
@@ -314,6 +318,30 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       {:another_account, sentence} -> problem(sentence, "environment")
       {:error, _none} -> problem("The environment's domain account has no credential: add it again in Settings.", "settings")
     end
+  end
+
+  # The variables
+
+  defp missing_variables(environment, found, undo) do
+    names = found |> variables() |> Map.values() |> Enum.concat()
+    names = if undo, do: names ++ Map.keys(undo.service.secrets), else: names
+
+    for name <- EnvironmentVariables.missing(environment, names),
+        do: Map.put(problem("#{name} is not set.", "variables"), :variable, name)
+  end
+
+  # The secrets a person set that each service with a container reads, by service.
+  defp variables(%{deploy: deploy, services: services, before: before}) do
+    once = if before == nil and deploy.migrate, do: [deploy.migrate.service], else: []
+    for name <- Enum.uniq(services ++ once), secrets = Map.keys(deploy.services[name].secrets), secrets != [], into: %{}, do: {name, Enum.sort(secrets)}
+  end
+
+  # A web app that is off or has no address leaves nothing to make the variable from. One whose address is refused is said already.
+  defp unnamed_addresses(%{deploy: deploy, services: services, wanted: wanted}) do
+    for name <- services,
+        {variable, %{service: web_app}} <- Enum.sort(deploy.services[name].address_env),
+        not is_map_key(wanted, web_app),
+        do: problem("#{name}'s #{variable} is the address of #{web_app}, which has none: set one.", "environment")
   end
 
   # A host is reached through one tunnel, and so through the Cloudflare account that holds it.
@@ -391,6 +419,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       data: found.data,
       data_project: adopted["project"] || Compose.project_name(environment.repository_id, environment.name),
       limits: revision.services,
+      hostnames: found.wanted,
       undo: found.undo && Map.delete(found.undo, :files)
     }
 
@@ -409,6 +438,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       "images" => found.images,
       "migration" => deploy.migrate && Enum.join(deploy.migrate.command, " "),
       "undo" => found.undo && %{"files" => found.undo.files},
+      "variables" => variables(found),
       "app" => rendered,
       "data_project" => data,
       "memory_mb" => rendered.project.memory_mb + data_memory_mb,

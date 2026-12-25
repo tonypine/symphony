@@ -17,6 +17,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
     Deploys,
     EnvironmentRemoval,
     EnvironmentServices,
+    EnvironmentVariables,
     ServiceUsage
   }
 
@@ -71,7 +72,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   `adoption` its status is about: `running` or `failed`, else nil. `addresses` are those it is served at, `memory_mb` what
   it is promised of its host, `changes_waiting` whether it was saved since its live version, and `removal` how far its
   removal is. `host_silence` is the sentence a deploy on its silent host is refused with. `undo_late` says its host is late with an undo of migrations, which a person may end. With its `standing` (`SymphonyElixir.Infrastructure.Versions.standing/2`) it has the newest version
-  (`latest_commit`) and how many the live one is `behind`.
+  (`latest_commit`) and how many the live one is `behind`, and `missing_variables` names the secrets that version needs and nobody has
+  set, nil while they are not known.
   """
   @spec environment(%{
           required(:environment) => map(),
@@ -99,36 +101,47 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "changes_waiting" => live != nil and environment.current_revision_id != live.revision_id,
       "removal" => EnvironmentRemoval.view(environment),
       "latest_commit" => view[:standing][:latest_commit],
-      "behind" => view[:standing][:behind]
+      "behind" => view[:standing][:behind],
+      "missing_variables" => view[:missing_variables]
     })
   end
 
   # What a deploy is refused with on a silent host, which the page says in the same words.
   defp silence(host), do: if(host && DeployPlan.silent?(host), do: DeployPlan.silence(host))
 
+  @doc "An environment in the list of them: the environment, and its services as its page has them."
+  @spec listed_environment(map(), SymphonyElixir.RepoManifest.t() | nil) :: json()
+  def listed_environment(view, manifest) do
+    shown = environment(view)
+    Map.put(shown, "services", services(view, shown, manifest))
+  end
+
   @doc """
-  An environment's page: the environment, the `versions` it can be taken to (`SymphonyElixir.Infrastructure.Versions`) and its
-  services, each with its kind, its health and what it used in the last day. `manifest` is the repository's, or nil.
+  An environment's page: the environment, the `versions` it can be taken to (`SymphonyElixir.Infrastructure.Versions`), its
+  services, each with its kind, its health and what it used in the last day, and its `variables`
+  (`SymphonyElixir.Infrastructure.EnvironmentVariables.list/3`). `manifest` is the repository's, or nil.
   """
   @spec environment_page(map(), %{problem: String.t() | nil, list: [map()]}, SymphonyElixir.RepoManifest.t() | nil) ::
           json()
-  def environment_page(%{environment: environment, revision: revision, live: live, host: host} = view, versions, manifest) do
+  def environment_page(view, versions, manifest) do
     shown = environment(view)
+    variables = EnvironmentVariables.list(view, manifest, if(shown["host_silent"], do: %{}, else: shown["health"]))
+    %{"environment" => shown, "versions" => versions, "services" => services(view, shown, manifest), "variables" => variables}
+  end
+
+  defp services(%{environment: environment, revision: revision, live: live, host: host} = view, shown, manifest) do
     used = ServiceUsage.of_services(view.usage, environment, live, host)
     limits = (revision && revision.services) || %{}
     names = if live, do: live.plan["services"] ++ live.plan["data_services"], else: Map.keys(limits)
     # In the order of the page that sets it up.
     order = if manifest, do: Enum.map(EnvironmentServices.list(manifest), & &1.name), else: []
 
-    services =
-      for name <- Enum.sort_by(names, &{Enum.find_index(order, fn known -> known == &1 end), &1}) do
-        used = used[name] || ServiceUsage.none()
-        limit_mb = used.memory.limit_mb || Compose.memory_mb(name, limits)
-        health = if shown["host_silent"], do: nil, else: shown["health"][name]
-        %{name: name, kind: EnvironmentServices.kind(name, manifest), health: health, cpu: used.cpu, memory: %{used.memory | limit_mb: limit_mb}, storage_mb: used.storage_mb}
-      end
-
-    %{"environment" => shown, "versions" => versions, "services" => services}
+    for name <- Enum.sort_by(names, &{Enum.find_index(order, fn known -> known == &1 end), &1}) do
+      used = used[name] || ServiceUsage.none()
+      limit_mb = used.memory.limit_mb || Compose.memory_mb(name, limits)
+      health = if shown["host_silent"], do: nil, else: shown["health"][name]
+      %{name: name, kind: EnvironmentServices.kind(name, manifest), health: health, cpu: used.cpu, memory: %{used.memory | limit_mb: limit_mb}, storage_mb: used.storage_mb}
+    end
   end
 
   @doc "A deploy: its record, its steps as a page shows them, its address and its images. Its projects and what Cloudflare calls things are not shown."

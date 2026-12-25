@@ -66,8 +66,8 @@ final class RepoMoveTests: XCTestCase {
 
     private func attention(_ model: RepoInfrastructureModel) throws -> [RepoInfrastructure.Attention] { try XCTUnwrap(model.section).attention(environment(model)) }
 
-    private func row(_ model: RepoInfrastructureModel) throws -> RepoInfrastructure.EnvironmentRow {
-        try XCTUnwrap(model.section?.rows("shop").first)
+    private func row(_ model: RepoInfrastructureModel) throws -> RepoInfrastructure.EnvironmentCard {
+        try XCTUnwrap(model.section?.cards("shop").first)
     }
 
     func testTheMoveIsReadThenConfirmedAsItWasRead() async throws {
@@ -165,7 +165,7 @@ final class RepoMoveTests: XCTestCase {
         XCTAssertEqual(paused.unwell, [])
         var detail = try XCTUnwrap(EnvironmentDetail.decode(RepoInfrastructureTests.data("environment/one")))
         for place in detail.services.indices { detail.services[place].health = "paused" }
-        XCTAssertEqual(Set(try XCTUnwrap(model.section).serviceRows(detail, of: paused).map(\.status)), [.idle])
+        XCTAssertEqual(Set(try XCTUnwrap(model.section).serviceRows(detail.services, of: paused).map(\.status)), [.idle])
 
         symphony.answers["POST stop"] = (422, #"{"error":{"code":"cannot_move","message":"The site is on its new host already."}}"#)
         await model.stopMove("mov_1")

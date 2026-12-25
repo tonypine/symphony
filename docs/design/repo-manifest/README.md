@@ -50,14 +50,18 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
 before its map is rewritten) is all Symphony needs to run the repository on a host
 (`RepoManifest.Deploy`): `services`, by name (the part's `id`, so that it has that part's kind), each with
 its `stack` (what a person reads it is made of; without it the part's framework or language), its `image` without a tag, its `port`, its plain `env` and what it `needs` (other services by name;
-`postgres` and `redis` come as the files `DATABASE_URL_FILE` and `REDIS_URL_FILE` name); `public`, the
+`postgres` and `redis` come as the files `DATABASE_URL_FILE` and `REDIS_URL_FILE` name), the `secrets` a person sets for each
+environment before a deploy, by variable name, each with the `min_length` its value must have (`SETUP_SECRET: {min_length: 16}`:
+the service reads the value from the file `SETUP_SECRET_FILE` names), and its `address_env`, the variables that hold a web
+app's address in the environment (`PUBLIC_ORIGIN: {service: site, value: origin}`, or `hostname`); `public`, the
 web app people reach, or a list of them, each with an address of its own in an environment, where all but one may be off; and `migrate`, the `service` whose image holds the
 migration and its `command`, run once per deploy before any new container starts, with `files`, the glob of the
 migrations (so that a person reads which ones a deploy runs), and `undo`, the `command` in the same image that undoes the
 migrations it is given the file names of, newest first, with the glob of its `files`: a migration `0002_x.sql` has an undo script when a file of the same
 name, or `0002_x.down.sql` or `0002_x.undo.sql`, is there. The images are tagged
 with the full commit they were built for and carry their own `HEALTHCHECK`. Symphony refuses a
-service named and not declared, needs that loop, and an `env` that sets a variable it gives itself.
+service named and not declared, needs that loop, and an `env`, a secret or an `address_env` that sets a variable it gives itself or another
+of them sets. A secret's value is never in the repository, and Symphony gives a name no meaning: that is the app's.
 
 **Design documents.** An optional top-level `design_documents` list names the documents that say how the
 repository's interface must look, in the order QA judges by them: each a `path` (a file, from the root)

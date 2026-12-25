@@ -40,13 +40,19 @@ extension SymphonyWindowModel {
                 show(.initiatives)
             }
         case .repos:
-            reposPage?.infrastructure.closeForm()
+            closeRepoInfrastructure()
             reposPage?.model.section = .first
         case .repoInfrastructure:
-            reposPage?.infrastructure.closeForm()
+            closeRepoInfrastructure()
         case nil:
             break
         }
+    }
+
+    /// Back to the repository's environments, from one or from the page that makes or edits one.
+    private func closeRepoInfrastructure() {
+        reposPage?.infrastructure.closeForm()
+        reposPage?.infrastructure.closeEnvironment()
     }
 
     /// The bar's Inbox: its drawer where the window draws one (Home, a ticket's page), else Home with the drawer.

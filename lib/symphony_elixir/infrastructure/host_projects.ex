@@ -6,6 +6,9 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   Cloudflare runs once the host has a tunnel. A project a person started that Symphony took over is kept as it
   is, and its app removed once a deploy replaced it.
 
+  A secret set again changes what a host must run, so that the containers that read it are made anew
+  (`SymphonyElixir.Infrastructure.EnvironmentVariables`).
+
   A failed deploy is in no host's projects: its agent then takes it down, and what it stood beside never stopped.
   A replaced one stays while its old address is still being removed, which may reach it until then.
 
@@ -27,6 +30,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     EnvironmentMove,
     EnvironmentRemoval,
     EnvironmentRevision,
+    EnvironmentVariables,
     Host,
     HostMemory,
     Store
@@ -115,7 +119,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     %{
       "id" => id,
       "state" => if(state == "running" and stage == "host", do: "running", else: "started"),
-      "project" => manifest_project(app["project"]),
+      "project" => app["project"] |> manifest_project() |> with_variables(deploy),
       "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq(),
       # Its undo's container, which is no service of the site whether it runs or not: apart from `undo`, which runs it.
       "undo_service" => app["undo"]
@@ -123,6 +127,22 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     |> Map.merge(Map.take(app, ["data", "migration" | if(undoes?(deploy, up), do: ["undo"], else: [])]) |> Map.reject(fn {_key, value} -> value == nil end))
     |> Map.reject(fn {key, value} -> key == "undo_service" and value == nil end)
   end
+
+  # Each container that reads secrets a person set says when the newest was: one set again is a container to make anew.
+  defp with_variables(project, %{plan: %{"variables" => variables}} = deploy) when variables != %{} do
+    environment = Store.get(Environment, deploy.environment_id)
+
+    update_in(project, ["files", "compose.yml"], fn compose ->
+      labelled =
+        for {service, names} <- variables, service in deploy.plan["services"], reduce: Jason.decode!(compose) do
+          compose -> put_in(compose, ["services", Compose.app_service(service, deploy.id), "labels"], EnvironmentVariables.labels(environment, names))
+        end
+
+      Jason.encode!(labelled, pretty: true) <> "\n"
+    end)
+  end
+
+  defp with_variables(project, _deploy), do: project
 
   # The undo goes to the host only once Symphony found the version before stopped, and no other deploy of the
   # environment is up there: one whose old address is still taken down, or a failed one putting its address back, may

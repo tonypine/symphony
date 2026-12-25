@@ -99,6 +99,10 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var addresses: [String]
     /// The memory it keeps on its host.
     public var memoryMB: Int?
+    /// Its services with what each uses, as its page has them.
+    public var services: [EnvironmentService]
+    /// The secrets the newest version needs that nobody has set.
+    public var missingVariables: [String]
 
     public enum Adoption: String, Equatable {
         case running, failed
@@ -126,7 +130,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
         adoption: Adoption? = nil, move: InfrastructureMove? = nil, hostSilent: Bool = false, hostSilence: String? = nil, addressUnanswered: Bool = false, undoLate: Bool = false, versionsBehind: Int? = nil,
-        latestCommit: String? = nil, changesWaiting: Bool = false, removal: Removal? = nil, addresses: [String] = [], memoryMB: Int? = nil
+        latestCommit: String? = nil, changesWaiting: Bool = false, removal: Removal? = nil, addresses: [String] = [], memoryMB: Int? = nil,
+        services: [EnvironmentService] = [], missingVariables: [String] = []
     ) {
         self.id = id
         self.repositoryID = repositoryID
@@ -154,6 +159,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.removal = removal
         self.addresses = addresses
         self.memoryMB = memoryMB
+        self.services = services
+        self.missingVariables = missingVariables
     }
 
     /// A version of it serves, whatever its last deploy came to.
@@ -270,6 +277,8 @@ public struct InfrastructureEnvironments: Equatable {
             let removal: Removal?
             let addresses: [String]?
             let memoryMb: Int?
+            let services: [EnvironmentDetail.Payload.Service]?
+            let missingVariables: [String]?
 
             var environment: InfrastructureEnvironment {
                 InfrastructureEnvironment(
@@ -286,7 +295,7 @@ public struct InfrastructureEnvironments: Equatable {
                             state: $0.state.flatMap(InfrastructureEnvironment.Removal.State.init) ?? .running, steps: ($0.steps ?? []).map(\.step), cause: $0.cause
                         )
                     },
-                    addresses: addresses ?? [], memoryMB: memoryMb
+                    addresses: addresses ?? [], memoryMB: memoryMb, services: (services ?? []).map(\.service), missingVariables: missingVariables ?? []
                 )
             }
         }
