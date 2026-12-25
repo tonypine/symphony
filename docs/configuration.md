@@ -3957,10 +3957,10 @@ hand.
 
 **The coding runs' step list.** An Implementation run walks: `prepare` (the manifest's
 toolchain `install` and `prepare` commands, in the run's runtimes), `code` (delegated), `fast_checks`
-(the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `types`
+(the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `plan_checks`, `types`
 (the `types` box with the slow `format` and `lint` entries), `build` (the `generated` box), the
 tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `tests_wider`),
-`e2e_tests` (only for a repository whose manifest has a scenario with a run line), `plan_checks` and
+`e2e_tests` (only for a repository whose manifest has a scenario with a run line) and
 `handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
 findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
 at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
@@ -4092,19 +4092,29 @@ proves or waives never sends a ticket around for good, each refusal is noted on 
 when two coding runs in a row were refused with no new plan version and no waiver in between,
 Symphony asks the person: send it back for the checks, waive them and pass the ticket on to Code
 Review (the pick records each `check.waived`, then moves it), or cancel it. The Implementation,
-Rework and Review Feedback lists run it directly before `handoff`.
+Rework and Review Feedback lists run it right after `fast_checks`: it reads the ticket's record and the
+checkout, never whether a test ran, so a missing proof is said before the tests run, not after. The agent
+hears of it sooner still: the answer to the `ticket_record` call that ends its `code` step names, in a `note`,
+the `test` checks still open that it has not asked to waive. The note refuses nothing.
 
 Whatever the step list holds, Symphony does not move such a ticket to Code Review while one of
 those checks is open: the run ends with `checks_unproved` and a note on the ticket names them.
 
 The `fast_checks` step runs the fast (`cost: fast`) `format` and `lint` checks the repository's
 manifest has for the files the change touches that still exist, as the
-[`run_checks` tool](#the-run_checks-tool) runs them, changing no file; `types` runs the slower ones.
-Each runs from its entry's `dir`. The step fails back to `code` with the findings as its output (per
+[`run_checks` tool](#the-run_checks-tool) runs them; `types` runs the slower ones, changing no file.
+Each runs from its entry's `dir`. When a check finds something and an entry has a `fix`, Symphony runs the fixes
+(the format last), commits the files they rewrote on the run's branch (`style: apply the repository's format and
+lint fixes`) and checks again, with no agent turn; the step names the files (`signal_details.formatted_files`)
+and the steps after it run on that commit. Before the commit, a `note` (signal `fixes_written`) keeps each rewritten
+file with the digest of what the fixes wrote, so a run cut off in between is resumed with a commit of exactly those
+files; one changed since is left to whoever changed it. A file that already had uncommitted changes is fixed and left
+uncommitted, as is every file when git cannot list the uncommitted ones. With no `fix` nothing is rewritten. What is left then, a finding no tool fixes or a file the formatter
+cannot read, is the agent's: the step fails back to `code` with the findings as its output (per
 box, the checks that ran and their `check: file:line: message` lines). A check that checked nothing
 (the host lacks its tool, it timed out or could not start) is listed as not run, never as a finding:
 with no finding, the step ends with no result instead of failing back to the code. An entry with
-only a `fix` runs it here too, and each file it rewrote is a finding.
+only a `fix` runs it here too, and the files it rewrote are committed the same way.
 
 The `e2e_tests` step runs
 the end-to-end scenarios the change reaches. Which exist is declared in one place, the repository
@@ -4941,18 +4951,17 @@ entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `dialyz
 It returns `formatted`, the files a fix rewrote (the changed files whose contents differ afterwards,
 and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
 `checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
-findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
-when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
+findings as `check: file:line: message` lines read from what the tool printed (one finding
+with its last 30 lines when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
 nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
 its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
 finding.
 At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
 run with no manifest is refused (`no_manifest`).
 
-It runs at most 3 times per round of the run's `code` step (a round as `run_tests` counts it). Each
-call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
-counts, and the fourth call of a round is refused: the step list checks again after the step ends,
-with the `checks` step (`symphony:static_checks`), which runs the same checks and changes no file.
+It may run as often as the agent needs. Each call that ran something records a `checks.ran` on the
+ticket, with its `findings` and `formatted` counts. The step list runs the fast `format` and `lint` checks again after the
+step ends (`fast_checks`), and applies the same fixes.
 
 On a host, `run_tests` and `run_checks` run each command with the manifest's runtimes and the ones
 added during the run (`runtime_add`'s, and the ones below), read at each command. A command whose

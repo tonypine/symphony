@@ -51,14 +51,14 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
                "   - the manifest's fast `format` and fast `lint` checks that apply to the changed files\n"
 
     assert steps =~
-             "4. `types` Types and slow checks · machine · times out after 30 min · on failure returns to `code`\n" <>
+             "5. `types` Types and slow checks · machine · times out after 30 min · on failure returns to `code`\n" <>
                "   - the manifest's `types` and slow `format` and slow `lint` checks that apply to the changed files\n"
 
-    assert steps =~ "5. `build` Build · machine · times out after 15 min · on failure returns to `code`\n   - the manifest's `generated` checks"
-    assert steps =~ "6. `tests_last_failures` Tests that failed last · machine · times out after 30 min · on failure returns to `code`\n   - the manifest's test runners, last_failures tier"
-    assert steps =~ "9. `tests_wider` Wider tests · machine · times out after 60 min · on failure returns to `code`\n   - the manifest's test runners, wider tier"
-    assert steps =~ "10. `e2e_tests` End-to-end tests · machine · times out after 120 min · on failure returns to `code`\n"
-    assert steps =~ "11. `plan_checks` The plan's checks are proved · machine · times out after 1 min · on failure returns to `code`\n"
+    assert steps =~ "6. `build` Build · machine · times out after 15 min · on failure returns to `code`\n   - the manifest's `generated` checks"
+    assert steps =~ "7. `tests_last_failures` Tests that failed last · machine · times out after 30 min · on failure returns to `code`\n   - the manifest's test runners, last_failures tier"
+    assert steps =~ "10. `tests_wider` Wider tests · machine · times out after 60 min · on failure returns to `code`\n   - the manifest's test runners, wider tier"
+    assert steps =~ "11. `e2e_tests` End-to-end tests · machine · times out after 120 min · on failure returns to `code`\n"
+    assert steps =~ "4. `plan_checks` The plan's checks are proved · machine · times out after 1 min · on failure returns to `code`\n"
     assert steps =~ "12. `handoff` Hand off: push and open the pull request · delegated · on failure returns to `code`\n"
     assert prompt =~ "Symphony runtime context:"
   end
@@ -83,6 +83,20 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
     Snapshot.assert_snapshot!(Path.join("workflow_preview", "ticket_tools.md"), sections)
     assert sections =~ "## implementation\n\n" <> "- `ticket_events`"
     assert [_implementation, _rework, _ci_fix, _review_feedback] = Regex.scan(~r/This run follows a step list: Symphony runs its build, checks and tests itself/, sections)
+  end
+
+  test "a coding run of this repository is told how a test check is proved, and an implementation run once to do it before its code step ends" do
+    for kind <- ~w(implementation rework ci_fix review_feedback) do
+      prompt = preview!(Path.expand("WORKFLOW.md"), kind)
+      how = "a `test` check's proof is recorded once its test is written: call `linear_record_walkthrough_proofs` with the check's id as `step`"
+      assert prompt =~ how, kind
+      told = Regex.scan(~r/record the proof of every open `test` check/i, prompt)
+      assert length(told) == if(kind == "implementation", do: 1, else: 0), kind
+    end
+
+    assert preview!(Path.expand("WORKFLOW.md"), "implementation") =~
+             "which `linear_record_walkthrough_proofs` records. Record the proof of every open `test` check of the plan with the same tool, " <>
+               "the check's id as `step`, before you end the code step; a `note` keeps a choice worth knowing later."
   end
 
   test "removing a step from symphony.yml changes the next preview", %{workflow: workflow} do

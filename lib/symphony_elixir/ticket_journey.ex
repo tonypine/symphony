@@ -687,14 +687,23 @@ defmodule SymphonyElixir.TicketJourney do
   in its prompt, nil for a text kept on the ticket, which a person and a run of any harness read.
   """
   @spec unproved_message([TicketChecks.check()], ToolNames.harness()) :: String.t()
-  def unproved_message(checks, harness) do
-    how = for {type, text} <- @how_proved, Enum.any?(checks, &(CheckType.of(&1) == type)), do: ToolNames.fill_markers!(text, harness)
+  def unproved_message(checks, harness), do: unproved_text(checks, &ToolNames.fill_markers!(&1, harness))
+
+  @doc """
+  `unproved_message/2` as a tool's answer holds it: each tool by its marker, which the answer's session fills
+  for its harness (`SymphonyElixir.ToolNames`).
+  """
+  @spec unproved_note([TicketChecks.check()]) :: String.t()
+  def unproved_note(checks), do: unproved_text(checks, & &1)
+
+  defp unproved_text(checks, name_tools) do
+    how = for {type, text} <- @how_proved, Enum.any?(checks, &(CheckType.of(&1) == type)), do: name_tools.(text)
 
     """
     The plan has #{length(checks)} open check(s) that the coding work proves, so the ticket is not handed off yet:
     #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{one_line(&1.statement)} (#{CheckType.of(&1)})#{fault(&1)}")}
     #{Enum.join(["Prove each one the way its type says." | how], " ")}
-    #{ToolNames.fill_markers!(@ask_waiver, harness)}\
+    #{name_tools.(@ask_waiver)}\
     """
   end
 
