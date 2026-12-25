@@ -1589,12 +1589,13 @@ defmodule SymphonyElixir.AgentRunner do
     case {PhaseSteps.machine_resume(question), PhaseSteps.next(walk.steps, step, :failed)} do
       {:go_on, _on_fail} ->
         case PhaseSteps.next(walk.steps, step, :passed) do
-          {:ok, next_step} -> resume_at(agent_module, run_context, next_step, nil, turn_number, max_turns)
+          {:ok, next_step} -> resume_at(agent_module, run_context, next_step, nil, nil, turn_number, max_turns)
           :end -> :ok
         end
 
       {:words, {:ok, %{mode: mode} = on_fail}} when mode != "machine" ->
-        resume_at(agent_module, run_context, on_fail, question, turn_number, max_turns)
+        carry = PhaseSteps.paused_carry(step, step_context(run_context))
+        resume_at(agent_module, run_context, on_fail, question, carry, turn_number, max_turns)
 
       _again ->
         run_machine_steps(agent_module, nil, run_context, step, turn_number, max_turns)
@@ -1602,18 +1603,18 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   defp resume_walk(agent_module, run_context, step, question, turn_number, max_turns),
-    do: resume_at(agent_module, run_context, step, question, turn_number, max_turns)
+    do: resume_at(agent_module, run_context, step, question, nil, turn_number, max_turns)
 
-  defp resume_at(agent_module, run_context, %{mode: "machine"} = step, _question, turn_number, max_turns),
+  defp resume_at(agent_module, run_context, %{mode: "machine"} = step, _question, _carry, turn_number, max_turns),
     do: run_machine_steps(agent_module, nil, run_context, step, turn_number, max_turns)
 
   # The answer may grant a protected path (an option with `unlocks`, such as a protected-path
   # request the agent asked mid-step), so the resumed session claims the ticket's grants again and
   # its sandbox, tools and prompt get them, as a run's first session does.
-  defp resume_at(agent_module, %{walk: walk} = run_context, step, question, turn_number, max_turns) do
+  defp resume_at(agent_module, %{walk: walk} = run_context, step, question, carry, turn_number, max_turns) do
     notes = if question, do: %{resume: question}, else: %{}
     opts = put_path_unlocks(run_context.opts, run_context.issue)
-    run_context = %{run_context | opts: opts, walk: %{walk | step: step, carry: nil, notes: notes}}
+    run_context = %{run_context | opts: opts, walk: %{walk | step: step, carry: carry, notes: notes}}
     run_context = if question && is_binary(walk.session_id), do: Map.put(run_context, :resume_session_id, walk.session_id), else: run_context
     start_turn_session(agent_module, run_context, turn_number + 1, max_turns)
   end

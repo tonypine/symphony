@@ -305,6 +305,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:turn, 2, _session, code_prompt}, 5_000
     assert code_prompt =~ "This turn is the `code` step"
     assert code_prompt =~ "Answer: Skip the slow suite and say so in the PR"
+    assert code_prompt =~ ~r/The `tests_related` step .* paused on that question\. .*The whole output is in \S+symphony-step-output-tests_related\.log\./
+    assert code_prompt =~ "hanging"
     Task.shutdown(task, :brutal_kill)
   end
 

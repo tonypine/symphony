@@ -62,6 +62,7 @@ defmodule SymphonyElixir.TicketSignals do
     "ci_rerun" => "Symphony reran the failed CI",
     "ci_flake" => "CI passed on Symphony's rerun, a flake",
     "stale_check" => "GitHub still shows a check as running after it finished",
+    "base_merged_after_failure" => "Symphony merged the base branch in and gave the failure to the agent",
     "passed_over" => "Passed over: a ticket lower in the queue took the free slot"
   }
   @note_max 4_000

@@ -3889,7 +3889,8 @@ Two kinds of step are not covered:
 `tests_related`, `tests_wider` or `e2e_tests` fails in a run on a host and the base branch moved since the run took it in,
 Symphony merges the base branch in and hands the failure to the agent in the same turn, before any step runs
 again: the failed step's output, that the merge came after the failure, the files it brought in, and to run
-the failed test first, which tells in seconds whether the merge fixed it. A `note` on the ticket says so. The
+the failed test first, which tells in seconds whether the merge fixed it. A `note` on the ticket says so,
+and a run that takes over before the agent's turn, after a restart, reads the merge from it and tells the agent the same. The
 failure counts against the branch as the step ran on it, before the merge. A base branch that conflicts is left out,
 and the agent is told the files in conflict.
 
@@ -3897,7 +3898,8 @@ and the agent is told the files in conflict.
 keeps its start and its end, with a line that says how many lines were left out between. The whole output of a failed
 test step, or of a command, without the run's secrets, is in a file the prompt names ("The whole output is
 in <path>", `symphony-step-output-<step>.log` in the run's own folder), and is the step's `step_output` artifact
-on the ticket, cut the same way only past 2 MB.
+on the ticket, cut the same way only past 2 MB. A step that paused on a Question whose answer sends it back to the
+code (**Send it back to the code**, or the person's own words) gives the agent the same beside the answer.
 
 **A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as

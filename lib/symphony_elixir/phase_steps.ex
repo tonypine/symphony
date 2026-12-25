@@ -109,7 +109,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.{PromptSafety, Questions}
-  alias SymphonyElixir.RemoteRuns.Control
+  alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
@@ -124,6 +124,8 @@ defmodule SymphonyElixir.PhaseSteps do
   @prompt_output_bytes 12_000
   # The files of a merged base branch a prompt names.
   @merged_files_named_max 30
+  # The signal of the note that says the base branch was merged in after a step failed (`record_base_merged/4`).
+  @base_merged_signal "base_merged_after_failure"
   @end_line ~r/^\((exit status \d+|stopped: .*|could not run: .*)\)$/
   @reason_command 80
   @question_lines 6
@@ -259,7 +261,8 @@ defmodule SymphonyElixir.PhaseSteps do
   @typedoc """
   A machine step's failure the next agent turn reads: the step and its output, the file that holds all
   its commands printed (`output_path`), and what the base branch brought when it was merged in after
-  the failure (`merged_base`: the files, and the commit the branch was at before).
+  the failure (`merged_base`). `paused: true` is a step that ended on a Question instead, whose answer
+  sends it to the agent.
   """
   @type carry ::
           %{
@@ -267,9 +270,21 @@ defmodule SymphonyElixir.PhaseSteps do
             required(:output) => String.t(),
             optional(:asked_by_review) => true,
             optional(:output_path) => Path.t() | nil,
-            optional(:merged_base) => %{branch: String.t(), files: [String.t()], head_before: String.t()}
+            optional(:merged_base) => merged_base(),
+            optional(:paused) => true
           }
           | nil
+
+  @typedoc """
+  The base branch (`branch`) as it was merged in after a step failed: the files the merge brought in, the
+  first #{@merged_files_named_max} of `file_count`, and the commit the branch was at before it.
+  """
+  @type merged_base :: %{
+          branch: String.t(),
+          files: [String.t()],
+          file_count: non_neg_integer(),
+          head_before: String.t()
+        }
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
@@ -1446,10 +1461,9 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp failure(%{step: %_{} = step, output: output} = carry) do
     where = if path = carry[:output_path], do: " " <> CommandOutput.say_where_whole_output_is(path), else: ""
+    ended = if carry[:paused], do: "paused on that question. Its output is below; ", else: "failed. Fix what its output shows; "
 
-    failed = "- The `#{step.id}` step (#{step.title}) failed. Fix what its output shows; "
-
-    [failed <> "Symphony runs it again after this turn.#{where}"] ++
+    ["- The `#{step.id}` step (#{step.title}) #{ended}Symphony runs it again after this turn.#{where}"] ++
       merged_base(carry[:merged_base]) ++
       ["", output_block(output, "step_output")]
   end
@@ -1463,20 +1477,48 @@ defmodule SymphonyElixir.PhaseSteps do
   defp merged_base(nil), do: []
 
   # The failure is of the branch before the merge, which may have fixed it.
-  defp merged_base(%{branch: branch, files: files, head_before: head}) do
+  defp merged_base(%{branch: branch} = merged) do
     [
       "- After that failure Symphony merged #{branch} into this branch: #{branch} had moved since the run took it in, and the step has not run since. " <>
-        brought_in(files, head) <>
+        brought_in(merged) <>
         "Run the failed test first: it may pass now, and then there is nothing to fix."
     ]
   end
 
   # A merge may bring in commits and no file.
-  defp brought_in([], _head), do: ""
+  defp brought_in(%{files: []}), do: ""
 
-  defp brought_in(files, head) do
-    more = if length(files) > @merged_files_named_max, do: " and #{length(files) - @merged_files_named_max} more (`git diff --name-only #{head} HEAD` lists them)", else: ""
-    "The merge brought in #{files |> Enum.take(@merged_files_named_max) |> Enum.join(", ")}#{more}. "
+  defp brought_in(%{files: files, file_count: count, head_before: head}) do
+    more = if count > length(files), do: " and #{count - length(files)} more (`git diff --name-only #{head} HEAD` lists them)", else: ""
+    "The merge brought in #{Enum.join(files, ", ")}#{more}. "
+  end
+
+  @doc """
+  Records with `text` that the base branch was merged in after the machine step `step` failed (`merge`: the
+  `branch`, all the `files` it brought in and `head_before`, where this branch was until then), and answers it as the step's carry has it (`t:merged_base/0`). It is
+  a `note` with a signal, so a run that takes over before the agent's turn reads it back
+  (`restart_point/2`).
+  """
+  @spec record_base_merged(step(), map(), String.t(), context()) :: merged_base()
+  def record_base_merged(%_{id: id}, %{files: files} = merge, text, context) do
+    named = Enum.take(files, @merged_files_named_max)
+    merged = Map.merge(merge, %{files: named, file_count: length(files)})
+    details = Map.merge(merged, %{step_id: id, reason: text})
+    record(context, "note", %{text: text, signal: @base_merged_signal, signal_details: details}, [])
+    merged
+  end
+
+  # The base branch as it was merged in after `completed`, the failure of the step, by the same run; nil when not.
+  defp read_base_merged(%{payload: %{step_id: id}} = completed, context) do
+    events = sink(context).step_events(context)
+
+    merges =
+      for %{type: "note", payload: %{signal: @base_merged_signal, signal_details: details}} = note <- events,
+          note.run_id == completed.run_id and event_order(note) > event_order(completed),
+          %{step_id: ^id} = merge <- [TicketContext.with_atom_keys(details)],
+          do: merge
+
+    if merge = List.last(merges), do: Map.take(merge, [:branch, :files, :file_count, :head_before])
   end
 
   @typedoc "How an agent step ended, as the agent recorded it (`agent_outcome/3`), or `:none`."
@@ -1676,7 +1718,8 @@ defmodule SymphonyElixir.PhaseSteps do
     * a step that ended `passed` or `skipped` (the run waited between steps: for a slot or for the
       pause to lift): the run goes on at the step after it, and `:end` past the last one is nil;
     * a machine step that `failed`: the run goes on at the step its `on_fail` names, carrying the
-      failed step's kept output, as the run would have; an agent step that failed goes on at the
+      failed step's kept output and, when the run had merged the base branch in since the failure
+      (`record_base_merged/4`), that it did, as the run would have; an agent step that failed goes on at the
       step it returns to;
     * a step `paused` on a Question is `resume_point/2`'s.
 
@@ -1729,7 +1772,26 @@ defmodule SymphonyElixir.PhaseSteps do
   defp carried(step, completed, context) do
     output = kept_output(completed, context)
     path = if output != "" and keeps_whole_output?(step), do: write_whole(output, step, context)
-    failure_carry(step, output, path)
+    carry = failure_carry(step, output, path)
+
+    if merged = read_base_merged(completed, context), do: Map.put(carry, :merged_base, merged), else: carry
+  end
+
+  @doc """
+  What the machine step `step`, whose last end paused on a Question, carries to the agent step an answer
+  sends it to: its output as it was kept, and the file that holds the whole of it. Nil when no output of it
+  is kept.
+  """
+  @spec paused_carry(step(), context()) :: carry()
+  def paused_carry(%_{id: id} = step, context) do
+    ends = for %{type: "step.completed", payload: %{step_id: ^id}} = ended <- sink(context).step_events(context), do: ended
+
+    with [_ | _] <- ends,
+         %{output: output} = carry when output != "" <- carried(step, Enum.max_by(ends, &event_order/1), context) do
+      Map.put(carry, :paused, true)
+    else
+      _none -> nil
+    end
   end
 
   # Any step but one whose output is Symphony's own report: a static check's, the findings, the plan's checks.
@@ -1746,6 +1808,10 @@ defmodule SymphonyElixir.PhaseSteps do
       _gone -> ""
     end
   end
+
+  @doc "The signal of the note `record_base_merged/4` writes."
+  @spec base_merged_signal() :: String.t()
+  def base_merged_signal, do: @base_merged_signal
 
   @doc "The label of the option that sends a machine step's Question to the agent step it fails to."
   @spec back_to_code() :: String.t()

@@ -967,9 +967,10 @@ defmodule SymphonyElixir.Runner.Walk do
           "#{failed.title} failed, and #{context.base_branch} had moved since this run took it in. Symphony " <>
             "merged it into #{context.branch} and gave the failure to the agent with the files the merge brought in."
 
-        RemoteSink.record_event(context, "note", %{text: text}, [])
+        # Recorded before anything else is done, so a run that takes over here tells the agent too.
         files = files_changed_since(head_before, context)
-        merged = %{branch: context.base_branch, files: files, head_before: head_before}
+        merge = %{branch: context.base_branch, files: files, head_before: head_before}
+        merged = PhaseSteps.record_base_merged(failed, merge, text, context)
         carry = carry |> Map.put(:merged_base, merged) |> Map.update!(:output, &(&1 <> install_after_merge(context)))
         walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
 
@@ -1065,7 +1066,7 @@ defmodule SymphonyElixir.Runner.Walk do
         end
 
       {:words, {:ok, %{mode: mode} = on_fail}} when mode != "machine" ->
-        walk(steps, on_fail, nil, %{resume: resume_note(step, answer)}, context)
+        walk(steps, on_fail, PhaseSteps.paused_carry(step, context), %{resume: resume_note(step, answer)}, context)
 
       _again ->
         walk(steps, step, nil, %{}, context)

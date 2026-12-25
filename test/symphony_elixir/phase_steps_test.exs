@@ -629,8 +629,15 @@ defmodule SymphonyElixir.PhaseStepsTest do
       # The run that takes over after a restart has none of the first one's files: its own holds the ticket's.
       File.rm!(path)
       interrupted_run!("run-steps")
-      assert %{step: %ListStep{id: "code"}, carry: %{output_path: ^path}} = PhaseSteps.restart_point(context.steps, context)
+      assert %{step: %ListStep{id: "code"}, carry: %{output_path: ^path} = carry} = PhaseSteps.restart_point(context.steps, context)
       assert File.read!(path) == whole
+      refute is_map_key(carry, :merged_base)
+
+      # The base branch the first run merged in after the failure is told as the first run would have told it.
+      files = for n <- 1..32, do: "lib/f#{n}.ex"
+      merged = PhaseSteps.record_base_merged(carry.step, %{branch: "main", files: files, head_before: "abc123"}, "Merged.", context)
+      assert %{carry: %{merged_base: ^merged} = carry} = PhaseSteps.restart_point(context.steps, context)
+      assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "lib/f30.ex and 2 more (`git diff --name-only abc123 HEAD` lists them)"
     end
 
     test "the last failures' tier runs the test files the last run failed", ctx do
@@ -1628,13 +1635,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
     test "a failure after which the base branch was merged in says so, with the files it brought in and what to run first" do
       steps = steps()
       failed = %{step: step(steps, "tests"), output: "boom"}
-      merged = &Map.put(failed, :merged_base, %{branch: "main", files: &1, head_before: "abc123"})
+      merged = &Map.put(failed, :merged_base, %{branch: "main", files: &1, file_count: length(&1), head_before: "abc123"})
       prompt = &PhaseSteps.prompt_section(step(steps, "code"), merged.(&1), %{}, nil)
 
       few = prompt.(["lib/a.ex", "lib/b.ex"])
       assert few =~ "After that failure Symphony merged main into this branch"
       assert few =~ "The merge brought in lib/a.ex, lib/b.ex. Run the failed test first"
-      assert prompt.(Enum.map(1..32, &"lib/f#{&1}.ex")) =~ "lib/f30.ex and 2 more (`git diff --name-only abc123 HEAD` lists them). Run the failed test first"
       refute prompt.([]) =~ "brought in"
     end
 

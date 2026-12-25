@@ -1029,6 +1029,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_receive {:turn, "code", _session, _first}, 10_000
     assert_receive {:turn, "code", _session, prompt}, 10_000
     assert prompt =~ "Make the check fast"
+    # The agent the answer sends the check back to gets what it printed, as after any failure.
+    assert prompt =~ ~r/The `fast_checks` step \([^)]+\) paused on that question. Its output is below; Symphony runs it again after this turn./
+    assert prompt =~ "$ sleep 5"
 
     assert_receive {:question, %{"step_id" => "fast_checks"}}, 10_000
     send_answer(context, "q-3", %{text: "Go on", option: 1, label: PhaseSteps.go_on_past()})
@@ -1376,6 +1379,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
       assert "Wider tests failed, and main had moved since this run took it in. Symphony merged it into tp-1-change and gave the failure to the agent with the files the merge brought in." in notes
+      # A run that takes over before that turn reads the merge from the note.
+      assert [%{"step_id" => "tests_wider", "branch" => "main", "files" => ["fixed.txt"], "file_count" => 1}] =
+               for(%{"payload" => %{"signal" => "base_merged_after_failure", "signal_details" => merge}} <- ReportBuffer.journal(context.names.buffer), do: merge)
     end
 
     test "that fail again after the merge, on what the agent did not change, get a turn on the merged branch before the run ends", context do
@@ -3086,6 +3092,37 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:turn, "code", "session-0", _prompt}
   end
 
+  test "a run that takes over between a failure's merge and the agent's turn tells the agent of both", context do
+    details = %{step_id: "code_checks", branch: "main", files: ["fixed.txt"], file_count: 41, head_before: "abc123", reason: "merged"}
+    failed = %{step_id: "fast_checks", title: "Fast checks", mode: "machine", outcome: "failed", returns_to: "code"}
+    merged = %{text: "merged", signal: PhaseSteps.base_merged_signal(), signal_details: %{details | step_id: "fast_checks"}}
+    recorded = [{"note", merged}, {"step.completed", failed}, {"note", merged}, {"note", %{merged | signal_details: details}}, {"note", %{text: "Another."}}]
+
+    events =
+      for {{type, payload}, seq} <- Enum.with_index(recorded, 1) do
+        %{
+          Event.normalize(%{id: "event-#{seq}", type: type, payload: payload, run_id: "run-0"})
+          | seq: seq,
+            at: DateTime.add(~U[2026-12-25 10:00:00.000000Z], seq),
+            artifacts: if(type == "step.completed", do: ["artifact-0"], else: [])
+        }
+      end
+
+    interrupted = %{run_id: "run-0", session_id: "session-0", state: "In Progress"}
+    past = %{TicketContext.empty() | events: events, interrupted_run: interrupted, artifacts: %{"artifact-0" => "$ check\n1 test failed\n"}}
+    spec = %{context.spec | "context" => TicketContext.encode(past), "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "fast_checks"]))}
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "The `fast_checks` step"
+      assert prompt =~ "1 test failed"
+      assert prompt =~ "After that failure Symphony merged main into this branch"
+      assert prompt =~ "The merge brought in fixed.txt and 40 more (`git diff --name-only abc123 HEAD` lists them). Run the failed test first"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+  end
+
   test "a run whose ticket still owes its pull request is told to open it", context do
     ticket_context = TicketContext.encode(%{TicketContext.empty() | pull_request_owed: true})
     spec = %{context.spec | "context" => ticket_context, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
@@ -3473,10 +3510,16 @@ defmodule SymphonyElixir.Runner.WalkTest do
   test "a spec that resumes a machine step's question hands the person's words to the step it fails to", context do
     steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "fast_checks"]))
     resume = %{"entry_step" => "fast_checks", "answer" => %{"text" => "Make the check fast"}, "session_id" => nil}
-    spec = context.spec |> Map.put("steps", steps) |> Map.put("resume", resume)
+    paused = %{step_id: "fast_checks", title: "Fast checks", mode: "machine", outcome: "paused", question_id: "q-0"}
+    event = %{id: "event-1", seq: 1, at: DateTime.utc_now(), type: "step.completed", run_id: "run-0", payload: paused}
+    event = event |> Map.put(:artifacts, ["artifact-0"]) |> Event.normalize()
+    past = %{TicketContext.empty() | events: [event], artifacts: %{"artifact-0" => "$ check-all\nstill compiling\n"}}
+    spec = context.spec |> Map.merge(%{"steps" => steps, "context" => TicketContext.encode(past)}) |> Map.put("resume", resume)
 
     script = fn "code", prompt, session, _turn_options ->
       assert prompt =~ "Make the check fast"
+      assert prompt =~ "paused on that question. Its output is below"
+      assert prompt =~ "$ check-all\nstill compiling"
       record_step(session, "code", %{outcome: "passed"})
     end
 
