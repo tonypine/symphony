@@ -190,4 +190,39 @@ defmodule SymphonyElixir.Dispatch.SlotsTest do
       assert %{holders: [%{slot: 2}]} = Slots.read(2, [holder], %{})
     end
   end
+
+  describe "one slot worked by one ticket at a time" do
+    @holders %{
+      "lender" => %{since: ~U[2026-12-25 07:00:00Z], slot: 1},
+      "borrower" => %{since: ~U[2026-12-25 13:00:00Z], slot: 1},
+      "late" => %{since: ~U[2026-12-25 14:14:00Z], slot: 1},
+      "leaf" => %{since: ~U[2026-12-25 14:23:00Z], slot: 1},
+      "other" => %{since: ~U[2026-12-25 06:00:00Z], slot: 2},
+      "unnumbered" => %{since: nil, slot: nil}
+    }
+    @parents %{"borrower" => "lender", "late" => "lender", "leaf" => "borrower"}
+
+    test "shares_lent_slot?/2 is a holder with the lender's number that took it after the lender" do
+      assert Slots.shares_lent_slot?(@holders["borrower"], @holders["lender"])
+      refute Slots.shares_lent_slot?(@holders["lender"], @holders["borrower"])
+      refute Slots.shares_lent_slot?(@holders["borrower"], @holders["other"])
+      refute Slots.shares_lent_slot?(@holders["unnumbered"], @holders["unnumbered"])
+      refute Slots.shares_lent_slot?(nil, @holders["lender"])
+    end
+
+    test "list_side_by_side_holders/3 names the holders of the same number outside the ticket's own chain" do
+      assert Slots.list_side_by_side_holders("leaf", @holders, @parents) == ["late"]
+      assert Enum.sort(Slots.list_side_by_side_holders("late", @holders, @parents)) == ["borrower", "leaf"]
+      assert Slots.list_side_by_side_holders("lender", @holders, @parents) == []
+      assert Slots.list_side_by_side_holders("unnumbered", @holders, @parents) == []
+      assert Slots.list_side_by_side_holders("none", @holders, @parents) == []
+    end
+
+    test "list_late_takers/2 names each holder that took a number another one running through the same ticket had" do
+      assert Slots.list_late_takers(@holders, @parents) == ["late"]
+      # The loan gone, the borrower and the lender hold the number side by side.
+      assert Slots.list_late_takers(@holders, Map.delete(@parents, "borrower")) == ["borrower"]
+      assert Slots.list_late_takers(Map.take(@holders, ["lender", "borrower", "leaf"]), @parents) == []
+    end
+  end
 end
