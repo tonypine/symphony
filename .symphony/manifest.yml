@@ -694,6 +694,13 @@ toolchain:
       when: ["scripts/ci/build.sh"]
       tool: shell
       source: ".github/workflows/macos-checks.yml scripts Test the build script"
+    # With the machine's own Go (HOST_AGENT_GO=local): the release's exact one is fetched, and CI builds with it.
+    - name: host agent build test
+      test_files: ["scripts/ci/host-agent-build-test.sh"]
+      run: HOST_AGENT_GO=local bash scripts/ci/host-agent-build-test.sh
+      when: ["Makefile", "scripts/build-agent-installer.sh"]
+      tool: shell
+      source: ".github/workflows/backend-ci.yml host-agent Test that the same source builds the same agent in every release"
     - name: desktop lock test
       test_files: ["scripts/ci/desktop-lock-test.sh"]
       run: bash scripts/ci/desktop-lock-test.sh

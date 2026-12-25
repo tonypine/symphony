@@ -99,7 +99,11 @@ defmodule SymphonyElixir.GitHubRunners do
   @spec tickets_wait_for_mac([MacQueue.waiting_ticket()], GenServer.server()) :: :ok
   def tickets_wait_for_mac(tickets, server \\ __MODULE__), do: GenServer.cast(server, {:tickets_wait_for_mac, Enum.sort(tickets)})
 
-  @doc "Why each queued job has no runner yet, by the job's id: one for which a runner is on its way is not in it."
+  @doc """
+  Why each queued job has no runner yet, by the job's id. Jobs of one repository with the same labels share the runners on
+  their way, as GitHub picks which job each runs: none of them is in it once there is a runner for each, and while one is
+  missing all of them are.
+  """
   @spec waits(GenServer.server()) :: %{String.t() => String.t()}
   def waits(server \\ __MODULE__), do: if(GenServer.whereis(server), do: GenServer.call(server, :waits, 60_000), else: %{})
 
@@ -140,6 +144,8 @@ defmodule SymphonyElixir.GitHubRunners do
       listening_since: Keyword.get_lazy(opts, :listening_since, &DateTime.utc_now/0),
       looked_at: nil,
       waits: %{},
+      # What each of `waits` comes down to, whatever number in it moves: a job's reason is logged once per change of it.
+      causes: %{},
       kept: %{},
       waiting_tickets: [],
       runners: [],
@@ -165,10 +171,11 @@ defmodule SymphonyElixir.GitHubRunners do
 
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    waits = state.waits
+    %{waits: waits, causes: causes} = state
     jobs_waiting = waiting_for_mac(table(state))
     state = state |> looked() |> tell_kept_job_vms()
     notify_waits(waits, state.waits)
+    log_waits(causes, state)
     # Against the runners the last look left: a report ends one between two looks (`after_report/3`).
     runners = list_unended_ids(state)
     freed = (jobs_waiting -- waiting_for_mac(table(state))) ++ (state.runners -- runners)
@@ -200,7 +207,7 @@ defmodule SymphonyElixir.GitHubRunners do
       start_missing(state, repositories, settled, now)
     else
       :ets.insert(state.refusals, {:waiting_for_mac, []})
-      %{state | waits: %{}}
+      %{state | waits: %{}, causes: %{}}
     end
   rescue
     # A defect stops no later look.
@@ -235,6 +242,18 @@ defmodule SymphonyElixir.GitHubRunners do
     changed = for id <- Map.keys(Map.merge(before, waits)), before[id] != waits[id], do: id
     now = DateTime.utc_now()
     with {:ok, jobs} <- Jobs.fetch(), do: for(job <- jobs, job.id in changed, do: TicketEvents.notify(Jobs.build_changed_event(job, now)))
+    :ok
+  end
+
+  defp log_waits(causes, %{causes: causes}), do: :ok
+
+  defp log_waits(before, %{causes: causes, waits: waits}) do
+    with {:ok, jobs} <- Jobs.fetch() do
+      for job <- jobs, cause = causes[job.id], cause != before[job.id] do
+        Logger.info("A GitHub job waits for a runner github_job_id=#{job.github_job_id} job=#{inspect(job.name)} repository=#{job.repository_id} reason=#{inspect(waits[job.id])}")
+      end
+    end
+
     :ok
   end
 
@@ -311,7 +330,7 @@ defmodule SymphonyElixir.GitHubRunners do
       place_missing(state, Demand.missing(jobs, unended, githubs), jobs, held, by_key, now)
     else
       # Counted as none, each queued job would get a second runner: the next look starts what is missing.
-      {:error, _reason} -> %{state | waits: Map.merge(state.waits, held)}
+      {:error, _reason} -> %{state | waits: Map.merge(state.waits, held), causes: Map.merge(state.causes, held)}
     end
   end
 
@@ -320,22 +339,38 @@ defmodule SymphonyElixir.GitHubRunners do
       for missing <- in_queue_order(missing, jobs),
           do: {missing, start(missing, by_key[missing.repository_id], state, now)}
 
-    waits =
+    # GitHub gives a runner to any job of the group, not to the one that waited longest: while one is missing, which job
+    # goes without is not known, so each says why.
+    waiting =
       for {missing, {count, why}} <- unstarted,
-          job <- last_queued(jobs, missing, count),
-          into: %{},
-          do: {job.id, get_sentence(why)}
+          count > 0,
+          group = Enum.filter(jobs, &(&1.repository_id == missing.repository_id and &1.labels == missing.labels)),
+          job <- group,
+          do: {job.id, describe_on_the_way(length(group) - count, length(group)) <> get_sentence(why), get_cause(why)}
 
     waiting_for_mac =
       for {missing, {_count, {:waits_for_mac, _why}}} <- unstarted, do: Map.take(missing, [:repository_id, :place])
 
     :ets.insert(state.refusals, {:waiting_for_mac, waiting_for_mac})
 
-    %{state | waits: Map.merge(waits, held)}
+    waits = for {id, why, _cause} <- waiting, into: %{}, do: {id, why}
+    causes = for {id, _why, cause} <- waiting, into: %{}, do: {id, cause}
+    %{state | waits: Map.merge(waits, held), causes: Map.merge(causes, held)}
   end
 
   defp get_sentence({:waits_for_mac, why}), do: why
+  defp get_sentence({:no_room, why, _causes}), do: why
   defp get_sentence(why), do: why
+
+  defp get_cause({:no_room, _why, causes}), do: causes
+  defp get_cause(why), do: why
+
+  defp describe_on_the_way(0, _jobs), do: ""
+
+  defp describe_on_the_way(runners, jobs) do
+    on_the_way = if runners == 1, do: "1 runner is", else: "#{runners} runners are"
+    "#{on_the_way} on the way for #{jobs} jobs like this one, and GitHub picks the job. No other starts: "
+  end
 
   # The groups of jobs a Mac runs by where the first of each stands in the dispatch queue, as they share the Macs'
   # places with the tickets; the rest stay as they came, with the place of none.
@@ -351,15 +386,6 @@ defmodule SymphonyElixir.GitHubRunners do
       end
 
     Enum.sort_by(placed, & &1.place) ++ others
-  end
-
-  # The jobs of the group `missing` that the runners on their way are too few for: the `count` queued last, as
-  # GitHub gives a runner to the one that has waited longest.
-  defp last_queued(jobs, missing, count) do
-    jobs
-    |> Enum.filter(&(&1.repository_id == missing.repository_id and &1.labels == missing.labels))
-    |> Enum.sort_by(&{&1.queued_at, &1.github_job_id})
-    |> Enum.take(-count)
   end
 
   # Starts the runners of `missing` until one can't: how many did not start, and why (nil when all did).
@@ -392,6 +418,7 @@ defmodule SymphonyElixir.GitHubRunners do
     case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(wanted) do
       {:ok, host_id} -> start_on(host_id, missing, repository, now)
       {:error, why} -> why
+      {:no_room, _why, _causes} = full -> full
       {:waits_for_mac, _why} = waits -> waits
     end
   end

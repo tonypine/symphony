@@ -81,7 +81,6 @@ defmodule SymphonyElixir.RemoteRuns.Places do
     end
   end
 
-  # The host's limits, its places no more than the memory promised to the sites on it leaves.
   @doc """
   How many more macOS VMs the Mac `mac` runs now, whether a ticket's or a repository's job VM; nil for one whose agent takes
   no ticket, which says nothing of its places.
@@ -94,12 +93,43 @@ defmodule SymphonyElixir.RemoteRuns.Places do
     end
   end
 
+  # The host's limits, its places no more than the memory promised to the sites on it leaves.
   defp limits(host) do
     with %VmLimits{} = limits <- VmLimits.of(host) do
-      case Store.read(fn -> HostMemory.promises(host.id) end) do
+      case read_promises(host) do
         promises when is_list(promises) -> %{limits | places: HostMemory.places_at_once(host, limits, promises)}
         {:error, _unread} -> limits
       end
+    end
+  end
+
+  defp read_promises(host), do: Store.read(fn -> HostMemory.promises(host.id) end)
+
+  @doc """
+  Why `host` holds fewer tickets and GitHub jobs at once than a person set it to, with the numbers
+  (`SymphonyElixir.Infrastructure.HostMemory.describe_fewer_places/3`); nil when it holds as many, and for a host that takes none.
+  """
+  @spec describe_fewer_places(map()) :: String.t() | nil
+  def describe_fewer_places(host) do
+    with %VmLimits{} = limits <- VmLimits.of(host),
+         promises when is_list(promises) <- read_promises(host) do
+      HostMemory.describe_fewer_places(host, limits, promises)
+    else
+      _no_limits_or_unread -> nil
+    end
+  end
+
+  @doc "Why `host`, which has no free place for a GitHub job beside what `held` says it holds, has none, in a sentence."
+  @spec describe_full_for_job(map(), holders()) :: String.t()
+  def describe_full_for_job(host, held) do
+    %{ticket: tickets, github_job: github_jobs} = taken(host, held, nil)
+    limits = limits(host)
+    fewer = describe_fewer_places(host)
+
+    cond do
+      tickets + github_jobs < limits.places -> "#{host.name} runs as many GitHub jobs as it takes at once (#{limits.github_jobs})."
+      fewer -> "#{host.name} is full (#{fewer})."
+      true -> "#{host.name} is full."
     end
   end
 

@@ -122,6 +122,23 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
     end
   end
 
+  @doc """
+  Why `host`, which works by `limits`, holds fewer tickets and GitHub jobs at once beside `promises` than it is set to
+  (`places_at_once/3`), with the numbers; nil when it holds what it is set to.
+  """
+  @spec describe_fewer_places(map(), VmLimits.t(), [promise()]) :: String.t() | nil
+  def describe_fewer_places(host, limits, promises) do
+    case places_at_once(host, limits, promises) do
+      places when places < limits.places ->
+        "set to #{limits.places} at once, #{places} #{if places == 1, do: "fits", else: "fit"}: #{reported_mb(host)} MB reported, " <>
+          "#{reserved_mb(promises)} MB promised to its sites and their connector, #{limits.free_memory_floor_mb} MB kept free, " <>
+          "#{limits.place_reserve_mb} MB reserved for each"
+
+      _as_set ->
+        nil
+    end
+  end
+
   defp places_in(limits, room_mb), do: div(max(room_mb - limits.free_memory_floor_mb, 0), limits.place_reserve_mb)
 
   @doc "The host's memory as its agent reports it, in MB; nil before it has."

@@ -4,7 +4,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   # their agents would.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions}
+  alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions, SavedEnvironments}
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Registration, Runners}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
@@ -198,8 +198,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       record!(job(3, "queued"))
       look!()
       assert length(Runners.list_unended()) == 2
-      # GitHub gives a runner to the job that waited longest: only the last one waits for a place.
-      assert waits_by_job() == %{3 => "Every VM is full."}
+      # GitHub picks which of the three jobs the two runners take: each says why a third runner does not start.
+      why = "2 runners are on the way for 3 jobs like this one, and GitHub picks the job. No other starts: linux-1 runs as many GitHub jobs as it takes at once (2)."
+      assert waits_by_job() == %{1 => why, 2 => why, 3 => why}
 
       # The look its own timer brings sees a place freed meanwhile.
       [first | _second] = Runners.list_unended()
@@ -226,7 +227,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       record!(job(2, "queued"))
       assert_receive {:ticket_event, %{type: "infrastructure.github_job_changed"}}
       look!()
-      assert waits_by_job() == %{2 => "Every VM is full."}
+      why = "1 runner is on the way for 2 jobs like this one, and GitHub picks the job. No other starts: linux-1 runs as many GitHub jobs as it takes at once (1)."
+      assert waits_by_job() == %{1 => why, 2 => why}
       assert_receive {:ticket_event, %{type: "infrastructure.github_job_changed", issue_id: "infrastructure"}}
 
       report!(host, [%{"id" => runner.id, "state" => "running"}])
@@ -259,17 +261,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
                Runners.build_changed_event(runner, now)
     end
 
-    test "of three jobs of two workflows and one place, one has a runner on its way and two wait for a place", %{github: github} = world do
+    test "of three jobs of two workflows and one place, one runner is on its way and each job says why no other starts", %{github: github} = world do
       host = host!("linux-1", %{"github_jobs" => 1})
       github!(github, [job(3, "queued"), job(1, "queued"), job(2, "queued", %{"run_id" => 11, "workflow_name" => "deploy"})])
       start!(world)
       assert [%{state: "starting"} = runner] = Runners.list_unended()
-      assert waits_by_job() == %{2 => "Every VM is full.", 3 => "Every VM is full."}
+      why = "1 runner is on the way for 3 jobs like this one, and GitHub picks the job. No other starts: linux-1 runs as many GitHub jobs as it takes at once (1)."
+      assert waits_by_job() == %{1 => why, 2 => why, 3 => why}
       look!()
-      assert waits_by_job() == %{2 => "Every VM is full.", 3 => "Every VM is full."}
+      assert waits_by_job() == %{1 => why, 2 => why, 3 => why}
       report!(host, [%{"id" => runner.id, "state" => "starting"}])
       look!()
-      assert waits_by_job() == %{2 => "Every VM is full.", 3 => "Every VM is full."}
+      assert waits_by_job() == %{1 => why, 2 => why, 3 => why}
     end
 
     test "a runner whose row can't be kept is said on its job", %{github: github} = world do
@@ -718,7 +721,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       report!(host, [], %{github_runner: nil})
       look!()
-      assert Map.values(GitHubRunners.waits()) == ["linux-1: its agent is older than GitHub jobs"]
+      assert Map.values(GitHubRunners.waits()) == ["linux-1: its agent is older than GitHub jobs."]
       assert Placement.place_github_job(:macos, repository_id: "web") == {:error, "No Mac takes GitHub jobs."}
     end
 
@@ -772,7 +775,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{state: "starting", id: next}] = Runners.list_unended()
       assert next != runner.id
       # The job queued behind it is known too.
-      assert waits_by_job() == %{3 => "Every VM is full."}
+      why = "1 runner is on the way for 2 jobs like this one, and GitHub picks the job. No other starts: linux-1 runs as many GitHub jobs as it takes at once (1)."
+      assert waits_by_job() == %{2 => why, 3 => why}
       assert Runners.fetch_unsettled(DateTime.utc_now()) == {:ok, []}
     end
 
@@ -1003,10 +1007,62 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert :sys.get_state(GitHubRunners).runners == before
     end
 
+    test "every VM that could have taken it is named, with why it did not" do
+      full = host!("linux-1", %{"places" => 1, "tickets" => 1, "github_jobs" => 1, "kept_for_github" => 0})
+      :ok = Runners.start(full, @repository, @linux, DateTime.utc_now())
+      # Set to three places, and its memory beside a site holds one: a job has it.
+      lowered = host!("linux-2", %{"place_reserve_mb" => 4096}, %{machine: %{"ram_gb" => 10}})
+      SavedEnvironments.save!("shop", "production", %{host_id: lowered, services: %{"site" => %{"memory_mb" => 4096}}})
+      :ok = Runners.start(lowered, @repository, @linux, DateTime.utc_now())
+      host!("linux-3", %{}, %{memory_available_mb: 1024})
+      host!("linux-4", %{}, %{github_runner: %{"problem" => "Sysbox is not installed."}})
+      host!("linux-5", %{"github_jobs" => 0, "kept_for_github" => 0})
+
+      assert {:no_room, why, causes} = Placement.place_github_job(:linux)
+
+      for sentence <- [
+            "linux-1 is full.",
+            "linux-2 is full (set to 3 at once, 1 fits: 10240 MB reported, 4352 MB promised to its sites and their connector, 0 MB kept free, 4096 MB reserved for each).",
+            "linux-3 has 1 GB of memory free and a job needs 2.",
+            "linux-4: Sysbox is not installed."
+          ],
+          do: assert(why =~ sentence)
+
+      refute why =~ "linux-5"
+      assert length(causes) == 4
+    end
+
+    test "a runner's start is logged, and why a job waits once per change of it, not at each look or as its VM's free memory moves", %{github: github} = world do
+      host = host!("linux-1", %{}, %{memory_available_mb: 1024})
+      github!(github, [job(1, "queued")])
+      log = capture_log(fn -> start!(world) end)
+      assert log =~ ~s(A GitHub job waits for a runner github_job_id=1 job="test 1" repository=web reason="linux-1 has 1 GB of memory free and a job needs 2.")
+      refute log =~ "A GitHub runner started"
+
+      report!(host, [], %{memory_available_mb: 512})
+      refute capture_log(fn -> look!() end) =~ "A GitHub job waits"
+      assert waits_by_job() == %{1 => "linux-1 has 0.5 GB of memory free and a job needs 2."}
+
+      # Its cause changes: said again.
+      report!(host, [], %{github_runner: %{"problem" => "Sysbox is not installed."}})
+      assert capture_log(fn -> look!() end) =~ ~s(reason="linux-1: Sysbox is not installed.")
+
+      log =
+        capture_log(fn ->
+          report!(host, [])
+          look!()
+        end)
+
+      assert [%{id: runner}] = Runners.list_unended()
+      assert log =~ "A GitHub runner started runner_id=#{runner} host_id=#{host} repository=acme/web labels=#{Enum.join(@linux, ",")}"
+      refute log =~ "A GitHub job waits"
+      assert waits_by_job() == %{}
+    end
+
     test "a VM with too little memory says how much" do
       host = host!("linux-1")
       report!(host, [], %{memory_available_mb: 1024})
-      assert Placement.place_github_job(:linux) == {:error, "linux-1 has 1 GB of memory free and a job needs 2."}
+      assert Placement.place_github_job(:linux) == {:no_room, "linux-1 has 1 GB of memory free and a job needs 2.", [{:low_memory, host}]}
     end
   end
 
@@ -1042,6 +1098,15 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # Nor while it drains.
       {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, mac, %{stopped_by: "person"}, DateTime.utc_now()), do: {:ok, row, []}) end)
       assert place.([]) == {:error, "No Mac takes GitHub jobs."}
+
+      # Of several, each that could have says why it does not: one that updates its agent, one that can't make job VMs.
+      %{agent_update: nil} = host_row(mac)
+      in_flight = %{"to" => "b", "from" => "a", "attempts" => 1, "sent_at" => DateTime.to_iso8601(DateTime.utc_now())}
+      {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, mac, %{stopped_by: nil, agent_update: in_flight}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      other = mac!("other-mac", %{github_runner: %{"problem" => "Tart is not installed."}})
+      assert place.([]) == {:error, "tony-mac is updating its agent. other-mac: Tart is not installed."}
+      {:ok, _row, []} = Store.write(fn -> {:ok, Store.delete(Host, other), []} end)
+      {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, mac, %{stopped_by: "person", agent_update: nil}, DateTime.utc_now()), do: {:ok, row, []}) end)
 
       # Linux VMs and Macs are offered side by side.
       host!("linux-1")
@@ -1282,7 +1347,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
 
       assert [%{host_id: ^mac, state: "starting"}, %{host_id: ^mac, state: "starting"}] = Runners.list_unended()
-      assert waits_by_job() == %{3 => "tony-mac's job VM runs as many jobs as it takes at once."}
+      why = "2 runners are on the way for 3 jobs like this one, and GitHub picks the job. No other starts: tony-mac's job VM runs as many jobs as it takes at once."
+      assert waits_by_job() == %{1 => why, 2 => why, 3 => why}
     end
   end
 
@@ -1439,14 +1505,21 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       report!(host, [%{"id" => waiting.id, "state" => "running"}])
       assert [%{state: "waiting"}, %{state: "starting"}] = Runners.list_unended()
 
-      # A fork's job asks for the same runner. Until its code is read it may be anyone's: no runner waits for it either.
-      github!(github, [job(1, "queued"), job(3, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"})])
+      # What GitHub answers is set before the fork's job is recorded: the look the report brought may still be to come,
+      # and reads whose code that job runs as soon as it is.
       Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
-      record!(job(2, "queued", %{"run_id" => 66, "name" => "theirs"}))
       fail!(github, "actions/runs/66", "gh: Server Error (HTTP 500)")
       %{github_runner_id: registration} = row(waiting)
       fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
-      log = capture_log(fn -> look!() end)
+
+      # A fork's job asks for the same runner. Until its code is read it may be anyone's: no runner waits for it either.
+      log =
+        capture_log(fn ->
+          github!(github, [job(1, "queued"), job(3, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"})])
+          record!(job(2, "queued", %{"run_id" => 66, "name" => "theirs"}))
+          look!()
+        end)
+
       assert log =~ "A GitHub runner's registration could not be removed runner_id=#{waiting.id}"
       assert %{last_error: "Its registration could not be removed: GitHub answered: gh: Server Error (HTTP 502)"} = row(waiting)
       assert registered(github) == [waiting.id]

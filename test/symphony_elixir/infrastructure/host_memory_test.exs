@@ -91,6 +91,15 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     set = VmLimits.of(host)
     room = div(20_480 - 8192 - Compose.connector_memory_mb() - set.free_memory_floor_mb, set.place_reserve_mb)
     assert HostMemory.places_at_once(host, set, promises(host)) == min(3, room)
+
+    # Why it holds fewer than it is set to, with the numbers, and nothing while it holds them all.
+    assert HostMemory.describe_fewer_places(host, set, []) == nil
+    set = %{set | place_reserve_mb: 6144, free_memory_floor_mb: 1024}
+
+    assert HostMemory.describe_fewer_places(host, set, promises(host)) ==
+             "set to 3 at once, 1 fits: 20480 MB reported, 8448 MB promised to its sites and their connector, 1024 MB kept free, 6144 MB reserved for each"
+
+    assert HostMemory.describe_fewer_places(host, %{set | place_reserve_mb: 4096}, promises(host)) =~ "set to 3 at once, 2 fit: "
     assert HostMemory.tickets_at_once(host, promises(host)) == min(2, room - 1)
   end
 

@@ -111,6 +111,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     VmUsage
   }
 
+  alias SymphonyElixir.RemoteRuns.Places
   alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{
@@ -163,6 +164,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
         |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
         |> Map.merge(%{
           "vm_limits" => work_limits(host),
+          "fewer_places_reason" => Places.describe_fewer_places(host),
           "job_vm" => Infrastructure.job_vm_settings(host.id),
           "ticket_vm" => Infrastructure.ticket_vm_settings(host.id),
           system: Infrastructure.host_system(host, listed),

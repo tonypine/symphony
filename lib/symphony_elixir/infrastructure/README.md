@@ -44,7 +44,7 @@ agent-credential hash.
 | Route | Answer | Context |
 | --- | --- | --- |
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
-| `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it and its `system` (`macos`, `windows`, `linux`, null while nothing says it: `host_system/2`); a host VM with `delete` (what Delete… shows, or `refused`), a Mac's machine with `ticket_vm`, `job_vm`, `macos_vms` and `macos_image`; `usage` (the last day of it and of each VM its Mac has) and `usage_warnings` (those that stand) | `list_hosts/0`, `repositories_on_host/1`, `delete_offer/1`, `MacosVms.views/1`, `VmUsage.last_day/2`, `VmUsage.warnings/1` |
+| `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it and its `system` (`macos`, `windows`, `linux`, null while nothing says it: `host_system/2`); a host VM with `delete` (what Delete… shows, or `refused`), a Mac's machine with `ticket_vm`, `job_vm`, `macos_vms` and `macos_image`; `usage` (the last day of it and of each VM its Mac has) and `usage_warnings` (those that stand); `fewer_places_reason`, why a host takes fewer at once than `vm_limits` says, with the numbers, null when it doesn't | `list_hosts/0`, `repositories_on_host/1`, `delete_offer/1`, `MacosVms.views/1`, `VmUsage.last_day/2`, `VmUsage.warnings/1` |
 | `GET /api/v1/infrastructure/hosts/:id/usage?vm=&hours=` | what the host, or `vm`, a VM its Mac made, used in the last `hours` (1 to 720, 24 when not said): `points` (a line each of `point_minutes`: average and highest of CPU, memory, swap and disk, whose use it was, and the largest of everything else), the `highest`, the `warnings` of the last 30 days, the size it should have (`advice`, null until 300 minutes with work were seen), `readings_folder`, and the host's `vms` there is a line of | `VmUsage.page/4` |
 | `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none, `host_silent`, when the `health` is an old one, and `address_unanswered`, when the live version has not answered at its address from outside for a minute, or at once while a failed deploy gives it back; `services`, those that are on, and `missing_variables`, the secrets nobody has set (null while the manifest can't be read) | `environments/1` (`:all`) |
 | `GET /api/v1/infrastructure/runs` | `running` (each run or GitHub job on a VM, a person's live sessions not among them: owner, VM (a Mac's GitHub job names its job VM, with `job_vm` true: no agent of Symphony's is in it, so no Shell or Watch) and that VM's `system` (`run_system/2`), `step` with its seconds beside `usual_seconds` and `slow`, the run's total, its `steps`), `waiting` (with `why` and `behind`) | `RunRecords.read/1` |
@@ -816,6 +816,9 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
 
 - A runner is missing when a repository has more queued jobs with the same labels than runners waiting with them. GitHub hands a runner
   any job its labels fit, so none is ever started for one job. Releases go first. Runners that end without a job one after the other wait longer each time.
+- A job with no runner says why (`why` in the runs read, and a log line, `docs/logging.md`): each host that could have taken it, with
+  what kept it from it (its agent updates, it is full, its free memory is low, it refuses jobs). While runners are on their way for some
+  of a repository's jobs with the same labels and not for all, every one of those jobs says so, since GitHub picks which of them runs.
 - The host, or for a macOS job the Mac's machine, gets `github_runner.start`, fetches the configuration from `GET /agent/github_runners/:id/configuration`, where GitHub makes it at
   that moment, and lists its runners in every report. One it no longer lists is gone. The configuration works once, and is
   never stored, logged or on a command line.
@@ -944,6 +947,12 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   it ran gets no such stop: its job VM and cache disk stay in use for the repository's next jobs.
 
 ## The agent's own build
+
+An agent is its program: the SHA-256 of its bytes. `make host-agent` makes the same bytes from the same source in every
+release and on every machine (one exact Go, `HOST_AGENT_GO` in the `Makefile`; no build number, commit, time or path in them),
+and the Mac app's bundle signs its Mac agent without the time of signing. So a release that did not change the agent asks no
+host to update and holds none. `scripts/ci/host-agent-build-test.sh` proves it. What the agent calls its version
+(`agent_version`, its status page, `-version`, Windows' Installed apps) is the first 12 digits of that SHA-256, which differ per platform.
 
 Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's
 `agent_digest` (the SHA-256 of its program, read at its start) and `agent_arch`; when the digest is not the

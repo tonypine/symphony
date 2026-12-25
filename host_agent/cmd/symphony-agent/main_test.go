@@ -46,3 +46,16 @@ func TestTheSandboxesBundleIsWrittenOnlyWithACA(t *testing.T) {
 		t.Fatalf("%q %s", got, logs.String())
 	}
 }
+
+func TestTheAgentsVersionIsItsProgramsDigestUnlessTheBuildWasNamed(t *testing.T) {
+	digest := "3f9c01ab72de5566778899aabbccddeeff00112233445566778899aabbccddee"
+	for _, c := range []struct{ name, digest, want string }{
+		{"", digest, "3f9c01ab72de"},
+		{"e2e-next", digest, "e2e-next"},
+		{"", "", "unknown"},
+	} {
+		if got := programVersion(c.name, c.digest); got != c.want {
+			t.Errorf("programVersion(%q, %q) = %q, want %q", c.name, c.digest, got, c.want)
+		}
+	}
+}

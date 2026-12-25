@@ -16,7 +16,7 @@ cd "$(dirname "$0")/../.."
 
 APP=(macos/Sources macos/Package.swift macos/Package.resolved macos/Makefile .xcode-version scripts/ci/build.sh)
 GALLERY=("${APP[@]}" macos/Gallery macos/Tests/Fixtures test/fixtures/api)
-SERVER=(lib config priv rel host_agent mix.exs mix.lock mise.toml Makefile scripts/ci/build.sh)
+SERVER=(lib config priv rel host_agent mix.exs mix.lock mise.toml Makefile scripts/build-agent-installer.sh scripts/ci/build.sh)
 # The compilers' own folders.
 RELEASE_KEPT=macos/.build/ci-release
 DEBUG_KEPT=macos/.build/ci-debug
