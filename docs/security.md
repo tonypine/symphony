@@ -153,7 +153,10 @@ instructions").
 - **An agent asks.** A run that needs such a change asks with `linear_request_human_action`, before
   its handoff push, with an option whose `unlocks` names the paths ("Allow this ticket to change
   the workflow settings file"). The tool refuses a path outside the protected list and names the
-  list.
+  list. A coding run's prompt lists the protected paths and says to ask before it edits one.
+- **The Conductor asks.** Its facts hold the protected paths and the ones the ticket already has
+  (`protected_paths`), so a plan changes none while there is another way. When there is none, Grooming
+  asks before any run starts, with an option whose `unlocks` names the paths; so may any later turn.
 - **Symphony asks.** When a pull request's only red check is `protected-paths-check` and no decision
   covers it, Symphony asks once the ticket reaches `Merging`: "Allow the change" or "Drop the
   change in Rework". "Allow the change" carries the protected paths the pull request changes, read with git

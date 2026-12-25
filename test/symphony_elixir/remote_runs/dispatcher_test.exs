@@ -9,6 +9,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{BasePush, Control, Dispatcher, GitEndpoint, Placement, Report}
   alias SymphonyElixir.RemoteRuns.{RunSpec, RunToken, SavedWork}
@@ -93,6 +94,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
       assert %{host_id: ^host_id, kind: "implementation", credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it.\n\n## What this sandbox reaches" <> _hosts} = spec
+      assert String.ends_with?(spec.prompt, "\n\n" <> PathUnlock.protected_section("claude"))
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: true}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
@@ -127,7 +129,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
       # No public host is refused, so the run is told of none.
-      assert %{internet_access: "open", prompt: "Fix it."} = RunStore.get_run_spec("run-1")
+      assert %{internet_access: "open", prompt: "Fix it.\n\n## Protected paths" <> _paths} = RunStore.get_run_spec("run-1")
     end
 
     @tag manifest: {:yaml, "version: 7\nstatus: empty\ntoolchain:\n  network: [data.example.gov]\n"}

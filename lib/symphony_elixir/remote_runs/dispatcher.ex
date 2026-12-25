@@ -83,6 +83,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, AgentUrl, CommandStream}
   alias SymphonyElixir.Infrastructure.{RunnerBuild, RunnerTarball, VmLimits}
+  alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Placement, Places, QaProducts, ReachableHosts}
   alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SandboxRemoval, SavedWork}
   alias SymphonyElixir.RemoteRuns.TicketContext
@@ -1144,7 +1145,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     internet_access = Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end)
     agent = Keyword.get(opts, :agent, %{})
     reaches = %{hosts: ReachableHosts.named(egress, place.manifest), internet_access: internet_access}
-    prompt = prompt(kind, opts[:prompt], place.manifest, agent, adapters)
+
+    prompt =
+      kind
+      |> prompt(opts[:prompt], place.manifest, agent, adapters)
+      |> with_reachable_hosts(kind, reaches, agent)
+      |> with_protected_paths(kind, agent)
+      |> behind_base_note(place)
 
     ticket
     |> RunSpec.build(kind, RepoManifest.for_platform(place.manifest, place.host_kind),
@@ -1159,7 +1166,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
-      prompt: prompt |> with_reachable_hosts(kind, reaches, agent) |> behind_base_note(place),
+      prompt: prompt,
       plan: opts[:plan],
       agent: agent,
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
@@ -1234,6 +1241,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp with_reachable_hosts(nil, _kind, _reaches, _agent), do: nil
+
+  # A coding run is told which paths are protected before it edits one: a push that changes one is
+  # refused. A QA pass's prompt names them itself (`SymphonyElixir.QaAgent`).
+  defp with_protected_paths(prompt, kind, agent) when kind in @coding_kinds and is_binary(prompt),
+    do: String.trim_trailing(prompt) <> "\n\n" <> PathUnlock.protected_section(Map.get(agent, :harness) || RunnerMcp.runner_harness())
+
+  defp with_protected_paths(prompt, _kind, _agent), do: prompt
 
   # A ticket's branch behind the base that git could not merge it with is run as it is: its agent
   # merges the base in and resolves the conflicts.

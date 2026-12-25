@@ -18,6 +18,9 @@ What you have, at the end of this prompt:
   `git -C <clone> ls-tree -r --name-only <base>` lists them. `stale` may be behind, `unreadable`
   cannot be read.
 - `live`: what runs now: hosts, environments, the public address.
+- `protected_paths`: `paths`, the files and folders no run may change unless the person allows it, nor a
+  file a link in one of them points at: a push that changes one is refused. `unlocked`: the ones the
+  person already allowed this ticket to change, a file whose folder is still in `paths` included.
 - `main_runs`, on a ticket Symphony filed for a workflow that failed on `main`: what that workflow did
   there since, oldest first.
 - `slice`, when the repository has an architecture map: the part of it the plan's `parts` cut. Its
@@ -103,6 +106,11 @@ would do one of these:
   of the map or of the code. An inference with no stated basis is this gap;
 - leave the asked-for result unproved, or not delivered.
 
+A plan, or a sub-ticket's `ask`, that has a run change one of the `protected_paths`' `paths` is a major
+gap, unless it is in `unlocked`, or the plan names the path and says that the person must allow it first. When there is a way that
+changes no protected file, that way is the `suggested_fix` and `needs_director` is false. When there is
+none, `needs_director` is true. Never suggest a fix that changes one while there is another way.
+
 Anything else is `minor`: worth saying, never worth another round. Wording, style, a better
 approach, a risk that needs several unlikely things at once, and work the ask does not ask for are
 not gaps; leave them out. Do not stretch to find one: a sound plan has none, and a plan sent back
@@ -115,7 +123,7 @@ already settles it. Anything else the ask leans on that you could not read is a 
 plan would change with what it says.
 
 `needs_director` is true only for what nobody but the person can settle: a choice of theirs the ask
-leaves open, or something only they have (an account, a payment, a password, a page only they can open). Never for what the
+leaves open, or something only they have (an account, a payment, a password, a page only they can open, the permission to change a protected path). Never for what the
 code, the facts or ordinary judgement settle: a rule, a contract or a test the plan can decide and
 state by itself is false, even when more than one choice would do. The person may be stopped and asked
 about a gap marked true, and is never asked about one marked false.

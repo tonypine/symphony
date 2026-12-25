@@ -57,6 +57,19 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     assert second.waives == ["c2", "c3"]
   end
 
+  test "an option of the question may name the protected paths its pick unlocks, and one that is not protected refuses the answer" do
+    [rework, wait] = @question["options"]
+    parse = fn unlocks -> Answer.parse(json(%{"instructions" => "x", "ask_person" => Map.put(@question, "options", [Map.put(rework, "unlocks", unlocks), wait])})) end
+
+    assert {:ok, %{ask_person: %{options: [first, second]}}} = parse.([".github/workflows/ci.yml", ".claude/skills"])
+    assert first.unlocks == [".github/workflows/ci.yml", ".agents/skills"]
+    refute Map.has_key?(second, :unlocks)
+
+    assert {:error, why} = parse.(["WORKFLOW.md", "lib/app.ex", 7])
+    assert why =~ ~s(names paths that are not protected: "lib/app.ex", 7. It may only name the protected paths: WORKFLOW.md, )
+    assert why =~ "or one path inside .github"
+  end
+
   test "a question with an option Symphony cannot act on is dropped, and the rest of the answer kept" do
     [rework, wait] = @question["options"]
 

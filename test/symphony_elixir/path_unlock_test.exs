@@ -280,6 +280,23 @@ defmodule SymphonyElixir.PathUnlockTest do
     end
   end
 
+  test "facts/1 keeps apart the paths still protected and the ones the ticket's grants lift" do
+    none = PathUnlock.facts(issue("TP-761", "No decisions yet."))
+    assert none == %{paths: AgentSandboxConfig.workspace_protected_paths(), unlocked: []}
+
+    granted = PathUnlock.facts(issue("TP-760", [entry("c1", "Unlock WORKFLOW.md for TP-760"), entry("c2", "Unlock .github/workflows/ci.yml for TP-760")]))
+    assert granted.unlocked == ["WORKFLOW.md", ".github/workflows/ci.yml"]
+    # One file of .github is lifted, and the rest of the folder stays protected.
+    assert granted.paths == none.paths -- ["WORKFLOW.md"]
+  end
+
+  test "protected_section/1 names every protected path and the tool that asks for one, as the harness calls it" do
+    section = PathUnlock.protected_section("claude")
+    for path <- AgentSandboxConfig.workspace_protected_paths(), do: assert(section =~ "`#{path}`")
+    assert section =~ "ask before you edit: `mcp__symphony__linear_request_human_action` with an option whose `unlocks` names the path"
+    assert PathUnlock.protected_section("codex") =~ "you edit: `linear_request_human_action` with"
+  end
+
   test "prompt_section/1 names each unlocked path and the decision, with the decision's words as untrusted text" do
     assert PathUnlock.prompt_section([], nil) == nil
     assert PathUnlock.prompt_section([], "claude") == nil

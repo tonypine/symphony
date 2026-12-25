@@ -289,6 +289,16 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       for words <- ["`flagged`", "re-check only the segments the plan's `changed` fields and checks"], do: assert(trace =~ words)
     end
 
+    test "take a plan that changes a protected path as a gap, unless it says the person must allow it" do
+      trace = "priv/conductor/plan_trace_prompt.md" |> File.read!() |> String.split() |> Enum.join(" ")
+
+      for words <- [
+            "one of the `protected_paths`' `paths` is a major gap, unless it is in `unlocked`, or the plan names the path and says that the person must allow it first",
+            "that way is the `suggested_fix` and `needs_director` is false. When there is none, `needs_director` is true"
+          ],
+          do: assert(trace =~ words)
+    end
+
     test "walk the map's slice junction by junction, and close an unproved gap only by a proof here or a stated limit" do
       [trace, earlier] = for file <- ~w(plan_trace_prompt earlier_gaps_prompt), do: File.read!("priv/conductor/#{file}.md")
 

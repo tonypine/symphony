@@ -4421,8 +4421,12 @@ Rules:
   everything of its kind that is wrong. When a later answer still waives such an outcome, the waiver MUST
   be left out and the answer's update, instructions and steer MUST open by saying that the check is
   not waived, so none tells the person or a run of a waiver that did not happen.
-- **Unlocking a protected path for the ticket.** A decision request's option MAY carry `unlocks`, the
-  agent-protected paths picking it grants; `linear_request_human_action` MUST refuse a path outside
+- **Unlocking a protected path for the ticket.** The Conductor's facts and those of a plan's reviewer
+  MUST hold the agent-protected paths and the ones the ticket's grants lift (`protected_paths`), and a
+  coding run's prompt MUST list the protected paths and say to ask before it edits one, so none learns
+  of them from a refused push. A decision request's option MAY carry `unlocks`, the
+  agent-protected paths picking it grants; `linear_request_human_action` and the Conductor's
+  `ask_person` MUST refuse a path outside
   the protected list, naming the list, and MUST keep refusing file names in labels, the question
   and the Why, which names each file by its plain description. The request comment carries the
   paths in a hidden line per option, never in the option's text. A pick of that option in the Inbox MUST record the paths with the decision (its

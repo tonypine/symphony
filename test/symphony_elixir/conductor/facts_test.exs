@@ -852,6 +852,29 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert Facts.build(ctx.record, "after_coding", token_cap: nil, map: nil).reachable_hosts.hosts == []
     end
 
+    test "every document names the protected paths, and the ones the person allowed this ticket to change", ctx do
+      ticket = {:ticket, ctx.repo, ctx.issue_id}
+
+      request = %{
+        title: "Change the CI workflow",
+        question: "May this ticket change it?",
+        why: "The job seeds the data.",
+        if_unanswered: "It waits.",
+        recommendation_reason: "No other way.",
+        options: [%{label: "Allow it", effect: "The run changes it.", recommended: true, unlocks: [".github/workflows/ci.yml"]}, %{label: "Leave it", effect: "Nothing changes."}]
+      }
+
+      {:ok, question} = SymphonyElixir.Questions.ask(ticket, request)
+      junctions = [nil, "grooming", "message", "final_check", "after_coding", "during_run"]
+      read = fn -> for junction <- junctions, uniq: true, do: Facts.build(ctx.record, junction, token_cap: nil, records: []).protected_paths end
+
+      assert [%{paths: paths, unlocked: []}] = read.()
+      assert ".github" in paths and "WORKFLOW.md" in paths
+
+      {:ok, _answered} = SymphonyElixir.Questions.answer(ticket, question.id, "1")
+      assert [%{paths: ^paths, unlocked: [".github/workflows/ci.yml"]}] = read.()
+    end
+
     test "a ticket with no plan holds none of it", ctx do
       ungroomed = %{ctx.record | issue_id: ctx.issue_id <> "-plain"}
       :ok = RunStore.put_ticket_state(ungroomed)

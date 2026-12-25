@@ -1121,6 +1121,45 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
   end
 
+  test "work only a protected path can do is asked once: the pick unlocks it, and the next draft and its reviewer read that it did", ctx do
+    test = self()
+
+    allow = %{
+      "label" => "Allow this ticket to change the CI workflow",
+      "effect" => "The plan has the job seed the data.",
+      "recommended" => true,
+      "action" => "continue",
+      "unlocks" => [".github/workflows/ci.yml"]
+    }
+
+    ask = Map.update!(question("continue"), "options", fn [_first, cancel] -> [allow, cancel] end)
+
+    draft = fn reply ->
+      turn = fn %{junction: junction}, _issue, _run_id, prompt ->
+        [_instructions, facts] = String.split(prompt, ~r/The facts \(JSON[^\n]*\n/, parts: 2)
+        send(test, {junction, prompt, Jason.decode!(facts)["protected_paths"]})
+        if junction == "plan_trace", do: {:ok, [Jason.encode!(trace())], 1}, else: reply
+      end
+
+      Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere", surroundings: fn -> %{} end)
+    end
+
+    assert draft.({:ok, [answer(%{"plan" => nil, "ask_person" => ask})], 1}) == :held
+    assert_received {"grooming", prompt, %{"paths" => paths, "unlocked" => []}}
+    assert ".github" in paths
+    assert prompt =~ "names each path it needs in `unlocks`"
+
+    assert [%{id: id, why: why}] = Questions.open({:ticket, "default", ctx.issue_id})
+    assert why =~ "lets this ticket change a CI workflow or GitHub setting"
+    refute why =~ "ci.yml"
+    {:ok, _answered} = Questions.answer({:ticket, "default", ctx.issue_id}, id, "1")
+
+    assert draft.(planned()) == :again
+    assert_received {"grooming", _prompt, %{"paths" => ^paths, "unlocked" => [".github/workflows/ci.yml"]}}
+    assert draft.(planned()) == :again
+    assert_received {"plan_trace", _prompt, %{"paths" => ^paths, "unlocked" => [".github/workflows/ci.yml"]}}
+  end
+
   test "a question holds the ticket, writes no plan and counts no try", ctx do
     reply = {:ok, [answer(%{"plan" => written(), "ask_person" => question("continue")})], 4}
 

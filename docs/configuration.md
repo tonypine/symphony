@@ -3188,7 +3188,10 @@ exactly as before.
   the reason of each earlier try that wrote no plan, and, for a sub-ticket, the parent's current
   plan and tagged notes, the parts of its traced path this sub-ticket owns, and the tagged notes of
   its sibling tickets. They also hold the person's messages and, past the first draft, the last
-  draft, its trace and the major gaps still open. The turn itself also reads every repository Symphony manages
+  draft, its trace and the major gaps still open, and the protected paths (`protected_paths`): the ones no run
+  may change without the person's permission, and the ones the person already allowed this ticket to
+  change. A plan changes none while there is another way, and when there is none the turn asks the person to
+  [allow it](security.md#allowing-a-change-to-a-protected-path) before it plans. The turn itself also reads every repository Symphony manages
   (its clone and the base ref to read it at) and what runs now: the hosts, the environments and Symphony's address.
 - Its answer holds a `plan`: `shape` (`single` or `split`), `layers` (any of the names, or none:
   Symphony drops a name it does not know, so layers never refuse a plan), `summary`, `text`, `checks`,
@@ -3201,7 +3204,8 @@ exactly as before.
   with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
   code, its CI and its services, and none that reads the ticket's record or a pull request: it
   follows the path the result takes through the real parts, and lists its segments and its gaps
-  (`plan.traced`). It is never told that there were drafts before. When the trace before left major
+  (`plan.traced`). It is never told that there were drafts before. It reads the protected paths too: a plan that changes one
+  without saying that the person must allow it has a major gap. When the trace before left major
   gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
   question. A segment that is not there and that nobody makes is always a major gap; one a limit of the plan
