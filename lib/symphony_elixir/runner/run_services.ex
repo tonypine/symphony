@@ -261,6 +261,39 @@ defmodule SymphonyElixir.Runner.RunServices do
   defp error({:unreachable, detail}), do: %{"code" => "host_agent_unreachable", "detail" => "The host agent could not be asked: #{detail}"}
 
   @doc """
+  Starts the services `wanted` before the walk of run `run_id`, in place of an earlier run's: the ones
+  that started, and why each other one did not, by its name. The host starts them all at once; when
+  it could not, each is asked for alone, so one that does not start keeps none of the others from it.
+  `options` as `call/5`'s.
+  """
+  @spec start_before_walk(Path.t() | nil, String.t(), [running()], keyword()) ::
+          {[running()], %{String.t() => String.t()}}
+  def start_before_walk(_socket, _run_id, [], _options), do: {[], %{}}
+
+  def start_before_walk(socket, run_id, wanted, options) do
+    app_services = Keyword.get(options, :app_services, AppServices)
+    # Told before the host is asked, so a stop during the start removes what started.
+    Keyword.get(options, :on_asked, fn -> :ok end).()
+
+    case {app_services.start(socket, Enum.map(wanted, & &1.service), run_id), wanted} do
+      {:ok, _all} -> {wanted, %{}}
+      {{:error, why}, [%{service: only}]} -> {[], %{only.name => why}}
+      {{:error, _why_one_did_not}, _several} -> start_each(app_services, socket, run_id, wanted)
+    end
+  end
+
+  defp start_each(app_services, socket, run_id, wanted) do
+    asked = Enum.map(wanted, &{&1, app_services.add(socket, [&1.service], run_id)})
+
+    faults =
+      for {%{service: service}, {:error, refusal}} <- asked, into: %{} do
+        {service.name, join_lines(error(refusal)["detail"])}
+      end
+
+    {for({one, :ok} <- asked, do: one), faults}
+  end
+
+  @doc """
   Makes the services started for a run before its walk known (see the moduledoc): they become the
   run's list, in place of an earlier run's, with their variables, and each is reported as
   `service.started` by who asked for it (`"manifest"`: the repository's manifest names it for a QA

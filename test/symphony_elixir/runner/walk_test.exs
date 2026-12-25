@@ -2376,7 +2376,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     refute Map.has_key?(payload, "workspace")
   end
 
-  test "a QA pass builds its product with the started services' connection variables, and with none when the host could not start them", context do
+  test "a QA pass builds its product with the started services' connection variables, the ones the host could not start left out", context do
     Process.register(self(), :walk_test)
     postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
     # A migrate step that, like pnpm migrate, fails without DATABASE_URL.
@@ -2401,13 +2401,19 @@ defmodule SymphonyElixir.Runner.WalkTest do
     finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
     refute Enum.any?(finished["payload"]["qa"]["faults"], &(&1["kind"] in ["build", "services"]))
 
-    # The host could not start an attached service: the product, which declares none, gets no variable.
+    # The host could not start one attached service: the pass goes on with the others, and the ticket says why.
     File.rm!(urls)
     attached = [%{"name" => "postgres", "image" => "postgres:16", "env" => %{}, "port" => 5432}, %{"name" => "nosuch", "image" => "nosuch:latest", "env" => %{}}]
     spec = %{(context |> qa_spec([]) |> with_migrate.() |> Map.put("services", attached)) | "run_id" => "run-2"}
     capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
     assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-2"}
-    assert File.read!(urls) == "|\n"
+    assert_received {:services_added, nil, [%{name: "postgres"}], "run-2"}
+    assert_received {:services_added, nil, [%{name: "nosuch"}], "run-2"}
+    assert File.read!(urls) == "postgres://postgres@postgres:5432/postgres|\n"
+    notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+    assert [note] = Enum.filter(notes, &(&1 =~ "nosuch"))
+    assert note =~ "The service nosuch did not start for this run, which goes on without it: "
+    assert note =~ "no container runtime"
 
     # A product that declares a service the host could not start is refused before any prepare step runs.
     File.rm!(urls)
@@ -2858,7 +2864,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"qa" => %{"faults" => [fault]}}} =
              context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
 
-    assert %{"kind" => "services", "product" => "web", "detail" => "web (nosuch) need app.services the host did not start: " <> _why} = fault
+    assert %{"kind" => "services", "product" => "web", "detail" => "web needs the service nosuch, which the host did not start: " <> _why} = fault
   end
 
   test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do
@@ -2887,7 +2893,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     script = fn "qa_pass", _prompt, session, _turn_options ->
       %{call: call} = session.options[:runner_tools]
       assert %{"success" => true, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
-      assert output =~ "need app.services the host did not start: the host could not start the app services nosuch"
+      assert output =~ "web needs the service nosuch, which the host did not start: the host could not start the app services nosuch"
       send(test, :working)
       Process.sleep(:infinity)
     end
@@ -2903,7 +2909,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         assert Task.await(task, 10_000) == {:stopped, "qa_pass"}
       end)
 
-    assert log =~ "could not start its app services"
+    assert log =~ "could not start its service nosuch"
     assert_received {:services_started, nil, [%{name: "nosuch", image: "nosuch:latest"}], "run-2"}
     assert log =~ "could not remove its app services: gone"
     assert_received {:services_stopped, nil, "run-2"}
@@ -3343,7 +3349,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   end
 
   test "the walk runs in the runner by default with Claude Code and the real prepare", context do
-    assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer)
+    assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer, run_api: context.names.client)
   end
 
   # The agent's shell as Claude Code gives it: the real session and launch path, with a stand-in for the

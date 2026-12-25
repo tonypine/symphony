@@ -2572,7 +2572,9 @@ list of names the ticket's runs start with (at most 8; an empty list attaches no
 changes nothing), recorded as `services.attached`, the newest one counting
 (`SymphonyElixir.TicketServices`). Every later run of the ticket on a host carries them resolved in
 its spec (`services`, their images named in `app_service_images`), and the runner starts them
-before the walk, so the agent finds them running. The Conductor reads a ticket's services with a
+before the walk, so the agent finds them running. A service that does not start before the walk, attached
+or a QA pass's own, keeps no other from starting and ends nothing: a `note` on the ticket names it with
+why, and only an app that needs it is refused, naming it. The Conductor reads a ticket's services with a
 tool of its own scope, `services`, from the manifest a run of the ticket would go by, its branch's own where it has one
 (`RemoteRuns.Dispatcher.manifest_for/1`): for all or the one named, the same details and whether each is
 `attached`; `running` there means started in the ticket's newest run on a host that has not ended. A missing image is pulled first, within

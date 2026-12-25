@@ -62,8 +62,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
-  why, before anything starts: `app.services` the host could not start (`services_fault`, the
-  words `SymphonyElixir.Runner.AppServices.start/3` answered before the walk, or what `start_services`
+  why, before anything starts: one of its `app.services` the host could not start (`services_faults`, why
+  each did not, `SymphonyElixir.Runner.RunServices.start_before_walk/4`, or what `start_services`
   answers as the app starts, which names the service), or `app.secrets` on a desktop app
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
   each at its name, and every command of a product's app gets their connection variables
@@ -87,7 +87,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
+  alias SymphonyElixir.Runner.{AppEnvironment, AppServices, QaEvidence, SecretRedaction}
   alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, Element, KeyPress, NearestNames}
@@ -226,9 +226,9 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
-            # `fault`: why the host could not start a QA run's services before its walk;
+            # `faults`: why each of a QA run's services the host could not start before its walk did not;
             # `start`: what starts the ones an app needs.
-            services: %{fault: nil, start: nil},
+            services: %{faults: %{}, start: nil},
             head_tree: nil,
             # A coding run's: the tree its app started from, the arguments it started with, and what reads the
             # workspace's own manifest as it is now (nil: a QA pass's).
@@ -274,8 +274,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   default), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
   started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
-  `services_fault` (why the host could not start the run's
-  `app.services`, nil when it did or there were none), `start_services` (given the pass's manifest and the
+  `services_faults` (why each of the run's services the host could not start did not, by its name on the
+  network; none by default), `start_services` (given the pass's manifest and the
   name of the product whose app environment is about to start, it starts the services they need that do not
   run yet and answers `{:ok, service_env}`, which stands in for that option, or `{:error, why}`,
   `SymphonyElixir.Runner.RunServices.start_for_app/5`; without it none is started), `read_software` (a coding run's: answers the
@@ -313,7 +313,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
       services: %{
-        fault: Keyword.get(options, :services_fault),
+        faults: Keyword.get(options, :services_faults, %{}),
         start: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end
       },
       head_tree: head_tree,
@@ -2045,7 +2045,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
-         :ok <- refusal(product, products, state.services.fault),
+         :ok <- refusal(product, products, state.services.faults),
          {:ok, state} <- with_services(state, product),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       app_failures = Map.delete(state.app_failures, product.name)
@@ -2111,13 +2111,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # What the pass cannot give a product, asked of the product and of those its app needs.
-  defp refusal(product, products, services_fault) do
-    with_services = Enum.filter(products, &(&1.app && &1.app.services != []))
+  defp refusal(product, products, services_faults) do
+    unstarted =
+      for %{app: %{services: services}} = needing <- products,
+          name <- services,
+          why = services_faults[AppServices.network_name(name)],
+          do: "#{needing.name} needs the service #{name}, which the host did not start: #{why}"
 
     cond do
-      with_services != [] and services_fault != nil ->
-        names = Enum.map_join(with_services, ", ", &"#{&1.name} (#{Enum.join(&1.app.services, ", ")})")
-        {:refused, "services", "#{names} need app.services the host did not start: #{services_fault}"}
+      unstarted != [] ->
+        {:refused, "services", Enum.join(unstarted, "; ")}
 
       (AppEnvironment.desktop_app?(product) and product.app) && product.app.secrets != [] ->
         {:refused, "host", "#{product.name} declares app.secrets (#{Enum.join(product.app.secrets, ", ")}), and a desktop app gets none: symphony-desktop holds no secret"}

@@ -3085,12 +3085,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
     assert_received {:opened, "Web"}
 
-    state = new_state(context, products, %{"Web" => fixture(context)}, services_fault: "app.services need a Linux host")
-    fault = %{"environment_fault" => %{"detail" => "Database (postgres) need app.services the host did not start: app.services need a Linux host"}}
+    state = new_state(context, products, %{"Web" => fixture(context)}, services_faults: %{"postgres" => "no such image", "redis" => "no Linux host"})
+    fault = %{"environment_fault" => %{"detail" => "Database needs the service postgres, which the host did not start: no such image"}}
     {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     refute_received {:opened, "Web"}
     assert [%{kind: "services", product: "Web"}] = UiTools.faults(state)
+
+    # A service none of its products needs keeps no product from starting.
+    state = new_state(context, products, %{"Web" => fixture(context)}, services_faults: %{"redis" => "no Linux host"})
+    {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    assert_received {:opened, "Web"}
 
     keyed = desktop("Symphony.app", app: %App{secrets: ["API_KEY"]})
     state = new_state(context, [keyed], %{"Symphony.app" => fixture(context)}, secrets: fn "API_KEY" -> "k" end)

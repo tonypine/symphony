@@ -659,7 +659,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. The walker is
   # told of them, and closes them, every app they started stopped, before the walk reports its end
   # (`close_passes/1`).
-  defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, service_env: service_env, walker: walker} = context) do
+  defp start_ui_sessions(%{kind: "qa", services_faults: services_faults, service_env: service_env, walker: walker} = context) do
     context = Map.put(context, :heavy_asker, heavy_asker(context, hold_turn_clock(self(), context.run_id)))
 
     {:ok, ui_sessions} =
@@ -676,7 +676,7 @@ defmodule SymphonyElixir.Runner.Walk do
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
-            services_fault: services_fault,
+            services_faults: services_faults,
             service_env: service_env,
             start_services: context.start_app_services,
             heavy_asker: context.heavy_asker
@@ -785,34 +785,25 @@ defmodule SymphonyElixir.Runner.Walk do
   # manifest's when the spec names no pass), and the ones attached to the ticket's runs, are started before
   # the walk; a code run with none attached starts with none. Either way the run's list of
   # services is its own, never an earlier run's. The connection variables of the ones that started
-  # (none on a fault) go to a QA run's UI sessions, so every command of a product's app gets them.
+  # go to a QA run's UI sessions, so every command of a product's app gets them.
   defp start_services(context) do
     declared = if context.kind == "qa", do: AppServices.needed(context.manifest, QaSteps.subjects(QaSteps.passes(context.spec))), else: []
     attached = Enum.reject(RunServices.attached(context.spec), fn service -> Enum.any?(declared, &(&1.name == service.name)) end)
-    started = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
-    fault = start_app_services(context, Enum.map(started, & &1.service))
-    running = if(fault, do: [], else: started)
+    wanted = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
+    options = [on_asked: context.services_asked, app_services: context.app_services]
+    {running, faults} = RunServices.start_before_walk(context.agent_socket, context.run_id, wanted, options)
+    Enum.each(faults, &tell_unstarted_service(&1, context))
     RunServices.provisioned(running, context.run_services)
-    Map.merge(context, %{services_fault: fault, service_env: RunServices.variables(running)})
+    Map.merge(context, %{services_faults: faults, service_env: RunServices.variables(running)})
   end
 
   # Tells the walker a service was asked of the host, so the run's end removes what started.
   defp services_asked(walker), do: fn -> send(walker, {__MODULE__, :app_services_asked}) end
 
-  defp start_app_services(_context, []), do: nil
-
-  # The walker is told before the host is asked, so a stop during the start removes what started.
-  defp start_app_services(context, services) do
-    context.services_asked.()
-
-    case context.app_services.start(context.agent_socket, services, context.run_id) do
-      :ok ->
-        nil
-
-      {:error, detail} ->
-        Logger.warning("Runner walk of run #{context.run_id} could not start its app services: #{detail}")
-        detail
-    end
+  # The run goes on without it: what needs it says so when it is asked for, and the ticket says why now.
+  defp tell_unstarted_service({name, why}, context) do
+    Logger.warning("Runner walk of run #{context.run_id} could not start its service #{name}: #{why}")
+    RemoteSink.record_event(context, "note", %{text: "The service #{name} did not start for this run, which goes on without it: #{why}"}, [])
   end
 
   defp stop_app_services(%{app_services_asked: true} = context) do

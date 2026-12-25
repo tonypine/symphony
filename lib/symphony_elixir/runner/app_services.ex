@@ -146,9 +146,13 @@ defmodule SymphonyElixir.Runner.AppServices do
     |> Enum.map(&service(&1, Map.get(entries, &1, %{})))
   end
 
+  @doc "The name a service the manifest calls `name` has on the sandbox's network: an image's last path segment."
+  @spec network_name(String.t()) :: String.t()
+  def network_name(name), do: name |> String.split("/") |> List.last()
+
   defp service(name, entry) do
     image = Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest")
-    service = %{name: name |> String.split("/") |> List.last(), image: image, env: Map.get(@open_env, name, %{})}
+    service = %{name: network_name(name), image: image, env: Map.get(@open_env, name, %{})}
 
     case Map.get(@ports, name) || entry["port"] do
       port when is_integer(port) and port > 0 -> Map.put(service, :port, port)
