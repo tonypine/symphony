@@ -4898,7 +4898,12 @@ Slots:
   recently. A slot that is held is taken over: the runs working through it stop (the pull request
   stays open), and its holder gives it up and goes to the head of the queue, not paused. A ticket
   that holds a slot, or runs through its ancestor's slot at no cost, starts in it; a sub-ticket whose
-  ancestor's slot another sub-ticket works through swaps with it, which becomes the next to come.
+  ancestor's slot another sub-ticket works through swaps with it, which becomes the next to come. A
+  Start never puts two runs in one slot: when another ticket's run works side by side in the slot the
+  ticket would start in (below), it is refused, and the answer names that ticket and its run and says
+  that the ticket goes on by itself once the run ends. A started ticket never shares a number with a
+  ticket it does not run through: a named slot whose number a sub-ticket on an extra slot holds,
+  while another slot is free, gives the lowest number no holder uses.
 - A person's Stop frees the ticket's slot in the same call. A stopped sub-ticket goes back to the
   head of its epic, and the epic to the head of the queue. A Start or a Stop that changes a slot or
   the order sends the queue notice (`order`, `slots`) on the stream at once.

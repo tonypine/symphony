@@ -614,6 +614,41 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       assert %{reason: "work slots full"} = dispatched.slot_waiting["late"]
     end
 
+    test "a wait lifted while the borrower still works: no run is stopped, and the two take turns in the slot", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      lender = recorded(issue("h", "MT-H", "In Progress"))
+      borrower = recorded(issue("b", "MT-B", "In Progress"))
+      tickets = [lender, borrower]
+      tracked(tickets)
+      :ok = RunStore.add_dependency("h", "b", :done)
+      :ok = RunStore.put_slot_holder("h", @since, 1)
+      :ok = RunStore.put_slot_holder("b", DateTime.add(@since, 60), 1, "h")
+      state = restarted() |> live_run(borrower) |> Orchestrator.release_slots_for_test(tickets, true)
+      %{pid: worker} = state.running["b"]
+
+      # The wait is lifted: the borrower's run goes on, and the lender's next run waits for its end.
+      :ok = RunStore.remove_dependency("h", "b")
+      state = Orchestrator.release_slots_for_test(state, tickets, true)
+      waiting = Orchestrator.dispatch_chosen_issues_for_test(tickets, state)
+      assert Map.keys(waiting.running) == ["b"]
+      assert Process.alive?(worker)
+      assert Enum.sort(Map.keys(waiting.slot_holders)) == ["b", "h"]
+      assert %{reason: "work slots full"} = waiting.slot_waiting["h"]
+
+      # The borrower's run ended: it gives the slot back, and the lender works in it.
+      ended = Orchestrator.release_slots_for_test(%{waiting | running: %{}, claimed: MapSet.new()}, tickets, true)
+      assert Map.keys(ended.slot_holders) == ["h"]
+      next = Orchestrator.dispatch_chosen_issues_for_test(tickets, ended)
+      assert Map.keys(next.running) == ["h"]
+      assert %{reason: "work slots full"} = next.slot_waiting["b"]
+
+      # The lender is done: the borrower goes on.
+      stop_orchestrator_agent_tasks()
+      :ok = RunStore.update_ticket_state("h", %{phase: "Done"})
+      done = Orchestrator.release_slots_for_test(%{next | running: %{}, claimed: MapSet.new()}, [borrower], true)
+      assert Map.keys(Orchestrator.dispatch_chosen_issues_for_test([borrower], done).running) == ["b"]
+    end
+
     test "the orchestrator's start reads the loan back before its first cycle", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 1)
       %{tickets: tickets} = lender_and_borrower()

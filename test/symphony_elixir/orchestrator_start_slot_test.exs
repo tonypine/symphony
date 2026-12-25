@@ -340,6 +340,95 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
     end
   end
 
+  describe "a Start and a slot another ticket works in" do
+    test "a ticket in a slot another ticket's run works in is refused with that ticket and its run, and so is a sub-ticket through it", ctx do
+      write_slots_workflow!(ctx, 1)
+      held = recorded(epic("h", "MT-H", [{"a", "MT-A", "Todo"}]))
+      a = recorded(sub("a", "MT-A", "Todo", "MT-H"))
+      working = recorded(issue("w", "MT-W", "In Progress"))
+      tracked([held, a, working])
+      state = orchestrator_state(1) |> holding(held, 1, @early) |> holding(working, 1, @late) |> live_run(working)
+
+      for {ticket, slot} <- [{held, nil}, {held, 1}, {a, nil}, {a, 1}] do
+        assert {:reply, {:error, {:start_refused, reason}}, ^state} = start(state, ticket, slot)
+        assert reason =~ "#{ticket.identifier} waits for MT-W: its implementation run (run-w) works in slot 1"
+        assert reason =~ "goes on by itself, in its turn, once that run ends."
+      end
+
+      # The dispatch pass holds the sub-ticket the same way.
+      passed = Orchestrator.dispatch_chosen_issues_for_test([a], state)
+      assert Map.keys(passed.running) == ["w"]
+      assert %{reason: "work slots full"} = passed.slot_waiting["a"]
+      refute_receive {:queue_notice, %{by: "start"}}
+
+      # That run ended: the Start goes through, and the other ticket's next run waits.
+      {:reply, {:ok, %{slot: 1}}, next} = start(%{state | running: %{}, claimed: MapSet.new()}, held)
+      assert Map.keys(next.running) == ["h"]
+      refute Orchestrator.should_dispatch_issue_for_test(working, next)
+    end
+
+    test "a slot taken over from two tickets working in it side by side is taken from both", ctx do
+      write_slots_workflow!(ctx, 1)
+      held = recorded(issue("h", "MT-H", "In Progress"))
+      working = recorded(issue("w", "MT-W", "In Progress"))
+      started = recorded(issue("s", "MT-S", "In Progress"))
+      tracked([held, working, started])
+
+      state =
+        orchestrator_state(1)
+        |> holding(held, 1, @early)
+        |> holding(working, 1, @late)
+        |> live_run(held)
+        |> live_run(working)
+
+      {:reply, {:ok, %{slot: 1}}, next} = start(state, started)
+      assert Map.keys(next.running) == ["s"]
+      assert Map.keys(next.slot_holders) == ["s"]
+    end
+
+    test "a named slot a sub-ticket holds as an extra one gives a free number, never the same one twice", ctx do
+      write_slots_workflow!(ctx, 3)
+      {epic, first, extra} = epic_on_two_slots()
+      started = recorded(issue("s", "MT-S", "In Progress"))
+      tracked([epic, first, extra, started])
+
+      {:reply, {:ok, reply}, next} = start(two_slots_held(3, epic, first, extra), started, 2)
+
+      assert %{slot: 3} = reply
+      refute Map.has_key?(reply, :displaced_issue_identifier)
+      assert Enum.sort(Map.keys(next.running)) == ["a", "b", "s"]
+      assert %{"b" => %{slot: 2}, "s" => %{slot: 3}} = RunStore.slot_holders()
+    end
+
+    test "with no slot free, a sub-ticket that swaps takes the number of the one it stops", ctx do
+      write_slots_workflow!(ctx, 2)
+      {epic, first, extra} = epic_on_two_slots()
+      started = recorded(sub("c", "MT-C", "Todo", "MT-E"))
+      tracked([epic, first, extra, started])
+
+      {:reply, {:ok, reply}, next} = start(two_slots_held(2, epic, first, extra), started)
+
+      assert %{slot: 2, displaced_issue_identifier: "MT-B"} = reply
+      assert Enum.sort(Map.keys(next.running)) == ["a", "c"]
+      assert %{"a" => %{slot: 1}, "c" => %{slot: 2}} = RunStore.slot_holders()
+    end
+
+    test "with no slot free, a named slot a sub-ticket holds as an extra one never gives its number twice", ctx do
+      write_slots_workflow!(ctx, 3)
+      {epic, first, extra} = epic_on_two_slots()
+      other = recorded(issue("o", "MT-O", "In Progress"))
+      started = recorded(issue("s", "MT-S", "In Progress"))
+      tracked([epic, first, extra, other, started])
+      state = two_slots_held(3, epic, first, extra) |> holding(other, 3, @late) |> live_run(other)
+
+      {:reply, {:ok, reply}, next} = start(state, started, 2)
+
+      assert %{slot: 3, displaced_issue_identifier: "MT-O"} = reply
+      assert Enum.sort(Map.keys(next.running)) == ["a", "b", "s"]
+      assert %{"b" => %{slot: 2}, "s" => %{slot: 3}} = RunStore.slot_holders()
+    end
+  end
+
   describe "a refused Start" do
     test "keeps StartNow's reasons and changes no slot, no place in the queue and sends no notice", ctx do
       write_slots_workflow!(ctx, 1)
@@ -495,6 +584,21 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
   end
 
   defp sub(id, identifier, state, parent), do: issue(id, identifier, state, parent: %{identifier: parent, title: nil, done: 0, total: 1, children: []})
+
+  # An epic with a sub-ticket in its own slot and one on an extra slot, both with a run.
+  defp epic_on_two_slots do
+    epic = recorded(epic("e", "MT-E", [{"a", "MT-A", "In Progress"}, {"b", "MT-B", "In Progress"}]))
+    {epic, recorded(sub("a", "MT-A", "In Progress", "MT-E")), recorded(sub("b", "MT-B", "In Progress", "MT-E"))}
+  end
+
+  defp two_slots_held(max_total, epic, first, extra) do
+    orchestrator_state(max_total)
+    |> holding(epic, 1, @early)
+    |> holding(first, 1, @early)
+    |> holding(extra, 2, @late)
+    |> live_run(first)
+    |> live_run(extra)
+  end
 
   # The ticket holds slot `number` since `since`, in the state and on its record.
   defp holding(state, %Issue{} = issue, number, since) do

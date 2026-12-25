@@ -2513,7 +2513,10 @@ else the one taken most recently. Slots have numbers that survive a restart. A s
 taken over: the runs working through it stop (the pull request stays open), and the ticket that held
 it goes to the head of the queue, number 1, not paused, so it takes the next free slot. A ticket
 that holds a slot already, or a sub-ticket whose epic's slot is idle, starts in it; a sub-ticket
-started while a sibling works through its epic's slot swaps with it, and the sibling comes next. The
+started while a sibling works through its epic's slot swaps with it, and the sibling comes next. When
+another ticket's run already works in the ticket's slot, the start is refused (409) with that ticket
+and its run, and the ticket goes on by itself, in its turn, once that run ends. Naming a slot that a
+sub-ticket holds as an extra one, while another slot is free, gives a free number instead. The
 answer adds the slot's number (`slot`) and, when it took one over, the ticket that held it
 (`displaced_issue_identifier`); the open streams get a queue notice at once.
 It does not override what a person or Symphony chose to stop: it is refused while Symphony is

@@ -9801,7 +9801,10 @@ defmodule SymphonyElixir.Orchestrator do
   conflict, a red head) is sent to CI Fix by the watcher first and gets that run, and a review or QA
   run never starts on a PR that conflicts with its base (`SymphonyElixir.StartNow.follow/2`). A named
   slot outside the slot count, or no slot to take (every one used by a pull request's run), is
-  refused too, and a refused start changes no slot and no place in the queue. The Linear calls run
+  refused too, and so is a ticket in a slot another ticket's run works in (the refusal names that
+  ticket and its run, and the ticket goes on by itself after it); a named slot whose number a
+  sub-ticket on an extra slot holds gives a free number instead. A refused start changes no slot and
+  no place in the queue. The Linear calls run
   in the caller, not in the orchestrator. The holds a person's start overrides
   (`SymphonyElixir.Pauses.overridden_by_start?/1`) are cleared before the run starts.
   """
@@ -10373,13 +10376,21 @@ defmodule SymphonyElixir.Orchestrator do
   # `place_start/4` carries out. A ticket that holds a slot, or runs through its ancestor's slot no
   # other sub-ticket uses, starts in it (a named slot is ignored). A sub-ticket whose ancestor's slot
   # another sub-ticket works through swaps with it unless it names another slot. Any other takes the
-  # named slot (taken over when held), else a free one, else the one taken most recently.
+  # named slot (taken over when held), else a free one, else the one taken most recently. A ticket whose
+  # slot another ticket's run works in side by side (`find_side_by_side_run/2`) is refused, as the pass
+  # would hold it: the answer names that ticket and its run.
   defp start_slot(%State{} = state, %Issue{id: issue_id} = issue, named) do
     state = refresh_slot_parents(state, [issue])
     occupied = occupied_slot_ids(state)
-    parents = state.slot_parents
-    via = Slots.through(issue_id, occupied, parents)
+    via = Slots.through(issue_id, occupied, state.slot_parents)
 
+    case shared_slot_refusal(state, issue, named, via) do
+      nil -> choose_start_slot(state, issue_id, named, via, occupied)
+      refusal -> {:error, refusal}
+    end
+  end
+
+  defp choose_start_slot(%State{slot_parents: parents} = state, issue_id, named, via, occupied) do
     cond do
       holds_slot?(state, issue_id) ->
         {:ok, start_plan(slot_number(state, issue_id), [], false), state}
@@ -10395,8 +10406,23 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
+  # Why a Start waits for another ticket's run in the slot it would start in; nil when none works
+  # there, or when it names another slot and holds none.
+  defp shared_slot_refusal(%State{} = state, %Issue{id: issue_id, identifier: identifier}, named, via) do
+    working_id = find_side_by_side_run(state, issue_id)
+
+    if working_id && (holds_slot?(state, issue_id) or named in [nil, slot_number(state, via)]) do
+      entry = Map.fetch!(state.running, working_id)
+      run = "#{entry.run_profile.kind} run (#{Map.get(entry, :run_id)})"
+
+      "#{identifier} waits for #{slot_identifier(state, working_id)}: its #{run} works in slot #{slot_number(state, working_id)}, " <>
+        "which #{identifier} shares. #{identifier} goes on by itself, in its turn, once that run ends."
+    end
+  end
+
   # A sub-ticket whose ancestor holds a slot (`via`): it runs through it at no cost, swaps with the
-  # sub-ticket working through it unless it names another slot, or else takes a slot of its own.
+  # sub-ticket working through it unless it names another slot, or else takes a slot of its own. A swap
+  # gives it the number of the sub-ticket it stops, as another one may work in the ancestor's own.
   defp start_through(%State{} = state, issue_id, named, via, occupied, parents) do
     via_number = slot_number(state, Slots.owner(via, occupied, parents))
     victim = (is_nil(named) or named == via_number) && swap_victim(state, issue_id, via, occupied, parents)
@@ -10406,7 +10432,7 @@ defmodule SymphonyElixir.Orchestrator do
         {:ok, start_plan(via_number, [], true), state}
 
       victim ->
-        {:ok, start_plan(via_number, displaced(state, victim, occupied, parents), true, true), state}
+        {:ok, start_plan(slot_number(state, victim), displaced(state, victim, occupied, parents), true, true), state}
 
       true ->
         take_any_slot(state, issue_id, named, occupied, parents)
@@ -10422,12 +10448,21 @@ defmodule SymphonyElixir.Orchestrator do
         {:error, "Every slot is taken by a run that can't be stopped for it; try again once one ends."}
 
       nil ->
-        {:ok, start_plan(named, [], true), state}
+        {:ok, start_plan(unshared_number(state, named, []), [], true), state}
 
       victim ->
-        number = named || slot_number(state, victim)
-        {:ok, start_plan(number, displaced(state, victim, occupied, parents), true), state}
+        displaced = displaced(state, victim, occupied, parents)
+        number = unshared_number(state, named, displaced) || slot_number(state, victim)
+        {:ok, start_plan(number, displaced, true), state}
     end
+  end
+
+  # The slot number a Start names, when no ticket but the ones it displaces holds it; nil otherwise (a
+  # sub-ticket on an extra slot has it), so two tickets never share a number they were not lent: the
+  # Start then takes the lowest number no holder uses, or the one of the slot it takes over.
+  defp unshared_number(%State{} = state, named, displaced) do
+    kept = Map.drop(state.slot_holders, Enum.map(displaced, & &1.issue_id))
+    if Enum.any?(kept, fn {_id, holder} -> Map.get(holder, :slot) == named end), do: nil, else: named
   end
 
   # The holder a Start takes the slot of: the named slot's holder, none while a slot is free, else
@@ -10466,12 +10501,14 @@ defmodule SymphonyElixir.Orchestrator do
     |> Slots.takeover()
   end
 
-  # What taking over `victim`'s slot stops: it and every ticket working through it, the victim last
+  # What taking over `victim`'s slot stops: it, every ticket working through it and every one working in
+  # it side by side (`Slots.list_side_by_side_holders/3`), the victim last
   # (it goes to the head of the queue after them), each with its identifier and the ancestors it
   # runs through, which go to the head of their scope with it.
   defp displaced(%State{} = state, victim, occupied, parents) do
-    victim
-    |> Slots.working_through(occupied, parents)
+    side_by_side = Slots.list_side_by_side_holders(victim, state.slot_holders, parents)
+
+    (Slots.working_through(victim, occupied, parents) ++ side_by_side)
     |> Enum.sort_by(&(&1 == victim))
     |> Enum.map(&%{issue_id: &1, identifier: slot_identifier(state, &1)})
   end
@@ -12752,9 +12789,20 @@ defmodule SymphonyElixir.Orchestrator do
     (slot_cost(state, issue_id) == 0 or available_slots(state) > 0) and not slot_worked_side_by_side?(state, issue_id)
   end
 
-  defp slot_worked_side_by_side?(%State{} = state, issue_id) do
-    slot_count_exceeded?(state) and
-      issue_id |> Slots.list_side_by_side_holders(state.slot_holders, state.slot_parents || %{}) |> Enum.any?(&Map.has_key?(state.running, &1))
+  defp slot_worked_side_by_side?(%State{} = state, issue_id), do: not is_nil(find_side_by_side_run(state, issue_id))
+
+  # The ticket whose run works, side by side, in the slot `issue_id` would work in (the one it holds,
+  # else the one of the ticket it runs through), with more slots in use than the count; nil when none does.
+  defp find_side_by_side_run(%State{} = state, issue_id) do
+    parents = state.slot_parents || %{}
+    occupied = occupied_slot_ids(state)
+    holder_id = if issue_id in occupied, do: issue_id, else: Slots.through(issue_id, occupied, parents)
+
+    if holder_id && slot_count_exceeded?(state) do
+      holder_id
+      |> Slots.list_side_by_side_holders(state.slot_holders, parents)
+      |> Enum.find(&Map.has_key?(state.running, &1))
+    end
   end
 
   defp put_running_entry(%State{} = state, issue_id, running_entry)
