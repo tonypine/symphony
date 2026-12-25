@@ -226,9 +226,9 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
-            # Why the host could not start the services of a QA run before its walk, and what starts the ones an app needs.
-            services_fault: nil,
-            start_services: nil,
+            # `fault`: why the host could not start a QA run's services before its walk;
+            # `start`: what starts the ones an app needs.
+            services: %{fault: nil, start: nil},
             head_tree: nil,
             # A coding run's: the tree its app started from, the arguments it started with, and what reads the
             # workspace's own manifest as it is now (nil: a QA pass's).
@@ -312,8 +312,10 @@ defmodule SymphonyElixir.Runner.UiTools do
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
-      services_fault: Keyword.get(options, :services_fault),
-      start_services: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end,
+      services: %{
+        fault: Keyword.get(options, :services_fault),
+        start: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end
+      },
       head_tree: head_tree,
       rebuild: rebuild(options),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
@@ -2043,7 +2045,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
-         :ok <- refusal(product, products, state.services_fault),
+         :ok <- refusal(product, products, state.services.fault),
          {:ok, state} <- with_services(state, product),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       app_failures = Map.delete(state.app_failures, product.name)
@@ -2076,7 +2078,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The services the product's app and those it connects to need, as the pass's manifest says them now, run
   # before any of them starts, and every command of theirs has the variables of all the run has.
   defp with_services(state, product) do
-    case state.start_services.(state.manifest, product.name) do
+    case state.services.start.(state.manifest, product.name) do
       {:ok, service_env} -> {:ok, %{state | app_options: Keyword.put(state.app_options, :service_env, service_env)}}
       {:error, why} -> {:refused, "services", why}
     end

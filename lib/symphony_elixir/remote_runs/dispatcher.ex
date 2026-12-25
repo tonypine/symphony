@@ -390,7 +390,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   the base branch what the run is held to (see the moduledoc). A ticket with no branch there, or no
   `identifier`, has the base's. Nil when the repository has no clone, or no manifest Symphony takes.
   """
-  @spec manifest_for(%{repo_key: String.t(), issue_id: String.t(), identifier: String.t() | nil}) :: RepoManifest.t() | nil
+  @spec manifest_for(%{
+          repo_key: String.t(),
+          issue_id: String.t(),
+          identifier: String.t() | nil
+        }) :: RepoManifest.t() | nil
   def manifest_for(ticket) do
     case base(ticket, []) do
       {:ok, base} -> run_tree(base, work_tree(base, ticket, :implementation, [])).manifest

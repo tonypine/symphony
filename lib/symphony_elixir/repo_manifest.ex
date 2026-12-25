@@ -195,7 +195,10 @@ defmodule SymphonyElixir.RepoManifest do
   """
   @spec test_services(map, map) :: [String.t()]
   def test_services(document, runner) do
-    for entry <- get_in(document, ["toolchain", "tests"]) || [], runner_name(entry) == runner_name(runner), name <- entry["services"] || [], uniq: true, do: name
+    (get_in(document, ["toolchain", "tests"]) || [])
+    |> Enum.filter(&(runner_name(&1) == runner_name(runner)))
+    |> Enum.flat_map(&(&1["services"] || []))
+    |> Enum.uniq()
   end
 
   defp runner_name(runner), do: runner["name"] || runner["tool"]
