@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
   alias SymphonyElixir.RemoteRuns.QaProducts
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Command, DirectCalls, LaunchSettings, Part, Product, Reach, Scenario, Toolchain}
-  alias SymphonyElixir.Runner.{AppServices, QaSteps, UiTools}
+  alias SymphonyElixir.Runner.{AppServices, QaSteps, QaTarget, UiTools}
   alias SymphonyElixir.StepList
 
   @symphony_manifest Path.expand("../../../.symphony/manifest.yml", __DIR__)
@@ -107,13 +107,16 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert [%Product.Catalog{kind: :gallery, product: "gallery"}] = app.catalogs
       assert LaunchSettings.values(app, "appearance") == ["dark", "light"]
       assert app.ui.window_sizes == %{"minimum" => {1440, 900}, "desktop" => {2460, 1360}}
+      # A pass whose checks name no size opens Symphony's app, and draws its gallery, at its minimum alone.
+      minimum = %{name: "minimum", width: 1440, height: 900}
+      assert %{qa_target: %{window: ^minimum}, gallery_windows: [^minimum]} = QaTarget.read(%{}, app)
       # The gallery is an app of its own, which can be open beside Symphony.app, and draws with no app started.
       gallery = Enum.find(manifest.products, &(&1.name == "gallery"))
       assert %Product{kind: :catalog, ui: %Product.Ui{target: %{build: "gallery app", bundle_id: "com.tonypine.symphony.gallery"}}} = gallery
       assert UiTools.catalog_needs_no_app?(manifest, "mac-app")
 
       assert QaProducts.prompt_section(manifest) =~
-               "**mac-app**, driven by `macos-appium`:\n  - `window`, the size it opens at, always named: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or"
+               "**mac-app**, driven by `macos-appium`:\n  - `window`, the size it opens at, always named: mac-app declares `minimum` (1440x900 px), `desktop` (2460x1360 px); or"
 
       assert QaProducts.prompt_section(manifest) =~ "  - Launch settings, the only ones `settings` takes:\n    - `api_fixtures`: "
       assert QaProducts.prompt_section(manifest) =~ "  - `environment` of a verdict's step walked on it: `fixture` when"

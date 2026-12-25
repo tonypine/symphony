@@ -1721,10 +1721,17 @@
             "$ref": "#/$defs/launch_setting"
           }
         },
+        "window_sizes_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Written by Symphony alone, when it reads the file: the names of window_sizes in the order the file lists them. Never written in a file."
+        },
         "window_sizes": {
           "type": "object",
           "minProperties": 1,
-          "description": "macos and web: the sizes the app's window is made for, by name, in the px the app is laid out in (a browser's CSS px), whatever the screen's density. `minimum` is the size it opens at and the least it takes. Whoever opens the app in a QA pass names one, or gives a size (ui_start_app's window): no tool has a size of its own.",
+          "description": "macos and web: the sizes the app's window is made for, by name, in the px the app is laid out in (a browser's CSS px), whatever the screen's density. Whoever opens the app in a QA pass names one, or gives a size (ui_start_app's window): no tool has a size of its own. Where no check names one, Symphony opens the app at its `minimum`, the least it takes, when it declares one, else at the first size listed, and draws its gallery at that `minimum`, else at every size listed.",
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_]*$"
           },

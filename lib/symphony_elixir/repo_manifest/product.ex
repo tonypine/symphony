@@ -84,7 +84,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
     How the QA tools drive a product (its part's `ui` for its platform): its UI adapter (nil: the platform's
     default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
     start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`)
-    and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name;
+    and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name, and
+    `window_sizes_order`, their names as the manifest lists them;
     `SymphonyElixir.RepoManifest.WindowSizes`) and its named `places` (`SymphonyElixir.RepoManifest.Places`), with the files of the code that opens them (`places_opened_by`).
     """
 
@@ -95,6 +96,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
               target: %{},
               launch_settings: %{},
               window_sizes: %{},
+              window_sizes_order: [],
               places: %{},
               places_opened_by: []
 
@@ -148,6 +150,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
             target: target(),
             launch_settings: %{optional(String.t()) => launch_setting()},
             window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}},
+            window_sizes_order: [String.t()],
             places: %{optional(String.t()) => Places.place()},
             places_opened_by: [String.t()]
           }
@@ -313,6 +316,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
       target: with_test_id_attribute(target, platform),
       launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end),
       window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end),
+      window_sizes_order: ui["window_sizes_order"] || [],
       places: Map.new(ui["places"] || %{}, fn {name, place} -> {name, Places.from_document(name, place)} end),
       places_opened_by: ui["places_opened_by"] || []
     }

@@ -42,7 +42,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   workspace; a second pass of `ui_*` sessions (`open_base`) asks the base's catalog there, as its own manifest
   says, so its dependencies are installed and its own build is made as the change's are. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
-  target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
+  target's width and appearance, or, where no check names a size, at the width of each of the app's own
+  (`gallery_windows`), each side's in one run of its gallery a size (`UiSessions.draw_entries/2`),
   without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason. Each side's
   gallery is drawn with its own manifest's `draw_args`, so a change of them is compared like any other; a base whose
   manifest declares no gallery for the product, or names no `{list}` in them, is never run, and all the change's pictures are then new, the answer saying why
@@ -54,7 +55,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
-  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `places_reached` (the places to check, by name: a function of the files the change changed and the base's
+  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `gallery_windows` (the windows whose widths its catalog is drawn at, each
+  with the name the app declares it by; the target's by default), `appearance`, `places_reached` (the places to check, by name: a function of the files the change changed and the base's
   manifest, nil when it has none Symphony reads), `catalog_draw_args` (its catalog's `draw_args`), `catalog_apps` (the catalogs an app of their own serves beside it, by name,
   each with its `launch_settings` and `left_to_app`), `catalog_needs_no_app?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
@@ -98,6 +100,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         product: Keyword.get(options, :product),
         launch_settings: Keyword.get(options, :launch_settings, @launch_arguments),
         target: Keyword.fetch!(options, :target),
+        gallery_windows: Keyword.get_lazy(options, :gallery_windows, fn -> target_windows(options[:target]) end),
         appearance: Keyword.fetch!(options, :appearance),
         left_to_app: Keyword.get(options, :left_to_app, []),
         catalog_draw_args: Keyword.get(options, :catalog_draw_args, []),
@@ -116,6 +119,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       }
     end)
   end
+
+  defp target_windows(nil), do: []
+  defp target_windows({width, height}), do: [%{width: width, height: height}]
 
   @doc "Answers the Mac driver's tool `name` with `arguments` (see the moduledoc)."
   @spec call_tool(t(), String.t(), map()) :: {:ok, map()} | {:error, {:qa_tool, String.t(), String.t()}}
@@ -147,22 +153,23 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   @spec gallery_changes(t()) :: {:ok, map()} | {:error, {:qa_tool, String.t(), String.t()}}
   def gallery_changes(driver) do
     state = Agent.get(driver, & &1)
-    width = with {width, _height} <- state.target, do: width
+    # An entry is drawn at a width: two sizes of one width are one picture.
+    windows = Enum.uniq_by(state.gallery_windows, & &1.width)
 
     with :ok <- draws_a_list(state),
-         :ok <- drawable(width),
+         :ok <- drawable(windows),
          {:ok, base} <- merge_base(state),
          {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_drawing(state, base),
-         {:ok, head} <- head_pictures(driver, state, width),
+         {:ok, head} <- head_pictures(driver, state, windows),
          :ok <- all_read("change", Map.new(head, fn {name, path} -> {name, File.read(path)} end)),
-         {:ok, base_drawn} <- base_pictures(state, base, base_form, width),
+         {:ok, base_drawn} <- base_pictures(state, base, base_form, windows),
          :ok <- all_read("base", base_drawn),
          compared = compare(head, base_drawn),
          {:ok, files} <- save(state, head, compared.changed ++ compared.new) do
       changes = %{
         "base" => base,
         "appearances" => state.catalog_appearances,
-        "width" => width,
+        "sizes" => Enum.map(windows, &%{"name" => &1[:name], "width" => &1.width}),
         "changed" => compared.changed,
         "new" => compared.new,
         "removed" => compared.removed,
@@ -439,12 +446,12 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp head_pictures(driver, state, width) do
+  defp head_pictures(driver, state, windows) do
     Agent.update(driver, &%{&1 | running: nil})
 
     with_fresh_app(state, fn ->
       with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)) do
-        draw_all(state.ui_sessions, product_arguments(state), entries, {width, state.catalog_appearances})
+        draw_all(state.ui_sessions, product_arguments(state), entries, {windows, state.catalog_appearances})
       end
     end)
   end
@@ -522,17 +529,33 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp shown_manifest(_state, {output, _status}), do: {:error, String.trim(output)}
 
-  # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
-  defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
-  defp drawable(_width), do: :ok
+  # No width is ever picked for the pictures: a check names it, or the app declares it.
+  defp drawable([]) do
+    gallery_failed(
+      "no check of the plan names a window size and the app declares none, so there is no width to draw its entries at: " <>
+        "declare the sizes its window is made for in #{@manifest_path} (its part's `ui.<platform>.window_sizes`, each a name with its `width` and `height` in px)"
+    )
+  end
 
-  # Every entry and state drawn in each appearance, all in one run of the gallery, by a file name that
-  # pairs the change's picture with its base's: `<component>-<state>-<n>.png`, `n` counting the
-  # pictures of one entry, with the appearance before `n` when there are several. An entry that was not
-  # drawn fails the comparison, named with its reason.
+  defp drawable(_windows), do: :ok
+
+  # Every entry and state drawn in each appearance, all in one run of the gallery for each size, by a file
+  # name that pairs the change's picture with its base's: `<component>-<state>-<n>.png`, `n` counting the
+  # pictures of one entry, with the size's name and then the appearance before `n`, each when there are
+  # several. An entry that was not drawn fails the comparison, named with its reason.
   defp draw_all(_sessions, _product, [], _drawn_at), do: {:ok, %{}}
+  defp draw_all(sessions, product, entries, {[window], appearances}), do: draw_at_width(sessions, product, entries, {window.width, nil, appearances})
 
-  defp draw_all(sessions, product, entries, {width, appearances}) do
+  defp draw_all(sessions, product, entries, {windows, appearances}) do
+    Enum.reduce_while(windows, {:ok, %{}}, fn %{name: name, width: width}, {:ok, drawn} ->
+      case draw_at_width(sessions, product, entries, {width, name, appearances}) do
+        {:ok, pictures} -> {:cont, {:ok, Map.merge(drawn, pictures)}}
+        {:error, {:qa_tool, code, detail}} -> {:halt, {:error, {:qa_tool, code, "#{detail} (drawn at `#{name}`, #{width} px wide)"}}}
+      end
+    end)
+  end
+
+  defp draw_at_width(sessions, product, entries, {width, size_name, appearances}) do
     directory = UiSessions.evidence_directory(sessions)
 
     asked =
@@ -545,7 +568,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          :ok <- all_drawn(answered) do
       named =
         for {entry, %{"pictures" => pictures}} <- answered do
-          named_pictures(directory, picture_label(entry, appearances), pictures)
+          named_pictures(directory, picture_label(entry, size_name, appearances), pictures)
         end
 
       {:ok, Enum.reduce(named, %{}, &Map.merge(&2, &1))}
@@ -582,21 +605,23 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp picture_label(entry, [_only]), do: {entry["component"], entry["state"]}
-  defp picture_label(entry, _several), do: {entry["component"], "#{entry["state"]}-#{entry["appearance"]}"}
-
-  defp named_pictures(directory, {component, entry_state}, pictures) do
-    pictures |> Enum.with_index(1) |> Map.new(fn {path, n} -> {picture_name(component, entry_state, n), Path.join(directory, path)} end)
+  # A size's name holds no hyphen, so as it is written it is never taken for the end of a state's.
+  defp picture_label(entry, size_name, appearances) do
+    appearance = if match?([_only], appearances), do: nil, else: entry["appearance"]
+    [slug(entry["component"]), slug(entry["state"]), size_name, appearance] |> Enum.reject(&is_nil/1) |> Enum.join("-")
   end
 
-  defp picture_name(component, entry_state, n), do: "#{slug(component)}-#{slug(entry_state)}-#{n}.png"
+  defp named_pictures(directory, label, pictures) do
+    pictures |> Enum.with_index(1) |> Map.new(fn {path, n} -> {"#{label}-#{n}.png", Path.join(directory, path)} end)
+  end
+
   defp slug(text), do: text |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
 
   # The base's catalog, drawn from its own checkout and build by a pass of sessions of its own,
   # which is stopped and whose checkout is removed once drawn.
-  defp base_pictures(_state, _base, {:no_list, _why}, _width), do: {:ok, %{}}
+  defp base_pictures(_state, _base, {:no_list, _why}, _windows), do: {:ok, %{}}
 
-  defp base_pictures(state, base, {:ok, manifest}, width) do
+  defp base_pictures(state, base, {:ok, manifest}, windows) do
     checkout = Prepare.beside_workspace(state.workspace, Path.basename(state.workspace) <> ".qa-base")
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
@@ -604,7 +629,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     case git(state, ["worktree", "add", "--force", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
-          draw_base(state, {checkout, manifest}, width)
+          draw_base(state, {checkout, manifest}, windows)
         after
           _removed = git(state, ["worktree", "remove", "--force", checkout])
         end
@@ -614,7 +639,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp draw_base(state, {checkout, manifest}, width) do
+  defp draw_base(state, {checkout, manifest}, windows) do
     alone? = if manifest, do: UiTools.catalog_needs_no_app?(manifest, state.product), else: state.catalog_needs_no_app?
     state = %{state | catalog_needs_no_app?: alone?}
 
@@ -622,7 +647,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       {:ok, sessions} ->
         try do
           product = product_arguments(state)
-          drawn_at = {width, state.catalog_appearances}
+          drawn_at = {windows, state.catalog_appearances}
 
           with {:ok, _started} <- start_for_catalog(state, sessions),
                {:ok, entries} <- catalog(sessions, product),

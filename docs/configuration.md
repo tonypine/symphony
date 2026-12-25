@@ -2259,17 +2259,22 @@ whoever opens the app names them. Each QA check of a plan carries its own (`sett
 `setting.appearance`), from the `window_sizes` and the `appearance` launch setting the client declares in
 `.symphony/manifest.yml`, and Symphony refuses a plan whose new check names none, listing what the app
 declares. The pass's QA target, where Symphony opens the app when no check says, is its first check's, or
-else the app's `minimum` size when it declares one; nothing else is put in. When checks written before this
+else the size the app itself opens at: its `minimum` when it declares one, else the first of its
+`window_sizes`, in the order the manifest lists them. Nothing else is put in. When checks written before this
 rule leave a size or an appearance the app has unnamed, QA takes no host: the pass ends `blocked` with the
 checks and what the app declares, and the Conductor's turn after it writes the plan again and runs QA again,
 once; a second time Symphony asks a person. A pass with no check to walk opens the app to see that it starts:
 what no one names is left to the app, as when a person opens it, and the step's output says so. The Component
-Gallery is then drawn in every appearance the app declares. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
+Gallery is then drawn in every appearance the app declares. It is drawn at the target's size when a check
+names one; when none does, at the app's `minimum`, or, for an app that declares no `minimum` (a responsive
+site with a `desktop` and a `phone`), at every size it declares, each picture carrying its size's name
+(`button-default-phone-1.png`). An app that declares no size at all has the comparison refused, with what to
+declare. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
 
 A QA pass is told what its app can be opened in from the manifest alone. Its plan, each session that drives
 the app and the single session's prompt list the launch settings the app declares
 (`ui.<platform>.launch_settings`), each with its description and the values it takes, and the sizes its window
-is made for (`window_sizes`). An app that declares no launch settings is said to have none: its briefs name
+is made for (`window_sizes`), with the one it opens at when no check names a size. An app that declares no launch settings is said to have none: its briefs name
 none, and it is started without `settings`. The fixtures in the checkout, whether the pass runs the live
 server, and the check's `source` are said only of an app that has the choice: one that declares
 `environment`, or a setting that takes a folder. A verdict's step names `fixture` or `live` as its `environment` for

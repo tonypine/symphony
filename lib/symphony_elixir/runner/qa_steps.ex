@@ -69,7 +69,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   @doc """
   What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives
   it, its places, whether a catalog shows its components, the launch settings it declares, and what its
-  window's size may be (`window_sizes`, nil for an app with no window of its own); nil for no app.
+  window's size may be and which it opens at when none is named (`window_sizes`, nil for an app with no window of its own); nil for no app.
   """
   @spec driven_app(Product.t() | nil) ::
           %{
@@ -90,7 +90,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       places: Places.declared(product),
       catalog?: product.catalogs != [],
       launch_settings: LaunchSettings.settings(product),
-      window_sizes: if(WindowSizes.window?(product), do: WindowSizes.choices(product))
+      window_sizes: if(WindowSizes.window?(product), do: String.trim("#{WindowSizes.choices(product)} #{WindowSizes.describe_opening(product)}"))
     }
   end
 
@@ -178,7 +178,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   @doc """
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
   its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
-  job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
+  job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app, the windows its catalog is drawn at (`gallery_windows`, of the same read),
   the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`, on the base's manifest it is given, once the base's checkout has its dependencies: `{:error,
   {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared, not kept.
@@ -193,6 +193,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       product: product,
       launch_settings: opening_of(driven, target).launch_settings,
       target: window && {window.width, window.height},
+      gallery_windows: job.gallery_windows,
       appearance: appearance,
       left_to_app: opening_of(driven, target).left_to_app,
       places_reached: &places_reached(context.manifest, driven, &1, &2),
