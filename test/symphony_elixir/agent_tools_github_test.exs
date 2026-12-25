@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.AgentTools.GitHubTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.GitHub
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.SecretScanner
@@ -222,14 +223,25 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       %{open: open, context: context, on_host: on_host}
     end
 
+    # GitHub's refusal says "No commits between" too: the answer comes from what GitHub has, not from these words.
     test "names a branch GitHub does not have, with who pushes it", %{open: open, context: context, on_host: on_host} do
       state = %{
-        refusal: "pull request create failed: GraphQL: Head sha can't be blank, Head ref must be a branch (createPullRequest)\n",
+        refusal:
+          "pull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between main and no-such-branch-b12-probe, Head ref must be a branch (createPullRequest)\n",
+        ahead: 0,
         head: {~s|{"message":"No commit found for SHA: auto/ACME-3051","status":"422"}gh: No commit found for SHA: auto/ACME-3051 (HTTP 422)|, 1}
       }
 
       assert open.(context, state) == {:error, {:branch_not_on_github, "auto/ACME-3051", :push_tool}}
-      assert open.(on_host, state) == {:error, {:branch_not_on_github, "auto/ACME-3051", :handoff_step}}
+      assert {:error, refused} = open.(on_host, state)
+      assert refused == {:branch_not_on_github, "auto/ACME-3051", :handoff_step}
+      assert %{"code" => "branch_not_on_github"} = FailureAnswer.answer(refused)
+    end
+
+    test "names a run on the base branch itself", %{open: open, on_host: on_host} do
+      on_base = update_in(on_host.command_security, &Map.merge(&1, %{current_branch: "main", base_branch: "main"}))
+
+      assert open.(on_base, %{refusal: "head branch \"main\" is the same as base branch \"main\", cannot create a pull request\n"}) == {:error, {:branch_is_base, "main"}}
     end
 
     test "names the pull request that is open already, and records no handoff", %{open: open, context: context} do

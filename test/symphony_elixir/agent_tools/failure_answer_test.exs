@@ -12,12 +12,13 @@ defmodule SymphonyElixir.AgentTools.FailureAnswerTest do
 
   test "a failed GitHub command answers what GitHub said and how it ended, never the command" do
     for {output, said} <- [
-          {"Warning: 2 uncommitted changes\n\npull request create failed: GraphQL: Head sha can't be blank, Head ref must be a branch (createPullRequest)\n",
-           "pull request create failed: GraphQL: Head sha can't be blank, Head ref must be a branch (createPullRequest)"},
+          {"Warning: 2 uncommitted changes\n\npull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between main and no-such-branch-b12-probe, Head ref must be a branch (createPullRequest)\n",
+           "pull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between main and no-such-branch-b12-probe, Head ref must be a branch (createPullRequest)"},
           {"a pull request for branch \"auto/MA-43\" into branch \"main\" already exists:\nhttps://github.com/a/b/pull/32\n",
            "a pull request for branch \"auto/MA-43\" into branch \"main\" already exists: https://github.com/a/b/pull/32"},
           {"pull request create failed: GraphQL: No commits between main and auto/MA-43 (createPullRequest)\n",
            "pull request create failed: GraphQL: No commits between main and auto/MA-43 (createPullRequest)"},
+          {"head branch \"main\" is the same as base branch \"main\", cannot create a pull request\n", "head branch \"main\" is the same as base branch \"main\", cannot create a pull request"},
           {"HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", "HTTP 502: Bad Gateway (https://api.github.com/graphql)"}
         ] do
       assert refused(output) == %{"code" => "github_refused", "message" => "GitHub answered: #{said} (gh ended with status 1)."}
@@ -53,6 +54,11 @@ defmodule SymphonyElixir.AgentTools.FailureAnswerTest do
 
     assert FailureAnswer.words({:no_commits_for_pull_request, "auto/MA-43", "main", :handoff_step}) =~ "The branch auto/MA-43 on GitHub has no commits that main does not have"
     assert FailureAnswer.words({:no_commits_for_pull_request, "auto/MA-43", nil, :push_tool}) =~ "no commits that the default branch does not have"
+
+    assert FailureAnswer.answer({:branch_is_base, "main"}) == %{
+             "code" => "branch_is_base",
+             "message" => "This run is on main, the branch its pull request would be opened into, so there is no pull request to open from it. Put the work on the ticket's own branch."
+           }
   end
 
   test "what Linear refused carries Linear's messages" do

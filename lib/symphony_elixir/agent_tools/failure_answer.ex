@@ -56,6 +56,11 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
       "The branch #{branch} on GitHub has no commits that #{base || "the default branch"} does not have, so there is no pull request to open. " <>
         "Commits you made since are not pushed yet. #{push_first(pushed_by)}"
 
+  def words({:branch_is_base, branch}),
+    do:
+      "This run is on #{branch}, the branch its pull request would be opened into, so there is no pull request to open from it. " <>
+        "Put the work on the ticket's own branch."
+
   def words({:linear_graphql_errors, errors}) when is_list(errors) do
     case errors |> Enum.map(&linear_message/1) |> Enum.reject(&is_nil/1) |> Enum.uniq() do
       [] -> ErrorSentence.describe(:linear_graphql_errors)

@@ -6596,7 +6596,8 @@ Scoped GitHub tool extension contract:
 - When GitHub refuses to open a pull request, `github_create_pull_request`, if exposed, MUST say so with
   its own code when, read from GitHub, the branch's pull request is already open (with its URL,
   recording no handoff), the branch is not on GitHub, or the branch has no commits its base lacks; for
-  the last two it MUST name how the run's branch is pushed.
+  these two it MUST name how the run's branch is pushed. It MUST also say so when the branch is the base
+  branch itself.
 - `github_merge_pull_request`, if exposed, MUST merge only the current
   workspace branch's pull request, MUST refuse unless the current issue is in
   the human-approved `Merging` state, MUST refuse while any check is failing or
