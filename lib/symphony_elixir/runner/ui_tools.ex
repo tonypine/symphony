@@ -63,7 +63,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
   why, before anything starts: `app.services` the host could not start (`services_fault`, the
-  words `SymphonyElixir.Runner.AppServices.start/3` answered), or `app.secrets` on a desktop app
+  words `SymphonyElixir.Runner.AppServices.start/3` answered before the walk, or what `start_services`
+  answers as the app starts, which names the service), or `app.secrets` on a desktop app
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
   each at its name, and every command of a product's app gets their connection variables
   (`service_env`: `DATABASE_URL`, `REDIS_URL`, ...).
@@ -225,8 +226,9 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
-            # Why the host could not start the run's services; `{:start, starter}` until a coding run starts them.
+            # Why the host could not start the services of a QA run before its walk, and what starts the ones an app needs.
             services_fault: nil,
+            start_services: nil,
             head_tree: nil,
             # A coding run's: the tree its app started from, the arguments it started with, and what reads the
             # workspace's own manifest as it is now (nil: a QA pass's).
@@ -273,9 +275,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
   started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
   `services_fault` (why the host could not start the run's
-  `app.services`, nil when it did or there were none), `start_services` (a coding run's: called once,
-  before the first app environment starts, it starts the services and answers `{services_fault,
-  service_env}`, which stand in for those two options), `read_software` (a coding run's: answers the
+  `app.services`, nil when it did or there were none), `start_services` (given the pass's manifest and the
+  name of the product whose app environment is about to start, it starts the services they need that do not
+  run yet and answers `{:ok, service_env}`, which stands in for that option, or `{:error, why}`,
+  `SymphonyElixir.Runner.RunServices.start_for_app/5`; without it none is started), `read_software` (a coding run's: answers the
   workspace's own `%{manifest:, subjects:}` as it is now, `:unchanged` to keep the pass's, or
   `{:error, detail}` when its manifest is refused), `rebuild_on_change` (a coding run's: the app
   is stopped and started again, built from the workspace as it is, when `ui_start_app` or `ui_open`
@@ -309,7 +312,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
-      services_fault: services_fault(options),
+      services_fault: Keyword.get(options, :services_fault),
+      start_services: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end,
       head_tree: head_tree,
       rebuild: rebuild(options),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
@@ -327,13 +331,6 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp rebuild(options) do
     if Keyword.get(options, :rebuild_on_change, false),
       do: %{tree: nil, start: nil, read_software: Keyword.get(options, :read_software, fn _workspace -> :unchanged end)}
-  end
-
-  defp services_fault(options) do
-    case Keyword.get(options, :start_services) do
-      start when is_function(start, 0) -> {:start, start}
-      nil -> Keyword.get(options, :services_fault)
-    end
   end
 
   # A tree that can't be read has nothing made from it: the build says so when it is asked for.
@@ -2046,11 +2043,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
-         state = services_started(state),
          :ok <- refusal(product, products, state.services_fault),
+         {:ok, state} <- with_services(state, product),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       app_failures = Map.delete(state.app_failures, product.name)
-      faults = cleared_port_fault(state.faults, product.name)
+      faults = cleared_start_faults(state.faults, product.name)
       {:ok, %{state | environments: Map.put(state.environments, product.name, environment), app_failures: app_failures, faults: faults}}
     else
       {:environment, _started} ->
@@ -2076,18 +2073,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A coding run's services start at its first app environment, once: what they answer stands in for
-  # the services a QA run starts before its walk.
-  defp services_started(%{services_fault: {:start, start}} = state) do
-    {fault, service_env} = start.()
-    %{state | services_fault: fault, app_options: Keyword.put(state.app_options, :service_env, service_env)}
+  # The services the product's app and those it connects to need, as the pass's manifest says them now, run
+  # before any of them starts, and every command of theirs has the variables of all the run has.
+  defp with_services(state, product) do
+    case state.start_services.(state.manifest, product.name) do
+      {:ok, service_env} -> {:ok, %{state | app_options: Keyword.put(state.app_options, :service_env, service_env)}}
+      {:error, why} -> {:refused, "services", why}
+    end
   end
 
-  defp services_started(state), do: state
-
-  # A port held at an earlier start is cleared once the product starts cleanly.
-  defp cleared_port_fault(faults, product) do
-    case faults |> Map.get(product, []) |> Enum.reject(&(&1["kind"] == "port")) do
+  # A port held, or a service that did not start, at an earlier start is cleared once the product starts cleanly.
+  defp cleared_start_faults(faults, product) do
+    case faults |> Map.get(product, []) |> Enum.reject(&(&1["kind"] in ["port", "services"])) do
       [] -> Map.delete(faults, product)
       kept -> Map.put(faults, product, kept)
     end

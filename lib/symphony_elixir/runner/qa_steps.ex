@@ -260,6 +260,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
       toolchain: toolchain,
+      start_services: context[:start_app_services],
       heavy_asker: context[:heavy_asker]
     ]
     |> Keyword.merge(base_pass(context))

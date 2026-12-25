@@ -51,7 +51,7 @@ defmodule SymphonyElixir.AgentTools.ServicesTest do
 
   test "it reads the ticket's services, all of them or the one named, with the manifest's catalogue" do
     manifest = %RepoManifest{version: 6, products: [], raw: %{"services" => [%{"name" => "postgres", "version" => "16"}]}}
-    opts = session(services_manifest: fn @repo_key -> manifest end)
+    opts = session(services_manifest: fn %{repo_key: @repo_key} -> manifest end)
     {:ok, _attached} = TicketServices.attach(@repo_key, @issue_id, ["redis"])
 
     assert {true, %{"services" => [postgres, redis]}} = call(%{}, opts)
@@ -61,11 +61,11 @@ defmodule SymphonyElixir.AgentTools.ServicesTest do
     assert {true, %{"services" => [_postgres, _redis]}} = call(%{"service" => " "}, opts)
     assert {false, %{"error" => %{"code" => "invalid_service", "message" => "sqlite is a file" <> _rest}}} = call(%{"service" => "sqlite"}, opts)
 
-    stray = session(issue_id: "issue-of-no-repository", services_manifest: fn _repo_key -> manifest end)
+    stray = session(issue_id: "issue-of-no-repository", services_manifest: fn _ticket -> manifest end)
     assert {false, %{"error" => %{"code" => "no_repo"}}} = call(%{}, stray)
   end
 
-  test "the catalogue is the manifest of the base branch in Symphony's clone, and empty without one" do
+  test "the catalogue is the manifest the ticket's runs go by, its own branch's where it has one, and empty without a clone" do
     # No clone to read: only what is attached.
     assert {true, %{"services" => []}} = call(%{}, session([]))
 
@@ -85,5 +85,13 @@ defmodule SymphonyElixir.AgentTools.ServicesTest do
     write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: source, workspace_strategy: "worktree")
 
     assert {true, %{"services" => [%{"service" => "redis", "image" => "redis:7", "declared" => true}]}} = call(%{}, session([]))
+
+    # The ticket's branch declares another: its runs start with that one, and the Conductor reads so.
+    :ok = RunStore.put_ticket_state(%{RunStore.get_ticket_state(@issue_id) | issue_identifier: "SY-9"})
+    git!(source, ["checkout", "-q", "-b", "auto/SY-9"])
+    File.write!(Path.join(source, ".symphony/manifest.yml"), @manifest <> "  - name: postgres\n    version: \"17\"\n    source: compose.yml\n    required_by:\n      - stage: qa\n")
+    git!(source, ["commit", "-q", "-a", "-m", "postgres"])
+    git!(source, ["checkout", "-q", "main"])
+    assert {true, %{"services" => [%{"service" => "redis"}, %{"service" => "postgres", "image" => "postgres:17", "declared" => true}]}} = call(%{}, session([]))
   end
 end

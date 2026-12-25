@@ -2187,6 +2187,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
     assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "redis"}], "run-1"}
     assert File.read!(urls) == "postgres://postgres@postgres:5432/postgres|redis://redis:6379\n"
+    # Both run already as the app starts: none is asked for again.
+    refute_received {:services_added, _socket, _services, _pass}
 
     finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
     refute Enum.any?(finished["payload"]["qa"]["faults"], &(&1["kind"] in ["build", "services"]))
@@ -2366,6 +2368,44 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute coding_server_alive?(context)
     end
 
+    test "a service the branch's own manifest makes the app need comes up as the app starts, with no call of the agent's", context do
+      Process.register(self(), :walk_test)
+      spec = coding_spec(context, needs: ["postgres"], services: [@postgres, @redis])
+      path = Path.join(context.workspace, ".symphony/manifest.yml")
+
+      needing = fn services ->
+        [web, mac] = spec["manifest"]["products"]
+        nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, Jason.encode!(%{spec["manifest"] | "products" => [put_in(web, ["app", "services"], services), mac], "services" => [@postgres, @redis, nosuch]}))
+      end
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          assert %{"state" => "running"} = tool_output(call.("ui_start_app", @window))
+
+          needing.(["postgres", "nosuch"])
+          assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
+          assert detail =~ "the service nosuch, which the app of web needs, did not start"
+
+          needing.(["postgres", "redis"])
+          assert %{"state" => "running"} = tool_output(call.("ui_start_app", @window))
+          File.rm!(path)
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert Walk.run(spec, coding_options(context, script)) == {:done, :handed_off}
+      database = "postgres://postgres@postgres:5432/postgres"
+      assert File.read!(Path.join(context.root, "prepares")) == "#{database}|\n#{database}|redis://redis:6379\n"
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert [{"postgres", "manifest"}, {"redis", "manifest"}] = for(%{"type" => "service.started", "payload" => p} <- journal, do: {p["service"], p["by"]})
+      assert_received {:services_stopped, _socket, "run-1"}
+    end
+
     test "services the host could not start are the products' answer, and the run goes on with no fault reported", context do
       Process.register(self(), :walk_test)
 
@@ -2373,7 +2413,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         "code", _prompt, session, _turn_options ->
           %{call: call} = session.options[:runner_tools]
           assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
-          assert detail =~ "the host could not start the app services nosuch (501): no container runtime"
+          assert detail =~ "the service nosuch, which the app of web needs, did not start, so web was not started: This run's host starts no service containers: no container runtime"
           record_step(session, "code", %{outcome: "passed"})
 
         "handoff", _prompt, session, _turn_options ->
@@ -2395,7 +2435,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         "code", _prompt, session, _turn_options ->
           %{call: call} = session.options[:runner_tools]
           assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
-          assert detail =~ "the app services unasked could not be asked for: connection refused"
+          assert detail =~ "the service unasked, which the app of web needs, did not start, so web was not started: The host agent could not be asked: connection refused"
           record_step(session, "code", %{outcome: "passed"})
 
         "handoff", _prompt, session, _turn_options ->

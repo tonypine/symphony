@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Runner.AppServices do
   and `stop/2` removes them after it (`DELETE`). `add/3` starts more beside them while the run
   works, the ones its agent asks for (`SymphonyElixir.Runner.RunServices`): the running ones keep
   running, and one that runs already is left as it is. The ones a test runner needs
-  (`list_needed_for_tests/3`) are added so too, before it runs. An added service is one the manifest
+  (`list_needed_for_tests/3`) and the ones an app needs (`needed/2`) are added so too, before it runs. An added service is one the manifest
   declares, one of the names below or any image of Docker Hub (`named/3`); the host refuses an
   image on another registry unless a product of the manifest names it.
 
@@ -282,6 +282,10 @@ defmodule SymphonyElixir.Runner.AppServices do
       {:error, {:unreachable, detail}} -> {:error, "the app services #{names(services)} could not be asked for: #{detail}"}
     end
   end
+
+  @doc "How long the start of services is waited for: the host agent's own bounds and a minute more."
+  @spec start_timeout_ms() :: pos_integer()
+  def start_timeout_ms, do: @start_timeout_ms
 
   @typedoc """
   Why the host started no service: it answered `status` with its words (501 on a host with no

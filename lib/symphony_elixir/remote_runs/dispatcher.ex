@@ -384,6 +384,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  @doc """
+  The manifest a coding run of `ticket` would go by if it were sent now, read from Symphony's clone
+  with no fetch: the ticket's branch says what the software is made of and which services it needs,
+  the base branch what the run is held to (see the moduledoc). A ticket with no branch there, or no
+  `identifier`, has the base's. Nil when the repository has no clone, or no manifest Symphony takes.
+  """
+  @spec manifest_for(%{repo_key: String.t(), issue_id: String.t(), identifier: String.t() | nil}) :: RepoManifest.t() | nil
+  def manifest_for(ticket) do
+    case base(ticket, []) do
+      {:ok, base} -> run_tree(base, work_tree(base, ticket, :implementation, [])).manifest
+      _held_or_unread -> nil
+    end
+  end
+
   @typedoc "Where a QA pass reads a pull request's head from: its branch, else `{:pull, number}`."
   @type head_source :: String.t() | {:pull, pos_integer()} | nil
 

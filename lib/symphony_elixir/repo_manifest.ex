@@ -161,8 +161,9 @@ defmodule SymphonyElixir.RepoManifest do
   branch's are taken only as far as the base goes: an app's `secrets`, those the base's manifest
   lists somewhere, and a service whose image is on a registry other than Docker Hub, one the base
   declares. A scenario of the base's covers the parts the branch says it does when a part it covered
-  is gone from the branch, and goes with the last of them, and a test runner of the base's needs no
-  service the branch no longer declares.
+  is gone from the branch, and goes with the last of them. A test runner of the base's that names its
+  `services` needs those and the ones the branch's own entry of it adds (what a test needs to run weakens
+  no check), and none the branch no longer declares.
   """
   @spec with_software_of(t, t) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def with_software_of(%__MODULE__{raw: rules}, %__MODULE__{raw: branch}) do
@@ -173,11 +174,31 @@ defmodule SymphonyElixir.RepoManifest do
     |> Map.merge(Map.take(branch, @software_sections ++ ["upgraded_from"]))
     |> update_list("parts", &allowed_secrets(&1, secret_names(rules)))
     |> update_list("services", &Enum.filter(&1, fn service -> allowed_service?(service, rules) end))
+    |> add_test_services(branch)
     |> drop_undeclared_test_services()
     |> update_list("scenarios", &covering_parts(&1, branch["scenarios"] || [], part_ids))
     |> update_list("ci", &ci_of_parts(&1, part_ids))
     |> from_document()
   end
+
+  defp add_test_services(%{"toolchain" => %{} = toolchain} = document, branch) do
+    runners = update_list(toolchain, "tests", fn runners -> Enum.map(runners, &update_list(&1, "services", fn names -> Enum.uniq(names ++ test_services(branch, &1)) end)) end)
+    %{document | "toolchain" => runners}
+  end
+
+  defp add_test_services(document, _branch), do: document
+
+  @doc """
+  The services the test runner `runner` (an entry of `toolchain.tests`) names in `document`, a manifest's
+  own (`raw`): those of its entry of the same name, or of the same tool when it has none; none when no entry
+  there names any.
+  """
+  @spec test_services(map, map) :: [String.t()]
+  def test_services(document, runner) do
+    for entry <- get_in(document, ["toolchain", "tests"]) || [], runner_name(entry) == runner_name(runner), name <- entry["services"] || [], uniq: true, do: name
+  end
+
+  defp runner_name(runner), do: runner["name"] || runner["tool"]
 
   defp drop_undeclared_test_services(%{"toolchain" => %{} = toolchain} = document) do
     declared = Enum.map(document["services"] || [], & &1["name"])

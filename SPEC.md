@@ -2541,9 +2541,16 @@ products' `app.services` run as containers beside the sandbox, on its network, e
 its name, started before the walk and removed after it. The run's spec names their images
 (`app_service_images`), and the host agent starts no other image for them, whatever the sandbox
 asks for: the host's daemon pulls with the host's own internet access. In a code run no service
-starts unasked but what its tests need: the manifest's `services` are the catalogue of what the repository knows. Before a test
+starts unasked but what its apps and tests need: the manifest's `services` are the catalogue of what the repository knows.
+Before `ui_start_app`, or a call that builds the app again, starts an app environment in any run (coding, rework or QA), the
+`app.services` of the product and of the products it connects to that do not run yet MUST be started, as the manifest of the
+checkout the run works in says them at that moment (`RunServices.start_for_app/5`), so a service the branch's own change needs
+runs without the agent asking. Every command of the apps MUST have the variables of all the services the run has. One that
+could not start MUST be answered with its name and its own error, and nothing of the app starts then; the next start tries it
+again, but for one a QA run could not start before its walk. An app that exits before it is ready, or is not ready in time, MUST be
+answered with the end of what its own command printed, never with what its build printed before it. Before a test
 runner runs (`run_tests`, or a tests step), the services it needs and that do not run yet MUST be started, within that run's time limit:
-those its entry names in `services` (none for an empty list), else every service `required_by` the stage `tests` (one that names
+those its entry names in `services` (none for an empty list), with those the branch's own entry of the runner adds, else every service `required_by` the stage `tests` (one that names
 `parts` only for test files of theirs, or for a run of everything). Their variables MUST be in the environment of the runner's
 `before` steps and its command, under the manifest's own `env`, and they stay for the run (`service.started`, `by` `manifest`). A service that
 could not start MUST be told as that, with its name and its own error, and as no result, never as a failed test; nothing of the runner runs then.
@@ -2566,7 +2573,8 @@ changes nothing), recorded as `services.attached`, the newest one counting
 (`SymphonyElixir.TicketServices`). Every later run of the ticket on a host carries them resolved in
 its spec (`services`, their images named in `app_service_images`), and the runner starts them
 before the walk, so the agent finds them running. The Conductor reads a ticket's services with a
-tool of its own scope, `services`: for all or the one named, the same details and whether each is
+tool of its own scope, `services`, from the manifest a run of the ticket would go by, its branch's own where it has one
+(`RemoteRuns.Dispatcher.manifest_for/1`): for all or the one named, the same details and whether each is
 `attached`; `running` there means started in the ticket's newest run on a host that has not ended. A missing image is pulled first, within
 10 minutes. Each service holds half a CPU and 512 MB of the run's slot (`--cpus`, `--memory`, and
 `--pids-limit`); too many for that share half the slot evenly, each at least 0.1 CPU and 64 MB (a

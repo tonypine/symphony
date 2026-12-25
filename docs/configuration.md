@@ -1652,7 +1652,11 @@ playbooks, its agent's turns). The products'
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
 For a QA pass the host starts only the images the manifest names this way, whatever the run's code asks for.
-In a code run no service starts by itself but what its tests need: before a test runner of the
+In a code run no service starts by itself but what its apps and tests need. Before an app starts
+(`ui_start_app`), in a coding, rework or QA run, the `app.services` of the product and of what it
+connects to start, as the manifest of the run's own checkout says them then, unless they run already:
+a branch that makes its API need `redis` has it at the next start. One that cannot start is answered
+by name with its own error. Before a test runner of the
 manifest runs (`run_tests`, or the Changed tests step), the services it needs start, unless they run already.
 They are the ones its entry names in `services` (`services: [postgres]`; `[]` for none), else every service
 `required_by` the stage `tests`; `before` and the tests have their variables. One that cannot start is

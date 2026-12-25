@@ -52,9 +52,11 @@ defmodule SymphonyElixir.Runner.Walk do
   The services a QA run's products name (`app.services`), and the ones the Conductor attached to
   the ticket's runs (`spec.services`), are started by the host agent beside the sandbox before the
   walk (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves a QA run's
-  products that need them an environment fault. Any run's agent reads its services and
-  starts the one its work needs with the runner's tools (`services`, `start_service`,
-  `SymphonyElixir.Runner.RunServices`): no service starts in a code run unasked. A run's services
+  products that need them an environment fault. An app started in any run brings up the services
+  the manifest of the checkout says it needs and that do not run yet (`with_app_services_starter/1`), as a
+  test runner does its own; no other service starts in a code run unasked. Any run's agent reads its
+  services and starts the one its work needs with the runner's tools (`services`, `start_service`,
+  `SymphonyElixir.Runner.RunServices`). A run's services
   are removed once it ends, stopped or not, and each run starts with its own list.
 
   A turn the provider's usage limit ended, or one whose agent could not reach the model API, ends
@@ -180,7 +182,13 @@ defmodule SymphonyElixir.Runner.Walk do
           manifest = driven_manifest(manifest, context.kind, spec)
 
           context =
-            context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions() |> start_commit_builds() |> tell_conflict()
+            context
+            |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)})
+            |> with_app_services_starter()
+            |> start_services()
+            |> start_ui_sessions()
+            |> start_commit_builds()
+            |> tell_conflict()
 
           walk_run(context, steps)
         end
@@ -610,6 +618,7 @@ defmodule SymphonyElixir.Runner.Walk do
             toolchain: Prepare.toolchain(context.spec["manifest"]),
             services_fault: services_fault,
             service_env: service_env,
+            start_services: context.start_app_services,
             heavy_asker: context.heavy_asker
           ] ++ pass_end(context)
       )
@@ -619,7 +628,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # A coding run of a web product looks at its pages with the same tools: one set of UI sessions for
   # the whole walk, which drives the manifest's web products alone, named. Nothing starts before the
-  # agent's first ask: its services then (`add_app_services/2`), and the app, built from the workspace
+  # agent's first ask: its services then (`with_app_services_starter/1`), and the app, built from the workspace
   # as it is and built again once it changed. What its tools could not start is the agent's to fix,
   # never the host's fault: its end reports no pass.
   defp start_ui_sessions(%{kind: kind, walker: walker} = context) when kind in @coding_kinds do
@@ -654,7 +663,7 @@ defmodule SymphonyElixir.Runner.Walk do
             rebuild_on_change: true,
             read_software: &read_software(context, &1),
             verdict: false,
-            start_services: fn -> add_app_services(context, subjects) end,
+            start_services: context.start_app_services,
             heavy_asker: context.heavy_asker
           ] ++ pass_end(context)
       )
@@ -685,37 +694,12 @@ defmodule SymphonyElixir.Runner.Walk do
       else: []
   end
 
-  # The services a coding run's web products need (theirs and those of what they connect to), added
-  # beside those already running, which keep running: the walker is told first, so the run's end
-  # removes them. Answers why the host could not start them (nil when it did) and the connection
-  # variables of every service the run has.
-  defp add_app_services(context, subjects) do
-    running = RunServices.listed(context.run_services)
-    missing = context.manifest |> AppServices.needed(subjects) |> Enum.reject(fn service -> Enum.any?(running, &(&1.service.name == service.name)) end)
-    fault = add_missing_services(context, missing)
-    running = if fault, do: running, else: running ++ Enum.map(missing, &%{service: &1, by: "manifest"})
-    if fault == nil and missing != [], do: RunServices.provisioned(running, context.run_services)
-    {fault, Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))}
+  # What an app needs starts as the app does: the services the manifest it is started from says, beside those
+  # already running. The walker is told first, so the run's end removes them.
+  defp with_app_services_starter(context) do
+    options = Keyword.merge([on_asked: context.services_asked, app_services: context.app_services], context.run_services)
+    Map.put(context, :start_app_services, &RunServices.start_for_app(context.agent_socket, context.run_id, &1, &2, options))
   end
-
-  defp add_missing_services(_context, []), do: nil
-
-  defp add_missing_services(context, services) do
-    context.services_asked.()
-
-    case context.app_services.add(context.agent_socket, services, context.run_id) do
-      :ok ->
-        nil
-
-      {:error, refusal} ->
-        detail = services_refusal(services, refusal)
-        Logger.warning("Runner walk of run #{context.run_id} could not add its app services: #{detail}")
-        detail
-    end
-  end
-
-  defp services_refusal(services, {:refused, status, body}), do: "the host could not start the app services #{Enum.map_join(services, ", ", & &1.name)} (#{status}): #{body}"
-  defp services_refusal(services, {:unreachable, detail}), do: "the app services #{Enum.map_join(services, ", ", & &1.name)} could not be asked for: #{detail}"
 
   # A run that writes code has each commit's builds made while it goes on, for the QA pass after it.
   defp start_commit_builds(%{kind: "qa"} = context), do: context
@@ -749,8 +733,7 @@ defmodule SymphonyElixir.Runner.Walk do
     fault = start_app_services(context, Enum.map(started, & &1.service))
     running = if(fault, do: [], else: started)
     RunServices.provisioned(running, context.run_services)
-    service_env = Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
-    Map.merge(context, %{services_fault: fault, service_env: service_env})
+    Map.merge(context, %{services_fault: fault, service_env: RunServices.variables(running)})
   end
 
   # Tells the walker a service was asked of the host, so the run's end removes what started.
