@@ -832,7 +832,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                  {"control.ex", "CommandStream.send(host_id, %{type: \"answer\", run_id: run_id, question_id: question_id, delivery_id: back_delivery_id(question), answer: notice})"},
                  {"control.ex", "CommandStream.send(host_id, %{type: \"answer\", run_id: run_id, question_id: question_id, delivery_id: delivery_id(question), answer: answer})"},
                  {"control.ex", "CommandStream.send(host_id, %{type: \"question.ended\", run_id: run_id, question_id: question_id, reason: reason})"},
-                 {"control.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"run.steer\", run_id: run_id, steer_id: steer_id, text: steer.text})"},
+                 {"control.ex", "{:ok, _id} = CommandStream.send(host_id, Map.merge(%{type: \"run.steer\", run_id: run_id, steer_id: steer_id, text: steer.text}, Map.take(steer, [:failed_step])))"},
                  {"deploys.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
                  {"environment_removal.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
                  # run.start, run.stop and run.remove: a ticket's or pull request's sandbox, removed once its ticket ended

@@ -26,8 +26,10 @@ defmodule SymphonyElixir.Runner.Walk do
       resumes as the answer says.
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
-      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`). Work whose code turn ended with one still
-      waiting goes back to that step before it is checked or handed off.
+      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`), a stepped QA pass's steps included. What no turn
+      was left to read is said in a note as the run ends. Work whose code turn ended with one still
+      waiting goes back to that step before it is checked or handed off, unless the steer answers a failed
+      step that passed since: the walk goes on, and its next agent turn takes the steer.
     * Symphony being out of reach is never the agent's failure (`SymphonyElixir.Runner.RunApiClient` waits
       for it): a turn whose record could not reach it is run again, not counted, and a run it stays away
       for ends `{:interrupted, step_id, why}`, reported as `stopped` with `ended_because`
@@ -43,7 +45,10 @@ defmodule SymphonyElixir.Runner.Walk do
       the QA pass after the run finds them made.
     * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
       GitHub's side of the branch, go back to the agent; GitHub's commits that merge cleanly are taken
-      in; and a head this run's check steps did not pass at goes through them again. It then waits until
+      in. A base branch that moved is merged in too, so the pull request does not open in conflict; one that
+      conflicts goes to the agent in the same session, with the files named. A head this run's check steps did not
+      pass at goes through them again, where a step runs only when the files changed since it passed are ones it
+      reads. It then waits until
       Symphony applied every report, the check steps' passes at the head among them, and pushes the
       branch through Symphony's git endpoint: the push is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
       then opens the pull request.
@@ -110,15 +115,25 @@ defmodule SymphonyElixir.Runner.Walk do
   @coding_kinds ~w(implementation rework)
   @handoff_step "handoff"
   @push_refusals_max 2
+  # How often a run's handoffs take in a base branch that moved, or ask the agent about one that conflicts: a base
+  # that moves faster than the steps run is left to GitHub, and a conflict it brings to the watcher's fix run (R14).
+  @base_takes_max 2
+  @base_merged_signal "base_merged_before_push"
+  @base_conflict_signal "base_conflict_before_push"
   # The most of a failed install's output the agent is given.
   @install_output_max 4_000
   # The steps that run tests the change did not write.
   @tests_beyond_the_change ~w(tests_last_failures tests_related tests_wider e2e_tests)
+  # The files of a base branch a note about it names.
+  @base_files_named_max 30
   # The most uncommitted files a refusal names.
   @files_named_max 10
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
   @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
   @error_max 2_000
+  # The most of the guidance no turn read that the run's note carries, under what a note may hold.
+  @unread_guidance_max 3_500
+  @unread_guidance "The Conductor's guidance came after this run's last agent turn had started, so the agent never read it: "
 
   @typedoc "How a walk ends."
   @type result ::
@@ -353,6 +368,7 @@ defmodule SymphonyElixir.Runner.Walk do
     if ReportBuffer.reported?("run.finished", context.report_buffer) do
       :ok
     else
+      note_unread_guidance(context)
       facts = end_facts(context, outcome)
       save_work(context, outcome)
       :ok = SessionTranscripts.send_own(context)
@@ -365,6 +381,18 @@ defmodule SymphonyElixir.Runner.Walk do
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
       :ok
     end
+  end
+
+  # The host acknowledged guidance as it came; what no turn was left to read is said on the ticket. A run whose
+  # queue is gone still reports its end.
+  defp note_unread_guidance(context) do
+    with pid when is_pid(pid) <- GenServer.whereis(context.steers),
+         [_ | _] = steers <- Steers.take(pid) do
+      guidance = steers |> Enum.map_join("\n\n", & &1.text) |> SecretRedaction.first_characters(@unread_guidance_max)
+      RemoteSink.record_event(context, "note", %{text: @unread_guidance <> guidance}, [])
+    end
+
+    :ok
   end
 
   # An interrupted run stopped where it was, as one a person stops; why it did tells the two apart.
@@ -906,17 +934,20 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # Guidance that came while the code was written, or while the checks ran, may change what is asked: the
   # step that writes the code takes it before its work is checked or handed off, where no turn that could
-  # follow it is left.
+  # follow it is left. Guidance on a failed step that passed since asks for a fix the work has, so it holds
+  # nothing: the walk's next agent turn, at the latest the handoff's, reads it and may still send the work back.
   defp step_guidance_waits_for(steps, %{id: id} = step, context) do
     settles? = id == @handoff_step or match?(%{id: ^id}, first_check_step(steps))
 
-    with true <- settles? and Steers.waiting?(context.steers),
+    with true <- settles? and Enum.any?(Steers.waiting(context.steers), &(not answers_passed_step?(&1, context))),
          {:ok, %{mode: mode} = code_step} when mode != "machine" <- PhaseSteps.next(steps, step, :failed) do
       code_step
     else
       _none -> nil
     end
   end
+
+  defp answers_passed_step?(%{failed_step: step_id}, context), do: last_end(step_id, context).payload[:outcome] in ["passed", "skipped"]
 
   defp walk_machine(steps, step, context) do
     # The test steps run without the Playwright tests the run's browser cannot serve (`PlaywrightBrowser`).
@@ -926,6 +957,7 @@ defmodule SymphonyElixir.Runner.Walk do
       Map.merge(context, %{
         changes: PhaseSteps.changes(context),
         on_step: &machine_notice(context, &1),
+        failure_ends_run?: &failure_ends_run?(&1, context),
         start_test_services: &start_test_services(context, &1, &2, &3),
         manifest: PlaywrightBrowser.without_left_to_ci(context.manifest, browser)
       })
@@ -955,13 +987,40 @@ defmodule SymphonyElixir.Runner.Walk do
     RunServices.start_for_tests(context.agent_socket, context.run_id, runner, files, timeout_ms, options)
   end
 
+  defp after_machine_steps(steps, next_step, %{step: failed} = carry, context) when not is_map_key(carry, :asked_by_review) do
+    context = Map.put(context, :changes, PhaseSteps.changes(context))
+
+    if last_end(failed.id, context).payload[:returns_to] == PhaseSteps.ended(),
+      do: {:failed, failed.id, same_failure_words(failed, next_step, context)},
+      else: back_to_agent(steps, next_step, carry, context)
+  end
+
+  defp after_machine_steps(steps, next_step, carry, context), do: walk(steps, next_step, carry, %{}, context)
+
+  # A step that failed goes back to the agent, once on the same inputs (`failed_inputs/2`): when the agent's
+  # step changed nothing the step reads and it failed again, one more round would only say it a third time, so
+  # the run ends with both, for whoever can act on what the agent cannot. The second try is what tells a failure
+  # that comes and goes, or that the agent settled outside the workspace, from one that stays. It is decided as
+  # the step's end is recorded, which says so (`returns_to`), so nobody steers a run that is ending.
+  # Tests beyond the change go back all the same when the base branch moved: it is merged in first.
+  defp failure_ends_run?(%{id: id} = failed, context) do
+    with %{} = earlier <- context.failed_inputs[id],
+         context = Map.put(context, :changes, PhaseSteps.changes(context)),
+         %{} = inputs <- failed_inputs(failed, context) do
+      same_inputs?(earlier, inputs, failed, context) and not (id in @tests_beyond_the_change and base_moved?(context))
+    else
+      _none -> false
+    end
+  end
+
+  defp base_moved?(context), do: match?({:ok, _output}, fetch(context)) and Git.takes_origin_branch?(context.workspace, context.base_branch)
+
   # Tests the change did not write may fail for a fault the base branch has fixed since this run took it in: a base
   # that moved goes into the branch, and the agent gets the failure with what the merge brought in. Nothing runs again
   # before its turn: it sees by the failed test alone whether the merge fixed it, where every check would take minutes.
   # The failure is kept against what the step ran on, the branch before the merge. A base that conflicts is left out,
   # and the agent is told with the failure.
-  defp after_machine_steps(steps, next_step, %{step: %{id: id} = failed} = carry, context) when id in @tests_beyond_the_change do
-    context = Map.put(context, :changes, PhaseSteps.changes(context))
+  defp back_to_agent(steps, next_step, %{step: %{id: id} = failed} = carry, context) when id in @tests_beyond_the_change do
     inputs = failed_inputs(failed, context)
     head_before = head(context)
 
@@ -979,19 +1038,16 @@ defmodule SymphonyElixir.Runner.Walk do
         walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
 
       {:conflict, [_ | _] = files} ->
-        back_to_agent(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, inputs, context)
+        carry = %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}
+        walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
 
       _current_or_not_taken ->
-        back_to_agent(steps, next_step, carry, inputs, context)
+        walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
     end
   end
 
-  defp after_machine_steps(steps, next_step, %{step: failed} = carry, context) when not is_map_key(carry, :asked_by_review) do
-    context = Map.put(context, :changes, PhaseSteps.changes(context))
-    back_to_agent(steps, next_step, carry, failed_inputs(failed, context), context)
-  end
-
-  defp after_machine_steps(steps, next_step, carry, context), do: walk(steps, next_step, carry, %{}, context)
+  defp back_to_agent(steps, next_step, %{step: failed} = carry, context),
+    do: walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], failed_inputs(failed, context)))
 
   defp files_changed_since(head, context) do
     {read, files} = Git.run(["diff", "--name-only", "--no-renames", head, "HEAD"], context.workspace, nil)
@@ -1012,18 +1068,6 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  # A failed step goes back to the agent, once on the same inputs (`inputs`, `failed_inputs/2`): when the agent's
-  # step changed nothing the step reads and it failed again, one more round would only say it a third time, so
-  # the run ends with both, for whoever can act on what the agent cannot. The second try is what tells a failure
-  # that comes and goes, or that the agent settled outside the workspace, from one that stays.
-  defp back_to_agent(steps, next_step, %{step: failed} = carry, inputs, context) do
-    if inputs && same_inputs?(context.failed_inputs[failed.id], inputs, failed, context) do
-      {:failed, failed.id, same_failure_words(failed, next_step, context)}
-    else
-      walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
-    end
-  end
-
   # What a step failed on: the workspace's files and the services started (`WorkspaceState`), and its head
   # when nothing was uncommitted. None for a step that reads the ticket's state, or files git cannot read.
   defp failed_inputs(step, context) do
@@ -1034,7 +1078,6 @@ defmodule SymphonyElixir.Runner.Walk do
     if state, do: %{state: state, services: services, clean_head: clean_head}
   end
 
-  defp same_inputs?(nil, _inputs, _step, _context), do: false
   defp same_inputs?(%{state: state}, %{state: state}, _step, _context), do: true
 
   defp same_inputs?(%{services: services, clean_head: head}, %{services: services}, step, context) when is_binary(head),
@@ -1049,9 +1092,16 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # Why the step's last end in this run says it ended so.
   defp recorded_reason(step, context) do
-    ends = Enum.filter(RemoteSink.step_events(context), &(&1.type == "step.completed" and &1.run_id == context.run_id and &1.payload.step_id == step.id))
-    reason = ends |> List.last(%{payload: %{}}) |> Map.get(:payload) |> Map.get(:reason) || "nothing"
+    reason = last_end(step.id, context).payload[:reason] || "nothing"
     String.trim_trailing(reason, ".") <> "."
+  end
+
+  # The step's last end in this run; one with an empty payload when it has not ended in it.
+  defp last_end(step_id, context) do
+    context
+    |> RemoteSink.step_events()
+    |> Enum.filter(&(&1.type == "step.completed" and &1.run_id == context.run_id and &1.payload.step_id == step_id))
+    |> List.last(%{payload: %{}})
   end
 
   defp machine_notice(context, {:started, step, _deadline}), do: at_step(context, step.id)
@@ -1086,6 +1136,8 @@ defmodule SymphonyElixir.Runner.Walk do
     case hand_over_branch(steps, context) do
       :ok -> agent_turn(steps, step, carry, notes, %{context | prompt: context.prompt <> pushed_words(context)})
       {:check_again, check_step} -> walk(steps, check_step, nil, %{}, Map.put(context, :checked_again_at, head(context)))
+      {:base_taken, merge} -> check_merged_base(steps, step, merge, took_base(context))
+      {:base_conflict, conflict} -> ask_about_base_conflict(steps, step, conflict, took_base(context))
       {:refused, output} -> push_refused(steps, step, output, context)
       {:error, output} -> {:failed, step.id, "The branch could not be pushed: #{output}"}
     end
@@ -1094,14 +1146,15 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk_agent(steps, step, carry, notes, context), do: agent_turn(steps, step, carry, notes, context)
 
   # Settles the branch, then pushes it, so the push gate has nothing left to refuse that the run could
-  # have settled itself: everything is committed, GitHub's side of the branch is in it, and this run's
-  # check steps passed at its head. A head they did not (GitHub's commits were just taken in, or the
-  # run resumed past the checks of the run before it) goes through them again, once; a check whose
-  # inputs did not change is skipped there. A push refused because the branch moved on GitHub just
+  # have settled itself: everything is committed, GitHub's side of the branch and the base branch are in
+  # it, and this run's check steps passed at its head. A head they did not (GitHub's commits were just
+  # taken in, or the run resumed past the checks of the run before it) goes through them again, once; a
+  # check whose inputs did not change is skipped there. A push refused because the branch moved on GitHub just
   # then is settled the same way.
   defp hand_over_branch(steps, context) do
     with :ok <- committed(context),
          :ok <- take_github_branch(context),
+         :ok <- take_base_branch(context),
          :ok <- checked(steps, context),
          {:refused, output} <- push_branch(context) do
       taken = fetch_and_take(context, context.branch)
@@ -1131,13 +1184,98 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # The base branch, as `take_github_branch/1` just fetched it, goes into work that is about to be pushed. A run
+  # with nothing to push leaves the branch alone: the merge alone would send its pull request through CI again.
+  defp take_base_branch(context) do
+    head = head(context)
+    if takes_base?(head, context), do: merge_base_branch(head, context), else: :ok
+  end
+
+  defp merge_base_branch(head_before, %{base_branch: base_branch} = context) do
+    case Git.take_origin_branch(context.workspace, base_branch) do
+      :taken ->
+        files = files_changed_since(head_before, context)
+        {:base_taken, %{branch: base_branch, files: files, head_before: head_before}}
+
+      {:conflict, [_ | _] = files} ->
+        {:base_conflict, %{branch: base_branch, files: files, base_files: files_changed_on_base(context)}}
+
+      _current_or_not_taken ->
+        :ok
+    end
+  end
+
+  # Never over files the agent left uncommitted, told of them as often as it is (`committed/1`): an undone merge
+  # would take one of its own with it.
+  defp takes_base?(head, context) do
+    base_takes(context) < @base_takes_max and head != origin_head(context) and Map.get(context, :conflict_asked_at) != base_head(context) and
+      Git.run(["status", "--porcelain"], context.workspace, nil) == {:ok, ""}
+  end
+
+  defp base_takes(context), do: Map.get(context, :base_takes, 0)
+  defp took_base(context), do: Map.put(context, :base_takes, base_takes(context) + 1)
+
+  defp base_head(context), do: Git.run(["rev-parse", "refs/remotes/origin/#{context.base_branch}"], context.workspace, nil)
+
+  # What the merge brought in is untested with the change: the steps that read any of it run again
+  # (`PhaseSteps`, by their inputs), and the rest are skipped. The walk then comes back to the handoff.
+  defp check_merged_base(steps, step, merge, context) do
+    text =
+      "#{merge.branch} had moved since this run took it in, so Symphony merged it into #{context.branch} before the push. " <>
+        "The steps that read what the merge brought in run again."
+
+    note_base(@base_merged_signal, text, merge, step, context)
+    check_step = first_check_step(steps) || step
+    context = Map.put(context, :checked_again_at, head(context))
+
+    case {install_after_merge(context), PhaseSteps.next(steps, step, :failed)} do
+      {install_failure, {:ok, back}} when install_failure != "" -> walk(steps, back, %{step: step, output: String.trim(install_failure)}, %{}, context)
+      _installed -> walk(steps, check_step, nil, %{}, context)
+    end
+  end
+
+  # The agent that wrote this side of the conflict resolves it, in the session it wrote it in. A list whose handoff
+  # goes back nowhere pushes the branch as it is.
+  defp ask_about_base_conflict(steps, step, conflict, context) do
+    # Asked about one commit of the base branch once: an agent that left the conflict had its say.
+    context = Map.put(context, :conflict_asked_at, base_head(context))
+
+    case PhaseSteps.next(steps, step, :failed) do
+      {:ok, back} ->
+        text =
+          "#{conflict.branch} had moved since this run took it in, and it conflicts with #{context.branch} in " <>
+            "#{Enum.join(conflict.files, ", ")}. Nothing was pushed yet: this run's agent resolves the conflict first."
+
+        note_base(@base_conflict_signal, text, conflict, step, context)
+        walk(steps, back, %{step: step, output: "", base_conflict: conflict}, %{}, context)
+
+      _nowhere ->
+        walk(steps, step, nil, %{}, context)
+    end
+  end
+
+  defp note_base(signal, text, merge, step, context) do
+    named = Map.new(merge, fn {key, value} -> {key, if(is_list(value), do: Enum.take(value, @base_files_named_max), else: value)} end)
+    text = SecretRedaction.first_characters(text, @activity_text_max)
+    details = Map.merge(named, %{step_id: step.id, reason: text})
+    RemoteSink.record_event(context, "note", %{text: text, signal: signal, signal_details: details}, [])
+  end
+
+  # What the base branch gained since this branch took it in.
+  defp files_changed_on_base(context) do
+    {read, files} = Git.run(["diff", "--name-only", "--no-renames", "HEAD...refs/remotes/origin/#{context.base_branch}"], context.workspace, nil)
+    if read == :ok, do: String.split(files, "\n", trim: true), else: []
+  end
+
   # A fetch that fails takes nothing: the push then says what is wrong.
   defp fetch_and_take(context, branch) do
-    case Git.run(["fetch", "--quiet", "origin"], context.workspace, context.run_token) do
+    case fetch(context) do
       {:ok, _output} -> Git.take_origin_branch(context.workspace, branch)
       {:error, _output} -> :current
     end
   end
+
+  defp fetch(context), do: Git.run(["fetch", "--quiet", "origin"], context.workspace, context.run_token)
 
   defp checked(steps, context) do
     head = head(context)
@@ -1357,7 +1495,7 @@ defmodule SymphonyElixir.Runner.Walk do
           @push_words <> "\n\n",
           PhaseSteps.prompt_section(step, carry, notes, agent_harness(context))
         ]),
-        steered(context) <> correction_section(step, corrections)
+        waiting_guidance(context) <> correction_section(step, corrections)
       )
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
@@ -1530,11 +1668,24 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp agent_harness(context), do: context.harness_id
 
-  # The steers that came since the last agent turn open this one's prompt.
-  defp steered(context) do
+  @doc """
+  The Conductor's guidance that came since the run's last agent turn, taken off the queue, as the words the
+  next turn's prompt opens with: a step of the walk's, or of a stepped QA pass (`SymphonyElixir.Runner.QaSteps`).
+  Empty when none waits.
+  """
+  @spec waiting_guidance(map()) :: String.t()
+  def waiting_guidance(context) do
     case Steers.take(context.steers) do
       [] -> ""
-      texts -> Steer.guidance(Enum.map(texts, &%{text: &1})) <> "\n\n"
+      steers -> Steer.guidance(steers) <> "\n\n" <> passed_since_words(steers, context)
+    end
+  end
+
+  # Which failed steps the guidance answers that passed since, so the agent does not fix them again.
+  defp passed_since_words(steers, context) do
+    case for(%{failed_step: id} = steer <- steers, answers_passed_step?(steer, context), uniq: true, do: "`#{id}`") do
+      [] -> ""
+      ids -> "Since that guidance was written, what it answers has passed: #{Enum.join(ids, ", ")}.\n\n"
     end
   end
 

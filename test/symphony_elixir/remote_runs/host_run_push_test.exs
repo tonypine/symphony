@@ -100,6 +100,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
       "code", workspace ->
         commit!(workspace, "more.txt")
         update_branch_on_github!(context, "from_main.ex")
+        # The base branch moves on past what GitHub merged into the ticket's branch.
+        move_main_on_github!(context, "later_on_main.ex", "x\n")
 
       _step, _workspace ->
         :ok
@@ -108,13 +110,36 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     assert run!(context, "run-2", script) == {:done, :handed_off}
     assert_pushed(context)
     assert "from_main.ex" in files(context)
+    assert "later_on_main.ex" in files(context)
     assert refusals() == []
     # The agent wrote its code once: nothing about the move was its to fix.
     assert length(turns("code")) == 2
   end
 
-  test "a branch GitHub holds in conflict with the run's goes to the agent, named, and is pushed once merged", context do
-    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+  test "a base branch, then a branch on GitHub, in conflict with the run's work goes to the agent, named, and the work is pushed once merged", context do
+    # Another ticket's pull request, which touches the same file, merges as this run's agent ends its work: no
+    # delivery tells Symphony, and its handoff takes the base branch in before the pull request opens.
+    first_script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "notes.txt")) do
+          {_output, _conflict} = System.cmd("git", ["merge", "origin/main"], cd: workspace, stderr_to_stdout: true, env: git_env())
+          commit!(workspace, "notes.txt", "both tickets'\n")
+        else
+          commit!(workspace, "notes.txt", "this ticket's\n")
+          move_main_on_github!(context, "notes.txt", "the other ticket's\n")
+        end
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-1", first_script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert git!(context.github, ["merge-base", @branch, "main"]) == git!(context.github, ["rev-parse", "main"])
+    assert git!(context.github, ["show", "#{@branch}:notes.txt"]) == "both tickets'\n"
+    assert [_first, base_conflict] = turns("code")
+    assert base_conflict =~ "main moved while you worked, and the two conflict in notes.txt"
+    assert refusals() == []
 
     script = fn
       "code", workspace ->
@@ -133,7 +158,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
 
     assert run!(context, "run-2", script) == {:done, :handed_off}
     assert_pushed(context)
-    assert [_first_run, _second_run, conflict] = turns("code")
+    assert [_second_run, conflict] = turns("code")
     assert conflict =~ "git merge origin/#{@branch}"
     assert conflict =~ "notes.txt"
   end
@@ -361,6 +386,13 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     git!(person, ["checkout", "-q", "theirs"])
     git!(person, ["merge", "-q", "--no-edit", "main"])
     git!(person, ["push", "-q", github, "theirs:#{@branch}"])
+  end
+
+  # Another ticket's pull request merges into main.
+  defp move_main_on_github!(%{person: person, github: github}, file, text) do
+    git!(person, ["checkout", "-q", "main"])
+    commit!(person, file, text)
+    git!(person, ["push", "-q", github, "main"])
   end
 
   defp push_on_github!(%{person: person, github: github}, file, text) do

@@ -1611,7 +1611,8 @@ defmodule SymphonyElixir.ConductorTest do
     defp turn_end(failed), do: failed
 
     defp watch!(ctx, answers, opts \\ []) do
-      log = capture_log([level: :info], fn -> assert Conductor.watch(ctx.run, "waiver_requested", [turn: turns(answers), settings: @on] ++ opts) == :ok end)
+      {ran, opts} = Keyword.pop(opts, :ran, :ok)
+      log = capture_log([level: :info], fn -> assert Conductor.watch(ctx.run, "waiver_requested", [turn: turns(answers), settings: @on] ++ opts) == ran end)
       {log, ctx.issue_id |> Facts.events() |> SymphonyElixir.WaiverRequests.list(ctx.run.run_id)}
     end
 
@@ -1652,7 +1653,7 @@ defmodule SymphonyElixir.ConductorTest do
       ask_waivers!(ctx, ["c2"])
       gate = start_supervised!({ConductorGate, name: :"gate_#{ctx.issue_id}"})
       :ok = ConductorGate.handover(gate)
-      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [], gate: gate)
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [], gate: gate, ran: :not_run)
 
       assert {_log, [%{state: :waiting, failed_turns: 1}]} = watch!(ctx, [{:error, :boom, 0}])
       assert {_log, [%{state: :unanswered, failed_turns: 2}]} = watch!(ctx, [:crash])
@@ -1662,7 +1663,8 @@ defmodule SymphonyElixir.ConductorTest do
       ask_waivers!(ctx, ["c2"])
       seen = fn _info, _identifier -> :ok end
       limited = {:error, {:usage_limited, %{provider: "anthropic"}}, 0}
-      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited], usage_limit_seen: seen)
+      cut = watch!(ctx, [limited], usage_limit_seen: seen, ran: :not_run)
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = cut
       assert_received {:prompt, _asked}
 
       on_exit(fn -> RunStore.put_usage_limits(%{}) end)
@@ -1677,7 +1679,7 @@ defmodule SymphonyElixir.ConductorTest do
 
       :ok = RunStore.put_usage_limits(held)
 
-      assert {log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited])
+      assert {log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited], ran: :not_run)
       refute_received {:prompt, _none}
       assert log =~ "Conductor watch waits"
     end
@@ -1907,6 +1909,35 @@ defmodule SymphonyElixir.ConductorTest do
       pr_run = Map.put(run, :run_kind, :pr)
       assert Conductor.watch(pr_run, "step_failed", turn: turn) == :ok
       assert :ets.lookup(:symphony_conductor_steer, {:queue, run_id}) == []
+    end
+
+    test "a steer names the failed step its turn looked at, unless a new plan goes with it", ctx do
+      host_id = "hst_watch_#{System.unique_integer([:positive])}"
+      run_id = ctx.run.run_id
+      run = %{ctx.run | run_profile: %{kind: :implementation, model: "m", harness: "claude"}}
+      ticket = %{repo_key: "default", issue_id: ctx.issue_id}
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, ticket: ticket})
+      on_exit(fn -> RunStore.delete_run_spec(run_id) end)
+      {:ok, []} = Control.connect(host_id, nil)
+      failed = %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", returns_to: "code"}
+      record!(ctx.issue_id, "step.completed", failed, run_id: run_id)
+      steer = turn(watch_answer(%{"steer" => %{"message" => "Run it alone.", "when" => "next_turn"}}))
+
+      assert Conductor.watch(run, "step_failed_twice", turn: steer) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.steer", failed_step: "tests"}}
+
+      assert Conductor.watch(run, "run_minutes", turn: steer) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.steer"} = command}
+      refute Map.has_key?(command, :failed_step)
+
+      # The run was not told this plan yet, so the steer asks for more than the fix.
+      checks = [%{id: "c1", kind: "outcome", statement: "The gate signs.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      plan = Map.merge(plan, %{reason: "Asked", by: "grooming"})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, plan)
+      assert Conductor.watch(run, "step_failed_twice", turn: steer) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.steer", text: "Run it alone.\n\nPlan version" <> _plan} = command}
+      refute Map.has_key?(command, :failed_step)
     end
 
     test "a plan the turn wrote goes to the coding run it watches, so the run's code is written from it", ctx do

@@ -5,22 +5,37 @@ defmodule SymphonyElixir.Conductor.Watch do
   (`SymphonyElixir.Conductor.watch/3`), which may steer the run (`SymphonyElixir.Conductor.Steer`),
   or stop it with a question to the person.
 
-  It looks when (`trigger/4`):
+  It looks for a reason of these (`reasons/4`):
 
     * the run asked for a check of the plan to be waived and waits for the answer (`waiver_requested`,
       `SymphonyElixir.WaiverRequests`);
-    * a step of the run ended `failed` (`step_failed`), or the same step failed again after
-      an agent's turn ended (`step_failed_twice`): with no turn between, nobody had tried to fix it;
+    * the same step failed again after an agent's turn ended (`step_failed_twice`): with no turn
+      between, nobody had tried to fix it;
+    * a step ended `failed` and nothing has decided what comes next (`step_failed`). A coding run's
+      failed step names the step its walk goes on at (`returns_to`): the run is already on its way to
+      fix it, or to try again, so a look could change nothing. One that ends the run (`returns_to` is
+      `end`, a second failure on the same inputs, say) is none of these: no turn is left to steer;
     * a step of a stepped QA pass answered `plan_mismatch` or `blocked` (`qa_step_answer`), read from
       the `result` the pass puts on the step's own `step.completed` (`SymphonyElixir.QaAgent.StepPayload`);
     * the run passed `watch.run_minutes` (`run_minutes`) or `watch.run_tokens` (`run_tokens`),
-      unless it waits on a person's answer (its step's `waiting` is `answer`).
+      unless it waits on a person's answer (its step's `waiting` is `answer`): once at the limit, then
+      once each time it doubled.
 
-  Never more often than `watch.min_interval_minutes` per run, at most `watch.max_turns_per_run`
-  turns per run, one at a time. Neither limit holds a request to waive a check, nor counts its turn:
-  it is looked at as it is recorded, or as the turn under way ends. A turn that ended without
+  A failure counts while it stands: one whose step passed since is over.
+
+  The event is what makes it look: a reason is taken up as its step's end is recorded, or as the turn
+  under way ends. `watch.min_interval_minutes` holds only another look for the same reason (`due?/4`), which the
+  timer then takes. A run gets at most `watch.max_turns_per_run` looks at failures and answers, one turn at
+  a time. A look at the run's minutes or tokens is not counted: their doubling bounds them. A turn no
+  provider could take, or that its provider's usage limit cut, is no look, and its reasons are taken up
+  again at the timer. Neither limit holds a request to waive a check, nor counts its turn.
+
+  What was looked at is read from the ticket's record (`looked/2`): each turn's `run.started` says the run it
+  watched, what made it look and what it read, so a restart of Symphony changes nothing. A turn that ended without
   answering it is taken again at once, and after two such turns the request gets no answer, so the
-  person is asked. A turn that asked the person leaves the request waiting until they answer, then
+  person is asked. A turn stopped from outside (its task killed) says nothing itself: the watch hears of it from
+  the task's exit, records its end with the cause (`Conductor.record_stopped_watch/2`) as a turn not taken, and the
+  timer looks again. A turn that asked the person leaves the request waiting until they answer, then
   looks again. Turned off, the watch leaves the requests that wait without an answer. It checks the running runs on a timer and, while it is on, as each
   step of a running run is recorded (it listens to the ticket events only while on). A failed
   watch turn changes nothing for the run. It owns the steer table;
@@ -31,7 +46,7 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, CommandOutput, Conductor, Config, Orchestrator, WaiverRequests}
+  alias SymphonyElixir.{Artifacts, CommandOutput, Conductor, Config, Orchestrator, RunKind, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer}
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixirWeb.ObservabilityPubSub
@@ -39,21 +54,46 @@ defmodule SymphonyElixir.Conductor.Watch do
   @tick_ms 30_000
   @output_chars 3_000
   @qa_answer_statuses ["plan_mismatch", "blocked"]
+  # Where a failed step's `returns_to` says the run ends there (`SymphonyElixir.PhaseSteps`).
+  @run_ends "end"
+  # The triggers whose looks `max_turns_per_run` counts.
+  @counted_triggers ["step_failed_twice", "step_failed", "qa_step_answer"]
 
   @typedoc """
-  One run's watch: turns run, when the last started (monotonic ms), the events already read, whether a
-  turn runs, and the requests to waive a check a turn took, each with its failed turns then.
+  Why the watch looks at a run, and at what: the step that failed or answered, or how many times the
+  run's minutes or tokens doubled since their limit.
   """
-  @type run_watch :: %{
-          required(:turns) => non_neg_integer(),
-          required(:last_ms) => integer() | nil,
-          required(:seen) => MapSet.t(String.t()),
-          required(:busy) => boolean(),
-          optional(:issue_id) => String.t(),
-          optional(:requests) => [{String.t(), non_neg_integer()}]
+  @type reason :: {trigger :: String.t(), about :: String.t() | non_neg_integer()}
+
+  @typedoc """
+  One look at a run as its Conductor turn records it (`look/4`): the watched run, what made Symphony look,
+  every reason that stood, each a `trigger` and what it is `about`, and the run's newest event the turn read.
+  """
+  @type look :: %{
+          run_id: String.t(),
+          trigger: String.t(),
+          reasons: [%{trigger: String.t(), about: String.t() | non_neg_integer()}],
+          read_to: String.t() | nil
         }
 
-  @typedoc "What makes the watch look: its timer, a step's end, a request to waive a check (or the end of a turn, which may have let one wait) or a person's answer."
+  @typedoc """
+  What the turns on a run looked at (`looked/2`): how many looks there were, how many of them count toward
+  `max_turns_per_run`, when each reason was last looked at, and the ids of the run's events they read.
+  """
+  @type looked :: %{
+          looks: non_neg_integer(),
+          counted: non_neg_integer(),
+          reasons: %{reason() => DateTime.t()},
+          seen: MapSet.t(String.t())
+        }
+
+  @typedoc """
+  What this process holds of a running run: whether a turn on it runs, and the requests to waive a check a
+  turn took, each with its failed turns then.
+  """
+  @type run_watch :: %{busy: boolean(), issue_id: String.t(), requests: [{String.t(), non_neg_integer()}]}
+
+  @typedoc "What makes the watch look: its timer, a step's end, a request to waive a check, the end of a turn (which may have let either wait) or a person's answer."
   @type occasion :: :tick | :step | :request | :answer
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -68,6 +108,8 @@ defmodule SymphonyElixir.Conductor.Watch do
     {:ok,
      %{
        runs: %{},
+       # The run each turn's task looks at, by the monitor of the task.
+       tasks: %{},
        tick_ms: tick_ms,
        subscribe: Keyword.get(opts, :subscribe, true),
        subscribed: false,
@@ -75,7 +117,7 @@ defmodule SymphonyElixir.Conductor.Watch do
        on: true,
        running: Keyword.get(opts, :running, &running/0),
        start_turn: Keyword.get(opts, :start_turn) || (&start_turn/3),
-       now_ms: Keyword.get(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+       now: Keyword.get(opts, :now, &DateTime.utc_now/0)
      }}
   end
 
@@ -89,19 +131,45 @@ defmodule SymphonyElixir.Conductor.Watch do
   def handle_info({:ticket_event, %{type: "check.waiver_requested", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :request)}
   def handle_info({:ticket_event, %{type: "question.answered", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :answer)}
 
-  # A request to waive a check that came while the turn ran is taken up now.
+  # What came while the turn ran is taken up now.
   def handle_info({:watch_done, run_id}, state) do
+    state = forget_task(state, run_id)
+
     case state.runs do
-      %{^run_id => run_watch} ->
-        runs = Map.put(state.runs, run_id, %{run_watch | busy: false})
-        {:noreply, look(%{state | runs: runs}, run_watch.issue_id, :request)}
+      %{^run_id => %{busy: true} = run_watch} ->
+        {:noreply, look(put_in(state, [:runs, run_id], %{run_watch | busy: false}), run_watch.issue_id, :request)}
 
       _forgotten ->
         {:noreply, state}
     end
   end
 
+  # The turn looked at nothing (no provider took it to its end, or it could not be planned): the timer looks again.
+  def handle_info({:turn_not_run, run_id}, state), do: {:noreply, state |> forget_task(run_id) |> free(run_id)}
+
+  # A turn's task that ended without a word was stopped from outside.
+  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) when is_map_key(state.tasks, monitor) do
+    {run, tasks} = Map.pop!(state.tasks, monitor)
+    Conductor.record_stopped_watch(run, reason)
+    {:noreply, free(%{state | tasks: tasks}, run.run_id)}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  # The task said how its turn ended, so its exit says nothing more.
+  defp forget_task(state, run_id) do
+    {ended, tasks} = Map.split_with(state.tasks, fn {_monitor, run} -> run.run_id == run_id end)
+    Enum.each(Map.keys(ended), &Process.demonitor(&1, [:flush]))
+    %{state | tasks: tasks}
+  end
+
+  # No turn looks at the run any more; one that ended meanwhile is forgotten already.
+  defp free(state, run_id) do
+    case state.runs do
+      %{^run_id => run_watch} -> put_in(state, [:runs, run_id], %{run_watch | busy: false})
+      _forgotten -> state
+    end
+  end
 
   @doc "Whether the Conductor watches running runs (`conductor.enabled` and `conductor.watch.enabled`)."
   @spec on?() :: boolean()
@@ -157,40 +225,86 @@ defmodule SymphonyElixir.Conductor.Watch do
   end
 
   defp consider(state, %{run_id: run_id, issue_id: issue_id} = run, watch, occasion) when is_binary(run_id) do
-    now = state.now_ms.()
-    run_watch = Map.get(state.runs, run_id, %{turns: 0, last_ms: nil, seen: MapSet.new(), busy: false, issue_id: issue_id, requests: []})
-    events = if run_watch.busy, do: [], else: Facts.events(issue_id)
-    run_events = Enum.filter(events, &(&1.run_id == run_id))
-    requests = new_requests(events, run, run_watch, occasion)
-
-    with [] <- requests,
-         true <- occasion != :request and may_look?(run_watch, watch, now),
-         {trigger, seen} <- trigger(run_events, run, watch, run_watch.seen) do
-      start_turn(state, run, trigger, %{run_watch | turns: run_watch.turns + 1, last_ms: now, seen: seen})
-    else
-      [_ | _] = requests ->
-        # The turn reads the run's failed steps too, so they are no reason to look again.
-        seen = with {_trigger, seen} <- trigger(run_events, run, watch, run_watch.seen) || run_watch.seen, do: seen
-        start_turn(state, run, "waiver_requested", %{run_watch | seen: seen, requests: requests})
-
-      _quiet ->
-        put_in(state, [:runs, run_id], run_watch)
+    case Map.get(state.runs, run_id) || %{busy: false, issue_id: issue_id, requests: []} do
+      %{busy: true} -> state
+      run_watch -> look_if_needed(state, run, run_watch, watch, occasion)
     end
   end
 
   defp consider(state, _run, _watch, _occasion), do: state
 
+  defp look_if_needed(state, run, run_watch, watch, occasion) do
+    events = Facts.events(run.issue_id)
+    looked = looked(events, run.run_id)
+    reasons = events |> Enum.filter(&(&1.run_id == run.run_id)) |> reasons(run, watch, looked.seen)
+
+    case {new_requests(events, run, run_watch, occasion), Enum.find(reasons, &due?(&1, looked, watch, state.now.()))} do
+      {[_ | _] = requests, _reason} -> start_turn(state, run, "waiver_requested", %{run_watch | requests: requests})
+      {[], {trigger, _about}} -> start_turn(state, run, trigger, run_watch)
+      {[], nil} -> put_in(state, [:runs, run.run_id], run_watch)
+    end
+  end
+
   defp start_turn(state, run, trigger, run_watch) do
     Logger.info("Conductor watch looks at issue_id=#{run.issue_id} run_id=#{run.run_id} trigger=#{trigger}")
-    state.start_turn.(run, trigger, self())
+    state = watch_task(state, run, state.start_turn.(run, trigger, self()))
     put_in(state, [:runs, run.run_id], %{run_watch | busy: true})
+  end
+
+  defp watch_task(state, run, {:ok, pid}) when is_pid(pid), do: put_in(state, [:tasks, Process.monitor(pid)], run)
+  defp watch_task(state, _run, _started), do: state
+
+  @doc """
+  The look at `run` a turn that `trigger` started takes, for its record: every reason that stands in `events`
+  (the ticket's, oldest first, as the turn reads them), since a turn reads the whole run.
+  """
+  @spec look([Event.t()], map(), String.t(), Config.Schema.Conductor.Watch.t()) :: look()
+  def look(events, %{run_id: run_id} = run, trigger, watch) do
+    run_events = Enum.filter(events, &(&1.run_id == run_id))
+    reasons = reasons(run_events, run, watch, looked(events, run_id).seen)
+    newest = List.last(run_events)
+    %{run_id: run_id, trigger: trigger, reasons: for({trigger, about} <- reasons, do: %{trigger: trigger, about: about}), read_to: newest && newest.id}
+  end
+
+  @doc """
+  What the Conductor's turns on the run `run_id` looked at, read from the ticket's `events` (oldest first): a
+  turn's look is on its `run.started` (`signal_details.watch`). A turn is a look once it ended, however it did;
+  one its provider did not take to its end or whose task was stopped (`signal_details.not_taken` on its
+  `run.ended`), or that stopped with Symphony, is none.
+  """
+  @spec looked([Event.t()], String.t()) :: looked()
+  def looked(events, run_id) do
+    ended = for %Event{type: "run.ended"} = ended <- events, is_nil(details(ended)[:not_taken]), into: MapSet.new(), do: ended.run_id
+
+    looks =
+      for %Event{type: "run.started", at: at} = started <- events,
+          %{watch: %{run_id: ^run_id} = look} <- [details(started)],
+          MapSet.member?(ended, started.run_id),
+          do: {at, look}
+
+    run_event_ids = for %Event{run_id: ^run_id, id: id} <- events, do: id
+
+    %{
+      looks: length(looks),
+      counted: Enum.count(looks, fn {_at, look} -> look.trigger in @counted_triggers end),
+      reasons: for({at, look} <- looks, reason <- look.reasons, into: %{}, do: {{reason.trigger, reason.about}, at}),
+      seen: for({_at, look} <- looks, id <- read_ids(run_event_ids, look.read_to), into: MapSet.new(), do: id)
+    }
+  end
+
+  defp details(%Event{payload: payload}), do: Map.get(payload, :signal_details) || %{}
+
+  # The run's events up to the newest one a turn read.
+  defp read_ids(run_event_ids, read_to) do
+    case Enum.find_index(run_event_ids, &(&1 == read_to)) do
+      nil -> []
+      index -> Enum.take(run_event_ids, index + 1)
+    end
   end
 
   # The requests to waive a check that wait and that no turn took since they last changed. One a turn
   # took and left as it was (Symphony is about to restart, its answer could not be stored) is taken
   # again at the timer; one that waits on the Conductor's question to the person, once they answered.
-  defp new_requests(_events, _run, %{busy: true}, _occasion), do: []
-
   defp new_requests(events, run, run_watch, occasion) do
     waiting = events |> WaiverRequests.waiting(run.run_id) |> Enum.reject(&Conductor.asked_person_since?(run.issue_id, &1))
     requests = for request <- waiting, do: {request.id, request.failed_turns}
@@ -199,50 +313,68 @@ defmodule SymphonyElixir.Conductor.Watch do
     if requests -- taken == [], do: [], else: requests
   end
 
-  @doc "Whether a run may be looked at now: no turn runs on it, it has turns left and the interval passed."
-  @spec may_look?(run_watch(), Config.Schema.Conductor.Watch.t(), integer()) :: boolean()
-  def may_look?(run_watch, watch, now_ms) do
-    not run_watch.busy and run_watch.turns < watch.max_turns_per_run and
-      (is_nil(run_watch.last_ms) or now_ms - run_watch.last_ms >= watch.min_interval_minutes * 60_000)
+  @doc """
+  Whether `reason` is looked at now (`now`), after what was `looked` at. A failure or an answer is while the run
+  has counted looks left and the interval passed since the last look for the same one; a limit is once at each
+  doubling, however many looks the run had.
+  """
+  @spec due?(reason(), looked(), Config.Schema.Conductor.Watch.t(), DateTime.t()) :: boolean()
+  def due?({_trigger, doublings} = reason, looked, _watch, _now) when is_integer(doublings), do: not is_map_key(looked.reasons, reason)
+
+  def due?(reason, looked, watch, now) do
+    looked_at = looked.reasons[reason]
+    looked.counted < watch.max_turns_per_run and (is_nil(looked_at) or DateTime.diff(now, looked_at, :second) >= watch.min_interval_minutes * 60)
   end
 
   @doc """
-  What makes the watch look at `run` now, from its `events` (oldest first) and its live state
-  (`started_at`, `total_tokens`), with the event ids `seen` already: `{trigger, seen}` with the ids
-  read now added, or nil. A failed step or a QA step's answer counts once; time and tokens count
-  while they stay over the limit and the run does not wait on a person's answer.
+  Why the watch would look at `run` now, the strongest reason first, from its `events` (oldest
+  first) and its live state (`run_profile`, `started_at`, `total_tokens`); the events whose ids are
+  in `seen` are read already. A step's newest end alone counts, so a failure its step passed since is
+  none, nor is a first one whose handling the run's walk decided, nor one that ends the run.
   """
-  @spec trigger([Event.t()], map(), Config.Schema.Conductor.Watch.t(), MapSet.t(String.t())) ::
-          {String.t(), MapSet.t(String.t())} | nil
-  def trigger(events, run, watch, seen) do
-    new = Enum.reject(Enum.filter(events, &failure?/1) ++ Enum.filter(events, &qa_answer?/1), &MapSet.member?(seen, &1.id))
-    seen = Enum.reduce(new, seen, &MapSet.put(&2, &1.id))
+  @spec reasons([Event.t()], map(), Config.Schema.Conductor.Watch.t(), MapSet.t(String.t())) :: [reason()]
+  def reasons(events, run, watch, seen) do
+    new = &(not MapSet.member?(seen, &1.id))
+    ends = events |> Enum.filter(&(&1.type == "step.completed")) |> newest_of_each_step()
+    failures = Enum.filter(ends, &(failure?(&1) and new.(&1) and not ends_run?(&1, run)))
+    {twice, once} = Enum.split_with(failures, &failed_twice?(&1, events))
+    undecided = Enum.reject(once, &walk_decided?(&1, run))
+    answers = Enum.filter(events, &(qa_answer?(&1) and new.(&1)))
 
-    case event_trigger(new, events) || limit_trigger(run, watch) do
-      nil -> nil
-      trigger -> {trigger, seen}
-    end
+    about_steps =
+      for {trigger, ends} <- [{"step_failed_twice", twice}, {"step_failed", undecided}, {"qa_step_answer", answers}],
+          step_end <- ends,
+          do: {trigger, step_end.payload[:step_id]}
+
+    Enum.uniq(about_steps) ++ limit_reasons(run, watch)
   end
 
-  defp event_trigger(new, events) do
-    cond do
-      Enum.any?(new, &(failure?(&1) and failed_twice?(&1, events))) -> "step_failed_twice"
-      new_failure?(new) -> "step_failed"
-      new != [] -> "qa_step_answer"
-      true -> nil
-    end
-  end
+  defp newest_of_each_step(ends), do: ends |> Enum.reverse() |> Enum.uniq_by(& &1.payload[:step_id]) |> Enum.reverse()
+
+  # A coding run's walk goes on at the step its failed step names. A QA pass goes on too, but to its next
+  # step: nobody fixes what failed.
+  defp walk_decided?(failure, run), do: coding?(run) and is_binary(failure.payload[:returns_to])
+
+  # A QA pass's step may say `end` too, and the pass goes on to its next step all the same.
+  defp ends_run?(failure, run), do: run_profile(run, :kind) != "qa" and failure.payload[:returns_to] == @run_ends
+
+  defp coding?(run), do: run_profile(run, :kind) in Enum.map(RunKind.coding_kinds(), &Atom.to_string/1)
 
   # A run that waits on a person's answer does nothing until it comes: its time and tokens say nothing new.
-  defp limit_trigger(%{step: %{waiting: "answer"}}, _watch), do: nil
+  defp limit_reasons(%{step: %{waiting: "answer"}}, _watch), do: []
 
-  defp limit_trigger(run, watch) do
-    cond do
-      minutes(run) >= watch.run_minutes -> "run_minutes"
-      (run[:total_tokens] || 0) >= watch.run_tokens -> "run_tokens"
-      true -> nil
-    end
+  defp limit_reasons(run, watch) do
+    limits = [
+      {"run_minutes", minutes(run), watch.run_minutes},
+      {"run_tokens", run[:total_tokens] || 0, watch.run_tokens}
+    ]
+
+    for {trigger, spent, limit} <- limits, spent >= limit, do: {trigger, doublings(spent, limit)}
   end
+
+  # How many times `spent` doubled since it was `limit`.
+  defp doublings(spent, limit) when spent < limit * 2, do: 0
+  defp doublings(spent, limit), do: 1 + doublings(spent, limit * 2)
 
   # A QA step's answer that says the step could not be judged is on its own `step.completed` (`result`).
   defp qa_answer?(%Event{type: "step.completed", actor: %{kind: :machine}, payload: %{result: %{} = result}}),
@@ -250,7 +382,6 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   defp qa_answer?(_event), do: false
 
-  defp new_failure?(new), do: Enum.any?(new, &failure?/1)
   defp failure?(event), do: event.type == "step.completed" and event.payload[:outcome] == "failed"
 
   # Whether an agent's turn ended after the step's first failure of `events` and before this one; an agent
@@ -277,13 +408,18 @@ defmodule SymphonyElixir.Conductor.Watch do
   def running_in(%{running: running}) when is_list(running), do: running
   def running_in(_unavailable), do: []
 
-  # The turn runs on its own: whatever it does, it tells the watch it is done.
+  # The turn runs on its own: whatever it does, it tells the watch it is over. One stopped from outside can't,
+  # and the watch hears its task's exit.
   defp start_turn(run, trigger, watch) do
     Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
       try do
         Conductor.watch(run, trigger, [])
-      after
-        send(watch, {:watch_done, run.run_id})
+      catch
+        kind, reason ->
+          send(watch, {:turn_not_run, run.run_id})
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      else
+        ran -> send(watch, {if(ran == :not_run, do: :turn_not_run, else: :watch_done), run.run_id})
       end
     end)
   end

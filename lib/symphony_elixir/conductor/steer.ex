@@ -55,6 +55,8 @@ defmodule SymphonyElixir.Conductor.Steer do
   that reads it works from the version `plan_version` of the ticket's plan.
   `asked_by` names the Conductor turn that asked for it (its junction and the run id its not-done
   notes are keyed by), where a steer a run on a host never takes is said as not done.
+  `failed_step` is the failed step the steer answers and nothing else: the steer is out of date once
+  that step passed. One that carries a plan has none, since a plan asks for more than the fix.
   """
   @type steer :: %{
           required(:text) => String.t(),
@@ -63,6 +65,7 @@ defmodule SymphonyElixir.Conductor.Steer do
           required(:repo_key) => String.t(),
           required(:issue_id) => String.t(),
           optional(:plan_version) => non_neg_integer(),
+          optional(:failed_step) => String.t(),
           optional(:asked_by) => %{junction: String.t(), run_id: String.t()}
         }
 
@@ -90,9 +93,10 @@ defmodule SymphonyElixir.Conductor.Steer do
   from it once the steer is delivered. A run that writes no code gets only what was asked.
   """
   @spec with_plan(%{message: String.t(), when: String.t()} | nil, non_neg_integer() | nil, map(), %{
-          trigger: String.t(),
-          repo_key: String.t(),
-          issue_id: String.t()
+          required(:trigger) => String.t(),
+          required(:repo_key) => String.t(),
+          required(:issue_id) => String.t(),
+          optional(:failed_step) => String.t()
         }) :: steer() | nil
   def with_plan(asked, version, run, %{issue_id: issue_id} = ticket) do
     plan = if coding_run?(run), do: TicketPlan.current(issue_id)
@@ -119,7 +123,7 @@ defmodule SymphonyElixir.Conductor.Steer do
     outline = "#{steer.text}\n\nPlan version #{plan.version}: #{plan.summary}\n\nChecks:\n#{checks}\n\n"
     whole = outline <> plan.text
     text = if String.length(whole) <= @whole_plan_steer_max, do: whole, else: outline <> read_plan(plan, run)
-    Map.merge(steer, %{text: text, plan_version: plan.version})
+    steer |> Map.delete(:failed_step) |> Map.merge(%{text: text, plan_version: plan.version})
   end
 
   defp read_plan(plan, run) do

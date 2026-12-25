@@ -8,8 +8,8 @@ defmodule SymphonyElixir.QaAgent.PassServices.Remote do
       one Symphony's restart interrupted (`SymphonyElixir.PhaseSteps.RemoteSink.find_interrupted_run/2`);
     * the text around each step's prompt was computed by Symphony at dispatch, from its record
       (`SymphonyElixir.RemoteRuns.SteppedQa`), and rides on the job: `prompt_parts` (each part of
-      `SymphonyElixir.QaAgent.prompt_parts/3`, by name), `design_checks`; the steers and messages
-      that came after dispatch reach the run as its steers do, not here;
+      `SymphonyElixir.QaAgent.prompt_parts/3`, by name), `design_checks`; the steers that came after
+      dispatch open the turn's prompt as it is sent (`SymphonyElixir.Runner.QaSteps.HostAgent.run_turn/4`), not here;
     * the pages the app opens on are the `page` values its product declares as launch settings
       (`pages` on the job), and a setting's page opens there when it is one of them.
   """

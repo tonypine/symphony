@@ -683,7 +683,8 @@ newest one is the ticket read's `brief`), `conductor.update` and `conductor.inst
 what the Conductor's turn at a junction wrote, naming the junction: an update for the person, markdown in the Conductor's voice, at most
 1,200 characters, with the ids of the events it rests on in `refs`, which the timeline shows as an
 entry titled Update (a watch turn's update also carries `watch`: the watched `run_id`, `trigger`, `steered`,
-`when` and `stopped`), and the `blocks` the Conductor picked, resolved from the ticket's records
+`when` and `stopped`; the look itself, with its trigger and every reason that stood, is on the turn's
+`run.started` under `signal_details.watch`, which the watch reads back, so a restart forgets no look), and the `blocks` the Conductor picked, resolved from the ticket's records
 (`docs/control-api.md`); and advice for the next run, at most 3,000 characters, which the next run's
 prompt carries as its own section, marked as advice and wrapped as untrusted data, and which
 carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass that could not judge
@@ -6055,7 +6056,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the
   run's runner, which opens the agent's next turn with it; it never interrupts a turn there. One still
   waiting when the code step's work would be checked or handed off sends the run back to that step
-  first, so no guidance is left untaken. It is
+  first, so no guidance is left untaken. One that answers a failed step (`failed_step`, optional on the
+  command) MUST NOT send the run back once that step passed: the run's next agent turn takes it. A stepped
+  QA pass's next step opens with it too. One that no turn was left to read MUST be said in a note, with its text,
+  as the run ends. It is
   stored as pending when sent and sent again at startup and on each connect of the host's agent
   until the agent answers it. It is recorded as delivered once the agent acks it, and as undelivered,
   with the reason, when the agent declines it (`POST /agent/commands/:id/decline`: no runner of the
@@ -6137,8 +6141,8 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   and prompt; Symphony unreachable leaves the grants the run has.
 - When `tests_last_failures`, `tests_related`, `tests_wider` or `e2e_tests` fails and the base branch
   moved on GitHub since the run took it in, the runner MUST merge the base into the branch, install the
-  dependencies again and go through the check steps again before the agent is asked to fix anything,
-  with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
+  dependencies again and give the failure to the agent with the files the merge brought in, before any step
+  runs again, with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
   failure. A failure on a base that did not move goes to the agent.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
@@ -6146,10 +6150,13 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
   parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
   clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
-  branch starts). A fetch first brings the branch in Symphony's clone up to GitHub's. Before its push
+  branch starts). A fetch first brings the branch in Symphony's clone, and the base branch, up to GitHub's. Before its push
   the runner settles the branch: files left uncommitted, and a conflict with GitHub's side of the
   branch, go back to the agent, named; GitHub's commits that merge cleanly are merged in; and a head
   the run's own check steps did not pass at (or have nothing to run at) goes through them again. A
+  base branch that moved is merged in too, before a push that has something to push: only the steps
+  whose inputs the merge changed run again, and a conflict goes to the run's agent in the same session,
+  with the files named. After two of these the branch is pushed as it is. A
   push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
   run failed.
 

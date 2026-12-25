@@ -750,6 +750,25 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert completed.(%{outcome: "failed"}) == %{title: "Build failed", detail: nil}
     end
 
+    test "a failed step that ends the run says so, and that it failed twice on the same inputs when that is why" do
+      ends = %{outcome: "failed", returns_to: "end", returns_to_title: "the end of the run", reason: "`mix compile` exited 1"}
+      completed = fn attrs -> render("step.completed", @build |> Map.merge(ends) |> Map.merge(attrs)) end
+
+      assert completed.(%{duration_ms: 240_000}) == %{title: "Build failed after 4 min: the run ends here", detail: "`mix compile` exited 1"}
+
+      # As the step's end is recorded, and as it is read back from a report.
+      for details <- [%{failed_on_same_inputs: true}, %{"failed_on_same_inputs" => true}] do
+        assert completed.(%{signal_details: details}) ==
+                 %{title: "Build failed: the run ends here", detail: "it failed twice on the same inputs · `mix compile` exited 1"}
+      end
+
+      assert completed.(%{signal_details: %{failed_tests: ["a"]}}).detail == "`mix compile` exited 1"
+
+      # A QA pass's step names no title for the end.
+      assert completed.(%{title: "Reviewing", mode: "delegated", returns_to_title: nil}) ==
+               %{title: "Step failed", detail: "Reviewing · the run ends here · `mix compile` exited 1"}
+    end
+
     test "a delegated step's title and reason are the agent's words, so they stay in the detail" do
       delegated = %{step_id: "code", title: "Writing the code", mode: "delegated"}
 
@@ -1214,6 +1233,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       assert render("note", note) == %{title: "QA waits on the PR watcher", detail: "the PR watcher: Checks are running on PR tonypine/symphony#894's head"}
       assert render("note", %{text: "x", signal: "ci_flake", signal_details: "none"}) == %{title: "CI passed on Symphony's rerun, a flake", detail: nil}
+      merged = %{text: "x", signal: "base_merged_before_push", signal_details: %{"reason" => "main had moved.", "files" => ["a.md"]}}
+      assert render("note", merged) == %{title: "Symphony merged the base branch in before the push", detail: "main had moved."}
+
+      assert render("note", %{text: "x", signal: "base_conflict_before_push"}).title ==
+               "The base branch conflicts with the work: the agent resolves it before the push"
+
       assert render("note", %{text: "x", signal: "dispatch_loop"}).title == "Symphony noted dispatch loop"
     end
 

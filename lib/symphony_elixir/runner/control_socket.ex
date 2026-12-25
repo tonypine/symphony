@@ -10,8 +10,9 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     * `{"type": "question_ended", "question_id": "…", "text": "…"}`: a question the run asked was
       withdrawn (`text` says why): nobody answers it now, so it is handed to `on_answer` as
       `{:ended, text}` and the step waiting on it stops waiting;
-    * `{"type": "steer", "text": "…"}`: the Conductor's guidance for the run's next agent turn,
-      handed to `on_steer` (text), which `SymphonyElixir.Runner.Steers.deliver/2` is in the runner;
+    * `{"type": "steer", "text": "…", "failed_step": "…"}`: the Conductor's guidance for the run's next
+      agent turn, with the failed step it answers when it answers one (an older host agent sends none), handed
+      to `on_steer` (text, step id or nil), which `SymphonyElixir.Runner.Steers.deliver/3` is in the runner;
     * `{"type": "stop"}`: stop the run, keeping the sandbox (`on_stop`);
     * `{"type": "cancel"}`: cancel the run (`on_cancel`).
 
@@ -35,7 +36,7 @@ defmodule SymphonyElixir.Runner.ControlSocket do
           {:path, Path.t()}
           | {:name, GenServer.name()}
           | {:on_answer, (String.t(), term() -> term())}
-          | {:on_steer, (String.t() -> term())}
+          | {:on_steer, (String.t(), String.t() | nil -> term())}
           | {:on_stop, (-> term())}
           | {:on_cancel, (-> term())}
 
@@ -152,8 +153,8 @@ defmodule SymphonyElixir.Runner.ControlSocket do
       {:ok, %{"type" => "question_ended", "question_id" => question_id} = command} when is_binary(question_id) ->
         callbacks.on_answer.(question_id, {:ended, ended_reason(command)})
 
-      {:ok, %{"type" => "steer", "text" => text}} when is_binary(text) ->
-        callbacks.on_steer.(text)
+      {:ok, %{"type" => "steer", "text" => text} = command} when is_binary(text) ->
+        callbacks.on_steer.(text, command["failed_step"])
 
       {:ok, %{"type" => "stop"}} ->
         callbacks.on_stop.()

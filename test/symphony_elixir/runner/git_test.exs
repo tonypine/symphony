@@ -17,6 +17,42 @@ defmodule SymphonyElixir.Runner.GitTest do
     assert Git.run_token_from_environment() == nil
   end
 
+  test "GitHub's branch would be taken only when it has commits the checkout lacks and they merge" do
+    root = Path.join(System.tmp_dir!(), "runner-git-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+    File.mkdir_p!(root)
+    git!(root, ["init", "-q", "-b", "work"])
+    commit!(root, "first")
+
+    commit_file! = fn branch, name, text ->
+      git!(root, ["checkout", "-q", branch])
+      File.write!(Path.join(root, name), text)
+      git!(root, ["add", "."])
+      commit!(root, name)
+      root |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    end
+
+    base = commit_file!.("work", "shared.txt", "base\n")
+    git!(root, ["branch", "main"])
+    origin_at = &git!(root, ["update-ref", "refs/remotes/origin/main", &1])
+
+    refute Git.takes_origin_branch?(root, "main"), "GitHub has no such branch"
+    origin_at.(base)
+    refute Git.takes_origin_branch?(root, "main"), "nothing new"
+
+    clean = commit_file!.("main", "new.txt", "new\n")
+    conflicting = commit_file!.("main", "shared.txt", "main's\n")
+    head = commit_file!.("work", "shared.txt", "the run's\n")
+    origin_at.(clean)
+    assert Git.takes_origin_branch?(root, "main")
+    origin_at.(conflicting)
+    refute Git.takes_origin_branch?(root, "main"), "it conflicts"
+
+    # The checkout stays as it was.
+    assert root |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
+    assert git!(root, ["status", "--porcelain"]) == ""
+  end
+
   describe "a command that reaches Symphony" do
     setup do
       root = Path.join(System.tmp_dir!(), "runner-git-#{System.unique_integer([:positive])}")

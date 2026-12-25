@@ -12,7 +12,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
     * where the pass stands, its pictures and the text Symphony computed for its prompts are the
       runner's (`SymphonyElixir.QaAgent.PassServices.Remote`), and its steps' notes and questions go
       through the runner's reports (`SymphonyElixir.PhaseSteps.RemoteSink`);
-    * each agent turn is a session of the walk's harness, with the run's tools (`Mcp.session_options/3`);
+    * each agent turn is a session of the walk's harness, with the run's tools (`Mcp.session_options/3`), its
+      prompt opened with the Conductor's guidance that came since the last one (`Walk.waiting_guidance/1`);
       the review's `qa_verdict` is the pass's verdict.
 
   The pass's end rides on `run.finished` (`qa.stepped`, `SteppedQa.result/1`), which Symphony
@@ -333,6 +334,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
     its `qa_verdict` to the pass (`qa_verdict_sink`); another turn's is dropped.
     """
 
+    alias SymphonyElixir.PromptBuilder
     alias SymphonyElixir.Runner.{Mcp, UiSessions, Walk}
 
     @doc "Starts a session of the walk's harness in `worktree` for the step `opts` names."
@@ -378,6 +380,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
         settings: host_session.settings
       ]
 
+      # What the Conductor said since the pass's last turn opens this one, as it opens a coding run's.
+      prompt = PromptBuilder.open_message(prompt, Walk.waiting_guidance(context))
       result = context.harness.run_turn(session, prompt, issue, turn_options)
       hand_verdict(UiSessions.take_verdict(context.ui_sessions), host_session.verdict_sink)
       with {:error, reason} <- result, do: tell_usage_limit(reason, context)

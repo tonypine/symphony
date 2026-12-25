@@ -2009,8 +2009,10 @@ defmodule SymphonyElixir.Config.Schema do
       @moduledoc """
       `conductor.watch`: whether the Conductor looks at running runs and may steer them (`enabled`,
       off by default); when a run is looked at past its start besides a failed step or a QA step
-      that answered `plan_mismatch` or `blocked` (`run_minutes`, 30; `run_tokens`, 30,000,000); how
-      often at most (`min_interval_minutes`, 10, and `max_turns_per_run`, 3); and whether it may
+      that answered `plan_mismatch` or `blocked` (`run_minutes`, 30; `run_tokens`, 30,000,000; again each
+      time it doubled); how long before another look for the same reason (`min_interval_minutes`, 10) and
+      how many looks at failures and answers a run gets (`max_turns_per_run`, 3; a look at its minutes or
+      tokens is not counted); and whether it may
       stop a run, always with a question to the person (`allow_stop`, off by default).
       """
       use Ecto.Schema

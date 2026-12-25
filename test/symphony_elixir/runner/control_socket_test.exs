@@ -17,7 +17,7 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
       on_stop: fn -> send(test, :stop) end,
       on_cancel: fn -> send(test, :cancel) end,
       on_answer: fn question_id, answer -> send(test, {:answer, question_id, answer}) end,
-      on_steer: fn text -> send(test, {:steer, text}) end
+      on_steer: fn text, failed_step -> send(test, {:steer, text, failed_step}) end
     ]
 
     %{path: path, options: options}
@@ -68,12 +68,17 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
     assert_receive {:answer, "q-contract", {:ended, "The ticket was cancelled."}}
   end
 
-  test "a steer line hands the Conductor's text to the steer callback", %{path: path, options: options} do
+  # The contract the Go host agent's tests hold to (`test/support/fixtures/host_agent/steer_command.json`);
+  # an older host agent's line has the text alone.
+  test "a steer line hands the Conductor's text, and the failed step it answers when it has one, to the steer callback", %{path: path, options: options} do
+    contract = Path.expand("../../support/fixtures/host_agent/steer_command.json", __DIR__) |> File.read!() |> Jason.decode!()
     start_supervised!({ControlSocket, options})
     socket = connect(path)
 
     :ok = :gen_tcp.send(socket, ~s({"type":"steer","text":"Run the failing test first."}\n))
-    assert_receive {:steer, "Run the failing test first."}
+    assert_receive {:steer, "Run the failing test first.", nil}
+    :ok = :gen_tcp.send(socket, Jason.encode!(contract["steer_socket_line"]) <> "\n")
+    assert_receive {:steer, "Run the failing test first.", "tests"}
   end
 
   test "malformed lines are logged and ignored, and the socket keeps serving", %{path: path, options: options} do
