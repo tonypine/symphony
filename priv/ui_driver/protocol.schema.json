@@ -202,7 +202,8 @@
           "type": "object",
           "additionalProperties": { "type": ["string", "number", "boolean", "null"] },
           "description": "What the app says of itself now, when the platform has a cheap way to ask: web, the page's path (with its query) and title; macos, the state of the app's own element report (target.qa_root.element_report), its single values. A place's proof reads it. Left out by an app that says nothing."
-        }
+        },
+        "page": { "$ref": "#/definitions/page", "description": "The page a browser's tab shows. Left out by an app, which has none, and while a dialog holds the page." }
       }
     },
     "acknowledgement": { "type": "object", "maxProperties": 0 },

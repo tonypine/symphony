@@ -333,7 +333,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}
   defp answer("status", _params, %{running: false} = state), do: {{:result, %{"state" => "stopped"}}, state}
-  defp answer("status", _params, state), do: {{:result, %{"state" => "running", "report" => %{"path" => path_of(state.view), "title" => "Fixture"}}}, state}
+
+  defp answer("status", _params, state) do
+    status = %{"state" => "running", "report" => %{"path" => path_of(state.view), "title" => "Fixture"}}
+    {{:result, Map.merge(status, page_answer(state, page_shown(state)))}, state}
+  end
 
   defp answer("relaunch", %{"follow_update" => true}, %{updater: %{pending: version} = updater} = state) when is_binary(version) do
     result = %{"state" => "running", "app" => "/fixture/Fixture.app", "version" => version, "build" => "2"}
@@ -353,8 +357,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("open", %{"back" => true}, %{history: []} = state), do: {{:error, :not_found, "there is no earlier page in this tab's history"}, state}
 
   defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state) do
-    page = %{"url" => "http://app.test" <> path_of(previous), "title" => "Fixture"}
-    {{:result, page_answer(state, page)}, %{next_view(state, previous) | history: earlier}}
+    landed = %{next_view(state, previous) | history: earlier}
+    {{:result, page_answer(state, page_shown(landed))}, landed}
   end
 
   defp answer("open", %{"component" => component, "state" => entry} = params, state) do
@@ -392,8 +396,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("click", %{"target" => target}, state) do
     case target_key(target, state) do
       {:ok, "outside"} ->
-        page = %{"url" => @outside_url, "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}
-        {{:result, state |> page_answer(page) |> Map.put("changed", true)}, %{next_view(state, "error") | history: [state.view | state.history]}}
+        left = %{next_view(state, "error") | history: [state.view | state.history]}
+        {{:result, state |> page_answer(page_shown(left)) |> Map.put("changed", true)}, left}
 
       {:ok, key} ->
         acted(clicked(key, state), state)
@@ -631,6 +635,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp acted(now, %{tells_changes: false}), do: {{:result, %{}}, now}
   defp acted(now, before), do: {{:result, %{"changed" => now != before}}, now}
+
+  defp page_shown(%{view: "error"}), do: %{"url" => @outside_url, "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}
+  defp page_shown(%{view: view}), do: %{"url" => "http://app.test" <> path_of(view), "title" => "Fixture"}
 
   defp page_answer(%{tells_page: true}, page), do: %{"page" => page}
   defp page_answer(_state, _page), do: %{}

@@ -134,7 +134,8 @@ to `registry.yml`.
   moves by itself. A tree alone cannot tell: it holds no unnamed control, drawn content or native menu.
 - A browser's click, typing or key that takes the tab to another page, or on its way to one, answers that `page`, and
   `open` with `back` the page it landed on (protocol.schema.json, page): its `url` and `title`, `outside_app`, the
-  `error` of one that failed to load, `loading` while it still does. An app has no page and leaves it out.
+  `error` of one that failed to load, `loading` while it still does. `status` answers the page the tab shows, which a wait in vain says too. An app has no
+  page and leaves it out.
 - The `value` of a control that holds a choice (a select, a pop-up button, a segmented control, a radio
   group, a slider, a stepper) is what it has chosen, wherever the platform tells it.
 - `status` answers the app's `report` when the app writes one: its page, and what else it says of itself.

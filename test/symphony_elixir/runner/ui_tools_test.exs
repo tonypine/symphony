@@ -180,6 +180,23 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert detail =~ ~s(nothing matching {"test_id":"nothing"} was visible within 300 ms)
   end
 
+  test "a wait in vain says the page it waited on and one that failed to load by name, and an app with no page none", context do
+    {_fake, state} = started(context, web("Web"))
+    wait = %{"test_id" => "nothing", "timeout_ms" => 50}
+    {%{"error" => %{"code" => "timeout", "page" => page}}, false, state} = call!(state, "ui_wait_for", wait)
+    assert page == %{"url" => "http://app.test/", "title" => "Fixture"}
+
+    {_left, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "outside"}})
+    {%{"error" => %{"code" => "timeout", "page" => page, "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", wait)
+    assert page == %{"url" => "http://outside.invalid/", "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}
+    assert detail =~ "was visible within 50 ms"
+    assert String.ends_with?(detail, "The tab is on a page that failed to load: http://outside.invalid/, net::ERR_NAME_NOT_RESOLVED")
+
+    {_fake, state} = started(context, web("Web"), tells_page: false)
+    {%{"error" => told}, false, _state} = call!(state, "ui_wait_for", wait)
+    assert Map.keys(told) == ["code", "detail"]
+  end
+
   test "ui_wait_for answers the element once it is in the state, an absent one once it is gone, and an adapter's other errors at once", context do
     {fake, state} = started(context)
 

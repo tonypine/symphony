@@ -671,6 +671,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp tool_result({:ok, result}), do: %{"output" => Jason.encode!(result), "success" => true}
   defp tool_result({:gap, gap}), do: %{"output" => Jason.encode!(gap), "success" => true}
   defp tool_result({:fault, fault}), do: %{"output" => Jason.encode!(%{"environment_fault" => fault}), "success" => true}
+  defp tool_result({:error, code, detail, facts}), do: %{"output" => Jason.encode!(%{"error" => Map.merge(facts, %{"code" => code, "detail" => detail})}), "success" => false}
   defp tool_result({:error, code, detail}), do: %{"output" => Jason.encode!(%{"error" => %{"code" => code, "detail" => detail}}), "success" => false}
 
   ## The tools
@@ -1574,9 +1575,23 @@ defmodule SymphonyElixir.Runner.UiTools do
     condition = %{locator: locator, state: arguments["state"] || "visible", absent: absent, timeout_ms: timeout_ms, left: []}
 
     on_current(state, "ui_wait_for", [], fn entry, state ->
-      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+      state |> wait_for(entry, condition, System.monotonic_time(:millisecond) + timeout_ms) |> with_page_waited_on(entry)
     end)
   end
+
+  # A wait in vain says the page it waited on, where the app has pages (a browser's tab): one still loading,
+  # or that failed to load, is why its element never came.
+  defp with_page_waited_on({{:error, "timeout", detail}, state}, entry) do
+    case request(state, entry, "status", %{}) do
+      {{:ok, %{"page" => page}}, state} -> {{:error, "timeout", detail <> failed_page(page), %{"page" => page}}, state}
+      {_no_page, _state} -> {{:error, "timeout", detail}, state}
+    end
+  end
+
+  defp with_page_waited_on(answer, _entry), do: answer
+
+  defp failed_page(%{"error" => error, "url" => url}), do: ". The tab is on a page that failed to load: #{url}, #{error}"
+  defp failed_page(_page), do: ""
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, matched, state} <- located_targets(state, entry, arguments),
@@ -3228,7 +3243,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
+        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 

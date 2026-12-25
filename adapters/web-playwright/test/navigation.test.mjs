@@ -66,7 +66,9 @@ const settled = ({ page: { loading, ...page } }) => page;
 test("a click on a link that fails to load says so, with the address, and back answers the app's page", async (t) => {
   const { driver, base, refusing, find, click } = await started(t);
   assert.deepEqual(await click("failing"), { changed: true, page: { url: refusing, outside_app: true, error: "net::ERR_CONNECTION_REFUSED" } });
+  assert.deepEqual((await driver.status()).page, { url: refusing, outside_app: true, error: "net::ERR_CONNECTION_REFUSED" }, "status says it as long as it shows");
   assert.deepEqual(await driver.open({ back: true }), { page: { url: `${base}/`, title: "Home" } });
+  assert.deepEqual((await driver.status()).page, { url: `${base}/`, title: "Home" });
   assert.equal((await find("plain")).name, "Plain");
 });
 
@@ -99,6 +101,7 @@ test("a click on a link whose page never answers was done, the page still loadin
   await driver.open({ location: "/?second" });
   const { page } = await click("hanging");
   assert.deepEqual(page, { url: `${base}/hanging`, loading: true });
+  assert.deepEqual((await driver.status()).page, page);
   assert.deepEqual(await driver.open({ back: true }), { page: { url: `${base}/`, title: "Home" } });
   assert.equal((await find("plain")).name, "Plain");
 });

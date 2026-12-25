@@ -671,9 +671,11 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (crashed) return { state: "crashed", detail: "the page crashed" };
       // A page waiting on its dialog answers nothing until the dialog is answered; it runs.
       if (openDialog) return { state: "running" };
+      const navigation = navigations.get(page);
       const answered = await Promise.race([page.evaluate(() => ({ path: location.pathname + location.search, title: document.title })).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
-      if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
-      return answered ? { state: "running", report: answered } : { state: "crashed", detail: "the page is gone" };
+      // A page on its way to another answers nothing until that one does: the page says which.
+      if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms`, page: await navigation.describe(target.base_url) };
+      return answered ? { state: "running", report: answered, page: await navigation.describe(target.base_url) } : { state: "crashed", detail: "the page is gone" };
     },
 
     async relaunch() {

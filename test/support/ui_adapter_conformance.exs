@@ -409,6 +409,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
         answer = call!(session, "click", %{"target" => %{"handle" => link.handle}})
         led_to = answer["page"] || %{}
         assert led_to["url"] == failing["url"] and led_to["outside_app"] == true and is_binary(led_to["error"]), "a click on a link that fails to load answered #{inspect(answer)}"
+        shown = call!(session, "status", %{})["page"]
+        assert Map.take(shown || %{}, ~w(url error)) == Map.take(led_to, ~w(url error)), "status on the page that failed to load answered the page #{inspect(shown)}"
         back = call!(session, "open", %{"back" => true})
         landed_on = back["page"] || %{}
         assert is_binary(landed_on["url"]) and not is_map_key(landed_on, "error") and not is_map_key(landed_on, "outside_app"), "back from a page that failed answered #{inspect(back)}"
