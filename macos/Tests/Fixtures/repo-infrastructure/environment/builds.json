@@ -269,7 +269,7 @@
           "url": "https://github.com/acme/shop/actions/runs/20261203/job/3",
           "started_at": "2026-12-17T19:41:00Z",
           "finished_at": "2026-12-17T19:50:00Z",
-          "refusal": "GitHub refused: This workflow run cannot be rerun because it is still running."
+          "refusal": "GitHub refused: Must have admin rights to Repository. (HTTP 403)."
         },
         "rerun": true,
         "action": null
@@ -422,11 +422,18 @@
         "migrations": [],
         "images": "none",
         "unpublished": [],
-        "ran": true,
+        "ran": false,
         "latest": false,
         "state": null,
         "status": "not_published",
-        "build": null,
+        "build": {
+          "workflow": "ci",
+          "checks": [],
+          "url": "https://github.com/acme/shop/actions/runs/20261212",
+          "started_at": "2026-12-09T20:56:00Z",
+          "finished_at": "2026-12-09T21:04:00Z",
+          "refusal": null
+        },
         "rerun": false,
         "action": null
       }

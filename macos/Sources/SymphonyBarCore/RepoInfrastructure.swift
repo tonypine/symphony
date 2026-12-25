@@ -23,7 +23,6 @@ public struct RepoInfrastructure: Equatable {
     public static let attentionTitle = "Needs attention"
     public static let editTitle = "Edit…"
     public static let removeTitle = "Remove…"
-    public static let readingTitle = "Reading"
     public static let askingGitHubReason = "GitHub is being asked"
     public static let deployTitle = "Deploy…"
     public static let rollBackTitle = "Roll Back…"
@@ -283,10 +282,12 @@ public struct RepoInfrastructure: Equatable {
         /// What is said of it: with a glyph and its colour, as a plain word, or as a quiet one.
         public enum Standing: Equatable {
             case state(DesignTokens.Status, String)
-            /// A check of its build failed, named as GitHub does, and `more` others.
-            case failed(String, more: Int)
+            /// The one check of its build that failed, named as GitHub does.
+            case failed(String)
             case word(String)
             case quiet(String)
+            /// The registry or GitHub is being asked.
+            case reading
         }
 
         public var id: String { commit }
@@ -302,6 +303,15 @@ public struct RepoInfrastructure: Equatable {
         public var explanation: String?
         /// The run at GitHub.
         public var url: URL?
+        /// Where it stands as VoiceOver says it: in full.
+        public var spoken: String {
+            if let explanation { return explanation }
+            return switch standing {
+            case let .state(_, word), let .word(word), let .quiet(word): word
+            case let .failed(check): "\(check) failed"
+            case .reading: "Reading"
+            }
+        }
         public let action: EnvironmentVersion.Action?
         /// What failed of its build can be run again.
         public var reruns = false
@@ -313,7 +323,7 @@ public struct RepoInfrastructure: Equatable {
     public func versionRows(
         _ detail: EnvironmentDetail, of environment: InfrastructureEnvironment, rerunProblems: [String: String] = [:]
     ) -> [VersionRow] {
-        let latest = latestOffer(environment)?.commit
+        let latest = latestOffer(environment, detail: detail)?.commit
         return detail.versions.map { version in
             // The one Deploy Latest is for has its button over the list.
             let offered = !environment.busy && environment.removal == nil && version.state != .live && version.commit != latest
@@ -333,6 +343,9 @@ public struct RepoInfrastructure: Equatable {
                 row.since = build.finishedAt.map(ago)
                 row.explanation = build.finishedAt.map { "\(ended) at \(moment($0))" } ?? ended
                 row.refusal = rerunProblems[version.commit] ?? build.refusal
+            case .notPublished:
+                row.since = build.finishedAt.map(ago)
+                row.explanation = build.finishedAt.map { "\(build.workflow ?? "Its build") passed at \(moment($0)) and published no image" }
             default: break
             }
             return row
@@ -348,12 +361,17 @@ public struct RepoInfrastructure: Equatable {
         case .deployFailed: .state(.problem, "Deploy failed")
         case .published: version.ran ? .quiet("Ran before") : .word("Ready")
         case .building: .state(.working, "Building")
-        case .buildFailed: .failed(version.build.map(Self.failedCheck) ?? "Build", more: max((version.build?.checks.count ?? 0) - 1, 0))
+        case .buildFailed:
+            if let checks = version.build?.checks, checks.count > 1 {
+                .state(.problem, "\(checks.count) checks failed")
+            } else {
+                .failed(version.build.map(Self.failedCheck) ?? "Build")
+            }
         case .buildCancelled: .quiet("\(version.build?.workflow ?? "Build") cancelled")
-        case .notPublished: .quiet(Self.noImages(version.unpublished))
-        case .neverBuilt: .quiet("Not built")
+        case .notPublished: .quiet(Self.noImage(of: version.unpublished) ?? "\(version.build?.workflow ?? "Build") published no image")
+        case .neverBuilt: .quiet("No build")
         case .nothingToDeploy: .quiet("Nothing to deploy")
-        case .reading: .quiet(Self.readingTitle)
+        case .reading: .reading
         case .unknown: .quiet("Not known")
         }
     }
@@ -367,18 +385,19 @@ public struct RepoInfrastructure: Equatable {
         return seconds < 60 ? "just now" : "\(Overview.duration(seconds)) ago"
     }
 
-    /// "No images", or of a version that ran here, those switched on since that it never had: "No image of admin".
-    static func noImages(_ services: [String]) -> String {
-        services.isEmpty ? "No images" : "No image\(services.count > 1 ? "s" : "") of \(and(services))"
+    /// Of a version that ran here, the services switched on since that it never had an image of: "No image of admin".
+    static func noImage(of services: [String]) -> String? {
+        services.isEmpty ? nil : "No image of \(and(services))"
     }
 
     /// "Deploy Latest c749c2d…": the version it deploys is named, since a newer one may not be built.
     public static func deployLatestTitle(_ commit: String) -> String { "Deploy Latest \(EnvironmentVersion.shortHash(commit))…" }
 
     /// The newest version that can be deployed, and whether deploying it is the thing to do next: none while one runs,
-    /// nor after it failed, when Try Again does it. With saved changes to apply it is offered though it is live.
-    public func latestOffer(_ environment: InfrastructureEnvironment) -> (commit: String, primary: Bool)? {
-        guard let latest = environment.deployableCommit, !environment.busy, environment.removal == nil else { return nil }
+    /// nor after it failed, when Try Again does it, nor before its versions (`detail`) are read. With saved changes to apply it is
+    /// offered though it is live.
+    public func latestOffer(_ environment: InfrastructureEnvironment, detail: EnvironmentDetail?) -> (commit: String, primary: Bool)? {
+        guard detail != nil, let latest = environment.deployableCommit, !environment.busy, environment.removal == nil else { return nil }
         let failed = environment.status == "failed" && environment.failedMove == nil ? environment.deploy?.commit : nil
         guard failed != latest, environment.live?.commit != latest || environment.changesWaiting else { return nil }
         return (latest, failed == nil)
@@ -565,6 +584,17 @@ public enum EnvironmentTab: String, CaseIterable, Equatable {
         case .releases: "Releases"
         case .variables: "Variables"
         case .metrics: "Metrics"
+        }
+    }
+
+    /// While the environment is read for the first time.
+    public var readingTitle: String { "Reading the \(title.lowercased())…" }
+
+    public var symbol: String {
+        switch self {
+        case .releases: "shippingbox"
+        case .variables: "key"
+        case .metrics: "chart.line.uptrend.xyaxis"
         }
     }
 

@@ -27,9 +27,9 @@ public struct EnvironmentVersion: Equatable, Identifiable {
         case deployFailed = "deploy_failed"
         case buildFailed = "build_failed"
         case buildCancelled = "build_cancelled"
-        /// Built, though the registry lacks an image of it.
+        /// Its build passed, and the registry lacks an image of it.
         case notPublished = "not_published"
-        /// GitHub ran no workflow on it.
+        /// GitHub lists no build of it.
         case neverBuilt = "never_built"
         case nothingToDeploy = "nothing_to_deploy"
     }

@@ -50,7 +50,7 @@ struct EnvironmentPage: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             EnvironmentMenuButton(card: card, actions: actions)
-            if let latest = section.latestOffer(environment) {
+            if let latest = section.latestOffer(environment, detail: detail) {
                 InfrastructureButton(
                     RepoInfrastructure.deployLatestTitle(latest.commit), kind: latest.primary ? .primary : .secondary, offReason: section.deployOffReason(environment)
                 ) { actions.openDeploy(environment.id, latest.commit) }
@@ -137,7 +137,7 @@ struct EnvironmentPage: View {
         } else if let error = content.detailError {
             InfrastructureCard { InfrastructureProblemRow(message: RepoInfrastructureView.sentence(error)) }
         } else {
-            InfrastructureCard { InfrastructureQuietRow(text: RepoInfrastructure.readingTitle) }
+            EmptyState(title: content.tab.readingTitle, symbol: content.tab.symbol, showsSpinner: true).frame(maxWidth: .infinity)
         }
     }
 }
@@ -271,7 +271,10 @@ private struct VersionStanding: View {
 
     var body: some View {
         HStack(spacing: DesignTokens.Space.s2) {
-            word.help(row.explanation ?? "")
+            word
+                .help(row.explanation ?? "")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(row.spoken)
             if let since = row.since { CellText(since, quiet: true).fixedSize() }
             if let url = row.url {
                 Spacer(minLength: 0)
@@ -283,9 +286,11 @@ private struct VersionStanding: View {
     @ViewBuilder private var word: some View {
         switch row.standing {
         case let .state(status, word): StateWord(status: status, word: word)
-        case let .failed(check, more): StateWord(status: .problem, word: check, ending: more > 0 ? "+\(more) failed" : "failed")
+        case let .failed(check): StateWord(status: .problem, word: check, ending: "failed")
         case let .word(word): CellText(word)
         case let .quiet(word): CellText(word, quiet: true)
+        // As wide as the other rows' glyphs, so its middle is theirs.
+        case .reading: SpinnerMark().frame(width: DesignTokens.RepoInfrastructure.stateGlyph)
         }
     }
 }
