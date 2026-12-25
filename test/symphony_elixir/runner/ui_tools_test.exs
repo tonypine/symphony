@@ -180,6 +180,40 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert detail =~ ~s(nothing matching {"test_id":"nothing"} was visible within 300 ms)
   end
 
+  test "a wait in vain says the page it waited on and one that failed to load by name, and an app with no page none", context do
+    {_fake, state} = started(context, web("Web"))
+    wait = %{"test_id" => "nothing", "timeout_ms" => 50}
+    {%{"error" => %{"code" => "timeout", "page" => page}}, false, state} = call!(state, "ui_wait_for", wait)
+    assert page == %{"url" => "http://app.test/", "title" => "Fixture"}
+
+    {_left, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "outside"}})
+    {%{"error" => %{"code" => "timeout", "page" => page, "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", wait)
+    assert page == %{"url" => "http://outside.invalid/", "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}
+    assert detail =~ "was visible within 50 ms"
+    assert String.ends_with?(detail, "The tab is on a page that failed to load: http://outside.invalid/, net::ERR_NAME_NOT_RESOLVED")
+
+    {_fake, state} = started(context, web("Web"), tells_page: false)
+    {%{"error" => told}, false, _state} = call!(state, "ui_wait_for", wait)
+    assert Map.keys(told) == ["code", "detail"]
+  end
+
+  test "ui_open answers the page it opened, and with `look` what it shows, in the one call", context do
+    {fake, state} = started(context, web("Web"))
+    {%{"page" => %{"url" => _url}, "view" => %{"picture" => _picture}}, true, state} = call!(state, "ui_open", %{"route" => "/other", "look" => "window"})
+    assert ["open", "look"] == fake |> methods() |> Enum.take(-2)
+
+    {%{"view" => %{"picture" => _crop}}, true, state} =
+      call!(state, "ui_open", %{"back" => true, "look" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}})
+
+    {opened, true, state} = call!(state, "ui_open", %{"route" => "/", "look" => false})
+    refute is_map_key(opened, "view")
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", %{"route" => "/gone", "look" => "window"})
+    asked = length(methods(fake))
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_open", %{"route" => "/", "look" => "page"})
+    assert detail =~ ~s(`look` is "page")
+    assert length(methods(fake)) == asked
+  end
+
   test "ui_wait_for answers the element once it is in the state, an absent one once it is gone, and an adapter's other errors at once", context do
     {fake, state} = started(context)
 
@@ -253,6 +287,64 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # Hidden is gone, and an element of another kind than the one asked is another element.
     for arguments <- [%{"role" => "text", "name" => "Item 20"}, %{"role" => "other", "name" => "Nowhere"}, %{"role" => "heading", "name" => "Save"}] do
       assert {%{}, true, _state} = wait.(arguments)
+    end
+  end
+
+  test "ui_wait_for takes an element below the fold as there, as ui_find does, and never as gone", context do
+    {_fake, state} = started(context)
+    {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+    {%{"elements" => [%{"states" => states}]}, true, state} = call!(state, "ui_find", %{"test_id" => "end"})
+    assert states == ["enabled", "out_of_view"]
+    {%{"element" => %{"test_id" => "end", "states" => ^states}}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "end"})
+    {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "end", "absent" => true, "timeout_ms" => 50})
+    assert detail =~ "Still on the screen"
+  end
+
+  test "a wait in vain says what a find does: the element under another role, the nearest names, or that it is there and not in the state", context do
+    {_fake, state} = started(context)
+
+    wait = fn state, arguments ->
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, state} = call!(state, "ui_wait_for", Map.put(arguments, "timeout_ms", 50))
+      {detail, state}
+    end
+
+    {detail, state} = wait.(state, %{"role" => "heading", "name" => "Save"})
+    {%{"error" => %{"code" => "not_found", "detail" => found_none}}, false, state} = call!(state, "ui_find", %{"role" => "heading", "name" => "Save"})
+    said = ~s|Nearest on the screen: {"name":"Save","role":"button","test_id":"save"}. It is there as role button: ask for it with that role, or with none.|
+    assert String.contains?(detail, said) and String.contains?(found_none, said), detail
+
+    {detail, state} = wait.(state, %{"test_id" => "item-20"})
+    assert String.ends_with?(detail, ~s|It is there, hidden: {"name":"Item 20","role":"listitem","test_id":"item-20"}|)
+    {detail, state} = wait.(state, %{"test_id" => "save", "state" => "checked"})
+    assert String.ends_with?(detail, ~s|It is there, not checked: {"name":"Save","role":"button","test_id":"save"}|)
+
+    # Below the fold, under another role.
+    {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+    {detail, _state} = wait.(state, %{"role" => "heading", "name" => "The end"})
+    assert detail =~ "It is there as role text"
+  end
+
+  test "a wait in vain on an app that then answers no find says why, and a fault is the fault", context do
+    for {last, check} <- [
+          {{:error, :timeout, "the page did not answer"},
+           fn %{"error" => %{"code" => "timeout", "detail" => detail}} -> assert detail =~ "What is on the screen could not be read: timeout: the page did not answer" end},
+          {{:error, :environment_fault, "no display server"}, fn answer -> assert %{"environment_fault" => %{"detail" => "no display server"}} = answer end}
+        ] do
+      fake =
+        FakeAdapter.scripted([
+          {"hello", {:result, FakeAdapter.hello()}},
+          {"start", {:result, %{"state" => "running"}}},
+          {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+          {"find", {:error, :not_found, "nothing matches"}},
+          {"find", last},
+          {"status", {:result, %{"state" => "running"}}}
+        ])
+
+      state = new_state(context, [web("Web")], %{"Web" => fake})
+      {_status, true, state} = call!(state, "ui_start_app")
+      # The wait asks once, sleeps to its bound and asks what is there.
+      {answer, _success, _state} = call!(put_in(state.waits.poll_ms, 1_000), "ui_wait_for", %{"name" => "Ready", "timeout_ms" => 50})
+      check.(answer)
     end
   end
 
@@ -1100,11 +1192,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     for {arguments, why} <- [
           {%{"target" => target, "edge" => "bottom"}, "{{tool:ui_scroll}} takes no `edge`."},
           {%{}, "{{tool:ui_scroll}} was not told how far to scroll."},
-          {%{"target" => %{"point" => %{"x" => 1, "y" => 2}}, "x" => 0, "y" => 0}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{"target" => %{"point" => %{"x" => 1, "y" => 2}}, "by" => %{"x" => 0, "y" => 0}}, "{{tool:ui_scroll}} was not told how far to scroll."},
           {%{"target" => target, "lines" => 3, "to" => "top"}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
           {%{"target" => target, "reveal" => "1:save", "lines" => 3}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
-          {%{"lines" => 3}, "`target` is missing: it is where to scroll."}
+          {%{"to" => "end"}, "`to` is \"end\", not top or bottom."}
         ] do
       assert {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_scroll", arguments)
       assert String.starts_with?(detail, why), detail
@@ -1114,6 +1206,38 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "scroll" in methods(fake)
   end
 
+  test "an x and y of a scroll's own are refused with the calls for both things they can mean, and nothing is sent", context do
+    {fake, state} = started(context, web("Web"))
+    refusal = "{{tool:ui_scroll}} takes no `x` and `y` of its own. "
+    place = ~s(To scroll with the pointer there: `target` {"point":{"x":720,"y":500}}, with `lines`, `by` or `to`. )
+
+    for {arguments, detail} <- [
+          {%{"lines" => 20, "look" => "window", "x" => 720, "y" => 500}, refusal <> place <> ~s(To scroll that far: `by` {"x":720,"y":500}. Nothing was scrolled.)},
+          {%{"y" => 300}, refusal <> ~s(To scroll that far: `by` {"y":300}. Nothing was scrolled.)},
+          {%{"target" => %{"test_id" => "items"}, "x" => 0, "y" => 300}, refusal <> ~s(To scroll that far: `by` {"x":0,"y":300}. Nothing was scrolled.)}
+        ] do
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => ^detail}}, false, _state} = call!(state, "ui_scroll", arguments)
+    end
+
+    refute "scroll" in methods(fake)
+  end
+
+  test "a scroll with no target scrolls the page, by its edge, px or lines", context do
+    {fake, state} = started(context, web("Web"))
+
+    state =
+      for arguments <- [%{"to" => "bottom"}, %{"by" => %{"y" => 300}}, %{"lines" => 3}], reduce: state do
+        state ->
+          {%{}, true, state} = call!(state, "ui_scroll", arguments)
+          assert {"scroll", ^arguments} = fake |> FakeAdapter.calls() |> List.last()
+          state
+      end
+
+    # A target given as null is none.
+    {%{"at_edge" => true}, true, _state} = call!(state, "ui_scroll", %{"to" => "top", "target" => nil})
+    assert {"scroll", %{"to" => "top"}} == fake |> FakeAdapter.calls() |> List.last()
+  end
+
   test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent", context do
     {fake, state} = started(context, web("Web"))
     {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
@@ -1121,9 +1245,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     _state =
       for {arguments, sent} <- [
-            {%{"reveal" => item["handle"], "x" => 0, "y" => 0}, %{"reveal" => item["handle"]}},
-            {%{"target" => target, "to" => "bottom", "lines" => 0, "y" => 0.0}, %{"target" => target, "to" => "bottom"}},
-            {%{"target" => target, "x" => 0, "y" => 120}, %{"target" => target, "y" => 120}}
+            {%{"reveal" => item["handle"], "by" => %{"x" => 0, "y" => 0}}, %{"reveal" => item["handle"]}},
+            {%{"target" => target, "to" => "bottom", "lines" => 0, "by" => %{"y" => 0.0}}, %{"target" => target, "to" => "bottom"}},
+            {%{"target" => target, "by" => %{"x" => 0, "y" => 120}}, %{"target" => target, "by" => %{"y" => 120}}}
           ],
           reduce: state do
         state ->
@@ -1138,7 +1262,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
     handle = item["handle"]
     not_needed = "`reveal` brings its element into view by itself: `target` was not needed and not used."
-    revealed = "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+    revealed = "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `by` or `to`."
 
     state =
       for {arguments, answer} <- [
@@ -1146,7 +1270,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
             {%{"reveal" => Jason.encode!(%{handle: handle}), "target" => %{"handle" => "1:save"}}, %{"note" => not_needed}},
             {%{"reveal" => handle, "target" => handle}, %{}},
             {%{"target" => %{"test_id" => "item-20"}}, %{"note" => revealed}},
-            {%{"target" => handle, "x" => 0, "y" => 0, "lines" => 0}, %{"note" => revealed}}
+            {%{"target" => handle, "by" => %{"x" => 0, "y" => 0}, "lines" => 0}, %{"note" => revealed}}
           ],
           reduce: state do
         state ->
@@ -2082,12 +2206,22 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         for _switch <- 1..2, reduce: state do
           state ->
             {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
-            assert detail =~ "keeps another. It was put back to light."
+
+            assert detail =~
+                     "keeps another. If its own theme switch was used, {{tool:ui_relaunch}} opens the app with nothing stored (signed out too), and it can be switched then. It was put back to light."
+
             state
         end
 
       assert for({"appearance", %{"mode" => mode}} <- FakeAdapter.calls(fake), do: mode) == ~w(dark light dark light)
       {%{"mode" => "light", "was" => "light"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    end
+
+    test "names no relaunch for an app that keeps its settings through one", context do
+      {_fake, state} = started(context, desktop("Desk", []), follows_appearance: false)
+      state = put_in(state.waits.redraw_ms, 30)
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      refute detail =~ "ui_relaunch"
     end
 
     test "that could not be put back says so, and a put back that faults is the fault", context do
@@ -2174,6 +2308,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     assert "relaunch" in methods(fake)
     {%{"state" => "stopped"}, true, _state} = call!(state, "ui_stop_app")
+  end
+
+  test "a link says where it goes and that it opens a new tab, whichever tool answers it", context do
+    {_fake, state} = started(context)
+    says = &(Map.take(&1, ~w(url opens_new_tab)) == %{"url" => "http://app.test/other", "opens_new_tab" => true})
+
+    {%{"elements" => [link]}, true, state} = call!(state, "ui_find", %{"test_id" => "other-tab"})
+    {%{"element" => read}, true, state} = call!(state, "ui_read", %{"handle" => link["handle"]})
+    {%{"element" => waited_for}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "other-tab"})
+    {%{"tree" => looked}, true, _state} = call!(state, "ui_look", %{"target" => "window", "within" => link["handle"]})
+    assert Enum.all?([link, read, waited_for, looked], says)
   end
 
   test "ui_look is scoped to the view or a handle, its tree shallow unless full; its picture and tree are evidence", context do
@@ -2386,7 +2531,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {fake, state} = started(context)
     before = methods(fake)
 
-    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_scroll", %{"target" => 9.51, "x" => 200, "y" => 0})
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_scroll", %{"target" => 9.51, "by" => %{"x" => 200, "y" => 0}})
     assert detail =~ ~s|`target` is a number. A target is one of: {"handle":"9.51"}, a string|
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_look", %{"target" => "window", "within" => 9.51})
     assert detail =~ "`within` is a number. A handle is a string"
@@ -2555,7 +2700,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     element.("1:window", "window", "Web", for(name <- names, do: element.("1:#{name}", "button", name, [])))
   end
 
-  test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
+  test "an action or an open answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
     {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})
     assert ["click", "look"] == fake |> methods() |> Enum.take(-2)
@@ -2570,7 +2715,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert Enum.all?(
              UiTools.tools("/evidence"),
              &(Map.has_key?(&1["inputSchema"]["properties"], "look") ==
-                 &1["name"] in ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs))
+                 &1["name"] in ~w(ui_open ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs))
            )
   end
 
@@ -2594,9 +2739,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert detail =~ ~s(For example {{tool:ui_look}} {"target":"window"})
     end
 
-    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "items"}, "y" => 40, "look" => true})
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "items"}, "by" => %{"y" => 40}, "look" => true})
     assert detail =~ "`look` is true, which is not what a picture can show. No picture was taken and nothing was done."
-    assert detail =~ ~s(For example {{tool:ui_scroll}} {"look":"window","target":{"test_id":"items"},"y":40})
+    assert detail =~ ~s(For example {{tool:ui_scroll}} {"by":{"y":40},"look":"window","target":{"test_id":"items"}})
     {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_key", %{"key" => "Tab", "crop" => region})
     assert detail =~ "`look` is missing"
     assert methods(fake) == before, "nothing reached the adapter"
@@ -3277,6 +3422,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", %{"back" => true})
     {%{}, true, state} = call!(state, "ui_open", %{"route" => "/"})
     {%{}, true, _state} = call!(state, "ui_open", %{"back" => true})
+  end
+
+  test "a click that takes the tab out of the app answers the page, its address and why it failed, and back the page it landed on", context do
+    {_fake, state} = started(context, web("Web"))
+    {answer, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "outside"}})
+    assert %{"changed" => true, "page" => %{"url" => "http://outside.invalid/", "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}} = answer
+    {%{"page" => %{"url" => "http://app.test/", "title" => "Fixture"}}, true, _state} = call!(state, "ui_open", %{"back" => true})
   end
 
   test "close stops every session and app" do

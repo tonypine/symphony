@@ -65,6 +65,14 @@
     <!-- The tabs group: a link that opens the other view in a new tab. -->
     <a href="/other" target="_blank" data-cy="other-tab" id="other-tab">Other in a new tab</a>
 
+    <!-- A link out of the app to a page that does not load: no name under .invalid resolves. -->
+    <a href="http://outside.invalid/" data-cy="outside">Outside</a>
+
+    <!-- What only some elements say: a link's and an image's address, and a field's placeholder. -->
+    <a href="mailto:qa@example.test" data-cy="contact">Contact</a>
+    <img src="/logo.svg" alt="Logo" width="20" height="20" data-cy="logo" />
+    <input type="email" placeholder="you@example.test" aria-label="Email" data-cy="email" />
+
     <!-- The pointer group: Save's context menu is one the page draws itself; its item is made as it
          opens and removed as it closes (a click, or Escape), as an app's menu item is. -->
     <ul id="menu" role="menu" hidden></ul>

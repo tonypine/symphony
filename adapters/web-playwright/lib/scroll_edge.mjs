@@ -59,3 +59,29 @@ export async function inPageScrollToEdge(element, { point, edge, restMs, turnMs,
 
   return { rested, rounds, scroll_area: frame, visible };
 }
+
+// What a scroll with no target scrolls: the page, or, when the page does not scroll the way asked (an app
+// laid out to the window), the scroll area at the middle of the window. Sent to the page whole, as above.
+export function inPageWindowScrollArea({ sideways }) {
+  const { documentElement: root, body } = document;
+  const overflowOf = (node) => (sideways ? getComputedStyle(node).overflowX : getComputedStyle(node).overflowY);
+  const isLonger = (node) => (sideways ? node.scrollWidth > node.clientWidth : node.scrollHeight > node.clientHeight);
+  const scrollsByStyle = (node) => /(auto|scroll|overlay)/.test(overflowOf(node));
+
+  // The body has a scroll of its own only when the root element has one too; else its overflow is the page's.
+  if (body && scrollsByStyle(body) && overflowOf(root) !== "visible" && isLonger(body)) return body;
+  const page = document.scrollingElement ?? root;
+  const isHeld = [root, body].some((node) => node && /(hidden|clip)/.test(overflowOf(node)));
+  if (isLonger(page) && !isHeld) return page;
+
+  let area = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+  while (area && !(scrollsByStyle(area) && isLonger(area))) area = area.parentElement;
+  return area ?? page;
+}
+
+// Scrolls an area by a distance at once, answering how far it moved. Sent to the page whole, as above.
+export function inPageScrollBy(area, { x, y }) {
+  const before = { x: area.scrollLeft, y: area.scrollTop };
+  area.scrollBy({ left: x, top: y, behavior: "instant" });
+  return { x: area.scrollLeft - before.x, y: area.scrollTop - before.y };
+}

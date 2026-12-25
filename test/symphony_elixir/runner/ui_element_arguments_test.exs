@@ -27,7 +27,7 @@ defmodule SymphonyElixir.Runner.UiElementArgumentsTest do
 
   test "a target that names no element is refused with what a target takes" do
     for {tool, arguments, problem} <- [
-          {"ui_scroll", %{"target" => 9.51, "x" => 200, "y" => 0}, "`target` is a number."},
+          {"ui_scroll", %{"target" => 9.51, "by" => %{"x" => 200, "y" => 0}}, "`target` is a number."},
           {"ui_click", %{"target" => %{"handle" => 9.51}}, "`target`'s `handle` is a number."},
           {"ui_click", %{"target" => ["9.51"]}, ~s|`target` is ["9.51"].|},
           {"ui_click", %{"target" => %{}}, "`target` is {}, which names no element."},

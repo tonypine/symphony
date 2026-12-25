@@ -1650,8 +1650,12 @@ playbooks, its agent's turns). The products'
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
 For a QA pass the host starts only the images the manifest names this way, whatever the run's code asks for.
-In a code run no service starts by itself: the manifest's `services` are the catalogue, and the
-run's agent reads it with the `services` tool and starts the one its work needs with
+In a code run no service starts by itself but what its tests need: before a test runner of the
+manifest runs (`run_tests`, or the Changed tests step), the services it needs start, unless they run already.
+They are the ones its entry names in `services` (`services: [postgres]`; `[]` for none), else every service
+`required_by` the stage `tests`; `before` and the tests have their variables. One that cannot start is
+reported by name with its own error, as no result of the tests. The manifest's `services` are the catalogue, and the
+run's agent also reads it with the `services` tool and starts the one its work needs with
 `start_service` (a declared name, a known name such as `redis`, or a Docker Hub image). The
 service runs beside the sandbox until the run ends, its address is in the environment of the run's
 commands (`REDIS_URL`, `DATABASE_URL`, ...), and the ticket's record shows it (`service.started`).
@@ -3188,7 +3192,10 @@ exactly as before.
   the reason of each earlier try that wrote no plan, and, for a sub-ticket, the parent's current
   plan and tagged notes, the parts of its traced path this sub-ticket owns, and the tagged notes of
   its sibling tickets. They also hold the person's messages and, past the first draft, the last
-  draft, its trace and the major gaps still open. The turn itself also reads every repository Symphony manages
+  draft, its trace and the major gaps still open, and the protected paths (`protected_paths`): the ones no run
+  may change without the person's permission, and the ones the person already allowed this ticket to
+  change. A plan changes none while there is another way, and when there is none the turn asks the person to
+  [allow it](security.md#allowing-a-change-to-a-protected-path) before it plans. The turn itself also reads every repository Symphony manages
   (its clone and the base ref to read it at) and what runs now: the hosts, the environments and Symphony's address.
 - Its answer holds a `plan`: `shape` (`single` or `split`), `layers` (any of the names, or none:
   Symphony drops a name it does not know, so layers never refuse a plan), `summary`, `text`, `checks`,
@@ -3201,7 +3208,8 @@ exactly as before.
   with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
   code, its CI and its services, and none that reads the ticket's record or a pull request: it
   follows the path the result takes through the real parts, and lists its segments and its gaps
-  (`plan.traced`). It is never told that there were drafts before. When the trace before left major
+  (`plan.traced`). It is never told that there were drafts before. It reads the protected paths too: a plan that changes one
+  without saying that the person must allow it has a major gap. When the trace before left major
   gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
   question. A segment that is not there and that nobody makes is always a major gap; one a limit of the plan
@@ -3232,7 +3240,7 @@ exactly as before.
 - A question (`ask_person`) holds the ticket as any other question does, and no plan is written;
   once it is answered, the ticket is groomed again with the answer in its facts. Its options take
   the actions `continue` and `cancel`.
-- An answer Symphony refuses goes back to the same session with why (a plan's `text` over its 12,000 characters, and by
+- An answer Symphony refuses goes back to the same session with why (a plan's `text` over its 20,000 characters, and by
   how much), so the turn puts that right and keeps the rest; an answer that cannot be read goes back twice, inside the turn's time limit. A harness that
   cannot resume a session (Codex) gets the whole prompt again with the refused answer in it.
 - A step that wrote nothing (no draft, no trace, no question) is counted, in a status note that says why: the
@@ -3563,7 +3571,9 @@ leaves it, and the turn after the pass (`after_qa_blocked`) routes the ticket.
 
 Each steer is recorded as it reaches the run, a `conductor.steer` event under the run's `run_id` with
 its text, `when`, `trigger` and how and when it was delivered. A steer to a coding run names the version of the ticket's
-plan the run works from (`plan_version`), whatever made the turn, and carries that plan when the run was not told it yet:
+plan the run works from (`plan_version`), whatever made the turn, and carries that plan when the run was not told it yet
+(its summary and checks, never cut, and its text when the steer stays within 5,500 characters; a longer one says that the text
+is left out and that the run reads the whole plan with `ticket_plan` before it goes on):
 a plan written while the run works is delivered whoever asked for it. One the run never reached is recorded
 without `delivered` once the run ends, and with why (`undelivered`) for a run on a host. The Mac app shows it inside the run's group as "Conductor
 steered" with the message. A watch turn's update is never empty: one plain sentence of at most 140
@@ -4458,7 +4468,8 @@ the manifest owns (`src/map.test.ts` in `apps/site`) is that file; in several, i
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why, and, when
 the results name the test for certain, the `file` and `name` that `tests` takes back; plus
 `more_failures`) and, for a runner whose command broke or gave no result, `errors` with why, its
-`exit_status` and its last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
+`exit_status` and its last 40 lines: never the full output. On a host, the services a file's runner needs start
+before it; one that does not start is such an error, which names it, and no test counts as failed. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
 For a new kind of test file, which no test runner of the manifest takes, the call may carry how to run it:

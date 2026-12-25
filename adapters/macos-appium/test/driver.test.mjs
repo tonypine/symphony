@@ -448,7 +448,7 @@ test("a find and a look agree on what shows: a row scrolled out of its list is f
   const shown = (await driver.look({ target: "screen" })).tree.children[0].children.at(-1).children.at(-1);
   assert.equal(shown.handle, hidden.handle, "the look's node is the found element");
   assert.deepEqual(shown.states, hidden.states);
-  assert.ok(!hidden.states.includes("visible"));
+  assert.deepEqual(hidden.states, ["enabled", "out_of_view"], "a scroll of its list brings it into view");
 });
 
 test("a find within an element matches only below it, and a handle found is read from the page source", async () => {
@@ -534,6 +534,20 @@ test("revealing an element scrolls its scroll area until it shows", async () => 
   assert.ok(args.deltaY < 0, "content below is revealed by a negative delta");
   assert.deepEqual(world.elementFinds, [], "no element id was needed");
   assert.ok((await driver.read({ handle: last.handle })).element.states.includes("visible"));
+});
+
+test("a scroll with no target scrolls the area at the middle of the app's window", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  await assert.rejects(driver.scroll({ by: { y: 40 } }), (error) => error.code === "not_found" && /no scroll area is at 400, 300/.test(error.detail));
+
+  world.source = SOURCE.replace('x="120" y="220" width="200" height="100"', 'x="120" y="220" width="500" height="200"');
+  world.executed = [];
+  await driver.scroll({ by: { y: 40 } });
+  assert.deepEqual(world.executed, [["macos: hover", { x: 400, y: 300 }], ["macos: scroll", { x: 400, y: 300, deltaX: -0, deltaY: -40 }]]);
+
+  world.source = SOURCE.replace(/<XCUIElementTypeWindow[\s\S]*<\/XCUIElementTypeWindow>/, "");
+  await assert.rejects(driver.scroll({ to: "bottom" }), (error) => error.code === "not_found" && /shows no window/.test(error.detail));
 });
 
 test("look keeps the screen under the evidence directory and merges the app's report when asked", async () => {
@@ -790,7 +804,7 @@ test("a scroll by points or lines answers how far the content moved; an edge scr
     render();
   };
 
-  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 30 }), { moved: { x: 0, y: 30 } });
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, by: { y: 30 } }), { moved: { x: 0, y: 30 } });
   assert.deepEqual(world.executed.findLast(([method]) => method === "macos: scroll")[1], { x: 220, y: 270, deltaX: -0, deltaY: -30 });
   assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, lines: 2 }), { moved: { x: 0, y: 32 } });
 
@@ -815,7 +829,7 @@ test("a scroll and a drag answer once the app has drawn them, and a heading that
   };
   render(0);
   world.answers["macos: scroll"] = () => void setTimeout(() => render(30), 50);
-  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, y: 30 }), { moved: { x: 0, y: 30 } });
+  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, by: { y: 30 } }), { moved: { x: 0, y: 30 } });
 
   world.answers.actions = () => setTimeout(() => render(0), 50);
   await driver.drag({ from: { point: { x: 150, y: 250 } }, to: { point: { x: 150, y: 300 } } });
@@ -934,6 +948,7 @@ test("look at a crop keeps the region at full resolution, and says which region 
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, picture))), { width: 10, height: 8 });
   const clamped = await driver.look({ target: "crop", crop: { x: 18, y: -1, width: 10, height: 4 }, depth: 1 });
   assert.deepEqual(clamped.frame, { x: 18, y: 0, width: 2, height: 3 }, "the frame is what the picture shows, not what was asked");
+  await assert.rejects(driver.look({ target: "crop", crop: { x: 2, y: 30, width: 5, height: 4 }, depth: 1 }), (error) => error.code === "not_found" && /off the screen \(20 by 10 px, counted from its top left corner\).*ui_scroll with reveal/.test(error.detail));
 });
 
 // A screen of 200 by 100 points at 2 pixels each.

@@ -434,7 +434,7 @@
         "source"
       ],
       "additionalProperties": false,
-      "description": "One test runner. Placeholders: {files} the changed files, {sources} the changed source files, {test_names} names derived from changed test files (a JUnit class, a Swift suite), {module} the facts pack's name of the module holding the changed files (a Gradle path such as :core:data, a package name such as @calcom/api-v2), {module_dir} that module's path. A command with {module} or {module_dir} runs once per module touched, with that module's files. Paths are relative to the command's dir. Plain {name} joins the items with spaces; {name/SEP} joins them with SEP, as {test_names/|}; {name:TEMPLATE} repeats TEMPLATE for each item with % as the item, as {test_names:--tests %}. A command without a placeholder runs once, on the whole repository or dir. Services a runner needs are listed under services, with stage tests.",
+      "description": "One test runner. Placeholders: {files} the changed files, {sources} the changed source files, {test_names} names derived from changed test files (a JUnit class, a Swift suite), {module} the facts pack's name of the module holding the changed files (a Gradle path such as :core:data, a package name such as @calcom/api-v2), {module_dir} that module's path. A command with {module} or {module_dir} runs once per module touched, with that module's files. Paths are relative to the command's dir. Plain {name} joins the items with spaces; {name/SEP} joins them with SEP, as {test_names/|}; {name:TEMPLATE} repeats TEMPLATE for each item with % as the item, as {test_names:--tests %}. A command without a placeholder runs once, on the whole repository or dir. Services a runner needs are declared under services: every one with stage tests is started before it, or only the ones it names in its own services.",
       "properties": {
         "name": {
           "type": "string"
@@ -472,7 +472,16 @@
           "items": {
             "$ref": "#/$defs/step"
           },
-          "description": "Each time before the run: migrate and seed the test database."
+          "description": "Each time before the run: migrate and seed the test database. Each runs from its own dir, default the repository root, never the runner's dir; the runner's services are up and their variables set."
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "The services this runner needs, by their name in services: started before it when they do not run yet, kept for the run, their variables (DATABASE_URL) given to before and the command. Default: every service with stage tests in its required_by. []: none."
         },
         "coverage": {
           "type": "boolean",

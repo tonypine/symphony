@@ -133,8 +133,10 @@ send you findings: fix each, in the same session.
    - Every test runner's `test_files` names the test files of the parts it tests: Symphony reads
      them as tests, which reach no part.
    - `when` for what else calls for the runner: the script a shell test covers.
-   - `before`: steps each run needs (migrate, seed), from CI or the test scripts. Services go
-     under `services` with stage `tests`. `secrets`: values CI takes from its secrets.
+   - `before`: steps each run needs (migrate, seed), from CI or the test scripts. Each runs from
+     its own `dir`, default the root. Services go
+     under `services` with stage `tests`; a runner that needs only some of them names them in its own
+     `services` (`[]` for none). `secrets`: values CI takes from its secrets.
    - `toolchain.wider` only when the repository says which changes call for a larger run.
    - Tests that need the whole app running (Playwright, Cypress, XCUITest, Espresso, Maestro,
      Detox) are never a test runner: they are a scenario (step 7), and in

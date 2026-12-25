@@ -88,7 +88,8 @@ Linux; a QA run by its passes' platforms. A branch with no change yet takes the 
 
 **Rules.** Besides the schema, Symphony refuses a map, naming the place and the part, when: an id
 repeats; a reference (`uses`, `runs_in`, `ships_with`, `stand_in`, `catalogs`, `covers`,
-connection ends, `shared.reaches`, `ci[].parts`, `services[].required_by[].parts`) names nothing;
+connection ends, `shared.reaches`, `ci[].parts`, `services[].required_by[].parts`,
+`toolchain.tests[].services`) names nothing;
 a `ui` key, build platform or UI adapter is off the part's platforms; `uses`, `runs_in` or
 `ships_with` loops, or a `ships_with` chain reaches no delivery; a client, service, worker or
 catalog has neither or both of `ships_with` and `delivery`; a field sits on a kind it does not
@@ -247,6 +248,12 @@ folders to projects. v5 has one toolchain for the whole repository:
   configured per package runs with `dir: "{module_dir}"`.
 - `dependents: true` on a runner also runs it for the modules that depend on a changed one,
   from the facts pack's dependency graph.
+- `before` on a runner: steps run each time before it, each from its own `dir` (default the root,
+  never the runner's `dir`), with the runner's `env`.
+- `services` on a runner: the services it needs, by name. Symphony starts them before its `before`
+  steps when they do not run yet, and gives both their variables (`DATABASE_URL`). Left out, it needs every
+  service `required_by` the stage `tests` (one that names `parts` only for test files of theirs); `[]` is none.
+  Added to v7 with no new version: a manifest without it reads as before.
 - `toolchain.wider`: a larger run the repository asks for when certain paths change.
 
 ## 2. Validators

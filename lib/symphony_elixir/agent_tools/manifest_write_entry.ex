@@ -50,7 +50,7 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
           "entry" => %{
             "type" => "object",
             "description" =>
-              "The entry's fields, as the manifest has them. toolchain.tests: `test_files` (globs), `run` (with {files}), `tool`, `source`, and any of `dir`, `before`, `env`, `related`, `when`, `hosts`, ... " <>
+              "The entry's fields, as the manifest has them. toolchain.tests: `test_files` (globs), `run` (with {files}), `tool`, `source`, and any of `dir`, `before`, `services`, `env`, `related`, `when`, `hosts`, ... " <>
                 "toolchain.runtimes: `version`, and `platforms` when it exists only on some. services: `required_by` ([{stage: tests}]), `source`, and any of `version`, `port`."
           }
         }

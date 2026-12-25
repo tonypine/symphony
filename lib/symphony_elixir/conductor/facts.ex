@@ -100,6 +100,10 @@ defmodule SymphonyElixir.Conductor.Facts do
   (`SymphonyElixir.RemoteRuns.ReachableHosts.facts/2`): `always`, the hosts every run reaches, in words; `hosts`,
   the ones the repository names; and its `internet_access` (`open`: any public host).
 
+  Every document, and what a plan's reviewer reads, holds `protected_paths`
+  (`SymphonyElixir.PathUnlock.facts/1`): `paths`, the ones no run may change unless the person allows it,
+  and `unlocked`, the ones the person already allowed this ticket to change.
+
   Every check in the document (the ticket's and each sub-ticket's) carries, once proved, how it was
   proved (`proved_by`: `by`, the `test` or `details`, and the proof's `event_id`); a split ticket
   whose final check passed has its checks proved `by: sub_tickets` (`SymphonyElixir.Conductor.Tree`).
@@ -115,7 +119,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
-  alias SymphonyElixir.{QaPages, RepoManifest}
+  alias SymphonyElixir.{PathUnlock, QaPages, RepoManifest}
   alias SymphonyElixir.RemoteRuns.ReachableHosts
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
@@ -301,7 +305,10 @@ defmodule SymphonyElixir.Conductor.Facts do
       true -> junction_facts(record, junction, events, opts)
     end
     |> Map.put(:reachable_hosts, ReachableHosts.facts(record.repo_key, map))
+    |> Map.put(:protected_paths, protected_paths(record))
   end
+
+  defp protected_paths(record), do: PathUnlock.facts(%{id: record.issue_id, identifier: record.issue_identifier})
 
   # A groomed ticket and its sub-tickets: what was planned, where each piece stands, what merged.
   defp tree(record, junction, events, opts) do
@@ -696,7 +703,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @doc """
   What the reviewer of `draft` (a `plan.drafted`) reads of the ticket `record` with these `events`
   (`SymphonyElixir.Conductor.PlanTrace`): what was asked, what the Director said since, and the draft's
-  plan. With the repository's architecture map (`opts[:map]`, else read from its base branch,
+  plan, with the protected paths (`protected_paths`). With the repository's architecture map (`opts[:map]`, else read from its base branch,
   `SymphonyElixir.RepoManifest.read_at_base/1`) and a draft that names its parts, also the `slice`
   of the map those parts cut (`SymphonyElixir.RepoManifest.Slice`), the segments the trace walks.
 
@@ -719,7 +726,8 @@ defmodule SymphonyElixir.Conductor.Facts do
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
-      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits])
+      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits]),
+      protected_paths: protected_paths(record)
     }
     |> put_present(:main_runs, main_runs(events))
     |> put_present(:slice, slice)

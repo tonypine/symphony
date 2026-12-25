@@ -3,11 +3,12 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   What the QA tools say when nothing matches a name: the names on the screen most like it, else what
   the screen has of the role asked for, and whether the name is a place's
   (`SymphonyElixir.RepoManifest.Places`), which `ui_open` opens. It reads the element tree an
-  adapter's `look` answers, so every platform says the same. Only what the screen shows is told: an
-  element an adapter says is not visible (a web page's parts left out of its layout) is on no screen.
+  adapter's `look` answers, so every platform says the same. Only what is shown is told, in view or
+  scrolled out of it: an element an adapter says is hidden (a web page's parts left out of its layout) is on no screen.
   """
 
   alias SymphonyElixir.RepoManifest.Places
+  alias SymphonyElixir.UiDriver.Element
 
   @named_fields ~w(name test_id text)
   @most 5
@@ -53,13 +54,9 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   defp shortened(text, most \\ @most_text_told), do: if(String.length(text) > most, do: String.slice(text, 0, most) <> "…", else: text)
 
-  defp elements(element), do: Enum.filter(every_element(element), &shown?/1)
+  defp elements(element), do: Enum.filter(every_element(element), &Element.shown?/1)
 
   defp every_element(element), do: [element | Enum.flat_map(element["children"] || [], &every_element/1)]
-
-  # An adapter's element says its states; one that says none is taken as shown.
-  defp shown?(%{"states" => states}) when is_list(states), do: "visible" in states
-  defp shown?(_element), do: true
 
   @doc "What the screen names of `locator`'s role, at most eight, in the screen's order: each one's name, else its text, shortened."
   @spec of_role(Places.locator(), element()) :: [String.t()]
@@ -160,8 +157,9 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   end
 
   @doc """
-  Both, as the sentences a tool's error ends with; empty when there is nothing to say. `tree` is what was
-  searched: the screen, or the element the locator's `within` names, which is then said.
+  Both, as the sentences a tool's error ends with, and that the very element is there under another role than
+  the locator's. `tree` is what was searched: the screen, or the element the locator's `within` names, which is
+  then said; nil when it could not be read.
   """
   @spec describe(Places.locator(), element() | nil, %{optional(String.t()) => Places.place()}) :: String.t()
   def describe(locator, tree, places) do
@@ -169,7 +167,7 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     Enum.join(told_of_searched(locator, tree) ++ named, " ")
   end
 
-  defp told_of_searched(_locator, nil), do: []
+  defp told_of_searched(_locator, nil), do: ["What is on the screen could not be read."]
 
   defp told_of_searched(%{"within" => handle} = locator, element),
     do: told_of_names(locator, %{"children" => element["children"]}, "in #{handle}", "Its") ++ [describe_searched(handle, element)]
@@ -179,9 +177,21 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   defp told_of_names(locator, tree, where, whose) do
     case nearest(locator, tree) do
       [] -> ["No name #{where} is like it." | told_of_role(locator, tree, whose)]
-      near -> ["Nearest #{where}: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
+      near -> ["Nearest #{where}: #{Enum.map_join(near, ", ", &Jason.encode!/1)}." | told_of_other_roles(other_roles(locator, tree))]
     end
   end
+
+  defp told_of_other_roles([]), do: []
+  defp told_of_other_roles(roles), do: ["It is there as role #{Enum.join(roles, ", ")}: ask for it with that role, or with none."]
+
+  # The roles of the elements that are the one asked for in all but the role.
+  defp other_roles(%{"role" => role} = locator, tree) when is_binary(role) do
+    asked = Map.take(locator, @named_fields)
+    same? = fn element -> Enum.all?(asked, fn {field, value} -> value in [element[field], if(field == "name", do: element["text"])] end) end
+    for element <- elements(tree), asked != %{}, same?.(element), element["role"] != role, uniq: true, do: element["role"]
+  end
+
+  defp other_roles(_locator, _tree), do: []
 
   defp told_of_role(locator, tree, whose) do
     case of_role(locator, tree) do

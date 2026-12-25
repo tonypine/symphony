@@ -767,6 +767,9 @@ tickets_part() {
     || { log "STAGE FAILED: run_tests of the page test answered with a tool error"; exit 1; }
   stage "the page test passed in the web adapter's Chromium" \
     '[.. | objects | select(.type? == "tests.ran" and ((.payload.files? // []) | index("e2e/page.spec.mjs")) != null and .payload.failed? == 0 and (.payload.passed? // 0) > 0)] | length > 0'
+  # Its second test read the database the manifest says the tests need: nobody asked for it, Symphony started it.
+  stage "the tests' database started before them" \
+    '[.. | objects | select(.type? == "service.started" and .payload.service? == "postgres" and .payload.by? == "manifest")] | length > 0'
   # The agent's Bash call starts with the manifest's test command, plain, from a login bash and sh (whose
   # profile puts the system's folders first again) and through mise: each refused, and told on the ticket.
   stage "the agent's test command refused in each of its shells" \

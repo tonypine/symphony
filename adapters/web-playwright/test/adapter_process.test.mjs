@@ -70,7 +70,7 @@ test("the adapter serves a whole session's requests in a row and exits only once
   const session = started(t, evidence);
 
   const steps = [
-    ["hello", { protocol: 7 }],
+    ["hello", { protocol: 8 }],
     ["start", { target: { base_url: base, test_id_attribute: "data-testid" }, window: { width: 1000, height: 600 } }],
     ["open", { location: "/two" }],
     ["status", {}],

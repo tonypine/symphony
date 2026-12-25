@@ -5,7 +5,7 @@ The form of a plan:
   "shape": "single" or "split",
   "layers": ["<a layer name: screen, gallery, api, logic, config, tests, tooling, docs>", ...] or [],
   "summary": "<for a person: what will be built, at most 600 characters>",
-  "text": "<the plan for the agents, labelled sections, at most 12000 characters, which is about 1700 words: aim for 1500>",
+  "text": "<the plan for the agents, labelled sections, at most 20000 characters, which is about 2800 words: aim for 2500>",
   "parts": ["<the id of a part of the `map` the change touches>", ...],
   "checks": [
     {"id": "<a check that stands>", "type": "<its type>", <and only the fields you change>},

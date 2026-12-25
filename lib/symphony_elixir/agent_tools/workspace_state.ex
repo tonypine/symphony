@@ -17,12 +17,12 @@ defmodule SymphonyElixir.AgentTools.WorkspaceState do
   read it (a folder that is no checkout of its own) or a submodule has changes of its own, and a caller cannot then tell two states apart.
   """
   @spec read(Path.t(), non_neg_integer()) :: String.t() | nil
-  def read(workspace, services_started) do
-    case tree(workspace) do
-      {:ok, tree} -> digest(tree, services_started)
-      {:error, _unreadable} -> nil
-    end
-  end
+  def read(workspace, services_started), do: workspace |> tree() |> digest_tree(services_started)
+
+  @doc "The state `read/2` gives of a workspace whose files are the `tree/1` read before; nil when that could not be read."
+  @spec digest_tree({:ok, String.t()} | {:error, String.t()}, non_neg_integer()) :: String.t() | nil
+  def digest_tree({:ok, tree}, services_started), do: digest(tree, services_started)
+  def digest_tree({:error, _unreadable}, _services_started), do: nil
 
   @doc """
   The tree a commit of every file of the `workspace` would have, committed, uncommitted and untracked

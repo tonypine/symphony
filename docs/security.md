@@ -79,6 +79,12 @@ The sandbox binds only the commands an agent runs. Claude's file tools (`Edit`, 
 an `Edit` rule to all three tools, and still applies it under `--dangerously-skip-permissions`.
 It checks a symlink's real path, which is why the targets need their own rules.
 
+The same rules refuse the file tools what the shell's `denyRead` refuses, all of `~/.claude/projects`
+included, where Claude Code also saves an output too long to show. A `PostToolBatch` hook
+(`priv/claude_hooks/saved_output_hook.pl`) copies the session's own saved outputs, and nothing else of that
+folder, beside the session's `settings.json` and tells the agent where each copy is. The copies go with
+the session. A session in a host's sandbox reads its own folder there and gets no such hook.
+
 Each layer covers a different way to write one of those paths:
 
 | Write | Refused by |
@@ -153,7 +159,10 @@ instructions").
 - **An agent asks.** A run that needs such a change asks with `linear_request_human_action`, before
   its handoff push, with an option whose `unlocks` names the paths ("Allow this ticket to change
   the workflow settings file"). The tool refuses a path outside the protected list and names the
-  list.
+  list. A coding run's prompt lists the protected paths and says to ask before it edits one.
+- **The Conductor asks.** Its facts hold the protected paths and the ones the ticket already has
+  (`protected_paths`), so a plan changes none while there is another way. When there is none, Grooming
+  asks before any run starts, with an option whose `unlocks` names the paths; so may any later turn.
 - **Symphony asks.** When a pull request's only red check is `protected-paths-check` and no decision
   covers it, Symphony asks once the ticket reaches `Merging`: "Allow the change" or "Drop the
   change in Rework". "Allow the change" carries the protected paths the pull request changes, read with git

@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.ConductorTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentTools.TicketLedger
   alias SymphonyElixir.{Conductor, ConductorGate, Questions, TicketEvents, TicketServices, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Steer}
   alias SymphonyElixir.Config.Schema
@@ -1950,6 +1951,21 @@ defmodule SymphonyElixir.ConductorTest do
         assert %{payload: %{plan_version: ^version, delivered: %{how: "next_turn"}}} = List.last(steers(ctx.issue_id))
         assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
       end
+
+      # A plan too long for a steer: the run gets its checks and where to read it, and is told that version.
+      long = rewritten.("The gate signs each image.") |> Map.put("text", String.duplicate("Sign the image. ", 1_200))
+      assert Conductor.watch(run, "step_failed", turn: turn(watch_answer(%{"plan" => long, "steer" => nil}))) == :ok
+      version = SymphonyElixir.TicketPlan.current(ctx.issue_id).version
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", run_id: ^run_id, text: text}}
+      assert text =~ "- [c1] The gate signs each image."
+      assert text =~ "read the whole plan with `mcp__symphony__ticket_plan`: version #{version}, or a newer one"
+      refute text =~ "Sign the image."
+      assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == :rewritten
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      assert %{payload: %{text: ^text, plan_version: ^version, delivered: %{how: "next_turn"}}} = List.last(steers(ctx.issue_id))
+      assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
+      assert {:ok, %{"plan" => %{version: ^version, text: read}}} = TicketLedger.plan(%{issue_id: ctx.issue_id, repo_key: "default"})
+      assert read =~ String.trim(long["text"])
 
       # A steer of a turn that writes no plan names the version too; one written elsewhere that the
       # run was not told goes with it.

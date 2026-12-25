@@ -149,7 +149,7 @@ defmodule SymphonyElixir.ToolNamesTest do
     defp texts(_other), do: []
 
     # A word in backticks that is a tool's name and, here, a field of the repository's manifest.
-    @manifest_fields %{"infrastructure_save_environment" => ["services"]}
+    @manifest_fields %{"infrastructure_save_environment" => ["services"], "manifest_write_entry" => ["services"], "manifest_check" => ["services"]}
 
     test "no tool's description names another tool as Symphony defines it: each is a marker, filled for the harness that lists it" do
       # Symphony's own text: a marker of no tool raises here, and none is left for an agent. What a
@@ -168,8 +168,11 @@ defmodule SymphonyElixir.ToolNamesTest do
     # The sentences that name a tool as Symphony defines it, with why each may: none is an
     # instruction an agent reads as the name to call.
     @named_as_defined %{
-      # `services` is the manifest's field here, in the description of the tool that saves an environment.
-      {"symphony_elixir/agent_tools/infrastructure.ex", "services"} => :manifest_field
+      # `services` is the manifest's field here: of an environment, or of a test runner's entry.
+      {"symphony_elixir/agent_tools/infrastructure.ex", "services"} => :manifest_field,
+      {"symphony_elixir/agent_tools/manifest_check.ex", "services"} => :manifest_field,
+      {"symphony_elixir/agent_tools/manifest_write_entry.ex", "services"} => :manifest_field,
+      {"symphony_elixir/repo_manifest/map_rules.ex", "services"} => :manifest_field
     }
 
     test "no sentence Symphony's code writes names a tool as Symphony defines it" do

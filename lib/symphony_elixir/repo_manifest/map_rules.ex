@@ -9,7 +9,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
     * ids are unique across parts and scenarios, and every reference resolves: `uses`, `runs_in`,
       `ships_with`, `catalogs`, `stand_in`, a connection's ends, a scenario's `covers` (a part, or
       a `from>to` that is a connection), `shared[].reaches`, `ci[].parts` and
-      `services[].required_by[].parts`;
+      `services[].required_by[].parts`; a service a test runner names (`toolchain.tests[].services`) is one of `services`;
     * a part's `ui` keys and `build[].platform` are among its `platforms` (when it names any), and
       its UI adapter drives that platform;
     * a `ui` entry's `target.build` is one of the part's `app.builds` and leaves an `artifact`, and
@@ -66,6 +66,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
         connection_problems(indexed(document["connections"]), by_id) ++
         scenario_problems(indexed(document["scenarios"]), by_id, connection_names(document)) ++
         reach_problems(document, by_id) ++
+        test_service_problems(document) ++
         app_id_problems(parts) ++
         same_paths(parts)
 
@@ -356,6 +357,15 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
       end
 
     for {at, ref} <- shared ++ ci ++ services, not Map.has_key?(by_id, ref), do: "#{at}: #{ref} is no part's id"
+  end
+
+  defp test_service_problems(document) do
+    declared = for {service, _index} <- indexed(document["services"]), do: service["name"]
+    listed = if declared == [], do: "none is declared", else: "the ones declared: #{Enum.join(declared, ", ")}"
+
+    for {runner, index} <- indexed(get_in(document, ["toolchain", "tests"])), name <- runner["services"] || [], name not in declared do
+      "#/toolchain/tests/#{index}/services: the test runner #{runner["name"] || runner["tool"]} needs #{name}, which `services` does not declare (#{listed}); declare it there or take it out"
+    end
   end
 
   defp app_id_problems(parts) do

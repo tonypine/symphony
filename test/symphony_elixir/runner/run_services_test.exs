@@ -8,8 +8,9 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
 
   # The host agent's services, as the tool asks for them: each call told to the test, refused as the test says.
   defmodule FakeHost do
-    def add(socket, services, run_id) do
+    def add(socket, services, run_id, timeout_ms \\ nil) do
       send(self(), {:added, socket, services, run_id})
+      if timeout_ms, do: send(self(), {:within, timeout_ms})
       Process.get(:refusal, :ok)
     end
   end
@@ -145,6 +146,43 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     redis = %{name: "redis", image: "redis:7", env: %{}, port: 6379}
     assert RunServices.attached(spec) == [redis, %{name: "queue", image: "acme/queue:1", env: %{}}]
     assert RunServices.attached(%{}) == []
+  end
+
+  describe "start_for_tests/6" do
+    setup %{options: options, root: root} do
+      buffer = :"run_services_buffer_#{System.unique_integer([:positive])}"
+      start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: buffer})
+      services = for {name, version} <- [{"postgres", "16"}, {"redis", "7"}], do: %{"name" => name, "version" => version, "required_by" => [%{"stage" => "tests"}]}
+      manifest = %RepoManifest{version: 7, products: [], raw: %{"services" => services}}
+      %{options: Keyword.merge(options, manifest: manifest, report_buffer: buffer, on_asked: fn -> send(self(), :asked) end), buffer: buffer}
+    end
+
+    test "starts what the runner needs once, for the run, and answers its variables each time", %{options: options, buffer: buffer} do
+      url = "postgres://postgres@postgres:5432/postgres"
+      assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => ["postgres"]}, ["a_test.exs"], 5_000, options) == {:ok, %{"DATABASE_URL" => url}}
+      assert_received :asked
+      assert_received {:added, "/agent.sock", [%{name: "postgres", image: "postgres:16"}], "run-1"}
+      assert_received {:within, timeout_ms} when timeout_ms in 1..5_000
+      assert_received {:set_env, %{"DATABASE_URL" => ^url}}
+
+      # A runner that names none needs both: only the other one is started.
+      assert {:ok, %{"DATABASE_URL" => ^url, "REDIS_URL" => "redis://redis:6379"}} = RunServices.start_for_tests("/agent.sock", "run-1", %{}, [], 5_000, options)
+      assert_received {:added, "/agent.sock", [%{name: "redis"}], "run-1"}
+      refute_received {:added, _socket, _services, _run_id}
+      recorded = for %{"type" => "service.started", "payload" => payload} <- ReportBuffer.journal(buffer), do: {payload["service"], payload["by"]}
+      assert recorded == [{"postgres", "manifest"}, {"redis", "manifest"}]
+
+      assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => []}, [], 5_000, options) == {:ok, %{}}
+    end
+
+    test "names the service that did not start with its own error, and starts none after it", %{options: options, home: home} do
+      Process.put(:refusal, {:error, {:refused, 503, "postgres exited:\n  no space left"}})
+      assert {:error, reason} = RunServices.start_for_tests("/agent.sock", "run-1", %{}, [], 5_000, options)
+      assert reason == "the service postgres, which these tests need, did not start, so none of them ran: postgres exited: no space left"
+      assert_received {:added, _socket, [%{name: "postgres"}], _run_id}
+      refute_received {:added, _socket, _services, _run_id}
+      assert RunServices.running(home) == []
+    end
   end
 
   test "a service that cannot start says why, each cause with its own code", %{options: options} do

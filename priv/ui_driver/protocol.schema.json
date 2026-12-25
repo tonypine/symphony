@@ -2,12 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/protocol/1",
   "title": "Symphony UI driver protocol",
-  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density; 5 draws a list of catalog entries in one catalog_draw, where 4 drew one; 6 switches the platform's light or dark under the running app, takes the one to open in with start, and answers the one it was in, where 5 started the app again; 7 asks an app that reads its requests from a file to open something (open's request), answers what the app says of itself with its health (status's report), and whether an action changed the screen (changed)). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
-  "protocol": 7,
-  "oldest_protocol": 7,
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density; 5 draws a list of catalog entries in one catalog_draw, where 4 drew one; 6 switches the platform's light or dark under the running app, takes the one to open in with start, and answers the one it was in, where 5 started the app again; 7 asks an app that reads its requests from a file to open something (open's request), answers what the app says of itself with its health (status's report), and whether an action changed the screen (changed); 8 takes a scroll's distance in by, where 7 took x and y beside the target). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "protocol": 8,
+  "oldest_protocol": 8,
   "handshake": "hello",
   "call_budget_ms": 20000,
-  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in layout px, the px the app is laid out in, on every platform: a Mac's point, a browser's CSS px, Android's dp. It is counted from the screen's top left corner; on a headless browser, which has no screen, from the page's. Density is a fact of its own, never mixed in: a look's picture keeps the screen's full resolution, its pixel_density says how many of the screen's pixels one px takes each way, and its picture_size is the file's own. Coordinates come from frames, never from measuring the picture file.",
+  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in layout px, the px the app is laid out in, on every platform: a Mac's point, a browser's CSS px, Android's dp. It is counted from the screen's top left corner; on a headless browser, which has no screen, from the window's, so what is below the fold has a y past the window's height and a scroll moves every frame of the page. It is one space for every call: a frame one answers is look's crop as it is, and its middle a point. Density is a fact of its own, never mixed in: a look's picture keeps the screen's full resolution, its pixel_density says how many of the screen's pixels one px takes each way, and its picture_size is the file's own. Coordinates come from frames, never from measuring the picture file.",
   "call_budget": "Symphony bounds every call at 30 s. A call that loops (an edge scroll, a reveal, a wait for what an action opens) starts no native call once call_budget_ms have passed since it started, and answers what it reached: an edge scroll at_edge false, a reveal timeout. No call sleeps a fixed time between its rounds: each round waits on what it reads.",
   "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
   "ended": { "method": "$/ended", "description": "A notification (no id, no answer) the host agent that relays an adapter's stdio writes as the stream's last line when the adapter ended on its own, never the adapter: params {status, stderr, input_ended}, how the adapter's process ended (\"exited with status 1\", \"was killed by signal 9 (killed)\"), the last of what it wrote on its standard error and, from a newer agent, whether its input had ended before it did (left out by an older one). Symphony says them in the adapter_gone error of the calls the stream's end answers, with the last lines of the adapter's log where it keeps one." },
@@ -74,7 +74,10 @@
     "role": {
       "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
     },
-    "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
+    "state": {
+      "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible", "out_of_view"],
+      "description": "visible: some of it is in view. out_of_view: it is shown, and scrolled out of the window or a scroll area, so a scroll brings it into view; left out by a platform that does not tell that from hidden (Android). Neither: hidden."
+    },
     "frame": {
       "type": "object",
       "description": "In layout px (units).",
@@ -108,6 +111,9 @@
         "test_id": { "type": ["string", "null"] },
         "text": { "type": ["string", "null"], "description": "The whole visible text of a text, a heading, a list item, a cell, a button, a link, a menu item or a tab, its children's included, what each of its lines or blocks says apart from the next; null for every other role." },
         "value": { "type": ["string", "number", "boolean", "null"] },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Where a link goes, or the file an image shows, whole, as the platform resolved it. Left out when there is none, or the platform does not say (macOS's and Android's accessibility trees hold none); an image whose data is in the page has no file." },
+        "opens_new_tab": { "const": true, "description": "The link opens another tab than the one it is in. Left out for one that does not." },
+        "placeholder": { "type": "string", "minLength": 1, "description": "What an empty field shows of what to type in it (a placeholder, a hint), whatever it holds now. Left out when it has none." },
         "states": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/state" } },
         "frame": { "$ref": "#/definitions/frame" },
         "handle": { "$ref": "#/definitions/handle" },
@@ -199,7 +205,8 @@
           "type": "object",
           "additionalProperties": { "type": ["string", "number", "boolean", "null"] },
           "description": "What the app says of itself now, when the platform has a cheap way to ask: web, the page's path (with its query) and title; macos, the state of the app's own element report (target.qa_root.element_report), its single values. A place's proof reads it. Left out by an app that says nothing."
-        }
+        },
+        "page": { "$ref": "#/definitions/page", "description": "The page a browser's tab shows. Left out by an app, which has none, and while a dialog holds the page." }
       }
     },
     "acknowledgement": { "type": "object", "maxProperties": 0 },
@@ -207,7 +214,22 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "changed": { "type": "boolean", "description": "Whether the screen changed after the action. False only when its picture is the one before, so a likely miss, or an action that changes nothing on the screen. Left out when the adapter does not know (what moves by itself, such as a caret or a clock, is no answer)." }
+        "changed": { "type": "boolean", "description": "Whether the screen changed after the action. False only when its picture is the one before, so a likely miss, or an action that changes nothing on the screen. Left out when the adapter does not know (what moves by itself, such as a caret or a clock, is no answer)." },
+        "page": { "$ref": "#/definitions/page", "description": "Only when the action took the tab to another page, or on its way to one. A browser's; an app has none." }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": ["url"],
+      "additionalProperties": false,
+      "description": "The page a browser's tab shows, or is on its way to. What is not so is left out.",
+      "properties": {
+        "url": { "type": "string", "description": "Its address; of a page that failed to load, the address that failed." },
+        "title": { "type": "string" },
+        "outside_app": { "const": true, "description": "The page is on another origin than target.base_url." },
+        "error": { "type": "string", "description": "The page failed to load, with the browser's reason, and the tab shows the browser's error page." },
+        "http_status": { "type": "integer", "minimum": 400, "description": "The HTTP error the server answered the page with. The page is open, and shows what came with it." },
+        "loading": { "const": true, "description": "The page has not finished loading." }
       }
     },
     "no_params": { "type": "object", "maxProperties": 0 },
@@ -310,7 +332,11 @@
         }
       ]
     },
-    "open_result": { "$ref": "#/definitions/acknowledgement" },
+    "open_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "page": { "$ref": "#/definitions/page", "description": "The page open took the tab to, answered once its load event fired, or still loading when that takes longer than the browser waits; back's is the page it landed on. A browser's." } }
+    },
     "look_params": {
       "type": "object",
       "required": ["target"],
@@ -334,7 +360,7 @@
       "required": ["picture", "picture_size", "pixel_density", "frame", "tree"],
       "additionalProperties": false,
       "properties": {
-        "frame": { "$ref": "#/definitions/frame", "description": "The region of the screen the picture shows." },
+        "frame": { "$ref": "#/definitions/frame", "description": "The region the picture shows: a crop's, cut to what there is to picture, the screen or, on a headless browser, the whole page, below the fold too." },
         "not_shown": {
           "type": "array",
           "description": "Only for the target window: what the app has open that the picture leaves out, a sheet, popover or menu apart from the window, or another window of the app.",
@@ -425,26 +451,35 @@
     },
     "key_result": { "$ref": "#/definitions/acted" },
     "scroll_params": {
+      "description": "With no target, the page: a web page as a whole, or, where the page itself does not scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.",
       "oneOf": [
         {
           "type": "object",
-          "required": ["target"],
-          "anyOf": [{ "required": ["x"] }, { "required": ["y"] }],
+          "required": ["by"],
           "additionalProperties": false,
-          "properties": { "target": { "$ref": "#/definitions/target" }, "x": { "type": "number" }, "y": { "type": "number" } }
+          "properties": {
+            "target": { "$ref": "#/definitions/target" },
+            "by": {
+              "type": "object",
+              "anyOf": [{ "required": ["x"] }, { "required": ["y"] }],
+              "additionalProperties": false,
+              "description": "How far to scroll in px, down and right when positive, as moved answers it.",
+              "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+            }
+          }
         },
         {
           "type": "object",
-          "required": ["target", "lines"],
+          "required": ["lines"],
           "additionalProperties": false,
           "description": "Lines down (positive) or up (negative), as a mouse wheel's line steps scroll.",
           "properties": { "target": { "$ref": "#/definitions/target" }, "lines": { "type": "integer", "minimum": -100, "maximum": 100, "not": { "const": 0 } } }
         },
         {
           "type": "object",
-          "required": ["target", "to"],
+          "required": ["to"],
           "additionalProperties": false,
-          "description": "The scroll area at the target, scrolled to its edge, past every page it loads there.",
+          "description": "The scroll area at the target, or the page, scrolled to its edge, past every page it loads there.",
           "properties": { "target": { "$ref": "#/definitions/target" }, "to": { "enum": ["top", "bottom"] } }
         },
         {

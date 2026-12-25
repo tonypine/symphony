@@ -97,6 +97,15 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert [%{"name" => "credo"}] = manifest.raw["toolchain"]["lint"]
     end
 
+    test "a base's test runner needs no service the branch no longer declares" do
+      map = fn toolchain, services -> "version: 7\nstatus: empty\n#{toolchain}services:\n#{Enum.map_join(services, &"  - {name: #{&1}, required_by: [{stage: tests}], source: compose.yml}\n")}" end
+      runner = "toolchain:\n  host: linux\n  tests: [{name: site, test_files: ['e2e/*.ts'], run: playwright test, tool: playwright, services: [postgres, redis], source: package.json}]\n"
+
+      {:ok, manifest} = RepoManifest.with_software_of(parsed!(map.(runner, ~w(postgres redis))), parsed!(map.("", ~w(redis))))
+      assert [%{"services" => ["redis"]}] = manifest.raw["toolchain"]["tests"]
+      assert [%Toolchain{tests: [%{"services" => ["redis"]}]}] = manifest.toolchains
+    end
+
     test "a base scenario covers the parts the branch says it does once one it covered is gone, and goes with the last of them" do
       scenario = fn id, covers -> "  - {id: #{id}, covers: [#{covers}], tool: playwright, run: pnpm e2e, test_files: ['e2e/#{id}/**'], source: package.json}\n" end
       part = &"  - {id: #{&1}, kind: service, paths: [#{&1}], delivery: deploy, source: package.json}\n"

@@ -25,12 +25,13 @@ import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
+import { goBack, watchNavigation } from "./navigation.mjs";
 import { inPage } from "./page_model.mjs";
 import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
-import { inPageScrollToEdge } from "./scroll_edge.mjs";
+import { inPageScrollBy, inPageScrollToEdge, inPageWindowScrollArea } from "./scroll_edge.mjs";
 import { TEXT_ENGINE_NAME, textEngine } from "./text_engine.mjs";
 
 // The colour scheme Playwright gives a context that names none.
@@ -96,19 +97,13 @@ async function registerElementEngine(playwright) {
   await playwright.selectors.register(TEXT_ENGINE_NAME, textEngine);
 }
 
-// The part of region inside the viewport, in CSS pixels; null when none is.
-function partInside(viewport, region) {
-  const x = Math.max(0, region.x);
-  const y = Math.max(0, region.y);
-  const width = Math.min(viewport.width, region.x + region.width) - x;
-  const height = Math.min(viewport.height, region.y + region.height) - y;
+// The part of region inside the bounds (the viewport, whose corner is 0, 0), in CSS pixels; null when none is.
+function partInside({ x: left = 0, y: top = 0, width: across, height: down }, region) {
+  const x = Math.max(left, region.x);
+  const y = Math.max(top, region.y);
+  const width = Math.min(left + across, region.x + region.width) - x;
+  const height = Math.min(top + down, region.y + region.height) - y;
   return width <= 0 || height <= 0 ? null : { x, y, width, height };
-}
-
-function cutTo(viewport, region) {
-  const inside = partInside(viewport, region);
-  if (!inside) throw new AdapterError("not_found", `the region ${JSON.stringify(region)} is outside the page's viewport (${viewport.width} by ${viewport.height})`);
-  return inside;
 }
 
 // The middle of the part of an element's box the window shows, since the middle of one longer than the
@@ -142,6 +137,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // action waiting on it.
   let openDialog = null;
   let dialogOpened = signal();
+  // Each tab's navigation (navigation.mjs).
+  const navigations = new WeakMap();
 
   function signal() {
     let resolve;
@@ -181,18 +178,33 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   // An action, and whether the screen changed after it, where that is known (screen_change.mjs): the
   // markup holds no canvas, no iframe's page and no shadow tree, so the page's picture is compared beside
-  // it. Another page, a dialog and a tab it opened are changes no picture has to tell.
+  // it. Another page, a dialog and a tab it opened are changes no picture has to tell. When it took the tab
+  // to another page, or on its way to one, the answer says which.
   async function actingOnPage(action) {
     const view = generation;
     const tabs = context.pages().length;
-    const { changed } = await changedBy(() => acting(action()), {
+    const navigation = navigations.get(page);
+    const pendingBefore = navigation.pending();
+    const isLeaving = () => navigation.pending() !== null && navigation.pending() !== pendingBefore;
+    // Playwright holds an action until the page it leads to answers, and calls it timed out when that takes
+    // too long; the action itself was done.
+    const done = async () => {
+      try {
+        await action();
+      } catch (error) {
+        if (error?.name !== "TimeoutError" || !isLeaving()) throw error;
+      }
+    };
+    const { changed } = await changedBy(() => acting(done()), {
       picture: pagePicture,
       said: fingerprint,
       sure: () => openDialog !== null || generation !== view || context.pages().length !== tabs,
       within: CHANGES_WITHIN_MS,
       every: CHANGES_POLL_MS,
     });
-    return changed === undefined ? {} : { changed };
+    const answer = changed === undefined ? {} : { changed };
+    if (openDialog === null && (generation !== view || isLeaving())) answer.page = await navigation.describe(target.base_url);
+    return answer;
   }
 
   // The page as it shows, without its caret; null when it does not draw in time (a busy page).
@@ -253,6 +265,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   function watch(watched) {
+    navigations.set(watched, watchNavigation(watched));
     watched.on("framenavigated", (frame) => {
       if (watched === page && frame === watched.mainFrame()) generation += 1;
     });
@@ -295,13 +308,18 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
-  async function go(location, tab = page) {
-    let response;
+  async function visit(location, tab) {
     try {
-      response = await tab.goto(location);
+      return await tab.goto(location);
     } catch (error) {
+      await navigations.get(tab).untilErrorPageShows();
       throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
     }
+  }
+
+  // Where the app or a catalog entry is expected: a page the server has not, or fails at, is none.
+  async function go(location, tab = page) {
+    const response = await visit(location, tab);
     if (response && response.status() >= 400) throw new AdapterError("not_found", `no page at ${location} (HTTP ${response.status()})`);
   }
 
@@ -450,6 +468,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return scope;
   }
 
+  // A point the mouse can be at: Chromium drops, without a word, what is sent to one outside the window.
+  // A target with none passes: its element is brought into the window.
+  function checkInWindow({ point }) {
+    if (!point) return;
+    const { x, y } = point;
+    if (x >= 0 && y >= 0 && x < viewport.width && y < viewport.height) return;
+    throw new AdapterError("not_shown", `the point ${x}, ${y} is outside the window (${viewport.width} by ${viewport.height} px), so nothing was done: name the element there by its handle or a locator, which brings it into view, or scroll to it first`);
+  }
+
   async function center(targetParams) {
     if (targetParams.point) return targetParams.point;
     const box = await (await element(targetParams.handle)).boundingBox();
@@ -478,11 +505,31 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   const metrics = ({ width, height }) => ({ width, height, deviceScaleFactor: PIXEL_DENSITY });
 
+  // The part of a region the page has, counted from the window's corner as every frame is, and Playwright's shot
+  // of it. One not whole in the window is taken of the whole page, which Playwright counts from the page's
+  // corner and draws where it is: nothing is scrolled.
+  async function shotOf(region) {
+    const shown = partInside(viewport, region);
+    if (shown && shown.width === region.width && shown.height === region.height) return { frame: shown, beyondWindow: false, shot: { clip: shown } };
+    const whole = await answered(
+      running().evaluate(() => {
+        const { scrollWidth: width, scrollHeight: height } = document.documentElement;
+        return { x: -window.visualViewport.pageLeft, y: -window.visualViewport.pageTop, width, height };
+      }),
+    );
+    const frame = partInside(whole, region);
+    if (!frame) {
+      const bounds = `x ${whole.x} to ${whole.x + whole.width} and y ${whole.y} to ${whole.y + whole.height}, in px from the window's top left corner`;
+      throw new AdapterError("not_found", `the region ${JSON.stringify(region)} is outside the page, which has ${bounds}. What a scroll area hides is brought into view by ui_scroll with reveal, its handle, and pictured in that call with look: "window"`);
+    }
+    return { frame, beyondWindow: true, shot: { fullPage: true, clip: { ...frame, x: frame.x - whole.x, y: frame.y - whole.y } } };
+  }
+
   // A region at more pixels a px than the screen has. The file says the screen's own density, so that a
   // viewer shows it magnified too.
-  async function magnifiedPicture(frame, density) {
+  async function magnifiedPicture({ frame, beyondWindow }, density) {
     const name = pictureName("look");
-    const { png, size } = await answered(captureMagnified(running(), frame, density, metrics(viewport)));
+    const { png, size } = await answered(captureMagnified(running(), frame, density, metrics(viewport), beyondWindow));
     await mkdir(evidenceDirectory, { recursive: true });
     await writeFile(join(evidenceDirectory, name), withDensity(png, PIXEL_DENSITY));
     return { picture: name, picture_size: size };
@@ -579,14 +626,18 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
-  // The scroll area at the target, at its edge for good, or as near as it got before the call's budget
+  const windowScrollArea = async (sideways) => (await answered(running().evaluateHandle(inPageWindowScrollArea, { sideways }))).asElement();
+
+  // The scroll area at the target, or the page with none, at its edge for good, or as near as it got before the call's budget
   // passed or Symphony gave up on it.
   async function scrollToEdge(scrollTarget, edge, signal) {
     const until = Date.now() + callBudgetMs;
-    const turn = { point: scrollTarget.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
+    const turn = { point: scrollTarget?.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
     let rounds = 0;
     for (;;) {
-      const node = scrollTarget.handle ? await element(scrollTarget.handle) : null;
+      let node = null;
+      if (!scrollTarget) node = await windowScrollArea(false);
+      else if (scrollTarget.handle) node = await element(scrollTarget.handle);
       const reached = await answered(node ? node.evaluate(inPageScrollToEdge, turn) : running().evaluate(`(${inPageScrollToEdge})(null, ${JSON.stringify(turn)})`));
       rounds += reached.rounds;
       if (reached.rested || signal?.aborted || Date.now() >= until) return { at_edge: reached.rested, rounds, scroll_area: reached.scroll_area, visible: reached.visible };
@@ -624,9 +675,11 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (crashed) return { state: "crashed", detail: "the page crashed" };
       // A page waiting on its dialog answers nothing until the dialog is answered; it runs.
       if (openDialog) return { state: "running" };
+      const navigation = navigations.get(page);
       const answered = await Promise.race([page.evaluate(() => ({ path: location.pathname + location.search, title: document.title })).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
-      if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
-      return answered ? { state: "running", report: answered } : { state: "crashed", detail: "the page is gone" };
+      // A page on its way to another answers nothing until that one does: the page says which.
+      if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms`, page: await navigation.describe(target.base_url) };
+      return answered ? { state: "running", report: answered, page: await navigation.describe(target.base_url) } : { state: "crashed", detail: "the page is gone" };
     },
 
     async relaunch() {
@@ -642,17 +695,28 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         return {};
       }
       if (back) {
-        const before = live.url();
-        const response = await live.goBack().catch((error) => {
+        const view = generation;
+        const navigation = navigations.get(live);
+        const wentBack = await goBack(live).catch(async (error) => {
+          await navigation.untilErrorPageShows();
+          // It went back to a page that does not load, or not yet: the answer says so.
+          if (generation !== view || navigation.pending() !== null) return true;
           throw new AdapterError("not_found", `the page did not go back: ${String(error?.message ?? error).trim()}`);
         });
-        // A page the history API changed goes back with no response; one with no earlier page
-        // stays where it was.
-        if (response === null && live.url() === before) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
-        return {};
+        if (!wentBack) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
+        return { page: await navigation.describe(target.base_url) };
       }
-      await go(location);
-      return {};
+      const navigation = navigations.get(live);
+      try {
+        // The page the server answers an error with is a page as any other: the answer says its status.
+        await visit(location, live);
+      } catch (error) {
+        // A page that is there and whose load event is late is open, and its answer says it still loads.
+        const page = navigation.pending() === null ? await navigation.describe(target.base_url) : {};
+        if (!page.loading) throw error;
+        return { page };
+      }
+      return { page: await navigation.describe(target.base_url) };
     },
 
     // Files given to a file input, as a person picks them, or dropped onto an element that takes
@@ -757,14 +821,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     },
 
     // window is the page as its visitor sees it, the viewport; there is no screen around it
-    // (capabilities.json). crop is cut to the viewport, so the frame is what the picture shows.
+    // (capabilities.json). crop is cut to the page, so the frame is what the picture shows.
     async look({ target: pictured, within, depth, crop, preview, least_pixel_density: leastDensity = 0 }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-      const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
+      const taken = pictured === "crop" ? await shotOf(crop) : { frame: { x: 0, y: 0, ...viewport }, shot: {} };
+      const { frame, shot } = taken;
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
-      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(frame, leastDensity)), frame, pixel_density: leastDensity, tree: toWire(tree) };
-      const shot = pictured === "crop" ? { clip: frame } : {};
+      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(taken, leastDensity)), frame, pixel_density: leastDensity, tree: toWire(tree) };
       const inPictures = (length) => Math.max(1, Math.round(length * density));
       const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
       const answer = { picture: await picture("look", shot), frame, pixel_density: density, picture_size: size, tree: toWire(tree) };
@@ -793,12 +857,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         return actingOnPage(() => node.click({ button, clickCount: count }));
       }
       const { mouse } = running();
+      checkInWindow(clickTarget);
       return actingOnPage(() => mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count }));
     },
 
     async type({ target: typeTarget, text, replace = false }) {
       const keyboard = running().keyboard;
       const node = typeTarget?.handle ? await element(typeTarget.handle) : null;
+      if (typeTarget) checkInWindow(typeTarget);
       return actingOnPage(async () => {
         if (node) {
           if (replace) await withinReach(node, typeTarget.handle, { undone: "typed", edits: true }, (bound) => node.fill("", bound));
@@ -821,13 +887,16 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:
     // the browser scrolls after the wheel event, and may animate it. Or the area at the target to its
-    // edge (`to`).
-    async scroll({ target: scrollTarget, x = 0, y = 0, to, reveal }, { signal } = {}) {
+    // edge (`to`). With no target it is the page that scrolls, by its own scroll and not a wheel, which would
+    // scroll whatever area the pointer is over.
+    async scroll({ target: scrollTarget, by: { x = 0, y = 0 } = {}, to, reveal }, { signal } = {}) {
       if (reveal) {
         await bringIntoView(await element(reveal), reveal, "scrolled");
         return {};
       }
       if (to) return scrollToEdge(scrollTarget, to, signal);
+      if (!scrollTarget) return { moved: await answered((await windowScrollArea(y === 0)).evaluate(inPageScrollBy, { x, y })) };
+      checkInWindow(scrollTarget);
       const point = await center(scrollTarget);
       const before = await scrollOffsetAt(point);
       await page.mouse.move(point.x, point.y);
@@ -838,6 +907,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async drag({ from, to, hold_ms: holdMs = 0, steps = 10 }) {
       const { mouse } = running();
+      // A drag may end outside the window, never start there.
+      checkInWindow(from);
       // Both before anything is pressed, and the one dragged last, so that it is in the window when it is.
       const destination = await elementUnderMouse(to, "dragged");
       await elementUnderMouse(from, "dragged");
@@ -859,6 +930,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
       const { mouse } = running();
+      checkInWindow(hoverTarget);
       const node = await elementUnderMouse(hoverTarget, "hovered");
       if (node) await node.hover();
       else await mouse.move(hoverTarget.point.x, hoverTarget.point.y);
@@ -875,6 +947,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         await checkTakesClick(node, menuTarget.handle, "right");
         await node.click({ button: "right" });
       } else {
+        checkInWindow(menuTarget);
         await mouse.click(menuTarget.point.x, menuTarget.point.y, { button: "right" });
       }
       const until = Date.now() + MENU_WAIT_MS;

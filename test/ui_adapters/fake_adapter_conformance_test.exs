@@ -155,6 +155,21 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     assert :ok = Cases.tells_changes(context)
   end
 
+  test "the fixture app's link says where it goes, and an adapter that leaves that out fails" do
+    assert :ok = Cases.optional_fields(context())
+    assert_raise ExUnit.AssertionError, ~r/find describes .*other-tab/, fn -> Cases.optional_fields(context(link_fields: %{})) end
+  end
+
+  test "the fixture app's long page scrolls with no target, and an adapter that leaves it where it was fails" do
+    assert :ok = Cases.page_scroll(context())
+    assert_raise ExUnit.AssertionError, ~r/the end of the page does not show/, fn -> Cases.page_scroll(context(scrolls_page: false)) end
+  end
+
+  test "the fixture app's failing link says where it leads, and an adapter that leaves that out fails" do
+    assert :ok = Cases.page_led_to(context())
+    assert_raise ExUnit.AssertionError, ~r/a click on a link that fails to load answered/, fn -> Cases.page_led_to(context(tells_page: false)) end
+  end
+
   test "an adapter that does not say whether an action changed the screen fails" do
     assert_raise ExUnit.AssertionError, fn -> Cases.tells_changes(context(tells_changes: false)) end
   end

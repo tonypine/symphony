@@ -1271,6 +1271,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:code_prompt, refused}
     assert refused =~ "Symphony's push of the branch to GitHub was refused"
     assert refused =~ ".github/workflows/ci.yml"
+    # Another way first, then the question the refusal itself names; never a note nobody answers.
+    assert refused =~ ~r/without changing any of them when there is a way, and drop those changes\. When there is none, ask the Director with your question tool/
+    assert refused =~ "an option whose `unlocks` names them"
 
     File.write!(marker, "")
     # Each code turn commits, so every handoff has something new to push.
@@ -2000,7 +2003,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       if Enum.any?(services, &(&1.name == "nosuch")), do: {:error, "the host could not start the app services nosuch (501): no Linux host"}, else: :ok
     end
 
-    def add(socket, services, pass_id) do
+    def add(socket, services, pass_id, _timeout_ms \\ nil) do
       send(:walk_test, {:services_added, socket, services, pass_id})
 
       cond do
@@ -2060,6 +2063,56 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert [{"redis", "redis:7", "agent"}] =
              for(%{"type" => "service.started", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: {payload["service"], payload["image"], payload["by"]})
+  end
+
+  test "a test runner's services start before it, by run_tests and by the Changed tests step, and one that cannot start is no failed test", context do
+    Process.register(self(), :walk_test)
+    socket = Path.join(context.root, "agent.sock")
+    needed = &%{"name" => &1, "version" => "17", "source" => "compose.yml", "required_by" => [%{"stage" => "tests"}]}
+    # Each command tells the database it was given.
+    tells = &"sh tell.sh #{&1}"
+
+    runner =
+      &%{"name" => &1, "test_files" => ["#{&1}/*.sh"], "tool" => "shell", "source" => "test", "run" => tells.(&1), "before" => [%{"run" => tells.("before"), "source" => "test"}], "services" => &2}
+
+    toolchain = %{"host" => "linux", "tests" => [runner.("site", ["postgres"]), runner.("broken", ["nosuch"])]}
+    manifest = Map.merge(context.spec["manifest"], %{"version" => 7, "status" => "empty", "services" => Enum.map(~w(postgres nosuch), needed), "toolchain" => toolchain}) |> Map.delete("products")
+    steps = Enum.filter(encoded_steps(manifest), &(&1["id"] in ["prepare", "code", "tests_changed"]))
+
+    mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+    start_supervised!({McpServer, name: mcp_server})
+    test = self()
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "tell.sh"), "echo $1 $DATABASE_URL >>#{context.root}/ran\n")
+
+      for folder <- ~w(site broken) do
+        file = Path.join([session.workspace, folder, "a.sh"])
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, "")
+      end
+
+      send(test, {:broken, call_tool!(session, mcp_server, "run_tests", %{"files" => ["broken/a.sh"]})})
+      File.rm_rf!(Path.join(session.workspace, "broken"))
+      commit!(session.workspace, "change")
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    spec = %{context.spec | "manifest" => manifest, "steps" => steps}
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices, agent_socket: socket)
+    assert Walk.run(spec, options) == {:done, :handed_off}
+
+    assert_received {:broken, %{"content" => [%{"text" => answer}]}}
+    assert %{"ran" => false, "failures" => [], "errors" => [%{"reason" => reason}]} = Jason.decode!(answer)
+    assert reason =~ "the service nosuch, which these tests need, did not start, so none of them ran: This run's host starts no service containers"
+
+    database = "postgres://postgres@postgres:5432/postgres"
+    assert File.read!(Path.join(context.root, "ran")) == "before #{database}\nsite #{database}\n"
+    assert_received {:services_added, ^socket, [%{name: "nosuch"}], "run-1"}
+    assert_received {:services_added, ^socket, [%{name: "postgres", image: "postgres:17"}], "run-1"}
+    assert_received {:services_stopped, ^socket, "run-1"}
+    journal = ReportBuffer.journal(context.names.buffer)
+    assert [{"postgres", "manifest"}] = for(%{"type" => "service.started", "payload" => payload} <- journal, do: {payload["service"], payload["by"]})
   end
 
   test "a code run starts with the services attached to its ticket's runs: running before its agent, and recorded as the Conductor's", context do

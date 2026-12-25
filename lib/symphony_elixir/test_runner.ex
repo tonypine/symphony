@@ -29,7 +29,10 @@ defmodule SymphonyElixir.TestRunner do
   too, and is never one that ran (`maybe_not_built`).
 
   A tier with nothing to run is `{:empty, tier}`. A runner's command runs in its `dir` (default the
-  workspace) with the toolchain's and its own `env`, after its `before` steps. Its placeholders
+  workspace) with the toolchain's and its own `env`, after its services started and its `before` steps
+  ran, each in the step's own `dir` (default the workspace). The variables of those services
+  (`:start_services`) are in the environment of the `before` steps and the command, under the
+  manifest's own. A service that could not start is an error naming it, and nothing of the runner runs. Its placeholders
   are bound (`SymphonyElixir.RepoManifest.Command`): `{files}` its test files, `{sources}` the
   source files, both relative to its `dir`, and `{test_names}` the names its reader gives the tests of
   those test files (`:none` to run without them). The reader's report arguments are added after it. A command that did
@@ -127,6 +130,15 @@ defmodule SymphonyElixir.TestRunner do
   @typedoc "Runs a shell command in a directory with an environment and a timeout, as `SymphonyElixir.Workspace.run_step_command/5`."
   @type command_runner :: (String.t(), Path.t(), map(), pos_integer() -> command_result())
 
+  @typedoc """
+  Starts the services a runner (its entry of `tests` or `wider`) needs for the `files` it is given
+  (relative to the workspace, none for a run of everything), those that do not run yet, within the time given,
+  and answers the variables its commands reach them with, or why one did not start
+  (`SymphonyElixir.Runner.RunServices.start_for_tests/6`).
+  """
+  @type service_starter :: (runner :: map(), files :: [String.t()], timeout_ms :: pos_integer() ->
+                              {:ok, %{String.t() => String.t()}} | {:error, String.t()})
+
   @type command_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
 
   @doc "How long one `run/4` may take, in milliseconds."
@@ -157,7 +169,8 @@ defmodule SymphonyElixir.TestRunner do
   (required), `:host` (required: the platform of the machine the commands run on,
   `SymphonyElixir.MachinePlatform`), `:last_failures` (the test files the last run
   failed, for `:last_failures`), `:timeout_ms` (for all the commands, default `timeout_ms/0`), `:command_runner` (`t:command_runner/0`, default the workspace's
-  step command runner), `:report_dir`, where report files are written and removed (default the
+  step command runner), `:start_services` (`t:service_starter/0`; without it no service is started:
+  the commands have what the machine has), `:report_dir`, where report files are written and removed (default the
   system's temporary directory), `:machine` (`t:SymphonyElixir.TestRunner.Adapter.machine/0`,
   default this one), and `:secrets`, which reads the value of a secret the toolchain or
   a runner names, bound into its command's environment (a name with no value leaves the runner
@@ -574,7 +587,10 @@ defmodule SymphonyElixir.TestRunner do
            setup = %{workspace: workspace, project_dir: project_dir, files: tests, report_path: report_path},
            {:ok, argv} <- ProjectFiles.expand(command.template, bindings(command, tests, dir)),
            :ok <- reached(deadline),
-           :ok <- run_before(command.entry, project_dir, env, runner, deadline),
+           {:ok, service_env} <- start_services(command, deadline, Keyword.get(opts, :start_services)),
+           env = Map.merge(service_env, env),
+           :ok <- reached(deadline),
+           :ok <- run_before(command.entry, workspace, env, runner, deadline),
            :ok <- reached(deadline) do
         started_at = System.os_time(:second)
         started_ms = System.monotonic_time(:millisecond)
@@ -686,18 +702,33 @@ defmodule SymphonyElixir.TestRunner do
 
   defp exports?(adapter, function, arity), do: Code.ensure_loaded?(adapter) and function_exported?(adapter, function, arity)
 
-  # A runner's `before` steps, in order, from its directory, with its `env` and the step's own.
-  defp run_before(entry, project_dir, env, runner, deadline) do
-    Enum.reduce_while(Map.get(entry, "before", []), :ok, fn step, :ok ->
-      step_env = Map.merge(env, Map.get(step, "env", %{}))
+  defp start_services(_command, _deadline, nil), do: {:ok, %{}}
 
-      case runner.(step["run"], project_dir, step_env, max(deadline - System.monotonic_time(:millisecond), 1)) do
-        {:ok, {_output, 0}} -> {:cont, :ok}
-        {:ok, {output, status}} -> {:halt, {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}}
-        {:timeout, output} -> {:halt, {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}}
-        {:error, reason} -> {:halt, {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", "", :no_result}}
+  defp start_services(command, deadline, start_services),
+    do: start_services.(command.entry, command.tests ++ command.sources, max(deadline - System.monotonic_time(:millisecond), 1))
+
+  # A runner's `before` steps, in order, each from its own `dir` (default the workspace, never the
+  # runner's), with the runner's `env` and the step's own.
+  defp run_before(entry, workspace, env, runner, deadline) do
+    Enum.reduce_while(Map.get(entry, "before", []), :ok, fn step, :ok ->
+      case run_before_step(step, workspace, env, runner, deadline) do
+        :ok -> {:cont, :ok}
+        not_run -> {:halt, not_run}
       end
     end)
+  end
+
+  defp run_before_step(step, workspace, env, runner, deadline) do
+    with {:ok, dir} <- ProjectFiles.command_dir(step) do
+      step_dir = workspace |> Path.join(dir) |> Path.expand()
+
+      case runner.(step["run"], step_dir, Map.merge(env, Map.get(step, "env", %{})), max(deadline - System.monotonic_time(:millisecond), 1)) do
+        {:ok, {_output, 0}} -> :ok
+        {:ok, {output, status}} -> {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
+        {:timeout, output} -> {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
+        {:error, reason} -> {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", "", :no_result}
+      end
+    end
   end
 
   # Exit status 127 is the shell's own "no such program". Otherwise the results a framework's reader

@@ -89,7 +89,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   with the `model` and `effort` the spec's `agent` names (`run_profile`), and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
   environment as it starts. `run_tests` and `run_checks` run their commands with the manifest's
   runtimes and the agent's environment, as the walk's machine steps do (`test_command_runner` and
-  `checks_command_runner`, `SymphonyElixir.Runner.Prepare.command_runner/2`). In a QA run, and in a coding run that
+  `checks_command_runner`, `SymphonyElixir.Runner.Prepare.command_runner/2`), and `run_tests` first starts the services its
+  test runner needs (`start_test_services`, `SymphonyElixir.Runner.RunServices.start_for_tests/6`). In a QA run, and in a coding run that
   looks at its web app, the runner also answers the `ui_*` tools itself (`runner_tools`,
   `SymphonyElixir.Runner.UiTools`) through the run's `ui_sessions` (`SymphonyElixir.Runner.UiSessions`),
   which list `qa_verdict` for a QA run alone; a coding run keeps its scope, and its shell its test-command wrappers. Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
@@ -175,6 +176,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
     [
       test_command_runner: runner,
+      start_test_services: &RunServices.start_for_tests(Keyword.get(options, :agent_socket), spec["run_id"], &1, &2, &3, build_service_options(spec, options, forwarding)),
       checks_command_runner: runner,
       runtime_notes: fn -> MissingRuntimes.notes(attempts, added.(), workspace) end,
       desktop_jobs: Keyword.get(options, :desktop_jobs),
@@ -190,7 +192,6 @@ defmodule SymphonyElixir.Runner.Mcp do
     ui_sessions = Keyword.get(options, :ui_sessions)
     runtime_tool = Runtimes.tool_name()
     service_tools = RunServices.tool_names()
-    service_options = Keyword.merge([report_buffer: report_buffer, manifest: manifest(spec["manifest"]), workspace: Keyword.get(options, :workspace)], Keyword.get(options, :run_services, []))
     ui_specs = if ui_sessions, do: UiSessions.tools(ui_sessions), else: []
 
     call = fn
@@ -202,11 +203,16 @@ defmodule SymphonyElixir.Runner.Mcp do
 
       name, arguments ->
         if name in service_tools,
-          do: RunServices.call(name, Keyword.get(options, :agent_socket), spec["run_id"], arguments, service_options),
+          do: RunServices.call(name, Keyword.get(options, :agent_socket), spec["run_id"], arguments, build_service_options(spec, options, forwarding)),
           else: UiSessions.call_tool(ui_sessions, name, arguments)
     end
 
     [runner_tools: %{specs: [Runtimes.tool_spec() | RunServices.tool_specs()] ++ ui_specs, call: call}]
+  end
+
+  defp build_service_options(spec, options, forwarding) do
+    own = [report_buffer: forwarding.report_buffer, manifest: manifest(spec["manifest"]), workspace: Keyword.get(options, :workspace)]
+    Keyword.merge(own, Keyword.get(options, :run_services, []))
   end
 
   # A QA run's verdict waits on its items (`SymphonyElixir.TicketItems`), as on the Mac: read from

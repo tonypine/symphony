@@ -580,8 +580,8 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   could open with `Read` the keys, sign-ins and other sessions' history its shell is refused.
   `~/.claude/projects` is refused whole, the session's own folder included: a deny rule beats an
   allow rule, and the settings are written before the session has an id, so no rule can tell this
-  session's saved long outputs apart from earlier sessions' files. The agent then sees only the
-  preview of a long output. An absolute path takes the `//` form, a `~/` one stays as written.
+  session's saved long outputs apart from earlier sessions' files. The agent reads the copies a hook
+  makes of its own (`SymphonyElixir.ClaudeCode.SavedOutputHook`). An absolute path takes the `//` form, a `~/` one stays as written.
   """
   @spec claude_read_deny_rules([String.t()]) :: [String.t()]
   def claude_read_deny_rules(allow_read_paths \\ []) do

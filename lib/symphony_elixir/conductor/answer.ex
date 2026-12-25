@@ -14,7 +14,9 @@ defmodule SymphonyElixir.Conductor.Answer do
       `recommended` and the `action` Symphony takes when it is picked, one of `actions/0`
       (`rework` with its `finding`, cut to 600 characters). A question with an option whose action
       is missing or not one of them is dropped and logged, and the rest of the answer is kept: the
-      turn records its message without the question;
+      turn records its message without the question. An option may name the checks its pick waives
+      (`waives`) and the protected paths it lets the ticket change (`unlocks`,
+      `SymphonyElixir.PathUnlock`): one that is not protected refuses the answer, naming the list;
     * `steer` (a watch turn's, `SymphonyElixir.Conductor.Watch`): null, or guidance for the running
       run: `message` (at most 1,500 characters) and `when` (`next_turn` or `now`);
     * `blocks` (optional): at most 3 message blocks to pick, each `{"type": ...}` with the facts it
@@ -40,7 +42,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       `shape` (`single` or `split`), `layers` (the names of `layers/0` it gives, each once: a name
       outside it is dropped, `engine` reads as `logic`, its older name, and a missing or empty
       list reads as none, so layers never refuse a plan), `summary` (for a person,
-      cut to 600 characters), `text` (for agents, at most 12,000), `checks` (at least one, at most 30,
+      cut to 600 characters), `text` (for agents, at most 20,000), `checks` (at least one, at most 30,
       and at least one of kind `outcome`), `size` (`tokens` and `runs`, whole numbers) and, for a
       split, `sub_tickets` (at least one, at most 12). A check holds a `kind` (`outcome` or `evidence`), a
       `statement` (at most 600) and its `type`, one of `SymphonyElixir.CheckType.types/0` (`test`,
@@ -187,8 +189,10 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   require Logger
 
+  alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.CheckType
   alias SymphonyElixir.Conductor.Facts
+  alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
   alias SymphonyElixir.TicketItems
@@ -215,7 +219,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   @older_layers %{"engine" => "logic"}
   @plan_summary_max 600
   @max_parts TicketPlan.max_parts()
-  @plan_text_max 12_000
+  @plan_text_max 20_000
   @check_kinds ~w(outcome evidence)
   @check_search_max 200
   @check_sizes ~w(normal wide)
@@ -1412,8 +1416,17 @@ defmodule SymphonyElixir.Conductor.Answer do
     Enum.reduce_while(options, {:ok, []}, fn
       %{"label" => label, "effect" => effect} = option, {:ok, acc} when is_binary(label) and is_binary(effect) ->
         waives = for id <- List.wrap(Map.get(option, "waives")), is_binary(id), do: id
+        unlocks = List.wrap(Map.get(option, "unlocks"))
         asked = %{label: label, effect: effect, recommended: Map.get(option, "recommended") == true}
-        {:cont, {:ok, acc ++ [if(waives == [], do: asked, else: Map.put(asked, :waives, waives))]}}
+
+        case PathUnlock.unprotected(unlocks) do
+          [] ->
+            asked = asked |> put_listed(:waives, waives) |> put_listed(:unlocks, PathUnlock.protected(unlocks))
+            {:cont, {:ok, acc ++ [asked]}}
+
+          unprotected ->
+            {:halt, {:error, unprotected_unlocks(unprotected)}}
+        end
 
       _option, _acc ->
         {:halt, {:error, "each of `ask_person.options` needs a `label` and an `effect`"}}
@@ -1421,6 +1434,15 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp options(_options), do: {:error, "`ask_person.options` must list two to four options"}
+
+  defp put_listed(option, _field, []), do: option
+  defp put_listed(option, field, listed), do: Map.put(option, field, listed)
+
+  defp unprotected_unlocks(paths) do
+    "`ask_person.options.unlocks` names paths that are not protected: #{Enum.map_join(paths, ", ", &inspect/1)}. It may only name " <>
+      "the protected paths: #{Enum.join(AgentSandboxConfig.workspace_protected_paths(), ", ")}, or one path inside " <>
+      "#{Enum.join(AgentSandboxConfig.file_grant_folders(), ", ")}"
+  end
 
   # Each option's action, from the closed list Symphony acts on; one it can't act on drops the question.
   defp actioned(options, raw) do

@@ -39,6 +39,9 @@ defmodule SymphonyElixir.PathUnlock do
   list, its prompt names the path and the decision (`prompt_section/1`), and its `github_sync_base`
   and `github_push_branch` accept the branch's change to it.
 
+  Which paths are protected is told before the work: to the Conductor in its facts (`facts/1`), so a
+  plan rests on none it may not change, and to a coding run in its prompt (`protected_section/1`).
+
   Agents post as the operator's Linear user, so their comment and sub-issue tools refuse text that
   reads as a grant or carries an option's hidden unlocks (`grant_text?/1`), and a reply under a
   request whose options unlock a path.
@@ -83,6 +86,9 @@ defmodule SymphonyElixir.PathUnlock do
   (the option picked, for a grant by option).
   """
   @type grant :: %{id: String.t(), decision: String.t(), path: String.t(), answer: String.t()}
+
+  @typedoc "What the Conductor reads of a ticket's protected paths: the ones still protected (`paths`) and the ones a person's grants lift (`unlocked`)."
+  @type facts :: %{paths: [String.t()], unlocked: [String.t()]}
 
   @doc """
   The grants the decisions recorded in `issue`'s store record give it, plus the ones its rulings
@@ -349,6 +355,31 @@ defmodule SymphonyElixir.PathUnlock do
   @doc "The paths `grants` unlock, each once."
   @spec paths([grant()]) :: [String.t()]
   def paths(grants), do: grants |> Enum.map(& &1.path) |> Enum.uniq()
+
+  @doc "The protected paths as the Conductor's facts hold them for the ticket `issue` (its `id` and `identifier`)."
+  @spec facts(map()) :: facts()
+  def facts(issue) do
+    unlocked = issue |> grants() |> paths()
+    %{paths: AgentSandboxConfig.workspace_protected_paths(unlocked), unlocked: unlocked}
+  end
+
+  @doc """
+  The prompt section that tells a coding run, before it edits, which paths are protected and how to
+  ask for one. The ones a person already unlocked are named apart, at each turn (`prompt_section/2`).
+  """
+  @spec protected_section(ToolNames.harness()) :: String.t()
+  def protected_section(harness) do
+    paths = Enum.map_join(AgentSandboxConfig.workspace_protected_paths(), ", ", &"`#{&1}`")
+
+    """
+    ## Protected paths
+
+    No agent changes these files and folders, or a file a link in one of them points at, unless a person allows it: #{paths}. \
+    A push that changes one is refused. Do the work without changing any of them when there is a way. When there is none, ask before \
+    you edit: `#{ToolNames.call_name(harness, "linear_request_human_action")}` with an option whose `unlocks` names the path \
+    (in `.github`, just the file). The ones this prompt lists as unlocked for this run are already allowed.
+    """
+  end
 
   @doc """
   The prompt section telling the run which protected paths it may edit and why, or `nil` when it

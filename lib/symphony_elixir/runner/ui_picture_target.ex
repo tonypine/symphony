@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Runner.UiPictureTarget do
   alias SymphonyElixir.ToolNames
 
   @guide "`window`: the app as a user sees it, with its open sheets and menus; the usual choice, and QA evidence. " <>
-           "`crop`: one detail at full resolution, with its region in `crop`: {x, y, width, height}, in px as elements' frames are. " <>
+           "`crop`: one detail at full resolution, with its region in `crop`: {x, y, width, height}, in px, an element's frame as it was answered, below a web page's fold too. " <>
            "`screen`: everything on the screen, only when what is outside the app's window matters."
 
   @doc "The targets, the usual one first."

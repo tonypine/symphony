@@ -126,6 +126,28 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert {:error, "env takes variables" <> _rest} = AppServices.named("redis", %{"env" => "A=1"})
   end
 
+  test "a test runner needs the services it names, else the ones the manifest says the tests need, those of some parts only for their files" do
+    part = &%{"id" => &1, "kind" => "service", "paths" => [&2], "delivery" => "deploy", "source" => "s"}
+    service = &%{"name" => &1, "required_by" => &2, "source" => "s"}
+
+    services = [
+      service.("postgres", [%{"stage" => "tests"}, %{"stage" => "qa"}]),
+      service.("redis", [%{"stage" => "tests", "parts" => ["api"]}]),
+      service.("nats", [%{"stage" => "qa"}]),
+      service.("sqlite", [%{"stage" => "tests"}]),
+      service.("mongodb", nil)
+    ]
+
+    manifest = %RepoManifest{version: 7, products: [], raw: %{"parts" => [part.("api", "apps/api"), part.("site", "apps/site")], "services" => services}}
+    needed = fn runner, files -> manifest |> AppServices.list_needed_for_tests(runner, files) |> Enum.map(& &1.name) end
+
+    assert needed.(%{}, ["apps/site/a.test.ts"]) == ["postgres"]
+    assert needed.(%{}, ["apps/site/a.test.ts", "apps/api/b.test.ts"]) == ["postgres", "redis"]
+    assert needed.(%{}, []) == ["postgres", "redis"]
+    assert needed.(%{"services" => ["nats", "sqlite"]}, []) == ["nats"]
+    assert needed.(%{"services" => []}, []) == []
+  end
+
   test "a service's clients read its address in the variable of their convention" do
     env = fn name -> name |> AppServices.named() |> elem(1) |> AppServices.connection_env() end
 
@@ -239,11 +261,13 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
       spawn_link(fn ->
         {:ok, connection} = :gen_tcp.accept(listener)
         {:ok, _request} = :gen_tcp.recv(connection, 0)
+        {:ok, second} = :gen_tcp.accept(listener)
         Process.sleep(200)
-        :gen_tcp.close(connection)
+        Enum.each([connection, second], &:gen_tcp.close/1)
       end)
 
     :ok = :gen_tcp.controlling_process(listener, acceptor)
     assert AgentSocket.request(context.socket, "POST", "/x", %{}, timeout_ms: 20) == {:error, {:relay_unanswered, :timeout}}
+    assert AppServices.add(context.socket, [], "run-1", 20) == {:error, {:unreachable, "it gave no answer in the time it had"}}
   end
 end

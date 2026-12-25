@@ -81,7 +81,7 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     assert [
              {"mix test test/app_test.exs", ^workspace, %{}},
-             {"make fixtures", ^macos, %{"FIXTURES" => "1"}},
+             {"make fixtures", ^workspace, %{"FIXTURES" => "1"}},
              {"swift test --filter '^\\w+\\.ShiftTests/' --parallel --xunit-output " <> report, ^macos, %{}}
            ] =
              ran()
@@ -306,6 +306,66 @@ defmodule SymphonyElixir.TestRunnerTest do
     refute TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :linux)
     assert TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :macos)
     refute TestRunner.test_file?(toolchain([]), "lib/app.ex", :linux)
+  end
+
+  test "a before step runs from its own dir, the workspace's root when it names none; one whose dir cannot be read runs nothing", ctx do
+    site = %{"name" => "site", "test_files" => ["apps/core/test/*.exs"], "run" => "site-tests", "dir" => "apps/core", "tool" => "other", "source" => "s"}
+    runner = recording(fn _command -> {:ok, {"", 0}} end)
+
+    run = fn before ->
+      TestRunner.run(toolchain(tests: [Map.put(site, "before", before)]), :changed, ["apps/core/test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
+    end
+
+    assert {:ok, %{errors: []}} = run.([%{"run" => "migrate", "source" => "s"}, %{"run" => "seed", "dir" => "scripts", "source" => "s"}])
+
+    assert Enum.map(ran(), &{elem(&1, 0), elem(&1, 1)}) == [
+             {"migrate", ctx.workspace},
+             {"seed", Path.join(ctx.workspace, "scripts")},
+             {"site-tests", Path.join(ctx.workspace, "apps/core")}
+           ]
+
+    assert {:ok, %{errors: [%{ended: :no_result}]}} = run.([%{"run" => "seed", "dir" => "{module_dir}", "source" => "s"}])
+    assert ran() == []
+  end
+
+  describe "a runner's services" do
+    @site %{
+      "name" => "site",
+      "test_files" => ["test/*_test.exs"],
+      "run" => "site-tests",
+      "before" => [%{"run" => "migrate", "source" => "s"}],
+      "env" => %{"REDIS_URL" => "redis://its-own"},
+      "tool" => "other",
+      "source" => "s"
+    }
+
+    defp run_site(ctx, start_services) do
+      runner = recording(fn _command -> {:ok, {"", 0}} end)
+      opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, start_services: start_services]
+      TestRunner.run(toolchain(tests: [@site]), :changed, ["test/a_test.exs"], opts)
+    end
+
+    test "start before its before steps, which have their variables as its command has, under its own env", ctx do
+      parent = self()
+
+      assert {:ok, %{errors: []}} =
+               run_site(ctx, fn entry, files, timeout_ms ->
+                 send(parent, {:asked, entry["name"], files, timeout_ms, ran()})
+                 {:ok, %{"DATABASE_URL" => "postgres://postgres", "REDIS_URL" => "redis://redis"}}
+               end)
+
+      assert_received {:asked, "site", ["test/a_test.exs"], timeout_ms, []}
+      assert timeout_ms > 0
+      env = %{"DATABASE_URL" => "postgres://postgres", "REDIS_URL" => "redis://its-own"}
+      assert [{"migrate", _dir, ^env}, {"site-tests", _tests_dir, ^env}] = ran()
+    end
+
+    test "that do not start leave the tests with no result, never a failed one, and run nothing", ctx do
+      assert {:ok, outcome} = run_site(ctx, fn _entry, _files, _timeout_ms -> {:error, "the service postgres did not start: no such image"} end)
+      assert [%{runner: "site", ended: :no_result, reason: "the service postgres did not start: no such image"}] = outcome.errors
+      assert outcome.counts in [nil, %{passed: 0, failed: 0, skipped: 0, excluded: 0}]
+      assert ran() == []
+    end
   end
 
   describe "what a tier picks" do

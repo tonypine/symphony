@@ -882,6 +882,7 @@ defmodule SymphonyElixir.Runner.Walk do
       Map.merge(context, %{
         changes: PhaseSteps.changes(context),
         on_step: &machine_notice(context, &1),
+        start_test_services: &start_test_services(context, &1, &2, &3),
         manifest: PlaywrightBrowser.without_left_to_ci(context.manifest, browser)
       })
 
@@ -898,6 +899,13 @@ defmodule SymphonyElixir.Runner.Walk do
       {:end, %{step: failed, output: output}} ->
         {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
+  end
+
+  # With the options the `start_service` tool of the run's agent has (`Mcp.session_options/3`).
+  defp start_test_services(context, runner, files, timeout_ms) do
+    own = [manifest: context.manifest, workspace: context.workspace, on_asked: context.services_asked]
+    options = Keyword.merge(own, context.run_services)
+    RunServices.start_for_tests(context.agent_socket, context.run_id, runner, files, timeout_ms, options)
   end
 
   # Tests the change did not write may fail for a fault the base branch has fixed since this run took it in: the
@@ -1067,11 +1075,14 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # Of a protected path, as the refusal itself says it (`SymphonyElixir.RemoteRuns.GitEndpoint`).
   defp refused_words(output),
     do:
-      "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted: " <>
-        "a protected file is changed back with a new commit (never rewrite the branch's history), and what only a person may change " <>
-        "is left for them, said in the step's summary. The refusal:\n#{output}"
+      "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted, " <>
+        "with a new commit (never rewrite the branch's history). When it changes protected paths, do the work without changing any " <>
+        "of them when there is a way, and drop those changes. When there is none, ask the Director with your question tool, an option " <>
+        "whose `unlocks` names them; the Director's pick lets the push through. Never leave it only said in the step's summary. " <>
+        "The refusal:\n#{output}"
 
   # The agent's shell has no way to push, and needs none: the walk pushed the branch before the turn.
   defp pushed_words(context),

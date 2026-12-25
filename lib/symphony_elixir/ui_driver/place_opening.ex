@@ -288,7 +288,8 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   defp describe_shown(destination, session, state) do
     {places, state} = showing(session, state)
-    {report, state} = if destination.proof["report"], do: read_report(session, state), else: {:none, state}
+    {status, state} = session.request.("status", %{}, state)
+    reported = if destination.proof["report"], do: describe_report(status), else: ""
 
     place =
       case places do
@@ -297,15 +298,19 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
         _not_read -> "What the app is on could not be read"
       end
 
-    said =
-      case report do
-        {:ok, report} when report != %{} -> "; its report says #{Jason.encode!(report)}"
-        {:ok, _none} -> "; it has written no report"
-        _not_read -> ""
-      end
-
-    {place <> said <> ".", state}
+    {place <> reported <> describe_http_error(status) <> ".", state}
   end
+
+  defp describe_report({:ok, %{"report" => report}}) when is_map(report) and report != %{},
+    do: "; its report says #{Jason.encode!(report)}"
+
+  defp describe_report({:ok, _none}), do: "; it has written no report"
+  defp describe_report(_not_read), do: ""
+
+  defp describe_http_error({:ok, %{"page" => %{"http_status" => http_status, "url" => url}}}),
+    do: "; its page #{url} was answered HTTP #{http_status}"
+
+  defp describe_http_error(_no_error), do: ""
 
   defp describe(%{name: name, values: values}), do: describe(shown(name, values))
   defp describe(%{"place" => name, "params" => values}), do: "`#{name}` #{Jason.encode!(values)}"

@@ -153,7 +153,8 @@ defmodule SymphonyElixir.RepoManifest do
   branch's are taken only as far as the base goes: an app's `secrets`, those the base's manifest
   lists somewhere, and a service whose image is on a registry other than Docker Hub, one the base
   declares. A scenario of the base's covers the parts the branch says it does when a part it covered
-  is gone from the branch, and goes with the last of them.
+  is gone from the branch, and goes with the last of them, and a test runner of the base's needs no
+  service the branch no longer declares.
   """
   @spec with_software_of(t, t) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def with_software_of(%__MODULE__{raw: rules}, %__MODULE__{raw: branch}) do
@@ -164,10 +165,21 @@ defmodule SymphonyElixir.RepoManifest do
     |> Map.merge(Map.take(branch, @software_sections ++ ["upgraded_from"]))
     |> update_list("parts", &allowed_secrets(&1, secret_names(rules)))
     |> update_list("services", &Enum.filter(&1, fn service -> allowed_service?(service, rules) end))
+    |> drop_undeclared_test_services()
     |> update_list("scenarios", &covering_parts(&1, branch["scenarios"] || [], part_ids))
     |> update_list("ci", &ci_of_parts(&1, part_ids))
     |> from_document()
   end
+
+  defp drop_undeclared_test_services(%{"toolchain" => %{} = toolchain} = document) do
+    declared = Enum.map(document["services"] || [], & &1["name"])
+    runners = update_list(toolchain, "tests", fn runners -> Enum.map(runners, &keep_services(&1, declared)) end)
+    %{document | "toolchain" => runners}
+  end
+
+  defp drop_undeclared_test_services(document), do: document
+
+  defp keep_services(runner, declared), do: update_list(runner, "services", &Enum.filter(&1, fn name -> name in declared end))
 
   defp update_list(document, key, update), do: if(is_list(document[key]), do: Map.update!(document, key, update), else: document)
 

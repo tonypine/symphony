@@ -87,7 +87,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
   alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
-  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, KeyPress, NearestNames}
+  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, Element, KeyPress, NearestNames}
   alias SymphonyElixir.UiDriver.{PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -113,11 +113,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   @target_params ~w(target from to)
   @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
   # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
-  @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
-  @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
-                  "`x` or `y` or both, in px; `to`, top or bottom. Or `target` alone, or `reveal` with a handle, to bring that element into view. " <>
-                  ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"target":{"test_id":"items"},"to":"bottom"}.|
-  @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+  @scroll_ways [["by"], ["lines"], ["to"], ["reveal"]]
+  @scroll_usage "Give one of: `lines`, a mouse wheel's steps, down when positive; `by`, a distance {x, y} in px; `to`, top or bottom. " <>
+                  "With `target` (a locator, a handle or a point) it scrolls there, with none the page. " <>
+                  "Or `target` alone, or `reveal` with a handle, to bring that element into view. " <>
+                  ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"to":"bottom"}.|
+  @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `by` or `to`."
   @target_not_needed "`reveal` brings its element into view by itself: `target` was not needed and not used."
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
@@ -670,6 +671,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp tool_result({:ok, result}), do: %{"output" => Jason.encode!(result), "success" => true}
   defp tool_result({:gap, gap}), do: %{"output" => Jason.encode!(gap), "success" => true}
   defp tool_result({:fault, fault}), do: %{"output" => Jason.encode!(%{"environment_fault" => fault}), "success" => true}
+  defp tool_result({:error, code, detail, facts}), do: %{"output" => Jason.encode!(%{"error" => Map.merge(facts, %{"code" => code, "detail" => detail})}), "success" => false}
   defp tool_result({:error, code, detail}), do: %{"output" => Jason.encode!(%{"error" => %{"code" => code, "detail" => detail}}), "success" => false}
 
   ## The tools
@@ -748,6 +750,14 @@ defmodule SymphonyElixir.Runner.UiTools do
         other -> other
       end
     end)
+  end
+
+  # What it opened is pictured in the same call, as an action's view is.
+  defp run("ui_open", arguments, state) when is_map_key(arguments, "look") or is_map_key(arguments, "crop") do
+    case UiPictureTarget.read("ui_open", "look", arguments) do
+      {:ok, picture} -> "ui_open" |> run(Map.drop(arguments, ~w(look crop)), state) |> pictured(picture)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   end
 
   defp run("ui_open", %{"place" => _name} = arguments, state) do
@@ -947,7 +957,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A distance of 0 says nothing of how to scroll: it is as if it was not given.
-  defp without_zero_distances(arguments), do: Map.reject(arguments, fn {field, value} -> field in ~w(x y lines) and value == 0 end)
+  defp without_zero_distances(arguments) do
+    distances = with %{} = by <- arguments["by"], do: Map.reject(by, fn {_way, distance} -> distance == 0 end)
+    Map.reject(put_present(arguments, "by", distances), fn {field, value} -> (field == "lines" and value == 0) or (field == "by" and value == %{}) end)
+  end
 
   # Revealing an element scrolls every container that holds it, so a target beside it adds nothing, and is
   # said to when it is not that same element's handle. A target alone is an element to reveal, which is
@@ -961,7 +974,15 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp with_note(answer, _note), do: answer
 
   # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
-  # (protocol.schema.json, scroll_params).
+  # (protocol.schema.json, scroll_params). An `x` and `y` of their own could be a place or a distance, so neither is taken: both are said, with the
+  # numbers given.
+  defp scroll_problem(arguments) when is_map_key(arguments, "x") or is_map_key(arguments, "y") do
+    given = Map.take(arguments, ~w(x y))
+    pointer = if map_size(given) == 2 and arguments["target"] == nil, do: "To scroll with the pointer there: `target` #{Jason.encode!(%{"point" => given})}, with `lines`, `by` or `to`. "
+
+    "{{tool:ui_scroll}} takes no `x` and `y` of its own. #{pointer}To scroll that far: `by` #{Jason.encode!(given)}. Nothing was scrolled."
+  end
+
   defp scroll_problem(arguments) do
     ways = Enum.filter(@scroll_ways, fn fields -> Enum.any?(fields, &Map.has_key?(arguments, &1)) end)
 
@@ -980,10 +1001,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp unscrolled_problem(%{} = target) when not is_map_key(target, "point"), do: nil
   defp unscrolled_problem(_point_or_none), do: "{{tool:ui_scroll}} was not told how far to scroll."
 
-  defp scroll_way_problem(["reveal"], _arguments), do: nil
   defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
-  defp scroll_way_problem(_way, %{"target" => _target}), do: nil
-  defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
+  defp scroll_way_problem(_way, _arguments), do: nil
 
   # `opening` reads what the app is opened in from the product, the arguments and the settings picked.
   defp start_app(arguments, state, opening) do
@@ -1246,10 +1265,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     what =
       if redrawn?,
         do: "its window was still changing",
-        else: "its window looks as it did in #{was}: it does not follow the system's appearance while it runs, or something in it (a setting it stored, its launch) keeps another"
+        else:
+          "its window looks as it did in #{was}: it does not follow the system's appearance while it runs, or something in it (a setting it stored, its launch) keeps another#{stored_theme_way_out(entry.product)}"
 
     "#{entry.product.name} was switched to #{mode}, and #{state.waits.redraw_ms} ms later #{what}."
   end
+
+  # A page may keep the theme its own switch stored. Only a relaunch, in a new browser context, has nothing stored.
+  defp stored_theme_way_out(%{platform: :web}),
+    do: ". If its own theme switch was used, {{tool:ui_relaunch}} opens the app with nothing stored (signed out too), and it can be switched then"
+
+  defp stored_theme_way_out(_product), do: ""
 
   # The route is the primary app's. Coming back to it from another product's catalog, which the same
   # platform may show in another appearance, it is brought forward and put in its own first. Failing
@@ -1575,9 +1601,24 @@ defmodule SymphonyElixir.Runner.UiTools do
     condition = %{locator: locator, state: arguments["state"] || "visible", absent: absent, timeout_ms: timeout_ms, left: []}
 
     on_current(state, "ui_wait_for", [], fn entry, state ->
-      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+      answer = wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+      with_page_waited_on(answer, entry)
     end)
   end
+
+  # A wait in vain says the page it waited on, where the app has pages (a browser's tab): one still loading,
+  # or that failed to load, is why its element never came.
+  defp with_page_waited_on({{:error, "timeout", detail}, state}, entry) do
+    case request(state, entry, "status", %{}) do
+      {{:ok, %{"page" => page}}, state} -> {{:error, "timeout", detail <> failed_page(page), %{"page" => page}}, state}
+      {_no_page, _state} -> {{:error, "timeout", detail}, state}
+    end
+  end
+
+  defp with_page_waited_on(answer, _entry), do: answer
+
+  defp failed_page(%{"error" => error, "url" => url}), do: ". The tab is on a page that failed to load: #{url}, #{error}"
+  defp failed_page(_page), do: ""
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, matched, state} <- located_targets(state, entry, arguments),
@@ -1666,6 +1707,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
   # kept as evidence; a look that fails is said, the action's answer kept.
+  defp pictured({{:ok, _opened}, state} = opened, %{} = picture), do: with_view(opened, state.sessions[state.current], picture)
+  defp pictured(answer, _picture), do: answer
+
   defp with_view({{:ok, result}, state}, entry, picture) do
     case take_look(state, entry, shown_look_params(picture)) do
       {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, state}
@@ -2835,7 +2879,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     if remaining <= 0 do
       expected = if condition.absent, do: "gone", else: condition.state
       waited_in_vain = {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
-      if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition.locator)
+      if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition)
     else
       {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
 
@@ -2901,26 +2945,34 @@ defmodule SymphonyElixir.Runner.UiTools do
     {{:error, "timeout", detail <> told}, state}
   end
 
-  # An element that is there and never reached the state is no misnamed one.
-  defp with_names_after_wait({{:error, "timeout", detail}, state}, entry, locator) do
+  # What a find of the same locator says now: the names nearest to it, as its not_found does, or the element
+  # that is there and never reached the state.
+  defp with_names_after_wait({{:error, "timeout", detail}, state}, entry, %{locator: locator, state: wanted}) do
     case request(state, entry, "find", locator) do
       {{:error, "not_found", _none}, state} ->
         {{:error, _code, told}, state} = with_nearest_names({{:error, "not_found", detail}, state}, entry, locator)
         {{:error, "timeout", told}, state}
 
-      {_found_or_failed, state} ->
-        {{:error, "timeout", detail}, state}
+      {{:ok, %{"elements" => [element | _more]}}, state} ->
+        {{:error, "timeout", "#{detail}. It is there, #{if wanted == "visible", do: "hidden", else: "not #{wanted}"}: #{NearestNames.describe_element(element, locator)}"}, state}
+
+      {{:error, code, why}, state} ->
+        {{:error, "timeout", "#{detail}. What is on the screen could not be read: #{code}: #{why}"}, state}
+
+      fault_or_gap ->
+        fault_or_gap
     end
   end
 
-  # The protocol answers no match as not_found, never as an empty list. Gone is no visible match:
-  # an element still in the tree but hidden is gone, as it is on every platform. A find describes
+  # The protocol answers no match as not_found, never as an empty list. An element scrolled out
+  # of view is there, for a wait as for a find; gone is no match that shows: one still in the tree but hidden
+  # is gone, as it is on every platform. A find describes
   # only the first matches (`more`), so a state none of them is in may be on one past them: the
   # locator must then be more specific, never waited on to a false timeout.
   defp wait_outcome({:ok, %{"elements" => elements} = found}, condition) do
-    wanted = if condition.absent, do: "visible", else: condition.state
+    reached? = if condition.absent or condition.state == "visible", do: &Element.shown?/1, else: &(condition.state in &1["states"])
 
-    case {Enum.find(elements, &(wanted in &1["states"])), condition.absent, found["more"] == true} do
+    case {Enum.find(elements, reached?), condition.absent, found["more"] == true} do
       {nil, _absent, true} -> {:done, {:error, "invalid_params", too_broad(condition)}}
       {nil, true, false} -> {:done, {:ok, %{}}}
       {nil, false, false} -> :again
@@ -3052,7 +3104,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @target %{
     "type" => "object",
     "description" =>
-      "{handle}, {point: {x, y}} in px, as elements' frames are, or a locator as {{tool:ui_find}} takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+      "{handle}, {point: {x, y}} in px, as elements' frames are, inside the window, or a locator as {{tool:ui_find}} takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
@@ -3065,7 +3117,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   }
   @frame %{
     "type" => "object",
-    "description" => "The region to show when the picture's target is crop, in px, as elements' frames are. Only with crop.",
+    "description" => "The region to show when the picture's target is crop, in px: an element's frame as it was answered. Only with crop.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
@@ -3130,7 +3182,8 @@ defmodule SymphonyElixir.Runner.UiTools do
         "ui_open",
         "Open one of the app's places by name (`place`, and its `params`): Symphony takes it there and answers once the place is on screen, " <>
           "else with what was expected and what shows. Use it for every place the app declares; click your way only when the navigation is what you judge. " <>
-          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
+          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true), which answers the page it landed on. " <>
+          "It returns when the page has loaded (a browser's, with its `page`), so no wait is needed after it. A page answered with an HTTP error is open too: `page` says its http_status. look: \"window\" shows it in the same call.",
         %{
           "place" => %{"type" => "string", "description" => "A place's name, as the pass's prompt and {{tool:ui_places}} list them."},
           "params" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}, "description" => "The place's params by name. Only with place."},
@@ -3162,7 +3215,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_look",
         "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree holds what is shown, with the fields that say something, and is cut to a few levels unless full is true. " <>
-          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. A small crop comes magnified. " <>
+          "Answers the frame it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. A small crop comes magnified. " <>
           "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
@@ -3178,7 +3231,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). With a role alone, none is an answer: elements is empty.",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. With a role alone, none is an answer: elements is empty.",
         @locator
       )
 
@@ -3186,7 +3239,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_click",
-        "A real click on a target. changed, when the app can tell, says whether the screen changed after it: false is a likely miss, so look before you click again.",
+        "A real click on a target. changed, when the app can tell, says whether the screen changed after it: false is a likely miss, so look before you click again. " <>
+          "page is there when it took the browser's tab to another page: its url, outside_app, the error when it failed to load, loading while it still does. {{tool:ui_open}} with back: true returns from it.",
         %{"target" => @target, "button" => %{"type" => "string", "enum" => ["left", "right"]}, "count" => %{"type" => "integer", "minimum" => 1, "maximum" => 3}},
         ["target"]
       )
@@ -3209,13 +3263,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target, or the page with none, by a distance {x, y} in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until an element is shown: `target` alone, or `reveal`, its handle.",
         %{
           "target" => @target,
-          "x" => %{"type" => "number"},
-          "y" => %{"type" => "number"},
+          "by" => %{
+            "type" => "object",
+            "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}},
+            "additionalProperties" => false,
+            "description" => "How far, down and right when positive."
+          },
           "lines" => %{"type" => "integer", "minimum" => -100, "maximum" => 100},
           "to" => %{"type" => "string", "enum" => ["top", "bottom"]},
           "reveal" => @handle
@@ -3228,12 +3286,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific.",
+        "For something that appears later, after an action: {{tool:ui_open}} has already waited for its page. Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 
   defp tool_spec("ui_measure"),
-    do: spec("ui_measure", "The frames of elements and the space between each one and the next.", %{"handles" => %{"type" => "array", "items" => @handle, "minItems" => 1}}, ["handles"])
+    do:
+      spec(
+        "ui_measure",
+        "The frames of elements, each a {{tool:ui_look}}'s crop as it is, and the space between each one and the next.",
+        %{"handles" => %{"type" => "array", "items" => @handle, "minItems" => 1}},
+        ["handles"]
+      )
 
   defp tool_spec("ui_drag"),
     do:
@@ -3412,7 +3476,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do: spec("ui_sample", "A CPU and hang sample of the app's process, written as a report.", %{"seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 60}}, ["seconds"])
 
   defp spec(name, description, properties, required \\ []) do
-    properties = if name in @acting_tools, do: Map.merge(properties, %{"look" => @look_after, "crop" => @frame}), else: properties
+    properties = if name in ["ui_open" | @acting_tools], do: Map.merge(properties, %{"look" => @look_after, "crop" => @frame}), else: properties
     schema = %{"type" => "object", "properties" => properties, "additionalProperties" => false}
     %{"name" => name, "description" => description, "inputSchema" => if(required == [], do: schema, else: Map.put(schema, "required", required))}
   end

@@ -18,7 +18,7 @@ defmodule SymphonyElixir.UiDriver.ElementTest do
     assert Element.roles() ==
              ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)a
 
-    assert Element.states() == ~w(enabled selected focused expanded checked visible)a
+    assert Element.states() == ~w(enabled selected focused expanded checked visible out_of_view)a
   end
 
   test "reads an element and its children" do
@@ -43,6 +43,13 @@ defmodule SymphonyElixir.UiDriver.ElementTest do
     for value <- ["Ada", 0.5, true] do
       assert {:ok, %Element{value: ^value}} = Element.from_wire(Map.put(@button, "value", value))
     end
+  end
+
+  test "keeps where a link goes, that it opens a new tab, and a field's placeholder" do
+    link = Map.merge(@button, %{"role" => "link", "url" => "https://example.test/", "opens_new_tab" => true})
+    assert {:ok, %Element{url: "https://example.test/", opens_new_tab: true, placeholder: nil}} = Element.from_wire(link)
+    assert {:ok, %Element{url: nil, opens_new_tab: false, placeholder: "Your name"}} = Element.from_wire(Map.put(@button, "placeholder", "Your name"))
+    assert {:error, {:invalid, "element url is not text"}} = Element.from_wire(%{link | "url" => 1})
   end
 
   test "refuses a platform's own role" do

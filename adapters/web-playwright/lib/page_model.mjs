@@ -146,23 +146,71 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return null;
   }
 
-  function isVisible(node) {
-    if (!node.isConnected) return false;
-    const style = getComputedStyle(node);
-    if (style.visibility === "hidden" || style.display === "none") return false;
-    const rect = node.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return false;
-    let box = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-    const clip = (other) => {
-      box = { left: Math.max(box.left, other.left), top: Math.max(box.top, other.top), right: Math.min(box.right, other.right), bottom: Math.min(box.bottom, other.bottom) };
-    };
-    for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
-      const ancestorStyle = getComputedStyle(ancestor);
-      if (ancestorStyle.display === "none") return false;
-      if (/(auto|scroll|hidden|clip)/.test(ancestorStyle.overflowX + ancestorStyle.overflowY)) clip(ancestor.getBoundingClientRect());
+  const MAX_URL_LENGTH = 2048;
+
+  function resolved(address) {
+    try {
+      return new URL(address, document.baseURI).href;
+    } catch {
+      return address;
     }
-    clip({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
-    return box.right > box.left && box.bottom > box.top;
+  }
+
+  // Where a link goes, or the file an image shows: none for a picture whose data is in the page.
+  function urlOf(node) {
+    const tag = node.tagName.toLowerCase();
+    const link = ["a", "area"].includes(tag) ? node.getAttribute("href") : null;
+    const url = link === null ? (tag === "img" ? node.currentSrc || node.src : "") : resolved(link);
+    return /^(data|blob):/.test(url) ? "" : url.slice(0, MAX_URL_LENGTH);
+  }
+
+  // The element model's optional fields: each only on an element that has it.
+  function optionalFieldsOf(node) {
+    const said = {};
+    const url = urlOf(node);
+    if (url) said.url = url;
+    if (url && node.getAttribute("target")?.toLowerCase() === "_blank" && node.tagName.toLowerCase() !== "img") said.opens_new_tab = true;
+    if (node.placeholder) said.placeholder = node.placeholder;
+    return said;
+  }
+
+  // "visible" when some of the node is in view, "out_of_view" when a scroll would bring it there, null when it
+  // is hidden: not laid out, or cut off by what does not scroll.
+  function viewStateOf(node) {
+    if (!node.isConnected) return null;
+    const style = getComputedStyle(node);
+    if (style.visibility === "hidden" || style.display === "none") return null;
+    const rect = node.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return null;
+    let box = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    let state = "visible";
+    let isFixed = style.position === "fixed";
+    // Cuts the box to the clip. One wholly outside it is hidden, unless a scroll brings it in: then what is
+    // seen of it from further out is seen where the clip is.
+    const cutTo = (clip, reachable) => {
+      const cut = { left: Math.max(box.left, clip.left), top: Math.max(box.top, clip.top), right: Math.min(box.right, clip.right), bottom: Math.min(box.bottom, clip.bottom) };
+      const [missedAcross, missedDown] = [cut.right <= cut.left, cut.bottom <= cut.top];
+      const missed = missedAcross || missedDown;
+      if (missed && !reachable({ missedAcross, missedDown })) return false;
+      if (missed) state = "out_of_view";
+      box = missed ? clip : cut;
+      return true;
+    };
+    const scrolls = (overflow) => /(auto|scroll)/.test(overflow);
+    for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      const { display, overflowX, overflowY, position } = getComputedStyle(ancestor);
+      if (display === "none") return null;
+      isFixed ||= position === "fixed";
+      if (!/(auto|scroll|hidden|clip)/.test(overflowX + overflowY)) continue;
+      const { left, top, right, bottom } = ancestor.getBoundingClientRect();
+      if (!cutTo({ left, top, right, bottom }, ({ missedAcross, missedDown }) => (!missedAcross || scrolls(overflowX)) && (!missedDown || scrolls(overflowY)))) return null;
+    }
+    // The page scrolls to what is on it, never to what is fixed to the window or before its corner.
+    const root = document.documentElement;
+    const locked = [root, document.body].some((each) => each && /(hidden|clip)/.test(getComputedStyle(each).overflowY));
+    const onPage = () =>
+      !isFixed && !locked && box.right + window.scrollX > 0 && box.bottom + window.scrollY > 0 && box.left + window.scrollX < root.scrollWidth && box.top + window.scrollY < root.scrollHeight;
+    return cutTo({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, onPage) ? state : null;
   }
 
   function statesOf(node) {
@@ -172,7 +220,8 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     if (document.activeElement === node) states.push("focused");
     if (node.getAttribute("aria-expanded") === "true" || (node.tagName === "DETAILS" && node.open)) states.push("expanded");
     if (node.checked === true || node.getAttribute("aria-checked") === "true") states.push("checked");
-    if (isVisible(node)) states.push("visible");
+    const viewState = viewStateOf(node);
+    if (viewState) states.push(viewState);
     return states;
   }
 
@@ -192,6 +241,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
       test_id: testId || null,
       text: withText.has(role) ? squeeze(textOf(node)).slice(0, 2000) || null : null,
       value: valueOf(node),
+      ...optionalFieldsOf(node),
       states: statesOf(node),
       frame: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       id: idOf(node),

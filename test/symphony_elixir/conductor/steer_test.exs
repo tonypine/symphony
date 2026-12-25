@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Conductor.SteerTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Conductor.{Facts, Steer}
-  alias SymphonyElixir.PromptBuilder
+  alias SymphonyElixir.{PromptBuilder, TicketPlan}
 
   setup do
     n = System.unique_integer([:positive])
@@ -97,5 +97,46 @@ defmodule SymphonyElixir.Conductor.SteerTest do
     :ok = RunStore.put_run_spec(ctx.run_id, %{run_id: ctx.run_id, kind: "qa", host_id: nil})
     assert Steer.deliver(qa_run, ctx.steer) == {:refused, "run #{ctx.run_id} is on no host yet"}
     assert Steer.deliver(%{qa_run | run_profile: %{kind: :implementation}}, ctx.steer) == {:refused, "run #{ctx.run_id} is on no host yet"}
+  end
+
+  # The steer that tells a coding run of the ticket a plan with these `attrs`, which it was not told before.
+  defp plan_steer(ctx, message, attrs) do
+    checks = [%{id: "c1", kind: "outcome", statement: "The filter is kept.", proof: "test"}]
+    size = %{tokens: 1, runs: 1}
+    plan = %{shape: "single", layers: ["logic"], summary: "Keep the filter.", text: "t", checks: checks, size: size, reason: "Grooming", by: "grooming"}
+    {:ok, _plan} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan, attrs))
+    run = %{run_id: ctx.run_id, run_profile: %{kind: :implementation, harness: "claude"}}
+    ticket = %{trigger: "message", repo_key: "default", issue_id: ctx.issue_id}
+    Steer.with_plan(%{message: message, when: "next_turn"}, nil, run, ticket)
+  end
+
+  test "with_plan/4 carries a plan's text whole up to 5,500 characters in all, and one character over leaves it to ticket_plan", ctx do
+    outline = "Go on.\n\nPlan version 1: Keep the filter.\n\nChecks:\n- [c1] The filter is kept.\n\n"
+    fits = String.duplicate("a", 5_500 - String.length(outline))
+    assert %{text: text, plan_version: 1} = plan_steer(ctx, "Go on.", %{text: fits})
+    assert text == outline <> fits
+
+    outline = String.replace(outline, "version 1", "version 2")
+    assert %{text: text, plan_version: 2} = plan_steer(ctx, "Go on.", %{text: fits <> "a"})
+
+    assert text ==
+             outline <>
+               "The plan's text is not in this message: it is too long. Before you go on, read the whole plan with " <>
+               "`mcp__symphony__ticket_plan`: version 2, or a newer one if it changed again."
+  end
+
+  test "the longest plan's summary and checks reach the run and the ticket's record uncut, whatever the escaping adds", ctx do
+    checks = for n <- 1..30, do: %{id: "c#{n}", kind: "outcome", statement: String.pad_trailing("Check #{n} ", 600, "&"), proof: "test"}
+    longest = %{summary: String.duplicate("s", 600), text: String.duplicate("t", 20_000), checks: checks}
+    steer = plan_steer(ctx, String.duplicate("m", 1_500), longest)
+
+    for %{id: id, statement: statement} <- checks, do: assert(steer.text =~ "- [#{id}] #{statement}\n")
+    prompt = Steer.guidance([steer])
+    refute prompt =~ "truncated by Symphony"
+    assert prompt =~ "or a newer one if it changed again.\n</conductor_guidance>"
+
+    :ok = Steer.record(steer, ctx.run_id, %{how: "next_turn", at: "2026-12-24T00:00:00Z"})
+    text = steer.text
+    assert [%{payload: %{text: ^text, plan_version: 1}}] = steers(ctx.issue_id)
   end
 end

@@ -40,7 +40,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
   @external_resource @reference_path
   @reference File.read!(@reference_path)
   @shows ~w(check format schema)
-  @entry_keys ~w(name tool run check fix related before files test_files when paths dir hosts cost secrets)
+  @entry_keys ~w(name tool run check fix related before services files test_files when paths dir hosts cost secrets)
   @app_keys [:prepare, :start, :ready, :stop, :services, :needs, :builds, :secrets, :requires]
 
   @type error :: {:manifest_check, %{String.t() => String.t()}}
@@ -254,7 +254,9 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
 
   defp run_tests_json(toolchain) do
     %{
-      "runs" => "the runners below on the files given that match their `test_files` globs and sit under their `dir`",
+      "runs" =>
+        "the runners below on the files given that match their `test_files` globs and sit under their `dir`. Each runner's services start before it: the ones it names in `services` ([] for none), " <>
+          "else every service whose `required_by` has the stage tests",
       "entries" => Enum.map(toolchain.tests, &entry_json/1)
     }
   end
