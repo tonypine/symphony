@@ -1075,11 +1075,14 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # Of a protected path, as the refusal itself says it (`SymphonyElixir.RemoteRuns.GitEndpoint`).
   defp refused_words(output),
     do:
-      "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted: " <>
-        "a protected file is changed back with a new commit (never rewrite the branch's history), and what only a person may change " <>
-        "is left for them, said in the step's summary. The refusal:\n#{output}"
+      "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted, " <>
+        "with a new commit (never rewrite the branch's history). When it changes protected paths, do the work without changing any " <>
+        "of them when there is a way, and drop those changes. When there is none, ask the Director with your question tool, an option " <>
+        "whose `unlocks` names them; the Director's pick lets the push through. Never leave it only said in the step's summary. " <>
+        "The refusal:\n#{output}"
 
   # The agent's shell has no way to push, and needs none: the walk pushed the branch before the turn.
   defp pushed_words(context),

@@ -1271,6 +1271,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:code_prompt, refused}
     assert refused =~ "Symphony's push of the branch to GitHub was refused"
     assert refused =~ ".github/workflows/ci.yml"
+    # Another way first, then the question the refusal itself names; never a note nobody answers.
+    assert refused =~ ~r/without changing any of them when there is a way, and drop those changes\. When there is none, ask the Director with your question tool/
+    assert refused =~ "an option whose `unlocks` names them"
 
     File.write!(marker, "")
     # Each code turn commits, so every handoff has something new to push.
