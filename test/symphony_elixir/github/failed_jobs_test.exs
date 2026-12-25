@@ -132,7 +132,12 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
 
     gate = job("backend-ci")
     later = for n <- 1..4, do: %{gate | id: "gate-#{n}", name: "gate #{n}"}
-    assert ["coverage (2/4)"] = @repo |> FailedJobs.read(later ++ [job("coverage (2/4)")], gh_runner: runner) |> Enum.map(& &1.job)
+    failed = later ++ [job("coverage (2/4)")]
+    assert [%{job: "coverage (2/4)"}] = evidence = FailedJobs.read(@repo, failed, gh_runner: runner)
+
+    # More failed than are read: the others are the ones left out. A read of them all leaves none out.
+    assert FailedJobs.left_out(failed, evidence) == later
+    assert FailedJobs.left_out(tl(failed), evidence) == []
   end
 
   test "lines GitHub's log does not place are read up to the job's first error, and the evidence says so" do

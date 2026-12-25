@@ -134,6 +134,17 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
         do: evidence
   end
 
+  @doc """
+  The failed jobs of `jobs` that `evidence`, `read/3`'s answer for them, does not hold, when more failed than
+  it reads (#{@max_jobs}); none otherwise: a job left out of a full read only sums up the others.
+  """
+  @spec left_out([map()], [evidence()]) :: [map()]
+  def left_out(jobs, evidence) do
+    failed = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions))
+    shown = Enum.map(evidence, & &1.job_id)
+    if length(failed) > @max_jobs, do: Enum.reject(failed, &(Map.get(&1, :id) in shown)), else: []
+  end
+
   defp read_evidence(job, {:ok, log}, opts) do
     if StepLog.lines(log) == [], do: unread(job, "GitHub gave an empty log."), else: evidence(job, log, opts)
   end

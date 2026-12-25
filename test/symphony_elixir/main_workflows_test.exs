@@ -897,6 +897,22 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert description =~ "(job “release gate”, step “Test the update”). The failure is in run #{@run_id}."
     end
 
+    test "more failed jobs than the ticket quotes: it says how many failed in all and names the others with their ids", %{opts: opts} do
+      failed = fn count -> jobs(for n <- 1..count, do: job("shard #{n}", "Run shard", %{id: 7000 + n})) end
+
+      describe = fn count ->
+        capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, gh(%{jobs: failed.(count)}))) end)
+        assert_received {:create, %{description: description}, _opts}
+        description
+      end
+
+      assert describe.(6) =~
+               "* 6 jobs failed in all. This ticket quotes 4 of them, not job “shard 5” (`job_id` 7005), job “shard 6” (`job_id` 7006). " <>
+                 "Symphony's `github_ci_log` tool reads each by its `job_id`.\n"
+
+      refute describe.(4) =~ "failed in all"
+    end
+
     test "a long failed step is quoted by its end, and the ticket says of how many lines", %{opts: opts} do
       long = Enum.map_join(1..100, "\n", &"2026-11-13T16:00:02.0Z line #{&1}")
       capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, gh(%{jobs: coverage_failed(), log: {long, 0}}))) end)

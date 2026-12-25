@@ -4179,7 +4179,9 @@ every published build.
   before that one MUST NOT be dropped: the one that names the cause need not read like an error. The
   ticket and its kept fix hold the run's id, the attempt and the failed job's id, as `github_ci_log`
   takes them. A failed job whose log GitHub does not give MUST be named with its failed step and
-  GitHub's words, and so MUST a run whose jobs it does not give. Then what done means. A run whose
+  GitHub's words, and so MUST a run whose jobs it does not give. When more jobs failed than the ticket
+  quotes, it MUST say how many failed in all and name the others with their job ids. Then what done
+  means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its

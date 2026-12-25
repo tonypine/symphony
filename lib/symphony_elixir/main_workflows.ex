@@ -716,21 +716,26 @@ defmodule SymphonyElixir.MainWorkflows do
   # What GitHub says about the failure beyond the job and the step: each job that caused it, with
   # its failed tests or the end of its failed step's own log (`FailedJobs`), and the commit's
   # subject, files and pull request. The ticket is filed with what is known, and says which jobs or log
-  # GitHub did not give and why (`unlisted`, a job's `unread`); a commit it did not give is left out.
+  # GitHub did not give and why (`unlisted`, a job's `unread`), and the
+  # failed jobs it does not quote (`left_out`); a commit GitHub did not give is not in it.
   defp evidence(repo_key, run, opts) do
-    {jobs, unlisted} = failed_jobs(repo_key, run, opts)
-    %{jobs: jobs, unlisted: unlisted, commit: commit(run, opts)}
+    repo_key |> failed_jobs(run, opts) |> Map.put(:commit, commit(run, opts))
   end
 
   defp failed_jobs(repo_key, %{repo: repo} = run, opts) do
     read_opts = [manifest: fn -> manifest(repo_key, run.sha, opts) end] ++ gh_runner(opts)
 
     case Map.get(run, :jobs) || attempt_jobs(run, opts) do
-      jobs when is_list(jobs) -> {FailedJobs.read(repo, jobs, read_opts), nil}
-      {:ok, jobs} -> {FailedJobs.read(repo, jobs, read_opts), nil}
-      {:error, :no_run} -> {[], nil}
-      {:error, reason} -> {[], CiRefusal.sentence(reason)}
+      jobs when is_list(jobs) -> quoted_jobs(repo, jobs, read_opts)
+      {:ok, jobs} -> quoted_jobs(repo, jobs, read_opts)
+      {:error, :no_run} -> %{jobs: [], left_out: [], unlisted: nil}
+      {:error, reason} -> %{jobs: [], left_out: [], unlisted: CiRefusal.sentence(reason)}
     end
+  end
+
+  defp quoted_jobs(repo, jobs, read_opts) do
+    evidence = FailedJobs.read(repo, jobs, read_opts)
+    %{jobs: evidence, left_out: FailedJobs.left_out(jobs, evidence), unlisted: nil}
   end
 
   # The repository's manifest at the commit that failed, else at its base branch, from Symphony's
@@ -976,6 +981,7 @@ defmodule SymphonyElixir.MainWorkflows do
       if(not release?(run), do: "* Workflow: `#{run.workflow}`"),
       "* #{job_place(run)}#{log_link(first)}",
       Enum.map_join(jobs -- [first], "\n", &"* Also failed: #{evidence_place(&1)}#{log_link(&1)}"),
+      left_out(evidence),
       first_error(jobs),
       log_calls(run, jobs),
       if(evidence.unlisted, do: "* GitHub did not give the run's jobs, so the failed step and its log are not here. #{evidence.unlisted}"),
@@ -983,6 +989,15 @@ defmodule SymphonyElixir.MainWorkflows do
     ]
     |> Enum.filter(&(is_binary(&1) and &1 != ""))
     |> Enum.join("\n")
+  end
+
+  defp left_out(%{left_out: []}), do: nil
+
+  defp left_out(%{jobs: jobs, left_out: left_out}) do
+    named = Enum.map_join(left_out, ", ", &"job “#{&1.name}” (`job_id` #{&1.id})")
+
+    "* #{length(jobs) + length(left_out)} jobs failed in all. This ticket quotes #{length(jobs)} of them, not #{named}. " <>
+      "Symphony's `github_ci_log` tool reads each by its `job_id`."
   end
 
   # The evidence of the job the run's failure names.
