@@ -187,7 +187,7 @@ defmodule SymphonyElixir.FailingTests do
   ticket was filed for, or already changed.
   """
   @spec known_flake(String.t(), [String.t()], String.t(), opts()) :: known_flake() | nil
-  def known_flake(repo_key, names, identifier, opts \\ []) do
+  def known_flake(repo_key, names, identifier, opts) do
     known = repo_key |> list(opts) |> Map.new(&{&1.test, &1})
     tests = for name <- names, test = known[name], flakes_elsewhere?(test, identifier), do: test
 
@@ -222,7 +222,7 @@ defmodule SymphonyElixir.FailingTests do
   filed for one, that it fails now and then, the pull request of another ticket that fixed it. One line for each fact, none when nothing is known.
   """
   @spec fix_run_lines(String.t(), [String.t()], String.t(), opts()) :: [String.t()]
-  def fix_run_lines(repo_key, names, identifier, opts \\ []) do
+  def fix_run_lines(repo_key, names, identifier, opts) do
     known = if names == [], do: [], else: list(repo_key, opts)
     for test <- known, test.test in names, line <- [flake_line(test), ticket_line(test, identifier), fix_line(test, identifier)], line != nil, do: line
   end

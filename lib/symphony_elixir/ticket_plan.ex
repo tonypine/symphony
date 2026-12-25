@@ -173,7 +173,7 @@ defmodule SymphonyElixir.TicketPlan do
     binding = if new_ask? or change?, do: [], else: history
 
     {map, opts} = Keyword.pop(opts, :map)
-    {folders, opts} = Keyword.pop(opts, :folders, &RepoManifest.folders_at_base(repo_key, &1))
+    {folders, opts} = Keyword.pop(opts, :folders, folders_at_base(repo_key))
 
     {payload, unstated} = stated(payload, plan, earlier)
 
@@ -211,7 +211,7 @@ defmodule SymphonyElixir.TicketPlan do
     {ids_kept?, opts} = Keyword.pop(opts, :ids_kept, false)
     payload = versioned(plan, earlier, ids_kept?)
     {map, opts} = Keyword.pop(opts, :map)
-    {folders, opts} = Keyword.pop(opts, :folders, &RepoManifest.folders_at_base(repo_key, &1))
+    {folders, opts} = Keyword.pop(opts, :folders, folders_at_base(repo_key))
     {payload, unstated} = stated(payload, plan, earlier)
     {payload, sub_unstated} = with_sub_ticket_plans(payload, earlier)
 
@@ -294,9 +294,12 @@ defmodule SymphonyElixir.TicketPlan do
   defp in_sub_ticket(faults, key), do: Enum.map(faults, &"in the `plan` of sub-ticket #{key}, #{&1}")
 
   defp map_of(%{repo: repo}, {repo_key, _map, _folders}) when is_binary(repo) and repo != repo_key,
-    do: {RepoManifest.read_at_base(repo), &RepoManifest.folders_at_base(repo, &1)}
+    do: {RepoManifest.read_at_base(repo), folders_at_base(repo)}
 
   defp map_of(_entry, {_repo_key, map, folders}), do: {map, folders}
+
+  # Reads the folders of a directory on the repository's base branch, by name.
+  defp folders_at_base(repo_key), do: &RepoManifest.folders_at_base(repo_key, &1)
 
   # The plan with the version after `earlier`, and its checks' ids: the ones it comes with, or the
   # ones the earlier versions leave it.

@@ -619,7 +619,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       first = draft!(ctx, Map.put(split, :sub_tickets, [sub.("s1", "Retry. #{stands}"), sub.("s2", "Log it."), sub.("s3", "Say so."), sub.("s4", "Count it.")]))
       traced!(ctx, first)
 
-      now = [sub.("s1", "Retry twice. #{stands}"), sub.("s2", "Log each try with its cause."), sub.("s4", "Count it."), sub.("s5", "Show it.")]
+      now = [sub.("s1", "Retry twice. #{stands}"), sub.("s2", "Log each try with its cause."), %{sub.("s4", "Count it.") | title: "The count"}, sub.("s5", "Show it.")]
       second = draft!(ctx, Map.merge(split, %{text: "Approach: retry twice in the runner. #{stands}\n\nTests: extend runner_test.", sub_tickets: now}))
       %{earlier_round: %{changed: changed}} = facts = Facts.plan_trace(ctx.record, second, Facts.events(ctx.issue_id), map: ctx.map)
 
@@ -635,6 +635,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert changed.sub_tickets == [
                %{key: "s1", fields: ["ask"], ask: [%{was: "Retry.", now: "Retry twice."}]},
                %{key: "s2", fields: ["ask"]},
+               %{key: "s4", fields: ["title"]},
                %{key: "s5", new: true},
                %{key: "s3", removed: true}
              ]

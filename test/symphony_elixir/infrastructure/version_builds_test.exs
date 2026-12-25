@@ -137,6 +137,23 @@ defmodule SymphonyElixir.Infrastructure.VersionBuildsTest do
     assert %{build: %{checks: [], url: "https://github.com/acme/shop/actions/runs/1"}} = newest(world, "build_failed")
   end
 
+  test "what is read of a failed run is left out when the run began again meanwhile", world do
+    deliver(world, "in_progress")
+    runs(world, [failed(%{"id" => 1})])
+    DeployWorld.change(world, &%{&1 | jobs: %{"1" => [DeployWorld.failed_job("checks", nil, nil)]}})
+
+    began_again = fn gh_runner ->
+      fn args, opts ->
+        if Enum.any?(args, &(&1 =~ "/jobs")), do: deliver(world, "in_progress", %{"run_attempt" => 2})
+        gh_runner.(args, opts)
+      end
+    end
+
+    Application.put_env(:symphony_elixir, :version_builds, Keyword.update!(Application.get_env(:symphony_elixir, :version_builds), :gh_runner, began_again))
+    assert VersionBuilds.read("shop", world.commit) == :ok
+    assert [%{run_attempt: 2, state: "running", failed_checks: nil}] = VersionBuilds.by_commit("shop")[world.commit]
+  end
+
   defp without_jobs(gh_runner), do: fn args, opts -> if Enum.any?(args, &(&1 =~ "/jobs")), do: {"gh: Not Found (HTTP 404)", 1}, else: gh_runner.(args, opts) end
 
   test "a merge into the base branch has its versions read before anyone looks", world do
