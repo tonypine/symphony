@@ -703,7 +703,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
             shape: "tree",
             layers: ["screen", "database"],
             summary: String.duplicate("a", 601),
-            text: String.duplicate("a", 12_001),
+            text: String.duplicate("a", 20_001),
             checks: [Map.put(@check, :proof, "trust")],
             checks: [Map.put(@check, :statement, String.duplicate("a", 601))],
             checks: [Map.delete(@check, :id)],

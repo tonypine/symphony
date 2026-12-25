@@ -392,7 +392,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
 
     test "an over-long text for the person is cut; one an agent builds from refuses the plan" do
-      long = String.duplicate("word ", 3_000)
+      long = String.duplicate("word ", 5_000)
 
       log =
         capture_log(fn ->
@@ -400,14 +400,14 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
           assert String.length(summary) <= 600
         end)
 
-      assert log =~ "`plan.summary` was 14999 characters; cut to 600"
+      assert log =~ "`plan.summary` was 24999 characters; cut to 600"
 
       check = %{"kind" => "outcome", "statement" => "It works.", "type" => "test"}
       sub = %{"title" => "One", "ask" => "Build it."}
       over = fn max -> String.duplicate("a", max + 1) end
 
       for {attrs, field, max} <- [
-            {%{"text" => long}, "plan.text", 12_000},
+            {%{"text" => long}, "plan.text", 20_000},
             {%{"checks" => [%{check | "statement" => over.(600)}]}, "plan.checks[1].statement", 600},
             {%{"checks" => [Map.put(check, "needs", over.(400))]}, "plan.checks[1].needs", 400},
             {%{"checks" => [%{check | "type" => "removed"} |> Map.put("search", over.(200))]}, "plan.checks[1].search", 200},

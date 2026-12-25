@@ -302,7 +302,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   (`reason`, at most 1,000) and `by` what (`grooming`, `recalibration`, `parent`, `run`), its
   `shape` (`single` or `split`), the `layers` it touches (none or more of `screen`, `gallery`,
   `api`, `logic`, `config`, `tests`, `tooling`, `docs`, and `engine`, `logic`'s older name), a `summary` for a person (at most 600), the plan's `text` for agents
-  (at most 12,000), its `checks` (at most 30), its `size` (`tokens` and `runs`) and, for a split, its
+  (at most 20,000), its `checks` (at most 30), its `size` (`tokens` and `runs`) and, for a split, its
   `sub_tickets` (at most 12). A check has an `id` that is its alone across versions (`c1`, `c2`; a new check gets one no
   version used, and a check whose `statement` changed starts unproved), a `kind`
   (`outcome` or `evidence`; `qa` in a plan written before checks had types), a `statement` (at most 600), its `type`
@@ -667,7 +667,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     shape: {:enum, ~w(single split)},
     layers: {:list, {:enum, ~w(screen gallery api logic config tests tooling docs engine)}},
     summary: {:string, 600},
-    text: {:string, 12_000},
+    text: {:string, 20_000},
     checks: {:list, @plan_check, 30},
     size: {:map, [tokens: :non_neg_integer, runs: :non_neg_integer]}
   ]

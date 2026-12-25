@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       `shape` (`single` or `split`), `layers` (the names of `layers/0` it gives, each once: a name
       outside it is dropped, `engine` reads as `logic`, its older name, and a missing or empty
       list reads as none, so layers never refuse a plan), `summary` (for a person,
-      cut to 600 characters), `text` (for agents, at most 12,000), `checks` (at least one, at most 30,
+      cut to 600 characters), `text` (for agents, at most 20,000), `checks` (at least one, at most 30,
       and at least one of kind `outcome`), `size` (`tokens` and `runs`, whole numbers) and, for a
       split, `sub_tickets` (at least one, at most 12). A check holds a `kind` (`outcome` or `evidence`), a
       `statement` (at most 600) and its `type`, one of `SymphonyElixir.CheckType.types/0` (`test`,
@@ -219,7 +219,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   @older_layers %{"engine" => "logic"}
   @plan_summary_max 600
   @max_parts TicketPlan.max_parts()
-  @plan_text_max 12_000
+  @plan_text_max 20_000
   @check_kinds ~w(outcome evidence)
   @check_search_max 200
   @check_sizes ~w(normal wide)

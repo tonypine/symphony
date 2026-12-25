@@ -819,14 +819,14 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, split) end)
     end
 
-    # MA-33: a plan of 13,515 characters came back as 12,206, both written from nothing, and the run was lost.
+    # MA-33: a plan 1,515 characters over the limit came back 206 over, both written from nothing, and the run was lost.
     test "a plan whose text is too long is put right in the session that wrote it, told by how much, and twice when it still is", ctx do
       test = self()
       text = fn length -> String.duplicate("a", length) end
 
       turn = fn plan, _issue, run_id, prompt ->
         send(test, {:asked, run_id, plan[:resume_session_id], prompt})
-        lengths = %{nil => 13_515, "session-1" => 12_206, "session-2" => 12_000}
+        lengths = %{nil => 21_515, "session-1" => 20_206, "session-2" => 20_000}
         {:ok, [answer], tokens} = planned(%{"text" => text.(lengths[plan[:resume_session_id]])})
         {:ok, [answer], tokens, %{nil => "session-1", "session-1" => "session-2", "session-2" => "session-3"}[plan[:resume_session_id]]}
       end
@@ -838,11 +838,11 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert first =~ "this turn is Grooming"
       # The session holds its prompt and its answer: it is told the refusal alone.
       refute second =~ "this turn is Grooming"
-      assert second =~ "`plan.text` holds 13515 characters, and it may hold at most 12000 (1515 too many): nothing of it is cut"
+      assert second =~ "`plan.text` holds 21515 characters, and it may hold at most 20000 (1515 too many): nothing of it is cut"
       assert third =~ "(206 too many)"
 
       assert [%{payload: %{text: written}}] = events(ctx.issue_id, "plan.drafted")
-      assert String.length(written) == 12_000
+      assert String.length(written) == 20_000
       assert [%{payload: %{exit: "answered", tokens: 27_000}}] = events(ctx.issue_id, "run.ended")
       assert status_notes(ctx.issue_id) == []
     end

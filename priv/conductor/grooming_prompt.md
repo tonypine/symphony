@@ -266,7 +266,7 @@ Write your answer as one JSON object and nothing else:
     "layers": ["<a layer name from the facts>", ...] or [],
     "parts": ["<the id of a part of the map the change touches>", ...],
     "summary": "<for a person: what will be built, at most 600 characters>",
-    "text": "<the plan for the agents, labelled sections, at most 12000 characters, which is about 1700 words: aim for 1500>",
+    "text": "<the plan for the agents, labelled sections, at most 20000 characters, which is about 2800 words: aim for 2500>",
     "checks": [
       {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "type": "test"},
       {"kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed", "search": "<one line of text, searched as written>",

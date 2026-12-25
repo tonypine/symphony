@@ -3236,7 +3236,7 @@ exactly as before.
 - A question (`ask_person`) holds the ticket as any other question does, and no plan is written;
   once it is answered, the ticket is groomed again with the answer in its facts. Its options take
   the actions `continue` and `cancel`.
-- An answer Symphony refuses goes back to the same session with why (a plan's `text` over its 12,000 characters, and by
+- An answer Symphony refuses goes back to the same session with why (a plan's `text` over its 20,000 characters, and by
   how much), so the turn puts that right and keeps the rest; an answer that cannot be read goes back twice, inside the turn's time limit. A harness that
   cannot resume a session (Codex) gets the whole prompt again with the refused answer in it.
 - A step that wrote nothing (no draft, no trace, no question) is counted, in a status note that says why: the

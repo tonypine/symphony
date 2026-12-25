@@ -265,7 +265,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
     draft = fn text -> stream("sess-grooming", Jason.encode!(%{"plan" => mapped.(plan(%{"text" => text})), "update" => "A first draft."})) end
     # Its first plan is too long: the session that wrote it is resumed and shortens it.
-    File.write!(Path.join(ctx.root, "first-grooming.jsonl"), draft.(String.duplicate("a", 12_206)))
+    File.write!(Path.join(ctx.root, "first-grooming.jsonl"), draft.(String.duplicate("a", 20_206)))
     File.write!(Path.join(ctx.root, "resumed.jsonl"), draft.(first))
 
     trace_answers!(ctx.root, "first-trace", [gap])
