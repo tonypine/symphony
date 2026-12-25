@@ -21,7 +21,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
-import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
+import { describeObstacle, inPageElementHit, inPageIsDrawnAt, inPageRevealLabel, inPageRevealLabelled } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
@@ -430,43 +430,74 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return node;
   }
 
-  async function describe(node) {
-    return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
+  async function describe(node, mode = "describe") {
+    return toWire(await answered(node.evaluate(inPage, model({ mode }))));
   }
 
   // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
   // to be shown, still, enabled and, for a pointer, not covered, and does nothing when it is not. What it
   // found is then told from the element's own state: `enabled`, `edits` and `pointer` say what the action needs of it.
-  async function withinReach(node, handle, { undone, enabled = true, edits = false, pointer = false }, action) {
+  // With `byLabel`, an action the element's own label takes the mouse for is made on that label: it is then
+  // given the label and where in it.
+  async function withinReach(node, handle, { undone, enabled = true, edits = false, pointer = false, byLabel = false }, action) {
     try {
       return await action({ timeout: REACHABLE_WITHIN_MS });
     } catch (error) {
       if (error?.name !== "TimeoutError") throw error;
       // One that left the page meanwhile is stale.
       await element(handle);
-      const { reason, hit } = await answered(obstacleTo(node, { enabled, edits, pointer }));
+      const { reason, hit, label } = await answered(obstacleTo(node, { enabled, edits, pointer, byLabel }));
+      if (label) return withinReach(label.node, handle, { undone, enabled, pointer }, (bound) => action(bound, label));
       if (reason) throw new AdapterError("not_shown", describeObstacle(handle, reason, undone, hit));
       throw new AdapterError("timeout", `${handle} is shown and nothing covers it, and it was not ready within ${REACHABLE_WITHIN_MS} ms, so nothing was ${undone}: it may still be moving, or the page is busy; try again`);
     }
   }
 
-  async function obstacleTo(node, { enabled, edits, pointer }) {
+  async function obstacleTo(node, { enabled, edits, pointer, byLabel }) {
     const bound = { timeout: RESPONSIVE_WITHIN_MS };
     const box = await node.boundingBox(bound);
-    if (box && (box.width === 0 || box.height === 0)) return { reason: "no_size" };
-    if (!box || !(await node.isVisible())) return { reason: "hidden" };
+    const hasSize = box && box.width > 0 && box.height > 0;
+    const label = byLabel ? await labelInPlaceOf(node, hasSize ? box : null) : null;
+    if (box && !hasSize && !label) return { reason: "no_size" };
+    if (!label && !(await node.isVisible())) return { reason: "hidden" };
     if (enabled && !(await node.isEnabled(bound))) return { reason: "disabled" };
     if (edits && !(await node.isEditable(bound))) return { reason: "read_only" };
     if (!pointer) return {};
-    const answer = await node.evaluateHandle(inPageElementHit, shownMiddle(viewport, box));
+    const answer = await node.evaluateHandle(inPageElementHit, shownMiddle(viewport, label ? await label.boundingBox(bound) : box));
     if ((await answer.jsonValue()) === null) return {};
     const hit = (await answer.getProperty("element")).asElement();
     if (!hit) return { reason: "off_screen" };
-    return { reason: (await (await answer.getProperty("holdsAsked")).jsonValue()) ? "passed_through" : "covered", hit: await describe(hit) };
+    const [holdsAsked, position] = await Promise.all(["holdsAsked", "position"].map(async (name) => (await answer.getProperty(name)).jsonValue()));
+    const labelHit = (await answer.getProperty("label")).asElement();
+    return { reason: holdsAsked ? "passed_through" : "covered", hit: await describe(hit, "describe_obstacle"), label: byLabel && labelHit ? { node: labelHit, at: { position } } : null };
+  }
+
+  // The label a page shows in place of a control it draws nowhere (hidden, clipped away, or with no size), brought
+  // into the window; null for a control that is drawn, and for one with no label shown.
+  async function labelInPlaceOf(node, box) {
+    if (box && (await node.evaluate(inPageIsDrawnAt, shownMiddle(viewport, box)))) return null;
+    return (await node.evaluateHandle(inPageRevealLabel)).asElement();
   }
 
   // Playwright's checks of a click, without the click.
   const checkTakesClick = (node, handle, button) => withinReach(node, handle, { undone: "clicked", pointer: true }, (bound) => node.click({ button, trial: true, ...bound }));
+
+  // What a left click or a hover on an element is made on, by Playwright's checks of that `action` without it: the
+  // element, or its label where that takes the mouse for it. HTML gives a label's click, and its hover, to its
+  // control, and nothing else of the mouse's. A control with a label is looked at first, since Playwright would
+  // wait out its checks of one its label is over.
+  async function takerOf(node, handle, action, { undone, enabled }) {
+    const needs = { undone, enabled, pointer: true };
+    const check = async (bound, taker = { node, at: {} }) => {
+      await taker.node[action]({ ...taker.at, trial: true, ...bound });
+      return taker;
+    };
+    if (await answered(node.evaluate(inPageRevealLabelled))) {
+      const { label } = await answered(obstacleTo(node, { ...needs, byLabel: true }));
+      if (label) return withinReach(label.node, handle, needs, (bound) => check(bound, label));
+    }
+    return withinReach(node, handle, { ...needs, byLabel: true }, check);
+  }
 
   // The element of a target the mouse moves onto, brought into the window with nothing over it, by Playwright's
   // checks of a hover, without the hover; null for a point, which is where it is.
@@ -907,6 +938,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async click({ target: clickTarget, button = "left", count = 1 }) {
       if (clickTarget.handle) {
         const node = await element(clickTarget.handle);
+        if (button === "left") {
+          const taker = await takerOf(node, clickTarget.handle, "click", { undone: "clicked", enabled: true });
+          return actingOnPage(() => taker.node.click({ ...taker.at, clickCount: count }));
+        }
         await checkTakesClick(node, clickTarget.handle, button);
         return actingOnPage(() => node.click({ button, clickCount: count }));
       }
@@ -985,9 +1020,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async hover({ target: hoverTarget, hold_ms: holdMs = 0 }) {
       const { mouse } = running();
       checkInWindow(hoverTarget);
-      const node = await elementUnderMouse(hoverTarget, "hovered");
-      if (node) await node.hover();
-      else await mouse.move(hoverTarget.point.x, hoverTarget.point.y);
+      if (hoverTarget.handle) {
+        const taker = await takerOf(await element(hoverTarget.handle), hoverTarget.handle, "hover", { undone: "hovered", enabled: false });
+        await taker.node.hover(taker.at);
+      } else await mouse.move(hoverTarget.point.x, hoverTarget.point.y);
       await pause(holdMs);
       return {};
     },
