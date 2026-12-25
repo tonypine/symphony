@@ -49,6 +49,9 @@ type Stream struct {
 	Credential string
 	// HTTP holds the stream open: it has no timeout. Acks have their own (ackTimeout).
 	HTTP *http.Client
+	// SilentAfter is how long the stream may bring nothing before its connection is taken as lost and another opened (a
+	// minute when zero): Symphony writes to it every 15 seconds.
+	SilentAfter time.Duration
 	// MinBackoff is the wait before reconnecting, doubled after each failed connection up to MaxBackoff.
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
@@ -142,6 +145,9 @@ func DeclinePermanently(reason string) error { return &Declined{Reason: reason, 
 
 const ackTimeout = 30 * time.Second
 
+// silentAfter is Stream.SilentAfter's default: four of Symphony's keep-alives.
+const silentAfter = time.Minute
+
 // declineBody is what POST /agent/commands/<id>/decline carries.
 type declineBody struct {
 	Reason         string `json:"reason"`
@@ -197,10 +203,12 @@ func (s *Stream) Run(ctx context.Context, handler func(Command) error) error {
 
 // session holds one connection until it drops: whether Symphony answered it, and why it ended.
 func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	silence := s.watchSilence(end)
+	defer silence.timer.Stop()
 	s.mu.Lock()
-	s.endSession = cancel
+	s.endSession = func() { end(nil) }
 	base := s.BaseURL
 	s.mu.Unlock()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/commands", nil)
@@ -214,14 +222,14 @@ func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool
 	}
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return false, err
+		return false, whySessionFailed(ctx, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("GET /commands: %d", response.StatusCode)
 	}
 	events := make(chan streamEvent)
-	go readEvents(ctx, response.Body, events)
+	go readEvents(ctx, response.Body, silence, events)
 	// The commands kept from an earlier session (refused, or whose answer failed) are tried again
 	// at once.
 	retry := time.NewTimer(0)
@@ -230,7 +238,7 @@ func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool
 	for {
 		select {
 		case <-ctx.Done():
-			return true, ctx.Err()
+			return true, context.Cause(ctx)
 		case event := <-events:
 			if event.err != nil {
 				return true, event.err
@@ -268,8 +276,34 @@ type streamEvent struct {
 	err  error
 }
 
-// readEvents reads the stream's events until it ends or ctx does.
-func readEvents(ctx context.Context, body io.Reader, events chan<- streamEvent) {
+// silence ends a session that Symphony wrote nothing to for a while. Only the wait for Symphony counts: the time the
+// agent takes over a command it was sent does not.
+type silence struct {
+	timer *time.Timer
+	after time.Duration
+}
+
+// watchSilence starts to wait for Symphony: once it said nothing for SilentAfter, end is told why the session ends.
+func (s *Stream) watchSilence(end context.CancelCauseFunc) *silence {
+	after := s.SilentAfter
+	if after <= 0 {
+		after = silentAfter
+	}
+	return &silence{after: after, timer: time.AfterFunc(after, func() {
+		end(fmt.Errorf("Symphony sent nothing on the command stream for %s: its connection is taken as lost", after))
+	})}
+}
+
+// whySessionFailed is why the session of ctx was ended, when that is what err came of; else err.
+func whySessionFailed(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// readEvents reads the stream's events until it ends, falls silent, or ctx ends.
+func readEvents(ctx context.Context, body io.Reader, silence *silence, events chan<- streamEvent) {
 	send := func(event streamEvent) bool {
 		select {
 		case events <- event:
@@ -281,13 +315,15 @@ func readEvents(ctx context.Context, body io.Reader, events chan<- streamEvent) 
 	reader := bufio.NewReader(body)
 	var data []string
 	for {
+		silence.timer.Reset(silence.after)
 		line, err := reader.ReadString('\n')
+		silence.timer.Stop()
 		if errors.Is(err, io.EOF) {
 			send(streamEvent{err: errStreamEnded})
 			return
 		}
 		if err != nil {
-			send(streamEvent{err: err})
+			send(streamEvent{err: whySessionFailed(ctx, err)})
 			return
 		}
 		line = strings.TrimRight(line, "\r\n")

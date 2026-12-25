@@ -973,17 +973,18 @@ func (r *Runs) markNotGoing(key string) {
 // that boot, at once, and the run says so (HostRestarted). It reads Dir without waiting for a
 // command being carried out, as SandboxKeys does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
-	reported, _ := r.ReportedWithPlaces(ctx, now)
+	reported, _, _ := r.ReportedWithPlaces(ctx, now)
 	return reported
 }
 
 // ReportedWithPlaces is Reported with the number of places those runs hold: the sandboxes with a run that is going,
 // one the list says is starting or whose runner is not gone. What it read is what SandboxesWithGoingRun answers until
-// the next reading.
-func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifest.Run, int) {
+// the next reading. A run whose runner could not be asked about is reported as going, and the error is why.
+func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifest.Run, int, error) {
+	var unread error
 	reported := []manifest.Run{}
 	if r.Sandboxes == nil {
-		return reported, 0
+		return reported, 0, nil
 	}
 	r.startingMu.Lock()
 	changes := r.goingChanges
@@ -1024,6 +1025,9 @@ func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifes
 		}
 		if !run.RunnerGone && (now.Sub(started.ModTime()) >= RunnerStartGrace || r.wasStopped(runID)) {
 			state, err := r.Sandboxes.Health(ctx, box)
+			if err != nil {
+				unread = errors.Join(unread, fmt.Errorf("the runner of %s: %w", runID, err))
+			}
 			run.RunnerGone = err == nil && state != sandbox.StateRunning
 			if kills, ok := r.Sandboxes.(sandbox.MemoryKills); ok && run.RunnerGone {
 				run.OutOfMemoryMB = kills.MemoryKilledAt(ctx, box)
@@ -1038,7 +1042,7 @@ func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifes
 	}
 	r.keepRead(going, gone, starting, changes)
 	r.shareMemoryAgain(ctx)
-	return reported, len(going)
+	return reported, len(going), unread
 }
 
 // keepRead keeps what a report's reading found as what SandboxesWithGoingRun answers. A run it found gone is going no

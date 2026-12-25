@@ -186,7 +186,8 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigrationTest do
       # What a silent Mac last said is not told as current.
       long_ago = DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), -86_400))
       silent = set!(mac, %{last_reported_at: long_ago, last_report: %{"github_runner" => %{"ready" => false, "problem" => two}}})
-      assert Infrastructure.host_status(silent) == "Machine offline"
+      # Its VM reports: the Mac is on, and only its agent is not heard.
+      assert Infrastructure.host_status(silent) == "Agent not reporting"
     end
 
     test "a Mac VM nobody set limits on, and one that takes tickets, say nothing" do

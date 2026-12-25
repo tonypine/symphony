@@ -28,6 +28,8 @@ defmodule SymphonyElixir.Infrastructure do
   plan, an apply or a deploy answer `{:error, :not_yet}`.
   """
 
+  require Logger
+
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.ClaudeCode.Release
 
@@ -482,7 +484,7 @@ defmodule SymphonyElixir.Infrastructure do
   def start_host_vm(host_id, by, events \\ []) when is_binary(host_id) and is_binary(by), do: HostVm.start(host_id, by, now(), events)
 
   @doc """
-  The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
+  The status a person reads for `host` beside its heartbeat: "Machine offline", "Agent not reporting", "Restart failed",
   "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who,
   "Takes no work: " and what to do about it for a Mac's VM that keeps its Mac from making a job VM,
   "Takes no macOS job: " and why for a Mac that can make no job VM (`SymphonyElixir.Infrastructure.HostVm.status/1`),
@@ -490,6 +492,10 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host) || AgentUpdate.status(host)
+
+  @doc "What is silent of `host`, for a program to read beside `host_status/1`'s words (`SymphonyElixir.Infrastructure.HostVm.silence/4`), or nil."
+  @spec host_silence(record()) :: %{String.t() => String.t() | [String.t()]} | nil
+  def host_silence(host) when is_map(host), do: HostVm.silence(host)
 
   @doc """
   The system `host` runs: `macos`, `windows` or `linux`, nil while nothing says it. `hosts` is every host there is. Its
@@ -666,7 +672,8 @@ defmodule SymphonyElixir.Infrastructure do
   (`SymphonyElixir.RemoteRuns.SandboxRemoval`). It also
   reports the QA passes it ended for a runner that is gone and whose app still runs, was not checked or is
   gone since (`unclosed_passes`), told on their tickets and in the host's status
-  (`SymphonyElixir.RemoteRuns.UnclosedPasses`).
+  (`SymphonyElixir.RemoteRuns.UnclosedPasses`). After reports that got no answer it says how many, since when and why
+  (`missed_reports`), which is logged and, when Symphony found the host silent meanwhile, kept with its hearing it again.
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, the capacity a valid one
@@ -714,7 +721,7 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Records each host (a machine included) silent past Placement's window at `now`
   (`SymphonyElixir.RemoteRuns.Placement.silent_after_seconds/0`) that was not yet: its `silent_at`
-  and an `infrastructure.host_silent` event, once per silence; its next report clears it. Its usage warnings end
+  and an `infrastructure.host_silent` event, once per silence, with which of a machine's host VMs still report; its next report clears it. Its usage warnings end
   with it (`VmUsage.host_silent/2`): no minute comes that would end one. A host
   that never reported is not silent: it has not started. Runs at each poll
   (`SymphonyElixir.RemoteRuns.RunnerLoss.start_poll_check/0`).
@@ -728,8 +735,7 @@ defmodule SymphonyElixir.Infrastructure do
             Map.get(host, :silent_at) == nil,
             silent_past_window?(reported_at, now) do
           {:ok, _host} = Store.update(Host, host.id, %{silent_at: DateTime.to_iso8601(now)}, now)
-          silent = event("infrastructure.host_silent", %{host_id: host.id, last_reported_at: reported_at}, now)
-          [silent | VmUsage.host_silent(host.id, now)]
+          [silent_event(host, now) | VmUsage.host_silent(host.id, now)]
         end
 
       {:ok, :ok, List.flatten(events)}
@@ -737,6 +743,16 @@ defmodule SymphonyElixir.Infrastructure do
 
     with {:ok, :ok} <- write_silences |> Store.write() |> drop_events(), do: :ok
   end
+
+  defp silent_event(%{id: host_id, last_reported_at: reported_at} = host, now) do
+    reporting_vms = reporting_vms(host, now)
+    Logger.warning("host_silent host_id=#{host_id} last_reported_at=#{reported_at} reporting_vms=#{inspect(reporting_vms)}")
+    payload = %{host_id: host_id, last_reported_at: reported_at}
+    event("infrastructure.host_silent", if(reporting_vms == [], do: payload, else: Map.put(payload, :reporting_vms, reporting_vms)), now)
+  end
+
+  defp reporting_vms(%{kind: "machine", id: machine_id}, now), do: HostVm.reporting_vms(machine_id, now)
+  defp reporting_vms(_host, _now), do: []
 
   # A host's last_reported_at is the time Symphony itself wrote, as Placement reads it.
   defp silent_past_window?(reported_at, now) do
@@ -2279,12 +2295,19 @@ defmodule SymphonyElixir.Infrastructure do
          stopping: texts_or_nil(attr(report, :stopping)),
          usage: ServiceUsage.read_report(attr(report, :usage)),
          usage_minutes: UsageMinute.read_report(attr(report, :usage_minutes)),
-         vm_diagnostics: UsageFiles.read_diagnostics(attr(report, :vm_diagnostics))
+         vm_diagnostics: UsageFiles.read_diagnostics(attr(report, :vm_diagnostics)),
+         missed_reports: missed_reports(attr(report, :missed_reports))
        }}
     else
       {:error, :invalid_report}
     end
   end
+
+  # The reports the agent sent before this one and got no answer to, in one sentence; nil for none.
+  defp missed_reports(%{"count" => count, "since" => since, "error" => error}) when is_integer(count) and count > 0 and is_binary(since) and is_binary(error),
+    do: "Its last #{count} reports since #{since} got no answer: #{String.slice(error, 0, 1000)}"
+
+  defp missed_reports(_none), do: nil
 
   # Where a Mac's network fence for its job VMs stands, as its agent says: a state the app knows, and its texts.
   defp job_vm_fence(%{"state" => state} = fence) when state in ~w(installed ready_to_install fetching failed) do
@@ -2369,16 +2392,21 @@ defmodule SymphonyElixir.Infrastructure do
         host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
         :ok = ServiceUsage.record(host_id, report.usage, now)
-        heard_again = heard_again_events(host_id, host_silent_at, now)
+        :ok = log_missed_reports(host_id, report.missed_reports)
+        heard_again = heard_again_events(host_id, host_silent_at, report.missed_reports, now)
         {:ok, host, report_events(host_id, report, now) ++ vm_events ++ recovery_events ++ heard_again}
     end
   end
 
-  # A host recorded silent that reports again: an event, so a client showing it offline reads it again.
-  defp heard_again_events(host_id, silent_at, now) when is_binary(silent_at),
-    do: [event("infrastructure.host_heard_again", %{host_id: host_id, silent_at: silent_at}, now)]
+  defp log_missed_reports(_host_id, nil), do: :ok
+  defp log_missed_reports(host_id, why), do: Logger.warning("host_reports_missed host_id=#{host_id} reason=#{inspect(why)}")
 
-  defp heard_again_events(_host_id, nil, _now), do: []
+  # A host recorded silent that reports again: an event, so a client showing it offline reads it again, with why its
+  # reports did not come when its agent knows.
+  defp heard_again_events(host_id, silent_at, cause, now) when is_binary(silent_at),
+    do: [event("infrastructure.host_heard_again", put_present(%{host_id: host_id, silent_at: silent_at}, :cause, cause), now)]
+
+  defp heard_again_events(_host_id, nil, _cause, _now), do: []
 
   # Each host VM of a machine that changed state (off, running…) since its last report: an event, so a client
   # showing it reads it again.

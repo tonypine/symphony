@@ -346,9 +346,11 @@ func TestTheAgentTrustsSymphonysOwnCAFromItsConfigFolder(t *testing.T) {
 	if fake.enrolled != 1 || len(fake.reports) == 0 || !strings.Contains(logs.String(), "trusting Symphony's CA") {
 		t.Fatalf("enrolled %d, reports %d, log %s", fake.enrolled, len(fake.reports), logs)
 	}
-	if transport, ok := a.commandStream.HTTP.Transport.(*http.Transport); !ok || transport.TLSClientConfig.RootCAs == nil {
-		t.Fatal("the command stream does not trust the CA")
+	response, err := a.commandStream.HTTP.Get(server.URL + "/agent/manifest")
+	if err != nil {
+		t.Fatalf("the command stream does not trust the CA: %v", err)
 	}
+	response.Body.Close()
 }
 
 // ctxWithTimeout ends an enrolment that retries a refused handshake.

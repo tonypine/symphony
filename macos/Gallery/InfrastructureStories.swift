@@ -134,6 +134,24 @@ func infrastructureDesktopPage() -> InfrastructurePage {
     return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
 }
 
+/// The page with a machine whose agent is not heard while two of its VMs report, or with nothing on it heard.
+@MainActor
+func infrastructureSilentMachinePage(reportingVMs: [String]) -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts
+    let machine = hosts.hosts.firstIndex { $0.isMachine }!
+    hosts.hosts[machine].status = reportingVMs.isEmpty ? "Machine offline" : "Agent not reporting"
+    hosts.hosts[machine].silence = InfrastructureHost.Silence(reportingVMs: reportingVMs)
+    let machineID = hosts.hosts[machine].id
+    let silentVMs = hosts.hosts.indices.filter { hosts.hosts[$0].machineID == machineID && !hosts.hosts[$0].isStopped && reportingVMs.isEmpty }
+    for index in silentVMs {
+        hosts.hosts[index].status = "Machine offline"
+        hosts.hosts[index].silence = InfrastructureHost.Silence()
+    }
+    for index in silentVMs + [machine] { hosts.hosts[index].lastReportedAt = infrastructureNow.addingTimeInterval(-7_380) }
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: page.now, runs: page.runs)
+}
+
 /// The hosts with names as long as one may be, one of them of a system not known yet.
 @MainActor
 func infrastructureLongNamesPage() -> InfrastructurePage {
@@ -469,6 +487,8 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     (infrastructureMacVMsChanging, infrastructureMacVMsChangingPage(), "pac_owned", nil),
     ("infrastructure-page-mac-first-vm-deleted", infrastructureFirstVMDeletedPage(), "pac_owned", nil),
     ("infrastructure-page-mac-older-agent", infrastructureOlderAgentPage(), "pac_owned", nil),
+    ("infrastructure-page-agent-not-reporting", infrastructureSilentMachinePage(reportingVMs: ["android", "symphony-host"]), "pac_owned", nil),
+    ("infrastructure-page-machine-offline", infrastructureSilentMachinePage(reportingVMs: []), "pac_owned", nil),
     ("infrastructure-page-long-names", infrastructureLongNamesPage(), "pac_owned", nil),
     ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
     ("infrastructure-page-desktop", infrastructureDesktopPage(), "pac_owned", nil),

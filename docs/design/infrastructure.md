@@ -264,7 +264,7 @@ and `answer`, a machine's `vm.restart`, `vm.recreate`, `vm.reconfigure`, `vm.sto
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
 `capacity` (`slots_total`: the places tickets may take by the limits a person set on the host, else the configured maximum, no more than one per 2 CPUs and per 4 GB;
 `slots_used`: tickets with a run going on the host, one its agent is starting or whose runner is not gone; `places_by_runs`: true from an agent that counts them so, and never a sandbox folder as a place held; `sandboxes`: every sandbox folder on the host, by name, which Symphony reads to remove the ones of tickets that ended (`RemoteRuns.SandboxRemoval`); `memory_available_mb`), and the agent's build (`agent_digest`, `agent_arch`): a
-build that is not the one Symphony serves gets `agent.update` once the host holds no run going (a run waiting on a person's answer keeps its place, and does not hold an update back), and the agent
+build that is not the one Symphony serves gets `agent.update` once the host holds no run going (a run waiting on a person's answer keeps its place, and does not hold an update back; nor do the runs of a machine's host VMs hold the machine's), and the agent
 swaps its own program and exits for its service manager to start the new one
 (`lib/symphony_elixir/infrastructure/README.md`, The agent's own build).
 
@@ -292,7 +292,7 @@ Symphony's yes right before it removes a VM, whoever asked for the recreate, and
 disk it noted it was making. Each step is on the
 host's ledger, a step the machine could not carry out comes back with its next report and is recorded there
 too, and the host reads `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed` or
-`Machine offline`. The Director's Restart and Recreate are Director moves (audit record and `person.action`).
+`Machine offline` (`Agent not reporting` while a VM of the machine reports). The Director's Restart and Recreate are Director moves (audit record and `person.action`).
 The VM's folder is locked down to SYSTEM and administrators, and its cloud-init seed (enrolment token,
 tailnet key) is deleted once the host has reported. A tray icon and a
 read-only status page on 127.0.0.1 show the machine's own view, Symphony unreachable included.

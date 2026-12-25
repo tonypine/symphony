@@ -17,8 +17,10 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   `SymphonyElixir.Infrastructure.macos_enrolment_script/2`). Any other macOS host is never sent one:
   its agent is not kept running by a supervisor Symphony installs.
 
-  "No run going": no run spec Symphony keeps is placed on the host (a machine: on its host VM
-  either), and its last report lists no run whose runner is alive or starting. A run whose runner
+  "No run going": no run spec Symphony keeps is placed on the host, and its last report lists no run whose runner is
+  alive or starting. A machine's host VMs do not count: each has an agent of its own, and goes on running while the
+  machine's agent is swapped. Nothing keeps work off them for the machine's update, so one that waited for them all to
+  be idle at once could wait for ever. A run whose runner
   waits on a person's answer (an open question it asked, `SymphonyElixir.RemoteRuns.HostRun.waiting_step/3`)
   is paused, not going: it keeps its slot, holds no update, and the command names it
   (`waiting_runs`), so the agent lets its sandbox be too. The check runs in
@@ -285,21 +287,18 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     end
   end
 
-  # A run going on the host: a run spec placed on it (a machine: on its host VM), a run its last
-  # report lists whose runner is alive or starting, never one that waits on a person's answer, or a
-  # GitHub runner on it. Runners that can't be read may be on it: it waits (the log has why).
-  defp busy?(host) do
-    hosts = [host | host_vms(host)]
-    host_ids = MapSet.new(hosts, & &1.id)
+  # A run going on the host: a run spec placed on it, a run its last report lists whose runner is alive
+  # or starting, never one that waits on a person's answer, or a GitHub runner on it. Runners that can't
+  # be read may be on it: it waits (the log has why).
+  defp busy?(%{id: host_id} = host) do
     waiting = MapSet.new(waiting_runs())
     specs = for spec <- List.wrap(RunStore.list_run_specs()), is_map(spec), not MapSet.member?(waiting, Map.get(spec, :run_id)), do: spec
-    placed = Enum.any?(specs, &MapSet.member?(host_ids, Map.get(&1, :host_id)))
-    placed or Enum.any?(hosts, &running_reported?(&1, waiting)) or runner_on?(host_ids)
+    Enum.any?(specs, &(Map.get(&1, :host_id) == host_id)) or running_reported?(host, waiting) or runner_on?(host_id)
   end
 
-  defp runner_on?(host_ids) do
+  defp runner_on?(host_id) do
     case Runners.fetch_unended() do
-      {:ok, runners} -> Enum.any?(runners, &MapSet.member?(host_ids, &1.host_id))
+      {:ok, runners} -> Enum.any?(runners, &(&1.host_id == host_id))
       {:error, _reason} -> true
     end
   end
@@ -310,9 +309,6 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
         HostRun.waiting_step(repo_key, issue_id, run_id) != nil,
         do: run_id
   end
-
-  defp host_vms(%{kind: "machine", id: machine_id}), do: Enum.filter(Store.all(Host), &(Map.get(&1, :machine_id) == machine_id))
-  defp host_vms(_host), do: []
 
   defp running_reported?(host, waiting) do
     case get_in(host, [:last_report, "runs"]) do

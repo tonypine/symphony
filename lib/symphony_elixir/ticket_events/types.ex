@@ -1958,7 +1958,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, last_reported_at: :string],
-      optional: @signal,
+      optional: [reporting_vms: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
     # A warning of what a VM uses began, or ended (`until`): `SymphonyElixir.Infrastructure.UsageWarning`.
@@ -1980,7 +1980,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, silent_at: :string],
-      optional: @signal,
+      optional: [cause: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_state_changed" => %{

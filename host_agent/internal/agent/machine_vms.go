@@ -228,7 +228,10 @@ func (a *Agent) learnHosts(ctx context.Context, vms []*machineVM) {
 		if owned {
 			continue
 		}
-		if state, err := vm.driver.Inspect(ctx); err == nil && state.Exists {
+		asked, cancel := context.WithTimeout(ctx, a.answerWithin())
+		state, err := vm.driver.Inspect(asked)
+		cancel()
+		if err == nil && state.Exists {
 			vm.sawOwner(state)
 		}
 	}

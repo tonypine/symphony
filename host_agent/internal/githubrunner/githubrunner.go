@@ -348,6 +348,16 @@ func (r *Runners) Readiness(ctx context.Context) *manifest.GitHubRunnerReadiness
 // Reported is what a report says of the host's runners; nil when they can't be read, as Symphony takes a runner that a list
 // leaves out for gone.
 func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
+	reported, err := r.ReportedWithin(ctx, ctx)
+	if err != nil {
+		r.Log.Printf("%v", err)
+	}
+	return reported
+}
+
+// ReportedWithin is Reported with the list asked for within asking, while the end of each runner that is found is waited
+// for with ctx, past the list. The error is why they can't be read.
+func (r *Runners) ReportedWithin(ctx, asking context.Context) ([]manifest.GitHubRunner, error) {
 	// Read after the starts: one that ends meanwhile is then found.
 	r.mu.Lock()
 	reported := []manifest.GitHubRunner{}
@@ -359,10 +369,9 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 	}
 	said, ran := maps.Clone(r.ended), maps.Clone(r.running)
 	r.mu.Unlock()
-	found, err := r.Machine.List(ctx)
+	found, err := r.Machine.List(asking)
 	if err != nil {
-		r.Log.Printf("the GitHub runners could not be read: %v", err)
-		return nil
+		return nil, fmt.Errorf("the GitHub runners could not be read: %w", err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -384,7 +393,7 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output, Disks: runner.Disks})
 		}
 	}
-	return reported
+	return reported, nil
 }
 
 // AtWork are the runners that start or run, as the last report found them, with those that started and ended since.
