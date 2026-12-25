@@ -528,6 +528,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
       assert {%{"from" => "drawn", "not_kept" => "this pass has no store of them", "seconds" => 0}, changes} = Map.pop(changes, "base_pictures")
       assert {0, changes} = Map.pop(changes, "change_seconds")
+      assert {"this pass has no store of them", changes} = Map.pop(changes, "change_not_kept")
 
       assert changes == %{
                "base" => "base1234567890abc",
@@ -686,7 +687,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       fn
         "git", ["merge-base" | _], _dir -> {base <> "\n", 0}
         "git", ["worktree" | _], _dir -> {"", 0}
-        "git", ["ls-tree", "--name-only", ref, "--", path], _dir when ref in [base, "origin/main"] -> {if(manifest, do: path <> "\n", else: ""), 0}
+        "git", ["ls-tree", "--name-only", ref, "--", path], _dir when ref in [base, "origin/main", "HEAD"] -> {if(manifest, do: path <> "\n", else: ""), 0}
         "git", ["show", "--no-ext-diff", "--no-textconv", _object], _dir -> {manifest, 0}
       end
     end
@@ -728,19 +729,22 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       with_tree = fn
         "git", ["rev-parse", "--verify", "abc^{tree}"], _dir -> {"tree-1\n", 0}
+        "git", ["rev-parse", "--verify", "HEAD^{tree}"], _dir -> {"tree-2\n", 0}
+        "git", ["status", "--porcelain"], _dir -> {"", 0}
         program, arguments, directory -> git.(program, arguments, directory)
       end
 
       no_tree = fn
         "git", ["rev-parse" | _], _dir -> {"fatal: bad object\n", 128}
+        "git", ["status", "--porcelain"], _dir -> {"", 0}
         program, arguments, directory -> git.(program, arguments, directory)
       end
 
-      # Keys in turn: the last one again once they run out.
+      # The base's keys in turn: the last one again once they run out.
       store = fn keys, kept ->
         {:ok, left} = Agent.start_link(fn -> keys end)
         take = fn [next | rest] -> {next, if(rest == [], do: [next], else: rest)} end
-        key = fn _drawing, _manifest -> Agent.get_and_update(left, take) end
+        key = fn drawing, _manifest -> if drawing.tree == "tree-1", do: Agent.get_and_update(left, take), else: {:error, "not the change's"} end
         keep = fn "one", %{"button-default-1.png" => ^red} -> kept end
         %{key: key, fetch: fn "one" -> {:error, "none are kept"} end, keep: keep}
       end
@@ -762,6 +766,51 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert told.("mac-app", with_tree, store.([{:ok, "one"}], :ok)) == drawn
       assert told.("mac-app", with_tree, store.([{:ok, "one"}], {:error, "too large"})) == Map.put(drawn, "not_kept", "too large")
       assert told.("mac-app", with_tree, store.([{:ok, "one"}, {:ok, "two"}], :ok)) == Map.put(drawn, "not_kept", "what they are drawn from changed meanwhile")
+    end
+
+    test "the change's pictures are kept by its commit's tree before the base is looked for, or the answer says why they are not", ctx do
+      base_dir = Path.join(ctx.root, "base-evidence")
+      red = png(<<255, 0, 0, 255>>)
+      yaml = manifest_drawn_with(@list)
+      {:ok, %{raw: raw}} = RepoManifest.parse(yaml)
+      git = git_with_base(yaml)
+      test = self()
+
+      told = fn options, answered ->
+        command = fn
+          "git", ["rev-parse", "--verify", "HEAD^{tree}"], _dir -> {"change-tree\n", 0}
+          "git", ["rev-parse", "--verify", "abc^{tree}"], _dir -> {"base-tree\n", 0}
+          "git", ["status", "--porcelain"] = arguments, _dir -> Map.get(answered, arguments, {"", 0})
+          "git", ["ls-tree", _names, "HEAD" | _] = listed, directory -> answered["HEAD"] || git.("git", listed, directory)
+          program, arguments, directory -> git.(program, arguments, directory)
+        end
+
+        {:ok, asked} = Agent.start_link(fn -> 0 end)
+        turn = fn -> Agent.get_and_update(asked, &{&1, &1 + 1}) end
+        key = fn %{tree: tree}, _manifest -> {:ok, if(tree == "change-tree" and answered[:other_day], do: "#{tree}-#{turn.()}", else: tree)} end
+        keep = fn key, pictures -> send(test, {:kept, key, pictures}) && Map.get(answered, key, :ok) end
+        fetch = fn key -> send(test, {:fetched, key}) && {:error, "none are kept"} end
+
+        open_base = fn _checkout, _manifest -> FakeSessions.start(:base, one_button(base_dir, red), base_dir, by_program: true) end
+        defaults = [product: "mac-app", catalog_draw_args: @list, catalog_needs_no_app?: true]
+        defaults = defaults ++ [command: command, open_base: open_base, run_manifest: raw]
+        driver = driver(ctx, one_button(Path.join(ctx.root, "head-evidence"), red), Keyword.merge(defaults ++ [base_store: %{key: key, fetch: fetch, keep: keep}], options))
+        assert {:ok, %{"same" => ["button-default-1.png"]} = changes} = QaStepDriver.gallery_changes(driver)
+        changes["change_not_kept"]
+      end
+
+      assert told.([], %{}) == nil
+      {:messages, messages} = Process.info(self(), :messages)
+      pictures = %{"button-default-1.png" => red}
+      assert [{:kept, "change-tree", ^pictures}, {:fetched, "base-tree"}, {:kept, "base-tree", ^pictures}] = Enum.filter(messages, &(elem(&1, 0) in [:kept, :fetched]))
+
+      assert told.([], %{"change-tree" => {:error, "too large"}}) == "too large"
+      assert told.([], %{other_day: true}) == "what they are drawn from changed meanwhile"
+      assert told.([run_manifest: Map.delete(raw, "status")], %{}) == "this branch's .symphony/manifest.yml is not in every part the one this pass goes by"
+      assert told.([], %{["status", "--porcelain"] => {" M macos/Home.swift\n", 0}}) == "the workspace holds changes that are not in the commit"
+      assert told.([], %{["status", "--porcelain"] => {"fatal: no index\n", 128}}) == "whether the workspace is the commit's could not be read: fatal: no index"
+      assert told.([], %{"HEAD" => {"", 0}}) == "it has no .symphony/manifest.yml"
+      assert told.([base_store: nil], %{}) == "this pass has no store of them"
     end
 
     test "a base whose gallery takes no list is never started: every picture of the change is new, and the answer says why", ctx do
