@@ -606,30 +606,33 @@ test("find is Playwright's own query, from the page or from the element it is fo
 });
 
 // A Playwright stand-in whose pages are a Storybook's: each story drawn, but for the one that fails.
-function storybookPlaywright(calls) {
-  const page = {
+function storybookPlaywright(calls, onGoto) {
+  const newPage = () => ({
     on: () => {},
     mainFrame: () => ({}),
     evaluate: async () => null,
     viewportSize: () => ({ width: 1440, height: 900 }),
     setViewportSize: async (size) => calls.push(["size", size]),
     screenshot: async (options) => {
-      calls.push(["screenshot", options.fullPage ?? false]);
+      calls.push(["screenshot", options.fullPage ?? false, options.animations]);
       return PNG;
     },
-    goto: async (location) => {
+    goto: async function (location) {
       calls.push(["goto", location]);
-      page.shows = location;
+      this.shows = location;
+      await onGoto();
       return { status: () => 200 };
     },
     emulateMedia: async (media) => calls.push(["appearance", media.colorScheme]),
-    waitForFunction: async () => ({ jsonValue: async () => (page.shows.includes("broken") ? { error: "it threw" } : { drawn: true }) }),
-  };
-  const context = { setDefaultTimeout: () => {}, on: () => {}, newPage: async () => page, close: async () => calls.push(["closed"]) };
+    waitForFunction: async function () {
+      return { jsonValue: async () => (this.shows.includes("broken") ? { error: "it threw" } : { drawn: true }) };
+    },
+  });
+  const context = { setDefaultTimeout: () => {}, on: () => {}, newPage: async () => newPage(), close: async () => calls.push(["closed"]) };
   const browser = {
     newContext: async (options) => {
       if (options.viewport === null) return unsized;
-      calls.push(["newContext", options.viewport, options.deviceScaleFactor]);
+      calls.push(["newContext", options.viewport, options.deviceScaleFactor, options.colorScheme]);
       return context;
     },
     close: async () => {},
@@ -638,14 +641,17 @@ function storybookPlaywright(calls) {
   return { selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
-async function storybookDriver(calls) {
+async function storybookDriver(calls, { onGoto = async () => {}, ...options } = {}) {
   const index = { "button--default": { id: "button--default", type: "story" }, "button--broken": { id: "button--broken", type: "story" } };
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "web-playwright-"));
   const fetchPage = async () => ({ ok: true, json: async () => ({ entries: index }) });
-  const driver = createDriver({ playwright: storybookPlaywright(calls), evidenceDirectory, fetchPage });
+  let started = false;
+  const playwright = storybookPlaywright(calls, async () => started && (await onGoto()));
+  const driver = createDriver({ playwright, evidenceDirectory, fetchPage, ...options });
   const catalog = { kind: "storybook", launch_arguments: [], url_template: "http://site.test/iframe.html?id={component}--{state}" };
   await driver.start({ target: { base_url: "http://site.test", catalog } });
   calls.length = 0;
+  started = true;
   return { driver, evidenceDirectory };
 }
 
@@ -659,7 +665,7 @@ test("a catalog entry opens at the size and in the appearance its call names, on
   await assert.rejects(driver.open({ component: "button", state: "broken", appearance: "light" }), { code: "adapter_fault" });
 });
 
-test("a list of entries is drawn in one browser window of the width asked, each answered with its picture or why it has none", async () => {
+test("each entry of a list is drawn in a browser window of its own of the width asked, and answered with its picture or why it has none", async () => {
   const calls = [];
   const { driver, evidenceDirectory } = await storybookDriver(calls);
   const entry = (state, appearance) => ({ component: "button", state, appearance });
@@ -668,16 +674,45 @@ test("a list of entries is drawn in one browser window of the width asked, each 
   assert.deepEqual(drawn.map(({ pictures, error }) => pictures?.length ?? error.code), [1, "not_found", "adapter_fault", 1]);
   assert.match(drawn[2].error.detail, /it threw/);
   assert.equal((await readFile(join(evidenceDirectory, drawn[0].pictures[0]))).toString("latin1", 37, 41), "pHYs");
-  // Its own window at twice the pixels, with none of the app's tabs touched, closed at the end.
-  assert.deepEqual(calls.filter(([name]) => name === "newContext"), [["newContext", { width: 600, height: 900 }, 2]]);
-  assert.deepEqual(calls.at(-1), ["closed"]);
-  assert.equal(calls.some(([name]) => name === "size"), false);
+  // At twice the pixels, with none of the app's tabs touched; an entry the catalog does not have opens none.
+  const window = (appearance) => ["newContext", { width: 600, height: 900 }, 2, appearance];
+  assert.deepEqual(calls.filter(([name]) => name === "newContext"), [window("light"), window("light"), window("dark")]);
+  assert.equal(calls.filter(([name]) => name === "closed").length, 3);
+  assert.deepEqual(calls.filter(([name]) => name === "screenshot"), [["screenshot", true, "disabled"], ["screenshot", true, "disabled"]]);
+  assert.equal(calls.some(([name]) => name === "size" || name === "appearance"), false);
 });
 
-test("a drawing Symphony gave up on stops, and its window is closed", async () => {
+test("as many entries are drawn at once as the run has cores, and answered in the order asked", async () => {
+  let [open, most] = [0, 0];
+  const waiting = [];
+  // Each page loads once two are loading, the later one first.
+  const onGoto = async () => {
+    most = Math.max(most, (open += 1));
+    await new Promise((loaded) => (waiting.push(loaded), waiting.length === 2 && waiting.splice(0).reverse().forEach((load) => load())));
+    open -= 1;
+  };
+  const { driver } = await storybookDriver([], { drawnAtOnce: 2, onGoto });
+  const entries = ["default", "broken", "default", "broken"].map((state) => ({ component: "button", state, appearance: "light" }));
+  const { drawn } = await driver.catalog_draw({ width: 600, entries });
+  assert.deepEqual(drawn.map((entry) => Object.keys(entry)[0]), ["pictures", "error", "pictures", "error"]);
+  assert.equal(most, 2);
+});
+
+test("a drawing Symphony gave up on starts no other entry, and its windows are closed", async () => {
   const calls = [];
-  const { driver } = await storybookDriver(calls);
-  const entries = [{ component: "button", state: "default", appearance: "light" }];
-  await assert.rejects(driver.catalog_draw({ width: 600, entries }, { signal: { aborted: true } }), { code: "timeout" });
+  const signal = { aborted: false };
+  const { driver } = await storybookDriver(calls, { drawnAtOnce: 1, onGoto: async () => (signal.aborted = true) });
+  const entries = ["default", "broken"].map((state) => ({ component: "button", state, appearance: "light" }));
+  await assert.rejects(driver.catalog_draw({ width: 600, entries }, { signal }), (error) => error.code === "timeout" && /after 1 of 2 entries/.test(error.detail));
+  assert.equal(calls.filter(([name]) => name === "goto").length, 1);
   assert.deepEqual(calls.at(-1), ["closed"]);
+});
+
+test("an entry whose page does not load is answered with why", async () => {
+  const onGoto = async () => {
+    throw new Error("net::ERR_CONNECTION_REFUSED");
+  };
+  const { driver } = await storybookDriver([], { onGoto });
+  const { drawn } = await driver.catalog_draw({ width: 600, entries: [{ component: "button", state: "default", appearance: "light" }] });
+  assert.equal(drawn[0].error.detail, "http://site.test/iframe.html?id=button--default did not open: net::ERR_CONNECTION_REFUSED");
 });
