@@ -1880,6 +1880,16 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
+  @doc """
+  Stores an application secret as `put_secret/3` does, if `check` still answers `:ok` in the transaction that writes it;
+  its error is the answer when it does not, and the secret keeps the value it had.
+  """
+  @spec put_application_secret(String.t(), String.t(), (-> :ok | {:error, term()})) ::
+          {:ok, String.t()} | {:error, term()}
+  def put_application_secret(name, value, check) when is_binary(name) and is_function(check, 0) do
+    with :ok <- putable("application_secret", name), do: store_secret("application_secret", {:name, name}, value, now(), %{}, check)
+  end
+
   @doc "The names of the application secrets of the repositories with an environment on `host_id`, sorted."
   @spec secret_names_for_host(String.t()) :: [String.t()] | error()
   def secret_names_for_host(host_id) when is_binary(host_id) do
@@ -2634,13 +2644,22 @@ defmodule SymphonyElixir.Infrastructure do
   defp putable(_kind, owner_id), do: if(filled?(owner_id), do: :ok, else: {:error, :missing_owner})
 
   # `fields` are the index row's own (the Claude token's `expires_at`), set again at each put.
-  defp store_secret(kind, {field, value_of_key} = key, value, now, fields \\ %{}) do
+  # One at a time for each secret, so that two first puts make one row.
+  defp store_secret(kind, key, value, now, fields \\ %{}, check \\ fn -> :ok end) do
+    :global.trans({{__MODULE__, :store_secret, kind, key}, self()}, fn -> write_secret(kind, key, value, now, fields, check) end, [node()])
+  end
+
+  defp write_secret(kind, {field, value_of_key} = key, value, now, fields, check) do
     existing = Store.read(fn -> Enum.find(Store.where(Secret, :kind, kind), &(Map.get(&1, field) == value_of_key)) end)
     secret_id = (existing && existing.id) || Entity.new_id("sec", now)
     secret = Entity.new(Secret, Map.merge(fields, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}), now)
     payload = %{secret_id: secret_id, kind: kind, owner_id: secret.owner_id, name: secret.name}
 
-    with_value(secret_id, value, fn -> index_secret(existing, secret, fields, event("infrastructure.secret_put", payload, now), now) end)
+    event = event("infrastructure.secret_put", payload, now)
+
+    with_value(secret_id, value, fn ->
+      with :ok <- check.(), do: index_secret(existing, secret, fields, event, now)
+    end)
   end
 
   defp index_secret(nil, secret, _fields, event, _now) do

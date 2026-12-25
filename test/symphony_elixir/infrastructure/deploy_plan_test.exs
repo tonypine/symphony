@@ -228,7 +228,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.commit!(world.upstream, two, "With an admin")
 
     assert problems(world) == [
-             %{message: "api's ADMIN_HOST is the address of admin, which has none: set one.", fix: "environment"},
+             %{message: "api's ADMIN_HOST is the address of admin, which is off: turn it on.", fix: "environment"},
              %{message: "MAIL_KEY is not set.", fix: "variables", variable: "MAIL_KEY"},
              %{message: "SETUP_SECRET is not set.", fix: "variables", variable: "SETUP_SECRET"}
            ]

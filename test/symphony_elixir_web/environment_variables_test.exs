@@ -1,13 +1,16 @@
 defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
   # The variables an environment's services are given, through the API: listed, set before the first deploy, handed to
-  # the host's agent as files, and set again while a version is live, which starts again only the services that read them.
+  # the host's agent as files, and set again while a version is live, which starts again only the services
+  # that read them.
   use SymphonyElixir.TestSupport
 
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Environment, EnvironmentVariables, Host, HostManifest, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Environment}
+  alias SymphonyElixir.Infrastructure.{EnvironmentVariables, Host, HostManifest, Secret, Store}
+  alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -66,6 +69,19 @@ defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
     for service <- ~w(api site), into: %{}, do: {service, services[Compose.app_service(service, deploy.id)]["labels"]}
   end
 
+  defp newest(clone), do: "git" |> System.cmd(["-C", clone, "rev-parse", "origin/main"]) |> elem(0) |> String.trim()
+  defp secret_rows, do: Store.read(fn -> Enum.filter(Store.all(Secret), &(&1.name == "shop/production/variables/SETUP_SECRET")) end)
+
+  defp problems(world, commit) do
+    {:error, {:cannot_deploy, problems}} = Infrastructure.start_deploy(world.environment_id, %{commit: commit, by: "tony"})
+    problems
+  end
+
+  defp start!(world, commit) do
+    {:ok, deploy} = Infrastructure.start_deploy(world.environment_id, %{commit: commit, by: "tony"})
+    deploy
+  end
+
   defp change!(entity, id, changes) do
     {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(entity, id, changes, DateTime.utc_now()), do: {:ok, row, []}) end)
   end
@@ -83,7 +99,8 @@ defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
              ]
            }
 
-    assert {:error, {:cannot_deploy, [%{variable: "SETUP_SECRET"}]}} = Infrastructure.start_deploy(world.environment_id, %{commit: nil, by: "tony"})
+    refused = Infrastructure.start_deploy(world.environment_id, %{commit: nil, by: "tony"})
+    assert {:error, {:cannot_deploy, [%{variable: "SETUP_SECRET"}]}} = refused
 
     assert set(world, "SETUP_SECRET", @value) == %{"set" => "SETUP_SECRET"}
     assert missing() == []
@@ -123,6 +140,13 @@ defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
     DeployWorld.report!(world.host, %{applied | "host_manifest_id" => changed["id"]} |> Map.put("services", %{api => "healthy"}))
     assert [%{"restarting" => false}] = set_by_person(world)
 
+    # Another's service that is starting, or an agent that just started, is no restart of the api.
+    healthy = Map.put(applied, "host_manifest_id", changed["id"])
+    DeployWorld.report!(world.host, Map.merge(healthy, %{"status" => "applying", "services" => %{api => "healthy", "other/web" => "starting"}}))
+    assert [%{"restarting" => false}] = set_by_person(world)
+    DeployWorld.report!(world.host, Map.merge(healthy, %{"host_manifest_id" => nil, "status" => "applying", "services" => %{}}))
+    assert [%{"restarting" => false}] = set_by_person(world)
+
     # Nor is it changed while the live version's host undoes migrations.
     change!(Deploy, live.id, %{stage: "undo_migrations", plan: Map.put(live.plan, "undo", %{"files" => []})})
     assert refused(world, "SETUP_SECRET", @value, 409) == "The migrations of production are being undone."
@@ -145,6 +169,42 @@ defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
     assert agent_reads(world, "/agent/manifest") == before
     assert [%{"restarts" => [], "restarting" => false, "min_length" => 1}] = set_by_person(world)
     assert Store.read(fn -> length(Store.where(HostManifest, :host_id, world.host.id)) end) > 0
+  end
+
+  test "a secret only the live version reads is still set, and one only an older version reads is not", world do
+    with_secret = world.root |> Path.join("clone") |> newest()
+    push!(world, DeployWorld.manifest(), "No secret any more")
+    assert set_by_person(world) == []
+
+    # Nobody set it, and nobody can: the version that needs it is behind.
+    assert [%{message: "SETUP_SECRET is not set. The newest version no longer reads it: deploy that one.", fix: nil}] = problems(world, with_secret)
+    {:ok, _secret} = Infrastructure.put_secret("application_secret", "shop/production/variables/SETUP_SECRET", @value)
+    live = DeployWorld.finish!(world, start!(world, with_secret))
+
+    assert [%{"name" => "SETUP_SECRET", "services" => ["api"], "min_length" => 1, "restarts" => ["api"]}] = set_by_person(world)
+    before = labels(agent_reads(world, "/agent/manifest"), live)
+    assert set(world, "SETUP_SECRET", "another")
+    assert labels(agent_reads(world, "/agent/manifest"), live) != before
+  end
+
+  test "a value shorter than a version asks for, or that can't be read, keeps it from being deployed", world do
+    assert set(world, "SETUP_SECRET", @value)
+    longer = String.replace(DeployWorld.manifest(), "needs: [postgres, redis]}", "needs: [postgres, redis], secrets: {SETUP_SECRET: {min_length: 64}}}")
+    newest = push!(world, longer, "A longer secret")
+    assert [%{message: "SETUP_SECRET needs 64 characters or more.", fix: "variables", variable: "SETUP_SECRET"}] = problems(world, newest)
+
+    [%{id: secret_id}] = secret_rows()
+    :ok = Vault.delete(secret_id)
+    assert [%{message: "The value of SETUP_SECRET can't be read: set it again.", fix: "variables"}] = problems(world, newest)
+  end
+
+  test "values set at once make one secret, and one refused as it is written changes nothing", world do
+    1..4 |> Enum.map(fn _n -> Task.async(fn -> Infrastructure.set_environment_variable(world.environment_id, "SETUP_SECRET", @value) end) end) |> Enum.each(&assert(Task.await(&1) == :ok))
+    assert [%{id: secret_id, name: name}] = secret_rows()
+
+    assert Infrastructure.put_application_secret(name, "too late", fn -> {:error, :going} end) == {:error, :going}
+    assert Vault.fetch(secret_id) == {:ok, @value}
+    assert {:error, {:invalid_secret_name, "none"}} = Infrastructure.put_application_secret("none", "x", fn -> :ok end)
   end
 
   test "a value that does not fit, a name the manifest has not, and an environment that is not there or is going are refused", world do

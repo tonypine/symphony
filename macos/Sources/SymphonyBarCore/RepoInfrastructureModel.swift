@@ -101,6 +101,11 @@ public final class RepoInfrastructureModel: ObservableObject {
         openedID = nil
         detail = nil
         detailError = nil
+        forgetVariableValues()
+    }
+
+    /// What was typed or generated and not saved is held no longer than its page shows.
+    private func forgetVariableValues() {
         variableDrafts = [:]
         variableSheet = nil
     }
@@ -162,7 +167,10 @@ public final class RepoInfrastructureModel: ObservableObject {
     /// The section came on screen: it reads, and Symphony's notices read it again until it leaves.
     public func appeared() async { await liveReads.appeared() }
 
-    public func disappeared() { liveReads.disappeared() }
+    public func disappeared() {
+        liveReads.disappeared()
+        forgetVariableValues()
+    }
 
     public func listen(to stream: EventStream) { liveReads.listen(to: stream) }
 

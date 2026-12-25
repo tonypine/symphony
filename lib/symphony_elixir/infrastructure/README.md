@@ -98,7 +98,7 @@ still uses an account) is the message.
 | `POST …/environments` | the draft, with `by`, and `takes_over` for a site put up by hand, whose address is not free | `EnvironmentDraft.save/2` → `environment`, `revision`: the same check, then a new environment or a new revision. `422` `cannot_save` with a sentence a line |
 | `GET …/environments/:id/plan?commit=&undo_migrations=` | none | `plan_deploy/3` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do: its `kind` (`deploy`, or `rollback` to a version before the live one, which must have run there), `changes` (`what`, `from`, `to`), `live` (the deploy that is live: `id`, `commit`, `title`, `memory_mb`), `commits` (the newest `titles` between the two, neither one's own, and their `count`; null when not known), `migrations` (what the database does not have yet, or for a rollback what came after that version; null when not known), `undo` (whether these can be undone, and why not), `revision_id`, and `unread` when the newest commit could not be read (git's `error`, and `fetched_at`, when the one it is of came); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
 | `POST …/environments/:id/deploy` | `commit`, `by`, `undo_migrations`, and optionally the plan's `revision_id` and `live_id` (its `live`'s `id`, null for none) | `start_deploy/2` → `deploy`: a person's Deploy or Roll Back. `409` `plan_outdated` when one of those that was sent is another by now; a caller that sends only the commit is not asked. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
-| `POST …/environments/:id/variables` | `name`, `value` | `set_environment_variable/3` → `set`: the name. The value of a secret the newest manifest names for a service, kept or replaced, never answered (see An environment, Variables). `422` with why for a name the manifest has not or a value that does not fit, `409` while a deploy, an undo or a removal runs |
+| `POST …/environments/:id/variables` | `name`, `value` | `set_environment_variable/3` → `set`: the name. The value of a secret the newest manifest names for a service, kept or replaced, never answered (see An environment, Variables). `422` with why for a name the manifest has not or a value that does not fit, `409` while a deploy, an undo, a move or a removal runs |
 | `POST …/environments/:id/undo/end` | `by` | `end_undo/2` → `environment`: ends as not undone the undo of migrations its host is late with (`undo_late`, said after 35 minutes as "<host> has not undone the migrations."), so that deploys and a removal go on. `409` `no_undo_to_end` when there is none |
 | `POST …/environments/:id/remove` | `name` (the environment's, as the person typed it), `by` | `EnvironmentRemoval.start/2` → `environment`, whose `removal` has the steps. Asked again after a failure, it goes on from there; `422` `cannot_remove` with why |
 | `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
@@ -260,14 +260,16 @@ no answer, event, log line or plan carries it, and only its name and when it was
 file `<NAME>_FILE` names. A service's containers carry `symphony.variables_set_at`, when the newest of its values was set, so
 one set while a version is live starts again only the services that read it: the host's manifest is another, its agent reads the
 secrets again, and Compose makes anew only the containers whose label changed. The page says a service restarts until its host
-has that manifest and says it is healthy. No value is changed while a deploy, an undo of migrations or a removal runs.
+has that manifest and says it is healthy. No value is changed while a deploy, an undo of migrations, a move
+or a removal of the environment runs. A secret that only the live version still reads can be set until another is live; a deploy
+of an older version that needs one nobody can set any more is refused.
 
 ## A deploy
 
 `Deploys.start/2` deploys one commit of an environment's repository. `DeployPlan.build/2` finds everything first
 and refuses, with sentences and before anything changes, what it can know to fail: no `deploy` block in the
 repository's manifest (`SymphonyElixir.RepoManifest.Deploy`) at that commit, a service that is on and not declared
-or whose need is off, a secret nobody has set, a variable that is the address of a web app with none, an image the registry does not hold for the commit or for the host's platform, a missing or
+or whose need is off, a secret nobody has set or that is shorter than its `min_length`, a variable that is the address of a web app that is off, an image the registry does not hold for the commit or for the host's platform, a missing or
 refused credential, a DNS record someone else made, a host that is silent or whose agent is too old. The plan is
 frozen in the deploy's row. `DeployRunner` then moves it on, a stage at a time, each of which can be done again, so
 a restart of Symphony goes on from the row:

@@ -60,7 +60,11 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   form (`environment`), its variables (`variables`, with the one that is missing), Symphony's infrastructure settings
   (`settings`), or nil for a place that is not Symphony's.
   """
-  @type problem :: %{required(:message) => String.t(), required(:fix) => String.t() | nil, optional(:variable) => String.t()}
+  @type problem :: %{
+          required(:message) => String.t(),
+          required(:fix) => String.t() | nil,
+          optional(:variable) => String.t()
+        }
 
   @doc "The path of a web service that says it is well, unless the environment's `rollout` names another."
   @spec health_path() :: String.t()
@@ -88,7 +92,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
       room_problems = room(subject, services ++ data, asked[:moving?] == true)
 
-      case image_problems ++ address_problems ++ unnamed_addresses(found) ++ missing_variables(subject.environment, found, undo) ++ room_problems ++ undo_problems do
+      variable_problems = addresses_off(found) ++ secret_problems(subject, found, undo)
+
+      case image_problems ++ address_problems ++ variable_problems ++ room_problems ++ undo_problems do
         [] -> {:ok, subject |> plan(Map.put(found, :undo, undo)) |> Map.merge(compared_with_live(clone, subject, found, database)) |> Map.put("unread", unread(newest, commit))}
         problems -> refuse(problems)
       end
@@ -322,12 +328,17 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   # The variables
 
-  defp missing_variables(environment, found, undo) do
-    names = found |> variables() |> Map.values() |> Enum.concat()
-    names = if undo, do: names ++ Map.keys(undo.service.secrets), else: names
+  defp secret_problems(%{environment: environment, revision: revision}, %{deploy: deploy} = found, undo) do
+    services = for {name, _secrets} <- variables(found), do: deploy.services[name]
+    services = if undo, do: [undo.service | services], else: services
+    asked = for %{secrets: secrets} <- services, {name, %{min_length: least}} <- secrets, do: {name, least}
+    least = asked |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)) |> Map.new(fn {name, all} -> {name, Enum.max(all)} end)
 
-    for name <- EnvironmentVariables.missing(environment, names),
-        do: Map.put(problem("#{name} is not set.", "variables"), :variable, name)
+    for %{name: name, problem: problem, settable: settable?} <- EnvironmentVariables.problems(environment, revision, least) do
+      if settable?,
+        do: Map.put(problem(problem, "variables"), :variable, name),
+        else: problem("#{problem} The newest version no longer reads it: deploy that one.")
+    end
   end
 
   # The secrets a person set that each service with a container reads, by service.
@@ -336,12 +347,12 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     for name <- Enum.uniq(services ++ once), secrets = Map.keys(deploy.services[name].secrets), secrets != [], into: %{}, do: {name, Enum.sort(secrets)}
   end
 
-  # A web app that is off or has no address leaves nothing to make the variable from. One whose address is refused is said already.
-  defp unnamed_addresses(%{deploy: deploy, services: services, wanted: wanted}) do
+  # A web app that is off leaves nothing to make the variable from. One that is on with no address is said already.
+  defp addresses_off(%{deploy: deploy, services: services}) do
     for name <- services,
         {variable, %{service: web_app}} <- Enum.sort(deploy.services[name].address_env),
-        not is_map_key(wanted, web_app),
-        do: problem("#{name}'s #{variable} is the address of #{web_app}, which has none: set one.", "environment")
+        web_app not in services,
+        do: problem("#{name}'s #{variable} is the address of #{web_app}, which is off: turn it on.", "environment")
   end
 
   # A host is reached through one tunnel, and so through the Cloudflare account that holds it.

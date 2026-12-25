@@ -85,8 +85,12 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   @spec problems(map()) :: [String.t()]
   def problems(document) do
     case from_document(document) do
-      nil -> []
-      deploy -> reserved(deploy) ++ undeclared(deploy) ++ loops(deploy) ++ given(deploy) ++ given_twice(deploy) ++ not_web_apps(deploy)
+      nil ->
+        []
+
+      deploy ->
+        rules = [&reserved/1, &undeclared/1, &loops/1, &given/1, &given_twice/1, &not_web_apps/1]
+        Enum.flat_map(rules, & &1.(deploy))
     end
   end
 
@@ -122,7 +126,10 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   end
 
   defp given(deploy) do
-    for {name, service} <- sorted(deploy), {place, variables} <- places(service), variable <- variables, variable in @given do
+    for {name, service} <- sorted(deploy),
+        {place, variables} <- places(service),
+        variable <- variables,
+        variable in @given do
       "#/deploy/services/#{name}/#{place}/#{variable}: Symphony gives it, as a file, to a service that needs postgres or redis; leave it out"
     end
   end

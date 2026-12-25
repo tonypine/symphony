@@ -145,6 +145,7 @@ final class ReposPageHost {
     func windowClosed() {
         shown = false
         poll = nil
+        infrastructure.disappeared()
         closeSheets()
     }
 

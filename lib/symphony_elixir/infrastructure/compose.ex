@@ -313,7 +313,14 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     data = Enum.sort(for need <- service.needs, need in app.data, do: need)
     set = service.secrets |> Map.keys() |> Enum.sort()
     files = for variable <- Enum.map(data, &url_variable/1) ++ set, into: %{}, do: {variable <> "_FILE", "/run/secrets/" <> String.downcase(variable)}
-    addresses = for {variable, %{service: web_app, value: value}} <- service.address_env, hostname = (app[:hostnames] || %{})[web_app], into: %{}, do: {variable, address_value(value, hostname)}
+    hostnames = app[:hostnames] || %{}
+
+    addresses =
+      for {variable, %{service: web_app, value: value}} <- service.address_env,
+          hostname = hostnames[web_app],
+          into: %{} do
+        {variable, address_value(value, hostname)}
+      end
 
     Map.merge(common(memory_mb(service.name, limits(app))), %{
       "image" => app.images[service.name],

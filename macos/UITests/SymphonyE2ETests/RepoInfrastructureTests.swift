@@ -47,11 +47,11 @@ final class RepoInfrastructureTests: XCTestCase {
 
         // Its page opens on what it needs first: the secret nobody has set. Saved, it is asked for no more.
         let secret = try page.named("infrastructure-variable-setup-secret")
-        XCTAssertFalse(try page.button("Save").isEnabled, "Save is on with no value")
-        try page.button("Generate").click()
+        XCTAssertFalse(try page.button("Save SETUP_SECRET").isEnabled, "Save is on with no value")
+        try page.button("Generate SETUP_SECRET").click()
         page.keepPicture("a generated secret")
-        XCTAssertTrue(page.wait(for: try page.button("Save"), "isEnabled == true"), "Save stays off with a generated secret")
-        try page.button("Save").click()
+        XCTAssertTrue(page.wait(for: try page.button("Save SETUP_SECRET"), "isEnabled == true"), "Save stays off with a generated secret")
+        try page.button("Save SETUP_SECRET").click()
         _ = try page.found("label == 'Replace SETUP_SECRET…'", "the secret, set")
         XCTAssertTrue(secret.exists)
 

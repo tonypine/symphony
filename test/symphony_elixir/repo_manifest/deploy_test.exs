@@ -73,7 +73,9 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
     assert ["#/deploy/services/api/secrets/REDIS_URL: Symphony gives it, as a file" <> _] = api.(%{"secrets" => %{"REDIS_URL" => %{}}})
     assert api.(%{"address_env" => %{"HOST" => %{from | "service" => "api"}}}) == ["#/deploy/services/api/address_env/HOST: api is no web app of this deploy, so it has no address"]
 
-    for wrong <- [%{"secrets" => %{"key" => %{}}}, %{"secrets" => %{"KEY" => %{"min_length" => 0}}}, %{"address_env" => %{"HOST" => %{from | "value" => "port"}}}], do: assert(api.(wrong) != [])
+    assert api.(%{"secrets" => %{"key" => %{}}}) != []
+    assert api.(%{"secrets" => %{"KEY" => %{"min_length" => 0}}}) != []
+    assert api.(%{"address_env" => %{"HOST" => %{from | "value" => "port"}}}) != []
   end
 
   test "several web apps, names of its own, a stack and undo scripts are read" do

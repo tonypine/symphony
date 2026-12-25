@@ -488,22 +488,38 @@ func (d *Deployer) file(id string) string { return filepath.Join(d.Dir, id+".jso
 // maxOutput is how much of what a deploy's parts printed is kept: its end.
 const maxOutput = 8 << 10
 
+// minBlankedLine is how long a line of a secret of several must be to be blanked by itself: a shorter one is no secret
+// and may be a word of the text.
+const minBlankedLine = 8
+
 // redactor blanks the project's secrets out of a text, and the password inside one that is an address, and
 // keeps the text's end.
 func (d *Deployer) redactor(project manifest.Project) func(string) string {
-	var pairs []string
+	var blanked []string
 	for _, secret := range project.Secrets {
 		data, err := os.ReadFile(filepath.Join(d.Applier.Root, project.Name, secret.File))
 		value := strings.TrimSpace(string(data))
 		if err != nil || value == "" {
 			continue
 		}
-		pairs = append(pairs, value, "…")
-		if address, err := url.Parse(value); err == nil && address.User != nil {
-			if password, _ := address.User.Password(); password != "" {
-				pairs = append(pairs, password, "…", url.QueryEscape(password), "…")
+		blanked = append(blanked, value)
+		// One of several lines, such as a key, may be printed a line at a time.
+		for _, line := range strings.Split(value, "\n") {
+			if line = strings.TrimSpace(line); len(line) >= minBlankedLine {
+				blanked = append(blanked, line)
 			}
 		}
+		if address, err := url.Parse(value); err == nil && address.User != nil {
+			if password, _ := address.User.Password(); password != "" {
+				blanked = append(blanked, password, url.QueryEscape(password))
+			}
+		}
+	}
+	// The longest first: a value that starts with another is blanked whole.
+	slices.SortStableFunc(blanked, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, value := range blanked {
+		pairs = append(pairs, value, "…")
 	}
 	blank := strings.NewReplacer(pairs...)
 	return func(text string) string {

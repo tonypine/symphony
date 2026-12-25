@@ -75,6 +75,7 @@ private struct SetVariableRowView: View {
                     if missing {
                         InfrastructureButton("Save", kind: .primary, size: .small, offReason: draft.offReason(minLength: row.variable.minLength)) { actions.saveVariable(name) }
                             .help(draft.offReason(minLength: row.variable.minLength) ?? "")
+                            .accessibilityLabel("Save \(name)")
                             .qaPart("save")
                     } else if row.variable.restarting {
                         StateWord(status: .working, word: "Restarting")
@@ -167,7 +168,9 @@ private struct SecretField: View {
     }
 
     private var generateButton: some View {
-        InfrastructureButton(RepoInfrastructure.generateTitle, size: .small, offReason: draft.saving ? "Saving…" : nil, action: generate).qaPart("generate")
+        InfrastructureButton(RepoInfrastructure.generateTitle, size: .small, offReason: draft.saving ? "Saving…" : nil, action: generate)
+            .accessibilityLabel("\(RepoInfrastructure.generateTitle) \(name)")
+            .qaPart("generate")
     }
 }
 

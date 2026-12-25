@@ -98,7 +98,8 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
 
       undone = %{api | name: "api", secrets: %{"OLD_KEY" => %{min_length: 1}}}
       undo = %{service: undone, image: "ghcr.io/acme/shop-api@sha256:c", command: ["bin/undo"]}
-      app = app(%{deploy: %{@deploy | services: %{"site" => @web, "api" => api}}, data: [], hostnames: %{"site" => "shop.example.com"}, undo: undo})
+      deploy = %{@deploy | services: %{"site" => @web, "api" => api}}
+      app = app(%{deploy: deploy, data: [], hostnames: %{"site" => "shop.example.com"}, undo: undo})
       compose = compose(app)
 
       given = %{"PUBLIC_ORIGIN" => "https://shop.example.com", "PUBLIC_HOST" => "shop.example.com", "SETUP_SECRET_FILE" => "/run/secrets/setup_secret"}
