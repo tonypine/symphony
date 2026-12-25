@@ -104,7 +104,7 @@ public struct ReleaseAssets: Equatable {
 
 /// The outcome of one update check.
 public enum UpdateCheckResult: Equatable {
-    /// The latest release is newer than the running build.
+    /// The latest release, or the one Symphony reported, is newer than the running build.
     case available(Release)
     /// The running build is the latest release, or newer.
     case upToDate(Release)
@@ -113,11 +113,15 @@ public enum UpdateCheckResult: Equatable {
     case failed(String, retryAt: Date? = nil)
 }
 
-/// Checks GitHub for the latest Symphony release. Unauthenticated, so every request counts against GitHub's
+/// Checks GitHub for a newer Symphony release: the latest one, or the one Symphony reported, by its tag. GitHub may
+/// serve the previous release as the latest for a minute after a new one is published; a release's own URL has no
+/// older answer to serve. Unauthenticated, so every request counts against GitHub's
 /// `hourlyRateLimit` for this Mac's address, shared with every other unauthenticated tool on it. That includes a
 /// 304 Not Modified to `If-None-Match`, which only saves downloading the unchanged release.
 public final class UpdateChecker {
     public static let latestReleaseURL = URL(string: "https://api.github.com/repos/tonypine/symphony/releases/latest")!
+    /// A release's URL is this one with its tag appended.
+    public static let releaseTagsURL = URL(string: "https://api.github.com/repos/tonypine/symphony/releases/tags")!
     /// GitHub's limit on unauthenticated API requests from one address, per hour.
     public static let hourlyRateLimit = 60
     /// The longest GitHub's rate limit lasts: the limit resets at most an hour after it is reached.
@@ -130,19 +134,24 @@ public final class UpdateChecker {
 
     private let transport: UpdateTransport
     private let url: URL
+    private let releaseTagsURL: URL?
     private let userAgent: String
     private let now: () -> Date
-    /// The last release response's `ETag` and the release it described, reused on 304 Not Modified.
-    private var cached: (etag: String, release: Release)?
+    /// For each URL asked, its last response's `ETag` and the release it described, reused on 304 Not Modified.
+    private var cached: [URL: (etag: String, release: Release)] = [:]
 
+    /// `url` answers with the latest release. Without a `releaseTagsURL`, as with a local update feed, which has no
+    /// other URL, a reported release is asked for at `url` too.
     public init(
         transport: UpdateTransport = URLSessionUpdateTransport(),
         url: URL = UpdateChecker.latestReleaseURL,
+        releaseTagsURL: URL? = UpdateChecker.releaseTagsURL,
         userAgent: String = "Symphony-macOS",
         now: @escaping () -> Date = Date.init
     ) {
         self.transport = transport
         self.url = url
+        self.releaseTagsURL = releaseTagsURL
         self.userAgent = userAgent
         self.now = now
     }
@@ -162,54 +171,71 @@ public final class UpdateChecker {
         message.hasPrefix(failurePrefix) ? String(message.dropFirst(failurePrefix.count)) : message
     }
 
-    /// Fetches the latest release and compares its build with `current`.
-    public func check(current: AppBuild) async -> UpdateCheckResult {
-        switch await latestRelease() {
+    /// Fetches the latest release, or the `reported` one by its tag, and compares its build with `current`. A
+    /// reported release that GitHub doesn't have, or whose build isn't newer, is a failed check, never up to date:
+    /// it doesn't say which release is the latest. The background timer then asks for the latest.
+    public func check(current: AppBuild, reported: ReportedRelease? = nil) async -> UpdateCheckResult {
+        let tag = releaseTagsURL == nil ? nil : reported?.tag
+        switch await fetchRelease(tag: tag) {
         case let .success(release):
-            return release.build > current.build ? .available(release) : .upToDate(release)
+            if release.build > current.build { return .available(release) }
+            guard let tag else { return .upToDate(release) }
+            let reason = "\(tag), which Symphony reported, is build \(release.build), not newer than this app's \(current.build)"
+            return .failed(Self.failurePrefix + reason)
         case let .failure(failure):
             return .failed(failure.message, retryAt: failure.retryAt)
         }
     }
 
-    /// The request for the latest release, with the last `ETag` when there is one.
-    public func releaseRequest() -> URLRequest {
+    /// The request for the latest release, or the one with `tag`, with its URL's last `ETag` when there is one.
+    public func releaseRequest(tag: String? = nil) -> URLRequest {
+        let url = releaseURL(tag: tag)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        if let etag = cached?.etag {
+        if let etag = cached[url]?.etag {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
         return request
     }
 
-    private func latestRelease() async -> Result<Release, CheckFailure> {
-        guard let (data, response) = try? await transport.send(releaseRequest()) else {
+    private func releaseURL(tag: String?) -> URL {
+        guard let tag, let releaseTagsURL else { return url }
+        return releaseTagsURL.appendingPathComponent(tag)
+    }
+
+    /// The latest release, or the one with `tag`.
+    private func fetchRelease(tag askedTag: String?) async -> Result<Release, CheckFailure> {
+        let url = releaseURL(tag: askedTag)
+        guard let (data, response) = try? await transport.send(releaseRequest(tag: askedTag)) else {
             return .failure(.init("couldn't reach GitHub"))
         }
         switch response.statusCode {
         case 200:
             break
         case 304:
-            if let release = cached?.release { return .success(release) }
+            if let release = cached[url]?.release { return .success(release) }
             return .failure(.init("GitHub answered 304 Not Modified to a first request"))
         case 403, 429:
             return .failure(.init("GitHub's rate limit is reached; try again later", retryAt: rateLimitReset(response)))
         case 404:
-            return .failure(.init("no Symphony release is published yet"))
+            return .failure(.init(
+                askedTag.map { "GitHub has no release \($0), which Symphony reported" } ?? "no Symphony release is published yet"
+            ))
         default:
             return .failure(.init("GitHub answered with HTTP \(response.statusCode)"))
         }
 
         guard let payload = try? JSONDecoder().decode(ReleasePayload.self, from: data),
             let pageURL = URL(string: payload.htmlUrl)
-        else { return .failure(.init("GitHub's latest release couldn't be read")) }
+        else { return .failure(.init("GitHub's \(askedTag.map { "release \($0)" } ?? "latest release") couldn't be read")) }
         let assets = Dictionary(payload.assets.map { ($0.name, $0.browserDownloadUrl) }) { first, _ in first }
         let tag = payload.tagName
+        let releaseName = askedTag == nil ? "the latest release (\(tag))" : "the release Symphony reported (\(tag))"
 
         guard let versionURL = assets[Self.versionAsset].flatMap(URL.init(string:)) else {
-            return .failure(.init("the latest release (\(tag)) has no \(Self.versionAsset)"))
+            return .failure(.init("\(releaseName) has no \(Self.versionAsset)"))
         }
         guard let (versionData, versionResponse) = try? await transport.send(assetRequest(versionURL)) else {
             return .failure(.init("couldn't download \(Self.versionAsset) for \(tag)"))
@@ -220,7 +246,7 @@ public final class UpdateChecker {
         guard let zip = info.zip, let zipURL = assets[zip].flatMap(URL.init(string:)),
             let checksumURL = assets["\(zip).sha256"].flatMap(URL.init(string:))
         else {
-            return .failure(.init("the latest release (\(tag)) has no app to download"))
+            return .failure(.init("\(releaseName) has no app to download"))
         }
         let signatureURL = info.minisig.flatMap { assets[$0] }.flatMap(URL.init(string:))
 
@@ -235,7 +261,7 @@ public final class UpdateChecker {
             settingsMigrations: info.settingsMigrations ?? []
         )
         if let etag = response.value(forHTTPHeaderField: "ETag") {
-            cached = (etag, release)
+            cached[url] = (etag, release)
         }
         return .success(release)
     }

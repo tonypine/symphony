@@ -335,6 +335,11 @@ final class QAModeTests: XCTestCase {
             qaStores([QAMode.updateURLKey: "http://127.0.0.1:8123/releases/latest"]).updateURL.absoluteString,
             "http://127.0.0.1:8123/releases/latest"
         )
+        XCTAssertEqual(stores.releaseTagsURL, UpdateChecker.releaseTagsURL)
+        XCTAssertNil(
+            qaStores([QAMode.updateURLKey: "http://127.0.0.1:8123/releases/latest"]).releaseTagsURL,
+            "a local update feed has one URL"
+        )
         XCTAssertNil(stores.updateCheckInterval)
         XCTAssertEqual(qaStores([QAMode.updateCheckIntervalKey: "30"]).updateCheckInterval, 30)
         // A normal launch never reads the override.

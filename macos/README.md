@@ -730,8 +730,10 @@ update by running the [install script](#with-the-install-script) again after qui
 
 The app checks the latest release at
 `https://api.github.com/repos/tonypine/symphony/releases/latest` at launch, in the background (see
-[How often the app checks](#how-often-the-app-checks)), and when you choose Check for Updates. The request
-carries no token. It sends the last response's `ETag` in `If-None-Match`, so an unchanged release answers 304
+[How often the app checks](#how-often-the-app-checks)), and when you choose Check for Updates. A release Symphony
+reports is asked for by its tag instead, at `…/releases/tags/<tag>`: GitHub may answer `releases/latest` with the
+previous release for a minute after a new one is published. The request
+carries no token. It sends that URL's last `ETag` in `If-None-Match`, so an unchanged release answers 304
 Not Modified without the release body. Every request still counts against GitHub's rate limit of 60
 unauthenticated requests an hour from the Mac's address, a 304 included, and every other tool on the Mac that
 calls GitHub's API without a token shares that limit.
@@ -763,9 +765,14 @@ is up to date (vX)" or why the check failed, for example GitHub's rate limit.
 - Symphony tells the app when a release is out: `/api/v1/state` reports the newest release under
   `app_update.latest_release`, which Symphony learns from GitHub's `release` delivery or its own authenticated
   poll. When a status poll reports one newer than the running build and than the release the last check found, the
-  app checks at once, in every mode, and the mode then installs as usual: Automatically when released installs it
-  right away. Each reported release starts one check at most, none while a check runs or GitHub's rate limit holds,
-  so the timer above is only the safety net for when Symphony doesn't report.
+  app checks at once for that release, by its tag, in every mode, and the mode then installs as usual:
+  Automatically when released installs it right away. When GitHub has no release with that tag, or its build isn't
+  newer than the running one, the check counts as failed, never as up to date, and the timer's next check asks for
+  the latest. Each reported release starts one check at most, none while a check runs or GitHub's rate limit holds,
+  so the timer above is only the safety net for when Symphony doesn't report or that check fails.
+- A release a check found stays available when a later check answers with an older one, as GitHub's
+  `releases/latest` may for a minute after a release: the line under the interval still says the found release is
+  available.
 - A failed check shows no alert. After a check that hit GitHub's rate limit (HTTP 403 or 429), the next one waits
   until GitHub lifts the limit: `Retry-After` seconds, or else the `X-RateLimit-Reset` time, at most an hour, and
   never sooner than the usual interval. Any other failure, such as a check that couldn't reach GitHub, retries at
@@ -1402,7 +1409,8 @@ mode: its exit status and output, which start with the build that checked, `Symp
 Ten more variables, read only in QA mode:
 
 - `SYMPHONY_BAR_UPDATE_URL` replaces GitHub's `releases/latest` URL for update checks, for a local update feed
-  that answers in the same format. An update in QA mode relaunches the app with its environment, so the new
+  that answers in the same format. The feed has only this URL, so a check for a release Symphony reports asks it
+  too, not a URL by tag. An update in QA mode relaunches the app with its environment, so the new
   version is in QA mode too, with the same folders.
 - `SYMPHONY_BAR_UPDATE_CHECK_INTERVAL=<seconds>` (a positive whole number) sets how often the app checks for
   a release in the background, in every update mode, in place of the mode's interval and **Check for releases
