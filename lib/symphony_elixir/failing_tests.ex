@@ -238,11 +238,18 @@ defmodule SymphonyElixir.FailingTests do
 
   defp fix_line(_test, _identifier), do: nil
 
+  @typedoc "What `facts/3` reads of a ticket: its id and identifier, among whatever else the record holds."
+  @type ticket :: %{
+          required(:issue_id) => String.t() | nil,
+          required(:issue_identifier) => String.t() | nil,
+          optional(atom()) => term()
+        }
+
   @doc """
   What the Conductor reads of the failing tests that concern the ticket `issue_id` (`identifier`): those that
   fail on its pull request, those it was filed for and those it fixed.
   """
-  @spec facts(String.t() | nil, %{required(:issue_id) => String.t() | nil, required(:issue_identifier) => String.t() | nil, optional(atom()) => term()}, opts()) :: [map()]
+  @spec facts(String.t() | nil, ticket(), opts()) :: [map()]
   def facts(repo_key, %{issue_id: issue_id, issue_identifier: identifier}, opts \\ []) do
     for test <- list(repo_key, opts), concerns?(test, issue_id, identifier), do: fact(test)
   end
