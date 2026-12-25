@@ -32,8 +32,7 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
 
   @doc "The sizes the product declares, by name; none for one that declares none."
   @spec declared(Product.t()) :: %{optional(String.t()) => size()}
-  def declared(%Product{ui: %Product.Ui{window_sizes: sizes}}), do: sizes
-  def declared(%Product{}), do: %{}
+  def declared(%Product{} = product), do: product |> list_declared() |> Map.new()
 
   @doc """
   The sizes the product declares, in the order its manifest lists them. A document that does not say

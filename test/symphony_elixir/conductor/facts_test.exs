@@ -538,7 +538,8 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       # What a check may name its window and appearance from: what the app declares, by platform.
       app = Enum.find(facts.map.parts, &(&1.id == "mac-app"))
-      assert app.window_sizes == %{macos: %{"minimum" => %{width: 1440, height: 900}, "desktop" => %{width: 2460, height: 1360}}}
+      minimum = %{name: "minimum", width: 1440, height: 900}
+      assert app.window_sizes == %{macos: [minimum, %{name: "desktop", width: 2460, height: 1360}]}
       assert app.appearances == %{macos: ["dark", "light"]}
       assert app.fixture_folders == %{macos: ["macos/Tests/Fixtures/director-app"]}
 
@@ -563,7 +564,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       for junction <- ["message", "final_check", "before_merge"] do
         facts = Facts.build(ctx.record, junction, token_cap: nil, map: ctx.map, records: [])
-        assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses, window_sizes: %{macos: %{"minimum" => _size}}} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
+        assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses, window_sizes: %{macos: [%{name: "minimum"} | _sizes]}} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
         refute Map.has_key?(facts.map, :connections)
       end
 

@@ -167,7 +167,8 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp with_window_name(check, _map), do: check
 
   @doc """
-  What the part's app declares to open in and on, by platform: `window_sizes`, `appearances`, `places`
+  What the part's app declares to open in and on, by platform: `window_sizes` (in the order its manifest
+  lists them), `appearances`, `places`
   and `fixture_folders` (the folders whose fixtures it can be started on), each left out when it
   declares none.
   """
@@ -180,8 +181,8 @@ defmodule SymphonyElixir.TicketPlan.Opening do
           do: {platform, product}
 
     sizes =
-      for {platform, product} <- products, (sizes = WindowSizes.declared(product)) != %{}, into: %{} do
-        {platform, Map.new(sizes, fn {name, {width, height}} -> {name, %{width: width, height: height}} end)}
+      for {platform, product} <- products, (sizes = WindowSizes.list_declared(product)) != [], into: %{} do
+        {platform, for({name, {width, height}} <- sizes, do: %{name: name, width: width, height: height})}
       end
 
     appearances =
