@@ -21,9 +21,6 @@ defmodule SymphonyElixir.RemoteRuns.BasePush do
   repository had no `.symphony/manifest.yml` (`:no_manifest`) moves the moment the push that adds it
   is delivered, not at a later fetch. The fetch runs in a task of its own, off the webhook request.
 
-  The versions of a repository that has an environment are then read, as its page lists them
-  (`SymphonyElixir.Infrastructure.VersionBuilds.look/2`).
-
   A push to another branch, a repository no configuration names, and one whose clone is not on this
   Mac (the poll makes it) fetch nothing; a repository whose workflow reads Symphony's own clone
   then keeps its snapshot too.
@@ -35,7 +32,6 @@ defmodule SymphonyElixir.RemoteRuns.BasePush do
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
-  alias SymphonyElixir.Infrastructure.VersionBuilds
   alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
@@ -85,8 +81,6 @@ defmodule SymphonyElixir.RemoteRuns.BasePush do
       Keyword.get(opts, :refresh, &Orchestrator.request_refresh(&1, due: :now)).(repo_key)
     end
 
-    # The page of an environment has the new version, read, the next time it is opened, and at once while it is open.
-    if clone, do: VersionBuilds.look(repo_key)
     :ok
   end
 

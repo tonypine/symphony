@@ -40,9 +40,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/control/infrastructure/environments/setup           ?repository_id=&environment_id= -> {"setup"}: what a new environment starts with, or an existing one as it is saved
       POST /api/v1/control/infrastructure/environments/check           a draft -> {"check": {name, addresses, service_count, running, memory_mb, hosts, fits, can_save}}: why its name or an address can't be used and what it leaves on each host; nothing changes
       POST /api/v1/control/infrastructure/environments                 a draft, {repository_id, environment_id?, name, host_id, services: {name: {memory_mb}}, addresses: {web app: {subdomain, domain, account_id}}, takes_over?, by?} -> {"environment", "revision"}: created, or saved again with its id; nothing is deployed
-      GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest that can be deployed when absent)&undo_migrations=true -> {"plan"}: what a deploy, or a rollback to a version that ran there, would do; nothing changes
+      GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest when absent)&undo_migrations=true -> {"plan"}: what a deploy, or a rollback to a version that ran there, would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?, revision_id?, live_id?, undo_migrations?} -> {"deploy"}: a person deploys or rolls back; 409 `deploy_running` while another one runs on the host, `plan_outdated` when the plan was read with another revision or live deploy
-      POST /api/v1/control/infrastructure/environments/:id/versions/:commit/rerun {by?} -> {"ok"}: a person has GitHub run what failed on that version again; 422 `rerun_refused`, in GitHub's words, or `nothing_to_rerun` (`SymphonyElixir.Infrastructure.VersionBuilds.rerun/3`)
       POST /api/v1/control/infrastructure/environments/:id/variables   {name, value} -> {"set": name}: a person sets a secret the repository's manifest names, or sets it again, and the services of the live version that read it are started again; never the value; 409 while a deploy, a move or a removal is under way (`SymphonyElixir.Infrastructure.EnvironmentVariables`)
       POST /api/v1/control/infrastructure/environments/:id/remove      {name, by?} -> {"environment"}: a person removes it, with its data, by typing its name; asked again it goes on from the step that failed
       GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
@@ -107,7 +106,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     RunRecords,
     TicketVmSettings,
     UsageMinute,
-    VersionBuilds,
     Versions,
     VmLimits,
     VmUsage
@@ -233,7 +231,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     listed =
       for view <- views do
         manifest = manifests[view.environment.repository_id]
-        view |> standing(manifest, versions(view)) |> Payload.listed_environment(manifest)
+        view |> standing(manifest) |> Payload.listed_environment(manifest)
       end
 
     json(conn, %{environments: listed})
@@ -243,19 +241,16 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def environment(conn, %{"id" => id}) do
     with {:ok, %{environment: %{repository_id: repository_id}} = view} <- Infrastructure.environment(id) do
       manifest = EnvironmentServices.manifest(repository_id)
-      versions = versions(view)
-      {:ok, view |> standing(manifest, versions) |> Payload.environment_page(versions, manifest)}
+      {:ok, view |> standing(manifest) |> Payload.environment_page(Versions.list(repository_id, view.deploys, view.revision), manifest)}
     end
     |> answer(conn)
   end
 
-  defp versions(%{environment: environment, revision: revision} = view), do: Versions.list(environment.repository_id, view.deploys, revision)
-
-  defp standing(%{environment: %{repository_id: repository_id}} = view), do: standing(view, EnvironmentServices.manifest(repository_id), versions(view))
+  defp standing(%{environment: %{repository_id: repository_id}} = view), do: standing(view, EnvironmentServices.manifest(repository_id))
 
   # Beside what the newest version of the repository, whose manifest is `manifest`, has and needs.
-  defp standing(%{environment: environment, revision: revision, live: live} = view, manifest, versions) do
-    Map.merge(view, %{standing: Versions.standing(environment.repository_id, live, versions.list), missing_variables: EnvironmentVariables.missing(environment, revision, manifest)})
+  defp standing(%{environment: environment, revision: revision, live: live} = view, manifest) do
+    Map.merge(view, %{standing: Versions.standing(environment.repository_id, live), missing_variables: EnvironmentVariables.missing(environment, revision, manifest)})
   end
 
   @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
@@ -628,16 +623,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
          asked = %{commit: commit, by: by, planned: planned, undo_migrations: params["undo_migrations"] == true},
          {:ok, deploy} <- Infrastructure.start_deploy(id, asked) do
       {:ok, %{deploy: Payload.deploy(deploy)}}
-    end
-    |> answer(conn)
-  end
-
-  @spec rerun_version(Conn.t(), map()) :: Conn.t()
-  def rerun_version(conn, %{"id" => id, "commit" => commit} = params) do
-    with {:ok, by} <- optional(params, "by"),
-         {:ok, %{environment: environment}} <- Infrastructure.environment(id),
-         :ok <- VersionBuilds.rerun(environment.repository_id, commit, by) do
-      {:ok, %{ok: true}}
     end
     |> answer(conn)
   end

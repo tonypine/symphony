@@ -2161,11 +2161,6 @@
           },
           "description": "The web app an address reaches, or a list of them when there are several (a site and its admin), each with an address of its own. Every other service is reached inside the project only."
         },
-        "workflow": {
-          "type": "string",
-          "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
-          "description": "The GitHub Actions workflow file that builds and publishes the services' images. The list of versions then says of a version without images how that workflow went, and nothing of any other. Left out, whichever workflow failed on the commit is named."
-        },
         "migrate": {
           "type": "object",
           "required": [

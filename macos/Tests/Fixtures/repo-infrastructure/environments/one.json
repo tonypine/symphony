@@ -191,7 +191,6 @@
       "undo_late": false,
       "behind": 3,
       "latest_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
-      "deployable_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
       "changes_waiting": false,
       "removal": null,
       "addresses": [

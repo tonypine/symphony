@@ -8,9 +8,7 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
   import Plug.Conn
 
   alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
-  alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.Infrastructure.{Deploys, EnvironmentRemoval, PublishedImages, Secret, Store}
-  alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -202,34 +200,6 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
     assert %{"plan" => %{"migrations" => ["0002_reviews.sql"]}} = asked(world, "/#{preview}/plan", %{commit: second})
     assert neighbour(world) == untouched
 
-    # A version whose build fails: its row says so, the newest that can be deployed stays the one before, and it is
-    # built again from the row.
-    DeployWorld.on_github!(world)
-    unbuilt = merge!(world, %{}, "Search looks at the titles of a product")
-    DeployWorld.change(world, &%{&1 | images: Map.new(~w(shop-site shop-admin shop-api), fn image -> {{image, unbuilt}, 404} end)})
-    run = fn action, changes -> deliver(DeployWorld.workflow_run(Map.merge(%{"head_sha" => unbuilt, "conclusion" => nil}, changes)), action) end
-    run.("in_progress", %{})
-    assert %{"status" => "building", "rerun" => false, "build" => %{"workflow" => "ci", "started_at" => "2026-12-25T18:41:00Z"}} = newest(preview, "building")
-    DeployWorld.change(world, &%{&1 | jobs: %{"1" => [DeployWorld.failed_job("checks", nil, nil)]}, rerun: {"gh: Resource not accessible (HTTP 403)", 1}})
-    run.("completed", %{"conclusion" => "failure"})
-    assert %{"rerun" => true, "action" => nil} = newest(preview, "build_failed")
-    assert %{"latest_commit" => ^unbuilt, "deployable_commit" => ^second} = page(preview)["environment"]
-    assert %{"plan" => %{"commit" => ^second}} = asked(world, "/#{preview}/plan", %{})
-    assert %{"error" => %{"message" => refusal}} = asked(world, "/#{preview}/plan", %{commit: unbuilt}, 422)
-    assert refusal =~ "#{String.slice(unbuilt, 0, 7)} was not built: checks failed at 19:02 UTC"
-    rerun = "/#{preview}/versions/#{unbuilt}/rerun"
-    assert %{"error" => %{"code" => "rerun_refused", "message" => "GitHub refused: Resource not accessible (HTTP 403)." = said}} = told(world, rerun, %{by: "tony"}, 422)
-    assert %{"build" => %{"checks" => ["checks"], "refusal" => ^said}} = newest(preview, "build_failed")
-    DeployWorld.change(world, &%{&1 | rerun: {"", 0}})
-    assert %{"ok" => true} = told(world, rerun, %{by: "tony"})
-    assert %{"build" => %{"checks" => [], "refusal" => nil}} = newest(preview, "building")
-    DeployWorld.change(world, &%{&1 | images: %{}})
-    run.("completed", %{"conclusion" => "success", "run_attempt" => 2})
-    assert %{"action" => "deploy", "build" => nil} = newest(preview, "published")
-    assert %{"error" => %{"code" => "nothing_to_rerun"}} = told(world, rerun, %{}, 422)
-    assert %{"error" => %{"code" => "not_found"}} = told(world, "/env_none/versions/#{unbuilt}/rerun", %{}, 404)
-    assert %{"environment" => %{"deployable_commit" => ^unbuilt}} = page(preview)
-
     # A version that does not answer: visitors go back to the live one, and Try Again is a person's.
     third = merge!(world, %{}, "Search looks at the tags of a product too")
     %{"deploy" => %{"id" => broken}} = told(world, "/#{preview}/deploy", %{commit: third})
@@ -267,19 +237,6 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
     # The name is free again.
     assert %{"check" => %{"can_save" => true}} = told(world, "/check", draft)
     assert is_pid(Process.whereis(PublishedImages))
-  end
-
-  defp deliver(run, action) do
-    repository = %{"full_name" => "acme/shop", "html_url" => "https://github.com/acme/shop"}
-    payload = %{"action" => action, "workflow_run" => run, "repository" => repository}
-    Ingest.deliver(Webhook.parse("workflow_run", payload, ["workflow_run"]), repository["html_url"], watchers: [], repos: {:ok, []})
-  end
-
-  # The newest version once it has `status`: what is asked for is answered in the background.
-  defp newest(environment_id, status) do
-    newest = fn -> hd(page(environment_id)["versions"]["list"]) end
-    assert Enum.any?(1..200, fn _try -> newest.()["status"] == status or Process.sleep(10) == :never end), inspect(newest.())
-    newest.()
   end
 
   defp removed(id) do

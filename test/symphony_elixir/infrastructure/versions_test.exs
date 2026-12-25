@@ -3,8 +3,7 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Deploy, Deploys, PublishedImages, RepositoryHistory}
-  alias SymphonyElixir.Infrastructure.{RepositoryVersion, Store, Versions}
+  alias SymphonyElixir.Infrastructure.{Deploy, Deploys, PublishedImages, RepositoryHistory, Store, Versions}
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   setup {Req.Test, :set_req_test_to_shared}
@@ -37,8 +36,6 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     end
   end
 
-  defp standing(world), do: Versions.standing("shop", Enum.find(deploys(world), &(&1.state == "live")), list(world).list)
-
   test "the newest are listed, with the older ones that ran there, and each one's migrations and images", world do
     DeployWorld.finish!(world, DeployWorld.start!(world))
     without = String.replace(manifest(), ~r/deploy:.*/s, "")
@@ -54,7 +51,7 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     # The manifest is the commit's own: one without a deploy block has no image to ask for.
     DeployWorld.finish!(world, DeployWorld.start!(world))
     assert %{title: "First version", ran: true, state: nil, action: "roll_back"} = List.last(list(world).list)
-    assert %{latest_commit: latest, deployable_commit: latest, behind: 0} = standing(world)
+    assert %{latest_commit: latest, behind: 0} = Versions.standing("shop", Enum.find(deploys(world), &(&1.state == "live")))
     assert latest == hd(list).commit
   end
 
@@ -110,21 +107,21 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     DeployWorld.finish!(world, DeployWorld.start!(world))
     merge!(world, "Newer")
     assert [newer, %{commit: ^live, state: "live"}, between, without, _first] = list(world).list
-    assert %{commit: ^bare, images: "none", status: "nothing_to_deploy", action: nil} = without
+    assert %{commit: ^bare, images: "none", action: nil} = without
     assert %{action: "deploy"} = newer
     assert %{title: "Between", action: nil} = between
-    assert %{behind: 1} = standing(world)
+    assert %{behind: 1} = Versions.standing("shop", Enum.find(deploys(world), &(&1.state == "live")))
   end
 
   test "one that is deployed, rolled back to or failed says so", world do
     first = DeployWorld.finish!(world, DeployWorld.start!(world))
     merge!(world, "Second")
     second = DeployWorld.start!(world)
-    assert [%{state: "deploying", status: "deploying", action: nil}, %{state: "live"}] = list(world).list
+    assert [%{state: "deploying", action: nil}, %{state: "live"}] = list(world).list
     DeployWorld.advance(second)
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "failed", %{"error" => "no"})]})
     DeployWorld.advance(second)
-    assert [%{state: "failed", status: "deploy_failed", action: "deploy"}, %{state: "live", status: "live"}] = list(world).list
+    assert [%{state: "failed", action: "deploy"}, %{state: "live"}] = list(world).list
     DeployWorld.finish!(world, DeployWorld.start!(world))
     DeployWorld.start!(world, first.commit)
     assert [%{state: "live"}, %{state: "rolling_back", action: nil}] = list(world).list
@@ -140,10 +137,10 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     live = DeployWorld.finish!(world, DeployWorld.start!(world))
     {:ok, gone, []} = Store.write(fn -> with({:ok, gone} <- Store.update(Deploy, live.id, %{commit: String.duplicate("0", 40)}, DateTime.utc_now()), do: {:ok, gone, []}) end)
     assert [%{action: "deploy"}] = list(world).list
-    assert %{behind: nil} = Versions.standing("shop", gone, list(world).list)
+    assert %{behind: nil} = Versions.standing("shop", gone)
     by_hand = %{gone | commit: nil}
     assert [%{action: "deploy", ran: false}] = Versions.list("shop", [by_hand]).list
-    assert %{behind: nil, latest_commit: <<_hash::binary-size(40)>>} = Versions.standing("shop", nil, list(world).list)
+    assert %{behind: nil, latest_commit: <<_hash::binary-size(40)>>} = Versions.standing("shop", nil)
   end
 
   test "what kept the images from being read is said, and without a clone there is nothing to list", world do
@@ -151,25 +148,12 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     :sys.replace_state(PublishedImages, &%{&1 | left_until: nil, problem: nil})
     Versions.list("shop", [])
     assert Enum.any?(1..200, fn _try -> Versions.list("shop", []).problem != nil or Process.sleep(10) == :never end)
-    assert %{problem: "The images could not be read: ghcr.io refused the image pull credential (403).", list: [%{images: "unknown", status: "unknown", action: nil}]} = Versions.list("shop", [])
+    assert %{problem: "The images could not be read: ghcr.io refused the image pull credential (403).", list: [%{images: "unknown", action: nil}]} = Versions.list("shop", [])
     :sys.replace_state(PublishedImages, &%{&1 | left_until: nil, problem: nil})
 
     assert Versions.list("nowhere", []) == %{problem: "Symphony has no clone of nowhere.", list: []}
-    assert Versions.standing("nowhere", nil, []) == %{latest_commit: nil, deployable_commit: nil, behind: nil}
+    assert Versions.standing("nowhere", nil) == %{latest_commit: nil, behind: nil}
     assert Infrastructure.list_environments("nowhere") == []
-  end
-
-  test "what a version says of itself is read from the clone once; a manifest Symphony refuses is read again", world do
-    broken = merge!(world, "Broken", nil, "version: 7\nstatus: mapped\nservices: {}\n")
-    merge!(world, "Reviews", "0001_reviews.sql")
-    list(world)
-    kept = Store.read(fn -> Store.all(RepositoryVersion) end)
-    assert length(kept) == 2
-    refute broken in Enum.map(kept, & &1.commit)
-    list(world)
-    assert Store.read(fn -> Store.all(RepositoryVersion) end) == kept
-    assert %{commit: ^broken, status: "nothing_to_deploy"} = Enum.at(list(world).list, 1)
-    assert RepositoryVersion.prefix() == "rpv"
   end
 
   test "what git can't say is not known, not none", world do
@@ -179,7 +163,7 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     assert RepositoryHistory.files(clone(world), none, "db/*.sql") == nil
     assert RepositoryHistory.count_between(clone(world), none, "origin/main") == nil
     assert RepositoryHistory.added_files(clone(world), none, 3, "db/*.sql") == %{}
-    assert RepositoryHistory.commits_of(clone(world), [none]) == []
+    assert RepositoryHistory.changing(clone(world), none, 3, "x") == []
     refute RepositoryHistory.before?(clone(world), "origin/main", "origin/main")
     refute RepositoryHistory.before?(clone(world), none, "origin/main")
   end

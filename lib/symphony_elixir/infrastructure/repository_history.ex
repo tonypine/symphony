@@ -32,15 +32,6 @@ defmodule SymphonyElixir.Infrastructure.RepositoryHistory do
   @spec commit(Path.t(), String.t()) :: commit() | nil
   def commit(clone, revision), do: clone |> commits(["-1", revision]) |> List.wrap() |> List.first()
 
-  @doc "The commits `shas` names that the clone holds, in no order."
-  @spec commits_of(Path.t(), [String.t()]) :: [commit()]
-  def commits_of(_clone, []), do: []
-
-  def commits_of(clone, shas) do
-    # With none of them there, git answers with the newest instead.
-    clone |> commits(["--no-walk", "--ignore-missing" | shas]) |> List.wrap() |> Enum.filter(&(&1["commit"] in shas))
-  end
-
   @doc "How many versions came after `from` up to `to`."
   @spec count_between(Path.t(), String.t(), String.t()) :: non_neg_integer() | nil
   def count_between(clone, from, to) do
@@ -73,6 +64,12 @@ defmodule SymphonyElixir.Infrastructure.RepositoryHistory do
       _unknown ->
         %{}
     end
+  end
+
+  @doc "The last `count` versions up to `to` that changed the file at `path`."
+  @spec changing(Path.t(), String.t(), pos_integer(), String.t()) :: [String.t()]
+  def changing(clone, to, count, path) do
+    lines(clone, ["log", "--first-parent", "--diff-merges=first-parent", "--format=%H", "-n", "#{count}", to, "--", path]) || []
   end
 
   defp lines(clone, arguments) do

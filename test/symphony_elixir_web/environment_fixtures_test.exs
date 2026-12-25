@@ -9,8 +9,7 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, DeployWorld}
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision}
-  alias SymphonyElixir.Infrastructure.{Store, VersionBuilds, Versions}
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision, Store, Versions}
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -139,10 +138,9 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
     DeployWorld.report!(world.host, %{"usage" => usage, "services" => %{site => "healthy"}})
     listed!(world)
     failed = page.()
-    unbuilt = unbuilt!(world, manifest, page)
     told!("environments/#{world.environment_id}/remove", %{name: "production"})
     removing = page.()
-    {lists, pages} = Enum.unzip([drafted, deploying, failed, unbuilt, removing, adopting(world, live)])
+    {lists, pages} = Enum.unzip([drafted, deploying, failed, removing, adopting(world, live)])
 
     differences =
       [
@@ -161,19 +159,6 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   defp listed!(world) do
     deploys = Store.read(fn -> Store.where(Deploy, :environment_id, world.environment_id) end)
     assert Enum.any?(1..200, fn _try -> not Enum.any?(Versions.list("shop", deploys).list, &(&1.images == "unknown")) or Process.sleep(10) == :never end)
-  end
-
-  # A version that was not built, and that GitHub does not build again.
-  defp unbuilt!(world, manifest, page) do
-    DeployWorld.on_github!(world)
-    commit = DeployWorld.commit!(world.upstream, manifest, "Unbuilt")
-    :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
-    runs = %{commit => [DeployWorld.workflow_run(%{"conclusion" => "failure"})]}
-    jobs = %{"1" => [DeployWorld.failed_job("checks", nil, nil)]}
-    DeployWorld.change(world, &Map.merge(&1, %{images: %{{"shop-site", commit} => 404}, runs: runs, jobs: jobs, rerun: {"gh: Not Found (HTTP 404)", 1}}))
-    {:error, {:rerun_refused, _why}} = VersionBuilds.rerun("shop", commit, "tony")
-    listed!(world)
-    page.()
   end
 
   # An app put up by hand that is being taken over.

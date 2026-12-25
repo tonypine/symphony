@@ -22,8 +22,7 @@ defmodule SymphonyElixir.Infrastructure.Seed do
     Host,
     Provider,
     ProviderAccount,
-    ServiceUsage,
-    WorkflowRun
+    ServiceUsage
   }
 
   @seed_path Path.join([__DIR__, "..", "..", "..", "priv", "infrastructure", "seed.json"])
@@ -38,8 +37,7 @@ defmodule SymphonyElixir.Infrastructure.Seed do
     {"environments", Environment},
     {"environment_revisions", EnvironmentRevision},
     {"deploys", Deploy},
-    {"service_usage", ServiceUsage},
-    {"workflow_runs", WorkflowRun}
+    {"service_usage", ServiceUsage}
   ]
 
   @doc "The seed's rows, by the table they go to, as `seed.json` holds them."
@@ -53,7 +51,7 @@ defmodule SymphonyElixir.Infrastructure.Seed do
   @doc """
   Writes each row of `rows` (by table, as `seed.json` holds them: `providers`, `domain_providers`,
   `provider_accounts`, `domain_provider_accounts`, `hosts`, `environments`, `environment_revisions`, `deploys`,
-  `service_usage`, `workflow_runs`) whose id its table does not hold, stamped
+  `service_usage`) whose id its table does not hold, stamped
   `at`. A table `rows` lacks is skipped. Runs inside a transaction.
   """
   @spec write(%{String.t() => [map()]}, DateTime.t()) :: :ok

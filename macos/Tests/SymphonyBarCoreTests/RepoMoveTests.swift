@@ -147,7 +147,7 @@ final class RepoMoveTests: XCTestCase {
         XCTAssertFalse(try row(model).movable)
         XCTAssertEqual(try row(model).editReason, "It is moving")
         XCTAssertEqual(try row(model).removeReason, "It is moving")
-        XCTAssertNil(try XCTUnwrap(model.section).latestOffer(environment(model), detail: EnvironmentDetail.decode(RepoInfrastructureTests.data("environment/one"))))
+        XCTAssertNil(try XCTUnwrap(model.section).latestOffer(environment(model)))
 
         symphony.move = running(#""can_stop":true,"saving":false"#)
         await model.read()
@@ -192,8 +192,8 @@ final class RepoMoveTests: XCTestCase {
         XCTAssertTrue(try row(model).movable)
         var changed = try environment(model)
         changed.changesWaiting = true
-        changed.deployableCommit = changed.deploy?.commit
-        XCTAssertEqual(try XCTUnwrap(model.section).latestOffer(changed, detail: EnvironmentDetail.decode(RepoInfrastructureTests.data("environment/one")))?.primary, true, "what was saved can still be deployed")
+        changed.latestCommit = changed.deploy?.commit
+        XCTAssertEqual(try XCTUnwrap(model.section).latestOffer(changed)?.primary, true, "what was saved can still be deployed")
 
         // A deploy that failed after it is what is told.
         symphony.move = symphony.move.replacingOccurrences(of: last, with: "dep_before")

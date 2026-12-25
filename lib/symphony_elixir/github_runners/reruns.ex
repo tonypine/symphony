@@ -144,36 +144,17 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     end
   end
 
-  # While the run goes on, and when GitHub could not answer, the next look asks again. A refusal stays until a person
-  # changes something: it is kept on the job, and said once while GitHub says the same.
+  # GitHub refuses while the run goes on, and past its rate limit: the next look asks again, as when GitHub could not
+  # answer. Any other refusal stays until a person changes something: it is kept on the job, and said once while GitHub
+  # says the same.
   defp judge_refusal(job, reason, fields) do
-    case judge(reason) do
-      :running -> Logger.info("GitHub does not rerun the job yet #{fields}")
-      {:unanswered, _why} -> Logger.warning("GitHub could not be asked to rerun the job #{fields}")
-      {:refused, refusal} -> if job[:rerun_refusal] != refusal, do: keep_refusal(job, refusal, Api.status(reason), fields)
-    end
-  end
-
-  # Why GitHub reran nothing. Past its rate limit it has not judged the rerun: that is no refusal of it.
-  defp judge(reason) do
     refusal = cause(reason)
 
     cond do
-      refusal =~ "already running" -> :running
-      Api.status(reason) not in 400..499 or refusal =~ ~r/rate limit/i -> {:unanswered, refusal}
-      true -> {:refused, refusal}
-    end
-  end
-
-  @doc """
-  Has GitHub run the failed and cancelled jobs of the workflow run `run_id` of the repository `github` again, whoever's runners they ran on, with the jobs
-  that waited for them: a person asked for it. `:running` when the run still goes on; else why not, in GitHub's words.
-  """
-  @spec rerun_failed_jobs(String.t(), String.t(), keyword()) :: :ok | :running | {:refused | :unanswered, String.t()}
-  def rerun_failed_jobs(github, run_id, opts) do
-    case Api.call(github, "actions/runs/#{run_id}/rerun-failed-jobs", ["--method", "POST"], opts) do
-      {:ok, _empty} -> :ok
-      {:error, reason} -> judge(reason)
+      refusal =~ "already running" -> Logger.info("GitHub does not rerun the job yet #{fields}")
+      Api.status(reason) not in 400..499 or refusal =~ ~r/rate limit/i -> Logger.warning("GitHub could not be asked to rerun the job #{fields}")
+      job[:rerun_refusal] == refusal -> :ok
+      true -> keep_refusal(job, refusal, Api.status(reason), fields)
     end
   end
 

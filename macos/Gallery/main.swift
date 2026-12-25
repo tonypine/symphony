@@ -2364,7 +2364,7 @@ MainActor.assumeIsolated {
         }
         // The Repos page's Infrastructure section, in the app's window.
         for story in repoInfrastructureStories {
-            renderScreen(scheme, to: story.name, height: story.height) { repoInfrastructureWindow(story, window: $0) }
+            renderScreen(scheme, to: story.name, height: infrastructureWindowHeight) { repoInfrastructureWindow(story, window: $0) }
         }
         render(infrastructureAddSheet(.host, provider: "prv_locaweb"), scheme, to: "infrastructure-add-host-\(suffix).png")
         render(infrastructureAddSheet(.host, provider: "prv_locaweb", phase: .checking), scheme, to: "infrastructure-add-checking-\(suffix).png")

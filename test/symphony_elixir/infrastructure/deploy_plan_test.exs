@@ -181,14 +181,12 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
 
   test "a repository with no manifest, one refused, one with no deploy block, and no clone", world do
     sha = DeployWorld.commit!(world.upstream, "version: 7\nstatus: empty\n", "No deploy")
-    assert refused(world, sha) == ["shop's .symphony/manifest.yml has no deploy block at #{String.slice(sha, 0, 7)}: add one and merge it."]
-    broken = DeployWorld.commit!(world.upstream, "version: 7\nstatus: mapped\nservices: {}\n", "Broken")
-    assert [sentence] = refused(world, broken)
+    assert refused(world) == ["shop's .symphony/manifest.yml has no deploy block at #{String.slice(sha, 0, 7)}: add one and merge it."]
+    DeployWorld.commit!(world.upstream, "version: 7\nstatus: mapped\nservices: {}\n", "Broken")
+    assert [sentence] = refused(world)
     assert sentence =~ "shop's .symphony/manifest.yml is refused: "
     sha = DeployWorld.commit!(world.upstream, nil, "None")
-    assert refused(world, sha) == ["shop has no .symphony/manifest.yml at #{String.slice(sha, 0, 7)}: add one and merge it."]
-    # With none named it is the newest that can be deployed.
-    assert {:ok, %{"title" => "First version"}} = plan(world)
+    assert refused(world) == ["shop has no .symphony/manifest.yml at #{String.slice(sha, 0, 7)}: add one and merge it."]
     File.rm_rf!(Path.join(world.root, "clone"))
     assert refused(world) == ["Symphony has no clone of shop: check its Source."]
   end
@@ -249,7 +247,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
   test "every image the registry does not give is named at once", world do
     DeployWorld.change(world, &%{&1 | images: %{"shop-site" => 404, "shop-api" => 404}})
     assert [api, site] = refused(world)
-    assert api =~ ~r/^The image of api for [0-9a-f]{7} is not published, and whether it is being built is not known: shop is not on GitHub\.$/
+    assert api =~ ~r/^The image of api for [0-9a-f]{7} is not published: wait for the repository's CI/
     assert site =~ "The image of site for"
     refute api =~ "ghcr.io"
     assert [nil, nil] = for(problem <- problems(world), do: problem.fix)

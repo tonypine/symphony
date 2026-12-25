@@ -10,8 +10,7 @@ public final class RepoInfrastructureModel: ObservableObject {
 
     @Published public private(set) var section: RepoInfrastructure?
     @Published public private(set) var readError: InfrastructureReadError?
-    /// Each environment as last read, kept after its page closes: it opens on what is known and reads again.
-    @Published private var details: [String: EnvironmentDetail] = [:]
+    @Published public private(set) var detail: EnvironmentDetail?
     @Published public private(set) var detailError: InfrastructureReadError?
     /// The New environment page, or Edit; nil while the environments show.
     @Published public private(set) var form: EnvironmentForm?
@@ -27,9 +26,6 @@ public final class RepoInfrastructureModel: ObservableObject {
     @Published public private(set) var retrying: String?
     /// What stood in the way of the last Try Again, by its environment.
     @Published public private(set) var retryProblems: [String: [InfrastructureProblem]] = [:]
-    /// The version whose build is being asked for again, and why each could not be, by commit.
-    @Published public private(set) var rerunning: String?
-    @Published public private(set) var rerunProblems: [String: String] = [:]
     /// The repository shown.
     @Published public private(set) var repository: String?
     /// The environment whose page shows; nil while the repository's environments do.
@@ -90,9 +86,6 @@ public final class RepoInfrastructureModel: ObservableObject {
         return section?.environments(of: repository).first { $0.id == openedID }
     }
 
-    /// The page of the one that is open, as last read.
-    public var detail: EnvironmentDetail? { environment.flatMap { details[$0.id] } }
-
     /// An environment's card: its page, on what it needs first.
     public func openEnvironment(_ environmentID: String) async {
         guard let environment = section?.environment(environmentID) else { return }
@@ -106,6 +99,7 @@ public final class RepoInfrastructureModel: ObservableObject {
     public func closeEnvironment() {
         detailGeneration += 1
         openedID = nil
+        detail = nil
         detailError = nil
         forgetVariableValues()
     }
@@ -147,32 +141,25 @@ public final class RepoInfrastructureModel: ObservableObject {
         // What the page was told may have changed with it, or was never told.
         await askAgain()
         await readDetail()
-        await readOthers()
-    }
-
-    /// Reads the pages of the repository's environments nobody opened yet, so that each opens on its rows.
-    private func readOthers() async {
-        guard let section, let repository else { return }
-        for id in section.environments(of: repository).map(\.id) where details[id] == nil && id != openedID {
-            if case let .success(data) = await api.read(EnvironmentDetail.path(id)), details[id] == nil { details[id] = EnvironmentDetail.decode(data) }
-        }
     }
 
     private func readDetail() async {
         detailGeneration += 1
         let generation = detailGeneration
         guard let environment else {
+            detail = nil
             detailError = nil
             return
         }
+        if detail?.environmentID != environment.id { detail = nil }
         let answer = await api.read(EnvironmentDetail.path(environment.id))
         guard generation == detailGeneration else { return }
         switch answer {
         case let .success(data):
-            details[environment.id] = EnvironmentDetail.decode(data)
-            detailError = details[environment.id] == nil ? .failed("\(environment.name) couldn't be read") : nil
+            detail = EnvironmentDetail.decode(data)
+            detailError = detail == nil ? .failed("\(environment.name) couldn't be read") : nil
         case let .failure(error):
-            details[environment.id] = nil
+            detail = nil
             detailError = error
         }
     }
@@ -305,19 +292,6 @@ public final class RepoInfrastructureModel: ObservableObject {
         }
         await read()
         retrying = nil
-    }
-
-    /// Try Again on a version whose build failed: GitHub runs what failed again.
-    public func rerunVersion(_ commit: String) async {
-        guard rerunning == nil, let environment else { return }
-        rerunning = commit
-        rerunProblems[commit] = nil
-        switch await api.send(.rerunVersion(environmentID: environment.id, commit: commit, by: person())) {
-        case .done: break
-        case let .refused(message), let .failed(message): rerunProblems[commit] = message
-        }
-        await readDetail()
-        rerunning = nil
     }
 
     // MARK: Move

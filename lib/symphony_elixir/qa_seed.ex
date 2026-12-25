@@ -47,11 +47,7 @@ defmodule SymphonyElixir.QaSeed do
     host, a domain account with a zone, and the repository's environments, one live with a newer
     deploy that failed and one never deployed. No provider is called and no secret is stored, so
     nothing can be deployed or given an address on the QA server: the Mac app's API fixtures hold
-    those states. `{version:<name>}` in a row is the commit of one of the `versions`;
-  - `versions`: the repository's versions, made as commits of the clone its settings name, with whether
-    each has its images published and how GitHub's workflow runs on it went
-    (`SymphonyElixir.QaSeed.Versions`), so the Releases page shows one being built, failed, refused a
-    rerun, cancelled, ready, live and whose deploy failed;
+    those states;
   - `usage`: what the hosts used, as their agents report it: each entry is a `minute` of `host`
     (`SymphonyElixir.Infrastructure.UsageMinute`, without its time), said again for each of the `minutes`
     that end `minutes_ago`, oldest entry first. It goes the way a report's does
@@ -115,7 +111,6 @@ defmodule SymphonyElixir.QaSeed do
   alias SymphonyElixir.Artifacts.Store
   alias SymphonyElixir.Infrastructure.{UsageMinute, VmUsage}
   alias SymphonyElixir.PrDecision.Facts
-  alias SymphonyElixir.QaSeed.Versions
   alias SymphonyElixir.RemoteRuns.SandboxRemoval
   alias SymphonyElixir.{TicketPullRequest, TicketSignals, Tracker}
 
@@ -161,8 +156,7 @@ defmodule SymphonyElixir.QaSeed do
          :ok <- each(Map.get(seed, "created", []), &created(repo_key, &1)),
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
          :ok <- usage_limits(Map.get(seed, "usage_limits", []), now),
-         {:ok, versions} <- Versions.write(dir, repo_key, Map.get(seed, "versions", []), now),
-         :ok <- infrastructure(Map.get(seed, "infrastructure", %{}), versions),
+         :ok <- infrastructure(Map.get(seed, "infrastructure", %{})),
          :ok <- each(Map.get(seed, "usage", []), &usage(now, &1)),
          :ok <- each(Map.get(seed, "questions", []), &question(repo_key, tracker, &1)),
          :ok <- each(Map.get(seed, "runs", []), &run(dir, repo_key, tracker, now, &1)),
@@ -267,8 +261,10 @@ defmodule SymphonyElixir.QaSeed do
   end
 
   # The holds go in as the orchestrator keeps them, so it restores them at its start.
-  defp infrastructure(rows, %{commits: commits, workflow_runs: workflow_runs}) do
-    case rows |> Versions.name_commits(commits) |> Map.put("workflow_runs", workflow_runs) |> Infrastructure.seed() do
+  defp infrastructure(rows) when rows == %{}, do: :ok
+
+  defp infrastructure(rows) do
+    case Infrastructure.seed(rows) do
       :ok -> :ok
       {:error, reason} -> {:error, {:infrastructure, reason}}
     end

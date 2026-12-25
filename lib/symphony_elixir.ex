@@ -165,8 +165,6 @@ defmodule SymphonyElixir.Application do
              Address,
              # After the run store: it keeps which versions have their images published.
              SymphonyElixir.Infrastructure.PublishedImages,
-             # After the published images: it reads the builds that Symphony did not hear of while away.
-             SymphonyElixir.Infrastructure.VersionBuilds,
              # After the run store and the command stream: the deploys a restart came in the middle of.
              SymphonyElixir.Infrastructure.DeployRunner,
              # After the command stream and the run store: the GitHub jobs queued while Symphony was away.

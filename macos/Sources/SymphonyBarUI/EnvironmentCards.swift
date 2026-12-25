@@ -162,18 +162,12 @@ struct EnvironmentServingView: View {
 struct StateWord: View {
     let status: DesignTokens.Status
     let word: String
-    /// What follows the word and is never cut.
-    var ending: String?
 
     var body: some View {
         let tokens = DesignTokens.RepoInfrastructure.self
         HStack(spacing: tokens.stateGap) {
             StatusMark(status: status, size: tokens.stateGlyph)
-            HStack(spacing: DesignTokens.Space.s1) {
-                Text(word)
-                if let ending { Text(ending).fixedSize() }
-            }
-            .lineStyle(.body).fontWeight(.semibold).foregroundStyle(status.text)
+            Text(word).lineStyle(.body).fontWeight(.semibold).foregroundStyle(status.text)
         }
         .lineLimit(1)
     }

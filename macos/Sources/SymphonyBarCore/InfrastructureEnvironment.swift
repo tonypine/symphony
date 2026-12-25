@@ -89,10 +89,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
 
     /// How many newer versions there are than the one that serves; nil when that is not known.
     public var versionsBehind: Int?
-    /// The newest version, whether or not its images are published.
+    /// The newest version that can be deployed.
     public var latestCommit: String?
-    /// The newest version that can be deployed; nil while none can.
-    public var deployableCommit: String?
     /// It is saved with something no deploy has applied yet.
     public var changesWaiting: Bool
     /// Its removal, while one runs or once one stopped halfway.
@@ -132,7 +130,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
         adoption: Adoption? = nil, move: InfrastructureMove? = nil, hostSilent: Bool = false, hostSilence: String? = nil, addressUnanswered: Bool = false, undoLate: Bool = false, versionsBehind: Int? = nil,
-        latestCommit: String? = nil, deployableCommit: String? = nil, changesWaiting: Bool = false, removal: Removal? = nil, addresses: [String] = [], memoryMB: Int? = nil,
+        latestCommit: String? = nil, changesWaiting: Bool = false, removal: Removal? = nil, addresses: [String] = [], memoryMB: Int? = nil,
         services: [EnvironmentService] = [], missingVariables: [String] = []
     ) {
         self.id = id
@@ -157,7 +155,6 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.undoLate = undoLate
         self.versionsBehind = versionsBehind
         self.latestCommit = latestCommit
-        self.deployableCommit = deployableCommit
         self.changesWaiting = changesWaiting
         self.removal = removal
         self.addresses = addresses
@@ -276,7 +273,6 @@ public struct InfrastructureEnvironments: Equatable {
             let undoLate: Bool?
             let behind: Int?
             let latestCommit: String?
-            let deployableCommit: String?
             let changesWaiting: Bool?
             let removal: Removal?
             let addresses: [String]?
@@ -293,7 +289,6 @@ public struct InfrastructureEnvironments: Equatable {
                     health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
                     adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), move: move?.move, hostSilent: hostSilent ?? false, hostSilence: hostSilence,
                     addressUnanswered: addressUnanswered ?? false, undoLate: undoLate ?? false, versionsBehind: behind, latestCommit: latestCommit,
-                    deployableCommit: deployableCommit,
                     changesWaiting: changesWaiting ?? false,
                     removal: removal.map {
                         InfrastructureEnvironment.Removal(

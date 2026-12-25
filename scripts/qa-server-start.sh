@@ -9,9 +9,7 @@
 #
 # Nothing in it reaches Linear or GitHub: the tracker is the seed's file, no Linear or GitHub token
 # reaches the process, and the `gh` on its PATH is a stand-in that answers only for the seed's own
-# pull requests and workflow runs and refuses every other call (scripts/qa-server-gh.sh). The seed
-# makes the repository's clone ($root/repository) with its versions and states which images are
-# published, so no image registry is asked either.
+# pull requests and refuses every other call (scripts/qa-server-gh.sh).
 #
 # Nor does it reach OpenCode Go: an OpenRouter QA stub (`symphony openrouter-stub`) runs beside it,
 # in its process group, and the server reads OpenCode Go's usage from it in QA mode with the stub's
@@ -68,7 +66,6 @@ repositories:
       team: QA
 workspaces:
   root: $root/workspaces
-  repo: $root/repository
 execution:
   harnesses:
     codex:
