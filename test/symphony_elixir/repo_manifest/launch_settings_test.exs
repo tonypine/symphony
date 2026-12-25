@@ -13,7 +13,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
     %{root: root}
   end
 
-  defp effect(fields \\ %{}), do: Map.merge(%{env: %{}, arguments: [], route: nil}, fields)
+  defp effect(fields \\ %{}), do: Map.merge(%{env: %{}, arguments: [], route: nil, local_storage: %{}}, fields)
 
   defp product(settings), do: %Product{name: "App", kind: :frontend, platform: :macos, ui: %Ui{target: %{bundle_id: "dev.app"}, launch_settings: settings}}
 
@@ -34,7 +34,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
     assert {:ok, %{env: %{"URL" => "http://live", "FIXTURES" => "fixtures/busy"}, arguments: ["--ticket", "TP-12"], route: "/tickets"}} =
              LaunchSettings.resolve(app(), %{"environment" => "live", "fixtures" => "busy", "ticket" => "TP-12", "page" => "tickets"}, root)
 
-    assert {:ok, %{env: %{}, arguments: [], route: nil}} = LaunchSettings.resolve(app(), %{}, root)
+    assert {:ok, %{env: %{}, arguments: [], route: nil, local_storage: %{}}} = LaunchSettings.resolve(app(), %{}, root)
     assert {:ok, %{env: %{"URL" => "http://live"}}} = LaunchSettings.resolve(app(), %{"environment" => "live", "url" => "other"} |> Map.delete("url"), root)
   end
 
@@ -60,6 +60,38 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
   test "two settings that set one variable differently, or two routes, are refused", %{root: root} do
     assert {:error, "url sets URL, which another setting picked sets to another value"} = LaunchSettings.resolve(app(), %{"environment" => "live", "url" => "other"}, root)
     assert {:error, "start sets the start route, which another setting picked sets already"} = LaunchSettings.resolve(app(), %{"page" => "home", "start" => "new"}, root)
+  end
+
+  test "what a page's local storage holds is set as a variable is, each key once", %{root: root} do
+    stores = fn stored -> effect(%{local_storage: stored}) end
+
+    app =
+      product(%{
+        "language" => %{description: "Language", values: nil, pattern: "[a-z]+", directory: nil, effect: stores.(%{"language" => "{value}"})},
+        "reader" => closed("Who reads", %{"new" => stores.(%{}), "back" => stores.(%{"language" => "pt", "visits" => "2"})})
+      })
+
+    assert {:ok, %{local_storage: %{"language" => "pt", "visits" => "2"}}} = LaunchSettings.resolve(app, %{"language" => "pt", "reader" => "back"}, root)
+    assert {:error, "reader stores language, which another setting picked stores with another value"} = LaunchSettings.resolve(app, %{"language" => "en", "reader" => "back"}, root)
+  end
+
+  test "an appearance kept in the page's storage is what each value stores, and no key only the other stores", %{root: root} do
+    stored = product(%{"appearance" => closed("Light or dark", %{"light" => effect(), "dark" => effect(%{route: "/dark", local_storage: %{"theme" => "dark"}})})})
+    assert LaunchSettings.stores_appearance?(stored)
+    assert LaunchSettings.get_appearance_storage(stored, "dark") == %{"theme" => "dark"}
+    assert LaunchSettings.get_appearance_storage(stored, "light") == %{"theme" => nil}
+    assert LaunchSettings.get_appearance_storage(stored, "sepia") == nil
+
+    for {held, mode} <- [{%{}, "light"}, {%{"theme" => nil}, "light"}, {%{"theme" => "dark"}, "dark"}, {%{"theme" => "sepia"}, nil}],
+        do: assert(LaunchSettings.find_stored_appearance(stored, held) == mode)
+
+    # At the start it is stored too, and nothing else it sets reaches the app.
+    assert LaunchSettings.resolve(stored, %{"appearance" => "dark"}, root) == {:ok, effect(%{local_storage: %{"theme" => "dark"}})}
+
+    for system <- [%{"appearance" => closed("Light or dark", %{"light" => effect(), "dark" => effect()})}, %{}] do
+      refute LaunchSettings.stores_appearance?(product(system))
+      assert LaunchSettings.get_appearance_storage(product(system), "dark") == nil
+    end
   end
 
   test "describe lists each setting with what it takes; values lists a closed one's" do

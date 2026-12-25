@@ -2276,6 +2276,36 @@ server, and the check's `source` are said only of an app that has the choice: on
 such an app, and `host` for any other. The instructions the QA steps read (`priv/qa_steps/`) name no
 product's settings.
 
+A launch setting's value sets what its platform takes at launch: variables (`env`, macOS), launch arguments
+(`arguments`, macOS and Android), the path the first page opens (`route`, web) and what the page's local storage
+holds before it loads (`local_storage`, web: each key with its value). A manifest that gives a platform another's
+is refused when it is read.
+
+The `appearance` setting says how the app takes light and dark:
+
+- `values: {light: {}, dark: {}}`: the app follows the system's. `ui_start_app` starts it with the system in the
+  one asked for, and `ui_appearance` switches the system's under the running app (the desktop's, the browser's
+  `prefers-color-scheme`, the device's night mode).
+- values that set `local_storage` (web): the app keeps its own in its page's storage, whatever the system prefers.
+  `ui_start_app` puts it there before the first page loads. `ui_appearance` stores what the value says, removes a
+  key only the other value stores, and loads the page the tab is on again; its answer says so (`reloaded`), and
+  comes once the page has drawn. The page is loaded in the other appearance too, and the two pictures of a freshly
+  loaded page are compared: a page that does not read the declared key fails with `app_not_redrawn`, however far
+  it was scrolled, and what it stored before is put back. The browser's `prefers-color-scheme` is left as it is.
+
+```yaml
+launch_settings:
+  appearance:
+    description: Light or dark, as the reader chose it; light by default, whatever the system prefers
+    values:
+      light: {}
+      dark: {local_storage: {theme: dark}}
+```
+
+An app that declares no `appearance` is switched by the system's, and one that does not draw it again fails with
+`app_not_redrawn`, which says that its manifest declares none. The entries of a catalog are drawn in the appearance
+their address or the browser's `prefers-color-scheme` says, never by a stored one.
+
 The Director's **Settings → Project server** shows the project's server as one group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
 chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file

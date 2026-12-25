@@ -133,6 +133,11 @@ to `registry.yml`.
   has one.
 - `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
   runner puts the app back in it when another product of the pass, or an earlier step, changed it.
+- An app that keeps its light and dark in its page's local storage, as its manifest says, is not switched by the
+  platform's: `start` gets what the storage holds before the first page loads (the target's `local_storage`) and
+  `appearance` what the mode asked for is there (its own `local_storage`, null for a key to remove). The adapter
+  stores exactly that, loads the page again and answers what the storage held before (`stored_before`); which
+  appearance that was is Symphony's to say, never the adapter's.
 - A click, a typing or a key answers `changed` when the adapter knows whether the screen changed after it, and leaves
   it out when it cannot: never a guess. `lib/screen_change.mjs` tells it, the same file (with `lib/png.mjs`) in every
   adapter: `false` only when the screen's picture is the one before, to the byte, once a change has had its time to

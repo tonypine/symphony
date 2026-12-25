@@ -25,7 +25,7 @@ import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
-import { goBack, watchNavigation } from "./navigation.mjs";
+import { goBack, originOf, watchNavigation } from "./navigation.mjs";
 import { inPage } from "./page_model.mjs";
 import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
@@ -113,6 +113,17 @@ function shownMiddle(viewport, box) {
   return { x: x + width / 2, y: y + height / 2 };
 }
 
+// Runs in the page: puts the entries in its local storage, null removing a key, and answers what it held before.
+function inPageStore(entries) {
+  const before = {};
+  for (const [key, value] of Object.entries(entries)) {
+    before[key] = localStorage.getItem(key);
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }
+  return before;
+}
+
 export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, fetchPage = fetch, log = () => {} }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
@@ -128,6 +139,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // takes the browser's own window's (browserWindowSize), never Playwright's default.
   let viewport = null;
   let media = {};
+  // What the app's local storage is given as its context opens, by key: the target's (local_storage), with
+  // what an appearance stored since, so a relaunch opens the app in it.
+  let storage = {};
   // The last action: when it ended, and how many tabs there were before it.
   let acted = { at: 0, tabs: 0 };
   let requests = [];
@@ -244,13 +258,52 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
+  // The context's option that has the app's local storage hold `storage` before its first page loads. Set once,
+  // never again at each load, so what the page stores itself stays.
+  function storageOption() {
+    const localStorage = Object.entries(storage).map(([name, value]) => ({ name, value }));
+    return localStorage.length === 0 ? {} : { storageState: { cookies: [], origins: [{ origin: new URL(target.base_url).origin, localStorage }] } };
+  }
+
+  // Puts the entries in the app's local storage (null removes a key) and loads its page again, so that it
+  // reads them as it loads; loads nothing when they were there already. A tab outside the app opens the app's
+  // first page for it, which the answer then names. Answers what it held before.
+  async function storeAndReload(entries) {
+    const live = running();
+    const isOutside = () => originOf(live.url()) !== originOf(target.base_url);
+    const left = isOutside();
+    if (left) {
+      await go(target.start_route ?? "/");
+      if (isOutside()) throw new AdapterError("not_found", `the app's first page leads to ${live.url()}, outside ${target.base_url}, whose local storage holds its appearance`);
+    }
+    const before = await answered(live.evaluate(inPageStore, entries));
+    for (const [key, value] of Object.entries(entries)) {
+      if (value === null) delete storage[key];
+      else storage[key] = value;
+    }
+    if (Object.entries(entries).some(([key, value]) => before[key] !== value)) await acting(reload(live));
+    return left ? { stored_before: before, page: await navigations.get(live).describe(target.base_url) } : { stored_before: before };
+  }
+
+  async function reload(tab) {
+    try {
+      await tab.reload();
+    } catch (error) {
+      const navigation = navigations.get(tab);
+      await navigation.untilErrorPageShows();
+      // A page that is there and whose load event is late is loaded again.
+      const page = navigation.pending() === null ? await navigation.describe(target.base_url) : {};
+      if (!page.loading) throw new AdapterError("not_found", `the page did not load again: ${String(error?.message ?? error).trim()}`);
+    }
+  }
+
   // A new context and page on the target: the test id attribute is set first, so no page ever
   // opens reading another.
   async function openApp() {
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
     viewport ??= await browserWindowSize();
-    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, ...media });
+    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, ...media, ...storageOption() });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
     requests = [];
@@ -651,6 +704,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       target = appTarget;
       viewport = size;
       media = appearance ? { colorScheme: appearance } : {};
+      storage = { ...appTarget.local_storage };
       attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
       const launched = await launch();
       if (stops !== stopsBefore) {
@@ -964,14 +1018,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return { width, height };
     },
 
-    // The colour scheme, and with reduced_motion the prefers-reduced-motion media feature.
-    async appearance({ mode, reduced_motion: reducedMotion }) {
+    // The colour scheme, or, for an app that keeps its own appearance, what its page stores (local_storage);
+    // and with reduced_motion the prefers-reduced-motion media feature.
+    async appearance({ mode, reduced_motion: reducedMotion, local_storage: entries }) {
       const was = media.colorScheme ?? UNSET_COLOUR_SCHEME;
-      const asked = { ...media, colorScheme: mode };
+      const asked = entries ? { ...media } : { ...media, colorScheme: mode };
       if (reducedMotion !== undefined) asked.reducedMotion = reducedMotion ? "reduce" : "no-preference";
       await running().emulateMedia(asked);
       media = asked;
-      return { mode, was };
+      return entries ? { mode, ...(await storeAndReload(entries)) } : { mode, was };
     },
 
     // The requests no earlier call returned, narrowed by method (any case) and path (the URL's path,

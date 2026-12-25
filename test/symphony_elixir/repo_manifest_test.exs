@@ -318,8 +318,8 @@ defmodule SymphonyElixir.RepoManifestTest do
                "environment" => %{
                  description: "Which API",
                  values: %{
-                   "fixture" => %{env: %{}, arguments: [], route: nil},
-                   "live" => %{env: %{"CONTROL_URL" => "http://127.0.0.1:8090"}, arguments: [], route: nil}
+                   "fixture" => %{env: %{}, arguments: [], route: nil, local_storage: %{}},
+                   "live" => %{env: %{"CONTROL_URL" => "http://127.0.0.1:8090"}, arguments: [], route: nil, local_storage: %{}}
                  },
                  pattern: nil,
                  directory: nil,
@@ -330,7 +330,7 @@ defmodule SymphonyElixir.RepoManifestTest do
                  values: nil,
                  pattern: nil,
                  directory: "fixtures",
-                 effect: %{env: %{"API_FIXTURES" => "{value}"}, arguments: ["--fixtures", "{value}"], route: nil}
+                 effect: %{env: %{"API_FIXTURES" => "{value}"}, arguments: ["--fixtures", "{value}"], route: nil, local_storage: %{}}
                }
              }
 
@@ -347,6 +347,30 @@ defmodule SymphonyElixir.RepoManifestTest do
       # A setting is closed (values) or open (pattern or directory, with an effect), never both.
       assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, values: {a: {}}, pattern: a, effect: {}}}}}"]))
       assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, directory: d}}}}"]))
+    end
+
+    test "what a page's local storage holds is read for a web app alone, each key with its text" do
+      client = fn platform, appearance ->
+        RepoManifest.parse("""
+        version: 7
+        status: empty
+        parts:
+          - {id: app, kind: client, platforms: [#{platform}], paths: [app], delivery: none, source: Makefile, ui: {#{platform}: {launch_settings: {appearance: #{appearance}}}}}
+        """)
+      end
+
+      stored = "{description: Light or dark, values: {light: {}, dark: {local_storage: {site-theme: dark}}}}"
+      assert {:ok, %RepoManifest{products: [%Product{ui: ui}]}} = client.("web", stored)
+      assert %{"light" => %{local_storage: light}, "dark" => %{local_storage: %{"site-theme" => "dark"}}} = ui.launch_settings["appearance"].values
+      assert light == %{}
+
+      for platform <- ["macos", "android"] do
+        assert {:error, {:invalid, [problem]}} = client.(platform, stored)
+        assert problem == "#/parts/0/ui/#{platform}/launch_settings/appearance: local_storage is taken at launch only by a web app, not a #{platform} one"
+      end
+
+      for invalid <- ["{}", "{site-theme: null}", "{site-theme: 1}"],
+          do: assert({:error, {:invalid, _problems}} = client.("web", "{description: Theme, values: {light: {}, dark: {local_storage: #{invalid}}}}"))
     end
 
     test "an app's places are refused at load when one names what is not there" do

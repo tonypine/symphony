@@ -2792,7 +2792,11 @@ The QA agent:
   checkout does not hold MUST NOT be named. For a repository that declares none, the prompt MUST say so and
   name what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
   `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
-  allows, and `ui_resize` sizes its window.
+  allows, and `ui_resize` sizes its window. For an app whose `appearance` setting says what its page's local
+  storage holds in each appearance, `ui_start_app` MUST store exactly that before the first page loads, and
+  `ui_appearance` MUST store it in the running app and load its page again, saying so; neither switches the
+  system's light and dark for it. Whether the page drew the switch MUST be told from two pictures of it freshly
+  loaded, one in each appearance, never from what a load alone changes.
 - A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
   cannot open without, the test data that holds its params' examples, one way to open it (`url`,
   `deep_link`, `request` or `steps`) and a proof. Opening one MUST be the same on every platform:

@@ -168,7 +168,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   Options: `tells_changes` (false leaves out whether an action changed the app), `tells_page` (false leaves out the page a click or back leads to), `link_fields` (what its link says besides its name), `scrolls_page` (false answers a scroll with no target and shows nothing more), `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
-  `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
+  `theme_key` (the key of its page's local storage the app keeps its light or dark under, whatever the system's), `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
   stored its own), `clicks_rebuilt` (false answers that it clicked a button built again and does
   nothing, a broken adapter), `desktop` (an Agent that holds the appearance, shared by the adapters of one Mac), `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
   1,000), `find_limit` (the most elements a find describes; nil describes them all, a broken
@@ -255,6 +255,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       link_fields: Keyword.get(opts, :link_fields, %{"url" => "http://app.test/other", "opens_new_tab" => true}),
       desktop: Keyword.get(opts, :desktop, own_desktop),
       drawn_appearance: "light",
+      theme_key: Keyword.get(opts, :theme_key),
+      local_storage: %{},
       crowd_limit: Keyword.get(opts, :crowd_limit),
       find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
       textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
@@ -277,6 +279,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       opened: nil,
       view: "home",
       status_text: "Ready",
+      scrolled: false,
       name_value: "",
       revealed: MapSet.new(),
       menu_open: false,
@@ -326,7 +329,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("start", %{"target" => target} = params, state) do
     if mode = params["appearance"], do: switch(state, mode)
-    state = %{state | drawn_appearance: system_appearance(state)}
+    state = %{state | local_storage: Map.get(target, "local_storage", %{})}
+    state = %{state | drawn_appearance: effective_appearance(state)}
     started = state |> Map.merge(fresh_app()) |> Map.merge(%{running: true, generation: state.generation + 1, attribute: Map.get(target, "test_id_attribute", "data-testid")})
     {{:result, %{"state" => "running", "appearance" => system_appearance(state)}}, started}
   end
@@ -375,7 +379,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     with {:ok, tree} <- subtree(params, state) do
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
       {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
-      drawn_in = if state.follows_appearance, do: system_appearance(state), else: state.drawn_appearance
+      drawn_in = if state.follows_appearance, do: effective_appearance(state), else: state.drawn_appearance
+      # Only a page with a storage of its own is drawn as scrolled: a load puts it back at its top.
+      drawn_in = if state.theme_key && state.scrolled, do: "scrolled", else: drawn_in
       {picture, state} = write_file(state, "look", "png", blank_picture(width, height, drawn_in))
       {{:result, %{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}, state}
     end
@@ -452,7 +458,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("scroll", %{"by" => distance} = params, state) do
     with {:ok, _key} <- scrolled_key(params, state) do
-      {{:result, %{"moved" => Map.merge(%{"x" => 0, "y" => 0}, distance)}}, state}
+      {{:result, %{"moved" => Map.merge(%{"x" => 0, "y" => 0}, distance)}}, %{state | scrolled: true}}
     end
     |> reply(state)
   end
@@ -481,6 +487,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("key", _params, state), do: acted(state, state)
   defp answer("device", _params, state), do: {{:result, %{}}, state}
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
+
+  defp answer("appearance", %{"mode" => mode, "local_storage" => entries}, state) do
+    before = Map.new(entries, fn {key, _value} -> {key, state.local_storage[key]} end)
+    stored = state.local_storage |> Map.merge(entries) |> Map.reject(fn {_key, value} -> is_nil(value) end)
+    # A page whose storage changed is loaded again, at its top.
+    scrolled = state.scrolled and before == entries
+    {{:result, %{"mode" => mode, "stored_before" => before}}, %{state | local_storage: stored, scrolled: scrolled}}
+  end
 
   defp answer("appearance", %{"mode" => mode} = params, state) do
     result = %{"mode" => mode, "was" => system_appearance(state)}
@@ -597,6 +611,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     {{:result, %{"report" => report}}, state}
   end
 
+  # What the app draws: the theme its page stores under `theme_key`, light without one, else the system's.
+  defp effective_appearance(%{theme_key: nil} = state), do: system_appearance(state)
+  defp effective_appearance(%{theme_key: key, local_storage: stored}), do: Map.get(stored, key, "light")
+
   defp system_appearance(%{desktop: desktop}), do: Agent.get(desktop, & &1)
   defp switch(%{desktop: desktop}, mode), do: Agent.update(desktop, fn _was -> mode end)
 
@@ -674,7 +692,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   # One colour, the appearance's.
   defp blank_picture(width, height, appearance) do
-    pixel = if appearance == "dark", do: <<0, 0, 0, 255>>, else: <<255, 255, 255, 255>>
+    pixel = Map.get(%{"dark" => <<0, 0, 0, 255>>, "scrolled" => <<128, 128, 128, 255>>}, appearance, <<255, 255, 255, 255>>)
     SymphonyElixir.PngFixture.encode(width, height, :binary.copy(pixel, width * height), 1)
   end
 

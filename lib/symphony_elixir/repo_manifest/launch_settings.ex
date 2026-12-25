@@ -5,16 +5,20 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   route of its own.
 
   `resolve/3` turns a pass's picks (`%{setting => value}`) into what they set when the app starts:
-  variables (`env`, macOS), launch arguments (`arguments`, macOS and Android) and the path the first
-  page opens (`route`, web). Settings are applied in their names' order; two that set one variable
-  to different values, or two routes, are refused. A closed setting takes one of its `values`; an
+  variables (`env`, macOS), launch arguments (`arguments`, macOS and Android), the path the first
+  page opens (`route`, web) and what the page's local storage holds before it loads (`local_storage`,
+  web). Settings are applied in their names' order; two that set one variable, or store one key, to
+  different values, or two routes, are refused. A closed setting takes one of its `values`; an
   open one a value matching its `pattern` whole, or the name of a folder under its `directory` in the
   repository (`{value}` is then the folder's path from the repository root, which the QA tools make
   absolute, as they do `app.env`'s).
 
-  `appearance` is the one setting that is not the app's launch: a product that declares it says its app
-  follows the system's light and dark, and QA sets the system's (`ui_appearance`), never the app's. Its
-  values set nothing; what an older manifest has them set is not passed to the app.
+  `appearance` says how the app takes light and dark, and QA switches it as the app runs
+  (`ui_appearance`). With values that set nothing the app follows the system's, and QA sets the
+  system's, never the app's. With values that hold a `local_storage` (web) it is a setting the app
+  keeps in its page's storage: QA stores the value's own, removes a key only the other value stores
+  (`get_appearance_storage/2`) and leaves the system's as it is. Anything else an older manifest has
+  them set is not passed to the app.
 
   `describe/1` lists a product's settings for the QA agent's prompt.
   """
@@ -29,7 +33,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
 
   @appearance "appearance"
   @environment "environment"
-  @nothing %{env: %{}, arguments: [], route: nil}
+  @nothing %{env: %{}, arguments: [], route: nil, local_storage: %{}}
   @value_segment ~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
   @doc "A product's launch settings, by name; none for a product with no `ui`."
@@ -160,7 +164,34 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
     end
   end
 
-  @doc "Whether the product declares that its app follows the system's light and dark."
+  @doc """
+  What the page's local storage holds when the product's app is in the appearance `mode`, by key, nil
+  for a key it does not hold: one another appearance stores and this one does not. Nil for an app
+  whose appearance is not kept there, and for a `mode` it does not declare.
+  """
+  @spec get_appearance_storage(Product.t(), term()) :: %{optional(String.t()) => String.t() | nil} | nil
+  def get_appearance_storage(%Product{} = product, mode) do
+    with %{values: %{^mode => effect} = values} <- settings(product)[@appearance],
+         [_ | _] = keys <- Enum.flat_map(values, fn {_mode, %{local_storage: stored}} -> Map.keys(stored) end) do
+      Map.new(keys, &{&1, effect.local_storage[&1]})
+    else
+      _not_stored -> nil
+    end
+  end
+
+  @doc "Whether the product's app keeps its appearance in its page's local storage."
+  @spec stores_appearance?(Product.t()) :: boolean()
+  def stores_appearance?(%Product{} = product), do: product |> values(@appearance) |> Enum.any?(&get_appearance_storage(product, &1))
+
+  @doc "The appearance a page is in when its local storage holds `stored`, for an app that keeps its appearance there; nil when it is none it declares."
+  @spec find_stored_appearance(Product.t(), %{optional(String.t()) => String.t() | nil}) :: String.t() | nil
+  def find_stored_appearance(%Product{} = product, stored) do
+    product
+    |> values(@appearance)
+    |> Enum.find(fn mode -> product |> get_appearance_storage(mode) |> Enum.all?(fn {key, value} -> stored[key] == value end) end)
+  end
+
+  @doc "Whether the product declares an appearance: the system's its app follows, or one it keeps in its page's storage."
   @spec appearance?(Product.t()) :: boolean()
   def appearance?(%Product{} = product), do: Map.has_key?(settings(product), @appearance)
 
@@ -174,7 +205,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
 
   defp empty, do: @nothing
 
-  defp set_at_launch(@appearance, _picked), do: @nothing
+  defp set_at_launch(@appearance, picked), do: %{@nothing | local_storage: picked.local_storage}
   defp set_at_launch(_name, picked), do: picked
 
   defp setting(product, settings, name) do
@@ -210,16 +241,37 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
 
   defp fill(effect, value) do
     put = &String.replace(&1, "{value}", value)
-    %{env: Map.new(effect.env, fn {key, text} -> {key, put.(text)} end), arguments: Enum.map(effect.arguments, put), route: effect.route && put.(effect.route)}
+    put_in_values = &Map.new(&1, fn {key, text} -> {key, put.(text)} end)
+
+    %{
+      env: put_in_values.(effect.env),
+      arguments: Enum.map(effect.arguments, put),
+      route: effect.route && put.(effect.route),
+      local_storage: put_in_values.(effect.local_storage)
+    }
   end
 
   defp merge(effect, picked, name) do
-    clash = Enum.find(picked.env, fn {key, value} -> Map.has_key?(effect.env, key) and effect.env[key] != value end)
+    clash = find_clash(effect.env, picked.env)
+    storage_clash = find_clash(effect.local_storage, picked.local_storage)
 
     cond do
-      clash -> {:error, "#{name} sets #{elem(clash, 0)}, which another setting picked sets to another value"}
+      clash -> {:error, "#{name} sets #{clash}, which another setting picked sets to another value"}
+      storage_clash -> {:error, "#{name} stores #{storage_clash}, which another setting picked stores with another value"}
       effect.route && picked.route -> {:error, "#{name} sets the start route, which another setting picked sets already"}
-      true -> {:ok, %{env: Map.merge(effect.env, picked.env), arguments: effect.arguments ++ picked.arguments, route: effect.route || picked.route}}
+      true -> {:ok, merged(effect, picked)}
     end
   end
+
+  defp merged(effect, picked) do
+    %{
+      env: Map.merge(effect.env, picked.env),
+      arguments: effect.arguments ++ picked.arguments,
+      route: effect.route || picked.route,
+      local_storage: Map.merge(effect.local_storage, picked.local_storage)
+    }
+  end
+
+  # The first key both set, to different values.
+  defp find_clash(set, picked), do: Enum.find_value(picked, fn {key, value} -> if Map.has_key?(set, key) and set[key] != value, do: key end)
 end
