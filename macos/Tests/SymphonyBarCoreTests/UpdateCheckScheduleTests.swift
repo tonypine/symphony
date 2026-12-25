@@ -311,22 +311,34 @@ final class UpdateCheckScheduleTests: XCTestCase {
         ReportedRelease(tag: "v0.0.1.\(build)", publishedAt: at(13, 0))
     }
 
-    /// GitHub serving release 0.0.1.42, recording every request: a fake for `UpdateChecker`.
+    private func tagURL(_ build: Int) -> URL {
+        URL(string: "https://api.github.com/repos/tonypine/symphony/releases/tags/v0.0.1.\(build)")!
+    }
+
+    /// GitHub seconds after it published release 0.0.1.42, recording every request: its tag answers with it, while
+    /// the latest is still the previous release, 0.0.1.41. A fake for `UpdateChecker`.
     private func gitHub() throws -> StubUpdateTransport {
-        let download = "https://github.com/tonypine/symphony/releases/download/v0.0.1.42"
+        let transport = StubUpdateTransport()
+        try serve(41, at: UpdateChecker.latestReleaseURL, on: transport)
+        try serve(42, at: tagURL(42), on: transport)
+        return transport
+    }
+
+    /// Makes `url` answer with release 0.0.1.`build`, whose version.json is served too.
+    private func serve(_ build: Int, at url: URL, on transport: StubUpdateTransport) throws {
+        let version = "0.0.1.\(build)"
+        let download = "https://github.com/tonypine/symphony/releases/download/v\(version)"
         let release: [String: Any] = [
-            "tag_name": "v0.0.1.42",
-            "html_url": "https://github.com/tonypine/symphony/releases/tag/v0.0.1.42",
+            "tag_name": "v\(version)",
+            "html_url": "https://github.com/tonypine/symphony/releases/tag/v\(version)",
             "body": "",
-            "assets": ["Symphony-0.0.1.42.zip", "Symphony-0.0.1.42.zip.sha256", "version.json"]
+            "assets": ["Symphony-\(version).zip", "Symphony-\(version).zip.sha256", "version.json"]
                 .map { ["name": $0, "browser_download_url": "\(download)/\($0)"] },
         ]
-        let transport = StubUpdateTransport()
-        transport.responses[UpdateChecker.latestReleaseURL] =
+        transport.responses[url] =
             (200, String(decoding: try JSONSerialization.data(withJSONObject: release), as: UTF8.self), [:])
         transport.responses[URL(string: "\(download)/version.json")!] =
-            (200, #"{"version":"0.0.1.42","build":42,"zip":"Symphony-0.0.1.42.zip","minisig":null}"#, [:])
-        return transport
+            (200, #"{"version":"\#(version)","build":\#(build),"zip":"Symphony-\#(version).zip","minisig":null}"#, [:])
     }
 
     /// The app's status poll handler as `UpdatePoller` and `AppDelegate` run it: a reported release that should start
@@ -339,7 +351,7 @@ final class UpdateCheckScheduleTests: XCTestCase {
     ) async -> AutoUpdater.Action? {
         guard schedule.checksAtOnce(for: release, running: running41, now: at(14, 0)) else { return nil }
         schedule.began(reported: release)
-        let result = await checker.check(current: running41)
+        let result = await checker.check(current: running41, reported: release)
         schedule.finished(result, at: at(14, 0))
         guard case let .available(found) = result else { return nil }
         let context = AutoUpdater.Context(
@@ -367,7 +379,34 @@ final class UpdateCheckScheduleTests: XCTestCase {
             let again = await poll(reported(42), schedule: &schedule, checker: checker, updater: &updater)
             XCTAssertNil(again)
         }
-        XCTAssertEqual(transport.requests.filter { $0.url == UpdateChecker.latestReleaseURL }.count, 1)
+        XCTAssertEqual(transport.requests.filter { $0.url == tagURL(42) }.count, 1)
+        XCTAssertFalse(transport.requests.contains { $0.url == UpdateChecker.latestReleaseURL })
+    }
+
+    func testAReportedReleaseGitHubDoesNotHaveIsLeftToTheTimersCheckForTheLatest() async throws {
+        let transport = try gitHub()
+        transport.responses[tagURL(42)] = (404, "Not Found", [:])
+        let checker = UpdateChecker(transport: transport)
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        var updater = AutoUpdater()
+
+        let action = await poll(reported(42), schedule: &schedule, checker: checker, updater: &updater)
+
+        XCTAssertNil(action)
+        XCTAssertNil(schedule.menuLine(now: at(14, 1)), "not up to date")
+        XCTAssertEqual(
+            schedule.settingsLine(now: at(14, 1), calendar: utc),
+            "▲ Couldn't check at 14:00: GitHub has no release v0.0.1.42, which Symphony reported. Next check at 14:05."
+        )
+        XCTAssertFalse(schedule.checksAtOnce(for: reported(42), running: running41, now: at(14, 1)), "no polling")
+
+        // The timer's check asks for the latest, which GitHub now answers with the new release.
+        try serve(42, at: UpdateChecker.latestReleaseURL, on: transport)
+        transport.requests = []
+        let result = await checker.check(current: running41)
+        guard case let .available(release) = result else { return XCTFail("expected a release, got \(result)") }
+        XCTAssertEqual(release.build, 42)
+        XCTAssertEqual(transport.requests.first?.url, UpdateChecker.latestReleaseURL)
     }
 
     func testTheRunningVersionOrAnOlderOneStartsNoCheck() {
@@ -404,7 +443,65 @@ final class UpdateCheckScheduleTests: XCTestCase {
         XCTAssertTrue(schedule.checksAtOnce(for: reported(43), running: running41, now: at(14, 1)))
 
         schedule.finished(.upToDate(release(build: 41)), at: at(14, 2))
+        XCTAssertFalse(schedule.checksAtOnce(for: reported(42), running: running41, now: at(14, 3)), "still found")
+    }
+
+    func testAReleaseNewerThanTheUpToDateOneTheLastCheckFoundStartsACheck() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.upToDate(release(build: 41)), at: at(14, 2))
         XCTAssertTrue(schedule.checksAtOnce(for: reported(42), running: running41, now: at(14, 3)))
+    }
+
+    // MARK: - An older answer after a release was found
+
+    func testAnOlderLatestAnswerDoesNotWithdrawAReleaseFoundByItsTag() async throws {
+        let checker = UpdateChecker(transport: try gitHub())
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(await checker.check(current: running41, reported: reported(42)), at: at(14, 0))
+
+        // The latest is still the previous release, 0.0.1.41.
+        let result = schedule.finished(await checker.check(current: running41), at: at(14, 1))
+
+        guard case let .available(release) = result else { return XCTFail("expected a release, got \(result)") }
+        XCTAssertEqual(release.build, 42)
+        XCTAssertEqual(
+            schedule.settingsLine(now: at(14, 1), calendar: utc),
+            "● Checked just now: v0.0.1.42 is available."
+        )
+        XCTAssertNil(schedule.menuLine(now: at(14, 1)), "not up to date")
+        XCTAssertNil(UpdateMenu.manualResultLine(result))
+    }
+
+    func testAnOlderAnswerAfterAFailedCheckKeepsTheNewestReleaseFound() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.available(release(build: 43)), at: at(14, 0))
+        XCTAssertEqual(schedule.finished(unreachable, at: at(14, 1)), unreachable)
+
+        // Newer than the running build, but not than the release found.
+        let result = schedule.finished(.available(release(build: 42)), at: at(14, 2))
+
+        XCTAssertEqual(result, .available(release(build: 43)))
+        XCTAssertEqual(schedule.last?.result, result)
+    }
+
+    func testTheSameOrANewerAnswerIsTakenAsItIs() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.available(release(build: 42)), at: at(14, 0))
+
+        for build in [42, 43] {
+            let answer = UpdateCheckResult.available(release(build: build))
+            XCTAssertEqual(schedule.finished(answer, at: at(14, 1)), answer)
+            XCTAssertEqual(schedule.last?.result, answer)
+        }
+    }
+
+    func testAnOlderAnswerWithNoReleaseFoundIsUpToDate() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.upToDate(release(build: 42)), at: at(14, 0))
+
+        let answer = UpdateCheckResult.upToDate(release(build: 41))
+        XCTAssertEqual(schedule.finished(answer, at: at(14, 1)), answer)
+        XCTAssertEqual(schedule.menuLine(now: at(14, 1)), "Up to date: v0.0.1.41, checked just now")
     }
 
     func testNoReportedCheckWhileGitHubsRateLimitHolds() {

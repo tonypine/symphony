@@ -4669,8 +4669,8 @@ An issue is dispatch-eligible only if all are true:
     `app_update.build_line` is its line ("The v0.0.1.785 build: queued on GitHub for 12 min", null
     once published). `app_update.latest_release` reports the newest
     published release of the repository the app updates from (`repo`, `tag`, `published_at`,
-    `source`: `webhook` or `poll`; null until Symphony knows one), so the app checks for the update
-    at once instead of waiting for its own timer. Dependencies merged in another repository, a build from a
+    `source`: `webhook` or `poll`; null until Symphony knows one), so the app checks for that release,
+    by its tag, at once instead of waiting for its own timer. Dependencies merged in another repository, a build from a
     checkout (no sha), and the `skip-update-hold` label on the held issue or on the dependency release
     the issue at once. A lookup that fails holds no new issue, and leaves a reason already set
     until the lookup answers.

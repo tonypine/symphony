@@ -10,8 +10,12 @@ import Foundation
 ///   usual interval when that is longer. Any other failed check, such as one that couldn't reach GitHub, retries at
 ///   the usual interval. A check chosen by hand counts too.
 /// - Symphony reports the newest release on each status poll (`ReportedRelease`), so the app hears of one without
-///   asking GitHub. A newer one than the app knows starts a check at once, one per release (`checksAtOnce`); the timer
-///   is the safety net for when Symphony doesn't report.
+///   asking GitHub. A newer one than the app knows starts a check at once, one per release (`checksAtOnce`).
+///   That check asks GitHub for the reported release by its tag, since GitHub may still answer the previous one as
+///   the latest; every other check asks for the latest. When the check fails, as when GitHub has no such release,
+///   the next one is the timer's, which is also the safety net for when Symphony doesn't report.
+/// - An answer that names an older release than one already found, as GitHub's latest may just after a release, says
+///   nothing about the found one, which stays available (`finished`).
 public struct UpdateCheckSchedule: Equatable {
     /// The result of a finished check and when it finished.
     public struct Outcome: Equatable {
@@ -33,6 +37,8 @@ public struct UpdateCheckSchedule: Equatable {
     public private(set) var isChecking = false
     /// The last finished check, nil before the first.
     public private(set) var last: Outcome?
+    /// The newest release a check found available since the app started, nil before one did.
+    private var found: Release?
     /// The tag of the last release Symphony reported that started a check, so a release starts one check at most.
     public private(set) var reportedTag: String?
 
@@ -75,10 +81,12 @@ public struct UpdateCheckSchedule: Equatable {
     }
 
     /// The release the last check found, available or not; nil before one did, or after a check failed.
-    private var lastRelease: Release? {
-        switch last?.result {
-        case let .available(release)?, let .upToDate(release)?: release
-        case .failed?, nil: nil
+    private var lastRelease: Release? { last.flatMap { Self.getRelease(in: $0.result) } }
+
+    private static func getRelease(in result: UpdateCheckResult) -> Release? {
+        switch result {
+        case let .available(release), let .upToDate(release): release
+        case .failed: nil
         }
     }
 
@@ -105,10 +113,16 @@ public struct UpdateCheckSchedule: Equatable {
         return parts.contains(nil) ? nil : parts.compactMap { $0 }
     }
 
-    /// Records a check's result, which `interval` follows.
-    public mutating func finished(_ result: UpdateCheckResult, at date: Date) {
+    /// Records a check's result, which `interval` follows, and returns the one the app acts on and shows: `result`,
+    /// or the release already found when `result` names an older one.
+    @discardableResult
+    public mutating func finished(_ result: UpdateCheckResult, at date: Date) -> UpdateCheckResult {
         isChecking = false
-        last = Outcome(result, at: date)
+        var known = result
+        if let found, let answered = Self.getRelease(in: result), answered.build < found.build { known = .available(found) }
+        if case let .available(release) = known { found = release }
+        last = Outcome(known, at: date)
+        return known
     }
 
     /// The line under Check for releases every N minutes in Settings (S1a–S1c). The view shows a spinner beside it

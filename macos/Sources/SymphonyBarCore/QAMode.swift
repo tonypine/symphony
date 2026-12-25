@@ -15,10 +15,12 @@ import Foundation
 public struct QAMode: Equatable {
     /// The directory QA mode keeps everything under. QA mode is on while it is set and not blank.
     public static let environmentKey = "SYMPHONY_BAR_QA_ROOT"
-    /// The releases/latest URL update checks read instead of GitHub's, for a local update feed.
+    /// The releases/latest URL update checks read instead of GitHub's, for a local update feed. The feed has this one
+    /// URL, so a check for a release Symphony reported reads it too, not a URL by tag.
     public static let updateURLKey = "SYMPHONY_BAR_UPDATE_URL"
     /// Seconds between background update checks in every mode, in place of the mode's and the setting's, so a test
-    /// sees a release within seconds. A failed check still backs off to 6 hours.
+    /// sees a release within seconds. A failed check retries at this interval too; one that hit GitHub's rate limit
+    /// waits until the limit lifts, at most an hour, when that is longer.
     public static let updateCheckIntervalKey = "SYMPHONY_BAR_UPDATE_CHECK_INTERVAL"
     /// The API base of the OpenRouter stub QA starts (`symphony openrouter-stub`), such as
     /// `http://127.0.0.1:4100/api`. The Symphony the app runs reads it too, also only in QA mode.
@@ -213,6 +215,9 @@ public struct AppStores {
     public let updateCacheDirectory: URL?
     /// The releases/latest URL update checks read.
     public let updateURL: URL
+    /// Where update checks read a release Symphony reported, by its tag; nil with a local update feed, which only has
+    /// `updateURL`.
+    public let releaseTagsURL: URL?
     /// Seconds between background update checks in every mode, only in QA mode with
     /// `SYMPHONY_BAR_UPDATE_CHECK_INTERVAL`; nil to follow the settings.
     public let updateCheckInterval: TimeInterval?
@@ -252,6 +257,7 @@ public struct AppStores {
             logDirectory = ChildLog.defaultDirectory(home: home)
             updateCacheDirectory = nil
             updateURL = UpdateChecker.latestReleaseURL
+            releaseTagsURL = UpdateChecker.releaseTagsURL
             updateCheckInterval = nil
             openRouterBaseURL = OpenRouterClient.baseURL
             openCodeGoBaseURL = OpenCodeGoClient.baseURL
@@ -271,6 +277,7 @@ public struct AppStores {
         logDirectory = qaMode.logDirectory
         updateCacheDirectory = qaMode.updateCacheDirectory
         updateURL = qaMode.updateURL ?? UpdateChecker.latestReleaseURL
+        releaseTagsURL = qaMode.updateURL == nil ? UpdateChecker.releaseTagsURL : nil
         updateCheckInterval = qaMode.updateCheckInterval
         openRouterBaseURL = qaMode.openRouterURL.map(OpenRouterClient.baseURL(api:)) ?? OpenRouterClient.baseURL
         openCodeGoBaseURL = qaMode.openRouterURL.map(OpenCodeGoClient.baseURL(stub:)) ?? OpenCodeGoClient.baseURL
