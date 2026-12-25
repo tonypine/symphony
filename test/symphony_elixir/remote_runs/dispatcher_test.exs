@@ -1886,10 +1886,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     end
 
     @tag manifest: "formbricks"
-    test "a CI Fix run of a web product names no browser adapter" do
+    test "a CI Fix or Review Feedback run of a web product names the web adapter's browser, since its steps run the repository's Playwright tests, and opens no ui_* tool" do
       _host_id = host!("linux", 2, 0)
-      assert Dispatcher.dispatch(@ticket, :ci_fix, run_id: "run-ci", prompt: "Fix it.\n") == {:ok, "run-ci"}
-      assert %{browser_adapter: nil, egress: []} = RunStore.get_run_spec("run-ci")
+
+      for kind <- [:ci_fix, :review_feedback] do
+        run_id = "run-#{kind}"
+        assert Dispatcher.dispatch(@ticket, kind, run_id: run_id, prompt: "Fix it.\n") == {:ok, run_id}
+        assert %{browser_adapter: %{name: "web-playwright", tree: tree}, adapters: [], egress: ["cdn.playwright.dev"]} = RunStore.get_run_spec(run_id)
+        assert tree == BuildInfo.adapter_tree("web-playwright")
+      end
     end
 
     @tag manifest: @android_app
