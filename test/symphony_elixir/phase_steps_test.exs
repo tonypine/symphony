@@ -1448,6 +1448,20 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert %{payload: %{outcome: "skipped", reason: reason}} = List.last(events("step.completed"))
       assert reason =~ ~r/^passed on these inputs at 11111111 \(.* UTC\); nothing it reads changed since$/
 
+      # The same question, of a step that failed at that head: never answered with files uncommitted now.
+      diffed = fn changed, clean? ->
+        runner = fn "git diff --name-only" <> _rest, _env, _timeout -> {:ok, {changed, 0}} end
+        changes = %{@clean | clean: clean?}
+        context(ctx, %{}, %{manifest: manifest, steps: steps, changes: changes, command_runner: runner})
+      end
+
+      assert PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", true))
+      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("mix.lock\n", true))
+      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", false))
+      # What the ticket holds changes with no file changed.
+      assert PhaseSteps.rests_on_workspace?(step(steps, "fast_checks"), diffed.("", true))
+      refute PhaseSteps.rests_on_workspace?(step(steps, "plan_checks"), diffed.("", true))
+
       # Another run, a diff git can't read, a lockfile or one of the step's files: it runs again.
       assert inputs_run.("run-2", "5555555566666666", ["docs/notes.md"]) == :passed
       assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}

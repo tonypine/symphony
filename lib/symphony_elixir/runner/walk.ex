@@ -589,6 +589,8 @@ defmodule SymphonyElixir.Runner.Walk do
       report_buffer: report_buffer,
       run_api: Keyword.get(options, :run_api, RunApiClient),
       answers: Keyword.get(options, :answers, Answers),
+      # What each machine step that went back to the agent failed on (`back_to_agent/4`), by its id.
+      failed_inputs: %{},
       steers: Keyword.get(options, :steers, Steers),
       harness: Keyword.get(options, :harness, AppServer),
       agent_processes: Keyword.get(options, :agent_processes, AgentProcesses),
@@ -957,14 +959,62 @@ defmodule SymphonyElixir.Runner.Walk do
         walk(steps, first_check_step(steps) || next_step, nil, %{}, context)
 
       {:conflict, [_ | _] = files} ->
-        walk(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, %{}, context)
+        back_to_agent(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, context)
 
       _current_or_not_taken ->
-        walk(steps, next_step, carry, %{}, context)
+        back_to_agent(steps, next_step, carry, context)
     end
   end
 
+  defp after_machine_steps(steps, next_step, %{step: _failed} = carry, context) when not is_map_key(carry, :asked_by_review),
+    do: back_to_agent(steps, next_step, carry, context)
+
   defp after_machine_steps(steps, next_step, carry, context), do: walk(steps, next_step, carry, %{}, context)
+
+  # A failed step goes back to the agent, once on the same inputs: when the agent's step changed nothing
+  # the step reads and it failed again, one more round would only say it a third time, so the run ends
+  # with both, for whoever can act on what the agent cannot. The second try is what tells a failure that
+  # comes and goes, or that the agent settled outside the workspace, from one that stays.
+  defp back_to_agent(steps, next_step, %{step: failed} = carry, context) do
+    context = Map.put(context, :changes, PhaseSteps.changes(context))
+    inputs = failed_inputs(failed, context)
+
+    if inputs && same_inputs?(context.failed_inputs[failed.id], inputs, failed, context) do
+      {:failed, failed.id, same_failure_words(failed, next_step, context)}
+    else
+      walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
+    end
+  end
+
+  # What a step failed on: the workspace's files and the services started (`WorkspaceState`), and its head
+  # when nothing was uncommitted. None for a step that reads the ticket's state, or files git cannot read.
+  defp failed_inputs(step, context) do
+    started? = &(&1.type == "service.started" and &1.run_id == context.run_id)
+    services = context |> RemoteSink.step_events() |> Enum.count(started?)
+    clean_head = if context.changes[:clean], do: context.changes[:head]
+    state = if PhaseSteps.rests_on_workspace?(step, context), do: WorkspaceState.read(context.workspace, services)
+    if state, do: %{state: state, services: services, clean_head: clean_head}
+  end
+
+  defp same_inputs?(nil, _inputs, _step, _context), do: false
+  defp same_inputs?(%{state: state}, %{state: state}, _step, _context), do: true
+
+  defp same_inputs?(%{services: services, clean_head: head}, %{services: services}, step, context) when is_binary(head),
+    do: PhaseSteps.reads_nothing_changed_since?(step, head, context)
+
+  defp same_inputs?(_earlier, _inputs, _step, _context), do: false
+
+  defp same_failure_words(failed, agent_step, context) do
+    ~s(The "#{failed.title}" step failed twice on the same inputs: the "#{agent_step.title}" step changed nothing it reads. ) <>
+      "How it failed: #{recorded_reason(failed, context)} What the agent said: #{recorded_reason(agent_step, context)}"
+  end
+
+  # Why the step's last end in this run says it ended so.
+  defp recorded_reason(step, context) do
+    ends = Enum.filter(RemoteSink.step_events(context), &(&1.type == "step.completed" and &1.run_id == context.run_id and &1.payload.step_id == step.id))
+    reason = ends |> List.last(%{payload: %{}}) |> Map.get(:payload) |> Map.get(:reason) || "nothing"
+    String.trim_trailing(reason, ".") <> "."
+  end
 
   defp machine_notice(context, {:started, step, _deadline}), do: at_step(context, step.id)
   defp machine_notice(_context, _notice), do: :ok
@@ -1548,7 +1598,8 @@ defmodule SymphonyElixir.Runner.Walk do
             {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
 
           {:ok, answers} ->
-            go_on.(answers, context |> granted(answers) |> Map.put(:taken_pending, answers -- known))
+            # What the person did or said may be what a failed step lacked.
+            go_on.(answers, context |> granted(answers) |> Map.merge(%{taken_pending: answers -- known, failed_inputs: %{}}))
         end
     end
   end

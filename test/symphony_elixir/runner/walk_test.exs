@@ -1177,6 +1177,58 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => _error}} = List.last(ReportBuffer.journal(context.names.buffer))
   end
 
+  # A check of notes/ alone, which passes once notes/ok.txt is there; `turns` is what the code step does each time.
+  defp walk_notes_check(context, turns) do
+    check = %{"name" => "notes", "check" => "ls notes/ok.txt {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}
+    manifest = put_in(context.spec["manifest"], ["toolchain", "types"], [check])
+    steps = manifest |> encoded_steps() |> Enum.filter(&(&1["id"] in ["prepare", "code", "types"]))
+    {:ok, left} = Agent.start_link(fn -> turns end)
+
+    script = fn "code", _prompt, session, _turn_options ->
+      {file, text, commits?, fields} = Agent.get_and_update(left, fn [turn | rest] -> {turn, rest} end)
+      path = Path.join(session.workspace, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      if commits?, do: commit!(session.workspace, "turn")
+      record_step(session, "code", Map.put(fields, :outcome, "passed"))
+    end
+
+    result = run_walk(%{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}, script)
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types", "outcome" => outcome}} <- ReportBuffer.journal(context.names.buffer), do: outcome
+    {result, ends, length(Agent.get(left, & &1))}
+  end
+
+  test "a check that fails twice on the same inputs ends the run, with why it failed and what the agent said", context do
+    turns = [
+      {"notes/n.txt", "broken\n", true, %{}},
+      # A commit, of nothing the check reads.
+      {"docs/why.md", "why\n", true, %{reason: "No change: the sandbox lacks a browser."}},
+      {"docs/why.md", "never reached\n", true, %{}}
+    ]
+
+    assert {{:failed, "types", why}, ["failed", "failed"], 1} = walk_notes_check(context, turns)
+    assert why =~ ~r/^The "Types and slow checks" step failed twice on the same inputs: the "Write the code" step changed nothing it reads\. How it failed: .+ What the agent said: /
+    assert why =~ "What the agent said: No change: the sandbox lacks a browser."
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => ^why}} = List.last(ReportBuffer.journal(context.names.buffer))
+  end
+
+  test "a check that fails twice on the same uncommitted files ends the run too, also when the agent gave no reason", context do
+    turns = [{"notes/n.txt", "broken\n", false, %{}}, {"notes/n.txt", "broken\n", false, %{}}]
+    assert {{:failed, "types", why}, ["failed", "failed"], 0} = walk_notes_check(context, turns)
+    assert why =~ "What the agent said: nothing."
+  end
+
+  test "a check that fails again on inputs the agent did change goes back to it, until it passes", context do
+    turns = [
+      {"notes/n.txt", "broken\n", false, %{}},
+      {"notes/n.txt", "still broken\n", true, %{}},
+      {"notes/n.txt", "broken again\n", true, %{}},
+      {"notes/ok.txt", "fixed\n", true, %{}}
+    ]
+
+    assert walk_notes_check(context, turns) == {{:done, :handed_off}, ["failed", "failed", "failed", "passed"], 0}
+  end
+
   test "an agent that fails a step back to one the list lacks, or records no end twice, fails the walk", context do
     script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "failed", returns_to: "nowhere"}) end
     assert {:failed, "code", reason} = run_walk(context, script)

@@ -536,6 +536,22 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp passed_at(pass), do: Calendar.strftime(pass.at, "%Y-%m-%d %H:%M")
 
+  @doc """
+  Whether what the machine `step` answers rests on the workspace alone: none of its commands is one
+  Symphony runs itself on the ticket's state (its findings, its plan's checks, the check that failed
+  in CI), which changes with no file changed.
+  """
+  @spec rests_on_workspace?(step(), context()) :: boolean()
+  def rests_on_workspace?(step, context), do: step |> commands(context) |> Enum.all?(&reusable_command?(&1, context))
+
+  @doc """
+  Whether the workspace is clean now, as it was at the commit `earlier_head`, and none of the files
+  changed since is one the machine `step` reads (`SymphonyElixir.StepList.Inputs`). `context` needs
+  `changes` (`changes/1`).
+  """
+  @spec reads_nothing_changed_since?(step(), String.t(), context()) :: boolean()
+  def reads_nothing_changed_since?(step, earlier_head, context), do: clean_head(context) != nil and inputs_unchanged?(step, earlier_head, context)
+
   # Whether none of the files changed since `passed_head` is an input of the step; an input that
   # can't be read (a step the manifest states none for, a head git no longer has) never is.
   defp inputs_unchanged?(%ListStep{} = step, passed_head, %{manifest: %RepoManifest{} = manifest} = context) do

@@ -3859,6 +3859,13 @@ box applies to the changed files; a box the manifest leaves empty keeps its step
 empty, never as passed or skipped. When the handoff's agent turn ends, the runner pushes the branch
 through Symphony and Symphony opens the pull request.
 
+**A step that fails twice on the same inputs ends the run.** A machine step that failed goes back to
+the agent, and runs again once the agent's step ends. When that step changed nothing the machine step
+reads and it fails again, one more round would only say the same: the run on a host ends as failed,
+`The "<step>" step failed twice on the same inputs: the "<agent step>" step changed nothing it reads`, with
+how it failed and what the agent recorded, and the Conductor reads it as any failed run. The agent may
+still try anything, a service or a tool outside the workspace included: the second try shows whether it helped.
+
 **A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
 it is now) is `skipped` when none of the files changed since that head is one it reads, with the
