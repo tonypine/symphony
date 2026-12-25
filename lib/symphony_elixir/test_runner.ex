@@ -51,6 +51,7 @@ defmodule SymphonyElixir.TestRunner do
   check failed (`coverage_gap`).
   """
 
+  alias SymphonyElixir.CommandOutput
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.ProjectFiles
@@ -109,7 +110,8 @@ defmodule SymphonyElixir.TestRunner do
   (`not_built_here`), the files given to a command that may have left them out of its build
   (`maybe_not_built`, a build condition Symphony cannot tell: never among `ran`), and the tests that
   did not run, skipped or excluded (`not_run`, their files relative to the workspace; nil when some
-  did not and their command does not name them).
+  did not and their command does not name them), and all that each command with a failure or an error
+  printed (`failed_outputs`, never cut: too long for a prompt or an event).
   """
   @type outcome :: %{
           counts: Adapter.counts() | nil,
@@ -125,8 +127,12 @@ defmodule SymphonyElixir.TestRunner do
           notes: [note()],
           not_built_here: [String.t()],
           maybe_not_built: [String.t()],
-          not_run: [Adapter.test_not_run()] | nil
+          not_run: [Adapter.test_not_run()] | nil,
+          failed_outputs: [failed_output()]
         }
+
+  @typedoc "A command with a failure or an error, as it ran, and the whole of what it printed."
+  @type failed_output :: %{command: String.t(), output: String.t()}
 
   @typedoc "Runs a shell command in a directory with an environment and a timeout, as `SymphonyElixir.Workspace.run_step_command/5`."
   @type command_runner :: (String.t(), Path.t(), map(), pos_integer() -> command_result())
@@ -610,16 +616,33 @@ defmodule SymphonyElixir.TestRunner do
             tests_run: tests_run(outcome, command.adapter, finished)
         }
 
-        not_reached(outcome, result, command, finished, toolchain)
+        outcome
+        |> not_reached(result, command, finished, toolchain)
+        |> keep_failed_output(command_line, printed(result))
       else
-        {:error, reason} -> unrun(command, reason, "")
-        {:failed_before, reason, output, :no_result} -> unrun(command, reason, output)
-        {:failed_before, reason, output, status} -> failed_command(command, reason, {output, status})
+        {:error, reason} ->
+          unrun(command, reason, "")
+
+        {:failed_before, before, reason, output, :no_result} ->
+          command |> unrun(reason, output) |> keep_failed_output(before, output)
+
+        {:failed_before, before, reason, output, status} ->
+          command |> failed_command(reason, {output, status}) |> keep_failed_output(before, output)
       end
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
     outcome
   end
+
+  defp keep_failed_output(outcome, command_line, output) do
+    if output == "" or (outcome.errors == [] and outcome_failures(outcome) == []),
+      do: outcome,
+      else: %{outcome | failed_outputs: [%{command: command_line, output: String.replace_invalid(output)}]}
+  end
+
+  defp printed({:ok, {output, _status}}), do: output
+  defp printed({:timeout, output}), do: output
+  defp printed({:error, _reason}), do: ""
 
   defp finished_with(finished, {:ok, {output, status}}), do: Map.merge(finished, %{output: output, exit_status: status})
   defp finished_with(finished, _no_end), do: finished
@@ -725,9 +748,9 @@ defmodule SymphonyElixir.TestRunner do
 
       case runner.(step["run"], step_dir, Map.merge(env, Map.get(step, "env", %{})), max(deadline - System.monotonic_time(:millisecond), 1)) do
         {:ok, {_output, 0}} -> :ok
-        {:ok, {output, status}} -> {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
-        {:timeout, output} -> {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
-        {:error, reason} -> {:failed_before, "`#{step["run"]}` could not run: #{FailureCause.describe(reason)}", "", :no_result}
+        {:ok, {output, status}} -> {:failed_before, step["run"], "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
+        {:timeout, output} -> {:failed_before, step["run"], "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
+        {:error, reason} -> {:failed_before, step["run"], "`#{step["run"]}` could not run: #{FailureCause.describe(reason)}", "", :no_result}
       end
     end
   end
@@ -831,7 +854,7 @@ defmodule SymphonyElixir.TestRunner do
   defp coverage_gap_error(command, status, output) do
     command
     |> runner_error("every test passed, and the runner's coverage check of what changed failed (exit status #{status})", output, :failed)
-    |> Map.merge(%{coverage_gap: true, exit_status: status})
+    |> Map.merge(%{coverage_gap: true, exit_status: status, lines: last_error_lines(output)})
   end
 
   @doc """
@@ -846,7 +869,7 @@ defmodule SymphonyElixir.TestRunner do
 
   # What a command that ended with `results` says, before what is particular to how it ended.
   defp ended(command, results) do
-    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_without_result, :tests_run, :errors, :notes, :not_run], &{&1, []})
+    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_without_result, :tests_run, :errors, :notes, :not_run, :failed_outputs], &{&1, []})
     Map.merge(nothing, %{results: results, ran: command.tests -- command.maybe_not_built})
   end
 
@@ -883,7 +906,8 @@ defmodule SymphonyElixir.TestRunner do
       tests_run: Enum.flat_map(outcomes, & &1.tests_run),
       errors: Enum.flat_map(outcomes, & &1.errors),
       notes: Enum.flat_map(outcomes, & &1.notes),
-      not_run: merge_not_run(Enum.map(outcomes, & &1.not_run))
+      not_run: merge_not_run(Enum.map(outcomes, & &1.not_run)),
+      failed_outputs: Enum.flat_map(outcomes, & &1.failed_outputs)
     }
   end
 
@@ -932,17 +956,32 @@ defmodule SymphonyElixir.TestRunner do
 
     names = failures |> Enum.take(@named_failures) |> Enum.map_join(", ", & &1.test)
     more = if length(failures) > @named_failures, do: " and #{length(failures) - @named_failures} more", else: ""
-    "\nFailed tests, read from the output above:\n#{listed}#{length(failures)} test(s) failed: #{names}#{more}\n"
+    "\nFailed tests, read from the command's output:\n#{listed}#{length(failures)} test(s) failed: #{names}#{more}\n"
   end
 
-  @doc "The last #{@error_line_limit} lines of `output` that say something: colours and blank lines left out."
+  @doc "All that the commands of `outcome` with a failure or an error printed, each after its `$ <command>` line; nil when they printed nothing."
+  @spec whole_failed_output(outcome()) :: String.t() | nil
+  def whole_failed_output(%{failed_outputs: []}), do: nil
+  def whole_failed_output(%{failed_outputs: outputs}), do: Enum.map_join(outputs, "\n", &"$ #{&1.command}\n#{&1.output}\n")
+
+  @doc """
+  The lines of `output` that say something, colours and blank lines left out: at most #{@error_line_limit}, its first
+  and its last with a line between them that says how many were left out (`SymphonyElixir.CommandOutput`).
+  """
   @spec error_lines(String.t()) :: [String.t()]
-  def error_lines(output) do
+  def error_lines(output), do: output |> printed_lines() |> CommandOutput.keep_head_and_tail_lines(@error_line_limit)
+
+  @doc "The last #{@error_line_limit} lines of `output` that say something, for a tool known to end with why it failed."
+  @spec last_error_lines(String.t()) :: [String.t()]
+  def last_error_lines(output), do: output |> printed_lines() |> Enum.take(-@error_line_limit)
+
+  @doc "The lines of `output` that say something: colours and blank lines left out."
+  @spec printed_lines(String.t()) :: [String.t()]
+  def printed_lines(output) do
     output
     |> String.replace(@ansi, "")
     |> String.split(["\r\n", "\n"])
     |> Enum.map(&String.trim_trailing/1)
     |> Enum.reject(&(String.trim(&1) == ""))
-    |> Enum.take(-@error_line_limit)
   end
 end

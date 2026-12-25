@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Conductor.WatchTest do
     Cache.clear()
   end
 
-  defp step(id, step_id, outcome), do: %Event{id: id, type: "step.completed", payload: %{step_id: step_id, outcome: outcome}}
+  defp step(id, step_id, outcome, mode \\ "machine"), do: %Event{id: id, type: "step.completed", payload: %{step_id: step_id, outcome: outcome, mode: mode}}
 
   defp start_watch!(opts) do
     name = :"watch_#{System.unique_integer([:positive])}"
@@ -52,7 +52,8 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       assert {"step_failed", seen} = once
       assert Watch.trigger([step("e1", "build", "failed")], run, @watch, seen) == nil
 
-      assert {"step_failed_twice", _seen} = Watch.trigger([step("e1", "build", "failed"), step("e2", "build", "failed")], run, @watch, seen)
+      again = [step("e1", "build", "failed"), step("c1", "code", "passed", "delegated"), step("e2", "build", "failed")]
+      assert {"step_failed_twice", _seen} = Watch.trigger(again, run, @watch, seen)
       assert {"step_failed", _seen} = Watch.trigger([step("e1", "build", "failed"), step("e3", "tests", "failed")], run, @watch, seen)
       assert Watch.trigger([step("e4", "build", "passed")], run, @watch, MapSet.new()) == nil
 
@@ -71,6 +72,25 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       # An agent's step.completed that carries a result is not the pass's answer.
       agent_answer = %{answer.("n3", "blocked") | actor: %{kind: :agent, run_kind: "qa", run_id: "r"}}
       assert Watch.trigger([agent_answer], run, @watch, MapSet.new()) == nil
+    end
+
+    test "a step failed twice only when an agent's turn ended between its two failures", %{run: run} do
+      trigger = fn events -> events |> Watch.trigger(run, @watch, MapSet.new(["e1"])) |> elem(0) end
+      failed = &step(&1, "tests", "failed")
+
+      # Symphony ran the step again by itself: nobody had tried to fix it.
+      assert trigger.([failed.("e1"), failed.("e2")]) == "step_failed"
+      assert trigger.([failed.("e1"), step("m1", "build", "passed"), failed.("e2")]) == "step_failed"
+      # A turn before the first failure, one after the second, and one that waits on a question are no try either.
+      turn = &step(&1, "code", &2, "delegated")
+      assert trigger.([turn.("c0", "passed"), failed.("e1"), failed.("e2"), turn.("c1", "passed")]) == "step_failed"
+      assert trigger.([failed.("e1"), turn.("c1", "paused"), failed.("e2")]) == "step_failed"
+
+      assert trigger.([failed.("e1"), turn.("c1", "passed"), step("m1", "build", "passed"), failed.("e2")]) == "step_failed_twice"
+      # An agent step that fails again ended a turn itself.
+      assert trigger.([turn.("e1", "failed"), turn.("e2", "failed")]) == "step_failed_twice"
+      # Another step's failure is none of this one's.
+      assert trigger.([step("e1", "build", "failed"), turn.("c1", "passed"), failed.("e2")]) == "step_failed"
     end
 
     test "a run past its minutes or its tokens counts while it stays over and waits on no one", %{run: run} do
@@ -130,21 +150,27 @@ defmodule SymphonyElixir.Conductor.WatchTest do
 
     defp failed(id, artifacts), do: %Event{id: id, type: "step.completed", payload: %{step_id: "build", title: "Build", outcome: "failed"}, artifacts: artifacts}
 
-    test "the newest failed step carries the tail of its output", ctx do
+    test "the newest failed step carries the start and the end of its output", ctx do
       old = kept(ctx, "step_output", "old", "an old failure")
-      output = kept(ctx, "step_output", "new", Enum.map_join(1..60, "\n", &"line #{&1}"))
+      output = kept(ctx, "step_output", "new", Enum.map_join(1..600, "\n", &"line #{&1}"))
 
       live = Watch.live(ctx.run, [failed("f1", [old]), step("c1", "code", "passed"), failed("f2", [output])])
 
       assert %{step_id: "build", title: "Build", output: text} = live.failed_step
-      assert String.starts_with?(text, "line 21")
-      assert String.ends_with?(text, "line 60")
+      assert String.starts_with?(text, "line 1\n")
+      assert text =~ "lines left out"
+      assert String.ends_with?(text, "line 600")
+      assert String.length(text) <= 3_000
+
+      # A test step's own report says it shorter than all its tests printed.
+      reported = put_in(failed("f3", [output]).payload[:reason_detail], "1 failed: Rule: color-contrast")
+      assert %{failed_step: %{output: "1 failed: Rule: color-contrast"}} = Watch.live(ctx.run, [reported])
     end
 
-    test "an output over 3000 characters keeps its end", ctx do
+    test "an output of one line over 3000 characters keeps its end", ctx do
       id = kept(ctx, "step_output", "long", String.duplicate("x", 5_000) <> "\nthe real error")
       %{failed_step: %{output: text}} = Watch.live(ctx.run, [failed("f1", [id])])
-      assert String.length(text) <= 3_003 + String.length(" [cut by Symphony]")
+      assert String.length(text) <= 3_000
       assert String.ends_with?(text, "the real error")
     end
 

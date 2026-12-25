@@ -3738,12 +3738,22 @@ prompts of the run's later turns. A machine step runs each command whose `when` 
 the workspace hook runner, with the step's `timeout_ms` and the agent allow-list environment plus
 the changed files, and records `step.started` and `step.completed` with its output as a
 `step_output` artifact. `passed` goes to the next step; `failed` to its `on_fail`, the next turn's
-prompt carrying the output; no result runs it again, up to `no_result_limit` in a row, then ends it
+prompt carrying the output. An output too long for the prompt MUST be cut to its start and its end, saying
+how many lines were left out between, never to its end alone. When the step ran tests or a command of the repository's, the
+whole output, without the run's secrets, MUST be in a file the agent can read, which the prompt names, and
+in the step's artifact (which MAY be cut the same way past 2 MB). No result runs it again, up to `no_result_limit` in a row, then ends it
 `paused` on a Question (go on past it, run it again, or the person's own words) that pauses the
 ticket; a `when` that doesn't match the change skips it with the reason. A machine step whose last
 run of the same commands passed on the workspace's current head, with nothing uncommitted then and
 now, MUST NOT run again: it is `skipped`, naming that pass, and the walk goes on (a restarted run on
 the same head). A step of Symphony's own commands, which read the ticket, always runs.
+
+When a step that runs tests the change did not write (`tests_last_failures`, `tests_related`,
+`tests_wider`, `e2e_tests`) fails in a run on a host and the base branch moved since the run took it in,
+the runner MUST merge the base branch in and MUST hand the failure to the agent in that same turn, before
+any step runs again: the step's output, that the base branch was merged in after the failure, the files the
+merge brought in, and that the failed test is to be run first. The failure counts against the inputs the step
+ran on, the branch before the merge. A base branch that conflicts is left out, and the agent is told the files.
 
 An agent step MAY set what its turn runs with (`model`, `effort`), the session it continues
 (`session`: steps with one name continue one session; `fresh` starts one for that step alone) and
@@ -6726,8 +6736,8 @@ Scoped GitHub tool extension contract:
   and MUST be refused, naming each, when it is one in several) and single tests, each a file and a name the service itself lists for it: another name MUST be
   refused with the ones the file holds, and a test its runner cannot run alone with why. It MUST bound
   the files and tests of a call (20) and say so. It MUST find each file's test framework from the
-  repository's manifest and MUST return the counts and the failures only, bounded, never the full output,
-  each failure with the file and name the tool takes back when the results name the test for certain.
+  repository's manifest and MUST return the counts and the failures, bounded, and name a file the agent can read
+  that holds all a command with a failure printed. A runner whose results the service cannot read gives the start and the end of its output. Each failure comes with the file and name the tool takes back when the results name the test for certain.
   A file or a test MUST run again when a file of the workspace (uncommitted and untracked ones included,
   ignored ones not) or the run's services changed since its last run in the round of the run's `code`
   step (from the latest `step.started` of `code`, else the run's `run.started`), and an identical rerun
@@ -6741,7 +6751,7 @@ Scoped GitHub tool extension contract:
   with no failing test, or ran none of the tests it was given, MUST count as a failure of every file and
   test it was given, and one that gave no result, in any repeat, as no pass of them: for the counts, the
   rerun rule, the `code` step and a proof alike. The answer MUST carry the command's exit status and the
-  end of its output, and the record why it failed (`command_errors`, `files_without_result`,
+  start and the end of its output, and the record why it failed (`command_errors`, `files_without_result`,
   `tests_without_result`). A non-zero exit with every test passed MUST count as a coverage gap only for whole
   files of a runner whose `coverage` is on and whose output names the gap; such a run MUST NOT prove a check.
   A failure whose file the results do not tell MUST fail every file of its
@@ -6786,8 +6796,8 @@ Scoped GitHub tool extension contract:
   round of the `code` step and one whose last run failed at most 3 more times, a class run counting for
   each of its tests and a test run for its class whatever form names them, read from the
   `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
-  and the failing tests with their messages only, bounded. A call with no result MUST be recorded too, with
-  its tests as `tests_without_result` and why, the exit status and the end of the output as
+  and the failing tests with their messages, bounded, and name the file that holds the whole output of a run that did not pass. A call with no result MUST be recorded too, with
+  its tests as `tests_without_result` and why, the exit status and the start and the end of the output as
   `command_errors`; it MUST NOT count for those limits, and a test the output does not show a pass of MUST
   NOT count as passed.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and

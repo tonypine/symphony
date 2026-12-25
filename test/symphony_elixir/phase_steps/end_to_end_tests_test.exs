@@ -288,7 +288,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
              (exit status 1)
              """)
 
-      refute output =~ "Failed tests, read from the output above"
+      refute output =~ "Failed tests, read from"
       assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "HomeTests.testNew(): testNew broke"
       assert [%{outcome: "failed", reason: reason, failures: [%{scenario: "app-e2e", exit_status: 65}]}] = completed()
       assert reason == "Failed: the app-e2e suite (xcuitest) exited 65: HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)"
@@ -384,12 +384,15 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       assert %{title: "this ticket: the end-to-end tests could not run"} = EndToEndTests.question(%{}, "why")
     end
 
-    test "a failing suite's long output keeps its last lines only" do
-      printed = Enum.map_join(1..20, "\n", &"line #{&1}")
+    test "a failing suite's long output keeps its first and last lines" do
+      printed = Enum.map_join(1..600, "\n", &"line #{&1}")
       context = %{manifest: manifest(), changes: %{changed: ["web/a.ts"]}}
       assert {:ok, {_output, 1}, %{reason: reason, failures: [failure]}} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:ok, {printed, 1}} end)
-      assert reason == "Failed: the web-e2e suite (playwright) exited 1: line 20"
-      assert failure == %{scenario: "web-e2e", tool: "playwright", exit_status: 1, printed: Enum.map_join(9..20, "\n", &"line #{&1}")}
+      assert reason == "Failed: the web-e2e suite (playwright) exited 1: line 600"
+      assert %{scenario: "web-e2e", tool: "playwright", exit_status: 1, printed: kept} = failure
+      assert String.starts_with?(kept, "line 1\nline 2\n") and String.ends_with?(kept, "\nline 600")
+      assert kept =~ "lines left out"
+      assert byte_size(kept) <= 1_200
     end
   end
 end

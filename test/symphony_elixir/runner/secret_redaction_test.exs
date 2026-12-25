@@ -3,6 +3,7 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
   use ExUnit.Case, async: false
 
   alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.CommandOutput
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{StepAnswer, Transcript}
   alias SymphonyElixir.QaAgent.StepPayload
@@ -132,6 +133,9 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
       first: {60, &SecretRedaction.first_characters(&1, 60)},
       last: {-60, &SecretRedaction.last_characters(&1, 60)},
       last_bytes: {-60, &SecretRedaction.last_bytes(&1, 60)},
+      # 164 bytes of two-byte characters at either end.
+      output_head: {82, &CommandOutput.keep_head_and_tail(&1, 400)},
+      output_tail: {-82, &CommandOutput.keep_head_and_tail(&1, 400)},
       step_reason: {300, &StepAnswer.reason/1},
       qa_reason: {4_000, &StepPayload.reason(&1).reason_detail},
       qa_answer: {1_500, &StepPayload.result(%{"status" => "fail", "expected" => "x", "actual" => &1}).actual},
@@ -148,6 +152,14 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
       parts = for size <- 3..12, start <- 0..(12 - size), do: String.slice(secret, start, size)
       refute String.contains?(sent, parts), "#{name} cut #{offset} from the value leaves a part of it: #{String.slice(sent, -40, 40)}"
     end
+  end
+
+  test "a command's whole output in a file the agent reads holds none of them" do
+    hold(%{"TOKEN" => "tok-123456"})
+    folder = Path.join(System.tmp_dir!(), "whole-output-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(folder) end)
+    path = CommandOutput.write_whole(%{answer_dir: folder}, "out.log", "token=tok-123456\nfailed\n")
+    assert File.read!(path) == "token=[redacted]\nfailed\n"
   end
 
   # What a tool cut itself, or a cut no one thought of.

@@ -173,7 +173,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
 
   defp recorded(ctx), do: for(%{"type" => "tests.ran", "payload" => payload} <- ReportBuffer.journal(ctx.buffer), do: payload)
 
-  test "a call that reaches no result says why with the exit status and the last lines, and is recorded; no limit counts it", ctx do
+  test "a call that reaches no result says why with the exit status, the first and last lines and the file of the whole output, and is recorded; no limit counts it", ctx do
     no_test = "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds\n** TEST EXECUTE SUCCEEDED **\n"
     opts = session(ctx, desktop_jobs: jobs([{0, no_test}, {65, "error: build failed\n"}, {:timeout, "slow\n"}]))
 
@@ -182,6 +182,8 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
       assert message =~ said
       assert answer["exit_status"] == status
       assert List.last(answer["lines"]) == last
+      assert "The whole output is in " <> named = answer["whole_output"]
+      assert named |> String.trim_trailing(".") |> File.read!() =~ last
 
       assert %{"passed" => 0, "failed" => ^failed, "scenario" => "app-home", "tests" => tests, "tests_without_result" => tests, "failed_tests" => [], "command_errors" => errors} =
                List.last(recorded(ctx))

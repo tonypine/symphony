@@ -19,7 +19,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
   require Logger
 
   alias SymphonyElixir.AgentTools.TicketRepo
-  alias SymphonyElixir.{Config, TicketEvents, WorkspaceHead}
+  alias SymphonyElixir.{CommandOutput, Config, TicketEvents, WorkspaceHead}
   alias SymphonyElixir.Runner.{ReportBuffer, SecretRedaction}
 
   @code_step "code"
@@ -82,7 +82,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
     end
   end
 
-  @typedoc "A command that did not pass: its runner's or suite's name, why, and the last lines it printed."
+  @typedoc "A command that did not pass: its runner's or suite's name, why, and the lines of what it printed that are kept."
   @type command_error :: %{
           required(:runner) => String.t(),
           required(:reason) => String.t(),
@@ -94,13 +94,13 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
   @command_error_lines 20
   @command_error_line_max 500
 
-  @doc "Why each command of `errors` failed or gave no result, and the end of what it printed, as a `tests.ran` keeps them (`command_errors`)."
+  @doc "Why each command of `errors` failed or gave no result, and the start and the end of what it printed, as a `tests.ran` keeps them (`command_errors`)."
   @spec command_errors([command_error()]) :: [String.t()]
   def command_errors(errors) do
     kept = div(@command_error_lines, max(length(errors), 1))
 
     errors
-    |> Enum.flat_map(&["#{&1.runner}: #{&1.reason}" | Enum.take(&1.lines, -max(kept - 1, 0))])
+    |> Enum.flat_map(&["#{&1.runner}: #{&1.reason}" | CommandOutput.keep_head_and_tail_lines(&1.lines, max(kept - 1, 0))])
     |> Enum.take(@command_error_lines)
     |> Enum.map(&SecretRedaction.first_characters(&1, @command_error_line_max))
   end

@@ -41,7 +41,7 @@ defmodule SymphonyElixir.StaticChecks.MixCompile do
 
   defp unlocated(output) do
     output
-    |> TestRunner.error_lines()
+    |> TestRunner.last_error_lines()
     |> Enum.reject(&Regex.match?(@progress, String.trim(&1)))
     |> Enum.take(-@fallback_lines)
     |> Enum.map(&%{file: nil, line: nil, message: &1})

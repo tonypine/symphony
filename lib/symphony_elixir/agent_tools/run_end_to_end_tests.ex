@@ -4,7 +4,8 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   @moduledoc """
   The `run_e2e_tests` agent tool: runs one or a few tests of a scenario's end-to-end (E2E) suite
   during the turn, as the End-to-end tests step runs the whole suite
-  (`SymphonyElixir.PhaseSteps.EndToEndTests`), and returns what failed, never the raw output.
+  (`SymphonyElixir.PhaseSteps.EndToEndTests`), and returns what failed, with the file that holds all the
+  suite printed (`whole_output`).
 
   Only an XCUITest suite that needs the desktop (`scenarios[]` with a `run` line, `tool: xcuitest`
   and `needs: [desktop]` in the repository's manifest) runs this way: the manifest gives no generic way
@@ -27,12 +28,13 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   `failed_tests` among them. The ones that reached no result are its `tests_without_result`: all of them
   after a build error, a prepare that failed, a run that skipped them all, a timeout or a host that could not run the job, and the ones
   the suite's output does not show a pass of when others ran (a crash, a skipped test, a name no test has). They did not pass, count
-  for no limit and may run again; `command_errors` says why, with the exit status and the end of the output,
+  for no limit and may run again; `command_errors` says why, with the exit status and the start and the end of the output,
   and so does the answer. A command that ended and reached no test counts as one failed, as in `run_tests`.
   """
 
   alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.CommandOutput
   alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.{RepoManifest, Workspace}
   alias SymphonyElixir.RepoManifest.Scenario
@@ -60,7 +62,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
           "the manifest's prepare commands, then the scenario's XCUITest line with `-only-testing` for each test, as a desktop job of the macOS host, building incrementally. " <>
           "Only XCUITest suites that need the desktop, and only in a run on a macOS host. " <>
           "A test runs once per round of the code step, unless its last run in the round failed: then you may run it again, up to #{@reruns_after_failure} more times, to check your fix. " <>
-          "Returns the counts and the failing tests with their messages, never the full output, names the tests that reached no result (`no_result`) with the exit status and the last lines, and records the result on the ticket as `tests.ran`.",
+          "Returns the counts and the failing tests with their messages, names the file that holds all it printed (`whole_output`) and the tests that reached no result (`no_result`) with the exit status and the first and last lines, and records the result on the ticket as `tests.ran`.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -189,8 +191,14 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     |> put_when(not_passed != [], "no_result", not_passed)
     |> put_when(reason != nil, "message", "#{reason}: none of them counts as passed.")
     |> put_when(reason != nil, "exit_status", status)
-    |> put_when(reason != nil, "lines", last_lines(printed))
+    |> put_when(reason != nil, "lines", start_and_end(printed))
+    |> put_whole_output(status != 0 or reason != nil, printed, ran.context)
   end
+
+  defp put_whole_output(answer, true, printed, context) when printed != "",
+    do: CommandOutput.put_whole_output(answer, context, String.replace_invalid(printed))
+
+  defp put_whole_output(answer, _failed?, _printed, _context), do: answer
 
   defp not_passed_reason(true, _not_passed, status), do: "The suite failed as a whole, with no failing test (exit status #{status})"
 
@@ -209,12 +217,13 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   defp no_result(ran, failed, reason, next, printed, status \\ nil) do
     recorded = record(ran, %{passed: 0, failed: failed, skipped: 0, failed_tests: []}, ran.tests, reason, printed)
 
-    %{"ran" => false, "message" => String.trim("#{reason} #{next}"), "no_result" => ran.tests, "lines" => last_lines(printed), "recorded" => recorded}
+    %{"ran" => false, "message" => String.trim("#{reason} #{next}"), "no_result" => ran.tests, "lines" => start_and_end(printed), "recorded" => recorded}
     |> put_when(status != nil, "exit_status", status)
+    |> put_whole_output(true, printed, ran.context)
   end
 
   defp record(ran, counts, without_result, reason, printed) do
-    errors = if reason, do: [%{runner: ran.scenario.id, reason: reason, lines: last_lines(printed)}], else: []
+    errors = if reason, do: [%{runner: ran.scenario.id, reason: reason, lines: start_and_end(printed)}], else: []
 
     payload =
       counts
@@ -259,8 +268,8 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
   end
 
-  defp last_lines(printed) do
-    printed |> String.split(["\r\n", "\n"]) |> Enum.reject(&(String.trim(&1) == "")) |> Enum.take(-@printed_lines)
+  defp start_and_end(printed) do
+    printed |> String.split(["\r\n", "\n"]) |> Enum.reject(&(String.trim(&1) == "")) |> CommandOutput.keep_head_and_tail_lines(@printed_lines)
   end
 
   # The tests the call did not run, and why: they passed already, or spent their reruns.

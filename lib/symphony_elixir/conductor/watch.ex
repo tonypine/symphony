@@ -9,8 +9,8 @@ defmodule SymphonyElixir.Conductor.Watch do
 
     * the run asked for a check of the plan to be waived and waits for the answer (`waiver_requested`,
       `SymphonyElixir.WaiverRequests`);
-    * a step of the run ended `failed` (`step_failed`), or the same step failed twice
-      (`step_failed_twice`);
+    * a step of the run ended `failed` (`step_failed`), or the same step failed again after
+      an agent's turn ended (`step_failed_twice`): with no turn between, nobody had tried to fix it;
     * a step of a stepped QA pass answered `plan_mismatch` or `blocked` (`qa_step_answer`), read from
       the `result` the pass puts on the step's own `step.completed` (`SymphonyElixir.QaAgent.StepPayload`);
     * the run passed `watch.run_minutes` (`run_minutes`) or `watch.run_tokens` (`run_tokens`),
@@ -31,13 +31,12 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, Conductor, Config, Orchestrator, WaiverRequests}
+  alias SymphonyElixir.{Artifacts, CommandOutput, Conductor, Config, Orchestrator, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer}
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @tick_ms 30_000
-  @output_lines 40
   @output_chars 3_000
   @qa_answer_statuses ["plan_mismatch", "blocked"]
 
@@ -216,19 +215,18 @@ defmodule SymphonyElixir.Conductor.Watch do
   @spec trigger([Event.t()], map(), Config.Schema.Conductor.Watch.t(), MapSet.t(String.t())) ::
           {String.t(), MapSet.t(String.t())} | nil
   def trigger(events, run, watch, seen) do
-    failed = Enum.filter(events, &(&1.type == "step.completed" and &1.payload[:outcome] == "failed"))
-    new = Enum.reject(failed ++ Enum.filter(events, &qa_answer?/1), &MapSet.member?(seen, &1.id))
+    new = Enum.reject(Enum.filter(events, &failure?/1) ++ Enum.filter(events, &qa_answer?/1), &MapSet.member?(seen, &1.id))
     seen = Enum.reduce(new, seen, &MapSet.put(&2, &1.id))
 
-    case event_trigger(new, failed) || limit_trigger(run, watch) do
+    case event_trigger(new, events) || limit_trigger(run, watch) do
       nil -> nil
       trigger -> {trigger, seen}
     end
   end
 
-  defp event_trigger(new, failed) do
+  defp event_trigger(new, events) do
     cond do
-      new_failure?(new) and failed_twice?(failed, new) -> "step_failed_twice"
+      Enum.any?(new, &(failure?(&1) and failed_twice?(&1, events))) -> "step_failed_twice"
       new_failure?(new) -> "step_failed"
       new != [] -> "qa_step_answer"
       true -> nil
@@ -252,12 +250,22 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   defp qa_answer?(_event), do: false
 
-  defp new_failure?(new), do: Enum.any?(new, &(&1.type == "step.completed" and &1.payload[:outcome] == "failed"))
+  defp new_failure?(new), do: Enum.any?(new, &failure?/1)
+  defp failure?(event), do: event.type == "step.completed" and event.payload[:outcome] == "failed"
 
-  defp failed_twice?(failed, new) do
-    counts = Enum.frequencies_by(failed, & &1.payload[:step_id])
-    Enum.any?(new, &(&1.type == "step.completed" and &1.payload[:outcome] == "failed" and Map.get(counts, &1.payload[:step_id], 0) >= 2))
+  # Whether an agent's turn ended after the step's first failure of `events` and before this one; an agent
+  # step's own failure is the end of such a turn.
+  defp failed_twice?(failure, events) do
+    {until_failure, _later} = Enum.split_while(events, &(&1.id != failure.id))
+
+    case Enum.drop_while(until_failure, &(not (failure?(&1) and &1.payload[:step_id] == failure.payload[:step_id]))) do
+      [_first_failure | since] -> Enum.any?(since ++ [failure], &agent_turn_ended?/1)
+      [] -> false
+    end
   end
+
+  defp agent_turn_ended?(event),
+    do: event.type == "step.completed" and event.payload[:mode] in ["delegated", "orchestrated"] and event.payload[:outcome] != "paused"
 
   defp minutes(%{started_at: %DateTime{} = started_at}), do: DateTime.diff(DateTime.utc_now(), started_at, :second) / 60
   defp minutes(_run), do: 0
@@ -299,10 +307,11 @@ defmodule SymphonyElixir.Conductor.Watch do
     }
   end
 
-  # The newest step that ended `failed`: its id, title, reason and the tail of its output, read from the
-  # `step_output` artifact a machine step keeps on its `step.completed` (an agent step keeps none).
+  # The newest step that ended `failed`: its id, title, reason and the start and the end of what says why: the report
+  # its `step.completed` carries (`reason_detail`), else the `step_output` artifact a machine step keeps (an
+  # agent step keeps none).
   defp failed_step(events) do
-    case events |> Enum.filter(&(&1.type == "step.completed" and &1.payload[:outcome] == "failed")) |> List.last() do
+    case events |> Enum.filter(&failure?/1) |> List.last() do
       nil ->
         nil
 
@@ -311,23 +320,22 @@ defmodule SymphonyElixir.Conductor.Watch do
     end
   end
 
+  defp step_output(%Event{payload: %{reason_detail: report}}) when is_binary(report), do: start_and_end(report)
+
   defp step_output(%Event{artifacts: artifacts}) do
     Enum.find_value(artifacts, fn id ->
       with {:ok, %{kind: "step_output"}} <- Artifacts.get(id),
            {:ok, path} <- Artifacts.path(id),
            {:ok, text} <- File.read(path) do
-        text |> String.replace_invalid() |> String.split("\n") |> Enum.take(-@output_lines) |> Enum.join("\n") |> tail_cut(@output_chars)
+        text |> String.replace_invalid() |> start_and_end()
       else
         _unreadable -> nil
       end
     end)
   end
 
-  # The end of the output is what says why, so a cut keeps the tail (`Facts.cut/2` keeps the head).
-  defp tail_cut(text, max) do
-    text = String.trim(text)
-    if String.length(text) > max, do: Facts.cut("..." <> String.slice(text, -max, max), max + 3), else: Facts.cut(text, max)
-  end
+  # Either end of an output may be what says why.
+  defp start_and_end(text), do: text |> String.trim() |> CommandOutput.keep_head_and_tail(@output_chars) |> Facts.cut(@output_chars)
 
   defp run_profile(run, key), do: run |> Map.get(:run_profile) |> Kernel.||(%{}) |> Map.get(key) |> to_string_or_nil()
 

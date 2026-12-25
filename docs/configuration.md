@@ -3593,15 +3593,15 @@ key. The shapes are in `docs/control-api.md`. An inline code span holding exactl
 
 **Watching running runs** (`conductor.watch`, off by default; `conductor.enabled` must be on too).
 The Conductor looks at a running run when one of its steps ended `failed`, the same step failed
-twice, a step of a stepped QA pass answered `plan_mismatch` or `blocked`, or the run passed
+again after an agent's turn (two failures with no turn between are one), a step of a stepped QA pass answered `plan_mismatch` or `blocked`, or the run passed
 `run_minutes` or `run_tokens`; never more often than `min_interval_minutes` per run, and at most
 `max_turns_per_run` times per run, one turn at a time. It also looks at once when the run asked to
 waive a check of the plan (`waiver_requested`), which neither limit holds nor counts; one that came
 during a turn is looked at as that turn ends, and one that waited over a restart after it. The turn reads the facts at the junction
 `during_run` plus the live run (its kind and model, steps so far with results, the step it is on,
 its newest lines, elapsed time and tokens, and `failed_step`, the newest step that ended `failed`
-with its `step_id`, `title`, `reason` and `output`, the last 40 lines of its `step_output` artifact
-cut to 3,000 characters) and may answer:
+with its `step_id`, `title`, `reason` and `output`, the start and the end, 3,000 characters
+in all, of its report, else of its `step_output` artifact) and may answer:
 
 - `steer` with `when: next_turn`: the message waits on the run and opens its next agent turn (the
   next step's prompt, a stepped QA pass's included, or the next continuation turn), marked as
@@ -3923,6 +3923,20 @@ Two kinds of step are not covered:
 - An agent step that records `failed` and returns to an earlier step: that is the agent's own decision, not a
   machine's answer on some inputs, and nothing limits how often it does.
 
+**Tests that fail after the base branch moved go to the agent at once.** When `tests_last_failures`,
+`tests_related`, `tests_wider` or `e2e_tests` fails in a run on a host and the base branch moved since the run took it in,
+Symphony merges the base branch in and hands the failure to the agent in the same turn, before any step runs
+again: the failed step's output, that the merge came after the failure, the files it brought in, and to run
+the failed test first, which tells in seconds whether the merge fixed it. A `note` on the ticket says so. The
+failure counts against the branch as the step ran on it, before the merge. A base branch that conflicts is left out,
+and the agent is told the files in conflict.
+
+**What the agent gets of a failed step.** Its prompt carries the output, up to 12,000 bytes: a longer one
+keeps its start and its end, with a line that says how many lines were left out between. The whole output of a failed
+test step, or of a command, without the run's secrets, is in a file the prompt names ("The whole output is
+in <path>", `symphony-step-output-<step>.log` in the run's own folder), and is the step's `step_output` artifact
+on the ticket, cut the same way only past 2 MB.
+
 **A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
 it is now) is `skipped` when none of the files changed since that head is one it reads, with the
@@ -4017,7 +4031,7 @@ runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild 
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host leaves it to CI, which runs the scenarios a pull request
 reaches, and the step says so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
-failing suite sends the run back to `code` with its failing tests and their messages (the last lines
+failing suite sends the run back to `code` with its failing tests and their messages (the first and last lines
 it printed when it names none), and the step's
 result on the ticket names each failed suite in its reason and keeps that list. The manifest's
 `prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
@@ -4111,8 +4125,7 @@ Each step has:
 When a command of a machine step fails, the tests its output names as failed are listed after it:
 each test adapter reads its own framework's output (today the Swift package one: XCTest's and Swift
 Testing's lines), and the list ends on one line that counts and names them. So the step's reason, the
-last bytes the next turn is given and the output the step keeps (its last 512 KB, from the failed
-command's own line) name what failed, even when the framework printed the failure early and
+last lines the next turn is given and the output the step keeps name what failed, even when the framework printed the failure early and
 thousands of lines after it.
 
 A machine step whose last run of the same commands passed on the commit the workspace holds now,
@@ -4554,7 +4567,8 @@ the manifest owns (`src/map.test.ts` in `apps/site`) is that file; in several, i
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why, and, when
 the results name the test for certain, the `file` and `name` that `tests` takes back; plus
 `more_failures`) and, for a runner whose command broke or gave no result, `errors` with why, its
-`exit_status` and its last 40 lines: never the full output. On a host, the services a file's runner needs start
+`exit_status` and 40 of its lines, the first and the last with how many were left out between. A runner whose results
+Symphony cannot read (`tool: shell`, `other`) is one test, whose failure gives the first and last 8,000 bytes in all. On a host, the services a file's runner needs start
 before it; one that does not start is such an error, which names it, and no test counts as failed. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
@@ -4595,8 +4609,9 @@ results or the test's name say, never the helper's it failed in. When that canno
 command was given counts as failed, but one whose tests the results all name as passed. Such a failure
 may then be of no file the call knows: it is in the answer, and holds no file.
 Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
-status and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
-on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list
+status and the first and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
+on the `tests.ran` keeps why, with the start and the end of what the command printed. When anything failed, the answer's `whole_output` names the
+file that holds all the commands printed, which the agent reads when the lines do not say enough. A test step of the step list
 that fails keeps its `failed_files` on its `step.completed`, which the next pass runs first.
 
 A runner whose `coverage` is on leaves a coverage gap (`coverage_gap`) only when its output names one (`mix
@@ -4722,11 +4737,11 @@ minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused 
 
 It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
 messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
-never the full output, and records the result on the ticket as `tests.ran`, with the `scenario`, the
+names the file that holds the whole output of a run that did not pass (`whole_output`), and records the result on the ticket as `tests.ran`, with the `scenario`, the
 `tests` it was given and the `failed_tests`. A call that reached no result (a prepare or build that
 failed, no test of those names, every test skipped, a timeout, a host that could not run the job) answers
-why with its exit status and last 40 lines, and is recorded too, with its tests in
-`tests_without_result` and the reason and last lines in `command_errors`. So is a test the output does not
+why with its exit status and 40 lines, the first and the last, and is recorded too, with its tests in
+`tests_without_result` and the reason and the first and last lines in `command_errors`. So is a test the output does not
 show a pass of beside others that ran (`no_result`). None of those passed, and no limit counts them. Its limits are
 by test, a count since each run holds the host's one desktop: a test whose last run passed runs once per round of the `code` step
 (`passed_before`), and a failed one at most 3 more times (`not_run`, then refused). A run of a class

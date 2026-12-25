@@ -100,7 +100,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, CheckProof, CheckSearch, ChecksHold, PromptSafety, Questions, TicketJourney}
+  alias SymphonyElixir.{Artifacts, CheckProof, CheckSearch, ChecksHold, CommandOutput}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.FailureCause
@@ -108,22 +108,29 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
+  alias SymphonyElixir.{PromptSafety, Questions}
   alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
-  alias SymphonyElixir.{TestRunner, TicketEvents, ToolNames, WaiverRequests, Workspace}
+  alias SymphonyElixir.{TestRunner, TicketEvents, TicketJourney, ToolNames, WaiverRequests, Workspace}
 
   @output_max_bytes 512 * 1024
-  @kept_for_the_rest 64 * 1024
+  # What is kept of the command that failed in it: its `$ <command>` line stays in the last half of that.
+  @failed_command_max_bytes 192 * 1024
+  # The most of a failed step's whole output its artifact holds: a run that takes over reads it with the
+  # ticket's context, which is bounded (`SymphonyElixir.RemoteRuns.TicketContext.cap/2`).
+  @whole_output_max_bytes 2 * 1024 * 1024
   @prompt_output_bytes 12_000
+  # The files of a merged base branch a prompt names.
+  @merged_files_named_max 30
   @end_line ~r/^\((exit status \d+|stopped: .*|could not run: .*)\)$/
   @reason_command 80
   @question_lines 6
   @question_chars 400
   @command_max 2_000
   # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
-  @reason_detail_max 4_000
+  @reason_detail_max_bytes 4_000
   @failed_files_max 100
   @ended "end"
   @ended_title "the end of the run"
@@ -249,8 +256,20 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @type runner_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
 
-  @typedoc "A machine step's failure the next agent turn reads: the step and its output."
-  @type carry :: %{required(:step) => step(), required(:output) => String.t(), optional(:asked_by_review) => true} | nil
+  @typedoc """
+  A machine step's failure the next agent turn reads: the step and its output, the file that holds all
+  its commands printed (`output_path`), and what the base branch brought when it was merged in after
+  the failure (`merged_base`: the files, and the commit the branch was at before).
+  """
+  @type carry ::
+          %{
+            required(:step) => step(),
+            required(:output) => String.t(),
+            optional(:asked_by_review) => true,
+            optional(:output_path) => Path.t() | nil,
+            optional(:merged_base) => %{branch: String.t(), files: [String.t()], head_before: String.t()}
+          }
+          | nil
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
@@ -458,13 +477,18 @@ defmodule SymphonyElixir.PhaseSteps do
   `changes` (`changes/1`).
   """
   @spec run_machine_step(step(), context(), pos_integer()) :: machine_outcome()
-  def run_machine_step(%_{} = step, context, attempt \\ 1), do: run_machine(step, context, attempt)
+  def run_machine_step(%_{} = step, context, attempt \\ 1) do
+    with {:failed, output, _path} <- run_machine(step, context, attempt), do: {:failed, output}
+  end
 
   defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, requested_changes(step, context))
   defp after_machine(:skipped, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
-  defp after_machine({:failed, output}, steps, step, context, _attempt), do: go_on(steps, step, :failed, context, %{step: step, output: output})
+  defp after_machine({:failed, output, path}, steps, step, context, _attempt), do: go_on(steps, step, :failed, context, failure_carry(step, output, path))
   defp after_machine({:again, _output}, steps, step, context, attempt), do: walk(steps, step, context, nil, attempt + 1)
   defp after_machine({:paused, question_id}, _steps, step, _context, _attempt), do: {:paused, step, question_id}
+
+  defp failure_carry(step, output, nil), do: %{step: step, output: output}
+  defp failure_carry(step, output, path), do: %{step: step, output: output, output_path: path}
 
   defp go_on(steps, step, outcome, context, carry) do
     case next(steps, step, outcome) do
@@ -473,8 +497,9 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  # One attempt of a machine step: `:passed`, `:skipped`, `{:failed, output}`, `{:again, output}`
-  # (no result, under the cap) or `{:paused, question_id}` (no result at the cap).
+  # One attempt of a machine step: `:passed`, `:skipped`, `{:failed, output, path}` (the file of the
+  # whole output, nil when there is none), `{:again, output}` (no result, under the cap)
+  # or `{:paused, question_id}` (no result at the cap).
   defp run_machine(%_{} = step, context, attempt) do
     cond do
       reason = empty_reason(step, context) ->
@@ -678,10 +703,18 @@ defmodule SymphonyElixir.PhaseSteps do
   # command's files and directory; any other step runs its commands one after the other.
   defp run_step(%ListStep{box: box} = step, commands, context, env, deadline_ms) when box != nil do
     {outcome, text, details} = run_box(step, context, env, deadline_ms)
-    {outcome, ["$ ", command_line(commands), "\n", text, box_end(outcome)], details}
+    started = ["$ ", command_line(commands), "\n"]
+    ended = [text, box_end(outcome)]
+    {outcome, [started, ended], put_around_whole_output(details, started, ended)}
   end
 
   defp run_step(_step, commands, context, env, deadline_ms), do: run_commands(commands, context, env, deadline_ms, [])
+
+  # The tests' own output comes before what Symphony read in it.
+  defp put_around_whole_output(%{whole_output: whole} = details, started, ended),
+    do: %{details | whole_output: [started, whole, "\n", ended]}
+
+  defp put_around_whole_output(details, _started, _ended), do: details
 
   defp box_end(:failed), do: "\n(exit status 1)\n"
   defp box_end(_outcome), do: ""
@@ -696,12 +729,21 @@ defmodule SymphonyElixir.PhaseSteps do
     {result, details} = details(run_command(command, context, env, remaining_ms))
 
     case result do
-      {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:plan_version])))
-      {:ask, text, request} -> {{:ask, request}, [output, text], details}
-      {:ok, {text, status}} when details != %{} -> {:failed, [output, kept(text), "\n(exit status #{status})\n"], details}
-      {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
-      {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
-      {:error, reason} -> {:failed, [output, "(could not run: #{FailureCause.describe(reason)})\n"], %{}}
+      {:ok, {text, 0}} ->
+        run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:plan_version])))
+
+      {:ask, text, request} ->
+        {{:ask, request}, [output, text], details}
+
+      {:ok, {text, status}} ->
+        ended = [if(details == %{}, do: failed_tests(text), else: ""), "\n(exit status #{status})\n"]
+        {:failed, [output, kept(text), ended], put_whole_output(details, [output, text, ended], command, context)}
+
+      {:timeout, text} ->
+        {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
+
+      {:error, reason} ->
+        {:failed, [output, "(could not run: #{FailureCause.describe(reason)})\n"], %{}}
     end
   end
 
@@ -715,9 +757,16 @@ defmodule SymphonyElixir.PhaseSteps do
     TestRunner.failures_block(TestRunner.failures_in_output(printed))
   end
 
-  # A failed command's output, cut to its last bytes before what is put after it, so the output the
-  # step keeps (`@output_max_bytes`) still starts at the `$ ` line of the command that failed.
-  defp kept(text), do: text |> IO.iodata_to_binary() |> String.replace_invalid() |> tail(@output_max_bytes - @kept_for_the_rest)
+  # A failed command's output, cut before what is put after it, so the `$ ` line of the command that failed is
+  # still in the output the step returns (`@output_max_bytes`).
+  defp kept(text), do: text |> IO.iodata_to_binary() |> String.replace_invalid() |> CommandOutput.keep_head_and_tail(@failed_command_max_bytes)
+
+  # What Symphony's own commands say is short, and all of it in the prompt.
+  defp put_whole_output(details, output, command, context) do
+    if command in [Phases.findings_command(), Phases.checks_command()] or is_map_key(Map.get(context, :builtins, %{}), command),
+      do: details,
+      else: Map.put(details, :whole_output, output)
+  end
 
   # A command of Symphony's own may say more of how it ended than its output (the End-to-end tests
   # step's failing suites, `EndToEndTests.details/1`): fields its `step.completed` carries.
@@ -781,11 +830,20 @@ defmodule SymphonyElixir.PhaseSteps do
     said = said(StepSentence.tests(outcome), report)
     failed? = Enum.any?(errors, &(&1.ended == :failed))
 
+    whole = if output = TestRunner.whole_failed_output(outcome), do: %{whole_output: output}, else: %{}
+
     cond do
-      failures != [] or (outcome.failed_files != [] and failed?) -> {:failed, report, Map.put(said, :failed_files, Enum.take(outcome.failed_files, @failed_files_max))}
-      failed? -> {:failed, report, said}
-      errors != [] -> {:no_result, report, %{}}
-      true -> {:passed, report, passed_reason(StepSentence.tests_passed(outcome))}
+      failures != [] or (outcome.failed_files != [] and failed?) ->
+        {:failed, report, said |> Map.merge(whole) |> Map.put(:failed_files, Enum.take(outcome.failed_files, @failed_files_max))}
+
+      failed? ->
+        {:failed, report, Map.merge(said, whole)}
+
+      errors != [] ->
+        {:no_result, report, whole}
+
+      true ->
+        {:passed, report, passed_reason(StepSentence.tests_passed(outcome))}
     end
   end
 
@@ -801,7 +859,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # Why a box step failed, as the runner's outcome says it (`StepSentence`), over the last line it printed;
   # the report it kept goes with it, for the person who opens the step.
   defp said(nil, _report), do: %{}
-  defp said(sentence, report), do: %{reason: sentence, reason_detail: SecretRedaction.first_characters(report, @reason_detail_max)}
+  defp said(sentence, report), do: %{reason: sentence, reason_detail: CommandOutput.keep_head_and_tail(report, @reason_detail_max_bytes)}
 
   defp in_dir(".", command), do: command
   defp in_dir(dir, command), do: "cd #{ProjectFiles.command_line([dir])} && #{command}"
@@ -920,8 +978,11 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp complete({outcome, output, details}, step, context, attempt, duration_ms) do
-    output = output |> IO.iodata_to_binary() |> String.replace_invalid() |> tail(@output_max_bytes)
-    artifacts = output_artifact(output, step, context)
+    {whole, details} = Map.pop(details, :whole_output)
+    output = output |> text() |> CommandOutput.keep_head_and_tail(@output_max_bytes)
+    whole = whole && text(whole)
+    kept = if whole, do: CommandOutput.keep_head_and_tail(whole, @whole_output_max_bytes), else: output
+    artifacts = output_artifact(kept, step, context)
     timed = Map.put(step_payload(step), :duration_ms, duration_ms)
 
     case outcome do
@@ -932,7 +993,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
       :failed ->
         record(context, "step.completed", failed_payload(timed, context, step, output, details), artifacts)
-        {:failed, output}
+        {:failed, output, write_whole(whole, step, context)}
 
       :no_result when attempt < step.no_result_limit ->
         again = %{outcome: "failed", returns_to: step.id, returns_to_title: step.title, reason: failure_reason(output)}
@@ -940,10 +1001,10 @@ defmodule SymphonyElixir.PhaseSteps do
         {:again, output}
 
       :no_result ->
-        pause(question(step, context, output), step, context, {output, details}, timed, artifacts)
+        pause(question(step, context, output), step, context, {output, whole, details}, timed, artifacts)
 
       {:ask, request} ->
-        pause(request, step, context, {output, details}, timed, artifacts)
+        pause(request, step, context, {output, whole, details}, timed, artifacts)
     end
   end
 
@@ -996,7 +1057,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # At the no-result cap, or on a failure that came back, the step asks the person; a Question the
   # store refuses fails the step to its `on_fail` instead, so the run never runs it a third time on
   # its own.
-  defp pause(request, step, context, {output, details}, timed, artifacts) do
+  defp pause(request, step, context, {output, whole, details}, timed, artifacts) do
     case sink(context).ask_question(context, request, step.id) do
       {:ok, question_id} ->
         record(context, "step.completed", timed |> Map.merge(%{outcome: "paused", question_id: question_id}) |> Map.merge(details), artifacts)
@@ -1005,9 +1066,15 @@ defmodule SymphonyElixir.PhaseSteps do
       {:error, reason} ->
         Logger.warning("Step runner could not ask about step #{step.id} of #{ticket_name(context)}: #{inspect(reason)}")
         record(context, "step.completed", failed_payload(timed, context, step, output, details), artifacts)
-        {:failed, output}
+        {:failed, output, write_whole(whole, step, context)}
     end
   end
+
+  defp text(output), do: output |> IO.iodata_to_binary() |> String.replace_invalid()
+
+  # Where the agent reads the whole output of the step's last failure.
+  defp write_whole(nil, _step, _context), do: nil
+  defp write_whole(output, %_{id: id}, context), do: CommandOutput.write_whole(context, "symphony-step-output-#{id}.log", output)
 
   @doc """
   The Question a machine step asks once it ended with no result `no_result_limit` times in a row:
@@ -1084,7 +1151,8 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @doc """
   The section a turn's prompt carries for the step it is on: the step and how it ends, and when a
-  machine step failed before it, which one and its output (the last #{@prompt_output_bytes} bytes);
+  machine step failed before it, which one, the start and the end of its output (#{@prompt_output_bytes} bytes), the file that holds all of it,
+  and what the base branch brought when it was merged in since;
   each tool named as `harness`'s agent calls it (`SymphonyElixir.ToolNames`);
   with `notes` (`t:turn_notes/0`), the reminder, the answer file, the Question it resumes from and
   the earlier steps' answers.
@@ -1372,16 +1440,43 @@ defmodule SymphonyElixir.PhaseSteps do
     [
       "- Code Review asked for these changes. Make each one; the next review checks them by id.",
       "",
-      PromptSafety.linear_block(tail(output, @prompt_output_bytes), "code_review_changes", @prompt_output_bytes * 8)
+      output_block(output, "code_review_changes")
     ]
   end
 
-  defp failure(%{step: %_{} = step, output: output}) do
+  defp failure(%{step: %_{} = step, output: output} = carry) do
+    where = if path = carry[:output_path], do: " " <> CommandOutput.say_where_whole_output_is(path), else: ""
+
+    failed = "- The `#{step.id}` step (#{step.title}) failed. Fix what its output shows; "
+
+    [failed <> "Symphony runs it again after this turn.#{where}"] ++
+      merged_base(carry[:merged_base]) ++
+      ["", output_block(output, "step_output")]
+  end
+
+  defp output_block(output, tag) do
+    output
+    |> CommandOutput.keep_head_and_tail(@prompt_output_bytes)
+    |> PromptSafety.linear_block(tag, @prompt_output_bytes * 8)
+  end
+
+  defp merged_base(nil), do: []
+
+  # The failure is of the branch before the merge, which may have fixed it.
+  defp merged_base(%{branch: branch, files: files, head_before: head}) do
     [
-      "- The `#{step.id}` step (#{step.title}) failed. Fix what its output shows; Symphony runs it again after this turn.",
-      "",
-      PromptSafety.linear_block(tail(output, @prompt_output_bytes), "step_output", @prompt_output_bytes * 8)
+      "- After that failure Symphony merged #{branch} into this branch: #{branch} had moved since the run took it in, and the step has not run since. " <>
+        brought_in(files, head) <>
+        "Run the failed test first: it may pass now, and then there is nothing to fix."
     ]
+  end
+
+  # A merge may bring in commits and no file.
+  defp brought_in([], _head), do: ""
+
+  defp brought_in(files, head) do
+    more = if length(files) > @merged_files_named_max, do: " and #{length(files) - @merged_files_named_max} more (`git diff --name-only #{head} HEAD` lists them)", else: ""
+    "The merge brought in #{files |> Enum.take(@merged_files_named_max) |> Enum.join(", ")}#{more}. "
   end
 
   @typedoc "How an agent step ended, as the agent recorded it (`agent_outcome/3`), or `:none`."
@@ -1630,7 +1725,16 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp point_after(_steps, _step, _completed, _run, _context), do: nil
 
-  defp carried(step, completed, context), do: %{step: step, output: kept_output(completed, context)}
+  # The file of the whole output went with the run that wrote it.
+  defp carried(step, completed, context) do
+    output = kept_output(completed, context)
+    path = if output != "" and keeps_whole_output?(step), do: write_whole(output, step, context)
+    failure_carry(step, output, path)
+  end
+
+  # Any step but one whose output is Symphony's own report: a static check's, the findings, the plan's checks.
+  defp keeps_whole_output?(%ListStep{box: box}) when box != nil, do: box in [:tests, :wider]
+  defp keeps_whole_output?(%_{id: id}), do: id not in ["findings", "plan_checks"]
 
   # What a failed machine step printed, from the output its `step.completed` kept; nothing when it
   # is gone.
@@ -1740,12 +1844,6 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp keep_artifact(bytes, extension, kind, name, step, context),
     do: sink(context).keep_artifact(context, bytes, %{kind: kind, label: "#{step.title} #{name}", extension: extension})
-
-  # The last `max` bytes of `text`, from the first whole character on.
-  defp tail(text, max) when byte_size(text) <= max, do: text
-  defp tail(text, max), do: text |> SecretRedaction.last_bytes(max) |> whole()
-
-  defp whole(text), do: if(String.valid?(text), do: text, else: text |> binary_part(1, byte_size(text) - 1) |> whole())
 
   defp notify(context, notice) do
     case Map.get(context, :on_step) do
