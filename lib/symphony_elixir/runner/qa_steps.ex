@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.QaAgent.{PassServices, Selection, StepPrompts, Steps}
   alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach, WindowSizes}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
   alias SymphonyElixir.TicketFiles
   alias SymphonyElixir.TicketPlan.Opening
@@ -68,7 +68,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   @doc """
   What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives
-  it, its places, whether a catalog shows its components, and the launch settings it declares; nil for no app.
+  it, its places, whether a catalog shows its components, the launch settings it declares, and what its
+  window's size may be (`window_sizes`, nil for an app with no window of its own); nil for no app.
   """
   @spec driven_app(Product.t() | nil) ::
           %{
@@ -77,7 +78,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
             adapter: String.t(),
             places: map(),
             catalog?: boolean(),
-            launch_settings: LaunchSettings.declared()
+            launch_settings: LaunchSettings.declared(),
+            window_sizes: String.t() | nil
           }
           | nil
   def driven_app(%Product{ui: %Product.Ui{}} = product) do
@@ -87,7 +89,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       adapter: QaProducts.adapter_name(product),
       places: Places.declared(product),
       catalog?: product.catalogs != [],
-      launch_settings: LaunchSettings.settings(product)
+      launch_settings: LaunchSettings.settings(product),
+      window_sizes: if(WindowSizes.window?(product), do: WindowSizes.choices(product))
     }
   end
 

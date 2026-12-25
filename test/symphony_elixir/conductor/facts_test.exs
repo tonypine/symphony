@@ -540,6 +540,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       app = Enum.find(facts.map.parts, &(&1.id == "mac-app"))
       assert app.window_sizes == %{macos: %{"minimum" => %{width: 1440, height: 900}, "desktop" => %{width: 2460, height: 1360}}}
       assert app.appearances == %{macos: ["dark", "light"]}
+      assert app.fixture_folders == %{macos: ["macos/Tests/Fixtures/director-app"]}
 
       draft!(ctx, %{parts: ["runner"]})
       facts = Facts.build(ctx.record, "grooming", token_cap: nil, map: ctx.map)

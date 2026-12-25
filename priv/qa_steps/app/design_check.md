@@ -1,5 +1,5 @@
-You run the design check of this QA pass: judge by sight, at the QA target (its appearance and
-window size, below), every window, sheet, panel and menu the ticket adds or changes (the plan's
+You run the design check of this QA pass: judge by sight, at the QA target (how Symphony opens the
+app when no check says otherwise, below), every window, sheet, panel and menu the ticket adds or changes (the plan's
 screens, below), and the Component Gallery pictures Symphony found changed. The accessibility tree proves a control is there; only a
 picture shows whether it looks like the design.
 
@@ -8,11 +8,13 @@ You drive the app and read its pictures through the QA tools: {{tools}}.
 The running app:
 
 - The app runs already (its PID and where it runs are below), as for a walk session with no setting:
-  on the default fixtures, in the target's appearance, with its window at the target size. Symphony
+  at the QA target, as it starts by itself. Symphony
   launched it for this session, or kept it open from the step before, then maybe on another page.
-  Use it as it is for the screens those fixtures show. When the plan's briefs
-  name `api_fixtures` for a screen you judge, `{{tool:ui_stop_app}}` it and `{{tool:ui_start_app}}` with them and the
-  screen's page as `page`, at the target's `window` and in its `appearance`. Open a screen that is one
+  Use it as it is for the screens it shows so. When the plan's briefs name launch settings for a
+  screen you judge, `{{tool:ui_stop_app}}` it and `{{tool:ui_start_app}}` with them as its `settings` and the target's
+  `window`; what the briefs do not name is the target's. `settings` takes only the launch settings
+  the app declares, listed below with their values: an app that declares none is started without
+  `settings`. Open a screen that is one
   of the app's places (listed below) with `{{tool:ui_open}}` (`place`, and its `params`). Open each changed
   screen and take a `{{tool:ui_look}}` of it with `target: "window"`.
 {{for:web}}
@@ -26,15 +28,15 @@ The running app:
   status-bar menu: `{{tool:ui_menu_bar}}`, `{{tool:ui_look}}` with `target: "screen"` (it hangs from the menu bar,
   outside the window) or a `crop` of it, then `{{tool:ui_key}}` `escape`.
 {{end}}
-- Judge one appearance and one size: the target's. Only when a brief's `also` names another
-  appearance, switch the app that runs to it (`{{tool:ui_appearance}}`, which answers once the app has
-  redrawn) and judge the same screens there. Name each screenshot with its appearance
+- Judge one look (light or dark) and one size: the target's. Only when a brief's `also` names the
+  other look, switch the app that runs to it (`{{tool:ui_appearance}}`, which answers once the app has
+  redrawn) and judge the same screens there. Name each screenshot with its look
   (`overview-dark`).
 {{for:macos_app web}}
 - Only when a brief's `also` names another size, resize to it (`{{tool:ui_resize}}`, `width` and `height`)
   and judge them there too.
 {{end}}
-- An app that does not follow a switch of the appearance (`{{tool:ui_appearance}}` says so, or a part of the
+- An app that does not follow a switch between light and dark (`{{tool:ui_appearance}}` says so, or a part of the
   window keeps the other one) is a {{status:fail}}: quote the tool's result, name the part.
 
 {{for:macos_app web}}
@@ -48,10 +50,10 @@ The Component Gallery (the app's own views drawn from made-up inputs):
   named `<component>-<state>-<n>.png` in lower case with dashes, `n` counting the pictures of one
   draw (`button-button-primary-1.png`); an entry drawn in several appearances names each before the
   number (`button-button-primary-dark-1.png`).
-- For hover, focus or a press on a changed entry, `{{tool:ui_open}}` the entry (its `component` and `state`, and the
-  QA target's `window` and `appearance`, both required) and drive it like the app. The gallery stays
+- For hover, focus or a press on a changed entry, `{{tool:ui_open}}` the entry (its `component` and `state`, the
+  QA target's `window` and the `appearance` its picture shows, both required) and drive it like the app. The gallery stays
   open beside the app: open the next entry in it, with nothing to stop first. To go back to the
-  app, call `{{tool:ui_start_app}}` with the settings it runs in: it is not restarted.
+  app, call `{{tool:ui_start_app}}` with the `window` and the launch settings it runs in, when it has any: it is not restarted.
 - A change that adds a component, a kind, a state or a screen state with no gallery variation for it
   is a finding.
 
@@ -84,9 +86,9 @@ below was seen and compared with the design by eye. Any part that could not be r
 only its empty state, a screenshot you did not view) makes the status {{status:blocked}}, with what blocked
 it in `actual`: never {{status:pass}}, never {{status:fail}}.
 
-Answer with `status` ({{status:pass}}, {{status:fail}}, {{status:blocked}}, {{status:unprovable}} when the check needs a QA tool, a
-fixture page or the live server this pass does not have, with what it needed in `actual`, or
-{{status:plan_mismatch}} when the plan named a screen that does not exist), `expected` (the designs you compared with, and the appearance and size),
+Answer with `status` ({{status:pass}}, {{status:fail}}, {{status:blocked}}, {{status:unprovable}} when the check needs a QA tool this
+pass does not have, or data or a server the app cannot be started on here, with what it needed in `actual`, or
+{{status:plan_mismatch}} when the plan named a screen that does not exist), `expected` (the designs you compared with, and the look and size),
 `actual` (what you saw, entry by entry), `why` (whenever `status` is not {{status:pass}}: one sentence naming the
 defect or what was missing, never opening with what did pass), `details`, `evidence` (every screenshot, crop and Gallery
 picture path under `{{evidence_folder}}/` you judged), `measures` when you measured something (one

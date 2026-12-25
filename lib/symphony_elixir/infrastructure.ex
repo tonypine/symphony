@@ -107,6 +107,7 @@ defmodule SymphonyElixir.Infrastructure do
   @refusal_sentences %{
     not_found: "Symphony has no such record.",
     unknown_provider: "Symphony knows no such provider.",
+    github_runners_unreadable: "Symphony could not read its GitHub runners.",
     unknown_owner: "Symphony knows no such account or host.",
     unknown_host: "Symphony knows no such host.",
     unknown_driver: "Symphony has no driver for that provider.",

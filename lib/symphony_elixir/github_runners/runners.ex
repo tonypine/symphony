@@ -106,50 +106,58 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @doc "The runners that have not ended, oldest first, or why they could not be read: what places them holds while it can't."
   @spec fetch_unended() :: {:ok, [Entity.record()]} | {:error, term()}
   def fetch_unended do
-    case Store.read(fn -> Store.all(Runner) end) do
-      {:error, reason} ->
-        Logger.warning("The GitHub runners could not be read reason=#{inspect(reason)}")
-        {:error, reason}
-
-      runners ->
-        {:ok, Enum.reject(runners, &(&1.state == "ended"))}
-    end
+    with {:ok, runners} <- fetch(), do: {:ok, Enum.reject(runners, &(&1.state == "ended"))}
   end
 
-  @doc "Every runner kept, oldest first."
-  @spec list() :: [Entity.record()]
-  def list do
-    case Store.read(fn -> Store.all(Runner) end) do
-      {:error, reason} ->
-        Logger.warning("The GitHub runners could not be read; counting none reason=#{inspect(reason)}")
-        []
-
-      runners ->
-        runners
+  @doc "Every runner kept, oldest first, or why they could not be read."
+  @spec fetch() :: {:ok, [Entity.record()]} | {:error, term()}
+  def fetch do
+    with {:error, reason} = unread <- Store.read(fn -> {:ok, Store.all(Runner)} end) do
+      Logger.warning("The GitHub runners could not be read reason=#{inspect(reason)}")
+      unread
     end
   end
 
   @doc """
-  The repositories whose job VM the Mac `host_id` keeps: those of its runners that have not ended, else the one of its runner
+  Every runner kept, oldest first; none while they can't be read. Only for what does nothing with none: what would stop, start
+  or drop something for want of a runner asks `fetch/0`.
+  """
+  @spec list() :: [Entity.record()]
+  def list do
+    case fetch() do
+      {:ok, runners} -> runners
+      {:error, _reason} -> []
+    end
+  end
+
+  @doc """
+  The repositories whose job VM each Mac of `host_ids` keeps, by the Mac's id: those of its runners that have not ended, else the one of its runner
   that ended last, while a macOS job of that repository's own code waits or runs. Its agent hears it in the answer to each
   report, and removes an idle job VM of any other repository. A Mac holds one job VM, so this is one repository at most.
-  """
-  @spec list_kept_job_vms(String.t()) :: [String.t()]
-  def list_kept_job_vms(host_id) do
-    on_mac = Enum.filter(list(), &(&1.host_id == host_id))
 
+  Why, when the runners or the jobs could not be read: a Mac told that it keeps none deletes its idle job VM, so nothing is told
+  or placed by it then.
+  """
+  @spec fetch_kept_job_vms([String.t()]) :: {:ok, %{String.t() => [String.t()]}} | {:error, term()}
+  def fetch_kept_job_vms(host_ids) do
+    with {:ok, runners} <- fetch(), {:ok, jobs} <- Jobs.fetch() do
+      {:ok, Map.new(host_ids, fn host_id -> {host_id, runners |> Enum.filter(&(&1.host_id == host_id)) |> list_kept_job_vms(jobs)} end)}
+    end
+  end
+
+  defp list_kept_job_vms(on_mac, jobs) do
     case Enum.reject(on_mac, &(&1.state == "ended")) do
-      [] -> on_mac |> Enum.max_by(& &1.state_at, fn -> nil end) |> list_kept_for_jobs()
+      [] -> on_mac |> Enum.max_by(& &1.state_at, fn -> nil end) |> list_kept_for_jobs(jobs)
       unended -> unended |> Enum.map(& &1.repository_id) |> Enum.uniq()
     end
   end
 
-  defp list_kept_for_jobs(nil), do: []
+  defp list_kept_for_jobs(nil, _jobs), do: []
 
-  defp list_kept_for_jobs(%{repository_id: repository_id, github: github}) do
+  defp list_kept_for_jobs(%{repository_id: repository_id, github: github}, jobs) do
     own? = &(&1.head_repository != nil and not Demand.runs_outside_code?(&1, %{repository_id => github}))
     going? = &(&1.repository_id == repository_id and &1.state in ["queued", "in_progress"] and Jobs.host_kind(&1.labels) == :macos)
-    if Enum.any?(Jobs.list(), &(going?.(&1) and own?.(&1))), do: [repository_id], else: []
+    if Enum.any?(jobs, &(going?.(&1) and own?.(&1))), do: [repository_id], else: []
   end
 
   @doc "Starts a runner on `host_id` for a job of `repository` with `labels`: its row, then the command to the host."
@@ -192,7 +200,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   one runner go one at a time, so its row always names the registration GitHub keeps.
   """
   @spec configuration(String.t(), String.t(), keyword()) ::
-          {:ok, String.t()} | {:error, :not_found | {:registration, String.t()}}
+          {:ok, String.t()} | {:error, :not_found | {:registration, String.t()} | {:github_runners_unreadable, term()}}
   def configuration(host_id, runner_id, opts \\ []) do
     :global.trans({{__MODULE__, runner_id}, self()}, fn -> configure(host_id, runner_id, opts) end, [node()], :infinity)
   end
@@ -200,6 +208,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   defp configure(host_id, runner_id, opts) do
     case Store.read(fn -> Store.get(Runner, runner_id) end) do
       %{host_id: ^host_id, state: "starting"} = runner -> register(runner, opts)
+      {:error, reason} -> {:error, {:github_runners_unreadable, reason}}
       _ended_or_anothers -> {:error, :not_found}
     end
   end
@@ -293,13 +302,18 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc """
   Looks at each runner that has not ended: which job it got, and whether it waited, or said nothing, for too long. Silence counts
-  from `listening_since` at the earliest, when Symphony started listening to the hosts.
+  from `listening_since` at the earliest, when Symphony started listening to the hosts. While the rows can't be read nothing is
+  looked at: a runner whose job could not be put on it would look like one too many.
   """
   @spec look(DateTime.t(), DateTime.t(), keyword()) :: :ok
   def look(now, listening_since, opts) do
     # Read once: a delivery between two reads would have a runner that just got its job look like one too many.
     all_jobs = Jobs.list()
-    :ok = take_jobs(now, all_jobs)
+    with :ok <- take_jobs(now, all_jobs), do: look_at_each(all_jobs, now, listening_since, opts)
+    :ok
+  end
+
+  defp look_at_each(all_jobs, now, listening_since, opts) do
     jobs = by_runner(all_jobs)
     hosts = Map.new(Store.read(fn -> Store.all(Host) end), &{&1.id, &1})
 
@@ -314,30 +328,35 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   defp by_runner(jobs), do: for(%{runner_name: name} = job when name != nil <- jobs, into: %{}, do: {name, job})
 
-  @doc "Puts on each runner the one of `jobs` (every job kept) that GitHub says it got: one that runs is busy with it, and one that ended already had it."
-  @spec take_jobs(DateTime.t(), [Entity.record()]) :: :ok
+  @doc "Puts on each runner the one of `jobs` (every job kept) that GitHub says it got: one that runs is busy with it, and one that ended already had it. Why, when the runners could not be read."
+  @spec take_jobs(DateTime.t(), [Entity.record()]) :: :ok | {:error, term()}
   def take_jobs(now, jobs) do
     jobs = by_runner(jobs)
-    for %{github_job_id: nil, id: id} = runner <- list(), job = jobs[id], do: take_job(runner, job, now)
-    :ok
+
+    with {:ok, runners} <- fetch() do
+      for %{github_job_id: nil, id: id} = runner <- runners, job = jobs[id], do: take_job(runner, job, now)
+      :ok
+    end
   end
 
   @doc """
   The runners that took a job, as their agent says, of which GitHub has yet to say something: which job it is, or, for one that ended,
   that the job is over. Until then that job looks queued, and what comes after it is not known. None longer than
-  #{@settling_seconds} seconds after the agent said it.
+  #{@settling_seconds} seconds after the agent said it. Why, when the runners or the jobs could not be read: no runner starts then, as it
+  may be for one of those jobs.
   """
-  @spec list_unsettled(DateTime.t()) :: [Entity.record()]
-  def list_unsettled(now) do
-    jobs = by_runner(Jobs.list())
-
-    for %{id: id} = runner <- list(),
-        took_job_at = runner[:took_job_at],
-        said_at = if(runner.state == "ended", do: runner.state_at, else: took_job_at),
-        since(said_at, now) < @settling_seconds,
-        unsettled?(runner, jobs[id]),
-        do: runner
+  @spec fetch_unsettled(DateTime.t()) :: {:ok, [Entity.record()]} | {:error, term()}
+  def fetch_unsettled(now) do
+    with {:ok, runners} <- fetch(), {:ok, jobs} <- Jobs.fetch() do
+      jobs = by_runner(jobs)
+      {:ok, Enum.filter(runners, &(settling?(&1, now) and unsettled?(&1, jobs[&1.id])))}
+    end
   end
+
+  defp settling?(%{took_job_at: took_job_at} = runner, now) when took_job_at != nil,
+    do: since(if(runner.state == "ended", do: runner.state_at, else: took_job_at), now) < @settling_seconds
+
+  defp settling?(_took_none, _now), do: false
 
   defp unsettled?(_runner, nil), do: true
   defp unsettled?(runner, job), do: runner.state == "ended" and job.state != "completed"
@@ -581,12 +600,20 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc """
   Why no runner starts now for `labels` of `repository_id`: the last ones ended without a job, one after the other, and the next waits a
-  minute after the second, twice as long after each more, #{@longest_wait_seconds} seconds at most. Nil when one may start.
+  minute after the second, twice as long after each more, #{@longest_wait_seconds} seconds at most. While the runners can't be read none starts
+  either: whether the last ones failed is not known. Nil when one may start.
   """
   @spec failing(String.t(), [String.t()], DateTime.t()) :: String.t() | nil
   def failing(repository_id, labels, now) do
+    case fetch() do
+      {:ok, runners} -> find_failure_wait(runners, repository_id, labels, now)
+      {:error, _reason} -> "Symphony could not read its GitHub runners."
+    end
+  end
+
+  defp find_failure_wait(runners, repository_id, labels, now) do
     failed =
-      list()
+      runners
       |> Enum.filter(&(&1.repository_id == repository_id and &1.labels == labels and &1.state == "ended"))
       |> Enum.sort_by(& &1.state_at, :desc)
       |> Enum.take_while(&(not had_job?(&1) and since(&1.state_at, now) < @failing_counts_seconds))

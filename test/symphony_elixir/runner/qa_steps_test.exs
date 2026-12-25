@@ -189,6 +189,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       driven = QaSteps.driven_app(mac)
       assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = driven
       assert %{catalog?: true, launch_settings: %{"api_fixtures" => %{directory: "macos/Tests/Fixtures/director-app"}}} = driven
+      assert driven.window_sizes =~ "`minimum` (1440x900 px)"
 
       assert QaSteps.driven_app(nil) == nil
 

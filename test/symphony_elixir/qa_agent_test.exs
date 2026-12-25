@@ -1061,12 +1061,14 @@ defmodule SymphonyElixir.QaAgentTest do
       assert flat =~
                "Record what you proved on the ticket's history before the verdict, with the `{{tool:ticket_record}}` tool: one `evidence` event for each walkthrough step you walked"
 
-      assert flat =~ "the environment you proved it in (the committed fixtures or the live server"
+      assert flat =~ "what you saw, and the environment you proved it in (and how the app was opened, when it matters)"
 
+      # What the word may be is each product's own, told with it (`QaProducts.prompt_section/1`).
       assert flat =~
-               "Name the same environment on the verdict's step (`environment`: `fixture` for the committed fixtures, `live` for the live server, `host` for the app you drove in the host's sandbox)"
+               ~s|Name the same environment on the verdict's step (`environment`): the word its product's entry gives under "The products this pass drives", or `host` when no entry gives one.|
 
-      assert flat =~ ~s("environment": "fixture" | "live" | "host",)
+      assert flat =~ ~s("environment": "<the word for its product>",)
+      refute flat =~ ~r/fixture|live server/i
       assert flat =~ "The verdict is not an event you record: the `{{tool:qa_verdict}}` tool records it, and `{{tool:ticket_record}}` refuses one."
       [evidence, verdict] = Enum.map(["one `evidence` event for each walkthrough step", "Your last act is to record the verdict"], &(:binary.match(flat, &1) |> elem(0)))
       assert evidence < verdict

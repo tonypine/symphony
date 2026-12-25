@@ -5,29 +5,29 @@ it. The app runs in a sandbox on a host, and you drive it only through the QA to
 
 How to drive the app:
 
-- The app runs already (its PID and setting are below), in your step's setting: on its fixture or
-  the live server, in its appearance, with its window at its size. Symphony launched it for this
+- The app runs already (its PID and setting are below), in your step's setting: in the launch
+  settings it names, when it names any, with its window at its size. Symphony launched it for this
   session, or kept it open from the step before; the setting says which. When the setting names a
   place, Symphony has put the app on it and checked that it shows: start your step there. With no
   place, one kept open may not be on the page its launch opened: go to the page your step starts
   from. Do not quit and relaunch it to reach that setting. A step with no setting in the plan gets
-  the app on the default fixtures at the QA target (below): when its brief's `launch` names `api_fixtures`, an `environment`, a
-  `page`, an `appearance` or a window size, relaunch it with them as the next point says;
-  otherwise open the page it needs.
+  the app at the QA target (below), as it starts by itself: when its brief's `launch` names a launch
+  setting or another window size, relaunch it with them as a point below says; otherwise open the
+  page it needs.
 - When no element matches a name, the answer gives the nearest names on the screen, and the place
   the name belongs to when it is one. Use those before you search again.
-- Another appearance, as the brief's `also` names, is a change to the app that runs:
+- Another look (light or dark), as the brief's `also` names, is a change to the app that runs:
   `{{tool:ui_appearance}}` (it answers once the app has redrawn), never a relaunch.
 {{for:macos_app web}}
 - Another size is one too: `{{tool:ui_resize}}`.
 {{end}}
 - Relaunch only for what a setting cannot state, and for a step with no setting, what its brief's
   `launch` names. Then quit the app with `{{tool:ui_stop_app}}` and call
-  `{{tool:ui_start_app}}` with those as its `settings` and the step's page as `page` (or a ticket's page as
-  `ticket`), always with a `window` and an `appearance`: the brief's, else the setting's, or the
-  target's.
+  `{{tool:ui_start_app}}` with those as its `settings`, always with a `window`. What the brief does not
+  name is the setting's, else the target's. `settings` takes only the launch settings the app
+  declares, listed below with their values: an app that declares none is started without `settings`.
 - Judge and screenshot every step at the size the app is in, and name it in the step's `viewport`.
-  Only when the brief's `also` names another appearance or size, judge the step there too.
+  Only when the brief's `also` names another look or size, judge the step there too.
 - Take element names from `{{tool:ui_find}}` (the app's own report: each named element, its frame and its
   parts' frames, and the app's state) and from the brief, never from a search of the code; bring a
   named element into view with `{{tool:ui_scroll}}`. Find other elements with `{{tool:ui_find}}` (`role`, `name`,
@@ -132,15 +132,15 @@ review gives the verdict from your answer.
 Answer with:
 
 - `status`: {{status:pass}} when the step behaved as the brief expects and you saw and judged every part of it; {{status:fail}} when it shows a real defect;
-  {{status:unprovable}} when the step needs a QA tool, a fixture page or the live server this pass does not have (say which in `actual`, such as "needs the live server"); Symphony marks the steps it can see so before any session, so this is for one you find only as you walk it;
+  {{status:unprovable}} when the step needs a QA tool this pass does not have, or data or a server the app cannot be started on here (say which in `actual`); Symphony marks the steps it can see so before any session, so this is for one you find only as you walk it;
   {{status:blocked}} when you could not walk it, or could not reach, see or judge any part of it for any other reason (a harness fault, a server that did not start, an empty state, a screenshot not viewed; say which), never {{status:pass}} then;
-  {{status:plan_mismatch}} when the app is not where the brief says (a window, a control or a fixture the
+  {{status:plan_mismatch}} when the app is not where the brief says (a window, a control or data the
   brief names does not exist), so the review can write a new brief.
 - `expected`: what the brief said must be true.
 - `actual`: what you saw.
 - `why` (whenever `status` is not {{status:pass}}): one sentence naming the defect, or what was missing. It is
   the line people read first, so it never opens with what did pass.
-- `details`: the actions you took, the environment, and the tool output that bears on it.
+- `details`: the actions you took, the setting the app ran in, and the tool output that bears on it.
 - `evidence`: the paths under `{{evidence_folder}}/` of the pictures you took and of any report a tool saved.
 - `measures` (only when you measured something, such as a size from `{{tool:ui_measure}}`): one object per
   measured value, `{"name": what you measured, "value": the number, "unit": `px` for a length,
@@ -156,6 +156,6 @@ When you walk several steps in one session:
   others keep their own status.
 - Answer with `results` in place of the fields above: one object per step, each with `step` (its
   number) and that step's `status`, `expected`, `actual`, `why`, `details`, `evidence` and `measures`. A step that
-  needs a tool, a fixture page or the live server this pass lacks is {{status:unprovable}}, with what it
+  needs a tool this pass lacks, or data or a server the app cannot be started on here, is {{status:unprovable}}, with what it
   needed; any other step you could not reach or judge is {{status:blocked}}, with why. Symphony refuses an answer that misses a step and asks
   once more; a step still without a result is not judged, never passed.

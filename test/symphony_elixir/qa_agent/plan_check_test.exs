@@ -18,7 +18,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
         live: false,
         live_reason: "no QA check of the plan is set to the live server",
         worktree: worktree,
-        fixture_folders: ["macos/Tests/Fixtures/director-app"]
+        fixture_settings: [{"api_fixtures", "macos/Tests/Fixtures/director-app"}]
       }
     }
   end
@@ -49,18 +49,21 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
     end
   end
 
-  describe "needs_shape/1" do
+  describe "needs_shape/2" do
     test "takes no needs, or a list of needs in the fixed shapes, and refuses anything else" do
-      assert PlanCheck.needs_shape(%{"step" => 1}) == :ok
+      assert PlanCheck.needs_shape(%{"step" => 1}, %{}) == :ok
 
-      assert PlanCheck.needs_shape(%{
-               "needs" => [
-                 %{"kind" => "tool", "name" => "qa_drag"},
-                 %{"kind" => "fixture_page", "fixture" => "f", "page" => "Inbox"},
-                 %{"kind" => "fixture_page", "fixture" => "f"},
-                 %{"kind" => "server"}
-               ]
-             }) == :ok
+      assert PlanCheck.needs_shape(
+               %{
+                 "needs" => [
+                   %{"kind" => "tool", "name" => "qa_drag"},
+                   %{"kind" => "fixture_page", "fixture" => "f", "page" => "Inbox"},
+                   %{"kind" => "fixture_page", "fixture" => "f"},
+                   %{"kind" => "server"}
+                 ]
+               },
+               %{}
+             ) == :ok
 
       for needs <- [
             "the drag tool",
@@ -70,12 +73,28 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
             [%{"kind" => "magic"}],
             ["server"]
           ] do
-        assert {:error, why} = PlanCheck.needs_shape(%{"needs" => needs})
+        assert {:error, why} = PlanCheck.needs_shape(%{"needs" => needs}, %{})
         assert why =~ "each brief's `needs` must be a list of objects"
       end
 
-      assert {:error, _why} = PlanCheck.needs_shape("a brief")
+      assert {:error, _why} = PlanCheck.needs_shape("a brief", %{})
       assert PlanCheck.kinds() == ~w(tool fixture_page server)
+    end
+
+    test "names in its error the shapes about data only for an app whose launch settings choose it" do
+      refused = fn settings ->
+        {:error, why} = PlanCheck.needs_shape(%{"needs" => "the drag tool"}, settings)
+        why
+      end
+
+      tool = ~s(each brief's `needs` must be a list of objects, such as {"kind": "tool", "name": "<qa_ tool>"} for a QA tool.)
+      setting = %{description: "Light or dark", values: %{"dark" => []}, pattern: nil, directory: nil, effect: nil}
+      for settings <- [%{}, %{"appearance" => setting}], do: assert(refused.(settings) == tool)
+
+      why = refused.(%{"environment" => %{setting | description: "The data", values: %{"live" => []}}})
+      assert String.starts_with?(why, tool <> " A brief's `needs` may also name data: ")
+      assert why =~ ~s({"kind": "fixture_page", "fixture": "<directory>", "page": "<page>"})
+      assert why =~ ~s({"kind": "server"})
     end
   end
 

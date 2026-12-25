@@ -361,7 +361,21 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp place_on_mac(repository_id, unended, held, opts) do
     architecture = Keyword.get(opts, :architecture)
     {open, refusing} = architecture |> reporting_macs(opts) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
-    answers = open |> holder_first(repository_id, unended) |> Enum.map(&{&1, mac_room(&1, repository_id, unended, held, opts[:ticket_before])})
+
+    case Runners.fetch_kept_job_vms(Enum.map(open, & &1.id)) do
+      {:ok, kept} ->
+        open |> holder_first(repository_id, kept) |> place_on_first(repository_id, unended, held, refusing, opts)
+
+      # The log has why. Placed without it, the start could have a Mac delete the job VM another repository's job
+      # waits for.
+      {:error, _reason} ->
+        {:error, "Symphony could not read its GitHub runners."}
+    end
+  end
+
+  defp place_on_first(macs, repository_id, unended, held, refusing, opts) do
+    architecture = Keyword.get(opts, :architecture)
+    answers = Enum.map(macs, &{&1, mac_room(&1, repository_id, unended, held, opts[:ticket_before])})
 
     case Enum.find(answers, &match?({_mac, :room}, &1)) || List.first(answers) || List.first(refusing) do
       {mac, :room} -> {:ok, mac.id}
@@ -377,14 +391,12 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp full_mac(mac, :full), do: {:error, "#{mac.name}'s job VM runs as many jobs as it takes at once."}
 
   # The Mac that has the repository's job VM already comes first, with a runner in it or kept idle for a job that waits
-  # (`Runners.list_kept_job_vms/1`): another would make a second VM for it. One that keeps another repository's idle job
-  # VM comes last: a start there has the Mac delete that VM, which its repository's next job would have to make again.
-  defp holder_first(macs, repository_id, unended), do: Enum.sort_by(macs, &job_vm_rank(&1, repository_id, unended))
+  # (`Runners.fetch_kept_job_vms/1`): another would make a second VM for it. One that keeps another repository's idle
+  # job VM comes last: a start there has the Mac delete that VM, which its repository's next job would have to make
+  # again.
+  defp holder_first(macs, repository_id, kept), do: Enum.sort_by(macs, &job_vm_rank(kept[&1.id], repository_id))
 
-  defp job_vm_rank(mac, repository_id, unended) do
-    held = for %{host_id: host_id, repository_id: held} <- unended, host_id == mac.id, do: held
-    kept = held ++ Runners.list_kept_job_vms(mac.id)
-
+  defp job_vm_rank(kept, repository_id) do
     cond do
       repository_id in kept -> 0
       kept == [] -> 1

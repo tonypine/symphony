@@ -162,11 +162,12 @@ How to groom, in order:
    A ticket with nothing for a person to judge at an interface has no QA check.
    Each QA check also says, as data Symphony reads without parsing words, where it is walked
    (`setting`) and the state it is walked on (`walked_on`):
-   - `setting`: `source` is `fixture` (the app draws a committed state fixture) or `live`
-     (Symphony's own server runs over the QA seed, for what happens after a move). With `fixture`,
-     `fixture` is the repo-relative path of the fixture directory; with `live`, leave `fixture`
-     out. `place` is where the walk starts: one of the `places` the client's part lists on the
-     `map`, by its `name`, with its `params` (leave `params` out when it takes none), such as
+   - `setting`: `source` is the data the app is opened on. `live` is what its own server holds:
+     for what happens after a move, and for every client whose part on the `map` lists no
+     `fixture_folders`. `fixture` is a committed folder of data the app is started on, to see one
+     state drawn: only for a client whose part lists `fixture_folders`. With `fixture`, `fixture` is
+     the repo-relative path of a folder in one of them; with `live`, leave `fixture` out.
+     `place` is where the walk starts: one of the `places` the client's part lists on the `map`, by its `name`, with its `params` (leave `params` out when it takes none), such as
      `{"name": "ticket", "params": {"id": "SHOP-410"}}`. A param names something the check's state
      holds (with a fixture, something the fixture serves). The walk starts with the app on it, so the
      `action` starts from that place and says no way to it. A screen this change itself
@@ -178,8 +179,8 @@ How to groom, in order:
      sizes its app is made for (`window_sizes`) and the `appearances` it declares: take the one the
      check is about, and the `minimum` size when it is about none. A client whose part lists no
      `appearances` takes none, and a phone takes no `window`.
-   - `walked_on`: one or more entries, each the repo-relative `path` of a seed file or directory
-     (under `priv/qa_seed/`) or a fixture file or directory that holds the state, and `holds`:
+   - `walked_on`: one or more entries, each the repo-relative `path` of a file or directory that
+     holds the state (a seed the app's server starts from, or a fixture), and `holds`:
      `present` when it holds that state already, `added` when this change must add it.
    A repo-relative path is written from the repository's root: never absolute, never starting
    with `~` or `./`, and never with `..` in it. Symphony refuses a QA check whose `setting` or
@@ -187,9 +188,9 @@ How to groom, in order:
    With a `map`, a QA check also names `part`, the client of the map it drives (a part of kind
    `client` that your `parts` reach), and `platform`, one of its `platforms` (none for a client on
    no platform).
-   A feature that needs state the seed or the fixtures do not hold yet adds that state to the seed
-   (`priv/qa_seed/`) and to the fixtures in the same pull request, and its QA checks mark those
-   paths `added`. Say so under `State needed:`.
+   A feature that needs state the repository's seed or fixtures do not hold yet adds that state to
+   each of them the repository has, in the same pull request, and its QA checks mark those paths
+   `added`. Say so under `State needed:`.
    The services the manifest names for an app or for the tests start by themselves, as that app
    starts or those tests run. When a check needs one the manifest does not name for the part it
    proves (a database, a cache, a queue), attach it with `services`: the ticket's runs start with it running. A ticket that introduces a service declares
@@ -302,15 +303,15 @@ is left out, or `[]`, when everything can be proved before the merge.
 order you list them, and the checks `c1`, `c2`, ...; `after` refers to those names. A plan holds at
 most 30 checks and 12 sub-tickets: Symphony refuses a longer one.
 
-A QA check about a ticket's page names that ticket where its walk starts. For a check on SHOP-410's
-steps, walked on the fixture that serves SHOP-410:
+A QA check about one record's page names that record where its walk starts. For an app that shows
+tickets and lists `fixture_folders`, a check on SHOP-410's steps, walked on the fixture that serves SHOP-410:
 
 {"kind": "evidence", "statement": "A run's steps read as a conversation on the ticket page.", "type": "qa_step",
  "needs": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
- "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "place": {"name": "ticket", "params": {"id": "SHOP-410"}},
+ "setting": {"source": "fixture", "fixture": "app/fixtures/ticket-steps", "place": {"name": "ticket", "params": {"id": "SHOP-410"}},
              "window": {"width": 1440, "height": 900}, "appearance": "dark"},
- "walked_on": [{"path": "macos/Tests/Fixtures/director-app/ticket-steps", "holds": "present"}]}
+ "walked_on": [{"path": "app/fixtures/ticket-steps", "holds": "present"}]}
 
 A small example, for the ask "The ticket list forgets my filter when I reload. Keep it.":
 
@@ -322,9 +323,9 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
     {"kind": "evidence", "statement": "The list shows the same filtered tickets after a reload.", "type": "qa_step",
      "needs": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
-     "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "place": {"name": "tickets"},
+     "setting": {"source": "fixture", "fixture": "app/fixtures/tickets", "place": {"name": "tickets"},
                  "window": {"width": 1440, "height": 900}, "appearance": "dark"},
-     "walked_on": [{"path": "macos/Tests/Fixtures/director-app", "holds": "present"}]}],
+     "walked_on": [{"path": "app/fixtures/tickets", "holds": "present"}]}],
   "size": {"tokens": 3000000, "runs": 3}},
  "update": "I read this as one small change: the ticket list should keep the filter across a reload.\n\nNext: one coding run builds it, with a test for the stored filter and 1 QA check on the list.",
  "ask_person": null}

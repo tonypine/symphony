@@ -33,7 +33,6 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
     :ticket_files,
     :servers,
     :qa_mode,
-    :qa_mode_in_setting,
     :unprovable
   ]
 

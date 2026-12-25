@@ -281,10 +281,12 @@ func TestACommandIsRunByItsFirstClaimOnly(t *testing.T) {
 	}
 }
 
-// group writes its own pid and its child's, then both wait, deaf to SIGTERM.
+// group writes its own pid and its child's, then both wait, deaf to SIGTERM. The pids come last: a test
+// may kill the agent once it has them, and the shell writing to the dead agent's pipe would end by
+// itself, its child then left running as any other that a command leaves.
 func group(t *testing.T) (string, func() []int) {
 	file := filepath.Join(t.TempDir(), "pids")
-	text := fmt.Sprintf(`trap '' TERM; sleep 300 & echo "$$ $!" > %s.new; mv %s.new %s; echo started; wait; sleep 300`, file, file, file)
+	text := fmt.Sprintf(`trap '' TERM; sleep 300 & echo started; echo "$$ $!" > %s.new; mv %s.new %s; wait; sleep 300`, file, file, file)
 	return text, func() []int {
 		for range 500 {
 			if data, err := os.ReadFile(file); err == nil {

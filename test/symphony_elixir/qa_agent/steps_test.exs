@@ -217,6 +217,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         adapter: "macos-appium",
         places: %{},
         catalog?: true,
+        window_sizes: "a size it declares, `minimum` (1440×900 px), or its `width` and `height`",
         launch_settings: launch_settings("api_fixtures", "macos/Tests/Fixtures/director-app")
       },
       attrs
@@ -835,7 +836,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
   describe "an app with no catalog, on any platform" do
     test "is walked as any other, on its own server, and its Gallery step and an empty design check are skipped", ctx do
-      app = %{product: "site", platform: :web, adapter: "web-playwright", places: %{}, catalog?: false, launch_settings: %{}}
+      app = web_app(%{launch_settings: %{}, window_sizes: nil})
       live = %{source: "live", window: %{width: 1280, height: 800}}
       journey = %{source: "the plan", text: "", steps: [%{number: 1, text: "Open it.", proof: %{by: :qa}, check_id: "c1", setting: live}]}
       answers(%{"plan" => [{:write, plan([1], %{screens: []})}], "review" => [{:verdict, @pass}]})
@@ -845,7 +846,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       turns = turns()
       assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "review"]
       [plan, walk, _review] = Enum.map(turns, & &1.prompt)
-      assert plan =~ "- The live server: this pass runs it."
+      refute plan =~ "The live server"
       refute plan =~ "- Fixtures"
       refute plan =~ "- The Component Gallery"
       refute plan =~ "Symphony draws the Gallery from the change's app"
@@ -856,6 +857,67 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert %{outcome: "skipped", reason: "the app has no Component Gallery to draw"} = outcomes["gallery"]
       assert %{outcome: "skipped", reason: "no Component Gallery picture changed" <> _} = outcomes["design_check"]
     end
+
+    defp web_app(attrs) do
+      Map.merge(%{product: "site", platform: :web, adapter: "web-playwright", places: %{}, catalog?: false}, attrs)
+    end
+
+    # Every prompt of a pass whose plan has one step with a setting and one without, which is judged by sight
+    # and walked again: an app opened in what its manifest declares.
+    defp prompts_of_app(ctx, attrs, setting) do
+      app = web_app(Map.put(attrs, :window_sizes, "`desktop` (1440×900 px), `phone` (390×844 px)"))
+      [one, two] = walkthrough([1, 2])
+      journey = %{source: "the plan", text: "", steps: [Map.merge(one, %{check_id: "c1", setting: setting}), two]}
+      recheck = %{"recheck" => [%{"step" => 2, "do" => "Look again"}]}
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:write, recheck}, {:verdict, @pass}]})
+      target = %{window: setting.window, appearance: setting[:appearance]}
+      playbooks = [%{kind: "web", prompt: "Read the console."}]
+      assert {:ok, _result} = run(ctx, %{app: app, journey: journey, qa_target: target, playbooks: playbooks})
+      prompts = Map.new(turns(), &{&1.id, &1.prompt})
+      assert Enum.all?(~w(plan walk_1 walk_2 design_check review), &is_map_key(prompts, &1))
+      prompts
+    end
+
+    test "is opened by its window's size alone when it declares no launch settings, and no prompt names one", ctx do
+      setting = %{source: "live", window: %{name: "desktop", width: 1440, height: 900}}
+      prompts = prompts_of_app(ctx, %{launch_settings: %{}}, setting)
+
+      for id <- ~w(plan walk_1 walk_2 recheck_1_1 design_check) do
+        refute prompts[id] =~ ~r/fixture|live server|`environment|with `appearance`|in its appearance|(light|dark) appearance/i, id
+        assert prompts[id] =~ "- Launch settings: the app declares none. Start it without `settings`; a brief's `launch` names none.", id
+        assert prompts[id] =~ "- Its window: `desktop` (1440×900 px), `phone` (390×844 px)", id
+      end
+
+      assert prompts["plan"] =~ "Setting (from the plan; use it as given): page: none named"
+      assert prompts["plan"] =~ "Setting: none in the plan; work out where it starts and how to launch the app for it."
+      assert prompts["walk_1"] =~ "in this step's setting, on its first page: the setting names no page"
+      assert prompts["design_check"] =~ "- The QA target, for every start no check names it for: 1440×900 px (`desktop`).\n"
+      assert prompts["review"] =~ "Each step of the verdict names its `environment`: `host`, the app this pass started in its sandbox."
+    end
+
+    test "is told each launch setting it declares, with its description and values, and the data it can be started on", ctx do
+      settings = %{
+        "environment" => %{description: "The data it opens on", values: %{"fixture" => [], "live" => []}, pattern: nil, directory: nil, effect: nil},
+        "appearance" => %{description: "Light or dark", values: %{"dark" => [], "light" => []}, pattern: nil, directory: nil, effect: nil}
+      }
+
+      setting = %{source: "live", window: %{name: "desktop", width: 1440, height: 900}, appearance: "light"}
+      prompts = prompts_of_app(ctx, %{launch_settings: settings}, setting)
+
+      for id <- ~w(plan walk_1 walk_2 recheck_1_1 design_check) do
+        assert prompts[id] =~
+                 "the only ones `mcp__symphony__ui_start_app` takes in its `settings` and a brief's `launch` names:\n" <>
+                   "  - `appearance`: Light or dark (one of `dark`, `light`)\n  - `environment`: The data it opens on (one of `fixture`, `live`)",
+               id
+      end
+
+      assert prompts["plan"] =~ "- The live server: this pass runs it."
+      assert prompts["plan"] =~ ~s({"kind": "server"})
+      assert prompts["plan"] =~ "source: live (the live server, `environment: live`)"
+      assert prompts["walk_1"] =~ "in this step's setting: on the live server"
+      assert prompts["design_check"] =~ "- The QA target, for every start no check names them for: 1440×900 px (`desktop`), in light appearance.\n"
+      assert prompts["review"] =~ "`live` when it ran on the live server"
+    end
   end
 
   describe "a gallery served as a page of its own" do
@@ -863,8 +925,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       home = Places.from_document("home", %{"description" => "The first page", "open" => %{"request" => %{}}, "proof" => %{"test_id" => "home"}})
       settings = launch_settings("fixtures", "fixtures", ~w(appearance page))
       web = %{platform: :web, adapter: "web-playwright"}
-      site = Map.merge(web, %{product: "site", places: %{"home" => home}, catalog?: true, launch_settings: settings})
-      gallery = Map.merge(web, %{product: "gallery", places: %{}, catalog?: false, launch_settings: %{}})
+      site = Map.merge(web, %{product: "site", places: %{"home" => home}, catalog?: true, launch_settings: settings, window_sizes: nil})
+      gallery = Map.merge(web, %{product: "gallery", places: %{}, catalog?: false, launch_settings: %{}, window_sizes: nil})
       setting = %{source: "live", window: %{width: 1440, height: 900}, appearance: "dark", place: %{name: "home"}}
       tools = Application.get_env(:symphony_elixir, @tools)
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_open_place", {:ok, %{"opened" => %{"place" => "home"}}}))
@@ -1976,8 +2038,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert turns["walk_1"] =~ "Use it as it is: do not stop and restart it to reach this setting."
 
       for id <- ["walk_3", "design_check"] do
-        assert turns[id] =~ "When your brief's `launch` (in the design check, the briefs' fixtures) names another state"
-        assert turns[id] =~ "stop it with `mcp__symphony__ui_stop_app` and call `mcp__symphony__ui_start_app` with those launch settings, the window size (`window`) and the appearance named"
+        assert turns[id] =~ "When your brief's `launch` (in the design check, the briefs') names another state"
+        assert turns[id] =~ "stop it with `mcp__symphony__ui_stop_app` and call `mcp__symphony__ui_start_app` with that window size (`window`) and those launch settings (`settings`)"
         refute turns[id] =~ "do not stop and restart it to reach this setting"
       end
     end
@@ -2000,7 +2062,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute turns["walk_1"] =~ "The QA target, for every start"
       assert turns["walk_1"] =~ "call `mcp__symphony__ui_app_status`: it says"
       assert turns["walk_2"] =~ "on the default fixtures, at the QA target, light appearance, its window at 1440×900 px (`minimum`). The plan gives this step no setting"
-      assert turns["design_check"] =~ "The QA target, for every start no check names them for: 1440×900 px, in light appearance."
+      assert turns["design_check"] =~ "The QA target, for every start no check names them for: 1440×900 px (`minimum`), in light appearance."
     end
 
     test "a group of steps is launched once, in its first step's setting, and a page Symphony cannot open is said", ctx do
@@ -2344,8 +2406,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Map.keys(args) == ["data"]
       prompts = Map.new(turns(), &{&1.id, &1.prompt})
       assert prompts["plan"] =~ "Setting (from the plan; use it as given): source: fixture `fixtures/shop` (`data: fixtures/shop`); page: none named"
-      assert prompts["plan"] =~ "Where these instructions say `api_fixtures`, this app takes `data` (a folder of `fixtures`)."
-      assert prompts["walk_1"] =~ "Where these instructions say `api_fixtures`, this app takes `data` (a folder of `fixtures`)."
+      for id <- ["plan", "walk_1"], do: assert(prompts[id] =~ "  - `data`: The data (the name of a folder under `fixtures`)")
+      refute Enum.any?(Map.values(prompts), &(&1 =~ "api_fixtures"))
       assert prompts["walk_1"] =~ "in this step's setting: on the fixture `fixtures/shop`, on its first page"
       refute Enum.any?(Map.values(prompts), &(&1 =~ "so none was applied"))
 
@@ -2690,7 +2752,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "c3: a walk session's instructions say the app is already in its setting, and never to relaunch to reach it" do
       walk = StepPrompts.prompt("macos_app", "walk")
-      assert walk =~ "in your step's setting: on its fixture or\n  the live server, in its appearance, with its window at its size."
+      assert walk =~ "in your step's setting: in the launch\n  settings it names, when it names any, with its window at its size."
       assert walk =~ "When the setting names a\n  place, Symphony has put the app on it and checked that it shows: start your step there."
       assert walk =~ "may not be on the page its launch opened: go to the page your step starts\n  from. Do not quit and relaunch it to reach that setting."
       assert walk =~ "`{{tool:ui_appearance}}` (it answers once the app has redrawn), never a relaunch"
@@ -2699,7 +2761,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute walk =~ "When the brief's `launch` asks\n  for something else"
 
       # A step with no setting still reaches its brief's state by a relaunch.
-      assert walk =~ "A step with no setting in the plan gets\n  the app on the default fixtures at the QA target (below): when its brief's `launch` names `api_fixtures`"
+      assert walk =~
+               "A step with no setting in the plan gets\n  the app at the QA target (below), as it starts by itself: when its brief's `launch` names a launch\n  setting or another window size, relaunch it"
     end
   end
 

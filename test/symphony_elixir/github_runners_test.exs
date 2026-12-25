@@ -670,13 +670,15 @@ defmodule SymphonyElixir.GitHubRunnersTest do
         assert Placement.place_github_job(:linux) == {:error, "Symphony could not read its GitHub runners."}
         assert Placement.place_github_job(:macos, repository_id: "web") == {:error, "Symphony could not read its GitHub runners."}
         assert Placement.pick(%{issue_id: "iss_1"}, :linux) == {:error, :no_free_slot}
-        # Elsewhere they count none.
+        assert Runners.failing("web", @linux, DateTime.utc_now()) == "Symphony could not read its GitHub runners."
+        assert {:error, {:github_runners_unreadable, _reason}} = Runners.configuration("hst_1", "rnr_1")
+        assert {:error, _reason} = Runners.take_jobs(DateTime.utc_now(), [])
+        # What does nothing with none counts none.
         assert Runners.list_unended() == []
       end
 
       log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, place) end)
       assert log =~ "The GitHub runners could not be read reason="
-      assert log =~ "The GitHub runners could not be read; counting none"
       assert {:ok, _host} = Placement.place_github_job(:linux)
     end
   end
@@ -771,7 +773,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert next != runner.id
       # The job queued behind it is known too.
       assert waits_by_job() == %{3 => "Every VM is full."}
-      assert Runners.list_unsettled(DateTime.utc_now()) == []
+      assert Runners.fetch_unsettled(DateTime.utc_now()) == {:ok, []}
     end
 
     test "a runner its agent says took a job is busy with it as soon as GitHub is asked, and is never stopped as idle", %{github: github} = world do
@@ -816,8 +818,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       for _again <- 1..3, do: end_one.(%{"took_job" => true, "broke" => true, "why" => "Its container ended with status 1."})
       assert failing_events() == []
       assert Runners.failing("web", @linux, DateTime.utc_now()) == nil
-      assert length(Runners.list_unsettled(DateTime.utc_now())) == 3
-      assert Runners.list_unsettled(DateTime.add(DateTime.utc_now(), 300)) == []
+      assert {:ok, [_first, _second, _third]} = Runners.fetch_unsettled(DateTime.utc_now())
+      assert Runners.fetch_unsettled(DateTime.add(DateTime.utc_now(), 300)) == {:ok, []}
 
       # One that had a job ends a row of failures.
       for _again <- 1..2, do: end_one.(%{"broke" => false, "why" => "It could not start: no image."})
@@ -908,11 +910,97 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{state: "waiting"}, %{state: "busy"}] = Runners.list_unended()
 
       said = [%{"id" => waiting.id, "state" => "running"}, %{"id" => busy.id, "state" => "running"}]
-      report = fn -> report!(host, said) end
+
+      # The report has the process look too: that look ends before the rows are back, as they come back one by one.
+      report = fn ->
+        report!(host, said)
+        :sys.get_state(GitHubRunners)
+      end
+
       log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, report) end)
       refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
       assert log =~ "The runners a report listed were left as they are host_id=#{host} reason="
       assert [%{state: "waiting"}, %{state: "busy"}] = Runners.list_unended()
+    end
+
+    test "a look that can't read the runners starts none, though they can be read again as it places them", %{github: github} = world do
+      host!("linux-1", %{"github_jobs" => 3})
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      started = Enum.map(Runners.list_unended(), & &1.id)
+      assert length(started) == 2
+      test = self()
+
+      # A look that counted the runners as none waits here to place more, until the rows are back.
+      holder =
+        spawn(fn ->
+          Placement.exclusively(fn ->
+            send(test, :held)
+            receive do: (:go -> :ok)
+          end)
+        end)
+
+      assert_receive :held
+
+      look_unread = fn ->
+        :ok = GitHubRunners.wake()
+        refute_receive :never, 200
+      end
+
+      log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, look_unread) end)
+      send(holder, :go)
+      _state = :sys.get_state(GitHubRunners)
+      assert log =~ "The GitHub runners could not be read"
+      assert Enum.map(Runners.list_unended(), & &1.id) == started
+      assert waits_by_job() == %{}
+    end
+
+    test "a look that can't read which runners took a job starts none for that job, though it can read them again as it starts", %{github: github} = world do
+      host = host!("linux-1", %{"github_jobs" => 3})
+      github!(github, [job(1, "queued")])
+      test = self()
+
+      # GitHub's answer about a new job's workflow run waits here, once asked for, until the rows are back.
+      answer_later = fn args, opts ->
+        if Enum.at(args, 1) =~ "actions/runs/77" do
+          send(test, {:asked, self()})
+          receive do: (:go -> :ok)
+        end
+
+        world.gh[:gh_runner].(args, opts)
+      end
+
+      start!(%{world | gh: [gh_runner: answer_later]})
+      [runner] = Runners.list_unended()
+
+      # It took job 1 and ended, and GitHub was not asked since: Symphony still has that job queued.
+      github!(github, [job(1, "completed", %{"conclusion" => "success", "runner_name" => runner.id}), job(2, "queued", %{"run_id" => 77, "labels" => @macos})])
+      _ok = :sys.suspend(GitHubRunners)
+      report!(host, [%{"id" => runner.id, "state" => "ended", "took_job" => true, "broke" => false}])
+      record!(job(2, "queued", %{"run_id" => 77, "labels" => @macos}))
+
+      look_unread = fn ->
+        :sys.resume(GitHubRunners)
+        assert_receive {:asked, look}, 5_000
+        look
+      end
+
+      unread = fn -> run_store_table_unreadable(:symphony_infrastructure_runners, look_unread) end
+      capture_log(fn -> send(self(), {:look, unread.()}) end)
+      assert_received {:look, look}
+      send(look, :go)
+      _state = :sys.get_state(GitHubRunners)
+      assert Runners.list_unended() == []
+    end
+
+    test "a look that can't read the runners takes none of them for ended, and frees no place", %{github: github} = world do
+      host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      before = :sys.get_state(GitHubRunners).runners
+      assert [_started] = before
+      capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, &look!/0) end)
+      assert :sys.get_state(GitHubRunners).runners == before
     end
 
     test "a VM with too little memory says how much" do
@@ -998,15 +1086,15 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
     test "a Mac keeps the job VM of its runners' repository, and after them while a job of the repository's own code goes on" do
       mac = mac!("tony-mac")
-      assert Runners.list_kept_job_vms(mac) == []
+      assert kept_job_vms(mac) == []
 
       :ok = Runners.start(mac, @repository, @macos, DateTime.utc_now())
-      assert Runners.list_kept_job_vms(mac) == ["web"]
+      assert kept_job_vms(mac) == ["web"]
 
       # Its last runner ended and no job of the repository waits: the job VM goes.
       [runner] = Runners.list_unended()
       :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
-      assert Runners.list_kept_job_vms(mac) == []
+      assert kept_job_vms(mac) == []
 
       # A job whose code is not read yet, a Linux job, and another repository's keep none.
       record!(job(1, "queued", %{"labels" => @macos}))
@@ -1014,22 +1102,22 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       :ok = 3 |> job("queued", %{"labels" => @macos}) |> Jobs.read() |> Jobs.record("api")
       head!(2, "acme/web")
       head!(3, "acme/api")
-      assert Runners.list_kept_job_vms(mac) == []
+      assert kept_job_vms(mac) == []
 
       # A fork's keeps none: it gets no runner here.
       head!(1, "stranger/web")
-      assert Runners.list_kept_job_vms(mac) == []
+      assert kept_job_vms(mac) == []
 
       # A macOS job of the repository's own code that waits keeps it, and so does one that runs; an ended one does not.
       head!(1, "acme/web")
-      assert Runners.list_kept_job_vms(mac) == ["web"]
+      assert kept_job_vms(mac) == ["web"]
       record!(job(1, "in_progress", %{"labels" => @macos}))
-      assert Runners.list_kept_job_vms(mac) == ["web"]
+      assert kept_job_vms(mac) == ["web"]
       record!(job(1, "completed", %{"labels" => @macos, "conclusion" => "success"}))
-      assert Runners.list_kept_job_vms(mac) == []
+      assert kept_job_vms(mac) == []
 
       # Another Mac, which ran none of them, keeps none.
-      assert Runners.list_kept_job_vms(mac!("lab-mac")) == []
+      assert kept_job_vms(mac!("lab-mac")) == []
     end
 
     test "a Mac is told which job VM it keeps the moment that changes, and not again while it stays", %{github: github} = world do
@@ -1053,6 +1141,35 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert kept.() == [["web"], []]
     end
 
+    test "a Mac is told to drop no job VM while the runners, their jobs or the hosts can't be read", %{github: github} = world do
+      mac = mac!("tony-mac")
+      github!(github, [job(1, "queued", %{"labels" => @macos})])
+      start!(world)
+      look!()
+      process = Process.whereis(GitHubRunners)
+      kept = fn -> for %{type: "job_vm.keep", repositories: repositories} <- commands(mac), do: repositories end
+      assert kept.() == [["web"]]
+
+      for table <- ~w(symphony_infrastructure_runners symphony_infrastructure_github_jobs symphony_infrastructure_hosts)a do
+        capture_log(fn -> run_store_table_unreadable(table, &look!/0) end)
+        assert kept.() == [["web"]], "#{table}"
+      end
+
+      # No look crashed on it, and the next one has nothing new to say.
+      look!()
+      assert Process.whereis(GitHubRunners) == process
+      assert kept.() == [["web"]]
+    end
+
+    test "while the jobs can't be read no macOS job is placed: whose idle job VM a Mac keeps is not known" do
+      keeps_webs_idle_job_vm!(mac!("tony-mac"))
+      place = fn -> Placement.place_github_job(:macos, repository_id: "api") end
+      unread = fn -> run_store_table_unreadable(:symphony_infrastructure_github_jobs, place) end
+      log = capture_log(fn -> send(self(), {:placed, unread.()}) end)
+      assert_received {:placed, {:error, "Symphony could not read its GitHub runners."}}
+      assert log =~ "The GitHub jobs could not be read reason="
+    end
+
     test "of two Macs with room, the one that holds the repository's job VM takes its next job" do
       first = mac!("a-mac")
       second = mac!("b-mac")
@@ -1072,14 +1189,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       record!(job(1, "queued", %{"labels" => @macos}))
       head!(1, "acme/web")
       assert Runners.list_unended() == []
-      assert Runners.list_kept_job_vms(mac) == ["web"]
+      assert kept_job_vms(mac) == ["web"]
     end
 
     test "of two Macs with no runner, the one that keeps the repository's idle job VM takes its next job" do
       first = mac!("a-mac")
       second = mac!("b-mac")
       keeps_webs_idle_job_vm!(second)
-      assert Runners.list_kept_job_vms(first) == []
+      assert kept_job_vms(first) == []
       assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, second}
       assert Placement.place_github_job(:macos, repository_id: "api") == {:ok, first}
     end
@@ -1864,6 +1981,11 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     agent = %{agent_arch: "darwin-arm64", github_runner: %{"ready" => true}, github_runners: runners}
     base = Map.merge(%{status: "live", services: %{}, machine: %{vcpu: 12, ram_gb: 32}}, agent)
     {:ok, _mac} = Infrastructure.report_host(mac_id, Map.merge(base, more))
+  end
+
+  defp kept_job_vms(mac_id) do
+    {:ok, %{^mac_id => repositories}} = Runners.fetch_kept_job_vms([mac_id])
+    repositories
   end
 
   defp host_row(id), do: Store.read(fn -> Store.get(Host, id) end)

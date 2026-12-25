@@ -110,7 +110,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
         "type" => "string",
         "enum" => ["fixture", "live", "host"],
         "description" =>
-          "Where you proved the step: fixture (the committed state fixtures), live (Symphony's own server on the QA host) or host (the app running in the sandbox of a pass that runs on a host)."
+          "Where you proved the step: fixture (the app started on data committed in the repository), live (the project's own server) or host (the app in the pass's sandbox, when it has no such choice)."
       },
       "check" => %{"type" => "string", "description" => "Epic review: the id of the epic's check the step resolves, such as c1."},
       "gap" => %{"type" => "string", "description" => "Epic review: a short label for a failing step."},
@@ -276,7 +276,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   def describe_error(:unknown_field), do: "the verdict names a field the tool does not take; use only the fields of the valid shape."
   def describe_error(:invalid_step_field), do: "a step names a field the tool does not take; a step takes name, status, details, evidence, environment, check, gap, blocked_by and defect."
   def describe_error(:invalid_finding_field), do: "a finding names a field the tool does not take; a finding takes summary, step, viewport, expected, actual and evidence."
-  def describe_error(:invalid_step_environment), do: "a step's `environment` must be fixture or live."
+  def describe_error(:invalid_step_environment), do: "a step's `environment` must be the word this pass's instructions give for its product, or `host`."
   def describe_error(:invalid_evidence), do: "`evidence` and `blocked_by` must be lists of strings."
   def describe_error(:invalid_scope), do: "`scope` must be none, or left out."
   def describe_error(:invalid_design), do: "`design` must be an object with a `status`, `checks` as a list of strings and `details` as a string."

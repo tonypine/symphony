@@ -18,6 +18,6 @@ Command-line briefs may share a `group` too, when they run in the same throwaway
 the other. Symphony never walks a `"cli"` brief and an `"app"` brief in one session, even when they
 name the same `group`.
 
-A command-line step needs no app, no fixture and no stand-in from the screen rules. Never give one
-a real key or a real config: the turn that walks it has the playbook's rules for throwaway
-locations and the OpenRouter stub.
+A command-line step needs no app, none of the app's data and no stand-in from the screen rules.
+Never give one a real key or a real config: the turn that walks it has the playbook's rules for
+throwaway locations and stand-ins.
