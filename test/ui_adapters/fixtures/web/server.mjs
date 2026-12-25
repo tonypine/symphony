@@ -3,7 +3,7 @@
 //
 //   node test/ui_adapters/fixtures/web/server.mjs [port]
 //
-// It listens on 127.0.0.1 only (port 4173 by default), serves home.html at /, other.html at /other,
+// It listens on 127.0.0.1 only (port 4173 by default), serves home.html at /, other.html at /other, its logo at /logo.svg,
 // its Storybook's two stories and the one that fails at /iframe.html with their list at /index.json, the items the home view fetches at /api/items and takes the draft it posts at /api/drafts, and
 // prints its address once it listens.
 import { readFile } from "node:fs/promises";
@@ -38,6 +38,9 @@ const server = createServer(async (request, response) => {
       response.writeHead(201, { "content-type": "application/json" });
       response.end(JSON.stringify({ id: 1 }));
     });
+  } else if (path === "/logo.svg") {
+    response.writeHead(200, { "content-type": "image/svg+xml" });
+    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>');
   } else if (pages[path]) {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(await readFile(join(here, pages[path])));

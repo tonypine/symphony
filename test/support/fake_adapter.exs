@@ -165,7 +165,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   The app says its path and title in `status` (`report`), reads a request for `home` or `other`
   (`open` with a request of `view`), and tells whether an action changed it.
 
-  Options: `tells_changes` (false leaves out whether an action changed the app), `capabilities` (a document; a tool declared unsupported answers `gap`),
+  Options: `tells_changes` (false leaves out whether an action changed the app), `tells_page` (false leaves out the page a click or back leads to), `link_fields` (what its link says besides its name), `scrolls_page` (false answers a scroll with no target and shows nothing more), `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
   `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
@@ -181,6 +181,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   @marked_with "data-cy"
   @hang_ms 2_500
   # Save's frame, apart from the others' (all at the origin), so a point on it clicks it.
+  @outside_url "http://outside.invalid/"
   @save_frame %{"x" => 40, "y" => 100, "width" => 80, "height" => 24}
   @requests [
     %{"method" => "GET", "url" => "http://fixture.test/api/items?page=1", "status" => 200},
@@ -213,6 +214,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
       "choices" => [%{"control" => %{"test_id" => "size"}, "shows" => "Small", "select" => "Large", "then" => "Large"}],
       "tab_link" => "other-tab",
+      "failing_link" => %{"link" => "outside", "url" => @outside_url},
+      "long_page" => %{"location" => "/other", "end" => "end"},
+      "optional_fields" => [
+        %{"element" => %{"test_id" => "other-tab"}, "says" => %{"url" => "http://app.test/other", "opens_new_tab" => true}},
+        %{"element" => %{"test_id" => "save"}, "says" => %{}}
+      ],
       "rebuilt" => "rebuild",
       "opens" => %{"menu" => %{"button" => "options", "item" => "Large"}, "modal" => %{"button" => "ask", "answers" => "OK"}},
       "motion" => "motion",
@@ -243,6 +250,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       follows_appearance: Keyword.get(opts, :follows_appearance, true),
       clicks_rebuilt: Keyword.get(opts, :clicks_rebuilt, true),
       tells_changes: Keyword.get(opts, :tells_changes, true),
+      scrolls_page: Keyword.get(opts, :scrolls_page, true),
+      tells_page: Keyword.get(opts, :tells_page, true),
+      link_fields: Keyword.get(opts, :link_fields, %{"url" => "http://app.test/other", "opens_new_tab" => true}),
       desktop: Keyword.get(opts, :desktop, own_desktop),
       drawn_appearance: "light",
       crowd_limit: Keyword.get(opts, :crowd_limit),
@@ -323,7 +333,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}
   defp answer("status", _params, %{running: false} = state), do: {{:result, %{"state" => "stopped"}}, state}
-  defp answer("status", _params, state), do: {{:result, %{"state" => "running", "report" => %{"path" => path_of(state.view), "title" => "Fixture"}}}, state}
+
+  defp answer("status", _params, state) do
+    status = %{"state" => "running", "report" => %{"path" => path_of(state.view), "title" => "Fixture"}}
+    {{:result, Map.merge(status, page_answer(state, page_shown(state)))}, state}
+  end
 
   defp answer("relaunch", %{"follow_update" => true}, %{updater: %{pending: version} = updater} = state) when is_binary(version) do
     result = %{"state" => "running", "app" => "/fixture/Fixture.app", "version" => version, "build" => "2"}
@@ -334,14 +348,19 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("relaunch", _params, state), do: {{:result, %{"state" => "running"}}, next_view(state, "home")}
 
   defp answer("open", %{"location" => location}, state) when location in ["/", "/other"] do
-    {{:result, %{}}, %{next_view(state, view_at(location)) | history: [state.view | state.history]}}
+    opened = %{next_view(state, view_at(location)) | history: [state.view | state.history]}
+    {{:result, page_answer(state, page_shown(opened))}, opened}
   end
 
   defp answer("open", %{"location" => location}, state), do: {{:error, :not_found, "no page at #{location}"}, state}
   defp answer("open", %{"request" => %{"view" => view}}, state) when view in ["home", "other"], do: {{:result, %{}}, next_view(state, view)}
   defp answer("open", %{"request" => request}, state), do: {{:error, :not_found, "no view is named #{request["view"]}"}, state}
   defp answer("open", %{"back" => true}, %{history: []} = state), do: {{:error, :not_found, "there is no earlier page in this tab's history"}, state}
-  defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state), do: {{:result, %{}}, %{next_view(state, previous) | history: earlier}}
+
+  defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state) do
+    landed = %{next_view(state, previous) | history: earlier}
+    {{:result, page_answer(state, page_shown(landed))}, landed}
+  end
 
   defp answer("open", %{"component" => component, "state" => entry} = params, state) do
     if mode = params["appearance"], do: switch(state, mode)
@@ -376,8 +395,16 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("click", %{"target" => target}, state) do
-    with {:ok, key} <- target_key(target, state) do
-      acted(clicked(key, state), state)
+    case target_key(target, state) do
+      {:ok, "outside"} ->
+        left = %{next_view(state, "error") | history: [state.view | state.history]}
+        {{:result, state |> page_answer(page_shown(left)) |> Map.put("changed", true)}, left}
+
+      {:ok, key} ->
+        acted(clicked(key, state), state)
+
+      refused ->
+        refused
     end
     |> reply(state)
   end
@@ -405,9 +432,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("scroll", %{"to" => edge} = params, state) do
-    with {:ok, _key} <- target_key(params["target"], state) do
+    with {:ok, _key} <- scrolled_key(params, state) do
       {first, last} = if edge == "bottom", do: {"Item 21", "Item 30"}, else: {"Item 1", "Item 10"}
       revealed = Enum.reduce(21..30, state.revealed, &MapSet.put(&2, "item-#{&1}"))
+      # The page's end, which a scroll of the page alone reaches.
+      revealed = if edge == "bottom" and state.scrolls_page and not is_map_key(params, "target"), do: MapSet.put(revealed, "end"), else: MapSet.delete(revealed, "end")
       area = %{"x" => 0, "y" => 0, "width" => 100, "height" => 200}
       {{:result, %{"at_edge" => true, "rounds" => 2, "scroll_area" => area, "visible" => %{"first" => first, "last" => last}}}, %{state | revealed: revealed}}
     end
@@ -415,15 +444,15 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("scroll", %{"lines" => lines} = params, state) do
-    with {:ok, _key} <- target_key(params["target"], state) do
+    with {:ok, _key} <- scrolled_key(params, state) do
       {{:result, %{"moved" => %{"x" => 0, "y" => lines * 16}}}, state}
     end
     |> reply(state)
   end
 
-  defp answer("scroll", %{"target" => target} = params, state) when is_map_key(params, "x") or is_map_key(params, "y") do
-    with {:ok, _key} <- target_key(target, state) do
-      {{:result, %{"moved" => %{"x" => Map.get(params, "x", 0), "y" => Map.get(params, "y", 0)}}}, state}
+  defp answer("scroll", %{"by" => distance} = params, state) do
+    with {:ok, _key} <- scrolled_key(params, state) do
+      {{:result, %{"moved" => Map.merge(%{"x" => 0, "y" => 0}, distance)}}, state}
     end
     |> reply(state)
   end
@@ -608,6 +637,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp acted(now, %{tells_changes: false}), do: {{:result, %{}}, now}
   defp acted(now, before), do: {{:result, %{"changed" => now != before}}, now}
 
+  defp page_shown(%{view: "error"}), do: %{"url" => @outside_url, "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}
+  defp page_shown(%{view: view}), do: %{"url" => "http://app.test" <> path_of(view), "title" => "Fixture"}
+
+  defp page_answer(%{tells_page: true}, page), do: %{"page" => page}
+  defp page_answer(_state, _page), do: %{}
+
   defp clicked("save", state), do: %{state | status_text: "Saved"}
   defp clicked("check-update", state), do: check_update(state)
   defp clicked("hang", state), do: %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}
@@ -656,6 +691,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp subtree(_params, state), do: {:ok, Map.put(element(state, "window", "window", "Fixture"), "children", elements(state))}
 
+  # A scroll with no target is the page's.
+  defp scrolled_key(%{"target" => target}, state), do: target_key(target, state)
+  defp scrolled_key(_params, _state), do: {:ok, nil}
+
   defp target_key(%{"handle" => handle}, state), do: handle_key(handle, state)
   # A point on Save's frame is Save; any other point, no element of the fixture's.
   defp target_key(%{"point" => %{"x" => x, "y" => y}}, _state) do
@@ -701,7 +740,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "delete", "button", "Delete"),
       element(state, "answer", "text", nil, text: state.answer_text),
       element(state, "size", "other", "Size", value: state.size),
-      element(state, "other-tab", "link", "Other in a new tab"),
+      state |> element("other-tab", "link", "Other in a new tab") |> Map.merge(state.link_fields),
+      state |> element("outside", "link", "Outside") |> Map.put("url", @outside_url),
       element(state, "motion", "text", nil, text: state.motion_text),
       element(state, "rebuild", "button", "Rebuilt #{state.rebuilds}"),
       element(state, "options", "button", "Options"),
@@ -710,7 +750,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     ] ++ opened_elements(state) ++ updater_elements(state)
   end
 
-  defp elements(state), do: [element(state, "title", "heading", state.view)]
+  defp elements(state) do
+    [
+      element(state, "title", "heading", state.view),
+      element(state, "end", "text", nil, text: "The end", view_state: if(MapSet.member?(state.revealed, "end"), do: "visible", else: "out_of_view"))
+    ]
+  end
 
   defp opened_elements(%{opened: :menu} = state), do: [element(state, "large", "menuitem", "Large")]
   defp opened_elements(%{opened: :modal} = state), do: [element(state, "ok", "button", "OK")]
@@ -738,7 +783,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp element(state, key, role, name, opts \\ []) do
-    states = if Keyword.get(opts, :visible, true), do: ["enabled", "visible"], else: ["enabled"]
+    view_state = Keyword.get(opts, :view_state, if(Keyword.get(opts, :visible, true), do: "visible"))
+    states = ["enabled" | List.wrap(view_state)]
 
     %{
       "role" => role,

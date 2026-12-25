@@ -61,7 +61,38 @@ test("the window, and a target in no scroll area of its own, scroll the page", a
   const top = await driver.scroll({ target: await handleOf(driver, { test_id: "short" }), to: "top" });
   assert.deepEqual([top.at_edge, top.visible.first], [true, "Title"]);
   // By pixels at the window's middle, on a page longer than the window.
-  assert.deepEqual(await driver.scroll({ target: window_, y: 300 }), { moved: { x: 0, y: 300 } });
+  assert.deepEqual(await driver.scroll({ target: window_, by: { y: 300 } }), { moved: { x: 0, y: 300 } });
+});
+
+test("a scroll with no target scrolls the page, to its edge or by px, whatever area the middle of the window is over", async (t) => {
+  const middle = `<div class="area" data-cy="middle" style="position: fixed; top: 200px; left: 0; right: 0; height: 200px"><ul>${rows("Held", 30)}</ul></div>`;
+  const driver = await startedOn(t, PAGE.replace("<h1>", `${middle}<h1>`));
+  assert.deepEqual(await driver.scroll({ by: { y: 300 } }), { moved: { x: 0, y: 300 } });
+  assert.deepEqual(await driver.scroll({ by: { y: -1000 } }), { moved: { x: 0, y: -300 } });
+  const bottom = await driver.scroll({ to: "bottom" });
+  assert.deepEqual([bottom.at_edge, bottom.scroll_area], [true, { x: 0, y: 0, width: 800, height: 600 }]);
+  assert.ok((await driver.find({ text: "The end" })).elements[0].states.includes("visible"));
+  assert.equal((await driver.scroll({ to: "top" })).at_edge, true);
+  assert.ok((await driver.find({ text: "Title" })).elements[0].states.includes("visible"));
+});
+
+test("a scroll with no target, on a page laid out to the window, scrolls the area at the window's middle", async (t) => {
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body style="margin: 0; height: 100vh; overflow: hidden; display: flex">
+<nav style="width: 100px; overflow: auto"><ul>${rows("Entry", 100)}</ul></nav><main data-cy="main" style="flex: 1; overflow: auto"><ul style="width: 2000px">${rows("Row", 200)}</ul></main></body></html>`,
+  );
+  const main = (await driver.find({ test_id: "main" })).elements[0].frame;
+  const bottom = await driver.scroll({ to: "bottom" });
+  assert.deepEqual([bottom.at_edge, bottom.scroll_area, bottom.visible.last], [true, main, "Row 200"]);
+  assert.deepEqual(await driver.scroll({ by: { y: -100 } }), { moved: { x: 0, y: -100 } });
+  assert.deepEqual(await driver.scroll({ by: { x: 50 } }), { moved: { x: 50, y: 0 } });
+});
+
+test("a scroll with no target where nothing scrolls answers that nothing moved", async (t) => {
+  const driver = await startedOn(t, "<!doctype html><html><body><p>Short</p></body></html>");
+  assert.deepEqual(await driver.scroll({ by: { y: 100 } }), { moved: { x: 0, y: 0 } });
+  assert.deepEqual((({ at_edge, rounds }) => [at_edge, rounds])(await driver.scroll({ to: "bottom" })), [true, 0]);
 });
 
 test("an area laid out from its bottom up reaches both edges", async (t) => {
@@ -73,8 +104,11 @@ test("an area laid out from its bottom up reaches both edges", async (t) => {
 
 test("a body that is the page's scroll area is the window's", async (t) => {
   const driver = await startedOn(t, `<!doctype html><html style="height: 100%; overflow: hidden"><body style="height: 100%; margin: 0; overflow: auto"><ul>${rows("Row", 200)}</ul></body></html>`);
-  const reached = await driver.scroll({ target: await handleOf(driver, { role: "window" }), to: "bottom" });
-  assert.deepEqual([reached.at_edge, reached.visible.last], [true, "Row 200"]);
+  for (const given of [{ target: await handleOf(driver, { role: "window" }) }, {}]) {
+    const reached = await driver.scroll({ ...given, to: "bottom" });
+    assert.deepEqual([reached.at_edge, reached.visible.last], [true, "Row 200"]);
+    await driver.scroll({ ...given, to: "top" });
+  }
 });
 
 // A list that puts 10 more rows at its end, `delay` ms after it is scrolled there, up to `limit`.

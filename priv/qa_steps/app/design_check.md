@@ -14,8 +14,13 @@ The running app:
   name `api_fixtures` for a screen you judge, `{{tool:ui_stop_app}}` it and `{{tool:ui_start_app}}` with them and the
   screen's page as `page`, at the target's `window` and in its `appearance`. Open a screen that is one
   of the app's places (listed below) with `{{tool:ui_open}}` (`place`, and its `params`). Open each changed
-  screen, let it settle (`{{tool:ui_wait_for}}` with an element it must show, never a sleep in your shell)
-  and take a `{{tool:ui_look}}` of it with `target: "window"`.
+  screen and take a `{{tool:ui_look}}` of it with `target: "window"`.
+{{for:web}}
+- `{{tool:ui_open}}` returns when the page has loaded: no wait is needed after it.
+{{end}}
+{{for:macos_app android_app}}
+- Let each settle before you look: `{{tool:ui_wait_for}}` with an element it must show, never a sleep in your shell.
+{{end}}
 {{for:macos_app}}
 - Change focus once before you judge a window: it can collapse seconds after it opens. The
   status-bar menu: `{{tool:ui_menu_bar}}`, `{{tool:ui_look}}` with `target: "screen"` (it hangs from the menu bar,

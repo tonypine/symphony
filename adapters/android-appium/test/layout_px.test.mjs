@@ -24,8 +24,8 @@ test("a call and its answer are in the px the app is laid out in, and the driver
   assert.deepEqual(found.children[0].frame, found.frame);
   await layout.click({ target: { point: { x: 10, y: 21 } } });
   assert.deepEqual(calls.at(-1), { target: { point: { x: 25, y: 53 } } }, "a point is a whole pixel of the screen");
-  assert.deepEqual(await layout.scroll({ target: { handle: "1.0" }, y: 100 }), { moved: { x: 0, y: 100 } });
-  assert.deepEqual(calls.at(-1), { target: { handle: "1.0" }, y: 250 });
+  assert.deepEqual(await layout.scroll({ target: { handle: "1.0" }, by: { y: 100 } }), { moved: { x: 0, y: 100 } });
+  assert.deepEqual(calls.at(-1), { target: { handle: "1.0" }, by: { y: 250 } });
   const look = await layout.look({ target: "screen" });
   assert.deepEqual(look.frame, { x: 0, y: 0, width: 432, height: 960 });
   assert.deepEqual([look.picture_size, look.pixel_density], [{ width: 1080, height: 2400 }, 2.5], "the file keeps its own size");

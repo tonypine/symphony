@@ -202,3 +202,49 @@ test("what an element's blocks and lines say is apart in its text, and that text
   assert.deepEqual(await idsOf({ text: "In the shadow" }), [null]);
   assert.deepEqual(await idsOf({ text: "Send" }), ["send"]);
 });
+
+test("a link says where it goes and whether that is a new tab, an image its file and a field its placeholder", async (t) => {
+  const page = `<!doctype html><html><head><title>Links</title><base href="http://site.test/shop/"></head><body>
+<a data-cy="relative" href="cart?x=1#pay">Cart</a><a data-cy="tab" href="https://example.test/" target="_BLANK">Out</a><a data-cy="framed" href="/a" target="side">Framed</a>
+<a data-cy="unreadable" href="http://[">Broken</a><a data-cy="as-button" role="button" href="/b">Go</a>
+<svg width="20" height="20"><a data-cy="drawn" href="/drawn"><text y="10">Drawn</text></a></svg>
+<img data-cy="logo" src="/logo.png" alt="Logo"><img data-cy="inline" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Inline">
+<input data-cy="email" aria-label="Email" placeholder="you@example.test" value="ada@example.test"><textarea data-cy="notes" aria-label="Notes" placeholder="Notes"></textarea><button data-cy="plain">Plain</button>
+</body></html>`;
+  const driver = await startedOn(t, page);
+  const said = async (testId) => {
+    const { url, opens_new_tab, placeholder } = (await driver.find({ test_id: testId })).elements[0];
+    return JSON.parse(JSON.stringify({ url, opens_new_tab, placeholder }));
+  };
+  assert.deepEqual(await said("relative"), { url: "http://site.test/shop/cart?x=1#pay" });
+  assert.deepEqual(await said("tab"), { url: "https://example.test/", opens_new_tab: true });
+  assert.deepEqual(await said("framed"), { url: "http://site.test/a" });
+  assert.deepEqual(await said("unreadable"), { url: "http://[" });
+  assert.deepEqual(await said("as-button"), { url: "http://site.test/b" });
+  assert.deepEqual(await said("drawn"), { url: "http://site.test/drawn" });
+  assert.deepEqual(await said("logo"), { url: "http://site.test/logo.png" });
+  assert.deepEqual(await said("inline"), {});
+  assert.deepEqual(await said("email"), { placeholder: "you@example.test" });
+  assert.deepEqual(await said("notes"), { placeholder: "Notes" });
+  assert.deepEqual(await said("plain"), {});
+});
+
+test("what a scroll would bring into view is out_of_view, and what no scroll reaches is hidden", async (t) => {
+  const at = (id, style, inner = id) => `<div data-cy="${id}" style="${style}">${inner}</div>`;
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body style="margin: 0">${at("top", "height: 20px")}
+${at("list", "height: 40px; overflow: auto", at("space", "height: 200px") + at("row", "height: 20px"))}
+${at("folded", "height: 0; overflow: hidden", at("panel", "height: 20px"))}
+${at("skip", "position: absolute; left: -9999px; width: 50px; height: 20px")}
+${at("drawer", "position: fixed; left: 100vw; top: 0; width: 200px; height: 100vh", at("entry", "height: 20px"))}
+${at("not-shown", "visibility: hidden; height: 20px")}<div style="display: none">${at("left-out", "")}</div>
+<div style="height: 4000px"></div><h2 data-cy="sources">Sources</h2>${at("low-list", "height: 40px; overflow: auto", at("low-space", "height: 200px") + at("low-row", "height: 20px"))}</body></html>`,
+  );
+  const stateOf = async (id) => (await driver.find({ test_id: id })).elements[0].states.filter((state) => /visible|out_of_view/.test(state)).join();
+  const states = {};
+  for (const id of ["top", "row", "sources", "low-row", "panel", "skip", "entry", "not-shown", "left-out"]) states[id] = await stateOf(id);
+  assert.deepEqual(states, { top: "visible", row: "out_of_view", sources: "out_of_view", "low-row": "out_of_view", panel: "", skip: "", entry: "", "not-shown": "", "left-out": "" });
+  await driver.scroll({ to: "bottom" });
+  assert.deepEqual([await stateOf("sources"), await stateOf("top"), await stateOf("low-row")], ["visible", "out_of_view", "out_of_view"]);
+});

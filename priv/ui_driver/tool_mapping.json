@@ -13,7 +13,7 @@
     { "old": "qa_key", "new": "ui_key", "retires_with": "macos-appium" },
     { "old": "qa_hover", "new": "ui_hover", "retires_with": "macos-appium" },
     { "old": "qa_context_menu", "new": "ui_context_menu", "retires_with": "macos-appium" },
-    { "old": "qa_scroll", "new": "ui_scroll", "retires_with": "macos-appium", "note": "A delta in px (x, y), lines (ui_scroll.lines, a mouse wheel's line steps) or an edge (ui_scroll.edge: to top or bottom, past the pages the area loads there, answering at_edge, the scroll area and the first and last rows shown). Conformance: tools ui_scroll.edge and ui_scroll.lines; window checks scroll." },
+    { "old": "qa_scroll", "new": "ui_scroll", "retires_with": "macos-appium", "note": "A distance in px (by: {x, y}), lines (ui_scroll.lines, a mouse wheel's line steps) or an edge (ui_scroll.edge: to top or bottom, past the pages the area loads there, answering at_edge, the scroll area and the first and last rows shown). Conformance: tools ui_scroll.edge and ui_scroll.lines; window checks scroll." },
     { "old": "qa_resize_window", "new": "ui_resize", "retires_with": "macos-appium" },
     { "old": "qa_check_app", "new": "ui_app_status", "retires_with": "macos-appium" },
     { "old": "qa_put_file", "new": "ui_write_workspace_file", "retires_with": "macos-appium" },

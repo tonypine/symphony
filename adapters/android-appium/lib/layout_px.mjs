@@ -5,8 +5,8 @@
 // divided. The density is asked for only by a call that carries a coordinate.
 import { TOOLS } from "./protocol.mjs";
 
-const COORDINATE_KEYS = new Set(["frame", "scroll_area", "crop", "point", "moved"]);
-const CARRIES = /"(point|crop|frame|scroll_area|moved|x|y)":/;
+const COORDINATE_KEYS = new Set(["frame", "scroll_area", "crop", "point", "by", "moved"]);
+const CARRIES = /"(point|by|crop|frame|scroll_area|moved)":/;
 
 const carriesCoordinates = (value) => value !== undefined && CARRIES.test(JSON.stringify(value));
 const eachSide = (sides, convert) => Object.fromEntries(Object.entries(sides).map(([side, length]) => [side, convert(length)]));
@@ -26,8 +26,6 @@ export function inLayoutPx(driver, densityOf) {
       const askedDensity = carriesCoordinates(params) ? await densityOf() : null;
       const toPixels = (length) => Math.round(length * askedDensity);
       const asked = askedDensity ? converted(params, toPixels) : params;
-      // A scroll's distances stand beside its target.
-      for (const way of ["x", "y"]) if (method === "scroll" && way in params) asked[way] = toPixels(params[way]);
       const result = await driver[method](asked, ...rest);
       if (!carriesCoordinates(result)) return result;
       const density = askedDensity ?? (await densityOf());

@@ -49,7 +49,7 @@ import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance, PREVIOUS_APPEARANCE_FILE } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf, windowView } from "./source_model.mjs";
+import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, overlaps, parseSource, roleOf, scrollAreaOf, windowView } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, infoValue, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -329,6 +329,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const whole = Buffer.from(await bounded(running().takeScreenshot()), "base64");
     const screen = pngSize(whole);
     const density = await densityOfScreen(screen.width);
+    if (frame && !overlaps(frame, { x: 0, y: 0, width: screen.width / density, height: screen.height / density })) {
+      throw new AdapterError("not_found", `the region ${JSON.stringify(frame)} is off the screen (${screen.width / density} by ${screen.height / density} px, counted from its top left corner). What a scroll area hides is brought into view by ui_scroll with reveal, its handle, and pictured in that call with look: "window"`);
+    }
     const cut = frame
       ? cropPng(whole, { x: frame.x * density, y: frame.y * density, width: frame.width * density, height: frame.height * density })
       : { bytes: whole, x: 0, y: 0, ...screen };
@@ -518,6 +521,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // from page sources taken before and after: XCTest reports no scroll area's offset, nor which
   // element is under a point, nor an element's parent.
   //
+  // Where a scroll with no target acts: the middle of the app's window, as a wheel over it would.
+  async function windowMiddle() {
+    const view = windowView(await source());
+    if (!view) throw new AdapterError("not_found", "the app shows no window to scroll");
+    return { point: center(view.frame) };
+  }
+
   // The scroll area a scroll acts on: the element's own, or the innermost one under the point.
   async function scrollAreaAt(where, root) {
     if (where.handle) {
@@ -531,7 +541,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const frame = frameOf(node);
       return CLIPPING_TYPES.has(node.type) && isVisible(node) && x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
     });
-    if (under.length === 0) throw new AdapterError("not_found", "no scroll area is under the point given");
+    if (under.length === 0) throw new AdapterError("not_found", `no scroll area is at ${x}, ${y}: name one with target`);
     return under[under.length - 1];
   }
 
@@ -967,14 +977,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
     // ends where the scroll bar reads its end, or where the content stops moving when there is no bar.
-    async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
+    async scroll({ target: scrollTarget, by: { x = 0, y = 0 } = {}, lines, to, reveal }) {
       const deadline = Date.now() + callBudgetMs;
       if (reveal) {
         await revealElement(reveal, deadline);
         return {};
       }
-      if (to) return scrollToEdge(scrollTarget, to, deadline);
-      return lines === undefined ? scrollDelta(scrollTarget, x, y) : scrollDelta(scrollTarget, 0, lines * LINE_POINTS);
+      const where = scrollTarget ?? (await windowMiddle());
+      if (to) return scrollToEdge(where, to, deadline);
+      return lines === undefined ? scrollDelta(where, x, y) : scrollDelta(where, 0, lines * LINE_POINTS);
     },
 
     // One mouse drag as W3C pointer actions, which XCTest posts as HID events: pressed at from,

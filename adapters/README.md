@@ -29,7 +29,7 @@ The folder holds:
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
-| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, the `views` `home` and `other`, its `places` `home` and `other` (as the manifest declares places), its `unsaid` (test ids of controls whose click changes the screen and not the tree or the report), and its `choices` (each a `control` that holds a choice and the value it `shows`, with the `clicks` that choose another and the value it shows `then`). Optional: for an adapter that declares `ui_open.request`, an `open_request` the app takes and a `missing_request` it refuses; the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), the test id of a button the app builds again at each click (`rebuilt`), what a click `opens` (a `menu` and a `modal` dialog), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
+| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, the `views` `home` and `other`, its `places` `home` and `other` (as the manifest declares places), its `unsaid` (test ids of controls whose click changes the screen and not the tree or the report), and its `choices` (each a `control` that holds a choice and the value it `shows`, with the `clicks` that choose another and the value it shows `then`). Optional: `failing_link` (a browser's link out of the app to a page that does not load: the `link`'s test id, and its `url`); `long_page` (a page longer than the window: its `location`, and the test id of the text at its `end`); `optional_fields` (elements of the home view, each its locator as `element` and what it `says` of `url`, `opens_new_tab` and `placeholder`, nothing when it has none); for an adapter that declares `ui_open.request`, an `open_request` the app takes and a `missing_request` it refuses; the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), the test id of a button the app builds again at each click (`rebuilt`), what a click `opens` (a `menu` and a `modal` dialog), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
 
 Change `adapter` in `capabilities.json` and `name` in `package.json` to the new name, then add its line
 to `registry.yml`.
@@ -84,9 +84,15 @@ to `registry.yml`.
 ## What it answers
 
 - Elements in the protocol's element model: a role from the closed list (mapped from the platform's,
-  ARIA as the reference), name, test id, text, value, states, frame in layout px, and a handle.
+  ARIA as the reference), name, test id, text, value, states, frame in layout px, and a handle. Where the
+  platform says them in the same call, also `url` (where a link goes, the file an image shows),
+  `opens_new_tab` and `placeholder`; an element without one leaves the field out. Only a browser says a
+  link's `url`: neither WebDriverAgentMac's nor UiAutomator2's elements hold it.
 - Layout px only: every coordinate, frame, size and distance on the wire is in the px the app is laid
-  out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. Density is stated
+  out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. They are counted from one
+  corner, the screen's, or the window's on a headless browser: a frame one call answers is another's crop as
+  it is. A crop below a web page's fold is taken there, with nothing scrolled; a point outside the window,
+  where no mouse can be, is `not_shown`. Density is stated
   apart: a look's picture keeps the screen's full resolution, `pixel_density` says how many of the
   screen's pixels one px takes, and `picture_size` is the file's own. Only when the
   look asks for one (`preview`), and its picture is over 1568 pixels a side, the answer's `preview` may
@@ -101,6 +107,12 @@ to `registry.yml`.
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
   answer another picture than the one asked for without saying so.
+- An element's states say whether it is in view (`visible`) or shown and scrolled out of it (`out_of_view`), where the
+  platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
+  Android only says it is not displayed, so an element says neither. A wait takes both as shown.
+- `x` and `y` are a position everywhere but in a scroll's `by` and `moved`, its distances.
+- A scroll with no `target` scrolls the page: a web page as a whole or, where the page itself does not
+  scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.
 - A key by one set of names on every platform (protocol.schema.json, `key_name`), or one character.
   Symphony reads whatever the agent wrote into them; the adapter's `lib/keys.mjs` translates each to the
   platform's own, and refuses the ones it has no key for. A character it has no key for is entered as text instead (`é`), and
@@ -124,6 +136,11 @@ to `registry.yml`.
   adapter: `false` only when the screen's picture is the one before, to the byte, once a change has had its time to
   show; `true` when the app's structure changed and the picture with it, or when the pictures differ where nothing
   moves by itself. A tree alone cannot tell: it holds no unnamed control, drawn content or native menu.
+- A browser's click, typing or key that takes the tab to another page, or on its way to one, answers that `page`, and
+  `open` the page it took the tab to, once it has loaded (one the server answers with an error is open too, its
+  `http_status` saying so; only what shows no page of the server's is `not_found`), or with `back` landed on (protocol.schema.json, page): its `url` and `title`, `outside_app`, the
+  `error` of one that failed to load, `loading` while it still does. `status` answers the page the tab shows, which a wait in vain says too. An app has no
+  page and leaves it out.
 - The `value` of a control that holds a choice (a select, a pop-up button, a segmented control, a radio
   group, a slider, a stepper) is what it has chosen, wherever the platform tells it.
 - `status` answers the app's `report` when the app writes one: its page, and what else it says of itself.

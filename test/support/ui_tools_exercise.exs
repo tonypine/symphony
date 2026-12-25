@@ -459,7 +459,7 @@ defmodule SymphonyElixir.UiToolsExercise do
 
     [
       call("ui_scroll", &at.(&1, %{"lines" => 3}), :answer, covers: "ui_scroll.lines", effect: {:scrolled, subject.row}),
-      call("ui_scroll", &at.(&1, %{"x" => 0, "y" => Map.get(subject, :scroll_by, 200), "look" => "window"}), :answer, effect: {:scrolled, subject.row}),
+      call("ui_scroll", &at.(&1, %{"by" => %{"x" => 0, "y" => Map.get(subject, :scroll_by, 200)}, "look" => "window"}), :answer, effect: {:scrolled, subject.row}),
       call("ui_scroll", &at.(&1, %{"to" => "bottom"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
       call("ui_scroll", &at.(&1, %{"to" => "top"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
       call("ui_scroll", &at.(&1, %{"to" => "middle"}), {:refused, ["`to` is \"middle\"", "For example mcp__symphony__ui_scroll"]}),
