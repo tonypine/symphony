@@ -2656,7 +2656,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
   end
 
-  describe "a test that fails now and then (R22, R19d)" do
+  describe "a test that fails now and then (R22, R21)" do
     @flaky "src/list.test.ts > adds a listing"
 
     # A red head whose one failed job names the test; `green_checks` is that job having passed.
@@ -2664,13 +2664,24 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     defp green_checks, do: [ci: :green, failing_check: nil, failed_checks: [], failure_causes: [], passed_checks: ["specs"]]
     defp fails!(names), do: World.update(:failed_tests, fn _ -> for(name <- names, do: %{name: name, file: "src/list.test.ts"}) end)
     defp facts(issue_id), do: FailingTests.facts(@repo_key, RunStore.get_ticket_state(issue_id), now: now())
+
+    # GitHub's answers when `fixing`, the commit after `red`, is the newest that changed the test's file.
+    defp commits_gh(red, fixing) do
+      fn ["api" | _rest] = args, _opts ->
+        commits = if Enum.any?(args, &(&1 =~ "compare/main...")), do: %{commits: [%{sha: red}, %{sha: fixing}]}, else: [%{sha: fixing}]
+        {Jason.encode!(commits), 0}
+      end
+    end
+
     defp clear_failing_tests!, do: on_exit(fn -> RunStore.put_github_updates({:failing_tests, @repo_key}, %{}) end)
 
-    test "seen on one pull request, it is rerun on the next with no CI Fix, and red twice it waits on the test's one ticket" do
+    test "seen before, it is rerun, and red twice goes to CI Fix and gets one ticket, which ends when that fix merges" do
       clear_failing_tests!()
       fails!([@flaky])
       first = ticket!("1", "QA", red_test())
-      pid = start!()
+      {test_pid, gh} = {self(), commits_gh("head-2-1", "head-2-2")}
+      cancel = fn identifier, reason -> send(test_pid, {:cancel, identifier, reason}) && {:ok, %{}} end
+      pid = start!(gh_runner: gh, cancel: cancel)
 
       # Nothing is known yet: the check is rerun, and the Conductor reads that it is.
       tick!(pid)
@@ -2684,61 +2695,47 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert %{red_tests: []} = attempts(first)
       assert facts(first) == []
 
-      # The next pull request it fails on: one rerun, said why, and then the ticket that fixes the test.
+      # The next pull request it fails on: one rerun, said why, and then a CI Fix run.
       second = ticket!("2", "QA", red_test())
       base_red = %{check: "specs", sha: "base-1", run_id: "9", basis: :tests}
       third = ticket!("3", "QA", red_test(red_kind: :also_red_on_base, base_red: base_red))
       tick!(pid)
       known = "a test known to fail now and then: #{@flaky}, seen once, on 2026-10-16"
       assert %{rule: "R22", reason: reason} = decision(second)
-      assert reason == "The `specs` check failed on PR #2 on #{known}: rerunning it once"
+      assert reason == "The `specs` check failed on PR #2 on #{known}: rerunning it once before CI Fix"
       assert %{flake: :known, known_flake: %{tests: [@flaky]}} = watch(second).facts
       # Red on the base for the same reason, it is rerun too rather than held for the base.
       assert %{rule: "R22"} = decision(third)
 
       tick!(pid)
-      assert [{"TP-901", %{component: "ci_test:" <> @flaky, scope: @repo_key, title: "Flaky test in CI: " <> @flaky, description: description}}] = World.calls(:fix_ticket)
-      assert description =~ "The test `#{@flaky}` fails now and then in this repo's CI"
+      assert [{"TP-901", %{scope: @repo_key, title: "Flaky test in CI: " <> @flaky, description: description}}] = World.calls(:fix_ticket)
       assert description =~ "https://github.com/acme/app/pull/2"
 
       for {issue_id, id} <- [{second, 2}, {third, 3}] do
-        assert %{rule: "R19d", kind: :file_fix_ticket, reason: reason, waits_on: %{keys: ["TP-901"]}} = decision(issue_id)
-        assert reason == "CI failed again on PR ##{id} on #{known}: waiting on TP-901, which fixes the test, with no CI Fix"
-        assert fix_waits(issue_id) == ["TP-901"]
-        assert moves(issue_id) == []
-        assert %{red: 0} = attempts(issue_id)
-        refute deciding(issue_id)
+        assert %{rule: "R21", kind: :ci_fix, reason: reason} = decision(issue_id)
+        assert reason == "The `specs` check failed on PR ##{id} on #{known}: CI Fix run 1 of 10"
+        assert ["#{@flaky}: known to fail now and then, seen once, on 2026-10-16." | _ticket] = watch(issue_id).fix.ci_failure.known_tests
+        assert %{pending: %{cause: :red}} = attempts(issue_id)
+        assert moves(issue_id) == ["CI Fix"]
+        assert fix_waits(issue_id) == []
       end
 
-      tick!(pid)
-      assert %{rule: "R4", reason: "CI failed on a test known to fail now and then: waiting on TP-901, which fixes #{@flaky}"} = decision(second)
       assert [%{ticket: "TP-901", failing_on: [_second, _third]}] = facts("fix-TP-901")
 
-      # The fix landed: the branch takes it in, and the test is no longer known to fail now and then.
-      World.update(:fix_tickets, &Map.put(&1, "TP-901", "Done"))
-      waiting = for issue_id <- [second, third], do: %{Map.fetch!(World.get(:issues), issue_id) | repo_key: @repo_key}
-      assert {2, _cache} = Dependencies.sweep(waiting, Config.settings!().tracker.terminal_states, repo_key: @repo_key, tracker: Tracker, build: %{sha: nil})
+      # The run fixed the test there; once that merges, the ticket nobody started is cancelled.
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "flaky-ticket", %{issue_identifier: "TP-901", phase: "Todo"}))
+      on_exit(fn -> RunStore.delete_ticket_state("flaky-ticket") end)
+      fix_run_returns!(second, "2", "QA", "head-2-2", green_checks())
       tick!(pid)
-      assert %{rule: "R20a", kind: :update_branch} = decision(second)
-      refute FailingTests.any_flake?(@repo_key, now: now())
-      assert length(World.calls(:fix_ticket)) == 1
-    end
+      assert [%{fixed_by: %{ticket: "TP-2", commit: "head-2-2"}}] = facts("fix-TP-901")
+      refute_received {:cancel, _identifier, _reason}
 
-    test "the ticket filed for it is cancelled: the head that waited is answered as any failure, with one CI Fix run" do
-      clear_failing_tests!()
-      fails!([@flaky])
-      :ok = FailingTests.flaked(@repo_key, [%{name: @flaky}], %{on: :base, head_sha: "main-1"}, now: now())
-      issue_id = ticket!("1", "QA", red_test())
-      pid = start!()
-      tick!(pid, 2)
-      assert %{rule: "R19d"} = decision(issue_id)
-
-      World.update(:fix_tickets, &Map.put(&1, "TP-901", "Canceled"))
-      clear_fix_ticket_hold!(issue_id)
-      World.update(:update_result, fn _ -> {:error, {:update_branch, :up_to_date}} end)
-      tick!(pid, 3)
+      pr!("2", pr: :merged)
+      tick!(pid)
+      assert %{rule: "R2"} = decision(second)
+      assert_receive {:cancel, "TP-901", reason}
+      assert reason =~ "TP-2 fixed #{@flaky} in commit head-2-2 of https://github.com/acme/app/pull/2, which merged"
       assert length(World.calls(:fix_ticket)) == 1
-      refute decision(issue_id).rule == "R19d"
     end
 
     # MA-55 and MA-57: the Conductor filed a ticket for the test a CI Fix run of the same pull request then fixed.
@@ -2747,18 +2744,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       fails!([@flaky])
       issue_id = ticket!("1", "QA", red_test())
       World.update(:fix_tickets, &Map.put(&1, "TP-57", "Todo"))
-      test_pid = self()
-
-      gh = fn ["api" | _rest] = args, _opts ->
-        send(test_pid, {:gh, List.last(args)})
-
-        cond do
-          Enum.any?(args, &(&1 =~ "compare/main...head-1-2")) -> {Jason.encode!(%{commits: [%{sha: "head-1-1"}, %{sha: "head-1-2"}]}), 0}
-          Enum.any?(args, &(&1 =~ "commits?")) -> {Jason.encode!([%{sha: "head-1-2"}]), 0}
-        end
-      end
-
-      pid = start!(gh_runner: gh)
+      pid = start!(gh_runner: commits_gh("head-1-1", "head-1-2"))
       tick!(pid)
       :ok = FailingTests.filed(@repo_key, [%{name: @flaky}], "TP-57", now: now())
       tick!(pid)

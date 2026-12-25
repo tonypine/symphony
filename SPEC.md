@@ -639,7 +639,7 @@ each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
+`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
@@ -4091,10 +4091,10 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   file and after which its job passed. A flake not seen for 14 days is forgotten, and at once when the ticket
   that owns the test or the one that fixed it is done. When every test that failed on a head is known to fail now and then from elsewhere than the
   ticket's own pull request, the check is rerun once, whatever `flaky_retry` or the base branch says (R22); red
-  again, R19d MUST NOT start a `CI Fix` run: the ticket waits on the open ticket that owns the test, else on one filed once per test, and
-  the branch is then updated from the base (R20a). A head waits so once, and never on a ticket that waits
-  for its own. A `CI Fix` run MUST be told of the ticket that owns a failed test and MAY fix it; the owning ticket's Conductor
-  facts then name the commit that did (`failing_tests`).
+  again, it goes to `CI Fix` as any failure does (R21) and spends an attempt, and when no open ticket owns the test one is filed for it, which
+  the pull request's ticket MUST NOT wait on. A `CI Fix` run MUST be told of the ticket that owns a failed test and MAY fix it; the owning ticket's Conductor
+  facts then name the commit that did (`failing_tests`). A ticket Symphony filed so that has not started is cancelled by Symphony, with
+  why, once a merged pull request fixed its tests; one a person or a Conductor filed is only told.
 - An action is applied at most once per head and rule in a stay in the phase (the phase a move of
   the watcher put the ticket in starts a new stay), so a repeated poll never repeats a move, a
   rerun, an update-branch or a fix-ticket filing. An action that fails is not recorded, and the

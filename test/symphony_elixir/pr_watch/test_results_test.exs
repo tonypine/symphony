@@ -4,6 +4,7 @@ defmodule SymphonyElixir.PrWatch.TestResultsTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{FailingTests, Handoff}
+  alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrDecision.Action
   alias SymphonyElixir.PrWatch.{Attempts, TestResults}
 
@@ -13,7 +14,7 @@ defmodule SymphonyElixir.PrWatch.TestResultsTest do
 
   setup do
     n = System.unique_integer([:positive])
-    %{ticket: %{repo_key: "test-results-#{n}", issue_id: "issue-test-results-#{n}", identifier: "TR-#{n}"}}
+    %{ticket: %{repo_key: "test-results-#{n}", issue_id: "issue-test-results-#{n}", identifier: "TR-#{n}", issue: %Issue{id: "issue-test-results-#{n}", identifier: "TR-#{n}"}}}
   end
 
   # `gh` for a pull request whose commits are `own` and whose newest commit to change the file is `changed`.
@@ -99,21 +100,15 @@ defmodule SymphonyElixir.PrWatch.TestResultsTest do
   end
 
   test "a failure every test of which is known to flake elsewhere is answered as one, though the base is red too", ctx do
-    attempts = Attempts.new()
     also_red = red(red_kind: :also_red_on_base, base_red: %{check: "checks"})
     refute TestResults.read_base_red?(also_red, ctx.ticket, opts())
-    assert TestResults.recognize(red(), attempts, ctx.ticket, opts()) == red()
-    assert TestResults.recognize(nil, attempts, ctx.ticket, opts()) == nil
+    assert TestResults.recognize(red(), ctx.ticket, opts()) == red()
+    assert TestResults.recognize(nil, ctx.ticket, opts()) == nil
 
     :ok = FailingTests.flaked(ctx.ticket.repo_key, [@failed], %{on: :base, head_sha: "main-1"}, opts())
     assert TestResults.read_base_red?(also_red, ctx.ticket, opts())
     refute TestResults.read_base_red?(red(), ctx.ticket, opts())
-    assert %{flake: :known, red_kind: :failure, base_red: nil, known_flake: %{seen: 1}} = TestResults.recognize(also_red, attempts, ctx.ticket, opts())
-
-    # A head that waited for the test's fix is named as one and answered as any failure.
-    waited = Attempts.waits_for_test(attempts, "head-1", "src/a.test.ts > adds", "TR-9")
-    assert %{known_flake: %{}} = read = TestResults.recognize(red(), waited, ctx.ticket, opts())
-    refute Map.has_key?(read, :flake)
+    assert %{flake: :known, red_kind: :failure, base_red: nil, known_flake: %{seen: 1}} = TestResults.recognize(also_red, ctx.ticket, opts())
   end
 
   test "a rerun and a CI Fix run the watcher started are under way on the test; another action, or one refused, is not", ctx do
@@ -122,12 +117,12 @@ defmodule SymphonyElixir.PrWatch.TestResultsTest do
     rerun = Action.new!("R22", :rerun_failed, reason: "again")
     fix = Action.new!("R21", :ci_fix, reason: "fix", args: %{cause: :red, origin: :qa})
 
-    assert :ok = TestResults.act(rerun, {:error, :gone}, ctx.ticket, opts())
-    assert :ok = TestResults.act(Action.new!("R19", :rerun_failed, reason: "cancelled"), :applied, ctx.ticket, opts())
+    assert :ok = TestResults.act(rerun, {:error, :gone}, red(), ctx.ticket, opts())
+    assert :ok = TestResults.act(Action.new!("R19", :rerun_failed, reason: "cancelled"), :applied, red(), ctx.ticket, opts())
     assert step.() == nil
-    assert :ok = TestResults.act(rerun, :applied, ctx.ticket, opts())
+    assert :ok = TestResults.act(rerun, :applied, red(), ctx.ticket, opts())
     assert step.() == :rerun
-    assert :ok = TestResults.act(fix, :applied, ctx.ticket, opts())
+    assert :ok = TestResults.act(fix, :applied, red(), ctx.ticket, opts())
     assert step.() == :ci_fix
   end
 end

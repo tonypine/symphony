@@ -65,8 +65,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
       off, then the self-heal lane files or reuses the fix ticket for the failing check and holds the
       ticket on it (D15 (c)). The outcome it hands the lane carries the same signature the streak
       compares (`SymphonyElixir.PrWatch.Attempts.cause/1`), and each fix run's failure and the red
-      count as evidence. For a test known to fail now and then that failed again on its rerun (R19d), the ticket is the test's
-      own, whichever pull request it fails on: the open one that owns it (`SymphonyElixir.FailingTests`), else one filed once.
+      count as evidence.
     * `wait_for_competitors` – the PRs ahead in the landing order (R14a), or every competing PR
       once the conflict came back after its fix runs (R15): in `Merging` auto-merge goes off, then
       a `Blocked` hold of the landing kind, waiting on each competitor
@@ -134,7 +133,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
   @in_progress_state "In Progress"
 
   # The CI rows (`pull_requests.checks`).
-  @ci_rules ["R17", "R19", "R19a", "R19b", "R19c", "R19d", "R20a", "R20", "R21", "R22", "U2"]
+  @ci_rules ["R17", "R19", "R19a", "R19b", "R19c", "R20a", "R20", "R21", "R22", "U2"]
   # The landing rows, and a conflict in `Merging` (`pull_requests.auto_merge`).
   @landing_rules ["R3", "R29", "R30", "R31"]
   @conflict_rules ["R14", "R14a", "R15", "R15a"]
@@ -730,8 +729,6 @@ defmodule SymphonyElixir.PrDecision.Apply do
   # The red backstop (D15 (c)): the self-heal lane files or reuses one fix ticket for the failing
   # check in the repo whose CI fails, links it as a blocker and holds the ticket on it. The same
   # failure after a fix landed is the lane's own escalation to a person.
-  defp heal(%Action{rule: "R19d"} = action, ctx), do: heal_flaky_test(action, ctx)
-
   defp heal(action, ctx) do
     check = Map.get(action.args, :check) || ctx.facts.failing_check || "a check"
     self_heal = Keyword.get(ctx.opts, :self_heal, SelfHeal)
@@ -760,39 +757,6 @@ defmodule SymphonyElixir.PrDecision.Apply do
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  # R19d: the ticket waits on the one that fixes the test, and once that is over its branch is updated from the base.
-  defp heal_flaky_test(%{args: %{flake: %{tests: [test | _more] = tests} = flake}} = action, ctx) do
-    check = Map.get(action.args, :check) || "a check"
-    self_heal = Keyword.get(ctx.opts, :self_heal, SelfHeal)
-
-    case self_heal.heal(ctx.issue, heal_opts(ctx, flaky_test_outcome(check, flake, ctx))) do
-      :filed ->
-        identifier = fix_ticket(ctx)
-        log_fix_ticket(:filed, check, identifier, ctx)
-        if identifier, do: FailingTests.filed(ctx.repo_key, [%{name: test}], identifier, [now: ctx.now] ++ Keyword.take(ctx.opts, [:run_store, :terminal_states]))
-        reason = "CI failed again on #{pr_name(ctx)} on #{flake.words}: waiting on #{identifier || "a ticket"}, which fixes the test, with no CI Fix"
-        args = %{check: check, tests: tests, fix_ticket: identifier}
-        attempts = Attempts.waits_for_test(ctx.attempts, head(ctx), test, identifier)
-        {:ok, %{attempts: attempts, action: %{action | reason: reason, args: args}, rule_action: nil}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  # What the self-heal lane is handed for a test known to fail now and then: the test is broken, not the pull request.
-  defp flaky_test_outcome(check, %{tests: [test | _more]} = flake, ctx) do
-    outcome = %{
-      cause: {:flaky_test, test},
-      reason: "The `#{check}` check failed twice on #{pr_name(ctx)} on #{flake.words}",
-      findings: List.wrap(head_failure(ctx) && finding(head_failure(ctx))),
-      pr_url: pr_url(ctx),
-      head_sha: head(ctx)
-    }
-
-    if flake.ticket, do: Map.put(outcome, :covered_by, flake.ticket), else: outcome
   end
 
   defp log_fix_ticket(outcome, check, identifier, ctx) do

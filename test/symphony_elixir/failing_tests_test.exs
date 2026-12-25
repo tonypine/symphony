@@ -3,7 +3,7 @@ defmodule SymphonyElixir.FailingTestsTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{FailingTests, Pauses, RunStore, TicketState}
+  alias SymphonyElixir.{FailingTests, RunStore, TicketState}
 
   @test_name "src/list.test.ts > adds a listing"
   @seen %{name: @test_name, file: "src/list.test.ts", job: "checks"}
@@ -38,7 +38,7 @@ defmodule SymphonyElixir.FailingTestsTest do
 
     flaked!(ctx, :base, "head-2", days(2))
     assert FailingTests.any_flake?(ctx.repo, opts())
-    assert %{seen: 2, words: words, ticket: nil, ticket_waits: false, tests: [@test_name]} = known(ctx, "A-2")
+    assert %{seen: 2, words: words, ticket: nil, tests: [@test_name]} = known(ctx, "A-2")
     assert words == "a test known to fail now and then: #{@test_name}, seen 2 times since 2026-12-24"
     assert [%{file: "src/list.test.ts", job: "checks", flakes: %{seen_on: ["main", "A-1"]}}] = FailingTests.list(ctx.repo, opts())
   end
@@ -70,8 +70,9 @@ defmodule SymphonyElixir.FailingTestsTest do
     owner = ticket!(ctx, "owner", "Todo")
     flaked!(ctx, "A-1", "head-1")
     :ok = FailingTests.filed(ctx.repo, [@seen], owner, opts())
-    :ok = FailingTests.filed(ctx.repo, [@seen], "A-9", opts())
+    :ok = FailingTests.filed(ctx.repo, [@seen], "A-9", [flake_ticket: true] ++ opts())
     assert %{ticket: ^owner} = known(ctx, "A-2")
+    assert [%{flake_ticket?: false}] = FailingTests.list(ctx.repo, opts())
     # The ticket filed for the test is not told to wait for itself.
     assert known(ctx, owner) == nil
 
@@ -92,28 +93,6 @@ defmodule SymphonyElixir.FailingTestsTest do
     assert known(ctx, "A-2") == nil
     flaked!(ctx, "A-3", "head-3", days(1))
     assert [%{fixed_by: nil, flakes: %{count: 1}}] = FailingTests.list(ctx.repo, opts(days(1)))
-  end
-
-  test "the ticket that owns the test is said to wait when it can't go on before the asking one", ctx do
-    asking = ticket!(ctx, "asking", "QA")
-    middle = ticket!(ctx, "middle", "Todo")
-    owner = ticket!(ctx, "owner", "Todo")
-    # It waits on `middle` twice over: itself, and through another ticket.
-    other = ticket!(ctx, "other", "Todo")
-
-    for {waiting, on} <- [{owner, other}, {owner, middle}, {other, middle}],
-        do: :ok = RunStore.add_dependency("issue-" <> waiting, "issue-" <> on, :done)
-
-    assert {:ok, _pause} = Pauses.set({:ticket, ctx.repo, "issue-" <> middle}, Pauses.ticket_reason(:fix_ticket, asking))
-    flaked!(ctx, "A-1", "head-1")
-    :ok = FailingTests.filed(ctx.repo, [@seen], owner, opts())
-    assert %{ticket_waits: true} = known(ctx, asking)
-    assert %{ticket_waits: false} = known(ctx, "A-2")
-
-    # A ticket Symphony holds no record of waits for none.
-    :ok = FailingTests.flaked(ctx.repo, [%{name: "unknown owner"}], %{on: "A-1", head_sha: "head-1"}, opts())
-    :ok = FailingTests.filed(ctx.repo, [%{name: "unknown owner"}], "A-404", opts())
-    assert %{ticket: "A-404", ticket_waits: false} = FailingTests.known_flake(ctx.repo, ["unknown owner"], asking, opts())
   end
 
   test "a CI Fix run is told of the flake, the ticket that owns the test and the pull request that fixed it, never of itself", ctx do

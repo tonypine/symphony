@@ -109,19 +109,9 @@ defmodule SymphonyElixir.PrWatch.AttemptsTest do
     assert Attempts.rerun(Attempts.new(), nil, ["specs"]) == Attempts.new()
   end
 
-  test "a head on a known flake is rerun though `flaky_retry` is off, and is remembered once it waited for the test's fix" do
+  test "a head on a known flake is rerun though `flaky_retry` is off" do
     off = %{@settings | flaky_retry: false}
     assert %{rerun_done: false} = Attempts.facts(Attempts.new(), Map.put(read(), :flake, :known), off, @now)
-
-    waiting = Attempts.waits_for_test(Attempts.new(), "head-1", "adds", "TP-9")
-    assert %{fix_ticket: "TP-9", base_held: "head-1"} = waiting
-    assert Attempts.awaited_test(Attempts.normalize(waiting), "head-1") == "adds"
-    assert Attempts.awaited_test(waiting, "head-2") == nil
-
-    # Once the wait is over it is still this head's; a new head starts afresh.
-    assert waiting |> Attempts.observe(read(red_kind: :failure), ticket(), @now) |> Attempts.awaited_test("head-1") == "adds"
-    assert %{flake_waited: nil} = Attempts.observe(waiting, read(head_sha: "head-2"), ticket(), @now)
-    assert %{flake_waited: nil} = Attempts.normalize(%{flake_waited: %{head_sha: "head-1"}})
   end
 
   test "the tests that failed are kept over new heads, a stored one of another shape is left out" do

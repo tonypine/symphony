@@ -1632,6 +1632,9 @@ defmodule SymphonyElixir.Situation do
 
   defp cancelled_sentence(nil), do: "It was cancelled."
 
+  # Symphony's own cancel says why in its note.
+  defp cancelled_sentence(%Event{payload: %{note: note}, actor: %{kind: :machine}}) when is_binary(note), do: "Symphony cancelled it. #{note}"
+
   defp cancelled_sentence(%Event{payload: payload, actor: actor}) do
     who = if match?(%{kind: :person}, actor), do: "You cancelled it", else: "It was cancelled"
 

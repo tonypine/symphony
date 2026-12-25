@@ -1614,6 +1614,9 @@ defmodule SymphonyElixir.SituationTest do
 
       assert compute(record(%{phase: "Canceled"}), [plain]).cause == "It was cancelled."
       assert %{cause: "It was cancelled.", since: @at} = compute(record(%{phase: "Duplicate"}))
+
+      with_note = event("ticket.cancelled", %{from: "Todo", to: "Canceled", note: "Its test is fixed."}, %{actor: %{kind: :machine}})
+      assert compute(record(%{phase: "Canceled"}), [with_note]).cause == "Symphony cancelled it. Its test is fixed."
     end
 
     test "a closed PR with no number in its link names none" do

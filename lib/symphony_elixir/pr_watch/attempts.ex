@@ -57,8 +57,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   And the tests that failed on the ticket's pull request and have not passed since (`red_tests`, each with the
   head it last failed on), over its reruns and new heads, so the read where a test's job passes tells a flake from a fix
-  (`SymphonyElixir.PrWatch.TestResults`); and the head that waited for the fix of a test known to fail now and then
-  (`flake_waited`, R19d): once that wait is over its failure is read as any other.
+  (`SymphonyElixir.PrWatch.TestResults`).
 
   Everything here is pure: the caller passes the read and the clock.
   """
@@ -112,7 +111,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   @type t :: %{
           red_tests: [red_test()],
-          flake_waited: %{head_sha: String.t(), test: String.t()} | nil,
           red: non_neg_integer(),
           conflict: non_neg_integer(),
           reruns: %{optional(String.t()) => [String.t()]},
@@ -166,7 +164,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   def new do
     %{
       red_tests: [],
-      flake_waited: nil,
       red: 0,
       conflict: 0,
       reruns: %{},
@@ -191,7 +188,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   def normalize(%{} = attempts) do
     %{
       red_tests: red_tests(Map.get(attempts, :red_tests)),
-      flake_waited: flake_waited(Map.get(attempts, :flake_waited)),
       red: count(Map.get(attempts, :red)),
       conflict: count(Map.get(attempts, :conflict)),
       reruns: reruns(Map.get(attempts, :reruns)),
@@ -243,7 +239,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
     |> keep_head_failure(read)
     |> keep_head_reruns(read)
     |> keep_base_held(read)
-    |> keep_flake_waited(read)
     |> keep_head_cancels(read)
     |> keep_cancel_question(read)
     |> keep_runner_question(read)
@@ -343,9 +338,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   defp keep_base_held(attempts, %{head_sha: head, ci: :red, red_kind: :also_red_on_base}) when is_binary(head), do: %{attempts | base_held: head}
   defp keep_base_held(%{base_held: head} = attempts, %{head_sha: head}) when is_binary(head), do: attempts
   defp keep_base_held(attempts, _read), do: %{attempts | base_held: nil}
-
-  defp keep_flake_waited(%{flake_waited: %{head_sha: head}} = attempts, %{head_sha: head}) when is_binary(head), do: attempts
-  defp keep_flake_waited(attempts, _read), do: %{attempts | flake_waited: nil}
 
   # R19a's open question is moot once the head is no longer red for a cancelled run: someone had it run again.
   defp keep_cancel_question(%{cancels: %{asked: %{}, answer: nil} = cancels} = attempts, read) when not is_map_key(read, :red_kind) or read.ci != :red or read.red_kind != :cancelled,
@@ -705,23 +697,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   @spec filed(t(), String.t() | nil) :: t()
   def filed(attempts, identifier), do: %{normalize(attempts) | fix_ticket: string(identifier)}
 
-  @doc """
-  Records that `head` waits on the ticket `identifier` for the fix of `test`, known to fail now and then (R19d). Once
-  the wait is over the branch is updated from the base, where the fix is (`base_held`, R20a).
-  """
-  @spec waits_for_test(t(), String.t() | nil, String.t(), String.t() | nil) :: t()
-  def waits_for_test(attempts, head, test, identifier) when is_binary(head),
-    do: %{filed(attempts, identifier) | flake_waited: %{head_sha: head, test: test}, base_held: head}
-
-  @doc "The test `head` waited for the fix of (R19d), or nil."
-  @spec awaited_test(t(), String.t() | nil) :: String.t() | nil
-  def awaited_test(attempts, head) do
-    case normalize(attempts).flake_waited do
-      %{head_sha: ^head, test: test} -> test
-      _none -> nil
-    end
-  end
-
   @doc "Records the tests that failed on the pull request and have not passed since."
   @spec put_red_tests(t(), [red_test()]) :: t()
   def put_red_tests(attempts, tests), do: %{normalize(attempts) | red_tests: tests}
@@ -797,9 +772,6 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   end
 
   defp red_tests(_tests), do: []
-
-  defp flake_waited(%{head_sha: head, test: test}) when is_binary(head) and is_binary(test), do: %{head_sha: head, test: test}
-  defp flake_waited(_waited), do: nil
 
   # A record from before TP-1518 kept the fix it sent (`sent`), its count spent at the move.
   defp pending_of(attempts) do

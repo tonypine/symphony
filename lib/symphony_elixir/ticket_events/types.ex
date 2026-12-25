@@ -179,7 +179,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   A person's cancel of a ticket Symphony owns is one `ticket.cancelled` (`SymphonyElixir.DirectorMoves`):
   the phase it left and the canceled state, the Director's note, whether a run was stopped and the
-  pull requests closed with it. A person's free move of one into any phase is one `ticket.moved`:
+  pull requests closed with it. Symphony's own cancel of a ticket it filed itself is one too, its actor the machine and its note the reason. A person's free move of one into any phase is one `ticket.moved`:
   the phase it left and the one it entered, the Director's note and whether a run was stopped. The
   Conductor's own move of its ticket, made through the same free move, is one too, its actor the
   Conductor's turn (an agent of run kind `conductor`) and its note the turn's reason; Symphony
@@ -1280,7 +1280,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     "ticket.cancelled" => %{
-      writers: [:person],
+      writers: [:person, :machine],
       run_kinds: [],
       required: [from: :string, to: :string],
       optional: [note: {:string, 4_000}, run_stopped: :boolean, pull_requests_closed: {:list, :string}] ++ @signal,

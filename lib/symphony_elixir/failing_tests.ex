@@ -8,12 +8,13 @@ defmodule SymphonyElixir.FailingTests do
     * **whether it fails now and then** (`flakes`): it failed on a commit and passed on the same commit when
       run again. How many times, since when, on which commits last, and on which tickets (`"main"` for a run on the base branch);
     * **the ticket that owns it** (`ticket`): the one filed for it, by the Conductor (`ticket.filed` with its
-      `failing_tests`), by a red workflow on `main` (`SymphonyElixir.MainWorkflows`) or by the PR watcher (R19d);
+      `failing_tests`), by a red workflow on `main` (`SymphonyElixir.MainWorkflows`) or by the PR watcher, which also ends its own
+      (`flake_ticket?`, `SymphonyElixir.FailingTests.FixTicket`);
     * **the change that fixed it** (`fixed_by`): the commit of a pull request that changed the test's file, after
       which its job passed.
 
   The PR watcher feeds it from its reads (`SymphonyElixir.PrWatch.TestResults`), and so do the runs on `main` and
-  the epic review's rerun. It is read by the watcher's rules (`known_flake/4`: R22, R19d), by the CI Fix run's
+  the epic review's rerun. It is read by the watcher's rules (`known_flake/4`: R22, R20), by the CI Fix run's
   prompt (`fix_run_lines/4`) and by the Conductor's facts (`facts/3`). A test is known by the name GitHub or
   its runner gives it (`SymphonyElixir.GitHub.FailedTests`).
 
@@ -76,22 +77,22 @@ defmodule SymphonyElixir.FailingTests do
           flakes: flakes() | nil,
           reds: %{optional(String.t()) => red()},
           ticket: String.t() | nil,
+          flake_ticket?: boolean(),
           fixed_by: fix() | nil,
           last_at: DateTime.t()
         }
 
   @typedoc """
   A failure whose every test is known to fail now and then: the tests, the first one's sightings and since when, all of it in words
-  (`a test known to fail now and then: <test>, seen 3 times since 2026-12-20`), the open
-  ticket that owns one of them (that test is then the first), and whether that ticket itself waits for the asking one.
+  (`a test known to fail now and then: <test>, seen 3 times since 2026-12-20`), and the open
+  ticket that owns one of them (that test is then the first).
   """
   @type known_flake :: %{
           tests: [String.t()],
           seen: pos_integer(),
           since: String.t(),
           words: String.t(),
-          ticket: String.t() | nil,
-          ticket_waits: boolean()
+          ticket: String.t() | nil
         }
 
   @typedoc "`:run_store`, `:now` and `:terminal_states`, for tests."
@@ -157,9 +158,15 @@ defmodule SymphonyElixir.FailingTests do
     change(repo_key, [test], opts, &%{&1 | fixed_by: fix, reds: Map.delete(&1.reds, issue_id), last_at: now(opts)})
   end
 
-  @doc "Records that the ticket `identifier` was filed for `tests`. A test an open ticket owns already keeps that one."
+  @doc """
+  Records that the ticket `identifier` was filed for `tests`. A test an open ticket owns already keeps that one. `flake_ticket: true` when
+  Symphony filed it itself because they fail now and then (`SymphonyElixir.FailingTests.FixTicket`).
+  """
   @spec filed(String.t(), [sighting()], String.t(), opts()) :: :ok
-  def filed(repo_key, tests, identifier, opts \\ []), do: change(repo_key, tests, opts, &%{&1 | ticket: &1.ticket || identifier, last_at: now(opts)})
+  def filed(repo_key, tests, identifier, opts \\ []) do
+    owned = %{ticket: identifier, flake_ticket?: Keyword.get(opts, :flake_ticket, false), last_at: now(opts)}
+    change(repo_key, tests, opts, &if(&1.ticket, do: %{&1 | last_at: now(opts)}, else: Map.merge(&1, owned)))
+  end
 
   @doc "The repository's failing tests, the newest first."
   @spec list(String.t(), opts()) :: [failing_test()]
@@ -192,8 +199,7 @@ defmodule SymphonyElixir.FailingTests do
         seen: first.flakes.count,
         since: date(first.flakes.first_at),
         words: describe_flake(tests),
-        ticket: first.ticket,
-        ticket_waits: first.ticket != nil and waits_for?(first.ticket, identifier, opts)
+        ticket: first.ticket
       }
     end
   end
@@ -202,30 +208,6 @@ defmodule SymphonyElixir.FailingTests do
     do: Enum.any?(seen_on, &(&1 != identifier)) and test.ticket != identifier and not match?(%{identifier: ^identifier}, test.fixed_by)
 
   defp flakes_elsewhere?(_test, _identifier), do: false
-
-  # Whether the ticket `waiting` can't go on before `identifier` does, by the tickets it depends on or is paused on.
-  defp waits_for?(waiting, identifier, opts) do
-    records = Map.new(records(opts), &{&1.issue_identifier, &1})
-    reaches?([waiting], identifier, records, MapSet.new())
-  end
-
-  defp reaches?([], _identifier, _records, _seen), do: false
-  defp reaches?([identifier | _rest], identifier, _records, _seen), do: true
-
-  defp reaches?([next | rest], identifier, records, seen) do
-    if MapSet.member?(seen, next),
-      do: reaches?(rest, identifier, records, seen),
-      else: reaches?(awaited(records[next], records) ++ rest, identifier, records, MapSet.put(seen, next))
-  end
-
-  defp awaited(nil, _records), do: []
-
-  defp awaited(record, records) do
-    ids = Map.new(records, fn {identifier, %{issue_id: id}} -> {id, identifier} end)
-    depended = for entry <- record.depends_on, do: entry.identifier || ids[entry.issue_id]
-    paused = for %{kind: :ticket, waits_on: %{identifier: on}} <- (record.pause && record.pause.reasons) || [], do: on
-    depended ++ paused
-  end
 
   defp describe_flake([first | more]) do
     others = if more == [], do: "", else: " (#{length(more)} more failed with it, each known to as well)"
@@ -319,7 +301,7 @@ defmodule SymphonyElixir.FailingTests do
     :ok
   end
 
-  defp new(test, opts), do: %{test: test.name, file: nil, job: nil, flakes: nil, reds: %{}, ticket: nil, fixed_by: nil, last_at: now(opts)}
+  defp new(test, opts), do: %{test: test.name, file: nil, job: nil, flakes: nil, reds: %{}, ticket: nil, flake_ticket?: false, fixed_by: nil, last_at: now(opts)}
   defp placed(record, test), do: %{record | file: test[:file] || record.file, job: test[:job] || record.job}
 
   defp newest(tests) when map_size(tests) <= @most_kept, do: tests

@@ -773,35 +773,6 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
     end
   end
 
-  describe "R19d, a test known to fail now and then, red twice" do
-    defp flaky_action(ticket) do
-      flake = %{tests: ["adds"], seen: 3, since: "2026-12-20", words: "a test known to fail now and then: adds, seen 3 times since 2026-12-20", ticket: ticket, ticket_waits: false}
-      action("R19d", :file_fix_ticket, args: %{check: "specs", flake: flake})
-    end
-
-    test "hands the test to the self-heal lane, with the ticket that owns it when one is open, and the head waits for it" do
-      Process.put(:heal_result, :filed)
-      failure = %{check: "specs", error: "expected 1", head_sha: "head-1", tests: [%{name: "adds", file: nil, job: "specs"}]}
-      result = Apply.apply(flaky_action("TP-90"), ctx(:qa, read: read(failure: failure)))
-      assert %{outcome: :applied, attempts: attempts, action: %{reason: reason, args: args}} = result
-      assert attempts.flake_waited == %{head_sha: "head-1", test: "adds"}
-      assert reason =~ "CI failed again on PR #7 on a test known to fail now and then: adds"
-      assert args == %{check: "specs", tests: ["adds"], fix_ticket: nil}
-
-      assert_received {:heal, @issue_id, opts}
-      assert %{cause: {:flaky_test, "adds"}, covered_by: "TP-90", pr_url: @pr_url, head_sha: "head-1", findings: ["specs at head-1: expected 1"]} = opts[:outcome]
-
-      assert %{outcome: :applied} = Apply.apply(flaky_action(nil), ctx(:qa))
-      assert_received {:heal, @issue_id, opts}
-      refute Map.has_key?(opts[:outcome], :covered_by)
-    end
-
-    test "a ticket that could not be filed is an error, and the head has not waited" do
-      Process.put(:heal_result, {:error, :linear_down})
-      capture_log(fn -> assert %{outcome: {:error, :linear_down}, attempts: %{flake_waited: nil}} = Apply.apply(flaky_action(nil), ctx(:qa)) end)
-    end
-  end
-
   describe "file_fix_ticket's rule.action" do
     defp watcher_rule_actions, do: SymphonyElixir.TicketEvents.query(@issue_id, types: ["rule.action"])
 

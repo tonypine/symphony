@@ -324,18 +324,6 @@ defmodule SymphonyElixir.PrDecision do
         build: &ask_about_runner_failure/1
       },
       %{
-        id: "R19d",
-        phases: @pr_phases,
-        when:
-          "Red after a rerun, and every test that failed is known to fail now and then in the repository, seen elsewhere than on this ticket " <>
-            "(`flake: known`), whatever the base branch or the count of fix runs says",
-        then:
-          "`file_fix_ticket` for the test, once per test: the open ticket that owns it, else a new one, waiting on `symphony` until it is terminal; " <>
-            "no CI Fix, no attempt spent. Then R20a updates the branch from the base",
-        guard: &flaked_again?/1,
-        build: &wait_for_flaky_test_fix/1
-      },
-      %{
         id: "R20a",
         phases: @pr_phases,
         when:
@@ -478,12 +466,11 @@ defmodule SymphonyElixir.PrDecision do
   defp red_run_in_progress?(facts), do: red?(facts, :run_in_progress)
   defp red_for_runner?(facts), do: red?(facts, :runner_failure)
 
-  # A known flake is rerun first (R22), and then waits for the test's fix (R19d).
-  defp flaked_again?(facts), do: red?(facts, :failure) and facts.flake == :known and facts.rerun_done == true
-
+  # A known flake is rerun first (R22), whatever the counts say.
   defp red_backstop?(facts) do
     repeating? = facts.same_failure_streak >= @max_same_failures
-    red?(facts, :failure) and facts.flake == :none and (repeating? or facts.red_attempts >= facts.max_red_attempts)
+    to_rerun? = facts.flake == :known and facts.rerun_done == false
+    red?(facts, :failure) and not to_rerun? and (repeating? or facts.red_attempts >= facts.max_red_attempts)
   end
 
   defp red_base_fixed?(facts), do: red?(facts, :failure) and facts.base_held == true
@@ -739,15 +726,6 @@ defmodule SymphonyElixir.PrDecision do
     {"#{subject(runner_failed(failure))} on #{pr(facts)} failed for the runner, not for the code, and Symphony has GitHub run #{them(failure)} again. #{failure.reason}", "the rerun reports"}
   end
 
-  defp wait_for_flaky_test_fix(%{known_flake: flake} = facts) do
-    Action.new!("R19d", :file_fix_ticket,
-      args: %{check: facts.failing_check, flake: flake},
-      reason: "#{subject(check(facts))} failed again on #{pr(facts)}#{known_flake(facts)}: waiting on a ticket that fixes the test, with no CI Fix",
-      owner: :symphony,
-      clears_when: "the ticket that fixes the test is terminal"
-    )
-  end
-
   # What is known of the tests that failed, after the check and the pull request in a sentence.
   defp known_flake(%{known_flake: %{words: words}}), do: " on " <> words
   defp known_flake(_facts), do: ""
@@ -783,8 +761,7 @@ defmodule SymphonyElixir.PrDecision do
   end
 
   defp rerun_red(facts) do
-    next = if facts.flake == :known, do: "", else: " before CI Fix"
-    Action.new!("R22", :rerun_failed, reason: "#{subject(check(facts))} failed on #{pr(facts)}#{known_flake(facts)}: rerunning it once#{next}")
+    Action.new!("R22", :rerun_failed, reason: "#{subject(check(facts))} failed on #{pr(facts)}#{known_flake(facts)}: rerunning it once before CI Fix")
   end
 
   defp wait_for_base(facts), do: wait("R23", "#{subject(check(facts))} is red on the base branch too#{base_compared(facts)}", :ci, "the check goes green on the base branch")

@@ -12,24 +12,27 @@ defmodule SymphonyElixir.PrWatch.TestResults do
       branch with its base says which commits are the pull request's own, so a fix taken in from the base is not claimed;
     * **on any other new commit**: it no longer fails here, and nothing else is known.
 
-  `recognize/4` puts on the read what the repository knows of the tests that failed: `flake: :known` when each is known to fail
-  now and then, which the rules read (R22, R19d), and `known_flake`, which their sentences and the prompts name. A known flake
-  that is red on the base branch too is read as a plain failure, so it is rerun rather than held until the base is green. Two failures are not
-  answered as a known flake, though they are named as one: on a head that waited for the test's fix already, and where the ticket that owns the test
-  waits for this one, so waiting on it would hold both for ever.
+  `recognize/3` puts on the read what the repository knows of the tests that failed: `flake: :known` when each is known to fail
+  now and then, which the rules read (R22, R20), and `known_flake`, which their sentences and the prompts name. A known flake
+  that is red on the base branch too is read as a plain failure, so it is rerun rather than held until the base is green.
+
+  `act/5` follows the watcher's own actions: what is under way for the tests, the ticket of a known flake that is red after its
+  rerun too, and the end of that ticket once the pull request that fixed the test merged (`SymphonyElixir.FailingTests.FixTicket`).
   """
 
   require Logger
 
   alias SymphonyElixir.EpicReview.CiRerun
   alias SymphonyElixir.FailingTests
+  alias SymphonyElixir.FailingTests.FixTicket
   alias SymphonyElixir.GitHub.{CiLog, PullRequest}
+  alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrDecision.Action
   alias SymphonyElixir.PrWatch.{Attempts, Fetch}
   alias SymphonyElixir.TicketSignals
 
   @typedoc "The ticket the pull request belongs to."
-  @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
+  @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t(), issue: Issue.t()}
 
   @doc "Whether the failure of a head red on the base too is worth reading: a test of the repository is known to fail now and then."
   @spec read_base_red?(map(), ticket(), keyword()) :: boolean()
@@ -132,27 +135,30 @@ defmodule SymphonyElixir.PrWatch.TestResults do
   defp with_failures(red, _read), do: red
 
   @doc "The read with what the repository knows of the tests that failed on its head, as the moduledoc says."
-  @spec recognize(Fetch.read() | nil, Attempts.t(), ticket(), keyword()) :: Fetch.read() | nil
-  def recognize(%{failure: %{tests: [_ | _] = tests}} = read, attempts, ticket, opts) do
+  @spec recognize(Fetch.read() | nil, ticket(), keyword()) :: Fetch.read() | nil
+  def recognize(%{failure: %{tests: [_ | _] = tests}} = read, ticket, opts) do
     case FailingTests.known_flake(ticket.repo_key, Enum.map(tests, & &1.name), ticket.identifier, store_opts(opts)) do
       nil -> read
-      known -> read |> Map.put(:known_flake, known) |> answer_as_flake(known, attempts)
+      known -> Map.merge(read, %{known_flake: known, flake: :known, red_kind: :failure, base_red: nil})
     end
   end
 
-  def recognize(read, _attempts, _ticket, _opts), do: read
+  def recognize(read, _ticket, _opts), do: read
 
-  defp answer_as_flake(read, known, attempts) do
-    if known.ticket_waits or Attempts.awaited_test(attempts, read.head_sha) != nil,
-      do: read,
-      else: Map.merge(read, %{flake: :known, red_kind: :failure, base_red: nil})
+  @doc """
+  Records what an action the watcher applied starts for the tests that fail on the ticket's pull request, and settles their ticket as the
+  moduledoc says. `opts` also takes `SymphonyElixir.FailingTests.FixTicket`'s.
+  """
+  @spec act(Action.t(), :applied | :recorded | {:error, term()}, Fetch.read() | nil, ticket(), keyword()) :: :ok
+  def act(%Action{kind: :rerun_failed, rule: "R22"}, :applied, _read, ticket, opts), do: FailingTests.acting(ticket.repo_key, ticket.issue_id, :rerun, store_opts(opts))
+
+  def act(%Action{kind: :ci_fix, args: %{cause: :red}}, :applied, read, ticket, opts) do
+    :ok = FailingTests.acting(ticket.repo_key, ticket.issue_id, :ci_fix, store_opts(opts))
+    if match?(%{flake: :known}, read), do: FixTicket.file(ticket.repo_key, ticket.issue, read, opts), else: :ok
   end
 
-  @doc "Records what an action the watcher applied starts for the tests that fail on the ticket's pull request."
-  @spec act(Action.t(), :applied | :recorded | {:error, term()}, ticket(), keyword()) :: :ok
-  def act(%Action{kind: :rerun_failed, rule: "R22"}, :applied, ticket, opts), do: FailingTests.acting(ticket.repo_key, ticket.issue_id, :rerun, store_opts(opts))
-  def act(%Action{kind: :ci_fix, args: %{cause: :red}}, :applied, ticket, opts), do: FailingTests.acting(ticket.repo_key, ticket.issue_id, :ci_fix, store_opts(opts))
-  def act(_action, _outcome, _ticket, _opts), do: :ok
+  def act(%Action{kind: :close_ticket}, :applied, _read, ticket, opts), do: FixTicket.cancel_fixed(ticket.repo_key, opts)
+  def act(_action, _outcome, _read, _ticket, _opts), do: :ok
 
   defp context(ticket), do: "issue_id=#{ticket.issue_id} issue_identifier=#{ticket.identifier} repo_key=#{ticket.repo_key}"
   defp now(opts), do: Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)

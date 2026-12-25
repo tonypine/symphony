@@ -43,7 +43,7 @@ When logging Codex execution lifecycle events, include:
     (`unlinked=`) when a competitor that left the race loses the link Symphony added.
   - `pr_watch.ci_fix_ticket`: the red backstop handed the failing check to the self-heal lane, with
     `outcome=` (`filed`, a fix ticket filed or reused; `escalated`, the same failure came back after
-    its fix landed), `component=ci:<check>` (R19d hands it the test, and logs the check too), `fix_ticket=`, `red_attempts=`,
+    its fix landed), `component=ci:<check>`, `fix_ticket=`, `red_attempts=`,
     `same_failure_streak=`, `pr_url=` and `head_sha=`.
   - `pr_watch.flake`: tests failed and then passed on the same commit, with `repo_key=`, `pr_url=`, `head_sha=` and
     `tests=`; `pr_watch.test_fixed`: a commit of the pull request fixed a failing test, with `commit=` and `test=`.

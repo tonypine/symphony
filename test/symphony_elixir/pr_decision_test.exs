@@ -275,7 +275,7 @@ defmodule SymphonyElixir.PrDecisionTest do
 
     test "rule ids are unique and each rule names its phases and a line for the docs" do
       assert Enum.uniq(@ids) == @ids
-      assert length(@ids) == 41
+      assert length(@ids) == 40
 
       for rule <- PrDecision.rules() do
         assert rule.phases != [] and rule.phases -- Facts.phases() == []
@@ -333,7 +333,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
 
     test "no rule written for a clean PR matches an unknown reading: a return from CI Fix, a review, QA, a rework run, a merge" do
-      clean_rules = ["R17", "R18", "R19", "R19a", "R19b", "R19c", "R19d", "R20a", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33"]
+      clean_rules = ["R17", "R18", "R19", "R19a", "R19b", "R19c", "R20a", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33"]
 
       for %Facts{mergeable: :unknown} = facts <- Facts.combinations(), rule <- PrDecision.rules(), rule.id in clean_rules do
         refute PrDecision.matches?(rule, facts), "#{rule.id} matched #{inspect(Map.take(facts, [:phase, :ci, :review, :run, :pr]))}"
@@ -544,22 +544,19 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert %Action{rule: "R20", kind: :file_fix_ticket} = red(same_failure_streak: 3)
     end
 
-    test "a known flake is rerun, then waits for the test's fix whatever the counts say (R22, R19d)" do
+    test "a known flake is rerun whatever the counts say, then answered as any failure (R22, R21, R20)" do
       words = "a test known to fail now and then: adds, seen 3 times since 2026-12-20"
       known = [flake: :known, known_flake: %{tests: ["adds"], words: words, ticket: nil}]
 
-      assert %Action{rule: "R22", kind: :rerun_failed, reason: rerun} = red([rerun_done: false] ++ known)
-      assert rerun == "The `test` check failed on PR #42 on #{words}: rerunning it once"
-
-      for counts <- [[], [red_attempts: 10], [same_failure_streak: 3], [base_held: true]] do
-        assert %Action{rule: "R19d", kind: :file_fix_ticket, owner: :symphony} = action = red(counts ++ known)
-        assert %{check: "test", flake: %{tests: ["adds"]}} = action.args
-        assert action.reason == "The `test` check failed again on PR #42 on #{words}: waiting on a ticket that fixes the test, with no CI Fix"
+      for counts <- [[], [red_attempts: 10], [same_failure_streak: 3]] do
+        assert %Action{rule: "R22", kind: :rerun_failed, reason: rerun} = red([rerun_done: false] ++ counts ++ known)
+        assert rerun == "The `test` check failed on PR #42 on #{words}: rerunning it once before CI Fix"
       end
 
-      # Named, but not answered as one: a CI Fix run, which is told of it.
-      assert %Action{rule: "R21", reason: reason} = red(known_flake: known[:known_flake])
+      assert %Action{rule: "R21", kind: :ci_fix, reason: reason} = red(known)
       assert reason == "The `test` check failed on PR #42 on #{words}: CI Fix run 1 of 10"
+      assert %Action{rule: "R20"} = red([red_attempts: 10] ++ known)
+      assert %Action{rule: "R20"} = red([same_failure_streak: 3] ++ known)
     end
 
     test "R20 names the failing check and each fix run's failure as evidence, owned by symphony" do

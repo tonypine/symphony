@@ -1333,7 +1333,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
         read = with_protected_entries(read, action, entry, state)
         result = Apply.apply(action, Map.merge(ctx, %{read: read, attempts: attempts, applied: applied}))
         attempts = result.attempts
-        :ok = TestResults.act(result.action, result.outcome, test_ticket(entry, state), test_opts(now, settings, state))
+        :ok = TestResults.act(result.action, result.outcome, read, test_ticket(entry, state), test_opts(now, settings, state))
         project_ci(entry, facts, read, now, state)
 
         %{
@@ -1661,11 +1661,11 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp tell_flakes(attempts, read, entry, now, settings, state) do
     {ticket, opts} = {test_ticket(entry, state), test_opts(now, settings, state)}
     attempts = TestResults.learn(attempts, read, ticket, opts)
-    {attempts, TestResults.recognize(read, attempts, ticket, opts)}
+    {attempts, TestResults.recognize(read, ticket, opts)}
   end
 
-  defp test_ticket(entry, state), do: %{repo_key: state.repo_key, issue_id: entry.issue.id, identifier: entry.issue.identifier || entry.issue.id}
-  defp test_opts(now, settings, state), do: [now: now, run_store: store(state), terminal_states: settings.tracker.terminal_states] ++ gh_opts(state)
+  defp test_ticket(entry, state), do: %{repo_key: state.repo_key, issue_id: entry.issue.id, identifier: entry.issue.identifier || entry.issue.id, issue: entry.issue}
+  defp test_opts(now, settings, state), do: [now: now, run_store: store(state), terminal_states: settings.tracker.terminal_states] ++ Keyword.take(state.opts, [:fixer, :cancel]) ++ gh_opts(state)
 
   # The person's answer to the question R17 asked about the head, once the hold it set has cleared:
   # a waiver for the head, a rerun of its checks (the question may come again, so R17 leaves the
@@ -1847,7 +1847,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   # The decision as the record keeps it: the action, how applying it went, and what a wait is on.
   defp decision_record(%Action{} = action, outcome, attempts, facts, head, now) do
-    action = with_fix_ticket(action, attempts, facts, head)
+    action = with_fix_ticket(action, attempts, facts)
 
     %{
       rule: action.rule,
@@ -1865,19 +1865,12 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   # A pause the red backstop set reads as the fix ticket it waits on.
-  defp with_fix_ticket(%Action{rule: "R4"} = action, %{fix_ticket: identifier} = attempts, %Facts{hold: :blocked} = facts, head) when is_binary(identifier) do
+  defp with_fix_ticket(%Action{rule: "R4"} = action, %{fix_ticket: identifier} = attempts, %Facts{hold: :blocked} = facts) when is_binary(identifier) do
     check = attempts.fix_failures |> List.last(%{}) |> Map.get(:check) || facts.failing_check || "failing"
-
-    reason =
-      case Attempts.awaited_test(attempts, head) do
-        nil -> "CI keeps failing: waiting on #{identifier}, a fix ticket for the `#{check}` check"
-        test -> "CI failed on a test known to fail now and then: waiting on #{identifier}, which fixes #{test}"
-      end
-
-    %{action | reason: reason, args: %{fix_ticket: identifier, check: check}}
+    %{action | reason: "CI keeps failing: waiting on #{identifier}, a fix ticket for the `#{check}` check", args: %{fix_ticket: identifier, check: check}}
   end
 
-  defp with_fix_ticket(action, _attempts, _facts, _head), do: action
+  defp with_fix_ticket(action, _attempts, _facts), do: action
 
   defp waits_on(%Action{args: %{fix_ticket: identifier}}) when is_binary(identifier), do: %{type: "fix_ticket", keys: [identifier]}
 
