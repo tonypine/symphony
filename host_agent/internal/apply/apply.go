@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/console"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -39,6 +40,8 @@ func DockerAt(path string) Runner {
 func dockerCommand(ctx context.Context, program, dir string, args ...string) *exec.Cmd {
 	command := exec.CommandContext(ctx, program, args...)
 	command.Dir = dir
+	// A plugin docker started may keep its output open past docker's end.
+	command.WaitDelay = 5 * time.Second
 	console.HideWindow(command)
 	return command
 }

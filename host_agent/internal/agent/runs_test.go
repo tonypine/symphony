@@ -1069,7 +1069,7 @@ func TestARunStartedBeforeTheHostRestartedIsGoneAtOnceAndSaysTheHostRestarted(t 
 	boot = "boot-2"
 	driver.state = sandbox.StateIdle
 	runs.Sandboxes = &endedDriver{sandboxes: driver, ends: map[string]sandbox.RunnerEnd{"formbricks-SY-1": {Status: "exit status 255"}}}
-	got, places := runs.ReportedWithPlaces(ctx, time.Now())
+	got, places, _ := runs.ReportedWithPlaces(ctx, time.Now())
 	if want := []manifest.Run{{RunID: "run-1", RunnerGone: true, HostRestarted: true}}; !sameRuns(got, want) || places != 0 {
 		t.Fatalf("restarted: %+v, %d places", got, places)
 	}
@@ -1464,7 +1464,7 @@ func TestASandboxKeptWithNoRunGoingHoldsNoPlace(t *testing.T) {
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
 		t.Fatal(err)
 	}
-	if _, places := runs.ReportedWithPlaces(ctx, time.Now()); places != 1 {
+	if _, places, _ := runs.ReportedWithPlaces(ctx, time.Now()); places != 1 {
 		t.Fatalf("places of a going run: %d", places)
 	}
 	told = 0
@@ -1476,7 +1476,7 @@ func TestASandboxKeptWithNoRunGoingHoldsNoPlace(t *testing.T) {
 	}
 	// Stopped inside the start's grace: its runner is read at once, and is gone.
 	driver.state = sandbox.StateIdle
-	reported, places := runs.ReportedWithPlaces(ctx, time.Now())
+	reported, places, _ := runs.ReportedWithPlaces(ctx, time.Now())
 	if !sameRuns(reported, []manifest.Run{{RunID: "run-1", RunnerGone: true}}) || places != 0 {
 		t.Fatalf("after the stop: %v, places %d", reported, places)
 	}
@@ -1528,7 +1528,7 @@ func TestTheRunsGoingAreReadAtEachReportAndOnceByAnAgentThatRestarted(t *testing
 	// Both runners ended by themselves, past the start's grace: the report that reads them gives both places back.
 	past := time.Now().Add(RunnerStartGrace + time.Second)
 	driver.state = sandbox.StateIdle
-	if _, places := runs.ReportedWithPlaces(ctx, past); places != 0 || len(runs.SandboxesWithGoingRun()) != 0 {
+	if _, places, _ := runs.ReportedWithPlaces(ctx, past); places != 0 || len(runs.SandboxesWithGoingRun()) != 0 {
 		t.Fatalf("places %d going %v", places, runs.SandboxesWithGoingRun())
 	}
 

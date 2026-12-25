@@ -1126,3 +1126,17 @@ func TestIsMissingReadsEveryWordingOfDocker(t *testing.T) {
 		}
 	}
 }
+
+// A docker that is killed at its deadline may leave one it started with its output open: the command ends all the same.
+func TestACommandEndsAtItsDeadlineWhateverStillHoldsItsOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	_, err := runProgram(ctx, "/bin/sh", nil, nil, "-c", "sleep 30 & wait")
+	if err == nil {
+		t.Fatal("it ended well")
+	}
+	if took := time.Since(began); took > 15*time.Second {
+		t.Fatalf("it took %s", took)
+	}
+}

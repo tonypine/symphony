@@ -971,10 +971,12 @@ host to update and holds none. `scripts/ci/host-agent-build-test.sh` proves it. 
 
 An agent's reports wait on nothing else. Reports and the command stream have connections of their own, a request that fails is
 followed by one over a new connection (`host_agent/internal/reconnect`), and a command stream that brings nothing for a minute
-is opened again (Symphony writes to it every 15 seconds). A machine that sent no report for two intervals, because its pass
-waits on its hypervisor or its VMs, is reported beside the pass: what the last pass saw, and what this one waits on as its
-`error`. The hypervisor has a minute for each answer. Reports Symphony did not take are told in the next one it takes
-(`missed_reports`).
+is opened again (Symphony writes to it every 15 seconds). A host or machine that sent no report for two intervals, because its
+pass waits on its hypervisor, its VMs or Docker, is reported beside the pass: what the last pass saw, without its runs, which
+Symphony then judges nothing about, and what this one waits on as its `error`. The hypervisor and Docker have a minute for each
+answer; one that does not come is named in the report's `error` and the report goes on without it. Reports Symphony did not
+take are told in the next one it takes (`missed_reports`). The download of the VM's image has no limit on its whole time: it
+ends, naming the stall, when no byte comes for a minute, and the next try starts it over.
 
 Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's
 `agent_digest` (the SHA-256 of its program, read at its start) and `agent_arch`; when the digest is not the

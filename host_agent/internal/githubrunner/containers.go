@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
@@ -355,6 +356,7 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 func readPrinted(ctx context.Context, container string, isRunning bool) (*Printed, error) {
 	said := &Printed{untilJob: isRunning}
 	command := exec.CommandContext(ctx, "docker", "logs", container)
+	command.WaitDelay = 5 * time.Second
 	// One writer for both, so that one goroutine alone writes to it. Its errJobFound ends docker too.
 	command.Stdout, command.Stderr = said, said
 	if err := command.Run(); err != nil && !said.isDone() {
@@ -486,6 +488,8 @@ func archive(files map[string][]byte) ([]byte, error) {
 // run runs a program and answers what it printed. Its error holds the last of what it said, never its arguments.
 func run(ctx context.Context, stdin []byte, program string, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, program, args...)
+	// A plugin docker started may keep its output open past docker's end.
+	command.WaitDelay = 5 * time.Second
 	if stdin != nil {
 		command.Stdin = bytes.NewReader(stdin)
 	}

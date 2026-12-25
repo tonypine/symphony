@@ -165,12 +165,12 @@ func TestAMachinesHeartbeatIsSentOnlyWhenNoReportWas(t *testing.T) {
 	a.firstVM().recordOutcome("vm.restart", "vms_1", nil)
 	a.MachinePass(context.Background())
 	// What Symphony finds a ticket's sandbox by: a report without it would say the sandbox is gone.
-	a.heartbeat.last.Capacity = &manifest.Capacity{HostKind: "macos", Sandboxes: []string{"web-issue-1"}}
-	a.MachineHeartbeat(context.Background(), time.Now())
+	a.heartbeat.read.Capacity = &manifest.Capacity{HostKind: "macos", Sandboxes: []string{"web-issue-1"}}
+	a.ReportBeside(context.Background(), time.Now())
 	if reports := fake.taken(); len(reports) != 1 || reports[0].HostVM.LastCommand == nil {
 		t.Fatalf("reports = %+v", reports)
 	}
-	a.MachineHeartbeat(context.Background(), time.Now().Add(silentPasses*a.Interval))
+	a.ReportBeside(context.Background(), time.Now().Add(silentPasses*a.Interval))
 	reports := fake.taken()
 	if len(reports) != 2 || reports[1].HostVM.State != "Running" || reports[1].HostVM.LastCommand != nil || reports[1].Error != "" {
 		t.Fatalf("reports = %+v", reports)
