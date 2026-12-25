@@ -98,6 +98,8 @@ defmodule SymphonyElixir.PrWatch.Fetch do
           optional(:failure) => Facts.failure() | nil,
           optional(:protected_paths) => [String.t()],
           optional(:failed_log) => FailedLog.log(),
+          optional(:flake) => :known,
+          optional(:known_flake) => SymphonyElixir.FailingTests.known_flake(),
           pr_url: String.t(),
           pr_number: pos_integer() | nil,
           pr: :open | :draft | :closed | :merged | :missing,

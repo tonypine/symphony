@@ -117,7 +117,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
         decisions_section(decisions),
         findings_section(findings),
         notes_section(notes),
-        messages_section(events, Keyword.get(opts, :run_id), if(plan, do: TicketPlan.messages_in_ask(events), else: MapSet.new())),
+        messages_section(events, Keyword.get(opts, :run_id), TicketPlan.messages_in_ask(if(plan, do: events, else: []))),
         runs_section(runs),
         other_section(events, decisions, if(plan, do: @groomed_types, else: []), harness)
       ]
