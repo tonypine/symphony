@@ -17,7 +17,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   require Logger
 
-  alias SymphonyElixir.{CheckProof, PromptSafety, TicketChecks, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{CheckProof, PromptSafety, TicketChecks, TicketEvents}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Event
 
