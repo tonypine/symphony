@@ -843,7 +843,7 @@ defmodule SymphonyElixir.SituationTest do
       gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "Lost.", suggested_fix: "Add.", severity: "major", needs_director: false}
       traced = event("plan.traced", %{draft_id: "e1", segments: [], gaps: [gap], earlier: []}, %{id: "e2"})
 
-      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace.", next: "The first run starts once a trace finds no major gap."} =
+      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace.", next: "The first run starts once the plan is written."} =
                compute(record(), [conducting], running)
 
       assert %{word: "Tracing the plan", cause: "Round 2 of the plan's trace."} = compute(record(), [draft, traced], running)

@@ -100,7 +100,11 @@ defmodule SymphonyElixir.TraceRecord do
             "would_cause" => %{"type" => "string", "description" => "What goes wrong if nobody adds it."},
             "suggested_fix" => %{"type" => "string", "description" => "The smallest change that closes it."},
             "severity" => %{"type" => "string", "enum" => @severities},
-            "needs_director" => %{"type" => "boolean", "description" => "True only when nothing you can read settles it and a person must choose."}
+            "needs_director" => %{
+              "type" => "boolean",
+              "description" =>
+                "True only when nobody but the person can settle it: a choice of theirs the ask leaves open, or something only they have. False when the code, the facts or ordinary judgement settle it."
+            }
           }
         }
       },

@@ -108,7 +108,8 @@ defmodule SymphonyElixir.Conductor do
   for `conductor.grooming_timeout_ms`, on its own prompt (`priv/conductor/grooming_prompt.md`) and facts (what was asked, recorded as
   `ask.recorded` just before). Its answer holds the ticket's plan, which Symphony records as
   `plan.drafted`, or a question, which holds the ticket as any other. A fresh reviewer then traces
-  the draft from end to end, Grooming drafts again while the trace leaves a major gap, and Symphony
+  the draft from end to end, Grooming drafts again while the trace leaves a major gap (once more, with
+  no trace after it, when the traces stop converging), and Symphony
   publishes the draft as the ticket's plan (`SymphonyElixir.Conductor.PlanTrace`): one step a
   dispatch, whose run does not start (`run/3` answers `:again`) until the plan is published. A step
   that wrote nothing is tried once more, then the Director is asked; a turn that no provider can take
@@ -1123,7 +1124,9 @@ defmodule SymphonyElixir.Conductor do
          :ok <- Grooming.record_ask(repo_key, issue, record(issue_id, opts), events),
          {:ok, events} <- Facts.read_events(issue_id) do
       ticket = {:ticket, repo_key, issue_id}
-      take_step(PlanTrace.next_step(events, Questions.open(ticket) ++ Questions.answered(ticket)), plan, issue, events, opts)
+      questions = Questions.open(ticket) ++ Questions.answered(ticket)
+      plan = Map.put(plan, :closing_draft?, PlanTrace.closing_draft?(events, questions))
+      take_step(PlanTrace.next_step(events, questions), plan, issue, events, opts)
     else
       # The note is written and Grooming is never due again: the run starts without a plan.
       {:error, :ask_too_long} -> :ok
@@ -1242,7 +1245,8 @@ defmodule SymphonyElixir.Conductor do
   defp publish(%Event{payload: draft} = drafted, plan, issue, opts) do
     case Grooming.publish(plan.repo_key, issue, drafted, [run_id: drafted.run_id] ++ Keyword.take(opts, [:repo])) do
       {:ok, _event} ->
-        if draft[:update], do: record_event(plan, "conductor.update", %{junction: @grooming, text: draft.update, refs: []}, drafted.run_id)
+        update = published_update(draft[:update], plan)
+        if update, do: record_event(plan, "conductor.update", %{junction: @grooming, text: update, refs: []}, drafted.run_id)
         attach_services(draft[:services], plan, issue, drafted.run_id)
         after_grooming(plan, issue, opts)
 
@@ -1254,6 +1258,12 @@ defmodule SymphonyElixir.Conductor do
         {:wait, why}
     end
   end
+
+  # The person reads that the plan's last gaps were not checked again before the work starts.
+  defp published_update(update, %{closing_draft?: true}),
+    do: update_with(update, "The gaps the last check found were worked into this plan; code review checks them before anything merges.")
+
+  defp published_update(update, _plan), do: update
 
   # Counted, or the refusal would repeat for ever: a count that cannot be written waits.
   defp publish_refused(plan, drafted, why) do

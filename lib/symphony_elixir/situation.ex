@@ -1548,7 +1548,7 @@ defmodule SymphonyElixir.Situation do
 
   defp tracing(running, started, ctx) do
     round = PlanTrace.round(ctx.events, Questions.normalize(ctx.record.questions))
-    base("working", "Tracing the plan", "Round #{round} of the plan's trace.", "The first run starts once a trace finds no major gap.", (started && started.at) || running[:started_at])
+    base("working", "Tracing the plan", "Round #{round} of the plan's trace.", "The first run starts once the plan is written.", (started && started.at) || running[:started_at])
   end
 
   defp working_word(%{setting_up: true}, _step), do: "Setting up sandbox"

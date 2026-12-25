@@ -834,7 +834,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     traced = PlanTrace.trace(events)
 
     with %Event{payload: %{segments: segments}} <- traced,
-         key when is_binary(key) <- entry_key(TicketPlan.current(events), record),
+         key when is_binary(key) <- events |> TicketPlan.current() |> entry_key(record) |> traced_key(traced, events),
          [_ | _] = owned <- beside(segments, key) do
       %{segments: owned}
     else
@@ -853,6 +853,19 @@ defmodule SymphonyElixir.Conductor.Facts do
         Enum.find(entries, &(is_nil(Map.get(&1, :identifier)) and &1.title == record.title))
 
     entry && entry.key
+  end
+
+  # The key the draft that was traced gives the sub-ticket the plan calls `key`: a closing draft
+  # (`SymphonyElixir.Conductor.PlanTrace`) is the plan with no trace of its own, and may number its
+  # sub-tickets another way than the draft before it.
+  defp traced_key(key, traced, events) do
+    traced_id = payload(traced, :draft_id)
+    drafted = for %Event{type: "plan.drafted", id: id, payload: draft} <- events, sub_ticket <- Map.get(draft, :sub_tickets) || [], do: {id, sub_ticket}
+
+    with %Event{id: newest_id} <- PlanTrace.draft(events),
+         {_id, %{title: title}} <- Enum.find(drafted, fn {id, sub_ticket} -> id == newest_id and sub_ticket.key == key end),
+         {_id, %{key: traced_key}} <- Enum.find(drafted, fn {id, sub_ticket} -> id == traced_id and sub_ticket.title == title end),
+         do: traced_key
   end
 
   # The segments `key` owns, each with the one before and the one after it, in the path's order.

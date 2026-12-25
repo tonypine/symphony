@@ -3214,8 +3214,11 @@ exactly as before.
   in the next draft, before anything is published. So is another run on `main` of the workflow a fix ticket was
   filed for (`main_runs` in the facts), which also settles an open question about the plan's gaps. While it goes on the ticket reads "Tracing the plan", with
   the round, and the ticket's `trace` (`docs/control-api.md`) holds the draft, the segments and the gaps.
-- After 5 traces, or two in a row that left 2 or more major gaps and no fewer than the one before, the person is asked: go on
-  with the plan as it stands, trace it again, or say what to change. Any answer starts the count again.
+- After 5 traces, or two in a row that left 2 or more major gaps and no fewer than the one before, the loop closes: the
+  plan is drafted once more with the last trace's gaps and that draft is published with no trace. Its update says so,
+  and Code Review traces the change again before anything merges. Only when an open major gap needs the person
+  (`needs_director`) are they asked instead: go on with the plan as it stands, trace it again, or say what to change.
+  An answer, a new ask or a message starts the count again.
 - A `split` of a ticket that already has sub-tickets names every one that has not ended by its
   `identifier` (Symphony keeps it instead of creating a second one); a split that leaves one out
   is refused, a try that failed, and the reason names the ones left out. A draft refused only when it
@@ -3238,7 +3241,7 @@ exactly as before.
   because Grooming failed.
 - What cannot run now is waited for, and is no try. While no provider of `runs.conductor` can take a
   run (a paused provider, a usage limit), the dispatch gate holds the ticket and says so, even when the
-  run's own provider is free. A traced draft with no major gap open is published all the same. A model API that cannot be reached is tried again later, as a failed
+  run's own provider is free. A draft ready to be published is published all the same. A model API that cannot be reached is tried again later, as a failed
   run is.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`
