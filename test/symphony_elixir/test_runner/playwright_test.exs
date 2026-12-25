@@ -85,7 +85,9 @@ defmodule SymphonyElixir.TestRunner.PlaywrightTest do
   test "a run stopped at its first failure did not reach the file's other tests", ctx do
     write_report!(ctx, "stopped_report.json")
     assert {:ok, {%{passed: 2, failed: 1}, [_failure], _duration_ms}} = Playwright.read_results(ctx.finished)
-    assert %{file?: false, tests: [_one, _two, _failed, _skipped_in_the_file]} = Playwright.reached(ctx.finished, @file_path)
+    # The two that passed, the one that failed and the one its file skips.
+    assert %{file?: false, tests: tests} = Playwright.reached(ctx.finished, @file_path)
+    assert length(tests) == 4
   end
 
   test "a test expected to fail that passed says so; one with no project or place is told by its line", ctx do
