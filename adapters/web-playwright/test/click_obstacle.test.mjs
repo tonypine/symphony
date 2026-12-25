@@ -49,8 +49,34 @@ document.querySelector("[data-cy=host]").attachShadow({ mode: "open" }).innerHTM
 </script>
 </body></html>`;
 
-async function started(t) {
-  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(PAGE));
+// Switches whose own place the mouse finds taken: by their label, which the click is as good on, or by what is not theirs.
+// `aria` is as react-aria draws one: a role-less label around an input clipped to 1 px.
+const SWITCHES = `<!doctype html><html><head><title>Switches</title><style>
+body { margin: 0; height: 3000px } label, .group, .at { position: absolute; left: 20px; height: 30px } label, .group { width: 200px; border: 3px solid }
+.clipped { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%) }
+label:has(:checked), :checked + label, [aria-checked=true] { background: gold }
+.group::after { content: ""; position: absolute; inset: 0 } .cover { position: absolute; inset: 0; background: white }
+</style></head><body>
+<label style="top: 20px"><span class="clipped"><input type="checkbox" role="switch" data-cy="aria"></span>Dark mode<i>track</i></label>
+<input class="at" style="top: 80px" type="checkbox" role="switch" id="sibling" data-cy="sibling"><label style="top: 80px" for="sibling">Sibling</label>
+<label style="top: 140px"><input type="checkbox" role="switch" style="width: 0; height: 0; opacity: 0" data-cy="no-size">No size</label>
+<label style="top: 1500px"><input type="checkbox" role="switch" style="width: 0; height: 0; opacity: 0" data-cy="below">Below</label>
+<div role="group" class="at" style="top: 200px"><button role="switch" aria-checked="false" data-cy="thumbed"><span style="display: block; width: 40px; height: 20px">thumb</span></button></div>
+<div role="group" class="group" style="top: 260px" data-cy="group"><button role="switch" aria-checked="false" data-cy="grouped">Grouped</button></div>
+<label style="top: 320px"><input class="at" type="checkbox" role="switch" style="left: 0" data-cy="linked"><a href="#terms" class="cover" data-cy="terms">Terms</a></label>
+<input class="at" style="top: 380px" type="checkbox" role="switch" data-cy="other"><label style="top: 380px" data-cy="other-label"><input type="checkbox" style="display: none">Another's</label>
+<label style="top: 440px"><span class="clipped"><input type="checkbox" role="switch" data-cy="off" disabled></span>Off</label>
+<label style="top: 500px"><span class="clipped"><input type="checkbox" role="switch" data-cy="under"></span>Under</label><div role="dialog" aria-label="Cookies" class="at" style="top: 495px; width: 300px; height: 45px; background: white"></div>
+<input class="at" style="top: 500px; left: 400px" type="checkbox" role="switch" id="drawn" data-cy="drawn"><label style="top: 500px; left: 500px" for="drawn">Drawn</label><div role="dialog" aria-label="Banner" class="at" style="top: 495px; left: 390px; width: 60px; height: 45px; background: white"></div>
+<script>
+for (const each of document.querySelectorAll("button")) each.addEventListener("click", () => each.setAttribute("aria-checked", each.getAttribute("aria-checked") !== "true"));
+addEventListener("mousedown", (event) => console.log("down " + event.target.dataset.cy));
+addEventListener("mouseover", () => { if (document.querySelector("[data-cy=aria]").matches(":hover")) console.log("over aria"); });
+</script>
+</body></html>`;
+
+async function started(t, html = PAGE) {
+  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(html));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const launchOptions = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
@@ -111,6 +137,46 @@ test("an element a click reaches is clicked: below the window, in a shadow root,
   await driver.click({ target: { handle: late } });
   const { tabs } = await driver.tabs({ action: "list" });
   assert.equal(tabs[0].title, "below shadowed plain late");
+});
+
+const isChecked = async (driver, testId) => (await driver.find({ test_id: testId })).elements[0].states.includes("checked");
+
+test("a click on a switch its own label takes the mouse for toggles it, and says that the screen changed", async (t) => {
+  const driver = await started(t, SWITCHES);
+  for (const testId of ["aria", "sibling", "no-size", "below", "thumbed"]) {
+    const target = { handle: await handleOf(driver, testId) };
+    for (const checked of [true, false]) {
+      const { changed } = await driver.click({ target });
+      assert.deepEqual([testId, changed, await isChecked(driver, testId)], [testId, true, checked]);
+    }
+  }
+});
+
+test("a click on a switch is refused where what takes the mouse does not switch it: its group, a link in its label, another's label", async (t) => {
+  const driver = await started(t, SWITCHES);
+  const refusal = (testId, button) => refused(driver, testId, "not_shown", (target) => driver.click({ target, button }));
+  assert.match(await refusal("grouped"), /reaches .*"test_id":"group".*, which holds it, so nothing was clicked/);
+  assert.match(await refusal("linked"), /is covered by .*"test_id":"terms"/);
+  assert.match(await refusal("other"), /is covered by .*"test_id":"other-label"/);
+  assert.match(await refusal("under"), /is covered by .*"name":"Cookies"/);
+  assert.match(await refusal("drawn"), /is covered by .*"name":"Banner"/);
+  assert.match(await refusal("off"), /is disabled/);
+  assert.match(await refusal("aria", "right"), /reaches .*, which holds it, so nothing was clicked/);
+  assert.deepEqual(await seen(driver), [], "nothing was clicked");
+
+  // A person's click there does not switch it either.
+  const { frame } = (await driver.find({ test_id: "grouped" })).elements[0];
+  await driver.click({ target: { point: { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 } } });
+  assert.deepEqual([await seen(driver), await isChecked(driver, "grouped")], [["down group"], false]);
+});
+
+test("a hover on a switch goes to the label that takes the mouse for it, and a drag and a context menu do not", async (t) => {
+  const driver = await started(t, SWITCHES);
+  const target = { handle: await handleOf(driver, "aria") };
+  await driver.hover({ target });
+  assert.deepEqual(await seen(driver), ["over aria"]);
+  assert.match(await refused(driver, "aria", "not_shown", (from) => driver.drag({ from, to: { point: { x: 400, y: 300 } } })), /nothing was dragged/);
+  assert.match(await refused(driver, "aria", "not_shown", (menu) => driver.context_menu({ target: menu })), /nothing was clicked/);
 });
 
 test("a hover, a drag and a context menu an element can't get are refused as a click is, and the page sees none", async (t) => {

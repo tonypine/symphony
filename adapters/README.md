@@ -162,6 +162,8 @@ to `registry.yml`.
   `data.detail`, never as a type or a code.
 - An element an action is for that is hidden, disabled or covered by another is answered at once where the platform
   tells it, as `not_shown` with what covers it and what to do, never waited on until a `timeout`.
+  What the platform itself gives the element's click to is no cover: a web control's own `<label>`, drawn over it
+  or in its place, takes the click for it.
 - A missing OS permission grant answers `environment_fault` with `data.grant` naming it (and is listed
   in `requires` as `<what>-grant`). It never hangs, loops or fails a test.
 

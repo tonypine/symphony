@@ -2,15 +2,34 @@
 // (driver.mjs, withinReach); this only tells an agent what is in the way.
 
 // The element the mouse at `point` hits instead of the one asked for, and whether it holds that one; null when
-// nothing but the element itself is there. Sent to the page whole, so it uses nothing from outside itself.
+// nothing but the element itself is there. With `label`, the element's own label, when a click there acts on the
+// element through it, and `position`, the point in it as Playwright counts one. By HTML's own rule: a click in a label
+// goes on to its control, unless what is clicked is interactive content in the label, such as a link, which keeps it.
+// Any other element around or over the one asked for keeps its click too.
+// Sent to the page whole, so it uses nothing from outside itself.
 export function inPageElementHit(node, point) {
+  const INTERACTIVE_CONTENT = "a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type=hidden]), label, select, textarea, video[controls]";
   let element = document.elementFromPoint(point.x, point.y);
   for (let inner = element?.shadowRoot?.elementFromPoint(point.x, point.y); inner && inner !== element; inner = element.shadowRoot?.elementFromPoint(point.x, point.y)) element = inner;
-  const holds = (outer, inner) => {
-    for (let each = inner; each; each = each.assignedSlot ?? each.parentElement ?? each.getRootNode().host) if (each === outer) return true;
-    return false;
+  const closest = (inner, isWanted) => {
+    let each = inner;
+    while (each && !isWanted(each)) each = each.assignedSlot ?? each.parentElement ?? each.getRootNode().host;
+    return each ?? null;
   };
-  return element && holds(node, element) ? null : { element, holdsAsked: element !== null && holds(element, node) };
+  const holds = (outer, inner) => closest(inner, (each) => each === outer) !== null;
+  if (element && holds(node, element)) return null;
+  const hit = { element, holdsAsked: element !== null && holds(element, node), label: null, position: null };
+  const clicked = closest(element, (each) => each.matches(INTERACTIVE_CONTENT));
+  if (!(clicked instanceof HTMLLabelElement) || clicked.control !== node) return hit;
+  const { left, top } = clicked.getBoundingClientRect();
+  const { borderLeftWidth, borderTopWidth } = getComputedStyle(clicked);
+  return { ...hit, label: clicked, position: { x: point.x - left - parseFloat(borderLeftWidth), y: point.y - top - parseFloat(borderTopWidth) } };
+}
+
+// Whether the element is drawn where the mouse at `point` would be, under whatever else is there: one a page
+// clips away, to draw its label in its place, is not.
+export function inPageIsDrawnAt(node, point) {
+  return node.getRootNode().elementsFromPoint(point.x, point.y).includes(node);
 }
 
 // `undone` is what the refused action did not do ("clicked"); `hit` the protocol's element the mouse hits
