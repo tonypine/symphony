@@ -1,10 +1,12 @@
 defmodule SymphonyElixir.Runner.ClaudeSessionTest do
-  # It changes the process environment (PATH, a credential, the run token) and Symphony's config path.
+  # It changes the process environment (PATH, a credential, the run token) and Symphony's config path,
+  # and stops Symphony's application, which a sandbox does not run.
   use ExUnit.Case, async: false
 
   alias SymphonyElixir.ClaudeCode.AppServer
-  alias SymphonyElixir.{Config, Workflow}
+  alias SymphonyElixir.{AgentProcesses, Config, Workflow}
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer}
+  alias SymphonyElixir.TestSupport
 
   @credential "RUNNER_SESSION_TEST_CREDENTIAL"
   @fake_credential "fake-credential-not-a-real-token"
@@ -37,7 +39,12 @@ defmodule SymphonyElixir.Runner.ClaudeSessionTest do
     System.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
     System.put_env(@credential, @fake_credential)
     System.put_env("SYMPHONY_RUN_TOKEN", @fake_run_token)
-    # The sandbox has no Symphony config: reading it fails.
+    # A sandbox has no Symphony application and no Symphony config, whose reading fails. The
+    # application stops first: its orchestrator reads the config on a timer, and without one it
+    # crashes and takes the application down, which ends every agent it tracks, this `claude` too.
+    # What tracks the agents there is the runner's own (`SymphonyElixir.Runner.Application`).
+    _stopped = Application.stop(:symphony_elixir)
+    start_supervised!({AgentProcesses, ledger_path: Path.join(root, "agent_processes.json")})
     :ok = Workflow.set_symphony_file_path(Path.join(root, "no-symphony.yml"))
 
     buffer = :"claude_session_buffer_#{System.unique_integer([:positive])}"
@@ -53,6 +60,7 @@ defmodule SymphonyElixir.Runner.ClaudeSessionTest do
         do: Workflow.set_symphony_file_path(previous_config_path),
         else: Workflow.clear_symphony_file_path()
 
+      TestSupport.ensure_symphony_started!()
       File.rm_rf(root)
     end)
 

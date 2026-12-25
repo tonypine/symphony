@@ -296,7 +296,8 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
 
     # The adapter exits after the call is asked and before it is written, its launcher's notice
     # already sent: the write, which an ended adapter's pipe would refuse (losing its exit status),
-    # goes to the launcher, and the notice, which comes after the call, answers it.
+    # goes to the launcher, and the notice, which comes after the call, answers it. The shell may
+    # write the notice's two lines apart, so it comes in one message or two.
     test "a call written after the adapter exited is answered with how it ended", %{folder: folder} do
       go = Path.join(folder, "go")
       write_adapter(folder, "while [ ! -e '#{go}' ]; do sleep 0.01; done\nexit 3\n")
@@ -305,7 +306,7 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       call = Task.async(fn -> Session.call(session, "status", %{}, 5_000) end)
       wait_until(fn -> Process.info(session, :message_queue_len) == {:message_queue_len, 1} end)
       File.write!(go, "")
-      wait_until(fn -> Process.info(session, :message_queue_len) == {:message_queue_len, 2} end)
+      wait_until(fn -> match?({:message_queue_len, waiting} when waiting >= 2, Process.info(session, :message_queue_len)) end)
       :ok = :sys.resume(session)
       assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3 (its stderr is not read here)"}} = Task.await(call)
     end
