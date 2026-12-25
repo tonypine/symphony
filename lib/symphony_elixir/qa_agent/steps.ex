@@ -846,9 +846,24 @@ defmodule SymphonyElixir.QaAgent.Steps do
     "Compared the Component Gallery of this change with its base's (commit #{String.slice(to_string(changes["base"]), 0, 12)}), " <>
       "drawn #{drawn_at(changes)}: #{length(names.("changed"))} changed, " <>
       "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same.\n" <>
+      drawing_times(changes) <>
       Enum.map_join(names.("files"), "", &"- #{&1}\n") <>
       if(names.("removed") == [], do: "", else: "Removed, not judged:\n" <> Enum.map_join(names.("removed"), "", &"- #{&1}\n"))
   end
+
+  # Where the base's pictures came from, and what each side took.
+  defp drawing_times(%{"base_pictures" => %{"seconds" => seconds} = base, "change_seconds" => change_seconds}) do
+    base_said =
+      case base do
+        %{"from" => "store"} -> "The base's pictures came from Symphony's store in #{seconds} s: a QA pass had already drawn the same base."
+        %{"not_kept" => why_not} -> "The base's pictures were drawn in #{seconds} s and not kept for the next pass: #{why_not}."
+        %{"why" => why} -> "The base's pictures were drawn in #{seconds} s (#{why}) and kept for the next pass."
+      end
+
+    "The change's pictures were drawn in #{change_seconds} s. #{base_said}\n"
+  end
+
+  defp drawing_times(_untimed), do: ""
 
   defp drawn_at(changes) do
     appearances = if changes["appearances"] in [nil, []], do: [], else: ["in #{Enum.join(changes["appearances"], " and ")}"]

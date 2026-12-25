@@ -4221,7 +4221,14 @@ is asked for and the product does not declare is refused, and the step ends as a
   each named its width, the QA target's, and its appearance, the QA target's (light and dark for `web` and
   `android_app`, and every one the app declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
-  and not judged. The pictures to judge are copied into the pass's evidence folder, kept on the
+  and not judged. The base is drawn once: Symphony keeps its pictures for the repository's later QA passes, of any
+  ticket and on any host, under a key made of the base's git tree, the part, each window size (name, width, height) and
+  appearance, the run image and architecture, the adapters', the runner's and the runtimes' versions, the run's internet access and
+  allowed hosts, its services' images, its secrets' values and the day (and, for a part that is no web page or a host with no run
+  image, the host and its system's version). A pass whose key is kept checks out, prepares and draws nothing of the base. With none kept, or
+  damaged ones (which are removed), it draws the base and keeps it. The step's output says whether the base's pictures
+  came from the store or were drawn, why, and the seconds each side took. Pictures kept two days ago are removed at the
+  next keep. The pictures to judge are copied into the pass's evidence folder, kept on the
   ticket, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)

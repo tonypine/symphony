@@ -14,6 +14,7 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimits do
   | Ledger tool's attached files (`POST /run-api/:run_id/tools/ticket_record`) | runner → Symphony | ≤ `body_max_bytes/0`, checked by the runner first | as a forwarded tool |
   | Forwarded tools (`POST /run-api/:run_id/tools/:name`) | runner → Symphony | small | ≤ `response_wait_ms/0`, then `202` and the call is waited for again (`GET /run-api/:run_id/tool_calls/:id`) |
   | The Conductor's answers on waivers (`POST /run-api/:run_id/waiver_answers`) | runner → Symphony | small | as a forwarded tool |
+  | Pictures of a base's Gallery (`/run-api/:run_id/gallery_base_pictures/:key`) | runner ↔ Symphony | ≤ `body_max_bytes/0`, checked by the runner first | answered once received; sent from disk at once |
   | Questions, open checks | runner → Symphony | small | answered at once |
   | Git fetch (`git-upload-pack`) | runner → Symphony | wants and haves, ≤ 32 MB | git's progress and `uploadpack.keepAlive` (5 s) |
   | Git push (`git-receive-pack`) | runner → Symphony | ≤ `body_max_bytes/0`: a larger push goes in parts (`SymphonyElixir.Runner.Git.push_branch/4`) | an empty side-band packet every `keep_alive_ms/0` while GitHub takes it |

@@ -2534,7 +2534,9 @@ resize, health check and quit are answered with the `ui_*` tools (`ui_start_app`
 `ui_resize`, `ui_app_status`; `SymphonyElixir.Runner.QaStepDriver`); a step's page is the
 product's `page` launch setting; the Gallery's comparison draws each catalog whole in one
 run of its gallery (`UiSessions.draw_entries/2`), with no app started when the gallery's built program draws
-it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, and compares the
+it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, unless a pass of any
+ticket already drew the same base, whose pictures Symphony keeps by the base's git tree and all else they are drawn from
+(`SymphonyElixir.Runner.GalleryBasePictures`), and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s
 `qa.stepped` carries the pass's result in the `qa_verdict` tool's own shape, with what Symphony adds to
