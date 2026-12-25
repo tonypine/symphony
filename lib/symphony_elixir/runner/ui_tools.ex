@@ -3129,7 +3129,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "ui_open",
         "Open one of the app's places by name (`place`, and its `params`): Symphony takes it there and answers once the place is on screen, " <>
           "else with what was expected and what shows. Use it for every place the app declares; click your way only when the navigation is what you judge. " <>
-          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
+          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true), which answers the page it landed on.",
         %{
           "place" => %{"type" => "string", "description" => "A place's name, as the pass's prompt and {{tool:ui_places}} list them."},
           "params" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}, "description" => "The place's params by name. Only with place."},
@@ -3185,7 +3185,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_click",
-        "A real click on a target. changed, when the app can tell, says whether the screen changed after it: false is a likely miss, so look before you click again.",
+        "A real click on a target. changed, when the app can tell, says whether the screen changed after it: false is a likely miss, so look before you click again. " <>
+          "page is there when it took the browser's tab to another page: its url, outside_app, the error when it failed to load, loading while it still does. {{tool:ui_open}} with back: true returns from it.",
         %{"target" => @target, "button" => %{"type" => "string", "enum" => ["left", "right"]}, "count" => %{"type" => "integer", "minimum" => 1, "maximum" => 3}},
         ["target"]
       )

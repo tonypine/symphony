@@ -386,23 +386,15 @@ function tabbedPlaywright() {
     const tab = {
       listeners,
       address: url,
-      history: [],
       on: (event, listener) => (listeners[event] = listener),
       mainFrame: () => "main",
       url: () => tab.address,
       title: async () => `Title of ${tab.address}`,
       goto: async (location) => {
-        // The blank page a tab opens on is replaced, not kept in its history.
-        if (tab.address !== "about:blank") tab.history.push(tab.address);
         tab.address = location;
         return { status: () => 200 };
       },
       screenshot: async () => Buffer.from("the page"),
-      goBack: async () => {
-        if (tab.history.length === 0) return null;
-        tab.address = tab.history.pop();
-        return { status: () => 200 };
-      },
       evaluate: async () => {
         if (!tab.blocked) return true;
         await tab.blocked;
@@ -531,15 +523,6 @@ test("tabs lists the tab a link opened, selects it as a new view, and closes it 
   const opened = await driver.tabs({ action: "new", url: "/other" });
   assert.deepEqual(opened.tabs.map(({ url, current }) => [url, current]), [["/", false], ["/other", true]]);
   await assert.rejects(driver.tabs({ action: "new" }), (error) => error.code === "invalid_params");
-});
-
-test("open with back goes back in the tab's history; with no earlier page it is not_found", async () => {
-  const { playwright, driver } = await startedTabbed();
-  await assert.rejects(driver.open({ back: true }), (error) => error.code === "not_found" && /no earlier page/.test(error.detail));
-
-  await driver.open({ location: "/other" });
-  assert.deepEqual(await driver.open({ back: true }), {});
-  assert.equal(playwright.tabs[0].url(), "/");
 });
 
 // A page whose queries are Playwright's own: each getBy call builds a locator answering the

@@ -3306,6 +3306,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{}, true, _state} = call!(state, "ui_open", %{"back" => true})
   end
 
+  test "a click that takes the tab out of the app answers the page, its address and why it failed, and back the page it landed on", context do
+    {_fake, state} = started(context, web("Web"))
+    {answer, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "outside"}})
+    assert %{"changed" => true, "page" => %{"url" => "http://outside.invalid/", "outside_app" => true, "error" => "net::ERR_NAME_NOT_RESOLVED"}} = answer
+    {%{"page" => %{"url" => "http://app.test/", "title" => "Fixture"}}, true, _state} = call!(state, "ui_open", %{"back" => true})
+  end
+
   test "close stops every session and app" do
     root = Path.join(System.tmp_dir!(), "ui-tools-close-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(root) end)

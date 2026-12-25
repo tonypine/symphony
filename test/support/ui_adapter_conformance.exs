@@ -51,6 +51,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   A fixture whose app has a page longer than its window names it, `long_page`: its `location`, and the test
   id of the text at its `end`.
 
+  A browser's fixture names a link of its home view to a page outside the app that does not load,
+  `failing_link`: the `link`'s test id, and the `url` it leads to.
+
   Every fixture names `places`, as a product's manifest does (`ui.<platform>.places`): `home`, `other`
   proved by what only it shows, and `saved`, recorded steps that open `home` and click Save. A fixture
   whose app reads its requests from a file (`target.qa_root.open_request`) names two it knows: an
@@ -380,13 +383,36 @@ defmodule SymphonyElixir.UiAdapterConformance do
   """
   def optional_fields(context) do
     with_app(context, fn session ->
-      for %{"element" => locator, "says" => said} <- context.fixture["optional_fields"] || [] do
-        %{"elements" => [found]} = call!(session, "find", locator)
-        %{"element" => read} = call!(session, "read", %{"handle" => found["handle"]})
-        %{"tree" => looked} = call!(session, "look", %{"target" => "window", "within" => found["handle"], "depth" => 1})
+      Enum.each(context.fixture["optional_fields"] || [], &assert_optional_fields(session, &1))
+    end)
 
-        for {answered_by, element} <- [find: found, read: read, look: looked],
-            do: assert(Map.take(element, ~w(url opens_new_tab placeholder)) == said, "#{answered_by} describes #{inspect(locator)} as #{inspect(element)}")
+    :ok
+  end
+
+  defp assert_optional_fields(session, %{"element" => locator, "says" => said}) do
+    %{"elements" => [found]} = call!(session, "find", locator)
+    %{"element" => read} = call!(session, "read", %{"handle" => found["handle"]})
+    %{"tree" => looked} = call!(session, "look", %{"target" => "window", "within" => found["handle"], "depth" => 1})
+
+    for {answered_by, element} <- [find: found, read: read, look: looked],
+        do: assert(Map.take(element, ~w(url opens_new_tab placeholder)) == said, "#{answered_by} describes #{inspect(locator)} as #{inspect(element)}")
+  end
+
+  @doc """
+  A click that takes a browser's tab out of the app, to a page that fails to load, says so with the address
+  (the fixture's `failing_link`), and back says the app's page it returns to.
+  """
+  def page_led_to(context) do
+    with_app(context, fn session ->
+      if failing = context.fixture["failing_link"] do
+        link = find!(session, %{"test_id" => failing["link"]})
+        answer = call!(session, "click", %{"target" => %{"handle" => link.handle}})
+        led_to = answer["page"] || %{}
+        assert led_to["url"] == failing["url"] and led_to["outside_app"] == true and is_binary(led_to["error"]), "a click on a link that fails to load answered #{inspect(answer)}"
+        back = call!(session, "open", %{"back" => true})
+        landed_on = back["page"] || %{}
+        assert is_binary(landed_on["url"]) and not is_map_key(landed_on, "error") and not is_map_key(landed_on, "outside_app"), "back from a page that failed answered #{inspect(back)}"
+        find!(session, %{"test_id" => failing["link"]})
       end
     end)
 
@@ -396,19 +422,21 @@ defmodule SymphonyElixir.UiAdapterConformance do
   @doc "A scroll with no target scrolls the page: to its bottom, where the end of the fixture's `long_page` shows, to its top, and by px."
   def page_scroll(context) do
     with_app(context, fn session ->
-      if long_page = context.fixture["long_page"] do
-        call!(session, "open", %{"location" => long_page["location"]})
-        end_shows? = fn -> :visible in find!(session, %{"test_id" => long_page["end"]}).states end
-        refute end_shows?.(), "the end of the long page shows before any scroll"
-        assert %{"at_edge" => true} = call!(session, "scroll", %{"to" => "bottom"})
-        assert end_shows?.(), "the end of the page does not show after a scroll of the page to its bottom"
-        call!(session, "scroll", %{"to" => "top"})
-        refute end_shows?.(), "the end of the page still shows after a scroll of the page to its top"
-        assert %{"moved" => %{"y" => 100}} = call!(session, "scroll", %{"y" => 100})
-      end
+      if long_page = context.fixture["long_page"], do: assert_page_scrolls(session, long_page)
     end)
 
     :ok
+  end
+
+  defp assert_page_scrolls(session, %{"location" => location, "end" => page_end}) do
+    call!(session, "open", %{"location" => location})
+    end_shows? = fn -> :visible in find!(session, %{"test_id" => page_end}).states end
+    refute end_shows?.(), "the end of the long page shows before any scroll"
+    assert %{"at_edge" => true} = call!(session, "scroll", %{"to" => "bottom"})
+    assert end_shows?.(), "the end of the page does not show after a scroll of the page to its bottom"
+    call!(session, "scroll", %{"to" => "top"})
+    refute end_shows?.(), "the end of the page still shows after a scroll of the page to its top"
+    assert %{"moved" => %{"y" => 100}} = call!(session, "scroll", %{"y" => 100})
   end
 
   defp fixture_places(context), do: Map.new(context.fixture["places"], fn {name, place} -> {name, Places.from_document(name, place)} end)
@@ -785,7 +813,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp tool_works(session, context, "ui_open.back") do
     call!(session, "open", %{"location" => context.fixture["views"]["other"]})
-    assert ok!("ui_open.back", Session.call(session, "open", %{"back" => true}, @call_timeout_ms)) == %{}
+    back = ok!("ui_open.back", Session.call(session, "open", %{"back" => true}, @call_timeout_ms))
+    # A browser says the page it landed on; an app has none to say.
+    assert Map.delete(back, "page") == %{}
     settle!(fn -> match?({:ok, _found}, Session.call(session, "find", %{"test_id" => "save"}, @call_timeout_ms)) end, "going back from the other view did not show home")
   end
 

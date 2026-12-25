@@ -210,7 +210,21 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "changed": { "type": "boolean", "description": "Whether the screen changed after the action. False only when its picture is the one before, so a likely miss, or an action that changes nothing on the screen. Left out when the adapter does not know (what moves by itself, such as a caret or a clock, is no answer)." }
+        "changed": { "type": "boolean", "description": "Whether the screen changed after the action. False only when its picture is the one before, so a likely miss, or an action that changes nothing on the screen. Left out when the adapter does not know (what moves by itself, such as a caret or a clock, is no answer)." },
+        "page": { "$ref": "#/definitions/page", "description": "Only when the action took the tab to another page, or on its way to one. A browser's; an app has none." }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": ["url"],
+      "additionalProperties": false,
+      "description": "The page a browser's tab shows, or is on its way to. What is not so is left out.",
+      "properties": {
+        "url": { "type": "string", "description": "Its address; of a page that failed to load, the address that failed." },
+        "title": { "type": "string" },
+        "outside_app": { "const": true, "description": "The page is on another origin than target.base_url." },
+        "error": { "type": "string", "description": "The page failed to load, with the browser's reason, and the tab shows the browser's error page." },
+        "loading": { "const": true, "description": "The page has not finished loading." }
       }
     },
     "no_params": { "type": "object", "maxProperties": 0 },
@@ -313,7 +327,11 @@
         }
       ]
     },
-    "open_result": { "$ref": "#/definitions/acknowledgement" },
+    "open_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "page": { "$ref": "#/definitions/page", "description": "The page back landed on. A browser's." } }
+    },
     "look_params": {
       "type": "object",
       "required": ["target"],

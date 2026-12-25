@@ -25,6 +25,7 @@ import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
+import { goBack, watchNavigation } from "./navigation.mjs";
 import { inPage } from "./page_model.mjs";
 import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
@@ -136,6 +137,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // action waiting on it.
   let openDialog = null;
   let dialogOpened = signal();
+  // Each tab's navigation (navigation.mjs).
+  const navigations = new WeakMap();
 
   function signal() {
     let resolve;
@@ -175,18 +178,33 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   // An action, and whether the screen changed after it, where that is known (screen_change.mjs): the
   // markup holds no canvas, no iframe's page and no shadow tree, so the page's picture is compared beside
-  // it. Another page, a dialog and a tab it opened are changes no picture has to tell.
+  // it. Another page, a dialog and a tab it opened are changes no picture has to tell. When it took the tab
+  // to another page, or on its way to one, the answer says which.
   async function actingOnPage(action) {
     const view = generation;
     const tabs = context.pages().length;
-    const { changed } = await changedBy(() => acting(action()), {
+    const navigation = navigations.get(page);
+    const pendingBefore = navigation.pending();
+    const isLeaving = () => navigation.pending() !== null && navigation.pending() !== pendingBefore;
+    // Playwright holds an action until the page it leads to answers, and calls it timed out when that takes
+    // too long; the action itself was done.
+    const done = async () => {
+      try {
+        await action();
+      } catch (error) {
+        if (error?.name !== "TimeoutError" || !isLeaving()) throw error;
+      }
+    };
+    const { changed } = await changedBy(() => acting(done()), {
       picture: pagePicture,
       said: fingerprint,
       sure: () => openDialog !== null || generation !== view || context.pages().length !== tabs,
       within: CHANGES_WITHIN_MS,
       every: CHANGES_POLL_MS,
     });
-    return changed === undefined ? {} : { changed };
+    const answer = changed === undefined ? {} : { changed };
+    if (openDialog === null && (generation !== view || isLeaving())) answer.page = await navigation.describe(target.base_url);
+    return answer;
   }
 
   // The page as it shows, without its caret; null when it does not draw in time (a busy page).
@@ -247,6 +265,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   function watch(watched) {
+    navigations.set(watched, watchNavigation(watched));
     watched.on("framenavigated", (frame) => {
       if (watched === page && frame === watched.mainFrame()) generation += 1;
     });
@@ -294,6 +313,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     try {
       response = await tab.goto(location);
     } catch (error) {
+      await navigations.get(tab).untilErrorPageShows();
       throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
     }
     if (response && response.status() >= 400) throw new AdapterError("not_found", `no page at ${location} (HTTP ${response.status()})`);
@@ -669,14 +689,16 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         return {};
       }
       if (back) {
-        const before = live.url();
-        const response = await live.goBack().catch((error) => {
+        const view = generation;
+        const navigation = navigations.get(live);
+        const wentBack = await goBack(live).catch(async (error) => {
+          await navigation.untilErrorPageShows();
+          // It went back to a page that does not load, or not yet: the answer says so.
+          if (generation !== view || navigation.pending() !== null) return true;
           throw new AdapterError("not_found", `the page did not go back: ${String(error?.message ?? error).trim()}`);
         });
-        // A page the history API changed goes back with no response; one with no earlier page
-        // stays where it was.
-        if (response === null && live.url() === before) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
-        return {};
+        if (!wentBack) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
+        return { page: await navigation.describe(target.base_url) };
       }
       await go(location);
       return {};

@@ -46,7 +46,8 @@ How to drive the app:
 - Choose in a select with `{{tool:ui_select}}`, answer a dialog the page opens with `{{tool:ui_dialog}}` (every other
   tool is refused while it is open), reach a tab a link opened with `{{tool:ui_tabs}}`, give a file input or a
   drop zone files with `{{tool:ui_upload}}`, and go back with `{{tool:ui_open}}` and `back: true`. Judge where a
-  link goes by its `url`, which `{{tool:ui_find}}` answers, without a click.
+  link goes by its `url`, which `{{tool:ui_find}}` answers, without a click. A click that left the app answers the
+  `page` it led to; go back before the next step.
 {{end}}
 - Drag and drop with `{{tool:ui_drag}}`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
   `y`); it presses, moves and releases as a mouse does. Then read the new
