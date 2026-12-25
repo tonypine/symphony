@@ -6237,9 +6237,9 @@ it, a fetch git's own every 5 s, the command stream an event every 15 s). The li
 A coding run follows Symphony's own step list (`SymphonyElixir.StepList`), the same for every
 repository; no repository and no `symphony.yml` changes it (`phases` takes no coding kind). The
 repository supplies only the commands, through its manifest's toolchain boxes. Implementation:
-`prepare`, `code` (delegated), `fast_checks`, `types`, `build`, `tests_last_failures`,
+`prepare`, `code` (delegated), `fast_checks`, `plan_checks`, `types`, `build`, `tests_last_failures`,
 `tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a scenario has a run
-line), `plan_checks`, `handoff` (delegated); every machine step returns to `code` on failure.
+line), `handoff` (delegated); every machine step returns to `code` on failure.
 Rework reads the open findings first (`findings`) and enters at `code`, as Review Feedback does;
 CI Fix enters at `fix`, runs `failed_check` after the wider tests and hands off with no plan check.
 A step bound to a box runs when an entry of that box applies to the changed files; a box the
@@ -6258,8 +6258,17 @@ proved or its waiver asked for) and no file changed, so unchanged files say noth
 limit of their own, which asks the person. An agent step that records `failed` and returns to an earlier step
 (`returns_to`) is that agent's own decision, read no inputs, and has no limit.
 
+`fast_checks` MUST apply what the manifest's own fixes (`fix`) can settle before it fails: when a check finds something it
+runs them, commits the files they rewrote on the run's branch, names those files on its `step.completed`
+(`signal_details.formatted_files`) and checks again. The steps after it MUST run on that commit. A file that had
+uncommitted changes before is not committed. Only what is left goes back to the agent step.
+
+The answer to an agent's `step.completed` that ends `code` as `passed` or `skipped` MUST name the plan's `test` checks that are
+open with no waiver asked for, in the words the plan's checks step uses, and MUST NOT be refused for them.
+
 A command of a static check that ends non-zero MUST fail its step, also when it printed nothing: its finding then
-says "`<name>` ended with status <n> and printed nothing".
+says "`<name>` ended with status <n> and printed nothing". One that printed lines no reader finds a finding in is one
+finding holding those lines, never one per line.
 
 A machine step whose last run in the same run, of the same commands, passed on an earlier clean
 head MUST NOT run again when none of the files changed since that head is one of its inputs: it is
@@ -6924,9 +6933,8 @@ Scoped GitHub tool extension contract:
   nearest project marker at or above each file) and MUST NOT run a formatter or a check the project
   does not declare. It runs the formatters in write mode, then the static checks, and MUST return
   the files it formatted and the findings only, bounded, never the full output; a tool the host
-  does not have is unavailable, not a failure. It MUST run at most three times per round of the
-  run's `code` step, counted from the `checks.ran` it records on the ticket for each call. The step
-  list's own static-checks command MUST use the same definition, in check-only mode.
+  does not have is unavailable, not a failure. It has no limit of calls, and records a `checks.ran` on
+  the ticket for each. The step list's own format and lint step MUST use the same definition, fixes included.
 - `manifest_check`, if exposed, MUST only read, so every run kind MAY have it. With no argument it
   MUST validate the repository manifest of the session's workspace, as the file is on disk, with
   the loader Symphony reads a manifest with, and return whether it is accepted, each error with its

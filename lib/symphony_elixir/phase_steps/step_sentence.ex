@@ -9,8 +9,10 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
       adds ", passed when run alone"; one whose place other tests share (made in a loop) is named by its title;
     * a coverage gap of what changed: "MainWorkflows is below 100% coverage (99.58%)";
     * a runner that failed with no failing test: its name and what it says;
-    * static checks, by box: "3 files not formatted", "2 credo issues in lib/x.ex", "4 type
-      warnings", "1 generated file out of date"; a check that did not run says so.
+    * static checks, by box, with the first files named: "1 file not formatted: a.ts", "2 credo issues in
+      lib/x.ex", "4 type warnings in a.ts, b.ts, c.ts and 1 more", "1 generated file out of date: a.json", "the
+      formatter could not read a.ts:3: Expected a semicolon"; a command whose output named no finding and a
+      check that did not run say so.
 
   A test tier that passed and ran no test, or not all it was given, says so ("Passed, no tests to
   run", `tests_passed/1`), and one names the tests that passed only when their runner ran them again. Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
@@ -19,6 +21,8 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
 
   alias SymphonyElixir.PhaseSteps.StepAnswer
 
+  # The files a sentence names; the rest are counted.
+  @files_named 3
   @coverage_line ~r/cover\.changed: (\S+) ([\d.]+)%, uncovered/
 
   @doc "The sentence for a test tier's `outcome` (`t:SymphonyElixir.TestRunner.outcome/0`)."
@@ -85,30 +89,83 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
     end
   end
 
+  @doc """
+  What a checks step's fixes did, by the files they rewrote and Symphony `committed`, and the ones `left` uncommitted since
+  they had changes of the agent's not committed yet; nil for none.
+  """
+  @spec fixed([String.t()], [String.t()]) :: String.t() | nil
+  def fixed([], []), do: nil
+  def fixed(committed, []), do: StepAnswer.reason("Applied the repository's fixes to #{counted(length(committed), "file")} and committed: #{named(committed)}")
+  def fixed([], left), do: StepAnswer.reason("Applied the repository's fixes to #{counted(length(left), "file")} not committed yet, left to commit: #{named(left)}")
+
+  def fixed(committed, left) do
+    StepAnswer.reason(
+      "Applied the repository's fixes to #{counted(length(committed), "file")} and committed: #{named(committed)}; and to #{counted(length(left), "file")} not committed yet, left to commit: #{named(left)}"
+    )
+  end
+
+  @doc "What a checks step says when its fixes rewrote `files` and git did not take the commit."
+  @spec fixes_not_committed([String.t()]) :: String.t()
+  def fixes_not_committed(files), do: StepAnswer.reason("Applied the repository's fixes to #{counted(length(files), "file")}, and could not commit: #{named(files)}")
+
   defp unrun([]), do: nil
   defp unrun([%{check: check, reason: reason} | _rest]), do: StepAnswer.reason("#{check} did not run: #{reason}")
 
-  # A command that failed and printed nothing is told in its own words, not counted as what its box finds.
-  defp box_sentence(%{findings: findings} = outcome) do
-    {silent, found} = Enum.split_with(findings, &Map.get(&1, :silent, false))
-    found_sentence(%{outcome | findings: found}) ++ Enum.map(silent, & &1.message)
+  # A command that failed and named nothing is told in its own words, not counted as what its box finds.
+  defp box_sentence(%{box: box, findings: findings} = outcome) do
+    counts_files? = box in [:format, :generated]
+    named_none? = &(is_map_key(&1, :silent) or is_map_key(&1, :unread))
+    {failed, found} = Enum.split_with(findings, &(named_none?.(&1) or (counts_files? and &1.file == nil)))
+    found_sentence(%{outcome | findings: found}) ++ Enum.map(failed, &failed_command/1)
   end
 
+  defp failed_command(%{silent: true, message: message}), do: message
+  defp failed_command(%{unread: status, check: check}), do: "`#{check}` ended with status #{status} and named no finding Symphony can read"
+  defp failed_command(%{check: check, message: message}), do: "#{check}: #{message}"
+
   defp found_sentence(%{findings: []}), do: []
-  defp found_sentence(%{box: :format, findings: findings}), do: ["#{counted(files(findings), "file")} not formatted"]
-  defp found_sentence(%{box: :generated, findings: findings}), do: ["#{counted(files(findings), "generated file")} out of date"]
+
+  # A file the formatter cannot read is not one it would only have to rewrite.
+  defp found_sentence(%{box: :format, findings: findings}) do
+    unreadable = Enum.filter(findings, &is_map_key(&1, :unreadable))
+    unformatted = files(findings) -- files(unreadable)
+    if(unformatted == [], do: [], else: ["#{counted(length(unformatted), "file")} not formatted: #{named(unformatted)}"]) ++ could_not_read(unreadable)
+  end
+
+  defp found_sentence(%{box: :generated, findings: findings}) do
+    files = files(findings)
+    ["#{counted(length(files), "generated file")} out of date: #{named(files)}"]
+  end
+
   defp found_sentence(%{box: :types, findings: findings}), do: ["#{counted(length(findings), "type warning")}#{in_file(findings)}"]
 
   defp found_sentence(%{findings: findings}) do
     for {check, found} <- Enum.group_by(findings, &(Map.get(&1, :check) || "lint")), do: "#{counted(length(found), "#{check} issue")}#{in_file(found)}"
   end
 
-  defp files(findings), do: findings |> Enum.map(&(&1.file || &1.message)) |> Enum.uniq() |> length()
+  defp could_not_read([]), do: []
+
+  defp could_not_read([first | _rest] = findings) do
+    place = if first.line, do: "#{first.file}:#{first.line}", else: first.file
+    ["the formatter could not read #{place}: #{first.message}#{more_files(files(findings))}"]
+  end
+
+  defp more_files([_one]), do: ""
+  defp more_files([_first | rest]), do: " (and #{length(rest)} more #{if length(rest) == 1, do: "file", else: "files"})"
+
+  defp files(findings), do: for(%{file: file} when is_binary(file) <- findings, uniq: true, do: file)
 
   defp in_file(findings) do
-    case findings |> Enum.map(& &1.file) |> Enum.uniq() do
-      [file] when is_binary(file) -> " in #{file}"
-      _many -> ""
+    case files(findings) do
+      [] -> ""
+      files -> " in #{named(files)}"
+    end
+  end
+
+  defp named(files) do
+    case Enum.split(files, @files_named) do
+      {files, []} -> Enum.join(files, ", ")
+      {files, rest} -> "#{Enum.join(files, ", ")} and #{length(rest)} more"
     end
   end
 

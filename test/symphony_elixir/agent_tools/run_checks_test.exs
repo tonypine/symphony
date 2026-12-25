@@ -6,7 +6,6 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.Runner.ReportBuffer
-  alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
   @issue_id "issue-run-checks"
@@ -86,8 +85,6 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     end
   end
 
-  defp machine_event!(type, payload), do: {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, type, payload, run_id: "run-1")
-
   test "a coding run has the tool, with no argument; the reviewer and QA do not" do
     assert "run_checks" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
     refute "run_checks" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
@@ -98,7 +95,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert spec["description"] ==
              "Format the files this run changed and run the repo's fast static checks on them. " <>
-               "Returns the files it formatted (commit them) and the findings only, never the full output. At most 3 times per round of the code step."
+               "Returns the files it formatted (commit them) and the findings only, never the full output."
   end
 
   test "it formats the changed files that still exist, runs the checks, and records checks.ran with the counts", ctx do
@@ -108,7 +105,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert ran() == ["mix format", "mix credo --strict lib/app.ex lib/new.ex --format oneline", "mix compile --warnings-as-errors"]
 
-    assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "{{tool:run_checks}} rewrote these files: commit them.", "calls_left" => 2, "recorded" => event_id} = result
+    assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "{{tool:run_checks}} rewrote these files: commit them.", "recorded" => event_id} = result
 
     assert result["checks"] == [
              %{"box" => "format", "ran" => ["mix format"], "result" => "ok"},
@@ -138,24 +135,16 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert credo == %{"box" => "lint", "ran" => [], "result" => "not_run", "not_run" => ["credo: not installed on this host (exit status 127)"]}
 
     Process.put(:credo, {:timeout, ""})
-    assert {true, %{"checks" => [_format, %{"result" => "not_run", "not_run" => ["credo: stopped: no result within " <> _seconds]}, _types], "calls_left" => 0}} = call(session(ctx))
+    assert {true, %{"checks" => [_format, %{"result" => "not_run", "not_run" => ["credo: stopped: no result within " <> _seconds]}, _types]}} = call(session(ctx))
   end
 
-  test "it runs at most 3 times per round of the code step: the round starts at the code step, else at the run", ctx do
-    machine_event!("run.started", %{run_id: "run-1", run_kind: "implementation"})
+  test "it runs as often as the agent asks, each call formatting and checking, and recorded", ctx do
+    for _call <- 1..4 do
+      write!(ctx.workspace, "lib/app.ex", "defmodule  App do\nend\n")
+      assert {true, %{"formatted" => ["lib/app.ex"], "recorded" => <<_id::binary>>}} = call(session(ctx))
+    end
 
-    for left <- [2, 1, 0], do: assert({true, %{"calls_left" => ^left}} = call(session(ctx)))
-
-    assert {false, %{"error" => %{"reason" => "limit_reached", "message" => message}}} = call(session(ctx))
-    assert message =~ "{{tool:run_checks}} already ran 3 times in this round of the code step"
-    assert message =~ "the step list checks again after the step ends"
-    assert length(CodeStep.recorded_this_round(@issue_id, "run-1", "checks.ran")) == 3
-
-    # Another run's round is its own.
-    assert {true, %{"calls_left" => 2}} = call(session(ctx, run_id: "run-2"))
-
-    machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
-    assert {true, %{"calls_left" => 2}} = call(session(ctx))
+    assert length(CodeStep.recorded_this_round(@issue_id, "run-1", "checks.ran")) == 4
   end
 
   test "a run that has a runtime its manifest does not declare is asked to declare it", ctx do
@@ -163,9 +152,10 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert %{"undeclared_runtimes" => ["python 3.12"], "undeclared_runtimes_message" => "This run has python 3.12" <> _rest} = result
   end
 
-  test "a finding with no line names its file alone; one with no file is its message", ctx do
+  test "a finding with no line names its file alone; one that names none has what the command printed", ctx do
     Process.put(:credo, {:ok, {"** (Mix) The task \"credo\" could not be found\n", 1}})
-    assert {true, %{"checks" => [_format, %{"findings" => ["credo: ** (Mix) The task \"credo\" could not be found"]}, _types]}} = call(session(ctx))
+    assert {true, %{"checks" => [_format, %{"findings" => [unread]}, _types]}} = call(session(ctx))
+    assert unread == "credo: ended with status 1, and Symphony could not read a finding in what it printed:\n    ** (Mix) The task \"credo\" could not be found"
 
     Process.put(:credo, {:ok, {"", 2}})
     assert {true, %{"checks" => [_format, %{"result" => "findings", "findings" => ["credo: `credo` ended with status 2 and printed nothing"]}, _types]}} = call(session(ctx))
@@ -261,19 +251,11 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     end
 
     test "it records checks.ran as a report of the run, compared with the spec's base branch", ctx do
-      assert {true, %{"recorded" => "runner:run-1:1", "calls_left" => 2}} = call(session(ctx, ctx.remote))
+      assert {true, %{"recorded" => "runner:run-1:1"}} = call(session(ctx, ctx.remote))
       assert_received {:base_branch, "dev"}
 
       assert [%{"seq" => 1, "type" => "checks.ran", "payload" => %{"findings" => 0, "formatted" => 1}}] = ReportBuffer.journal(ctx.buffer)
       assert RunStore.list_ticket_events("issue-remote", types: ["checks.ran"]) == []
-    end
-
-    test "its round is counted from the run's own reports, from its latest code step", ctx do
-      for left <- [2, 1, 0], do: assert({true, %{"calls_left" => ^left}} = call(session(ctx, ctx.remote)))
-      assert {false, %{"error" => %{"reason" => "limit_reached"}}} = call(session(ctx, ctx.remote))
-
-      ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
-      assert {true, %{"calls_left" => 2}} = call(session(ctx, ctx.remote))
     end
 
     test "a run with no base branch compares with main, and one with no repository is refused", ctx do

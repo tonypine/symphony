@@ -41,6 +41,11 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   (`invalid_artifact`). Every check runs before anything is written: a refused call ingests no file
   and records no event.
 
+  The answer to a `step.completed` that ends the step `code` `passed` (or `skipped`) carries a `note` while a `test` check
+  of the ticket's plan has no proof and no waiver asked for: the words the plan's checks step fails with
+  (`SymphonyElixir.TicketJourney.unproved_note/1`), told while the agent's turn can still settle them.
+  Nothing is refused for it: that step is what holds the handoff.
+
   Nothing is accepted and then dropped: every payload field is stored on the event, every file of
   `artifacts` is kept as one of its artifacts, and anything else is refused, an argument the tool
   does not take by `SymphonyElixir.Codex.DynamicTool`. A payload naming `artifacts` or `parent`, the
@@ -68,6 +73,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     TicketChecks,
     TicketEvents,
     TicketItems,
+    TicketJourney,
     TicketPlan,
     TicketPullRequest,
     WaiverRequests,
@@ -366,7 +372,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
              parent: parent,
              artifacts: artifact_ids
            ) do
-      {:ok, Map.merge(%{"event" => event_json(event)}, recorded_note(type, payload, context))}
+      {:ok, Map.merge(%{"event" => event_json(event)}, recorded_note(type, payload, ticket, context))}
     end
   end
 
@@ -727,8 +733,21 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     end
   end
 
-  defp recorded_note("check.waiver_requested", _payload, _context), do: %{"note" => "The Conductor looks at it now. End the turn: the plan's checks step waits for its answer."}
-  defp recorded_note(_type, _payload, _context), do: %{}
+  defp recorded_note("check.waiver_requested", _payload, _ticket, _context), do: %{"note" => "The Conductor looks at it now. End the turn: the plan's checks step waits for its answer."}
+
+  # A `removed` check is Symphony's own to prove, at the plan's checks step.
+  defp recorded_note("step.completed", %{step_id: "code", outcome: outcome}, ticket, context) when outcome in @handing_off_outcomes do
+    asked = ticket |> ticket_events() |> WaiverRequests.list(Map.get(context, :run_id)) |> Enum.map(& &1.check_id)
+
+    case Enum.filter(TicketJourney.unproved(ticket.issue_id), &(CheckType.of(&1) == "test" and &1.id not in asked)) do
+      [] -> %{}
+      checks -> %{"note" => TicketJourney.unproved_note(checks) <> "\nDo it now, before you end this turn: the plan's checks step reads them right after it."}
+    end
+  end
+
+  defp recorded_note(_type, _payload, _ticket, _context), do: %{}
+
+  defp ticket_events(ticket), do: with({:error, _reason} <- RunStore.list_ticket_events(ticket.issue_id, []), do: [])
 
   defp parent(_type, nil, _stored), do: {:ok, nil}
 

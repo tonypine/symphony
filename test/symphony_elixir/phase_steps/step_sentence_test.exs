@@ -54,12 +54,16 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
       %{box: :format, findings: [finding.("lib/a.ex", "mix format"), finding.("lib/b.ex", "mix format"), finding.("lib/b.ex", "mix format")], unrun: []},
       %{box: :lint, findings: [finding.("lib/x.ex", "credo"), finding.("lib/x.ex", "credo")], unrun: []},
       %{box: :types, findings: [finding.("lib/a.ex", "dialyzer"), finding.("lib/b.ex", "dialyzer")], unrun: []},
-      %{box: :generated, findings: [finding.(nil, "gen")], unrun: []},
+      %{box: :generated, findings: [finding.("api.json", "gen")], unrun: []},
       %{box: :lint, findings: [], unrun: []}
     ]
 
     assert StepSentence.checks(outcomes) ==
-             "2 files not formatted; 2 credo issues in lib/x.ex; 2 type warnings; 1 generated file out of date"
+             "2 files not formatted: lib/a.ex, lib/b.ex; 2 credo issues in lib/x.ex; 2 type warnings in lib/a.ex, lib/b.ex; 1 generated file out of date: api.json"
+
+    many = for name <- ~w(a b c d e), do: finding.("#{name}.ts", "fmt")
+    assert StepSentence.checks([%{box: :format, findings: many, unrun: []}]) == "5 files not formatted: a.ts, b.ts, c.ts and 2 more"
+    assert StepSentence.checks([%{box: :lint, findings: many, unrun: []}]) == "5 fmt issues in a.ts, b.ts, c.ts and 2 more"
 
     assert StepSentence.checks([%{box: :lint, findings: [%{file: nil, line: nil, message: "m"}], unrun: []}]) == "1 lint issue"
     assert StepSentence.checks([%{box: :lint, findings: [], unrun: [%{check: "gofmt", reason: "not installed on this host"}]}]) == "gofmt did not run: not installed on this host"
@@ -70,6 +74,32 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
     assert StepSentence.checks([%{box: :types, findings: [silent], unrun: []}]) == "`tsc` ended with status 2 and printed nothing"
     warning = %{check: "tsc", file: "a.ts", line: 1, message: "m"}
     assert StepSentence.checks([%{box: :types, findings: [warning, silent], unrun: []}]) == "1 type warning in a.ts; `tsc` ended with status 2 and printed nothing"
+
+    unread = %{check: "biome", file: nil, line: nil, message: "ended with status 1, ...", unread: 1}
+    assert StepSentence.checks([%{box: :format, findings: [unread], unrun: []}]) == "`biome` ended with status 1 and named no finding Symphony can read"
+    assert StepSentence.checks([%{box: :format, findings: [finding.(nil, "fmt")], unrun: []}]) == "Fmt: m"
+  end
+
+  test "a file the formatter cannot read is said apart from the ones not formatted" do
+    unreadable = fn file, line -> %{check: "fmt", file: file, line: line, message: "Expected a semicolon", unreadable: true} end
+    unformatted = %{check: "fmt", file: "a.ts", line: nil, message: "not formatted"}
+
+    assert StepSentence.checks([%{box: :format, findings: [unformatted, unreadable.("b.ts", 3)], unrun: []}]) ==
+             "1 file not formatted: a.ts; the formatter could not read b.ts:3: Expected a semicolon"
+
+    assert StepSentence.checks([%{box: :format, findings: [unreadable.("b.ts", nil), unreadable.("c.ts", 1)], unrun: []}]) ==
+             "The formatter could not read b.ts: Expected a semicolon (and 1 more file)"
+  end
+
+  test "the fixes of a step are said by file, committed or left" do
+    assert StepSentence.fixed([], []) == nil
+    assert StepSentence.fixed(["a.ts"], []) == "Applied the repository's fixes to 1 file and committed: a.ts"
+    assert StepSentence.fixed([], ["b.ts"]) == "Applied the repository's fixes to 1 file not committed yet, left to commit: b.ts"
+
+    assert StepSentence.fixed(["a.ts"], ["b.ts"]) ==
+             "Applied the repository's fixes to 1 file and committed: a.ts; and to 1 file not committed yet, left to commit: b.ts"
+
+    assert StepSentence.fixes_not_committed(["a.ts", "b.ts"]) == "Applied the repository's fixes to 2 files, and could not commit: a.ts, b.ts"
   end
 
   test "a passed test tier says what it did not run, and nothing when it ran what it was given" do

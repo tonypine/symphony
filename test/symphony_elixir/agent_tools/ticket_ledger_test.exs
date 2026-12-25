@@ -824,6 +824,41 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {false, %{"error" => %{"reason" => "not_open", "message" => "Check c1 is waived already" <> _}}} = ask.("c1", "rework")
     end
 
+    test "the answer that ends the code step names the test checks with no proof, in the plan's checks step's words, until each is proved or asked about", ctx do
+      [test, walk] = @plan.checks
+      removed = %{id: "c3", kind: "outcome", statement: "The old flag is gone.", type: "removed", proof: "test", search: "OLD_FLAG"}
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [test, walk, removed, %{test | id: "c4", statement: "The page folds the plan."}]})
+
+      end_code = fn step_id, outcome ->
+        payload = %{"step_id" => step_id, "title" => "Write the code", "mode" => "delegated", "outcome" => outcome, "reason" => "All written."}
+        assert {true, answer} = call("ticket_record", %{"type" => "step.completed", "payload" => payload}, session(ctx, harness: "claude"))
+        answer["note"]
+      end
+
+      note = end_code.("code", "passed")
+      assert note =~ "The plan has 2 open check(s) that the coding work proves, so the ticket is not handed off yet:"
+      assert note =~ "- [c1] The page shows the plan. (test)"
+      assert note =~ "- [c4] The page folds the plan. (test)"
+      assert note =~ "Do it now, before you end this turn: the plan's checks step reads them right after it."
+      refute note =~ "[c2]"
+      refute note =~ "[c3]"
+      # Each tool by its marker, which the session's server fills with the harness's own name.
+      assert note =~ "{{tool:"
+      assert SymphonyElixir.BareToolNames.in_text(SymphonyElixir.ToolNames.fill_markers(note, "claude")) == []
+
+      assert end_code.("handoff", "passed") == nil
+
+      asked = %{"type" => "check.waiver_requested", "payload" => %{"check_id" => "c4", "reason" => "Only a real screen shows it."}}
+      assert {true, _asked} = call("ticket_record", asked, session(ctx))
+      note = end_code.("code", "skipped")
+      assert note =~ "The plan has 1 open check(s)"
+      refute note =~ "[c4]"
+
+      proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test", "test" => "plan_test.exs"}}
+      assert {true, _proved} = call("ticket_record", proof, session(ctx))
+      assert end_code.("code", "passed") == nil
+    end
+
     test "a proof on the same head is recorded once; with no head each proof is its own event", ctx do
       {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan)
       proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test", "test" => "a_test.exs"}}

@@ -142,7 +142,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`), which the next pass runs first, and in `signal_details` the failed tests its results name (`failed_tests`). A step whose failure ends the
+  the central list names the test files that failed (`failed_files`), which the next pass runs first, and in `signal_details` the failed tests its results name (`failed_tests`). The Format and lint step names in `signal_details` the files whose fixes it committed (`formatted_files`). A step whose failure ends the
   run says so (`returns_to` is `end`), with `failed_on_same_inputs` in `signal_details` when it failed twice on the same inputs. The plan's checks step, passed, names the plan
   version whose checks it read (`plan_version`). An event from before 2026-12-24, or from a runner of before it, also
   names what the step ran (`test_files`, `files_without_result`, `coverage_gap`, `tests_skipped`, `tests_not_run`), which nothing reads. The outcome's fields are `conditional`: each is

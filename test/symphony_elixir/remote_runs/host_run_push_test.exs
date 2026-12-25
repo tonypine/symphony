@@ -93,6 +93,76 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     assert refusals() == []
   end
 
+  test "an unformatted file is formatted and committed by Symphony, the agent told only of the finding no tool fixes, and the branch pushed", context do
+    # A formatter in the shape a manifest declares: its check names the files with a double space, its fix takes it out.
+    toolchain = ~S"""
+      format:
+        - name: fmt
+          check: |-
+            perl -ne 'die "$ARGV:$.: not formatted\n" if /  /' {files}
+          fix: perl -pi -e 's/  / /g' {files}
+          files: ["**/*.ex"]
+          cost: fast
+          tool: other
+          source: README.md
+      lint:
+        - name: words
+          check: |-
+            perl -ne 'die "$ARGV:$.: a TODO\n" if /TODO/' {files}
+          files: ["**/*.ex"]
+          cost: fast
+          tool: other
+          source: README.md
+    """
+
+    declare_toolchain!(context, toolchain)
+
+    script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "notes.ex")) do
+          commit!(workspace, "todo.ex", "done\n")
+        else
+          File.write!(Path.join(workspace, "todo.ex"), "TODO\n")
+          commit!(workspace, "notes.ex", "two  spaces\n")
+        end
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-1", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert git!(context.github, ["show", "#{@branch}:notes.ex"]) == "two spaces\n"
+    commits = context.github |> git!(["log", "--format=%s", @branch]) |> String.split("\n")
+    assert Enum.count(commits, &(&1 == "style: apply the repository's format and lint fixes")) == 1
+
+    events = TicketEvents.query(@issue_id, types: ["step.completed"], limit: :all)
+    ends = for %{payload: %{step_id: "fast_checks"} = payload} <- events, do: payload
+    assert [failed, %{outcome: "passed"}] = Enum.sort_by(ends, & &1.outcome)
+    assert %{reason: "1 words issue in todo.ex", signal_details: %{"formatted_files" => ["notes.ex"]}} = failed
+    assert [_first, told] = turns("code")
+    assert told =~ "Applied the repository's fixes to 1 file and committed: notes.ex"
+    assert told =~ ~r{words: todo.ex:\d+: a TODO}
+
+    # With nothing left to find, the agent is not woken at all.
+    script = fn step, workspace -> if step == "code", do: commit!(workspace, "more.ex", "more  spaces\n") end
+    assert run!(context, "run-2", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert git!(context.github, ["show", "#{@branch}:more.ex"]) == "more spaces\n"
+    assert length(turns("code")) == 1
+    assert refusals() == []
+  end
+
+  # `toolchain` in place of the manifest's own, on GitHub's main and in Symphony's clone.
+  defp declare_toolchain!(context, toolchain) do
+    [head, rest] = String.split(@manifest, "toolchain:\n")
+    [_lint, shared] = String.split(rest, "shared:")
+    move_main_on_github!(context, ".symphony/manifest.yml", head <> "toolchain:\n" <> toolchain <> "shared:" <> shared)
+    :ok = ManagedClone.sync("web", "acme/web", clone(context))
+    {:ok, system_config} = Config.system()
+    :ok = WorkflowSource.refresh_all(system_config)
+  end
+
   test "a branch that moves on GitHub while the run works is taken in and checked again before the push", context do
     assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
 

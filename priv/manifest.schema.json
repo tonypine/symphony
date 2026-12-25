@@ -356,7 +356,7 @@
         },
         "fix": {
           "type": "string",
-          "description": "Changes the files to fix what it can, with the check's scope. Never an unsafe-fix flag."
+          "description": "Changes the files to fix what it can, with the check's scope. Never an unsafe-fix flag. Symphony runs a fast format or lint entry's fix itself when a check of the Format and lint step finds something, and commits what it changed."
         },
         "dir": {
           "type": "string",

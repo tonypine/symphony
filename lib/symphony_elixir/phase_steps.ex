@@ -9,6 +9,11 @@ defmodule SymphonyElixir.PhaseSteps do
   the changed files on the run's host (`host` in the context): the static-check boxes through
   `SymphonyElixir.StaticChecks`, the tests' tiers through `SymphonyElixir.TestRunner` (the
   `last_failures` tier with the context's `last_failures`). A finding or a failing test fails it.
+  The Format and lint step fixes first what the manifest's own fixes can
+  (`SymphonyElixir.StaticChecks.run_fixing/4`, the ones `run_checks` runs) and commits the files they rewrote on the
+  run's branch, so only what no tool settles goes back to the agent, and the steps after it run on the commit. A file
+  that had uncommitted changes is formatted and left uncommitted, since its changes are the agent's to commit. The
+  step's end names the files (`signal_details`: `formatted_files`).
   It is `skipped` when nothing of its box applies, and `skipped` as `empty: ...` when the manifest
   leaves its box empty, never passed; with no manifest at all it is `skipped` saying so. The
   central list's own steps (`findings`, `plan_checks`, `e2e_tests`, `failed_check`) run the
@@ -131,6 +136,9 @@ defmodule SymphonyElixir.PhaseSteps do
   @question_lines 6
   @question_chars 400
   @command_max 2_000
+  # What Symphony commits the files the repository's own fixes rewrote with, and the most of them a step's end names.
+  @format_commit "style: apply the repository's format and lint fixes"
+  @formatted_files_max 100
   # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
   @reason_detail_max_bytes 4_000
   @failed_files_max 100
@@ -265,7 +273,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @typedoc """
   A machine step's failure the next agent turn reads: the step and its output, the file that holds all
   its commands printed (`output_path`), and what the base branch brought when it was merged in after
-  the failure (`merged_base`). `base_conflict` is a base branch the handoff could not merge in: no step
+  the failure (`merged_base`). `fixed_files` are the files Symphony's fixes committed after the agent's turn. `base_conflict` is a base branch the handoff could not merge in: no step
   failed, and the output is empty. `paused: true` is a step that ended on a Question instead, whose answer
   sends it to the agent. `held: true` is a step that has not run: the work it would check has what the
   output says, to fix first.
@@ -277,6 +285,7 @@ defmodule SymphonyElixir.PhaseSteps do
             optional(:asked_by_review) => true,
             optional(:output_path) => Path.t() | nil,
             optional(:merged_base) => merged_base(),
+            optional(:fixed_files) => [String.t()],
             optional(:base_conflict) => base_conflict(),
             optional(:paused) => true,
             optional(:held) => true
@@ -489,7 +498,8 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp walk(steps, %_{} = step, context, carry, attempt) do
     if machine?(step) do
-      step |> run_machine(context, attempt) |> after_machine(steps, step, context, attempt)
+      {outcome, context} = run_machine(step, context, attempt)
+      after_machine(outcome, steps, step, context, attempt)
     else
       {:turn, step, carry}
     end
@@ -507,17 +517,28 @@ defmodule SymphonyElixir.PhaseSteps do
   """
   @spec run_machine_step(step(), context(), pos_integer()) :: machine_outcome()
   def run_machine_step(%_{} = step, context, attempt \\ 1) do
-    with {:failed, output, _path} <- run_machine(step, context, attempt), do: {:failed, output}
+    case run_machine(step, context, attempt) do
+      {{:failed, output, _path}, _context} -> {:failed, output}
+      {outcome, _context} -> outcome
+    end
   end
 
   defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, requested_changes(step, context))
   defp after_machine(:skipped, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
-  defp after_machine({:failed, output, path}, steps, step, context, _attempt), do: go_on(steps, step, :failed, context, failure_carry(step, output, path))
+  defp after_machine({:failed, output, path}, steps, step, context, _attempt), do: go_on(steps, step, :failed, context, step |> failure_carry(output, path) |> tell_fixed_files(context))
   defp after_machine({:again, _output}, steps, step, context, attempt), do: walk(steps, step, context, nil, attempt + 1)
   defp after_machine({:paused, question_id}, _steps, step, _context, _attempt), do: {:paused, step, question_id}
 
   defp failure_carry(step, output, nil), do: %{step: step, output: output}
   defp failure_carry(step, output, path), do: %{step: step, output: output, output_path: path}
+
+  # The files the run's fixes committed on this way through the steps (`run_box/4`), which the agent that takes a
+  # later step's failure last saw as it left them. The Format and lint step's own output says so itself.
+  defp put_fixed_files(context, %{signal_details: %{formatted_files: files}}), do: Map.put(context, :fixed_files, files)
+  defp put_fixed_files(context, _details), do: context
+
+  defp tell_fixed_files(%{step: %{id: "fast_checks"}} = carry, _context), do: carry
+  defp tell_fixed_files(carry, context), do: Map.merge(carry, Map.take(context, [:fixed_files]))
 
   defp go_on(steps, step, outcome, context, carry) do
     case next(steps, step, outcome) do
@@ -526,18 +547,19 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  # One attempt of a machine step: `:passed`, `:skipped`, `{:failed, output, path}` (the file of the
+  # One attempt of a machine step, with the context the steps after it run in (its `changes` read again
+  # when the step wrote files): `:passed`, `:skipped`, `{:failed, output, path}` (the file of the
   # whole output, nil when there is none), `{:again, output}` (no result, under the cap)
   # or `{:paused, question_id}` (no result at the cap).
   defp run_machine(%_{} = step, context, attempt) do
     cond do
       reason = empty_reason(step, context) ->
         record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [], head_sha: clean_head(context))
-        :skipped
+        {:skipped, context}
 
       reason = skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) ->
         record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [], head_sha: clean_head(context))
-        :skipped
+        {:skipped, context}
 
       true ->
         execute(step, context, attempt)
@@ -729,11 +751,14 @@ defmodule SymphonyElixir.PhaseSteps do
     deadline = DateTime.add(DateTime.utc_now(), step.timeout_ms, :millisecond)
     if shell_command?(step, context), do: notify(context, {:started, step, deadline})
 
-    result = run_step(step, commands, context, step_env(context.changes), started_ms + step.timeout_ms)
+    deadline_ms = started_ms + step.timeout_ms
+    {outcome, output, details} = run_step(step, commands, context, step_env(context.changes), deadline_ms)
+    {changes, details} = Map.pop(details, :changes, context.changes)
+    context = context |> Map.put(:changes, changes) |> put_fixed_files(details)
     if shell_command?(step, context), do: notify(context, {:finished, step})
 
     duration_ms = System.monotonic_time(:millisecond) - started_ms
-    complete(result, step, context, attempt, duration_ms)
+    {complete({outcome, output, details}, step, context, attempt, duration_ms), context}
   end
 
   # A box step of the central list runs its box through the manifest's runners, which bind each
@@ -833,11 +858,21 @@ defmodule SymphonyElixir.PhaseSteps do
          do: {:failed, report, put_failed_tests(details, outcome, context)}
   end
 
+  defp run_box(%ListStep{box: :fast} = step, context, env, deadline_ms) do
+    opts = box_opts(step, context, env, deadline_ms)
+    fixed = StaticChecks.run_fixing(toolchain(context), StepList.checks(step), context.changes.existing, opts)
+    fixed.outcomes |> checks_result() |> with_fixes(fixed, commit_fixes(fixed, context), context)
+  end
+
   defp run_box(%ListStep{} = step, context, env, deadline_ms) do
     outcomes =
       for {box, cost} <- StepList.checks(step),
           do: StaticChecks.run(toolchain(context), box, context.changes.existing, [cost: cost] ++ box_opts(step, context, env, deadline_ms))
 
+    checks_result(outcomes)
+  end
+
+  defp checks_result(outcomes) do
     report = StaticChecks.report(outcomes)
 
     cond do
@@ -845,6 +880,56 @@ defmodule SymphonyElixir.PhaseSteps do
       Enum.any?(outcomes, &(&1.unrun != [])) -> {:no_result, report, %{}}
       true -> {:passed, report, %{}}
     end
+  end
+
+  # The files the fixes rewrote, committed on the branch by path, so nothing else the agent left staged or
+  # changed goes with them: the ones committed, or what git said when it took none. One git does not track is no
+  # file of the branch (a tool's cache), and one with uncommitted changes of the agent's stays as it is.
+  defp commit_fixes(%{formatted: formatted, uncommitted: uncommitted}, context) do
+    with [_ | _] = files <- formatted -- uncommitted,
+         {:ok, listed} <- git(["-c", "core.quotePath=false", "--literal-pathspecs", "diff", "--name-only", "HEAD", "--" | files], context),
+         [_ | _] = tracked <- String.split(listed, "\n", trim: true),
+         {:ok, _said} <- git(["--literal-pathspecs", "commit", "--quiet", "--no-verify", "-m", @format_commit, "--" | tracked], context) do
+      {:ok, tracked}
+    else
+      [] -> {:ok, []}
+      {:error, said} -> {:error, said}
+    end
+  end
+
+  defp git(arguments, context) do
+    case runner(context).(ProjectFiles.command_line(["git" | arguments]), %{}, 60_000) do
+      {:ok, {output, 0}} -> {:ok, output}
+      {:ok, {output, _status}} -> {:error, output |> text() |> String.trim()}
+      {:timeout, _output} -> {:error, "git did not answer in time"}
+      {:error, reason} -> {:error, FailureCause.describe(reason)}
+    end
+  end
+
+  # What the step says of the files its fixes rewrote, over its checks' own result; the changed files are
+  # read again, so the step's end and the steps after it stand on the commit.
+  defp with_fixes(result, %{formatted: []}, _committed, _context), do: result
+
+  defp with_fixes({_outcome, report, _details}, %{formatted: formatted}, {:error, said}, context) do
+    sentence = StepSentence.fixes_not_committed(formatted)
+    report = "#{sentence}. Commit them. What git said: #{said}\n#{report}"
+    {:failed, report, sentence |> said(report) |> Map.put(:changes, changes(context))}
+  end
+
+  defp with_fixes({outcome, report, details}, %{formatted: formatted, uncommitted: uncommitted}, {:ok, committed}, context) do
+    left = Enum.uniq(uncommitted ++ Enum.filter(formatted, &(&1 in context.changes.existing))) -- committed
+    sentence = StepSentence.fixed(committed, left)
+    report = if sentence, do: "#{sentence}\n#{report}", else: report
+
+    said =
+      case outcome do
+        :failed -> said(details[:reason], report)
+        :passed when sentence != nil -> %{reason: sentence}
+        _nothing_to_say -> %{}
+      end
+
+    named = if committed == [], do: %{}, else: %{signal_details: %{formatted_files: Enum.take(committed, @formatted_files_max)}}
+    {outcome, report, said |> Map.merge(named) |> Map.put(:changes, changes(context))}
   end
 
   defp toolchain(%{manifest: %RepoManifest{toolchains: [toolchain | _rest]}}), do: toolchain
@@ -1037,7 +1122,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case outcome do
       :passed ->
-        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:reason, :plan_version]))
+        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:reason, :plan_version, :signal_details]))
         record(context, "step.completed", passed, artifacts, head_sha: clean_head(context))
         :passed
 
@@ -1525,6 +1610,7 @@ defmodule SymphonyElixir.PhaseSteps do
     ended = if carry[:paused], do: "paused on that question. Its output is below; ", else: "failed. Fix what its output shows; "
 
     ["- The `#{step.id}` step (#{step.title}) #{ended}Symphony runs it again after this turn.#{where}"] ++
+      fixed_files(carry[:fixed_files]) ++
       merged_base(carry[:merged_base]) ++
       ["", output_block(output, "step_output")]
   end
@@ -1534,6 +1620,13 @@ defmodule SymphonyElixir.PhaseSteps do
     |> CommandOutput.keep_head_and_tail(@prompt_output_bytes)
     |> PromptSafety.linear_block(tag, @prompt_output_bytes * 8)
   end
+
+  defp fixed_files(nil), do: []
+
+  defp fixed_files(files),
+    do: [
+      "- Before that, Symphony applied the repository's format and lint fixes to #{named_files(files, "`git log --stat` lists them")}, and committed them. Read such a file again before you edit it."
+    ]
 
   defp merged_base(nil), do: []
 
@@ -1817,8 +1910,11 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run, context) when outcome in ["passed", "skipped", "empty"] do
+    # A step's commands are read from the changed files, which a run that has walked no step yet has not read.
+    context = context |> Map.put(:steps, steps) |> Map.put_new_lazy(:changes, fn -> changes(context) end)
+
     with {:ok, next_step} <- next(steps, step, :passed),
-         do: {:ok, %{step: next_step, carry: requested_changes(step, Map.put(context, :steps, steps)), session_id: nil, mid_step: false}}
+         do: {:ok, %{step: next_step, carry: requested_changes(step, context), session_id: nil, mid_step: false}}
   end
 
   defp point_after(steps, %_{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run, context) do

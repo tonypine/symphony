@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.PhaseSteps.StepSentence
   alias SymphonyElixir.StaticChecks
   alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, Dialyzer, EslintJson, MixCompile, MixFormat}
   alias SymphonyElixir.StaticChecks.{OutputAdapter, PlainLines, Prettier, Tsc}
@@ -75,6 +76,21 @@ defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
     assert BiomeJson.read(~s({"diagnostics": "not a list"}), 1) == []
   end
 
+  test "Biome's report with its notice before and its text and Node's warnings after is the report's diagnostics alone" do
+    assert BiomeJson.read(File.read!("test/fixtures/static_checks/biome_format_one_file.txt"), 1) == [
+             %{file: "apps/site/src/app/(owner)/entrar/sign-in-page.tsx", line: nil, message: "format: Formatter would have printed the following content:"}
+           ]
+
+    # A file it cannot read has two: why, and that it was not formatted for it.
+    broken =
+      ~s({"diagnostics":[{"category":"parse","message":"expected `,`","location":{"path":"a.ts","start":{"line":3}}},) <>
+        ~s({"category":"format","message":"Code formatting aborted due to parsing errors.","location":{"path":"a.ts","start":{"line":0}}}]})
+
+    findings = [%{file: "a.ts", line: 3, message: "parse: expected `,`", unreadable: true}, %{file: "a.ts", line: nil, message: "format: Code formatting aborted due to parsing errors."}]
+    assert BiomeJson.read(broken, 1) == findings
+    assert StepSentence.checks([%{box: :format, findings: findings, unrun: []}]) == "The formatter could not read a.ts:3: parse: expected `,`"
+  end
+
   test "ESLint's JSON report: each message of each file, named by its rule" do
     assert EslintJson.name() == "eslint"
     assert OutputAdapter.report_arguments(EslintJson) == ["-f", "json"]
@@ -123,7 +139,11 @@ defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
     assert MixCompile.read(escaped, 1) == [%{file: "lib/app.ex", line: 1218, message: "undefined function on_record/2"}]
 
     # Nothing located: the lines that say what failed, without the build's progress lines.
-    assert MixCompile.read("==> deps\nCompiling 3 files (.ex)\nGenerated app app\n** (CompileError) boom\n", 1) == [%{file: nil, line: nil, message: "** (CompileError) boom"}]
+    assert MixCompile.read("==> deps\nCompiling 3 files (.ex)\nGenerated app app\n** (CompileError) boom\n", 1) == [
+             %{file: nil, line: nil, message: "ended with status 1, and Symphony could not read a finding in what it printed:\n    ** (CompileError) boom", unread: 1}
+           ]
+
+    assert MixCompile.read("Compiling 3 files (.ex)\n", 1) == []
 
     assert Credo.read("[R] ↗ lib/app.ex:12:201 Line is too long (max is 200, was 234).\n[F] → test/app_test.exs:4 Nested too deep.\nChecking 2 source files ...\n", 2) == [
              %{file: "lib/app.ex", line: 12, message: "Line is too long (max is 200, was 234)."},
@@ -138,7 +158,7 @@ defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
     assert Prettier.read(@prettier, 1) == [
              %{file: "src/sum.ts", line: nil, message: "not formatted"},
              %{file: "README.md", line: nil, message: "not formatted"},
-             %{file: "src/broken.ts", line: 3, message: "SyntaxError: Unexpected token"}
+             %{file: "src/broken.ts", line: 3, message: "SyntaxError: Unexpected token", unreadable: true}
            ]
 
     assert Tsc.read(@tsc, 2) == [

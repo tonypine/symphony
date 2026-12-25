@@ -103,8 +103,8 @@ The plan's checks (when the facts hold `checks`). The ticket has a plan, and eac
 `open`, `proved` or `waived`. Its `type` says how it is proved, inside the ticket's own runs:
 `test` by a test of the pull request that the coding run names, `removed` by Symphony's own
 search of the checkout for the check's `search` text, `qa_step` and `design_match` by QA. A coding
-run's steps come in a fixed order: `code`, the machine checks, `plan_checks`, then `handoff`,
-which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
+run's steps come in a fixed order: `code`, the format and lint, `plan_checks`, the other machine
+checks and the tests, then `handoff`, which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
 `removed` check is proved or waived, so those are proved in the run's own work, before the pull
 request exists. A proof by a test counts while the run's checkout holds the test it names,
 whether or not anything ran it: a test that fails comes back by itself, from the step that runs it or

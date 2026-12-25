@@ -7,12 +7,14 @@ defmodule SymphonyElixir.StepList do
 
   An Implementation run prepares the workspace (`prepare`: the toolchain's `install` and `prepare`
   commands), writes the code (`code`, delegated), runs the code loop's fast checks on the changed
-  files (`fast_checks`: the `format` and `lint` entries whose `cost` is `fast`), then the end gate:
+  files (`fast_checks`: the `format` and `lint` entries whose `cost` is `fast`, whose own fixes Symphony applies and
+  commits), then the plan's checks (`plan_checks`, which reads the ticket's record and the checkout, never whether a
+  test ran, so what it finds missing is said before minutes of tests, not after), then the end gate:
   the `types` box with the slow `format` and `lint` entries (`types`), the build
   (`build`: the `generated` box) and the tests in four tiers (`tests_last_failures`,
   `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the end-to-end
-  scenarios of a repository whose manifest has one with a `run` line (`e2e_tests`, `e2e_scenarios/1`), the
-  plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
+  scenarios of a repository whose manifest has one with a `run` line (`e2e_tests`, `e2e_scenarios/1`) and
+  the handoff (`handoff`, delegated). Every machine step returns
   to `code` on failure, as the handoff does when GitHub refuses the branch Symphony pushes there. A Rework run reads the open findings first (`findings`) and enters at
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
   Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after the wider
@@ -211,9 +213,11 @@ defmodule SymphonyElixir.StepList do
   defp not_applying(%Step{box: box}), do: "no #{box} check of the repository's manifest applies to the changed files"
 
   defp coding_steps(manifest, agent_step) do
-    [code_step(agent_step) | check_steps(agent_step)] ++
+    [fast_checks | later_checks] = check_steps(agent_step)
+
+    [code_step(agent_step), fast_checks, plan_checks(agent_step) | later_checks] ++
       e2e_tests(manifest, agent_step) ++
-      [plan_checks(agent_step), handoff("Hand off: push and open the pull request", agent_step)]
+      [handoff("Hand off: push and open the pull request", agent_step)]
   end
 
   defp ci_fix_steps(manifest) do

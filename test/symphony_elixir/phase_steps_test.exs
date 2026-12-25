@@ -497,7 +497,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert duration_ms < 60
     end
 
-    test "the fast format and lint checks pass when every one that applies passes, each run from its entry's directory and changing no file; a slow one waits for the types step", ctx do
+    test "the fast format and lint checks pass when every one that applies passes, each run from its entry's directory; a slow one waits for the types step", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 
       assert run_box(context, "fast_checks") == :passed
@@ -533,8 +533,88 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "\n(exit status 1)\n"
 
       # Its reason is what the checks found, in a sentence; the report goes with it for the person who opens the step.
-      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: "1 file not formatted", reason_detail: detail}}] = events("step.completed")
+      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: "1 file not formatted: lib/a.ex", reason_detail: detail}}] = events("step.completed")
       assert detail =~ "  mix format: lib/a.ex: not formatted\n"
+    end
+
+    # `lib/a.ex` unformatted until its declared fix runs, git's answers to the commit given.
+    defp fixing_context(ctx, git \\ %{}) do
+      write_file!(ctx, "lib/a.ex", "unformatted")
+      [toolchain] = @box_manifest.toolchains
+      format = [%{"name" => "fmt", "check" => "fmt", "fix" => "fmt --write", "files" => ["lib/**"], "cost" => "fast", "tool" => "other", "source" => "s"}]
+      manifest = %{@box_manifest | toolchains: [%{toolchain | format: format}]}
+      path = Path.join(ctx.workspace, "lib/a.ex")
+
+      answer = fn command ->
+        cond do
+          command =~ "status --porcelain" -> Map.get(git, :status, {:ok, {"", 0}})
+          command =~ " diff --name-only HEAD " -> Map.get(git, :diff, {:ok, {"lib/a.ex\n", 0}})
+          command =~ " commit " -> Map.get(git, :commit, {:ok, {"", 0}})
+          command == "fmt --write" -> {:ok, {to_string(File.write(path, "formatted") == :ok), 0}}
+          command == "fmt" and File.read!(path) == "unformatted" -> {:ok, {"lib/a.ex:1: not formatted\n", 1}}
+          command =~ "go vet" -> Map.get(git, :lint, {:ok, {"", 0}})
+          true -> {:ok, {"", 0}}
+        end
+      end
+
+      box_context(ctx, answer, %{manifest: manifest, steps: box_steps(manifest)})
+    end
+
+    test "a file the declared fix settles is fixed and committed by Symphony, and the step passes naming it", ctx do
+      assert run_box(fixing_context(ctx), "fast_checks") == :passed
+
+      commands = Enum.map(box_runs(), &elem(&1, 0))
+      assert commit = Enum.find(commands, &(&1 =~ " commit "))
+      assert commit =~ "--no-verify"
+      assert commit =~ "lib/a.ex"
+      assert [%{payload: passed}] = events("step.completed")
+      assert %{outcome: "passed", reason: "Applied the repository's fixes to 1 file and committed: lib/a.ex", signal_details: %{formatted_files: ["lib/a.ex"]}} = passed
+    end
+
+    test "a finding left after the fixes goes back to the code with what was fixed, and a check that did not run gives no result", ctx do
+      assert {:failed, output} = run_box(fixing_context(ctx, %{lint: {:ok, {"cmd/main.go:3: unused x\n", 1}}}), "fast_checks")
+      assert output =~ "Applied the repository's fixes to 1 file and committed: lib/a.ex\n"
+      assert output =~ "go vet: tools/cmd/main.go:3: unused x"
+      assert [%{payload: %{outcome: "failed", reason: "1 go vet issue in tools/cmd/main.go", signal_details: %{formatted_files: ["lib/a.ex"]}}}] = events("step.completed")
+
+      assert {:again, output} = run_box(fixing_context(ctx, %{lint: {:timeout, ""}}), "fast_checks")
+      assert output =~ "committed: lib/a.ex"
+    end
+
+    test "a fixed file with uncommitted changes is left to commit, and one git does not track is no file of the branch", ctx do
+      assert run_box(fixing_context(ctx, %{status: {:ok, {" M lib/a.ex\n", 0}}}), "fast_checks") == :passed
+      refute Enum.any?(box_runs(), fn {command, _env} -> command =~ " commit " end)
+      assert [%{payload: %{reason: "Applied the repository's fixes to 1 file not committed yet, left to commit: lib/a.ex"} = passed}] = events("step.completed")
+      refute Map.has_key?(passed, :signal_details)
+
+      assert run_box(fixing_context(ctx, %{diff: {:ok, {"", 0}}}), "fast_checks") == :passed
+      refute Enum.any?(box_runs(), fn {command, _env} -> command =~ " commit " end)
+    end
+
+    test "a commit git does not take fails the step with what git said", ctx do
+      for {answer, said} <- [{{:ok, {"fatal: index.lock exists\n", 128}}, "fatal: index.lock exists"}, {{:timeout, ""}, "git did not answer in time"}, {{:error, :enoent}, "no such file or directory"}] do
+        assert {:failed, output} = run_box(fixing_context(ctx, %{commit: answer}), "fast_checks")
+        assert output =~ "Applied the repository's fixes to 1 file, and could not commit: lib/a.ex. Commit them. What git said: #{said}"
+      end
+
+      assert %{payload: %{reason: "Applied the repository's fixes to 1 file, and could not commit: lib/a.ex"}} = List.last(events("step.completed"))
+    end
+
+    test "the agent a later step goes back to is told which files Symphony's fixes changed after its turn", ctx do
+      context = fixing_context(ctx)
+
+      failing = fn command, env, timeout_ms ->
+        if command =~ "mix compile", do: {:ok, {"boom\n", 1}}, else: context.command_runner.(command, env, timeout_ms)
+      end
+
+      steps = Enum.filter(context.steps, &(&1.id in ["code", "fast_checks", "types"]))
+      context = %{context | steps: steps, command_runner: failing} |> Map.put(:on_step, fn _event -> :ok end)
+
+      assert {:turn, code, carry} = PhaseSteps.run_machine_steps(steps, step(steps, "fast_checks"), context)
+      assert %{step: %{id: "types"}, fixed_files: ["lib/a.ex"]} = carry
+
+      assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~
+               "Symphony applied the repository's format and lint fixes to lib/a.ex, and committed them. Read such a file again before you edit it."
     end
 
     test "a check that fails and prints nothing fails its step, and its reason says so", ctx do

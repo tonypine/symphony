@@ -20,8 +20,8 @@ defmodule SymphonyElixir.StaticChecks do
   or when it has no `check`; its placeholders are bound (`SymphonyElixir.RepoManifest.Command`):
   `{files}` the changed files in its scope, `{sources}` those that are no test runner's test files,
   both relative to its `dir`. The reader's report arguments are added after it. A command that
-  fails is read by its adapter; one that prints nothing the adapter reads keeps its last
-  #{30} lines, and one that printed nothing at all is a finding that says so, with its exit status
+  fails is read by its adapter; one that prints nothing the adapter reads is one finding with its last
+  #{30} lines (`unread`), and one that printed nothing at all is a finding that says so, with its exit status
   (`silent`): a failure is never a pass. An entry that checked nothing is `unrun`, with why, never a finding: the host lacks
   its tool (exit status 127, or a package manager that finds no such command), it timed out, could
   not start or its placeholders have no value, or the deadline passed before it started (it is not
@@ -33,6 +33,9 @@ defmodule SymphonyElixir.StaticChecks do
   and any other file `git status --porcelain` lists only afterwards (a formatter may rewrite a file
   outside the change). Without it, an entry that has only a `fix` still runs it: each file it
   rewrote, read the same way, is a finding.
+
+  `run_fixing/4` is what a step that fixes what a tool can does: it checks, and only when that finds
+  something applies the entries' own fixes, the ones `fix?: true` runs, and checks again.
   """
 
   alias SymphonyElixir.FailureCause
@@ -56,13 +59,17 @@ defmodule SymphonyElixir.StaticChecks do
   One thing a check found: the `file` (relative to the workspace when the tool named one under it,
   nil when it named none), its `line` (nil when none) and what it says; in an outcome, with the
   `check` that found it. A `silent` one is a command that failed and printed nothing: its message says so.
+  An `unread` one is a command that failed (its exit status) and printed nothing its adapter reads: its message has the
+  lines. An `unreadable` one is a file the tool itself could not read (a syntax error).
   """
   @type finding :: %{
           required(:file) => String.t() | nil,
           required(:line) => pos_integer() | nil,
           required(:message) => String.t(),
           optional(:check) => String.t(),
-          optional(:silent) => true
+          optional(:silent) => true,
+          optional(:unread) => integer(),
+          optional(:unreadable) => true
         }
 
   @typedoc """
@@ -78,6 +85,12 @@ defmodule SymphonyElixir.StaticChecks do
           empty?: boolean(),
           formatted: [String.t()]
         }
+
+  @typedoc """
+  What `run_fixing/4` says: the last check's outcomes, the files the fixes rewrote (`formatted`), and
+  the ones among those that had uncommitted changes before (`uncommitted`).
+  """
+  @type fixed :: %{outcomes: [outcome()], formatted: [String.t()], uncommitted: [String.t()]}
 
   @doc "How long one `run/4` may take, in milliseconds."
   @spec timeout_ms() :: pos_integer()
@@ -159,6 +172,45 @@ defmodule SymphonyElixir.StaticChecks do
       [] -> %{box: box, ran: [], findings: [], unrun: [], empty?: true, formatted: []}
       entries -> run_entries(entries, box, files, setup(toolchain, opts))
     end
+  end
+
+  @doc """
+  Runs `checks` (each a box with the `cost` of its entries, nil for any) on `files` as `run/4` does. When one
+  finds something and an entry has a `fix`, the fixes run, the first box's (the format) last, so what a lint
+  fix wrote is formatted too, and every check runs again: what is left is what no fix settles. The entries' `check` is
+  always the judge, never what a `fix` printed. `opts` are `run/4`'s, one deadline for all of it.
+  """
+  @spec run_fixing(Toolchain.t(), [{box(), String.t() | nil}], [String.t()], keyword()) :: fixed()
+  def run_fixing(%Toolchain{} = toolchain, checks, files, opts) do
+    if Enum.any?(checks, fn {box, cost} -> toolchain |> entries(box, files, [cost: cost] ++ opts) |> Enum.any?(&is_map_key(&1, "fix")) end),
+      do: check_and_fix(toolchain, checks, files, opts),
+      else: %{outcomes: run_all(toolchain, checks, files, opts), formatted: [], uncommitted: []}
+  end
+
+  defp check_and_fix(toolchain, checks, files, opts) do
+    setup = setup(toolchain, opts)
+    {_digests, dirty} = before = snapshot(files, setup)
+    found = run_all(toolchain, checks, files, opts)
+
+    outcomes =
+      if findings_count(found) == 0 do
+        found
+      else
+        toolchain |> only_fixes(checks) |> run_all(Enum.reverse(checks), files, [fix?: true] ++ opts)
+        run_all(toolchain, checks, files, opts)
+      end
+
+    formatted = rewritten(before, files, setup)
+    %{outcomes: outcomes, formatted: formatted, uncommitted: Enum.filter(formatted, &(&1 in dirty))}
+  end
+
+  defp run_all(toolchain, checks, files, opts), do: Enum.map(checks, fn {box, cost} -> run(toolchain, box, files, [cost: cost] ++ opts) end)
+
+  # An entry with only a `fix` ran it as its check.
+  defp only_fixes(toolchain, checks) do
+    Enum.reduce(checks, toolchain, fn {box, _cost}, toolchain ->
+      Map.update!(toolchain, box, &Enum.filter(&1, fn entry -> is_map_key(entry, "fix") and is_map_key(entry, "check") end))
+    end)
   end
 
   defp setup(toolchain, opts) do
@@ -301,7 +353,7 @@ defmodule SymphonyElixir.StaticChecks do
   end
 
   defp unparsed([], status), do: {:silent, status}
-  defp unparsed(lines, _status), do: {:ran, lines |> Enum.take(-@fallback_lines) |> Enum.map(&%{file: nil, line: nil, message: &1})}
+  defp unparsed(lines, status), do: {:ran, lines |> Enum.take(-@fallback_lines) |> OutputAdapter.unread(status)}
 
   defp missing_tool(status), do: {:unrun, "not installed on this host (exit status #{status})"}
 
@@ -319,10 +371,11 @@ defmodule SymphonyElixir.StaticChecks do
     %{finding | file: relative}
   end
 
-  # The files `command` lists in the workspace, as `git status --porcelain` does; none when git can't say.
+  # The files `command` lists in the workspace, as `git status --porcelain` does (one with a space in quotes); none
+  # when git can't say.
   defp dirty_files(setup, command \\ "git status --porcelain") do
     case setup.runner.(command, setup.workspace, %{}, @git_timeout_ms) do
-      {:ok, {output, 0}} -> for line <- String.split(output, "\n", trim: true), do: line |> String.slice(3..-1//1) |> String.split(" -> ") |> List.last()
+      {:ok, {output, 0}} -> for line <- String.split(output, "\n", trim: true), do: line |> String.slice(3..-1//1) |> String.split(" -> ") |> List.last() |> String.trim("\"")
       _unreadable -> []
     end
   end

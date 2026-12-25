@@ -49,7 +49,17 @@ defmodule SymphonyElixir.StaticChecks.OutputAdapter do
     end
   end
 
-  @doc "The first JSON value in `output` that decodes, from the first line opening with `{` or `[`: a tool may print a notice before its report."
+  @doc """
+  The one finding of a command that failed with `status` and whose `lines` name nothing an adapter reads, as `lines`
+  say it. They are the lines of one failure, never a finding each: it is marked `unread` with the status. None for no lines.
+  """
+  @spec unread([String.t()], integer()) :: [StaticChecks.finding()]
+  def unread([], _status), do: []
+
+  def unread(lines, status),
+    do: [%{file: nil, line: nil, message: "ended with status #{status}, and Symphony could not read a finding in what it printed:\n    " <> Enum.join(lines, "\n    "), unread: status}]
+
+  @doc "The first JSON value in `output` that decodes, from the first line opening with `{` or `[`: a tool may print a notice before its report, and warnings after it."
   @spec json(String.t()) :: {:ok, term()} | :none
   def json(output) do
     lines = String.split(output, ["\r\n", "\n"])
@@ -58,10 +68,15 @@ defmodule SymphonyElixir.StaticChecks.OutputAdapter do
     |> Enum.with_index()
     |> Enum.filter(fn {line, _index} -> String.starts_with?(String.trim_leading(line), ["{", "["]) end)
     |> Enum.find_value(:none, fn {_line, index} ->
-      case lines |> Enum.drop(index) |> Enum.join("\n") |> Jason.decode() do
-        {:ok, value} -> {:ok, value}
-        {:error, _reason} -> nil
-      end
+      lines |> Enum.drop(index) |> Enum.join("\n") |> leading_json()
     end)
+  end
+
+  # The value the text opens with, whatever follows it.
+  defp leading_json(text) do
+    {value, :ok, _printed_after} = :json.decode(text, :ok, %{null: nil})
+    {:ok, value}
+  rescue
+    _not_json in ErlangError -> nil
   end
 end

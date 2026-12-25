@@ -1,9 +1,10 @@
 defmodule SymphonyElixir.StaticChecks.BiomeJson do
   @moduledoc """
   The `SymphonyElixir.StaticChecks.OutputAdapter` of Biome (`tool: biome`), run with
-  `--reporter=json`. Each diagnostic is a finding: `<category>: <description>`, the file its
-  location names, and its line, from the location's `start` when the report has one, else counted
-  in the location's `sourceCode` up to the start of its `span`.
+  `--reporter=json`. Each diagnostic is a finding: `<category>: <description>` (`message` in the
+  versions of Biome that name it so), the file its location names, and its line, from the location's `start` when the report has one, else counted
+  in the location's `sourceCode` up to the start of its `span`. One of the category `parse` is a file
+  Biome cannot read (`unreadable`), which no formatter fixes.
   """
 
   @behaviour SymphonyElixir.StaticChecks.OutputAdapter
@@ -26,13 +27,16 @@ defmodule SymphonyElixir.StaticChecks.BiomeJson do
 
   defp finding(diagnostic) do
     location = Map.get(diagnostic, "location") || %{}
-    message = Enum.join([diagnostic["category"], diagnostic["description"]], ": ")
-    %{file: file(location["path"]), line: line(location), message: message}
+    message = Enum.join([diagnostic["category"], diagnostic["description"] || diagnostic["message"]], ": ")
+    finding = %{file: file(location["path"]), line: line(location), message: message}
+    if diagnostic["category"] == "parse", do: Map.put(finding, :unreadable, true), else: finding
   end
 
   defp file(%{"file" => file}), do: file
   defp file(file), do: file
 
+  # Biome puts what it says of a whole file, such as its format, on line 0.
+  defp line(%{"start" => %{"line" => 0}}), do: nil
   defp line(%{"start" => %{"line" => line}}), do: line
   defp line(%{"span" => [offset | _end], "sourceCode" => source}) when is_binary(source), do: source |> binary_part(0, min(offset, byte_size(source))) |> String.split("\n") |> length()
   defp line(_location), do: nil
