@@ -52,7 +52,8 @@ defmodule SymphonyElixir.AgentTools.TicketRepoTest do
     test "the CI tools of a session with no checkout read the repository of its ticket", ctx do
       gh_runner = fn
         ["api", "repos/acme/other/actions/runs?per_page=10"], _opts -> {~s({"total_count": 0, "workflow_runs": []}), 0}
-        ["run", "view", "7", "-R", "acme/other" | _fields], _opts -> {~s({"url": "https://github.com/acme/other/actions/runs/7", "jobs": []}), 0}
+        ["api", "repos/acme/other/actions/runs/7"], _opts -> {~s({"id": 7, "html_url": "https://github.com/acme/other/actions/runs/7"}), 0}
+        ["api", "repos/acme/other/actions/runs/7/attempts/1/jobs?per_page=100"], _opts -> {~s({"jobs": []}), 0}
       end
 
       opts = [issue_id: ctx.issue.id, tool_scope: :conductor, gh_runner: gh_runner]

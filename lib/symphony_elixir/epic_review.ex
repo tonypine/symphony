@@ -803,8 +803,11 @@ defmodule SymphonyElixir.EpicReview do
     """
   end
 
-  defp log_heading(%{notice: notice} = job) when is_binary(notice), do: "#{notice}\n\nThe last #{job.log_lines} lines of the whole job's log"
-  defp log_heading(job), do: "The last #{job.log_lines} lines of the failed steps' log"
+  defp log_heading(%{notice: notice} = job) when is_binary(notice), do: "#{notice}\n\nThe last #{log_lines(job)} lines of the whole job's log"
+  defp log_heading(job), do: "The last #{log_lines(job)} lines of the failed steps' log"
+
+  defp log_lines(%{total_lines: 0}), do: 0
+  defp log_lines(job), do: job.last_line - job.first_line + 1
 
   defp run_name(run), do: run.workflow_name || "Run #{run.id}"
 

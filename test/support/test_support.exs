@@ -2007,3 +2007,65 @@ defmodule SymphonyElixir.TestSupport.JobLogs do
 
   defp clock(seconds), do: :io_lib.format("~2..0B:~2..0B:~2..0B", [div(seconds, 3600), rem(div(seconds, 60), 60), rem(seconds, 60)]) |> IO.iodata_to_binary()
 end
+
+defmodule SymphonyElixir.TestSupport.RerunRun do
+  @moduledoc """
+  What GitHub answered about a run that failed and was run again: run 50888396461 of `acme/app` (MA-20),
+  whose attempt 1 failed in the step `Publish the app images` of its job `publish-images` and whose
+  attempt 2 passed on the same commit. The line that names the cause does not read like an error.
+  The answers are trimmed copies of GitHub's (`test/fixtures/github_actions/rerun`), names replaced.
+  """
+
+  @fixtures "test/fixtures/github_actions/rerun"
+  @run "actions/runs/50888396461"
+  @failed_job_id "157079286776"
+  @passed_job_id "157161110437"
+  @cause "the api image (app-api:b03fc165fbd52414) was not published to ghcr.io/acme: unexpected status from HEAD request to " <>
+           "https://ghcr.io/v2/acme/app-api/manifests/b03fc165fbd52414: 403 Forbidden"
+
+  @doc "The id of the run."
+  @spec run_id() :: String.t()
+  def run_id, do: "50888396461"
+
+  @doc "The id of attempt 1's failed job."
+  @spec failed_job_id() :: String.t()
+  def failed_job_id, do: @failed_job_id
+
+  @doc "The line of the failed step's log that names the cause."
+  @spec cause() :: String.t()
+  def cause, do: @cause
+
+  @doc """
+  GitHub's answer to `path` of the repository, as `gh api` prints it, with its exit status. A log is
+  answered by the job's id alone; anything else GitHub was not asked at the time is not found.
+  """
+  @spec answer(String.t()) :: {String.t(), non_neg_integer()}
+  def answer(@run), do: fixture("run.json")
+  def answer(@run <> "/attempts/1"), do: fixture("attempt_1.json")
+  def answer(@run <> "/attempts/" <> <<number::binary-size(1)>> <> "/jobs?per_page=100") when number in ["1", "2"], do: fixture("attempt_#{number}_jobs.json")
+  def answer(@run <> "/artifacts?per_page=100"), do: {~s({"artifacts": []}), 0}
+  def answer("actions/jobs/#{@failed_job_id}"), do: job("attempt_1_jobs.json", @failed_job_id)
+  def answer("actions/jobs/#{@passed_job_id}"), do: job("attempt_2_jobs.json", @passed_job_id)
+  def answer("actions/jobs/#{@failed_job_id}/logs"), do: fixture("attempt_1_publish_job.log")
+  def answer("actions/jobs/#{@passed_job_id}/logs"), do: fixture("attempt_2_publish_job.log")
+  def answer("check-runs/#{@failed_job_id}/annotations"), do: {~s([{"annotation_level": "failure", "path": ".github", "start_line": 13, "message": "Process completed with exit code 1."}]), 0}
+  def answer(_path), do: {~s|{"message":"Not Found","status":"404"}gh: Not Found (HTTP 404)\n|, 1}
+
+  @doc "A `gh` runner that gives those answers for the repository `repo`."
+  @spec gh(String.t()) :: ([String.t()], keyword() -> {String.t(), non_neg_integer()})
+  def gh(repo \\ "acme/app") do
+    prefix = "repos/#{repo}/"
+
+    fn ["api", path], _opts ->
+      {output, status} = path |> String.replace_prefix(prefix, "") |> answer()
+      {String.replace(output, "github.com/acme/app/", "github.com/#{repo}/"), status}
+    end
+  end
+
+  defp fixture(name), do: {File.read!(Path.join(@fixtures, name)), 0}
+
+  defp job(jobs, id) do
+    {listed, 0} = fixture(jobs)
+    {listed |> Jason.decode!() |> Map.fetch!("jobs") |> Enum.find(&(to_string(&1["id"]) == id)) |> Jason.encode!(), 0}
+  end
+end

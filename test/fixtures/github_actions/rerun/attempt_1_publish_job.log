@@ -1,0 +1,50 @@
+﻿2026-12-21T20:12:03.2504038Z Current runner version: '2.339.1'
+2026-12-21T20:12:03.2509376Z Runner name: 'runner-1'
+2026-12-21T20:12:03.2510283Z Runner group name: 'Default'
+2026-12-21T20:12:03.2511582Z Machine name: 'b025a0768053'
+2026-12-21T20:12:03.2514364Z ##[group]GITHUB_TOKEN Permissions
+2026-12-21T20:12:03.2516878Z Contents: read
+2026-12-21T20:12:03.2517462Z Metadata: read
+2026-12-21T20:12:03.2518276Z Packages: write
+2026-12-21T20:12:03.2518948Z ##[endgroup]
+2026-12-21T20:12:03.2521076Z Secret source: Actions
+2026-12-21T20:12:03.2522073Z Cache mode: write
+2026-12-21T20:12:03.2522795Z Prepare workflow directory
+2026-12-21T20:12:50.8180322Z   REGISTRY_TOKEN: ***
+2026-12-21T20:12:50.8180666Z ##[endgroup]
+2026-12-21T20:12:51.5750337Z 
+2026-12-21T20:12:51.5750903Z Login Succeeded
+2026-12-21T20:12:51.5751559Z WARNING! Your credentials are stored unencrypted in '/home/runner/.docker/config.json'.
+2026-12-21T20:12:51.5752190Z Configure a credential helper to remove this warning. See
+2026-12-21T20:12:51.5762226Z https://docs.docker.com/go/credential-store/
+2026-12-21T20:12:51.5762490Z 
+2026-12-21T20:12:51.5802565Z ##[group]Run pnpm images:publish
+2026-12-21T20:12:51.5802868Z [36;1mpnpm images:publish[0m
+2026-12-21T20:12:51.5818321Z shell: /usr/bin/bash -e {0}
+2026-12-21T20:12:51.5818566Z env:
+2026-12-21T20:12:51.5818810Z   PNPM_HOME: /home/runner/setup-pnpm/node_modules/.bin
+2026-12-21T20:12:51.5819143Z ##[endgroup]
+2026-12-21T20:12:51.8844735Z 
+2026-12-21T20:12:51.8845552Z > app@ images:publish /home/runner/_work/app/app
+2026-12-21T20:12:51.8846197Z > pnpm --silent --filter @app/images run images publish
+2026-12-21T20:12:51.8846486Z 
+2026-12-21T20:12:53.8625665Z the api image (app-api:b03fc165fbd52414) was not published to ghcr.io/acme: unexpected status from HEAD request to https://ghcr.io/v2/acme/app-api/manifests/b03fc165fbd52414: 403 Forbidden
+2026-12-21T20:12:53.9112842Z  ELIFECYCLE  Command failed with exit code 1.
+2026-12-21T20:12:53.9314444Z ##[error]Process completed with exit code 1.
+2026-12-21T20:12:53.9410357Z Post job cleanup.
+2026-12-21T20:12:54.0832025Z Pruning is unnecessary.
+2026-12-21T20:12:54.1014439Z Post job cleanup.
+2026-12-21T20:12:54.1863721Z [command]/usr/bin/git version
+2026-12-21T20:12:54.1898728Z git version 2.56.1
+2026-12-21T20:12:54.1935358Z Temporarily overriding HOME='/home/runner/_work/_temp/ba13a7af-3583-4c4a-b1d7-823a57fa8404' before making global git config changes
+2026-12-21T20:12:54.1936541Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-21T20:12:54.1940043Z [command]/usr/bin/git config --global --add safe.directory /home/runner/_work/app/app
+2026-12-21T20:12:54.1980098Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-21T20:12:54.2018663Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-21T20:12:54.2299804Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-21T20:12:54.2324378Z http.https://github.com/.extraheader
+2026-12-21T20:12:54.2335962Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-21T20:12:54.2390985Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-21T20:12:54.2947244Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-21T20:12:54.2978994Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-21T20:12:54.3390014Z Cleaning up orphan processes

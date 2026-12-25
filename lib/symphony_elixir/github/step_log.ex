@@ -14,14 +14,23 @@ defmodule SymphonyElixir.GitHub.StepLog do
     1. `gh`'s step column, when it names the step;
     2. the lines' timestamps against the step's `started_at`..`completed_at` from the jobs API.
        GitHub's step times are to the second, so both boundary seconds count, and the runner's
-       `##[group]Run` line that opens a step trims what another step printed in those seconds;
+       `##[group]Run` line that opens a step, and its `Process completed with exit code` line that
+       ends a failed one, trim what another step printed in those seconds;
     3. else `:error`: the step's lines cannot be told apart from the rest, and the caller says so
        instead of passing other steps' output off as the step's.
+
+  `page/2` cuts what a reader is given out of those lines: all of them when they fit, else their end,
+  or the lines from a given one on. It never starts at a line that reads like an error: the line that
+  names the cause (`… was not published …: 403 Forbidden`) need not.
   """
 
   @failed_conclusions ~w(FAILURE TIMED_OUT CANCELLED STARTUP_FAILURE ACTION_REQUIRED)
   @line ~r/\A(?:([^\t]*)\t([^\t]*)\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z ?(.*)\z/su
   @step_opening "##[group]Run "
+  @step_failure_end "##[error]Process completed with exit code"
+  @columns ~r/\A(?:[^\t]*\t[^\t]*\t)?\x{FEFF}?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/u
+  @ansi ~r/\e\[[0-9;]*[A-Za-z]/
+  @line_chars 1_000
 
   @typedoc "A step of a job, as the jobs API or `gh run view --json jobs` lists it."
   @type step :: %{
@@ -30,6 +39,18 @@ defmodule SymphonyElixir.GitHub.StepLog do
           conclusion: String.t() | nil,
           started_at: String.t() | nil,
           completed_at: String.t() | nil
+        }
+
+  @typedoc """
+  Lines `first_line` to `last_line` of the `total_lines` of a log, counted from 1 (0 for a log with no
+  line), without `gh`'s columns, timestamps and colours; `truncated` when there are others.
+  """
+  @type page :: %{
+          log: String.t(),
+          first_line: non_neg_integer(),
+          last_line: non_neg_integer(),
+          total_lines: non_neg_integer(),
+          truncated: boolean()
         }
 
   @doc """
@@ -64,12 +85,67 @@ defmodule SymphonyElixir.GitHub.StepLog do
   """
   @spec isolate(String.t(), String.t() | nil, map()) :: {:ok, [String.t()]} | :error
   def isolate(log, job, step) when is_binary(log) and is_map(step) do
-    lines = log |> String.replace_invalid("?") |> String.trim_trailing() |> String.split("\n") |> Enum.map(&parse/1) |> inherit(nil) |> of_job(job)
+    lines = log |> lines() |> Enum.map(&parse/1) |> inherit(nil) |> of_job(job)
 
     with :error <- by_step_column(lines, Map.get(step, :name)) do
       by_time(lines, window(step))
     end
   end
+
+  @doc "The lines of `log`, bytes that are no text replaced; none for an empty one."
+  @spec lines(String.t()) :: [String.t()]
+  def lines(log) when is_binary(log) do
+    case log |> String.replace_invalid("?") |> String.trim_trailing() do
+      "" -> []
+      text -> String.split(text, "\n")
+    end
+  end
+
+  @doc "`line` as the step printed it: without `gh`'s job and step columns, the timestamp and colours."
+  @spec plain(String.t()) :: String.t()
+  def plain(line), do: line |> String.replace(@columns, "") |> String.replace(@ansi, "") |> String.trim_trailing()
+
+  @doc """
+  The page of `lines` that holds at most `:max_lines` lines and `:max_chars` characters: their end, or
+  the lines from `:from_line` on. Each line is `plain/1` and `clip/1`ped.
+  """
+  @spec page([String.t()], keyword()) :: page()
+  def page(lines, opts) do
+    {max_lines, max_chars} = {Keyword.fetch!(opts, :max_lines), Keyword.fetch!(opts, :max_chars)}
+    total = length(lines)
+
+    {first, shown} =
+      case Keyword.get(opts, :from_line) do
+        nil ->
+          shown = lines |> Enum.take(-max_lines) |> Enum.reverse() |> fitting(max_chars) |> Enum.reverse()
+          {total - length(shown) + 1, shown}
+
+        from_line ->
+          {from_line, lines |> Enum.drop(from_line - 1) |> Enum.take(max_lines) |> fitting(max_chars)}
+      end
+
+    {first, last} = if shown == [], do: {0, 0}, else: {first, first + length(shown) - 1}
+    %{log: Enum.join(shown, "\n"), first_line: first, last_line: last, total_lines: total, truncated: length(shown) < total}
+  end
+
+  # The first of `lines`, as a reader is given them, that hold at most `max_chars` characters.
+  defp fitting(lines, max_chars) do
+    lines
+    |> Stream.map(&(&1 |> plain() |> clip()))
+    |> Stream.transform(0, fn line, chars ->
+      chars = chars + String.length(line) + 1
+      if chars > max_chars, do: {:halt, chars}, else: {[line], chars}
+    end)
+    |> Enum.to_list()
+  end
+
+  @doc "How many characters a log line keeps at most."
+  @spec line_chars() :: pos_integer()
+  def line_chars, do: @line_chars
+
+  @doc "A log line, cut to `line_chars/0` characters."
+  @spec clip(String.t()) :: String.t()
+  def clip(line), do: if(String.length(line) > @line_chars, do: String.slice(line, 0, @line_chars - 1) <> "…", else: line)
 
   defp by_step_column(lines, name) when is_binary(name) do
     case for(%{step: ^name, raw: raw} <- lines, do: raw) do
@@ -99,9 +175,15 @@ defmodule SymphonyElixir.GitHub.StepLog do
     end
   end
 
-  # In the step's last second, a `##[group]Run` line after its first opens the next step.
+  # In the step's last second, a `##[group]Run` line after its first opens the next step, and nothing
+  # after the runner's line that ends a failed step is the step's.
   defp trim_end([first | rest], to) do
-    [first | Enum.take_while(rest, &(&1.second != to or not opening?(&1)))]
+    lines = [first | Enum.take_while(rest, &(&1.second != to or not opening?(&1)))]
+
+    case Enum.find_index(lines, &(&1.second == to and String.starts_with?(&1.content, @step_failure_end))) do
+      nil -> lines
+      index -> Enum.take(lines, index + 1)
+    end
   end
 
   defp trim_end([], _to), do: []

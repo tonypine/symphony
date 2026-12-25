@@ -1,0 +1,37 @@
+﻿2026-12-21T22:18:12.8586544Z Current runner version: '2.339.1'
+2026-12-21T22:18:12.8592283Z Runner name: 'runner-1'
+2026-12-21T22:18:12.8593110Z Runner group name: 'Default'
+2026-12-21T22:18:12.8594075Z Machine name: '585c993b6ef6'
+2026-12-21T22:18:12.8596833Z ##[group]GITHUB_TOKEN Permissions
+2026-12-21T22:18:12.8598732Z Contents: read
+2026-12-21T22:18:12.8599421Z Metadata: read
+2026-12-21T22:18:12.8600018Z Packages: write
+2026-12-21T22:18:12.8601014Z ##[endgroup]
+2026-12-21T22:18:12.8603054Z Secret source: Actions
+2026-12-21T22:18:12.8604177Z Cache mode: write
+2026-12-21T22:18:12.8605422Z Prepare workflow directory
+2026-12-21T22:21:48.4448740Z #33 pushing manifest for ghcr.io/acme/app-site:1c7dac81480ef85066f6426ed5bfc9a86922db14@sha256:27881a2482e8647aff656fc69caf0b47fd656d085739f77e9acbec0a94a7c2de 1.4s done
+2026-12-21T22:21:48.4449507Z #33 DONE 17.9s
+2026-12-21T22:21:53.1146535Z [images] site: published ghcr.io/acme/app-site:1c7dac81480ef85066f6426ed5bfc9a86922db14 (sha256:27881a2482e8647aff656fc69caf0b47fd656d085739f77e9acbec0a94a7c2de)
+2026-12-21T22:21:53.1148915Z {"api":"ghcr.io/acme/app-api@sha256:eaa1965298f8f5452021a9f845d938e4f9172056baaf019bac92485995101e77","worker":"ghcr.io/acme/app-worker@sha256:034d5a590318fd6ff89ad30cca1bd957832e7c79ace179bea83f67a310d0bf07","site":"ghcr.io/acme/app-site@sha256:27881a2482e8647aff656fc69caf0b47fd656d085739f77e9acbec0a94a7c2de"}
+2026-12-21T22:21:53.1532959Z Post job cleanup.
+2026-12-21T22:21:53.2720848Z (node:4450) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-21T22:21:53.2721635Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-21T22:21:53.2723718Z Cache hit occurred on the primary key node-cache-Linux-x64-pnpm-1ea5aba43c9358a1ca26a52dc887261ed1e11cd2950ba678e2e073b53b239062, not saving cache.
+2026-12-21T22:21:53.2845126Z Post job cleanup.
+2026-12-21T22:21:53.4228471Z Pruning is unnecessary.
+2026-12-21T22:21:53.4365229Z Post job cleanup.
+2026-12-21T22:21:53.5225965Z [command]/usr/bin/git version
+2026-12-21T22:21:53.5260870Z git version 2.56.1
+2026-12-21T22:21:53.5293971Z Temporarily overriding HOME='/home/runner/_work/_temp/7c682b83-015a-4e0b-bcb6-c751adee1cf3' before making global git config changes
+2026-12-21T22:21:53.5295037Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-21T22:21:53.5298544Z [command]/usr/bin/git config --global --add safe.directory /home/runner/_work/app/app
+2026-12-21T22:21:53.5334524Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-21T22:21:53.5369030Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-21T22:21:53.5640771Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-21T22:21:53.5666308Z http.https://github.com/.extraheader
+2026-12-21T22:21:53.5677884Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-21T22:21:53.5712862Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-21T22:21:53.5975477Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-21T22:21:53.6007899Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-21T22:21:53.6405931Z Cleaning up orphan processes

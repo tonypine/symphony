@@ -1282,6 +1282,9 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
   describe "ci_log/3" do
     test "reads a failed job of the session's origin repository only" do
       gh_runner = fn
+        ["api", "repos/acme/symphony/actions/jobs/1/logs"], _opts ->
+          {"2026-10-20T06:30:00.000Z printf: write error: Broken pipe\n", 0}
+
         ["api", "repos/acme/symphony/actions/jobs/" <> id], opts ->
           assert opts[:cd] == File.cwd!()
           url = if id == "1", do: "https://github.com/acme/symphony/actions/runs/9/job/1", else: "https://github.com/other/repo/actions/runs/9/job/2"
@@ -1289,9 +1292,6 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
         ["api", "repos/acme/symphony/check-runs/1/annotations"], _opts ->
           {Jason.encode!([%{"annotation_level" => "failure", "message" => "Process completed with exit code 1."}]), 0}
-
-        ["run", "view", "--job", "1", "--log-failed", "-R", "acme/symphony"], _opts ->
-          {"test\tRun mix test\t2026-10-20T06:30:00.000Z printf: write error: Broken pipe\n", 0}
       end
 
       context = %{scoped_context(File.cwd!()) | command_security: %{origin_gh_repo: "acme/symphony"}}
