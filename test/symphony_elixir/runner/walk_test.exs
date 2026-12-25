@@ -290,7 +290,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     context = put_in(context.spec["subject"], %{"type" => "ticket", "issue_id" => "issue-1"})
     task = start_walk(context, script)
 
-    assert_receive {:turn, "code", nil, _prompt}, 5_000
+    assert_receive {:turn, "code", nil, code_prompt}, 5_000
+    assert code_prompt =~ "This turn is the `code` step (Write the code) of the run's step list."
+    assert code_prompt =~ "The run's `handoff` step pushes the branch and opens the pull request, after the checks: in this step, commit your work and end the step."
     assert_receive {:question, %{"step_id" => "code", "question" => "Which wording?"}}, 5_000
     refute Task.yield(task, 200)
 
