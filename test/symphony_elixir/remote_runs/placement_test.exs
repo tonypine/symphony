@@ -6,9 +6,8 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
 
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{Infrastructure, RepoManifest, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Runner, Store}
+  alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
@@ -162,48 +161,6 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       # The run going there is left as it is: its spec is kept, and nothing is sent to stop or move it.
       assert %{host_id: ^behind} = RunStore.get_run_spec("run-going")
       refute_received {CommandStream, :command, _any}
-    end
-
-    test "of the hosts behind, one at a time takes no GitHub job, and one with a run going takes them until it ends", ctx do
-      with_run = job_host!("a-with-run")
-      :ok = RunStore.put_run_spec("run-going", %{run_id: "run-going", host_id: with_run})
-      first = job_host!("b-first")
-      second = job_host!("c-second")
-      [first, second] = Enum.sort([first, second])
-      # A job goes on each, so no update is sent yet.
-      runners = for id <- [first, second], do: runner!(id)
-
-      closed = fn -> [with_run, first, second] |> Enum.map(&host/1) |> AgentUpdate.closed_to_jobs() |> Enum.sort() end
-      for id <- [with_run, first, second], do: agent!(id, @old_build, github_runner: %{"ready" => true})
-      assert closed.() == [first]
-      assert {:ok, taking} = Placement.place_github_job(:linux)
-      assert taking in [with_run, second]
-      # No ticket's run goes to any of them.
-      assert Placement.pick_in_order(@ticket, ctx.order) |> elem(0) == :error
-
-      # Its job ended: it updates, still the only one closed; then the next one's turn comes.
-      {:ok, _runner_start} = CommandStream.connect(first, nil)
-      ended!(hd(runners))
-      agent!(first, @old_build, github_runner: %{"ready" => true})
-      assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^first}}
-      assert closed.() == [first]
-      agent!(first, ctx.served, github_runner: %{"ready" => true})
-      assert closed.() == [second]
-
-      # The run ended: that host waits for its turn with the others.
-      :ok = RunStore.delete_run_spec("run-going")
-      assert closed.() == [Enum.min([with_run, second])]
-    end
-
-    test "alone and with a run going, a host behind still takes GitHub jobs" do
-      behind = job_host!("behind")
-      :ok = RunStore.put_run_spec("run-going", %{run_id: "run-going", host_id: behind})
-      agent!(behind, @old_build, github_runner: %{"ready" => true})
-      assert Placement.place_github_job(:linux) == {:ok, behind}
-
-      runner!(behind)
-      :ok = RunStore.delete_run_spec("run-going")
-      assert Placement.place_github_job(:linux) == {:no_room, "behind is updating its agent.", ["behind is updating its agent."]}
     end
 
     test "a host that would take the run, but is full, does not hide one updating", ctx do
@@ -813,24 +770,6 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     capacity = host(host_id).last_report["capacity"] |> Map.merge(Map.new(capacity_opts, fn {key, value} -> {Atom.to_string(key), value} end))
     report = Map.merge(%{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_digest: digest, agent_arch: "amd64"}, Map.new(report_opts))
     {:ok, _host} = Infrastructure.report_host(host_id, report)
-  end
-
-  # A host that takes GitHub jobs, with no build reported yet.
-  defp job_host!(name) do
-    id = host!(name, "linux", 4, 0)
-    limits = %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 1, "heavy_steps" => 1, "place_reserve_mb" => 0, "place_max_mb" => 4096, "free_memory_floor_mb" => 0}
-    {:ok, _host, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, id, %{vm_limits: limits}, DateTime.utc_now()), do: {:ok, row, []}) end)
-    id
-  end
-
-  defp runner!(host_id) do
-    before = MapSet.new(Runners.list_unended(), & &1.id)
-    :ok = Runners.start(host_id, %{key: "web", github: "acme/web"}, ["self-hosted", "symphony-linux"], DateTime.utc_now())
-    Enum.find(Runners.list_unended(), &(&1.id not in before))
-  end
-
-  defp ended!(runner) do
-    {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Runner, runner.id, %{state: "ended"}, DateTime.utc_now()), do: {:ok, row, []}) end)
   end
 
   defp host(host_id), do: Store.read(fn -> Store.get(Host, host_id) end)

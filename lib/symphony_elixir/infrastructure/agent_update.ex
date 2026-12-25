@@ -28,17 +28,13 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   (`updating?/2`).
 
   Nor does it while the host's agent is behind the served build (`behind?/1`), from the moment Symphony serves a new
-  one: no run lands on a host between Symphony starting to serve a build and the host taking it (a run
+  one: no run, nor GitHub job, lands on a host between Symphony starting to serve a build and the host taking it (a run
   going would keep the update from going until it ended). The host's runs end, it goes idle, and its next report (at
   most 30 seconds) or its last run's end sends the update. A run with no other host waits, "Host updating"
   (`SymphonyElixir.Dispatch.HostHold`). After a failed or refused try at the served build the host takes runs on its
   old build until the backoff ends (`on_old_build/2`): its status says so (`status/2`), and a ticket whose run goes
   there gets a `run.placed_on_old_agent` event. Once the backoff ends it is held again until the retry is sent and
   settled, so a host is never kept off runs for ever, nor on its old build for ever.
-
-  GitHub jobs are short and a pull request waits on each, so they are held off fewer hosts (`closed_to_jobs/2`): the ones
-  updating now, and of the others with no run going one at a time per architecture. A host whose update waits for a run
-  to end anyway goes on taking jobs until it does, and the hosts behind take turns to go idle instead of all at once.
 
   One update is in flight per host, kept as the host's `agent_update` (`to` and `from`, the
   digests; `sent_at`; `attempts`; and after a failure `retry_at` and `error`). It ends:
@@ -135,28 +131,6 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
         nil -> false
         served -> not backing_off?(update, served, now)
       end
-  end
-
-  @doc """
-  The ids of those of `hosts` that take no GitHub job at `now` for their agent's update: each with an update in flight,
-  and, of each architecture's hosts that wait for one (`updating?/2`) with no run going, the first by id while none of
-  them has one in flight. Its jobs end, it goes idle and it updates; then the next one's turn comes. `hosts` are the ones that could take the job
-  and report: one that does not report gets no update, so it must not hold the turn.
-  """
-  @spec closed_to_jobs([map()], DateTime.t()) :: MapSet.t(String.t())
-  def closed_to_jobs(hosts, now \\ DateTime.utc_now()) when is_list(hosts) do
-    hosts
-    |> Enum.filter(&updating?(&1, now))
-    |> Enum.group_by(&Map.get(&1, :agent_arch))
-    |> Enum.flat_map(fn {_arch, waiting} -> closed_of_architecture(waiting) end)
-    |> MapSet.new(& &1.id)
-  end
-
-  defp closed_of_architecture(waiting) do
-    case Enum.filter(waiting, &in_flight?(Map.get(&1, :agent_update))) do
-      [] -> waiting |> Enum.sort_by(& &1.id) |> Enum.reject(&run_going?/1) |> Enum.take(1)
-      in_flight -> in_flight
-    end
   end
 
   @doc """
@@ -311,21 +285,18 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     end
   end
 
-  # A run or a GitHub runner on the host (a machine: on its host VM either).
-  defp busy?(host), do: run_going?(host) or runner_on?(MapSet.new([host | host_vms(host)], & &1.id))
-
-  # A run going on the host: a run spec placed on it (a machine: on its host VM), or a run its last
-  # report lists whose runner is alive or starting, never one that waits on a person's answer.
-  defp run_going?(host) do
+  # A run going on the host: a run spec placed on it (a machine: on its host VM), a run its last
+  # report lists whose runner is alive or starting, never one that waits on a person's answer, or a
+  # GitHub runner on it. Runners that can't be read may be on it: it waits (the log has why).
+  defp busy?(host) do
     hosts = [host | host_vms(host)]
     host_ids = MapSet.new(hosts, & &1.id)
     waiting = MapSet.new(waiting_runs())
     specs = for spec <- List.wrap(RunStore.list_run_specs()), is_map(spec), not MapSet.member?(waiting, Map.get(spec, :run_id)), do: spec
     placed = Enum.any?(specs, &MapSet.member?(host_ids, Map.get(&1, :host_id)))
-    placed or Enum.any?(hosts, &running_reported?(&1, waiting))
+    placed or Enum.any?(hosts, &running_reported?(&1, waiting)) or runner_on?(host_ids)
   end
 
-  # Runners that can't be read may be on it: it waits (the log has why).
   defp runner_on?(host_ids) do
     case Runners.fetch_unended() do
       {:ok, runners} -> Enum.any?(runners, &MapSet.member?(host_ids, &1.host_id))

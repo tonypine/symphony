@@ -1819,11 +1819,9 @@ Fields:
     the VM's tickets. One that asks for `symphony-macos` gets a runner on a Mac, in the job VM of its
     repository that the Mac's own agent makes (`SymphonyElixir.Infrastructure.JobVmSettings`); a Mac
     holds one job VM at a time, and placement tries first the Mac that has the repository's, with a
-    runner in it or kept idle for a job that waits. No runner starts on a host while its agent updates,
-    which Symphony asks for only when the agent it serves is another program (its SHA-256), not at each
-    release. Of the hosts that wait for that update with no ticket's run going, one at a time per
-    architecture takes no job, so it goes idle; the others, and one whose update waits for a run to end
-    anyway, go on taking jobs. A job that waits names each host that could have taken it and why it did not. The job
+    runner in it or kept idle for a job that waits. No runner starts on a host that waits for an update
+    of its agent, which Symphony asks for only when the agent it serves is another program (its SHA-256),
+    not at each release. A job that waits names each host that could have taken it and why it did not. The job
     VM is the wall between repositories and between a job and the Mac; the jobs of one repository
     trust each other, as they run as one administrator user in it, side by side and one after the
     other while it lives: what one leaves running as root, or writes to the repository's cache

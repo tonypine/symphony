@@ -30,8 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   A host VM a person stops is stopped under the same lock (`exclusively/1`).
 
   A host whose agent updates, or runs another build than the one Symphony serves, takes no run
-  (`SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`); fewer of them take no GitHub job
-  (`SymphonyElixir.Infrastructure.AgentUpdate.closed_to_jobs/2`). A run is held for it rather than refused:
+  (`SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`), nor GitHub job. A run is held for it rather than refused:
   `{:updating, name}` when no other host takes the run now and such a host would meet it, and when it is the ticket's
   last host and holds work in its sandbox no save has, as a full last host is waited for.
   """
@@ -39,7 +38,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{GitHubRunners, Infrastructure, TicketEvents}
   alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.Infrastructure.{AgentUpdate, HostVm, JobVmSettings, VmLimits}
+  alias SymphonyElixir.Infrastructure.{JobVmSettings, VmLimits}
   alias SymphonyElixir.RemoteRuns.{MacQueue, Places, SavedWork}
 
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
@@ -333,10 +332,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   defp place_github_job(host_kind, held, opts) do
     architecture = Keyword.get(opts, :architecture)
-    reported_since = reported_since(opts)
-    hosts = Enum.filter(Infrastructure.list_hosts(), &(takes?(&1, host_kind) and reporting?(&1, reported_since) and takes_github_jobs?(&1)))
-    {taking, updating} = split_for_job(hosts, architecture)
+    all_hosts = Infrastructure.list_hosts()
+    filter_for_job = fn hosts -> Enum.filter(hosts, &(takes_github_jobs?(&1) and runs_on?(&1, architecture))) end
+    taking = host_kind |> taking_hosts(all_hosts, opts) |> filter_for_job.()
     {open, refusing} = Enum.split_with(taking, &(github_job_refusal(&1) == nil))
+    updating = host_kind |> updating_hosts(all_hosts, opts) |> filter_for_job.()
     rooms = Enum.map(open, &{&1, Places.free(&1, :github_job, held)})
 
     case Enum.max_by(rooms, fn {_host, {free, _reason}} -> free end, fn -> nil end) do
@@ -349,15 +349,6 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
         refusing = Enum.map(refusing, &build_lasting_refusal(describe_refusing(&1, github_job_refusal(&1))))
         refuse_linux_job(full ++ updating ++ refusing, architecture)
     end
-  end
-
-  # Of `hosts`, which report and take GitHub jobs, the ones `architecture` runs on that take a job now, and the ones
-  # closed to it for their agent's update (`AgentUpdate.closed_to_jobs/2`). Whose turn it is to update is settled among
-  # all of them, whatever this job asks for. One whose VM drains is in neither.
-  defp split_for_job(hosts, architecture) do
-    hosts = Enum.reject(hosts, &HostVm.draining?/1)
-    closed = AgentUpdate.closed_to_jobs(hosts)
-    hosts |> Enum.filter(&runs_on?(&1, architecture)) |> Enum.split_with(&(not MapSet.member?(closed, &1.id)))
   end
 
   # Why no Linux VM takes the job: each that could have, with why it did not, or that none takes them.
@@ -386,8 +377,9 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   # (`SymphonyElixir.Infrastructure.JobVmSettings`).
   defp place_on_mac(repository_id, unended, held, opts) do
     architecture = Keyword.get(opts, :architecture)
-    {taking, updating} = opts |> reporting_macs() |> split_for_job(architecture)
-    {open, refusing} = Enum.split_with(taking, &(mac_job_refusal(&1) == nil))
+    macs = reporting_macs(architecture, opts)
+    {open, refusing} = macs |> Enum.reject(&Infrastructure.host_draining?/1) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
+    updating = Enum.filter(macs, &Infrastructure.held_for_agent?/1)
     shut = Enum.map(updating, &describe_updating/1) ++ Enum.map(refusing, &describe_refusing(&1, mac_job_refusal(&1)))
 
     case Runners.fetch_kept_job_vms(Enum.map(open, & &1.id)) do
@@ -436,10 +428,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
-  # The Macs whose agents say whether they can make job VMs, and report, drained ones among them.
-  defp reporting_macs(opts) do
-    reported_since = reported_since(opts)
-    Enum.filter(Infrastructure.list_hosts(), &(takes_mac_jobs?(&1) and reporting?(&1, reported_since)))
+  # The Macs whose agents say whether they can make job VMs, report and run on `architecture`, drained ones among them.
+  defp reporting_macs(architecture, opts) do
+    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
+
+    Enum.filter(Infrastructure.list_hosts(), &(takes_mac_jobs?(&1) and reporting?(&1, reported_since) and runs_on?(&1, architecture)))
   end
 
   # A runner of another repository that has not ended holds the Mac's job VM: the Mac refuses a start beside it. Once
@@ -570,19 +563,16 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     |> Enum.sort()
   end
 
-  # A host whose last report is older is silent.
-  defp reported_since(opts), do: opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
-
   # The hosts that take runs of `host_kind` now: enrolled, of the kind, reporting, not draining.
   defp taking_hosts(host_kind, all_hosts, opts) do
-    reported_since = reported_since(opts)
+    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
     Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1)))
   end
 
   # The hosts of `host_kind` that report and take no run only while their agent updates, or is behind the build
   # Symphony serves (`SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`).
   defp updating_hosts(host_kind, all_hosts, opts) do
-    reported_since = reported_since(opts)
+    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
     Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and Infrastructure.held_for_agent?(&1)))
   end
 
