@@ -18,10 +18,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   Each failed job's log is read whole (`SymphonyElixir.GitHub.PullRequest.job_log/3`), and its
   failed step's lines are cut out of it by their times (`SymphonyElixir.GitHub.StepLog.isolate/2`).
   When they cannot be, the job's lines up to its first `##[error]` line stand in, and the evidence
-  says so (`isolated: false`). The lines are read by the test runners' own readers, the first that
-  finds a result: ExUnit's (`SymphonyElixir.TestRunner.ExUnit.parse/1`), `go test -json`'s
-  (`SymphonyElixir.TestRunner.GoTest.parse/1`) and `xcodebuild test`'s
-  (`SymphonyElixir.TestRunner.XcodeOutput`). A step that names no failed test (a compile error, a
+  says so (`isolated: false`). The lines are read by the test runners' own readers
+  (`SymphonyElixir.GitHub.FailedTests.from_log/1`). A step that names no failed test (a compile error, a
   lint) gives its lines instead, the last 60 of them (`SymphonyElixir.GitHub.StepLog.page/2`, the cut
   `github_ci_log` makes too), and the first that reads like an error, when one does.
 
@@ -34,10 +32,9 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   """
 
   alias SymphonyElixir.AgentTools.RunEndToEndTests
-  alias SymphonyElixir.GitHub.{CiRefusal, FailedLog, PullRequest, StepLog}
+  alias SymphonyElixir.GitHub.{CiRefusal, FailedLog, FailedTests, PullRequest, StepLog}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Scenario
-  alias SymphonyElixir.TestRunner.{ExUnit, GoTest, XcodeOutput}
 
   # What a ticket quotes of one step's log: enough to hold the lines before the exit line that name the cause.
   @excerpt_lines 60
@@ -49,14 +46,6 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   # A package manager's word that the script it ran failed: like the runner's exit line, it names no cause.
   @script_exit_line ~r/\bCommand failed with exit code \d+/
   @go_test ~r/\A(.+)\.(Test\w*)\z/
-
-  @typedoc "One failed test, as the test runners' readers give it, and the tool that ran it."
-  @type test :: %{
-          required(:test) => String.t(),
-          required(:location) => String.t() | nil,
-          required(:lines) => [String.t()],
-          optional(:target) => String.t() | nil
-        }
 
   @typedoc """
   What a cause job's log says: the job (`job`, its `job_id`, its page `url`), the failed `step` and the page's
@@ -76,7 +65,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
           step_url: String.t() | nil,
           isolated: boolean(),
           tool: :exunit | :go | :xcode | nil,
-          tests: [test()],
+          tests: [FailedTests.from_log()],
           counts: map() | nil,
           reproduce: [String.t()],
           unreproducible: [String.t()],
@@ -109,6 +98,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
       _unknown -> false
     end
   end
+
+  defp time(%DateTime{} = at), do: at
 
   defp time(at) when is_binary(at) do
     case DateTime.from_iso8601(at) do
@@ -212,7 +203,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
 
     base = %{unknown(job) | isolated: isolated?, own_evidence: error_line(own_lines) != nil}
 
-    case tests(text) do
+    case FailedTests.from_log(text) do
       {tool, counts, [_ | _] = tests} ->
         {commands, unreproducible} = reproduce(tool, tests, opts)
 
@@ -266,39 +257,6 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   # The job page's anchor on the step: GitHub opens the step's log at its first line.
   defp step_url(url, %{number: number}) when is_binary(url) and is_integer(number), do: "#{url}#step:#{number}:1"
   defp step_url(url, _step), do: url
-
-  # The first reader that names a failed test: its tool, counts and failures.
-  defp tests(text) do
-    Enum.find_value([&exunit/1, &go/1, &xcode/1], fn read -> read.(text) end)
-  end
-
-  defp exunit(text) do
-    case ExUnit.parse(text) do
-      {_counts, [], _duration} -> nil
-      {counts, failures, _duration} -> {:exunit, counts, failures}
-    end
-  end
-
-  defp go(text) do
-    case GoTest.parse(text) do
-      {counts, [_ | _] = failures, _duration} -> {:go, counts, failures}
-      _none -> nil
-    end
-  end
-
-  defp xcode(text) do
-    case XcodeOutput.failing_tests(text) do
-      nil ->
-        nil
-
-      failing ->
-        messages = XcodeOutput.messages(text)
-        %{passed: passed, skipped: skipped} = XcodeOutput.results(text)
-        counts = %{passed: length(passed), failed: length(failing), skipped: length(skipped), excluded: 0}
-        targets = XcodeOutput.failed_targets(text)
-        {:xcode, counts, for(test <- failing, do: %{test: test, target: targets[test], location: nil, lines: List.wrap(messages[test])})}
-    end
-  end
 
   # The commands that run the failed tests again, each once, and the tests none runs, saying why.
   defp reproduce(:exunit, tests, _opts) do

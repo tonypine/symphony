@@ -1396,8 +1396,20 @@ defmodule SymphonyElixir.PromptBuilder do
       blank_fallback(Map.get(ci_failure, :log_excerpt), "No failed log output was available."),
       "END UNTRUSTED CI LOG"
     ])
+    |> Kernel.++(known_test_lines(Map.get(ci_failure, :known_tests, [])))
     |> Kernel.++(earlier_failure_lines(Map.get(ci_failure, :earlier_failures, [])))
     |> Enum.join("\n")
+  end
+
+  # What Symphony knows of the tests that failed, beyond this pull request (`SymphonyElixir.FailingTests`).
+  defp known_test_lines([]), do: []
+
+  defp known_test_lines(lines) do
+    [
+      "",
+      "What Symphony knows of the tests that failed. Fix them here when they keep this pull request from merging, whoever's ticket they are: Symphony tells that ticket.",
+      "BEGIN UNTRUSTED CI LOG"
+    ] ++ lines ++ ["END UNTRUSTED CI LOG"]
   end
 
   # What the earlier CI Fix runs on this ticket failed on, so this run doesn't repeat what was tried.
@@ -1598,6 +1610,7 @@ defmodule SymphonyElixir.PromptBuilder do
         failed_checks: failed_checks,
         commit_sha: commit_sha,
         log_excerpt: PromptSafety.ci_failure_log_excerpt(log_excerpt),
+        known_tests: for(line <- List.wrap(Map.get(ci_failure, :known_tests)), is_binary(line), do: PromptSafety.ci_failure_line(line)),
         earlier_failures: ci_failure |> Map.get(:earlier_failures) |> normalize_earlier_failures()
       }
     end

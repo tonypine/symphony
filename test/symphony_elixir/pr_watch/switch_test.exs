@@ -8,11 +8,12 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{CiFix, Inbox, Pauses, PrWatch, Questions, TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{CiFix, FailingTests, Handoff, Inbox, Pauses, PrWatch, Questions}
   alias SymphonyElixir.GitHubRunners.{Jobs, Reruns, Runners}
   alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Runner, Store}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Repo}
+  alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketState}
   alias SymphonyElixirWeb.WatchPayload
 
   @repo_key "default"
@@ -33,6 +34,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
             open_pulls: nil,
             now: ~U[2026-10-16 12:00:00Z],
             cancel_result: {:ok, [1]},
+            failed_tests: [],
             update_result: :ok,
             log: "setup\nERROR: specs failed at stub_test.exs:21\nstack"
           }
@@ -106,7 +108,10 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       if run_id == "41", do: {:error, :gone}, else: :ok
     end
 
-    def read_ci_log(_repo, target, _opts), do: CiLogAnswer.of(target, World.get(:log))
+    def read_ci_log(_repo, target, _opts) do
+      {:ok, %{jobs: jobs} = read} = CiLogAnswer.of(target, World.get(:log))
+      {:ok, %{read | jobs: Enum.map(jobs, &Map.put(&1, :failed_tests, World.get(:failed_tests)))}}
+    end
 
     def enable_auto_merge(pr_url, request, _opts) do
       World.call(:arm, {pr_url, request.head_sha})
@@ -1177,6 +1182,37 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       pr!("1", [head_sha: "head-1-2"] ++ cancelled([%{install | job_id: 8}], names))
       tick!(pid)
       assert length(World.calls(:rerun)) == 5
+    end
+
+    test "R19a's question is withdrawn once the check runs again or its pull request has a new commit, and may be asked again" do
+      install = %{name: "install script", run_id: "22", job_id: 2, workflow_name: "macos", conclusion: "CANCELLED"}
+      names = ["specs", "install script"]
+      title = "Check install script keeps being cancelled on TP-1"
+      cancel! = fn job -> pr!("1", cancelled([%{install | job_id: job}], names)) end
+      issue_id = ticket!("1", "QA", cancelled([install], names))
+      pid = start!()
+      tick!(pid)
+
+      for job <- [3, 4] do
+        cancel!.(job)
+        tick!(pid)
+      end
+
+      assert %{title: ^title} = deciding(issue_id)
+
+      # A person ran it again on GitHub: nobody needs to answer.
+      pr!("1", ci: :pending, red_kind: :failure, failing_check: nil, failed_checks: [])
+      tick!(pid)
+      refute deciding(issue_id)
+      refute paused?(issue_id)
+
+      # Cancelled once more on the same head: asked again; a new commit takes the question back.
+      cancel!.(5)
+      tick!(pid)
+      assert %{title: ^title} = deciding(issue_id)
+      pr!("1", head_sha: "head-1-2", ci: :pending, red_kind: :failure, failing_check: nil, failed_checks: [])
+      tick!(pid)
+      refute deciding(issue_id)
     end
 
     test "R19a: a pick sent with the person's own words acts on the pick, not on the words" do
@@ -2617,6 +2653,126 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       tick!(pid)
       assert watch(issue_id) == nil
       assert Attempts.normalize(nil) == Attempts.new()
+    end
+  end
+
+  describe "a test that fails now and then (R22, R19d)" do
+    @flaky "src/list.test.ts > adds a listing"
+
+    # A red head whose one failed job names the test; `green_checks` is that job having passed.
+    defp red_test(attrs \\ []), do: Keyword.merge(red() ++ [failure_causes: ["770"], passed_checks: []], attrs)
+    defp green_checks, do: [ci: :green, failing_check: nil, failed_checks: [], failure_causes: [], passed_checks: ["specs"]]
+    defp fails!(names), do: World.update(:failed_tests, fn _ -> for(name <- names, do: %{name: name, file: "src/list.test.ts"}) end)
+    defp facts(issue_id), do: FailingTests.facts(@repo_key, RunStore.get_ticket_state(issue_id), now: now())
+    defp clear_failing_tests!, do: on_exit(fn -> RunStore.put_github_updates({:failing_tests, @repo_key}, %{}) end)
+
+    test "seen on one pull request, it is rerun on the next with no CI Fix, and red twice it waits on the test's one ticket" do
+      clear_failing_tests!()
+      fails!([@flaky])
+      first = ticket!("1", "QA", red_test())
+      pid = start!()
+
+      # Nothing is known yet: the check is rerun, and the Conductor reads that it is.
+      tick!(pid)
+      assert %{rule: "R22", reason: "The `specs` check failed on PR #1: rerunning it once before CI Fix"} = decision(first)
+      assert [%{test: @flaky, failing_on: [%{ticket: "TP-1", under_way: "a rerun of the check"}]}] = facts(first)
+
+      # Green on the same commit: a flake, on the ticket and for the repository.
+      pr!("1", green_checks())
+      tick!(pid)
+      assert [%{details: %{sha: "head-1-1", jobs: ["specs"], tests: [@flaky]}}] = Enum.filter(Handoff.signals(@repo_key, first), &(&1.name == "ci_flake"))
+      assert %{red_tests: []} = attempts(first)
+      assert facts(first) == []
+
+      # The next pull request it fails on: one rerun, said why, and then the ticket that fixes the test.
+      second = ticket!("2", "QA", red_test())
+      base_red = %{check: "specs", sha: "base-1", run_id: "9", basis: :tests}
+      third = ticket!("3", "QA", red_test(red_kind: :also_red_on_base, base_red: base_red))
+      tick!(pid)
+      known = "a test known to fail now and then: #{@flaky}, seen once, on 2026-10-16"
+      assert %{rule: "R22", reason: reason} = decision(second)
+      assert reason == "The `specs` check failed on PR #2 on #{known}: rerunning it once"
+      assert %{flake: :known, known_flake: %{tests: [@flaky]}} = watch(second).facts
+      # Red on the base for the same reason, it is rerun too rather than held for the base.
+      assert %{rule: "R22"} = decision(third)
+
+      tick!(pid)
+      assert [{"TP-901", %{component: "ci_test:" <> @flaky, scope: @repo_key, title: "Flaky test in CI: " <> @flaky, description: description}}] = World.calls(:fix_ticket)
+      assert description =~ "The test `#{@flaky}` fails now and then in this repo's CI"
+      assert description =~ "https://github.com/acme/app/pull/2"
+
+      for {issue_id, id} <- [{second, 2}, {third, 3}] do
+        assert %{rule: "R19d", kind: :file_fix_ticket, reason: reason, waits_on: %{keys: ["TP-901"]}} = decision(issue_id)
+        assert reason == "CI failed again on PR ##{id} on #{known}: waiting on TP-901, which fixes the test, with no CI Fix"
+        assert fix_waits(issue_id) == ["TP-901"]
+        assert moves(issue_id) == []
+        assert %{red: 0} = attempts(issue_id)
+        refute deciding(issue_id)
+      end
+
+      tick!(pid)
+      assert %{rule: "R4", reason: "CI failed on a test known to fail now and then: waiting on TP-901, which fixes #{@flaky}"} = decision(second)
+      assert [%{ticket: "TP-901", failing_on: [_second, _third]}] = facts("fix-TP-901")
+
+      # The fix landed: the branch takes it in, and the test is no longer known to fail now and then.
+      World.update(:fix_tickets, &Map.put(&1, "TP-901", "Done"))
+      waiting = for issue_id <- [second, third], do: %{Map.fetch!(World.get(:issues), issue_id) | repo_key: @repo_key}
+      assert {2, _cache} = Dependencies.sweep(waiting, Config.settings!().tracker.terminal_states, repo_key: @repo_key, tracker: Tracker, build: %{sha: nil})
+      tick!(pid)
+      assert %{rule: "R20a", kind: :update_branch} = decision(second)
+      refute FailingTests.any_flake?(@repo_key, now: now())
+      assert length(World.calls(:fix_ticket)) == 1
+    end
+
+    test "the ticket filed for it is cancelled: the head that waited is answered as any failure, with one CI Fix run" do
+      clear_failing_tests!()
+      fails!([@flaky])
+      :ok = FailingTests.flaked(@repo_key, [%{name: @flaky}], %{on: :base, head_sha: "main-1"}, now: now())
+      issue_id = ticket!("1", "QA", red_test())
+      pid = start!()
+      tick!(pid, 2)
+      assert %{rule: "R19d"} = decision(issue_id)
+
+      World.update(:fix_tickets, &Map.put(&1, "TP-901", "Canceled"))
+      clear_fix_ticket_hold!(issue_id)
+      World.update(:update_result, fn _ -> {:error, {:update_branch, :up_to_date}} end)
+      tick!(pid, 3)
+      assert length(World.calls(:fix_ticket)) == 1
+      refute decision(issue_id).rule == "R19d"
+    end
+
+    # MA-55 and MA-57: the Conductor filed a ticket for the test a CI Fix run of the same pull request then fixed.
+    test "a CI Fix run is told of the ticket filed for the test, and that ticket's Conductor of the commit that fixed it" do
+      clear_failing_tests!()
+      fails!([@flaky])
+      issue_id = ticket!("1", "QA", red_test())
+      World.update(:fix_tickets, &Map.put(&1, "TP-57", "Todo"))
+      test_pid = self()
+
+      gh = fn ["api" | _rest] = args, _opts ->
+        send(test_pid, {:gh, List.last(args)})
+
+        cond do
+          Enum.any?(args, &(&1 =~ "compare/main...head-1-2")) -> {Jason.encode!(%{commits: [%{sha: "head-1-1"}, %{sha: "head-1-2"}]}), 0}
+          Enum.any?(args, &(&1 =~ "commits?")) -> {Jason.encode!([%{sha: "head-1-2"}]), 0}
+        end
+      end
+
+      pid = start!(gh_runner: gh)
+      tick!(pid)
+      :ok = FailingTests.filed(@repo_key, [%{name: @flaky}], "TP-57", now: now())
+      tick!(pid)
+
+      assert %{rule: "R21", kind: :ci_fix} = decision(issue_id)
+      assert %{ci_failure: %{known_tests: ["#{@flaky}: TP-57 was filed for this test."]}} = watch(issue_id).fix
+      assert [%{failing_on: [%{ticket: "TP-1", under_way: "a CI Fix run"}]}] = facts("fix-TP-57")
+
+      fix_run_returns!(issue_id, "1", "QA", "head-1-2", green_checks())
+      tick!(pid)
+
+      assert [%{ticket: "TP-57", fixed_by: %{ticket: "TP-1", commit: "head-1-2", pull_request: "https://github.com/acme/app/pull/1"}} = fact] = facts("fix-TP-57")
+      refute Map.has_key?(fact, :failing_on)
+      assert Enum.filter(Handoff.signals(@repo_key, issue_id), &(&1.name == "ci_flake")) == []
     end
   end
 

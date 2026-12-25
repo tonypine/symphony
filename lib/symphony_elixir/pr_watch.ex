@@ -194,7 +194,7 @@ defmodule SymphonyElixir.PrWatch do
   runs only the landing agent the decision hands it to (`land_agent`); one with no PR waits for a
   person's answer (R6). A ticket the watcher hasn't decided on yet waits for it. `CI Fix` runs unless
   the decision waits on CI or reruns a check (R19, R22, R23, R24, U2), or the only failure is
-  Symphony's runner's (R19c): with its checks still to report there is nothing to repair yet, and the next decision returns the ticket (R25) or sends a fix run
+  Symphony's runner's (R19c) or a test's known to fail now and then (R19d): with its checks still to report there is nothing to repair yet, and the next decision returns the ticket (R25) or sends a fix run
   (R14, R21). Nor while GitHub has yet to say whether the PR can merge (R16) with no fix pending on
   it: the next read says whether there is a conflict to fix. A fix pending on the head (decided, its
   run not ended) still starts its run. With no decision on it, a CI Fix run still starts. In every
@@ -234,7 +234,7 @@ defmodule SymphonyElixir.PrWatch do
 
   defp gate(:ci_fix, %{decision: %{reason: reason, rule: rule} = decision} = watch) do
     fix_pending? = not is_nil(Attempts.normalize(watch[:attempts]).pending)
-    waits? = CiFix.waits_on_ci?(decision) or rule == "R19c" or (rule == "R16" and not fix_pending?)
+    waits? = CiFix.waits_on_ci?(decision) or rule in ["R19c", "R19d"] or (rule == "R16" and not fix_pending?)
     if waits?, do: "the PR watcher (#{rule}): #{reason}"
   end
 

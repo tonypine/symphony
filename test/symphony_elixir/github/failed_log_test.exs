@@ -63,6 +63,17 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
     assert FailedLog.text({:job, "1"}, github: GitHub) == {:error, :gone}
   end
 
+  test "asked for, read/3 lists the jobs with the tests each names, and test_names/2 falls back to the log's lines" do
+    named = job("1", "stack", %{failed_tests: [%{name: "a.test.ts > adds", file: "a.test.ts"}]})
+    lines = job("2", "FAILED tests/test_app.py::test_sum - assert")
+    assert {:ok, %{jobs: jobs}} = read([named, lines], ["1", "2"], failed_tests: true)
+    first = %{job_id: "1", name: "job 1", failed_tests: named.failed_tests}
+    assert jobs == [first, %{job_id: "2", name: "job 2", failed_tests: []}]
+    assert FailedLog.test_names({:jobs, ["1", "2"]}, github: GitHub) == {:ok, ["a.test.ts > adds", "tests/test_app.py::test_sum"]}
+    Process.put(:answer, {:error, :gone})
+    assert FailedLog.test_names({:job, "1"}, github: GitHub) == {:error, :gone}
+  end
+
   test "error_line/1 is the first line that reads like an error, without the timestamp that changes every run" do
     log = "2026-10-16T21:02:11.4410921Z   1) sums\n2026-10-16T21:02:11.4410921Z   ** (ExUnit.AssertionError) expected 2\nERROR: later"
     assert FailedLog.error_line(log) == "** (ExUnit.AssertionError) expected 2"

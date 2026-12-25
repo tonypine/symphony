@@ -705,6 +705,31 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       assert %{failure: %{error: "ERROR: test failed in job 1"}} = Fetch.failure(red_read(), %{known | head_sha: "old"}, github: Logs)
     end
 
+    # GitHub's answer of the jobs read: `checks` names its test, `lint` none, and the gate waited for `checks`.
+    defmodule NamedLogs do
+      def read_ci_log(_repo, {:jobs, job_ids}, opts) do
+        send(self(), {:asked, opts[:failed_tests]})
+        named = %{"1" => [%{name: "a.test.ts > adds", file: "a.test.ts"}]}
+        {:ok, %{jobs: for(id <- job_ids, do: %{job_id: id, name: "job #{id}", log: "ERROR: boom", notice: nil, failed_tests: Map.get(named, id, [])})}}
+      end
+    end
+
+    test "names the tests that failed when every job that caused the red names its own" do
+      failed = [%{name: "checks", run_id: "100", job_id: 1}, %{name: "ci-gate", run_id: "100", job_id: 2}]
+      read = &Fetch.failure(red_read(%{failed_checks: failed, failure_causes: &1}), nil, github: NamedLogs)
+
+      assert %{failure: %{tests: [%{name: "a.test.ts > adds", file: "a.test.ts", job: "job 1"}]}} = read.(["1"])
+      assert_received {:asked, true}
+      # The other failed too, for no test, or is no job of GitHub's.
+      for causes <- [["1", "2"], ["1", nil], []], do: refute(Map.has_key?(read.(causes).failure, :tests))
+    end
+
+    test "a head red on the base too has its failure read when asked" do
+      also_red = red_read(%{red_kind: :also_red_on_base, failure_causes: ["1"]})
+      assert %{failure: nil} = Fetch.failure(also_red, nil, github: NamedLogs)
+      assert %{failure: %{tests: [_test]}} = Fetch.failure(also_red, nil, github: NamedLogs, base_red: true)
+    end
+
     test "names a check when the read names none, the host of an Enterprise PR, and nothing when the log can't be read" do
       assert %{failure: %{check: "a check"}} = Fetch.failure(red_read(%{failing_check: nil}), nil, github: Logs)
 

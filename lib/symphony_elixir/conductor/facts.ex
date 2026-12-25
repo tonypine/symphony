@@ -117,6 +117,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.FailingTests
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
   alias SymphonyElixir.{PathUnlock, QaPages, RepoManifest}
@@ -306,6 +307,15 @@ defmodule SymphonyElixir.Conductor.Facts do
     end
     |> Map.put(:reachable_hosts, ReachableHosts.facts(record.repo_key, map))
     |> Map.put(:protected_paths, protected_paths(record))
+    |> put_failing_tests(record)
+  end
+
+  # The tests that fail on the ticket's pull request, and those it was filed for or fixed; nothing when there is none.
+  defp put_failing_tests(facts, record) do
+    case FailingTests.facts(record.repo_key, record) do
+      [] -> facts
+      tests -> Map.put(facts, :failing_tests, tests)
+    end
   end
 
   defp protected_paths(record), do: PathUnlock.facts(%{id: record.issue_id, identifier: record.issue_identifier})

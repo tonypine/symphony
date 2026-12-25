@@ -125,6 +125,10 @@ defmodule SymphonyElixir.PrWatchTest do
       PrWatchSupport.put_watch!(@repo_key, "3", decision: %{rule: "R19c", kind: :wait, owner: :person, reason: "images failed for the runner"})
       assert PrWatch.dispatch_reason(ci_fix, settings) == "the PR watcher (R19c): images failed for the runner"
 
+      # Nor while a test known to fail now and then waits for its own ticket.
+      PrWatchSupport.put_watch!(@repo_key, "3", decision: %{rule: "R19d", kind: :file_fix_ticket, reason: "waiting on a ticket that fixes the test"})
+      assert PrWatch.dispatch_reason(ci_fix, settings) == "the PR watcher (R19d): waiting on a ticket that fixes the test"
+
       for decision <- [%{rule: "R21", kind: :ci_fix, reason: "specs failed"}, %{rule: "R1", kind: :wait, owner: :github, reason: "GitHub's limit"}] do
         PrWatchSupport.put_watch!(@repo_key, "3", decision: decision)
         assert PrWatch.dispatch_reason(ci_fix, settings) == nil

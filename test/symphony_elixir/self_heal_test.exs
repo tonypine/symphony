@@ -348,6 +348,25 @@ defmodule SymphonyElixir.SelfHealTest do
       assert description =~ "- Pull request: https://github.com/acme/app/pull/7\n"
     end
 
+    test "a test known to fail now and then files its own ticket, and a new one when it fails so again after that one landed" do
+      flaky = outcome({:flaky_test, "src/a.test.ts > adds"}, %{reason: "The `checks` check failed twice", pr_url: "https://github.com/acme/app/pull/7", head_sha: "abcdef123456"})
+      assert :filed = SelfHeal.heal(issue(), heal_opts(flaky))
+
+      assert %{scope: @repo_key, component: "ci_test:src/a.test.ts > adds", title: "Flaky test in CI: src/a.test.ts > adds", description: description} = Process.get(:fixer_create)
+      assert description =~ "it failed and passed on the same commit before"
+      assert description =~ "do not skip it"
+      assert %{text: "The CI test adds fails now and then"} = SelfHeal.environment_reason("ci_test:adds")
+      assert %{signature: signature} = recorded = Process.get(:recorded_self_heal)
+
+      # The same test, then a check of the repository after it: neither counts as the same failure again.
+      for again <- [flaky, outcome({:ci_check_failed, "specs"})] do
+        Process.delete(:fixer_create)
+        Process.put(:ticket_state, recorded(@repo_key, @issue_id, %{component: recorded.component, scope: @repo_key, signature: signature}))
+        assert :filed = SelfHeal.heal(issue(), heal_opts(again))
+        assert Process.get(:fixer_create)
+      end
+    end
+
     test "a CI check failing after another component's block, or another check's, files its own fix ticket" do
       ci = outcome({:ci_check_failed, "specs"})
 

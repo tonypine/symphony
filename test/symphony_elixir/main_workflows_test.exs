@@ -9,7 +9,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{BuildInfo, MainWorkflows, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.{BuildInfo, FailingTests, MainWorkflows, Questions, TicketEvents, TicketState}
   alias SymphonyElixir.Conductor.{Facts, PlanTrace}
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.GitHubRunners.{Disks, Runners}
@@ -582,6 +582,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
                fix_of("symphony", "backend-ci")
 
       assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
+      # The ticket owns the test: a pull request it fails on is told of it.
+      assert [%{test: ^test, ticket: "TP-1520", job: "coverage (2/4)", file: "test/symphony_elixir/qa_seed_test.exs", flakes: nil}] = FailingTests.list("symphony", opts)
 
       # The same commit's run, rerun with no change, passes: the test is flaky. The ticket stays open,
       # retitled to name it, with a comment linking the rerun, and leaves the top for the queue's end.
@@ -600,6 +602,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert body =~ "moved to the end of the queue, where a new ticket goes"
       assert_received {:move, "TP-1520", :end}
       assert %{red: false, flaky: true} = fix_of("symphony", "backend-ci")
+      assert [%{test: ^test, ticket: "TP-1520", flakes: %{count: 1, last_head: @sha, seen_on: ["main"]}}] = FailingTests.list("symphony", opts)
       assert MainWorkflows.red_workflows(opts) == []
       assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
 
@@ -959,6 +962,25 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert_received {:retitle, "TP-1520", "Flaky in CI: Publish the app images (ci)"}
       assert_received {:attach, "TP-1520", body}
       assert body =~ "Why it failed is in the log of attempt 1, not the rerun's: read it with Symphony's `github_ci_log` tool, `job_id` #{job_id}."
+    end
+
+    test "a failed test only GitHub's annotations name is the fix ticket's, and names it once a rerun passes", %{opts: opts} do
+      name = "apps/site/src/list.test.ts > adds a listing"
+      annotation = %{annotation_level: "failure", path: "apps/site/src/list.test.ts", title: "src/list.test.ts > adds a listing"}
+
+      gh = fn
+        ["api", "repos/acme/symphony/check-runs/7001/annotations"], _gh_opts -> {Jason.encode!([annotation]), 0}
+        args, gh_opts -> gh(%{jobs: jobs([job("checks", "Run the unit tests")])}).(args, gh_opts)
+      end
+
+      opts = Keyword.put(opts, :gh_runner, gh)
+      capture_log(fn -> assert deliver(event(%{workflow: "ci"}), opts) == :started end)
+      assert [%{test: ^name, job: "checks", file: "apps/site/src/list.test.ts", ticket: "TP-1520"}] = FailingTests.list("symphony", opts)
+
+      put_issue("TP-1520", "Todo")
+      capture_log(fn -> assert deliver(event(%{workflow: "ci", conclusion: "success", run_attempt: 2}), opts) == :started end)
+      assert_received {:retitle, "TP-1520", "Flaky in CI: " <> ^name}
+      assert [%{test: ^name, flakes: %{count: 1}}] = FailingTests.list("symphony", opts)
     end
 
     test "a failure whose attempt GitHub's delivery does not name is placed by its run", %{opts: opts} do

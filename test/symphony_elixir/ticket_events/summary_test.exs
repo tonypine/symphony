@@ -1209,7 +1209,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       note = %{text: @old_note, signal: "qa_head_not_green", signal_details: %{"head" => @sha, "reason" => @watcher_reason}}
 
       assert render("note", note) == %{title: "QA waits on the PR watcher", detail: "the PR watcher: Checks are running on PR tonypine/symphony#894's head"}
-      assert render("note", %{text: "x", signal: "ci_flake", signal_details: "none"}) == %{title: "CI passed on Symphony's rerun, a flake", detail: nil}
+      assert render("note", %{text: "x", signal: "ci_flake", signal_details: "none"}) == %{title: "CI failed and then passed on the same commit, a flake", detail: nil}
       assert render("note", %{text: "x", signal: "dispatch_loop"}).title == "Symphony noted dispatch loop"
     end
 

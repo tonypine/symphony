@@ -81,6 +81,7 @@ defmodule SymphonyElixir.SelfHeal do
 
   @default_component "qa_environment"
   @ci_prefix "ci:"
+  @test_prefix "ci_test:"
   @grant_prefix "qa_grant:"
   @secrets_prefix "qa_secrets:"
   @dev_server "dev_server"
@@ -88,9 +89,10 @@ defmodule SymphonyElixir.SelfHeal do
   @playbook "qa_playbook"
 
   # The components whose fix belongs to the repo that hit the block, rather than to Symphony: its
-  # own build/test/run setup, and each of its CI checks (`ci:<check name>`, the red backstop of the
-  # PR and CI watcher). Everything else is structural — orchestration, agent transports, QA
-  # coverage — and lands in Symphony (see §Guards "Fix-ticket scope").
+  # own build/test/run setup, each of its CI checks (`ci:<check name>`, the red backstop of the
+  # PR and CI watcher) and each of its tests known to fail now and then (`ci_test:<test name>`, R19d).
+  # Everything else is structural (orchestration, agent transports, QA coverage) and lands in Symphony
+  # (see §Guards "Fix-ticket scope").
   @repo_components [@dev_server]
 
   @condition_prefix "self_heal:"
@@ -157,7 +159,7 @@ defmodule SymphonyElixir.SelfHeal do
     if repo_component?(component), do: repo_key, else: symphony_repo_key(opts)
   end
 
-  defp repo_component?(component), do: component in @repo_components or String.starts_with?(component, @ci_prefix)
+  defp repo_component?(component), do: component in @repo_components or String.starts_with?(component, [@ci_prefix, @test_prefix])
 
   @doc """
   The canonical failure string of an outcome, built from fields that stay put when a run rewords
@@ -268,6 +270,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp environment_text(@dev_server), do: "The QA machine cannot start the project's dev server"
   defp environment_text(@playbook), do: "The QA environment has no playbook for this change"
   defp environment_text(@ci_prefix <> check), do: "The QA environment cannot run the #{String.slice(check, 0, 120)} check"
+  defp environment_text(@test_prefix <> test), do: "The CI test #{String.slice(test, 0, 120)} fails now and then"
   defp environment_text(@grant_prefix <> grant), do: "The QA machine lacks the #{String.slice(grant, 0, 120)} grant"
   defp environment_text(@secrets_prefix <> secrets), do: "The QA run holds no value for the secrets #{secrets}"
   defp environment_text(_component), do: "The QA environment is not ready"
@@ -642,6 +645,9 @@ defmodule SymphonyElixir.SelfHeal do
   # A CI check's failure is compared only with the same check's: a backstop on another check is a
   # new break, filed on its own rather than read as progress on the first.
   defp previous_signature(%{scope: previous}, _component, scope) when is_binary(previous) and previous != scope, do: nil
+  # A test that fails now and then again after its ticket landed was seen to on other pull requests since: a new ticket.
+  defp previous_signature(_previous, @test_prefix <> _test, _scope), do: nil
+  defp previous_signature(%{component: @test_prefix <> _test}, _component, _scope), do: nil
   defp previous_signature(%{component: component, signature: signature}, component, _scope), do: signature
   defp previous_signature(%{component: @ci_prefix <> _check}, _component, _scope), do: nil
   defp previous_signature(%{signature: _signature}, @ci_prefix <> _check, _scope), do: nil
@@ -649,12 +655,20 @@ defmodule SymphonyElixir.SelfHeal do
   defp previous_signature(nil, _component, _scope), do: nil
 
   defp fix_title(@ci_prefix <> check), do: "Self-heal: CI keeps failing the #{check} check"
+  defp fix_title(@test_prefix <> test), do: String.slice("Flaky test in CI: #{test}", 0, 200)
   defp fix_title(component), do: "Self-heal: repair the #{component} block"
 
   defp fix_description(issue, @ci_prefix <> check, signature, outcome) do
     """
     #{evidence(issue, signature, outcome)}
     CI Fix runs could not make the `#{check}` check pass on #{pull_request(outcome)}. The failure may be that pull request's own rather than this repo's CI: compare it with the check on the base branch and on other pull requests before changing the workflow. Fix the check, or the code it tests, in this repo, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
+    """
+  end
+
+  defp fix_description(issue, @test_prefix <> test, signature, outcome) do
+    """
+    #{evidence(issue, signature, outcome)}
+    The test `#{test}` fails now and then in this repo's CI: it failed and passed on the same commit before, on other work than the pull request above. Find why its result changes from run to run (a wait, an order, a shared state, the clock) and fix that, in the test or in the code it tests; do not skip it or run it again until it passes. Every ticket waiting on this one takes the fix in from the base branch and resumes on its own when this ticket goes terminal — no person has to move anything.
     """
   end
 
@@ -762,6 +776,7 @@ defmodule SymphonyElixir.SelfHeal do
 
   defp component_for({:ci_check_failed, check}) when is_binary(check), do: @ci_prefix <> check
   defp component_for({:ci_check_failed, check, _error}) when is_binary(check), do: @ci_prefix <> check
+  defp component_for({:flaky_test, test}) when is_binary(test), do: @test_prefix <> test
   defp component_for({:verification_failed, cause}), do: component_for(cause)
   defp component_for({:dev_server_exit, _status}), do: @dev_server
   defp component_for({:dev_server_build_failed, _status}), do: @dev_server
@@ -805,6 +820,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp signature_for(cause) when is_binary(cause), do: normalize(cause)
   # A failed CI check is its name and the first line of its error, as the PR watcher's streak reads it.
   defp signature_for({:ci_check_failed, check, error}) when is_binary(check) and is_binary(error), do: normalize("#{check}: #{error}")
+  defp signature_for({:flaky_test, test}) when is_binary(test), do: normalize(test)
   # A host app's failure is its words up to the log they end with (`Api: build `make` exited with
   # status 2: <log>`), which changes from run to run.
   defp signature_for({:qa_host_app_failed, _product, detail}) when is_binary(detail),

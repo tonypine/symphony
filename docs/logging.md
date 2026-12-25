@@ -43,8 +43,10 @@ When logging Codex execution lifecycle events, include:
     (`unlinked=`) when a competitor that left the race loses the link Symphony added.
   - `pr_watch.ci_fix_ticket`: the red backstop handed the failing check to the self-heal lane, with
     `outcome=` (`filed`, a fix ticket filed or reused; `escalated`, the same failure came back after
-    its fix landed), `component=ci:<check>`, `fix_ticket=`, `red_attempts=`,
+    its fix landed), `component=ci:<check>` (R19d hands it the test, and logs the check too), `fix_ticket=`, `red_attempts=`,
     `same_failure_streak=`, `pr_url=` and `head_sha=`.
+  - `pr_watch.flake`: tests failed and then passed on the same commit, with `repo_key=`, `pr_url=`, `head_sha=` and
+    `tests=`; `pr_watch.test_fixed`: a commit of the pull request fixed a failing test, with `commit=` and `test=`.
 - `WorkspaceCleanup`: removes ended issues' workspaces outside the orchestrator. A removal task that crashes logs `Workspace cleanup failed:`, and one that cannot start logs `Failed to start workspace cleanup:`, both with issue context, `worker_host=` and `reason=`.
 - `PrWatch.Repo`: a ticket that turns silent logs one `pr_watch.silent_wait` line with issue context, `repo_key=`, `phase=`, `since=`, `rule=`, `bound=` and `reason=` (`docs/pr-ci-decisions.md#silent-waits`); a read that leaves under a tenth of GitHub's rate limit logs `pr_watch.rate_limit_low`.
   Each branch upkeep action the watcher applies or fails (`docs/pr-ci-decisions.md#upkeep`) logs one `pr_watch.upkeep` line with issue context, `repo_key=`, `phase=`, `rule=` (`U1` or `U2`), `action=` (`update_branch` or `rerun_failed`), `head_sha=`, `outcome=` (`applied` or `error`) and `reason=`; an upkeep already applied (on the head, or for U2 on the cancellation) logs nothing.
