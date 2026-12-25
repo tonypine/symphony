@@ -366,7 +366,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       opened = %{window: %{width: 1440, height: 900}, appearance: "light"}
 
       unnamed = [
-        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px.",
+        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `minimum` (1440x900 px), `desktop` (2460x1360 px); or give {width, height} in px.",
         "check c2 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
       ]
 
@@ -409,7 +409,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check | &1]})
 
       unnamed = [
-        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px.",
+        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `minimum` (1440x900 px), `desktop` (2460x1360 px); or give {width, height} in px.",
         "check c2 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
       ]
 

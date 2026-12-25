@@ -2780,8 +2780,10 @@ The QA agent:
   time drives the screen, in the order they asked; the host reports who has the desktop and who waits (`desktop`). Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A pass opens the app for each QA check at the window size and in the appearance the check names,
-  and anywhere no check says at its QA target: its first check's, else the app's `minimum` size when it
-  declares one. Symphony MUST NOT put in a size or an appearance neither a check nor the app names. In a
+  and anywhere no check says at its QA target: its first check's, else the size the app itself opens at,
+  its `minimum` when it declares one, else the first size its manifest lists. With no size named by a check,
+  the catalog is drawn at that `minimum`, else at every size the app declares, each picture named by its size;
+  an app that declares none has its catalog's comparison refused, saying what to declare. Symphony MUST NOT put in a size or an appearance neither a check nor the app names. In a
   pass with no check to walk, what no one names is left to the app when Symphony opens it to see that it
   starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
@@ -2831,8 +2833,8 @@ The QA agent:
   holds elsewhere fails. It names each place that failed and why.
 - A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
   appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
-  client declares. A stored check that names no size runs at the app's `minimum`, when it
-  declares one. When a pass's checks leave a size or an appearance the app has unnamed, the pass MUST end
+  client declares. A stored check that names no size runs at the size the app itself opens at,
+  when it declares any. When a pass's checks leave a size or an appearance the app has unnamed, the pass MUST end
   `blocked` before a host is taken, its reason naming each check and what the app declares, and the
   Conductor's `after_qa_blocked` turn names them in a new version of the plan, once per change; a second
   such pass asks the person.

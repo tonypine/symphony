@@ -167,8 +167,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       Map.merge(
         %{
           "base" => "base1234567890",
-          "appearance" => "dark",
-          "width" => 2560,
+          "appearances" => ["dark"],
+          "sizes" => [%{"name" => nil, "width" => 2560}],
           "changed" => ["button-1-dark.png"],
           "new" => [],
           "removed" => [],
@@ -616,7 +616,21 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       review = List.last(turns)
       assert review.prompt =~ "- `gallery` (Draw the Gallery and compare it with the base's): passed: Compared the Component Gallery of this change with its base's (commit base12345678)"
-      assert review.prompt =~ "1 changed, 1 new, 1 removed, 1 the same."
+      assert review.prompt =~ "drawn at the QA target, in dark, 2560 px wide: 1 changed, 1 new, 1 removed, 1 the same."
+    end
+
+    test "drawn at several sizes, the step and the design check name each, and the pictures say which they are of", ctx do
+      sizes = [%{"name" => "desktop", "width" => 1440}, %{"name" => "phone", "width" => 390}]
+      gallery({:ok, FakeDriver.gallery_changed(%{"sizes" => sizes, "changed" => ["button-phone-1.png"], "files" => ["gallery/button-phone-1.png"]})})
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      turns = turns()
+      drawn_at = "at each size the app declares, `desktop` (1440 px wide) and `phone` (390 px wide), named in each picture's file name, in dark"
+      assert List.last(turns).prompt =~ "drawn #{drawn_at}: 1 changed"
+      design = Enum.find(turns, &(&1.id == "design_check"))
+      assert design.prompt =~ "drawn by Symphony #{drawn_at}"
+      assert design.prompt =~ "- gallery/button-phone-1.png"
     end
 
     test "with no picture changed and no screen of the app to judge, starts no design check session and does not block", ctx do

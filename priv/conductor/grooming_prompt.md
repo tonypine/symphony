@@ -177,8 +177,9 @@ How to groom, in order:
      the app opens at, its `width` and `height` in whole px, from 320 to 8192, and `appearance` is
      `light` or `dark`. Neither has a default: name both. The client's part on the `map` lists the
      sizes its app is made for (`window_sizes`) and the `appearances` it declares: take the one the
-     check is about, and the `minimum` size when it is about none. A client whose part lists no
-     `appearances` takes none, and a phone takes no `window`.
+     check is about, and when it is about none the `minimum` size, or the first one listed when the
+     part declares no `minimum`. A client whose part lists no `appearances` takes none, and a phone
+     takes no `window`.
    - `walked_on`: one or more entries, each the repo-relative `path` of a file or directory that
      holds the state (a seed the app's server starts from, or a fixture), and `holds`:
      `present` when it holds that state already, `added` when this change must add it.

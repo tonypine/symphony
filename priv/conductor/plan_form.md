@@ -35,8 +35,8 @@ about appearance is wrong.
 you leave them out; when they show none, the plan was written before plans named them, and you name
 them. It keeps its `limits` the same way; `[]` says there are none. A `setting` is always given
 whole, on a check you keep too. A new check names its `window` and its `appearance`, for neither has a default: take the size
-from the `window_sizes` its client's part lists on the `map` (its `minimum` unless the check is
-about another), and the appearance from that part's `appearances`. A client that lists no
+from the `window_sizes` its client's part lists on the `map` (its `minimum`, or the first one listed
+when it declares no `minimum`, unless the check is about another), and the appearance from that part's `appearances`. A client that lists no
 `appearances` takes none, and a phone takes no `window`. Its `source` is `live`, what the app's own
 server holds, unless its client's part lists `fixture_folders`: then it may be `fixture`, a folder
 in one of them the app is started on. A new QA check gives its

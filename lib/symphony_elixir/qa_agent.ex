@@ -438,13 +438,13 @@ defmodule SymphonyElixir.QaAgent do
   defp appearance?(%{app: %{launch_settings: settings}}), do: is_map_key(settings, "appearance")
   defp appearance?(_job), do: true
 
-  # What no check names, for an app that has it, is the app's `minimum` size and each appearance it
+  # What no check names, for an app that has it, is the size the app itself opens at and each appearance it
   # declares (`SymphonyElixir.Runner.QaTarget`): never one picked for it.
   defp opening_text(setting, appearance?) do
     window =
       case Map.get(setting, :window) do
         %{width: width, height: height} = window -> "#{width}×#{height} px" <> if(window[:name], do: " (`#{window.name}`)", else: "")
-        _none -> "the app's `minimum` size when it declares one"
+        _none -> "the size the app itself opens at when it declares any (its `minimum`, else the first it lists)"
       end
 
     if appearance?, do: window <> ", in " <> appearance_text(Map.get(setting, :appearance)), else: window

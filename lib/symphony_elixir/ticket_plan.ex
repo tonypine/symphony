@@ -138,7 +138,7 @@ defmodule SymphonyElixir.TicketPlan do
   or a new one that names a fixture folder that is neither in the repository nor added by the change, each with the valid
   ones (`SymphonyElixir.TicketPlan.Opening.unknown_starts/4`; `folders:` lists a directory's, the base
   branch's when left out). A window of a declared size is stored with its name. A stored plan whose checks name
-  none still runs: the QA pass reads them as the app's `minimum` (`SymphonyElixir.Runner.QaTarget`).
+  none still runs: the QA pass reads them as the size the app opens at (`SymphonyElixir.Runner.QaTarget`).
 
   Outcomes bind: a version that removes an `outcome` check of the version before it, or changes
   its statement, is refused the same way, unless an `ask.recorded` was written after that version.

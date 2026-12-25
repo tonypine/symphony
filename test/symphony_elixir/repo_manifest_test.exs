@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RepoManifestTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.{RepoManifest, StepList}
-  alias SymphonyElixir.RepoManifest.{Product, Scenario, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Product, Scenario, Toolchain, WindowSizes}
 
   @fixtures Path.expand("../fixtures/manifests", __DIR__)
 
@@ -407,6 +407,40 @@ defmodule SymphonyElixir.RepoManifestTest do
 
       for invalid <- ["{}", "{minimum: {width: 1440}}", "{minimum: {width: 10, height: 900}}", "{Big: {width: 1440, height: 900}}"],
           do: assert({:error, {:invalid, _problems}} = client.("web", invalid))
+    end
+
+    test "an app's window sizes keep the order the file lists them in, through the document a run's host gets as JSON" do
+      yaml = """
+      version: 7
+      status: empty
+      parts:
+        - {id: server, kind: service, paths: [server], delivery: none, source: Makefile}
+        - id: site
+          kind: client
+          platforms: [web, android]
+          paths: [site]
+          delivery: none
+          source: Makefile
+          ui:
+            android: {app_id: com.example.site}
+            web:
+              window_sizes:
+                tablet: {width: 820, height: 1180}
+                desktop: {width: 1440, height: 900}
+                phone: {width: 390, height: 844}
+      """
+
+      listed = [{"tablet", {820, 1180}}, {"desktop", {1440, 900}}, {"phone", {390, 844}}]
+      site = fn {:ok, manifest} -> manifest.products |> Enum.find(&(&1.name == "site")) |> Product.get_on_platform(:web) end
+      assert {:ok, manifest} = parsed = RepoManifest.parse(yaml)
+      assert WindowSizes.list_declared(site.(parsed)) == listed
+
+      sent = manifest.raw |> Jason.encode!() |> Jason.decode!()
+      assert WindowSizes.list_declared(site.(RepoManifest.from_document(sent))) == listed
+
+      # A document stored before the order was kept gives them by name.
+      unordered = update_in(sent, ["parts", Access.at(1), "ui", "web"], &Map.delete(&1, "window_sizes_order"))
+      assert WindowSizes.list_declared(site.(RepoManifest.from_document(unordered))) == Enum.sort(listed)
     end
 
     test "a test id attribute on a macOS or Android product is invalid, naming the key" do

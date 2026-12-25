@@ -1,10 +1,14 @@
 defmodule SymphonyElixir.Runner.QaStepsTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.QaAgent.PlanFacts
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
   alias SymphonyElixir.Runner.{QaSteps, ReportBuffer, UiSessions, Walk}
+
+  # A pass's job whose app declares no window size, and no check names one.
+  defp unsized_job(appearance \\ nil), do: %{qa_target: %{window: nil, appearance: appearance}, gallery_windows: []}
 
   test "the driver takes the pass's target, and the base's catalog is drawn by a pass of sessions of its own" do
     checkout = Path.join(System.tmp_dir!(), "qa-steps-base-#{System.unique_integer([:positive])}")
@@ -20,9 +24,12 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     context = Map.merge(context, %{run_id: "run-base", evidence_folder: checkout <> "-evidence", agent_socket: nil, report_buffer: buffer, walker: self()})
 
     assert {:ok, "web"} = QaSteps.pass_product(manifest, [])
-    options = QaSteps.driver_options(context, %{qa_target: %{window: %{width: 1440, height: 900}, appearance: "light"}}, "web")
+    target = %{window: %{width: 1440, height: 900}, appearance: "light"}
+    phone = %{name: "phone", width: 390, height: 844}
+    options = QaSteps.driver_options(context, %{qa_target: target, gallery_windows: [phone]}, "web")
     assert options[:appearance] == "light"
     assert options[:target] == {1440, 900}
+    assert options[:gallery_windows] == [phone]
     assert options[:base_branch] == "dev"
 
     assert {:ok, sessions} = options[:open_base].(checkout, manifest)
@@ -36,7 +43,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     # What it could not close, or check, is the ticket's: the base's app would hold the desktop the change's needs.
     assert options[:close_base].(sessions).faults == []
     context = Map.put(context, :ui_sessions_options, end_pass: fn -> {:not_closed, "App (pid 7)"} end)
-    close_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: "light"}}, "web")[:close_base]
+    close_base = QaSteps.driver_options(context, unsized_job("light"), "web")[:close_base]
     assert [%{kind: "not_closed"}] = close_base.(sessions).faults
 
     assert ["QA pass: whether the app is closed was not checked: " <> _why, "QA environment fault: the pass: " <> _fault] =
@@ -60,7 +67,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "main", manifest: base, spec: spec}
     context = Map.merge(context, %{run_id: "run", agent_socket: nil})
     context = Map.merge(context, %{walker: self(), evidence_folder: Path.join(root, "evidence"), report_buffer: buffer, prepare_options: [report_buffer: buffer]})
-    options = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)
+    options = QaSteps.driver_options(context, unsized_job(), nil)
 
     # By the base's own toolchain on the pass's platform; by the run's when the base has no manifest.
     for {manifest, installed} <- [{base, "base\n"}, {nil, "change\n"}] do
@@ -148,7 +155,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
 
       context = %{ui_sessions: self(), workspace: "/w", host: :macos, base_branch: "main", manifest: both, spec: %{}}
       context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self(), evidence_folder: "/w-evidence"})
-      options = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "site")
+      options = QaSteps.driver_options(context, unsized_job(), "site")
       assert options[:launch_settings] == ["appearance"]
       assert %{"stories" => %{launch_settings: [], left_to_app: left}} = options[:catalog_apps]
       refute :appearance in left
@@ -163,16 +170,15 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "main", manifest: two, spec: %{}}
       context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self()})
       context = Map.put(context, :evidence_folder, Path.join(System.tmp_dir!(), "qa-steps-evidence-#{System.unique_integer([:positive])}"))
-      assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
+      assert QaSteps.driver_options(context, unsized_job(), "mac-app")[:product] == "mac-app"
 
       # The catalog is drawn in the appearances the design is judged in: the target's, or those the playbook asks for.
-      target = %{window: nil, appearance: "dark"}
-      drawn = &QaSteps.driver_options(context, %{qa_target: target, playbooks: [%{kind: &1}]}, "mac-app")[:catalog_appearances]
+      drawn = &QaSteps.driver_options(context, Map.put(unsized_job("dark"), :playbooks, [%{kind: &1}]), "mac-app")[:catalog_appearances]
       assert Enum.map(["macos_app", "web", "android_app"], drawn) == [["dark"], ["light", "dark"], ["light", "dark"]]
       assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
 
       assert {:ok, own} = RepoManifest.parse(File.read!(Path.expand("../../../.symphony/manifest.yml", __DIR__)))
-      options = QaSteps.driver_options(%{context | manifest: own}, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")
+      options = QaSteps.driver_options(%{context | manifest: own}, unsized_job(), "mac-app")
       assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
 
       assert options[:catalog_needs_no_app?]
@@ -181,7 +187,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       assert options[:places_reached].(["macos/Sources/SymphonyBar/AuditView.swift"], own) == ["audit"]
       assert "home" in options[:places_reached].([], %{own | products: []})
       assert "home" in options[:places_reached].([], nil)
-      of_no_app = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)
+      of_no_app = QaSteps.driver_options(context, unsized_job(), nil)
       assert of_no_app[:places_reached].([], nil) == []
 
       mac = Enum.find(own.products, &(&1.name == "mac-app"))
@@ -189,17 +195,31 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       driven = QaSteps.driven_app(mac)
       assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = driven
       assert %{catalog?: true, launch_settings: %{"api_fixtures" => %{directory: "macos/Tests/Fixtures/director-app"}}} = driven
-      assert driven.window_sizes =~ "`minimum` (1440x900 px)"
+
+      assert driven.window_sizes ==
+               "mac-app declares `minimum` (1440x900 px), `desktop` (2460x1360 px); or give {width, height} in px. " <>
+                 "With no size named by a check, it opens at `minimum`."
+
+      sizes = %{"phone" => {390, 844}, "desktop" => {1440, 900}}
+      ui = %Ui{window_sizes: sizes, window_sizes_order: ["phone", "desktop"]}
+      site = %Product{name: "site", kind: :frontend, platform: :web, ui: ui}
+
+      assert PlanFacts.opening(QaSteps.driven_app(site)) =~
+               "- Its window: site declares `phone` (390x844 px), `desktop` (1440x900 px); or give {width, height} in px. " <>
+                 "With no size named by a check, it opens at `phone`."
+
+      unsized = QaSteps.driven_app(%{site | ui: %Ui{}})
+      assert unsized.window_sizes == "site declares no sizes (ui.window_sizes in .symphony/manifest.yml): give {width, height} in px."
 
       assert QaSteps.driven_app(nil) == nil
 
       # The base's sessions are its own manifest's; a catalog no program draws is asked on the change's.
       context = %{context | manifest: own, spec: %{"manifest" => %{}}}
-      open_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:open_base]
+      open_base = QaSteps.driver_options(context, unsized_job(), "mac-app")[:open_base]
       assert {:ok, sessions} = open_base.(System.tmp_dir!(), two)
       assert_received {Walk, :base_sessions, ^sessions}, "the walker knows them, to close them if the pass ends first"
       of_base = :sys.get_state(sessions).tools.manifest
-      close_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:close_base]
+      close_base = QaSteps.driver_options(context, unsized_job(), "mac-app")[:close_base]
       assert %{faults: []} = close_base.(sessions)
       refute Process.alive?(sessions)
       assert_received {Walk, :base_sessions, nil}, "and that they are closed"

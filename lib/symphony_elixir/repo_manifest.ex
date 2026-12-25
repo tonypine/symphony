@@ -785,7 +785,7 @@ defmodule SymphonyElixir.RepoManifest do
 
   defp decode(yaml) do
     case YamlElixir.read_from_string(yaml) do
-      {:ok, document} -> {:ok, document}
+      {:ok, document} -> {:ok, WindowSizes.put_declared_order(document, yaml)}
       {:error, error} -> {:error, {:invalid, ["yaml: " <> Exception.message(error)]}}
     end
   end

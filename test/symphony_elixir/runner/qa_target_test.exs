@@ -29,13 +29,34 @@ defmodule SymphonyElixir.Runner.QaTargetTest do
 
     assert read.qa_target == %{window: minimum, appearance: nil}
     assert settings(read) == [%{source: "live", window: minimum}]
-    assert QaTarget.read(%{}, mac()) == %{qa_target: %{window: minimum, appearance: nil}}
+    # Its Gallery is drawn at the minimum alone.
+    assert read.gallery_windows == [minimum]
+    assert QaTarget.read(%{}, mac()) == %{qa_target: %{window: minimum, appearance: nil}, gallery_windows: [minimum]}
+
+    # Wherever the manifest lists it.
+    last = product(:macos, window_sizes: @sizes, window_sizes_order: ["wide", "minimum"])
+    assert %{qa_target: %{window: ^minimum}, gallery_windows: [^minimum]} = QaTarget.read(%{}, last)
   end
 
-  test "with no minimum declared, nothing stands in for a size no check names" do
-    none = %{window: nil, appearance: nil}
-    assert QaTarget.read(%{}, product(:web, window_sizes: Map.delete(@sizes, "minimum"))).qa_target == none
-    assert QaTarget.read(%{}, product(:web, [])).qa_target == none
+  test "with no minimum declared, the app opens at the first size it lists, and its Gallery is drawn at every one" do
+    phone = %{name: "phone", width: 390, height: 844}
+    desktop = %{name: "desktop", width: 1440, height: 900}
+    sizes = %{"desktop" => {1440, 900}, "phone" => {390, 844}}
+    site = &product(:web, window_sizes: sizes, window_sizes_order: &1)
+
+    read = QaTarget.read(job([%{source: "live"}]), site.(["phone", "desktop"]))
+    assert read.qa_target.window == phone
+    assert settings(read) == [%{source: "live", window: phone}]
+    assert read.gallery_windows == [phone, desktop]
+    assert %{qa_target: %{window: ^desktop}, gallery_windows: [^desktop, ^phone]} = QaTarget.read(%{}, site.(["desktop", "phone"]))
+
+    # A size a check names is the only one.
+    named = QaTarget.read(job([nil, %{source: "live", window: %{width: 390, height: 844}}]), site.(["desktop", "phone"]))
+    assert {named.qa_target.window, named.gallery_windows} == {phone, [phone]}
+  end
+
+  test "with no size declared, nothing stands in for one no check names" do
+    assert QaTarget.read(%{}, product(:web, [])) == %{qa_target: %{window: nil, appearance: nil}, gallery_windows: []}
   end
 
   test "each check of the plan left without a value the app has is said, with what the app declares" do
@@ -77,6 +98,7 @@ defmodule SymphonyElixir.Runner.QaTargetTest do
     for product <- [product(:android, []), nil] do
       read = QaTarget.read(job([setting]), product)
       assert read.qa_target == none
+      assert read.gallery_windows == []
       assert settings(read) == [%{source: "live"}]
     end
   end
