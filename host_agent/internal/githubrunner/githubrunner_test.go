@@ -181,6 +181,42 @@ func TestTheRunnersAtWorkAreAnsweredWhileAReadinessCheckGoesOn(t *testing.T) {
 	}
 }
 
+// A reading of a VM's use asks who is at work at any time: a runner is, from its start to its end, though no report was made
+// in between, and though its end cannot be waited for. That one ended is then known from the next report.
+func TestARunnerIsAtWorkFromItsStartToItsEndWithNoReportInBetween(t *testing.T) {
+	for _, awaitable := range []bool{true, false} {
+		runners, machine := newRunners()
+		changed, unawaited := make(chan struct{}, 10), make(chan struct{}, 10)
+		runners.Changed = func() { changed <- struct{}{} }
+		if !awaitable {
+			runners.Machine = unawaitedMachine{machine}
+			runners.Log = log.New(writerFunc(func(text []byte) (int, error) { unawaited <- struct{}{}; return len(text), nil }), "", 0)
+		}
+		ctx := context.Background()
+		if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+			t.Fatal(err)
+		}
+		// A start asks for a report as it begins and once it ended.
+		<-changed
+		<-changed
+		if !awaitable {
+			<-unawaited
+		}
+		if atWork := runners.AtWork(); !slices.Equal(atWork, []string{"rnr_1"}) {
+			t.Fatalf("awaitable %t: at work once started %v", awaitable, atWork)
+		}
+		machine.put(Found{ID: "rnr_1"})
+		if awaitable {
+			<-changed
+		} else {
+			runners.Reported(ctx)
+		}
+		if atWork := runners.AtWork(); len(atWork) != 0 {
+			t.Fatalf("awaitable %t: at work once ended %v", awaitable, atWork)
+		}
+	}
+}
+
 func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 	runners, machine := newRunners()
 	machine.wait = make(chan struct{})

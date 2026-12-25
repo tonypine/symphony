@@ -39,8 +39,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   require Logger
 
   alias SymphonyElixir.Config.Schema.Phases
-  alias SymphonyElixir.ErrorSentence
-  alias SymphonyElixir.GitHub.CiLog
+  alias SymphonyElixir.GitHub.{CiLog, CiRefusal}
 
   # The checks renamed on `main`, by their old names (as `normalize/1` reads them): a run from before
   # the rename, on a pull request still open, reports a check under its old name, which is read as
@@ -276,7 +275,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   defp job_read({:error, reason}) do
     Logger.warning("Failed check job read failed reason=#{inspect(reason)}")
-    %{error: ErrorSentence.describe_failure("Symphony could not read the failed job from GitHub.", reason)}
+    %{error: CiRefusal.describe_failure("Symphony could not read the failed job from GitHub.", reason)}
   end
 
   @doc """

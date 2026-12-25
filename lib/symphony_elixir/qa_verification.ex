@@ -116,7 +116,7 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.{EarlierPasses, Report, Selection, Steps, Verdict}
+  alias SymphonyElixir.QaAgent.{DesignReferences, EarlierPasses, Report, Selection, Steps, Verdict}
   alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass, SteppedQa}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest
@@ -1312,6 +1312,8 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   defp agent_job(issue, workspace, opts, settings, head, playbooks, proofs) do
+    manifest = manifest_at(workspace, head, opts)
+
     %{
       issue: issue,
       sha: head,
@@ -1326,8 +1328,9 @@ defmodule SymphonyElixir.QaVerification do
       run_profile: Keyword.get(opts, :run_profile),
       journey: journey(issue),
       proofs: proofs,
+      design_references: DesignReferences.read(manifest, workspace, head),
       unprovable: %{
-        unselected: QaPolicy.unselected_playbooks(settings, playbooks, manifest: manifest_at(workspace, head, opts)),
+        unselected: QaPolicy.unselected_playbooks(settings, playbooks, manifest: manifest),
         dev_server_ruled_out: SelfHeal.dev_server_ruled_out(settings, playbooks)
       }
     }

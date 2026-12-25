@@ -10,7 +10,7 @@ defmodule SymphonyElixir.RepoManifest.ScanPromptTest do
     version = @schema["properties"]["version"]["const"]
     assert @prompt =~ "is version #{version} and must validate"
 
-    for key <- ~w(parts connections scenarios shared ci unmapped), do: assert(@prompt =~ "`#{key}`", key)
+    for key <- ~w(parts connections scenarios shared ci unmapped design_documents), do: assert(@prompt =~ "`#{key}`", key)
 
     for kind <- @schema["$defs"]["part"]["properties"]["kind"]["enum"], do: assert(@prompt =~ "`#{kind}`", kind)
 

@@ -1,0 +1,239 @@
+{
+ "total_count": 2,
+ "jobs": [
+  {
+   "id": 157161110437,
+   "run_id": 50888396461,
+   "run_attempt": 2,
+   "name": "publish-images",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/acme/app/actions/runs/50888396461/job/157161110437",
+   "started_at": "2026-12-21T22:18:11Z",
+   "completed_at": "2026-12-21T22:21:58Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-21T22:18:12Z",
+     "completed_at": "2026-12-21T22:18:15Z"
+    },
+    {
+     "name": "Check out",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-21T22:18:15Z",
+     "completed_at": "2026-12-21T22:18:16Z"
+    },
+    {
+     "name": "Set up pnpm",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-21T22:18:16Z",
+     "completed_at": "2026-12-21T22:18:17Z"
+    },
+    {
+     "name": "Set up Node",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-21T22:18:17Z",
+     "completed_at": "2026-12-21T22:18:33Z"
+    },
+    {
+     "name": "Install",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-21T22:18:33Z",
+     "completed_at": "2026-12-21T22:18:35Z"
+    },
+    {
+     "name": "Log in to the registry",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-21T22:18:35Z",
+     "completed_at": "2026-12-21T22:18:36Z"
+    },
+    {
+     "name": "Publish the app images",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-21T22:18:36Z",
+     "completed_at": "2026-12-21T22:21:53Z"
+    },
+    {
+     "name": "Post Set up Node",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 12,
+     "started_at": "2026-12-21T22:21:53Z",
+     "completed_at": "2026-12-21T22:21:53Z"
+    },
+    {
+     "name": "Post Set up pnpm",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 13,
+     "started_at": "2026-12-21T22:21:53Z",
+     "completed_at": "2026-12-21T22:21:53Z"
+    },
+    {
+     "name": "Post Check out",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 14,
+     "started_at": "2026-12-21T22:21:53Z",
+     "completed_at": "2026-12-21T22:21:53Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 15,
+     "started_at": "2026-12-21T22:21:53Z",
+     "completed_at": "2026-12-21T22:21:53Z"
+    }
+   ]
+  },
+  {
+   "id": 157161113423,
+   "run_id": 50888396461,
+   "run_attempt": 2,
+   "name": "ci-gate",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/acme/app/actions/runs/50888396461/job/157161113423",
+   "started_at": "2026-12-21T20:10:00Z",
+   "completed_at": "2026-12-21T20:11:52Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 1,
+     "started_at": "2026-12-21T20:10:02Z",
+     "completed_at": "2026-12-21T20:10:04Z"
+    },
+    {
+     "name": "Initialize containers",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 2,
+     "started_at": "2026-12-21T20:10:04Z",
+     "completed_at": "2026-12-21T20:10:14Z"
+    },
+    {
+     "name": "Check out",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 3,
+     "started_at": "2026-12-21T20:10:14Z",
+     "completed_at": "2026-12-21T20:10:15Z"
+    },
+    {
+     "name": "Set up pnpm",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 4,
+     "started_at": "2026-12-21T20:10:15Z",
+     "completed_at": "2026-12-21T20:10:17Z"
+    },
+    {
+     "name": "Set up Node",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 5,
+     "started_at": "2026-12-21T20:10:17Z",
+     "completed_at": "2026-12-21T20:10:18Z"
+    },
+    {
+     "name": "Install",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 6,
+     "started_at": "2026-12-21T20:10:18Z",
+     "completed_at": "2026-12-21T20:10:28Z"
+    },
+    {
+     "name": "Format and lint (Biome)",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 7,
+     "started_at": "2026-12-21T20:10:28Z",
+     "completed_at": "2026-12-21T20:10:28Z"
+    },
+    {
+     "name": "Migrate the service database",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 8,
+     "started_at": "2026-12-21T20:10:28Z",
+     "completed_at": "2026-12-21T20:10:30Z"
+    },
+    {
+     "name": "Typecheck, test and build",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 9,
+     "started_at": "2026-12-21T20:10:30Z",
+     "completed_at": "2026-12-21T20:11:17Z"
+    },
+    {
+     "name": "Build and smoke-test the app images",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 10,
+     "started_at": "2026-12-21T20:11:17Z",
+     "completed_at": "2026-12-21T20:11:23Z"
+    },
+    {
+     "name": "Post Set up Node",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 17,
+     "started_at": "2026-12-21T20:11:23Z",
+     "completed_at": "2026-12-21T20:11:46Z"
+    },
+    {
+     "name": "Post Set up pnpm",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 18,
+     "started_at": "2026-12-21T20:11:46Z",
+     "completed_at": "2026-12-21T20:11:46Z"
+    },
+    {
+     "name": "Post Check out",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 19,
+     "started_at": "2026-12-21T20:11:46Z",
+     "completed_at": "2026-12-21T20:11:46Z"
+    },
+    {
+     "name": "Stop containers",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 20,
+     "started_at": "2026-12-21T20:11:46Z",
+     "completed_at": "2026-12-21T20:11:47Z"
+    },
+    {
+     "name": "Complete job",
+     "status": "completed",
+     "conclusion": "success",
+     "number": 21,
+     "started_at": "2026-12-21T20:11:47Z",
+     "completed_at": "2026-12-21T20:11:47Z"
+    }
+   ]
+  }
+ ]
+}

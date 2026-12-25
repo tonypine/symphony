@@ -10,7 +10,7 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
   alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, StepLog}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Scenario
-  alias SymphonyElixir.TestSupport.JobLogs
+  alias SymphonyElixir.TestSupport.{JobLogs, RerunRun}
 
   @fixtures "test/fixtures/github_actions"
   @repo "tonypine/symphony"
@@ -67,16 +67,22 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert FailedJobs.test_name("pkg.TestDial") == "pkg.TestDial"
   end
 
-  test "read/3 reads each cause job's log once; a log GitHub refuses, or a job with no id, is left out" do
+  test "read/3 reads each failed job's log once, and keeps a job whose log GitHub does not give with its step and why" do
     runner = fn
       ["api", "repos/tonypine/symphony/actions/jobs/149720024670/logs"], _opts -> {coverage_log(), 0}
       ["api", "repos/tonypine/symphony/actions/jobs/" <> _other], _opts -> {"HTTP 410", 1}
     end
 
-    assert [%{job: "coverage (2/4)", tests: [%{test: @test}]}] = FailedJobs.read(@repo, jobs(), gh_runner: runner)
+    # Whether the gate that ran after it adds anything is not known without its log, so it is kept too.
+    assert [%{job: "coverage (2/4)", tests: [%{test: @test}], unread: nil}, gate] = FailedJobs.read(@repo, jobs(), gh_runner: runner)
+    assert %{job: "backend-ci", job_id: "149721859241", step: %{name: _name}, tests: [], excerpt: nil, own_evidence: false} = gate
+    assert gate.unread == "gh ended with status 1. GitHub answered: HTTP 410"
 
     other = %{job("coverage (2/4)") | id: "1", name: "other"}
-    assert FailedJobs.read(@repo, [other, %{other | id: nil}], gh_runner: runner) == []
+    assert [%{job: "other", job_id: "1"}] = FailedJobs.read(@repo, [other, %{other | id: nil}], gh_runner: runner)
+
+    empty = fn _args, _opts -> {"", 0} end
+    assert [%{job: "other", unread: "GitHub gave an empty log."}] = FailedJobs.read(@repo, [other], gh_runner: empty)
   end
 
   # The `backend-ci` gate job's step: the runner's echo of its script (which reads `failed=0`), the
@@ -107,7 +113,7 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert ["coverage (2/4)"] = @repo |> FailedJobs.read(jobs(), gh_runner: runner.(real_gate)) |> Enum.map(& &1.job)
     assert %{own_evidence: false} = FailedJobs.evidence(job("backend-ci"), real_gate)
     assert ["coverage (2/4)"] = @repo |> FailedJobs.read(jobs(), gh_runner: runner.(gate_log([]))) |> Enum.map(& &1.job)
-    assert %{own_evidence: false, error: "failed=0"} = FailedJobs.evidence(job("backend-ci"), gate_log([]))
+    assert %{own_evidence: false, error: nil} = FailedJobs.evidence(job("backend-ci"), gate_log([]))
 
     # A later job whose step prints an error of its own is kept, with that error.
     own = gate_log(["error: the coverage report is missing"])
@@ -126,7 +132,12 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
 
     gate = job("backend-ci")
     later = for n <- 1..4, do: %{gate | id: "gate-#{n}", name: "gate #{n}"}
-    assert ["coverage (2/4)"] = @repo |> FailedJobs.read(later ++ [job("coverage (2/4)")], gh_runner: runner) |> Enum.map(& &1.job)
+    failed = later ++ [job("coverage (2/4)")]
+    assert [%{job: "coverage (2/4)"}] = evidence = FailedJobs.read(@repo, failed, gh_runner: runner)
+
+    # More failed than are read: the others are the ones left out. A read of them all leaves none out.
+    assert FailedJobs.left_out(failed, evidence) == later
+    assert FailedJobs.left_out(tl(failed), evidence) == []
   end
 
   test "lines GitHub's log does not place are read up to the job's first error, and the evidence says so" do
@@ -134,20 +145,36 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert %{isolated: false, tests: [%{test: @test}]} = FailedJobs.evidence(untimed, coverage_log())
 
     # No failed step and no error line: the whole log, its end quoted.
-    assert %{isolated: false, step: nil, step_url: nil, tests: [], excerpt: "2026-12-11 done", error: "2026-12-11 done"} =
+    assert %{isolated: false, step: nil, step_url: nil, tests: [], excerpt: "2026-12-11 done", total_lines: nil, error: nil} =
              FailedJobs.evidence(%{name: "lint", url: nil, steps: []}, "2026-12-11T03:35:02.1Z 2026-12-11 done\n")
   end
 
-  test "a failed step that names no test gives the end of its own lines and its first error, colours removed" do
+  test "a failed step that names no test gives its own lines and its first error, colours removed" do
     gate = %{name: "release gate", url: "https://github.com/acme/x/actions/runs/1/job/2", steps: StepLog.steps(JobLogs.steps(:snake))}
-    log = JobLogs.log(job: "release gate") |> String.replace("Testing the desktop lock", "\e[36;1mTesting the desktop lock\e[0m")
+    log = JobLogs.log() |> String.replace("Testing the desktop lock", "\e[36;1mTesting the desktop lock\e[0m")
 
     assert %{isolated: true, tests: [], tool: nil, reproduce: [], excerpt: excerpt, error: error, step_url: "https://github.com/acme/x/actions/runs/1/job/2#step:7:1"} =
              FailedJobs.evidence(gate, log)
 
     assert error == JobLogs.failure()
-    assert excerpt == "#{JobLogs.failure()}\n##[error]Process completed with exit code 1."
-    refute excerpt =~ "Downloading"
+    assert excerpt == "##[group]Run scripts/test-desktop-lock.sh\n##[endgroup]\nTesting the desktop lock\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1."
+  end
+
+  test "the excerpt of a failed attempt holds the line that names the cause, which reads like no error, and the job's id" do
+    {:ok, jobs} = PullRequest.attempt_jobs("acme/app", RerunRun.run_id(), 1, gh_runner: RerunRun.gh())
+
+    assert [%{job: "publish-images", isolated: true, excerpt: excerpt, total_lines: nil, error: nil, own_evidence: true} = evidence] =
+             FailedJobs.read("acme/app", jobs, gh_runner: RerunRun.gh())
+
+    assert evidence.job_id == RerunRun.failed_job_id()
+    assert ["##[group]Run pnpm images:publish" | _lines] = lines = String.split(excerpt, "\n")
+    assert length(lines) == 13
+    assert Enum.at(lines, 10) == RerunRun.cause()
+  end
+
+  test "a long failed step is quoted by its last sixty lines, and the evidence says of how many" do
+    log = Enum.map_join(1..100, "\n", &"2026-12-11T03:35:02.1Z line #{&1}")
+    assert %{excerpt: "line 41\n" <> _rest, total_lines: 100} = FailedJobs.evidence(%{name: "lint", steps: []}, log)
   end
 
   test "go test's and xcodebuild's failed tests are read by their own readers" do

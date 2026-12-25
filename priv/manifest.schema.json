@@ -115,6 +115,15 @@
       },
       "description": "Paths no part owns (docs, CI config, root lockfiles) and the parts a change to them reaches; reaches: [] means machine checks only."
     },
+    "design_documents": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/design_document"
+      },
+      "description": "The documents that say how the repository's interface must look, in the order QA judges by them, after the designs attached to a ticket. Left out: it has none, and QA judges by the app's existing screens."
+    },
     "deploy": {
       "$ref": "#/$defs/deploy"
     }
@@ -138,6 +147,27 @@
     }
   ],
   "$defs": {
+    "design_document": {
+      "type": "object",
+      "required": [
+        "path",
+        "covers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The file, relative to the repository root. It must exist."
+        },
+        "covers": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]+$",
+          "description": "What it says, in one line, as the QA agent reads it."
+        }
+      }
+    },
     "source": {
       "type": "string",
       "description": "Where this was found: a file path relative to the root, then the key, job or line in it, as \"frontend/package.json scripts.lint\". The file must exist, and for a command it must contain the command's program and main arguments.",

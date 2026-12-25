@@ -48,8 +48,8 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
    included; `crop` is not offered. Every size and frame is in px, the unit the app is laid out in.
    Take coordinates from frames, never by measuring the picture file.
 6. **Design check.** For every screen, dialog or sheet the change adds or changes, judge it by
-   sight in light and in dark against its design: the ticket's or the parent's Screens (named
-   under "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.
+   sight in light and in dark against its design, in the order "Design" above gives: the ticket's
+   or the parent's Screens, then, when no Screens cover it, what that list names next.
    - Light: with the screen settled, take a `{{tool:ui_look}}` (`target: "window"`).
    - Dark: switch dark mode on with `{{tool:ui_appearance}}`, settle (step 3), take a `{{tool:ui_look}}`, then switch it
      off.
@@ -59,7 +59,8 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
      finished: text stays readable and nothing disappears in dark.
    Report one step per deliverable named `Design check: <deliverable>`, with both pictures in
    `evidence` and, in `details`, the design it compared with (the Screens document or HTML screen
-   and the screen in it, or "the design system alone: no Screens cover it").
+   and the screen in it, or, when no Screens cover it, the design document or the existing screens
+   that list names).
 7. Where the walkthrough or the change touches them, also check:
    - back: `{{tool:ui_key}}` `back` leaves the screen or closes the dialog as the ticket says, and does not
      exit the app early;

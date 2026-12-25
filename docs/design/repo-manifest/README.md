@@ -59,6 +59,22 @@ name, or `0002_x.down.sql` or `0002_x.undo.sql`, is there. The images are tagged
 with the full commit they were built for and carry their own `HEALTHCHECK`. Symphony refuses a
 service named and not declared, needs that loop, and an `env` that sets a variable it gives itself.
 
+**Design documents.** An optional top-level `design_documents` list names the documents that say how the
+repository's interface must look, in the order QA judges by them: each a `path` (a file, from the root)
+and what it `covers`, in one line. QA's prompt lists them after the designs attached to the ticket or its
+parent. Left out, the repository has none: QA is told so and judges by the app's existing screens and the
+changed stories of its catalog, when the map has one.
+
+```yaml
+design_documents:
+  - path: docs/design/design-system.md
+    covers: "The tokens, patterns and components every screen is built of."
+```
+
+A branch's own list is the one its runs go by, as the rest of what the software is. A path the repository
+does not have is refused as the map's paths are, at a push and in `manifest_check`. Added to v7 with no new
+version: a manifest without it reads as before.
+
 **Ownership.** Every file the repository tracks has one owner: the longest matching path among the
 parts' `paths`, the scenarios' `test_files`, the `shared` entries and the `unmapped` entries'
 `paths`. A glob is as long as its characters before the first wildcard; a plain path beats a glob
@@ -102,7 +118,7 @@ adds, and for a file no entry owns that it changes): a file no entry owns, a fil
 claims as long hold, a `.github/workflows/*` file no `ci` entry, scenario or `unmapped` path names,
 a job of a workflow pull requests run that no `ci` entry names when that workflow's entries name
 jobs (a job calling a workflow a `ci` entry or scenario names is covered by it), and a path, test
-glob or workflow that matches nothing. A manifest upgraded from an older version
+glob, workflow or design document that matches nothing. A manifest upgraded from an older version
 is spared both sets: it never said what they read.
 
 **Upgrade from v6.** Symphony upgrades a v6 manifest in memory (`upgraded_from: 6`): each product

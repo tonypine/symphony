@@ -107,6 +107,7 @@ defmodule SymphonyElixir.PrWatchParity do
   defmodule GitHub do
     @moduledoc false
     alias SymphonyElixir.PrWatchParity.World
+    alias SymphonyElixir.TestSupport.CiLogAnswer
 
     # The open PRs among the world's, with the files each one changes.
     def list_open_pull_requests(_pr_url, _opts) do
@@ -121,7 +122,7 @@ defmodule SymphonyElixir.PrWatchParity do
     end
 
     def rerun_failed(run_id, _opts), do: World.call(:rerun, run_id)
-    def fetch_failed_log(_run_id, _opts), do: {:ok, "ERROR: specs failed"}
+    def read_ci_log(_repo, target, _opts), do: CiLogAnswer.of(target, "ERROR: specs failed")
     def enable_auto_merge(pr_url, request, _opts), do: World.call(:arm, {pr_url, request.head_sha}) && set_pr(pr_url, auto_merge: :armed)
     def disable_auto_merge(pr_url, _node_id, _opts), do: World.call(:disarm, pr_url) && set_pr(pr_url, auto_merge: :off)
     def squash_merge(pr_url, request, _opts), do: World.call(:merge, {pr_url, request.head_sha})

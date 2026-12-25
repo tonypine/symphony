@@ -13,7 +13,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
   alias SymphonyElixir.Conductor.{Facts, PlanTrace}
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.MainWorkflows.RunNote
-  alias SymphonyElixir.TestSupport.JobLogs
+  alias SymphonyElixir.TestSupport.{JobLogs, RerunRun}
 
   @repo "acme/symphony"
   @sha "9f54098b96666e6e233247d53fc995c3b293c4f2"
@@ -183,7 +183,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
           "* Commit: `9f54098b` TP-1507 Shared Row (#914) ([commit](https://github.com/acme/symphony/commit/9f54098))\n",
           "* Job “release gate”, step “Test the update” ([log](#{@url}/job/7001#step:3:1))",
           "* First error: `1 failed: rollback '''`",
-          "```text\n1 failed: rollback '''\n##[error]Process completed with exit code 1.\n```",
+          "* Read the whole log with Symphony's `github_ci_log` tool: `job_id` 7001 (job “release gate”, step “Test the update”). The failure is attempt 1 of run #{@run_id}.\n",
+          "## The failed step's log\n\n```text\nok [build]\n1 failed: rollback '''\n##[error]Process completed with exit code 1.\n```",
           "## What the commit changed\n\n* `macos/Sources/A.swift`",
           "* What made the step “Test the update” fail is fixed at its cause.",
           "never skipped, loosened or removed"
@@ -196,6 +197,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
                identifier: "TP-1520",
                sha: @sha,
                job: "release gate",
+               job_id: "7001",
                step: "Test the update",
                run_id: @run_id,
                number: 950,
@@ -305,35 +307,45 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert log =~ "Could not move the fix ticket TP-1520 in the queue (:end)"
   end
 
-  test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do
+  test "what GitHub does not give is named with why, and the ticket is filed all the same", %{opts: opts} do
     opts = Keyword.put(opts, :gh_runner, gh(%{log: {"HTTP 502", 1}, commit: {"not json", 0}}))
     unknown = build(%{url: nil, number: nil, attempt: nil, failure: %{job: "release gate", step: nil}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(unknown, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.title == "Release gate failed on main: the job “release gate” (release build not published)"
-    assert attrs.description =~ "* Run: not known\n* Commit: `9f54098b`\n* Job “release gate”, GitHub does not say which step\n\n## Goal"
+
+    assert attrs.description =~
+             "* Run: not known\n* Commit: `9f54098b`\n* Job “release gate”, GitHub does not say which step ([log](#{@url}/job/7001#step:3:1))\n" <>
+               "* The log of job “release gate”, step “Test the update” could not be read, so what it says is not here " <>
+               "(Symphony's `github_ci_log` tool tries again with `job_id` 7001). gh ended with status 1. GitHub answered: HTTP 502\n\n## Goal"
+
+    refute attrs.description =~ "Read the whole log"
+    assert fix_of("symphony", "release").job_id == "7001"
     assert attrs.description =~ "* What made the job `release gate` fail is fixed at its cause."
-    refute attrs.description =~ "## The end of the failed step's log"
+    refute attrs.description =~ "## The failed step's log"
     refute attrs.description =~ "## What the commit changed"
 
     no_run = build(%{run_id: nil, attempt: nil})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(no_run, Keyword.put(opts, :gh_runner, gh(%{commit: {"HTTP 404", 1}}))) end)
 
     assert_received {:create, %{description: no_run_description}, _opts}
-    refute no_run_description =~ "## The end of the failed step's log"
+    refute no_run_description =~ "## The failed step's log"
+    refute no_run_description =~ "GitHub did not give"
     assert no_run_description =~ "* Run: #{@url}\n"
 
-    # A log with no line, jobs GitHub cannot list, and a pull request read that fails say nothing.
+    # A log with no line and jobs GitHub cannot list are said too; a pull request read that fails says nothing.
     silent = gh(%{log: {"", 0}, commit: {Jason.encode!(%{message: "subject only", files: []}), 0}, pulls: {"HTTP 502", 1}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, silent)) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "* Commit: `9f54098b` subject only\n"
-    refute attrs.description =~ "## The end of the failed step's log"
+    assert attrs.description =~ "tries again with `job_id` 7001). GitHub gave an empty log.\n"
+    refute attrs.description =~ "## The failed step's log"
 
     unlisted = gh(%{jobs: {"HTTP 502", 1}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, unlisted)) end)
     assert_received {:create, attrs, _opts}
-    refute attrs.description =~ "## The end of the failed step's log"
+    refute attrs.description =~ "## The failed step's log"
+    assert attrs.description =~ "* GitHub did not give the run's jobs, so the failed step and its log are not here. gh ended with status 1. GitHub answered: HTTP 502\n"
     assert MainWorkflows.failed(build(%{repo: nil}), opts) == {:error, {:unknown_repo, nil}}
   end
 
@@ -341,17 +353,20 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     jobs = fn times -> jobs([job("release gate", nil, %{steps: JobLogs.steps(:snake, times: times)})]) end
     gate = build(%{failure: %{job: "release gate", step: "Test the desktop lock"}})
 
-    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(true)}))
+    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(), 0}, jobs: jobs.(true)}))
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "* First error: `#{JobLogs.failure()}`"
-    assert attrs.description =~ "## The end of the failed step's log\n\n```text\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1.\n```"
+
+    assert attrs.description =~
+             "## The failed step's log\n\n```text\n##[group]Run scripts/test-desktop-lock.sh\n##[endgroup]\nTesting the desktop lock\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1.\n```"
+
     refute attrs.description =~ "Downloading"
     refute attrs.description =~ "Pruned"
 
     # Without the step's times, its lines cannot be told apart: the job's lines up to its first error
     # stand in, and the ticket says so.
-    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(false)}))
+    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(), 0}, jobs: jobs.(false)}))
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "GitHub's log did not place the failed step's lines, so these are read from the job's lines up to its first error."
@@ -540,7 +555,9 @@ defmodule SymphonyElixir.MainWorkflowsTest do
             "The workflow `backend-ci` failed on `main`, on a merge. This ticket goes ahead of this repository's other tickets; the ones that work keep running.",
             "* Run: #{@url} ([attempt 1](#{@url}/attempts/1))\n",
             "([commit](https://github.com/acme/symphony/commit/9f54098)), from pull request [#1250](https://github.com/acme/symphony/pull/1250)\n",
-            "* Workflow: `backend-ci`\n* Job “coverage (2/4)”, step “Run coverage partition” ([log](#{job_url}#step:8:1))\n\n## The failed tests",
+            "* Workflow: `backend-ci`\n* Job “coverage (2/4)”, step “Run coverage partition” ([log](#{job_url}#step:8:1))\n" <>
+              "* Read the whole log with Symphony's `github_ci_log` tool: `job_id` 149720024670 (job “coverage (2/4)”, step “Run coverage partition”). " <>
+              "The failure is attempt 1 of run #{@run_id}.\n\n## The failed tests",
             "Job “coverage (2/4)”, step “Run coverage partition” ([log](#{job_url}#step:8:1)): 2713 tests, 1 failed.\n\n" <>
               "* `#{test}` at `test/symphony_elixir/qa_seed_test.exs:155`\n\n" <>
               "  ```text\n  Expected false or nil, got true\n  code: refute RunStore.merged_wait?(\"qa-seed-114\")\n  stacktrace:\n" <>
@@ -556,7 +573,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
         assert attrs.description =~ part
       end
 
-      for summary <- ["Summarize gate results", "Process completed with exit code", "* First error", "## The end of the failed step's log", "backend-ci”"],
+      for summary <- ["Summarize gate results", "Process completed with exit code", "* First error", "## The failed step's log", "backend-ci”"],
           do: refute(attrs.description =~ summary)
 
       assert %{identifier: "TP-1520", job: "coverage (2/4)", step: "Run coverage partition", run_id: @run_id, number: 3012, tests: [^test], red: true} =
@@ -576,6 +593,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert_received {:attach, "TP-1520", body}
       assert body =~ "The workflow `backend-ci` passed when the run that failed was run again on the same commit `9f54098b`, with no change made for it: "
       assert body =~ "#{@url} ([attempt 2](#{@url}/attempts/2)). `#{test}` failed and then passed: it is flaky."
+      assert body =~ "Why it failed is in the log of attempt 1, not the rerun's: read it with Symphony's `github_ci_log` tool, `job_id` 149720024670."
       assert body =~ "This ticket stays open"
       assert body =~ "moved to the end of the queue, where a new ticket goes"
       assert_received {:move, "TP-1520", :end}
@@ -781,7 +799,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert body =~ "The workflow `backend-ci` failed again on `main`."
       assert body =~ "* Commit: `11111111`"
       assert body =~ "* First error: `1 failed: rollback '''`"
-      assert body =~ "## The end of the failed step's log"
+      assert body =~ "## The failed step's log"
       refute_received {:move, _identifier, _target}
       refute_received {:create, _attrs, _opts}
 
@@ -847,6 +865,61 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert attrs.description =~ "* What made the workflow `backend-ci` fail is fixed at its cause."
     end
 
+    test "a failure no test is named for is quoted with the line that names its cause, and points at the failed attempt once a rerun passes (MA-20)", %{opts: opts} do
+      gh = fn
+        ["api", "repos/acme/symphony/actions/" <> _path] = args, gh_opts -> RerunRun.gh(@repo).(args, gh_opts)
+        args, gh_opts -> gh().(args, gh_opts)
+      end
+
+      opts = Keyword.put(opts, :gh_runner, gh)
+      failed = event(%{workflow: "ci", run_id: RerunRun.run_id()})
+      capture_log(fn -> assert deliver(failed, opts) == :started end)
+
+      assert_received {:create, %{title: "ci failed on main: Publish the app images", description: description}, _opts}
+      assert description =~ "## The failed step's log\n\n```text\n##[group]Run pnpm images:publish\n"
+      assert description =~ "\n#{RerunRun.cause()}\n\u2009ELIFECYCLE\u2009 Command failed with exit code 1.\n##[error]Process completed with exit code 1.\n```"
+      assert description =~ "`job_id` #{RerunRun.failed_job_id()} (job “publish-images”, step “Publish the app images”). The failure is attempt 1 of run #{RerunRun.run_id()}."
+      refute description =~ "* First error"
+
+      assert %{run_id: "50888396461", attempt: 1, job: "publish-images", job_id: job_id} = fix_of("symphony", "ci")
+      assert job_id == RerunRun.failed_job_id()
+
+      put_issue("TP-1520", "Todo")
+      capture_log(fn -> assert deliver(%{failed | conclusion: "success", run_attempt: 2}, opts) == :started end)
+      assert_received {:retitle, "TP-1520", "Flaky in CI: Publish the app images (ci)"}
+      assert_received {:attach, "TP-1520", body}
+      assert body =~ "Why it failed is in the log of attempt 1, not the rerun's: read it with Symphony's `github_ci_log` tool, `job_id` #{job_id}."
+    end
+
+    test "a failure whose attempt GitHub's delivery does not name is placed by its run", %{opts: opts} do
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(%{attempt: nil}), opts) end)
+      assert_received {:create, %{description: description}, _opts}
+      assert description =~ "(job “release gate”, step “Test the update”). The failure is in run #{@run_id}."
+    end
+
+    test "more failed jobs than the ticket quotes: it says how many failed in all and names the others with their ids", %{opts: opts} do
+      failed = fn count -> jobs(for n <- 1..count, do: job("shard #{n}", "Run shard", %{id: 7000 + n})) end
+
+      describe = fn count ->
+        capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, gh(%{jobs: failed.(count)}))) end)
+        assert_received {:create, %{description: description}, _opts}
+        description
+      end
+
+      assert describe.(6) =~
+               "* 6 jobs failed in all. This ticket quotes 4 of them, not job “shard 5” (`job_id` 7005), job “shard 6” (`job_id` 7006). " <>
+                 "Symphony's `github_ci_log` tool reads each by its `job_id`.\n"
+
+      refute describe.(4) =~ "failed in all"
+    end
+
+    test "a long failed step is quoted by its end, and the ticket says of how many lines", %{opts: opts} do
+      long = Enum.map_join(1..100, "\n", &"2026-11-13T16:00:02.0Z line #{&1}")
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, gh(%{jobs: coverage_failed(), log: {long, 0}}))) end)
+      assert_received {:create, %{description: description}, _opts}
+      assert description =~ "## The failed step's log\n\nThe last 60 of its 100 lines.\n\n```text\nline 41\n"
+    end
+
     test "a failed job with no failed step, and a run started otherwise, are named as GitHub says", %{opts: opts} do
       capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(%{failure: %{job: "sandbox-ci", step: nil}, trigger: "workflow_dispatch"}), opts) end)
       assert_received {:create, attrs, _opts}
@@ -889,8 +962,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
             "* `test a (M)` at `test/m_test.exs:3`",
             "## Reproduce locally",
             "mix test test/m_test.exs:3",
-            "## The end of the failed step's log: job “lint”, step “Run lint”\n\n```text\nerror: lint failed\n```",
-            "## The end of the failed step's log: job “format”, step “Check format”\n\n```text\nerror: format differs\n```"
+            "## The failed step's log: job “lint”, step “Run lint”\n\n```text\nerror: lint failed\n```",
+            "## The failed step's log: job “format”, step “Check format”\n\n```text\nerror: format differs\n```"
           ] do
         assert description =~ part
       end

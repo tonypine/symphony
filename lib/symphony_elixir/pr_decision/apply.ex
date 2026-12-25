@@ -638,7 +638,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
   defp failed_log(ctx) do
     case read_field(ctx, :failed_log) do
       %{excerpt: _excerpt, error: _error} = log -> {:ok, log}
-      _none -> FailedLog.read(run_ids(failures(ctx)), ctx.settings.ci.log_excerpt_lines, github_opts(ctx))
+      _none -> FailedLog.read(FailedLog.job_ids(failures(ctx)), ctx.settings.ci.log_excerpt_lines, github_opts(ctx))
     end
   end
 

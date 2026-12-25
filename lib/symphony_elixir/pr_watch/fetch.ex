@@ -545,7 +545,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
 
   @doc """
   The read with the red head's failure (`failure`): the check it is named by (`failing_check`, never
-  one only a person clears) and the first error line of the failed log, read from the runs of the
+  one only a person clears) and the first error line of the failed log, read by the job ids of the
   failed checks other than those (`SymphonyElixir.GitHub.FailedLog`), the signature the same-failure streak
   compares, for a red head that is a plain failure. `known` is the failure already read for a head:
   when it is this head's, the log isn't read again. A log read now is carried too (`failed_log`),
@@ -563,10 +563,10 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   def failure(read, _known, _opts), do: Map.put(read, :failure, nil)
 
   defp read_failure(read, head, opts) do
-    run_ids = read |> Map.get(:failed_checks, []) |> failures() |> Enum.reject(&CiPoller.human_only_check?/1) |> run_ids()
+    job_ids = read |> Map.get(:failed_checks, []) |> failures() |> Enum.reject(&CiPoller.human_only_check?/1) |> FailedLog.job_ids()
     log_opts = Keyword.take(opts, [:github, :gh_runner]) ++ repo_opts(read.pr_url, opts)
 
-    case FailedLog.read(run_ids, Keyword.get(opts, :line_limit, @log_lines), log_opts) do
+    case FailedLog.read(job_ids, Keyword.get(opts, :line_limit, @log_lines), log_opts) do
       {:ok, log} ->
         read
         |> Map.put(:failure, %{check: read.failing_check || "a check", error: log.error, head_sha: head})
@@ -714,7 +714,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
         {false, compared}
 
       job ->
-        {basis, compared} = basis(check, run_id, job, compared, opts)
+        {basis, compared} = basis(check, job, compared, opts)
         {with_basis(base_red, basis, %{check: check.name, sha: sha, run_id: run_id}), compared}
     end
   end
@@ -743,7 +743,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   # the head's log names none or a log can't be read. A comparison already made for the same head
   # job and base job (`:base_comparisons`) isn't read again; one made from both logs now joins
   # `compared`, for the caller to keep.
-  defp basis(check, run_id, job, compared, opts) do
+  defp basis(check, job, compared, opts) do
     key = {check.details_url, job.id}
 
     case Map.fetch(Keyword.get(opts, :base_comparisons, %{}), key) do
@@ -751,18 +751,18 @@ defmodule SymphonyElixir.PrWatch.Fetch do
         {basis, compared}
 
       :error ->
-        case compare_tests(check, run_id, Keyword.take(opts, [:gh_runner, :cwd, :repo])) do
+        case compare_tests(check, job, Keyword.take(opts, [:gh_runner, :cwd, :repo])) do
           {:read, basis} -> {basis, Map.put(compared, key, basis)}
           :unread -> {:name, compared}
         end
     end
   end
 
-  defp compare_tests(check, run_id, opts) do
-    with {:ok, head_log} <- PullRequest.fetch_failed_log(check.run_id, opts),
-         [_ | _] = head <- FailedLog.failed_tests(head_log, check.name),
-         {:ok, base_log} <- PullRequest.fetch_failed_log(run_id, opts) do
-      {:read, if(head -- FailedLog.failed_tests(base_log, check.name) == [], do: :tests, else: :different)}
+  defp compare_tests(check, base_job, opts) do
+    with {:ok, head_log} <- FailedLog.text({:job, to_string(check.job_id)}, opts),
+         [_ | _] = head <- FailedLog.failed_tests(head_log),
+         {:ok, base_log} <- FailedLog.text({:job, to_string(base_job.id)}, opts) do
+      {:read, if(head -- FailedLog.failed_tests(base_log) == [], do: :tests, else: :different)}
     else
       [] -> {:read, :name}
       {:error, _reason} -> :unread

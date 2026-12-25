@@ -556,6 +556,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert_received {:qa_agent_run, job, %Schema{}, _agent_opts}
       assert "web" in Enum.map(job.playbooks, & &1.kind)
       refute "macos_app" in Enum.map(job.playbooks, & &1.kind)
+      assert job.design_references == %{documents: [], catalog?: false}
     end
 
     test "a verdict from a run given no id names the id its QA agent ran as" do
@@ -1161,26 +1162,21 @@ defmodule SymphonyElixir.EpicReviewTest do
       {Jason.encode!(runs), 0}
     end
 
-    defp red_answer(["run", "view", "501", "-R", "acme/app", "--json", _fields]) do
-      job = %{
-        "databaseId" => 601,
-        "name" => "verify",
-        "conclusion" => "failure",
-        "url" => @red_run <> "/job/601",
-        "steps" => [%{"name" => "Verify app bundle", "conclusion" => "failure"}]
-      }
+    defp red_answer(["api", "repos/acme/app/actions/runs/501"]), do: {Jason.encode!(%{"id" => 501, "html_url" => @red_run, "name" => "CI", "conclusion" => "failure"}), 0}
 
-      {Jason.encode!(%{"url" => @red_run, "workflowName" => "CI", "jobs" => [job]}), 0}
+    defp red_answer(["api", "repos/acme/app/actions/runs/501/attempts/1/jobs?per_page=100"]) do
+      step = %{"name" => "Verify app bundle", "conclusion" => "failure", "started_at" => "2026-10-20T06:30:00Z", "completed_at" => "2026-10-20T06:30:01Z"}
+      red_jobs(%{"name" => "verify", "html_url" => @red_run <> "/job/601", "steps" => [step]})
     end
 
     defp red_answer(["api", "repos/acme/app/check-runs/601/annotations"]) do
       {Jason.encode!([%{"annotation_level" => "failure", "path" => ".github", "start_line" => 30, "message" => "Process completed with exit code 141."}]), 0}
     end
 
-    defp red_answer(["run", "view", "--job", "601", "--log-failed", "-R", "acme/app"]) do
-      {"verify\tVerify app bundle\t2026-10-20T06:30:00.000Z checking the bundle\n" <>
-         "verify\tVerify app bundle\t2026-10-20T06:30:01.000Z printf: write error: Broken pipe\n", 0}
-    end
+    defp red_answer(["api", "repos/acme/app/actions/jobs/601/logs"]),
+      do: {"2026-10-20T06:30:00.000Z checking the bundle\n2026-10-20T06:30:01.000Z printf: write error: Broken pipe\n", 0}
+
+    defp red_jobs(attrs), do: {Jason.encode!(%{"jobs" => [Map.merge(%{"id" => 601, "conclusion" => "failure"}, attrs)]}), 0}
 
     defp ci_step(details), do: %{name: "CI on c0ffee001122", status: "fail", details: details, evidence: []}
 
@@ -1207,8 +1203,8 @@ defmodule SymphonyElixir.EpicReviewTest do
 
       refute other["description"] =~ "## CI log"
 
-      assert_received {:gh, ["run", "view", "--job", "601", "--log-failed", "-R", "acme/app"], _cwd}
-      refute_received {:gh, ["run", "view", "502" | _rest], _cwd}
+      assert_received {:gh, ["api", "repos/acme/app/actions/jobs/601/logs"], _cwd}
+      refute_received {:gh, ["api", "repos/acme/app/actions/runs/502" | _rest], _cwd}
     end
 
     test "a step that names a run quotes that run only, not one whose id it starts" do
@@ -1223,7 +1219,7 @@ defmodule SymphonyElixir.EpicReviewTest do
 
       assert [ci] = created_subissues()
       assert ci["description"] =~ "printf: write error: Broken pipe"
-      refute_received {:gh, ["run", "view", "50" | _rest], _cwd}
+      refute_received {:gh, ["api", "repos/acme/app/actions/runs/50"], _cwd}
     end
 
     test "a finding that names CI without a run quotes every failed run on the commit" do
@@ -1237,30 +1233,18 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "a log too long for a ticket keeps its end, and a job without steps or annotations says so" do
-      lines = for n <- 1..100, do: "verify\tVerify app bundle\t2026-10-20T06:30:00.000Z line #{n} " <> String.duplicate("x", 200)
+      lines = for n <- 1..100, do: "2026-10-20T06:30:00.000Z line #{n} " <> String.duplicate("x", 200)
 
       overrides = %{
-        "view" => fn
-          ["run", "view", "501" | _rest] ->
-            {Jason.encode!(%{"url" => @red_run, "jobs" => [%{"databaseId" => 601, "conclusion" => "failure", "url" => nil}]}), 0}
-
-          ["run", "view", "--job", "601" | _rest] ->
-            {Enum.join(lines, "\n"), 0}
-        end,
+        "repos/acme/app/actions/runs/501/attempts/1/jobs?per_page=100" => fn _args -> red_jobs(%{}) end,
+        "repos/acme/app/actions/jobs/601/logs" => fn _args -> {Enum.join(lines, "\n"), 0} end,
         "repos/acme/app/check-runs/601/annotations" => fn _args -> {"[]", 0} end,
         "list" => fn _args -> {Jason.encode!([ci_run("CI", "completed", %{"databaseId" => 501, "conclusion" => "failure", "url" => @red_run, "workflowName" => nil})]), 0} end
       }
 
-      runner = fn args, opts ->
-        case args do
-          ["api", endpoint] -> Map.fetch!(overrides, endpoint).(args)
-          _other -> red_gh(overrides).(args, opts)
-        end
-      end
-
       agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
 
-      assert :ok = run(epic(), gh_runner: runner)
+      assert :ok = run(epic(), gh_runner: red_gh(overrides))
 
       assert [ci] = created_subissues()
       assert ci["description"] =~ "### Run 501 › 601\n\n#{@red_run}\n"
@@ -1273,14 +1257,10 @@ defmodule SymphonyElixir.EpicReviewTest do
 
     test "a failed step whose lines cannot be told apart from the job's log is named, and the log called the whole job's" do
       overrides = %{
-        "view" => fn
-          ["run", "view", "501" | _rest] ->
-            job = %{"databaseId" => 601, "name" => "verify", "conclusion" => "failure", "url" => nil, "steps" => [%{"name" => "Verify app bundle", "number" => 4, "conclusion" => "failure"}]}
-            {Jason.encode!(%{"url" => @red_run, "workflowName" => "CI", "jobs" => [job]}), 0}
-
-          ["run", "view", "--job", "601" | _rest] ->
-            {"verify\tUNKNOWN STEP\t2026-10-20T06:30:00.000Z checking the bundle\nverify\tUNKNOWN STEP\t2026-10-20T06:30:09.000Z Post job cleanup.\n", 0}
-        end
+        "repos/acme/app/actions/runs/501/attempts/1/jobs?per_page=100" => fn _args ->
+          red_jobs(%{"name" => "verify", "steps" => [%{"name" => "Verify app bundle", "number" => 4, "conclusion" => "failure"}]})
+        end,
+        "repos/acme/app/actions/jobs/601/logs" => fn _args -> {"2026-10-20T06:30:00.000Z checking the bundle\n2026-10-20T06:30:09.000Z Post job cleanup.\n", 0} end
       }
 
       agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
@@ -1292,24 +1272,42 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert ci["description"] =~ "not that step's own output.\n\nThe last 2 lines of the whole job's log:\n\n```text\nchecking the bundle\nPost job cleanup.\n```"
     end
 
+    test "a failed job whose log is gone says so beside the one that reads" do
+      jobs = [%{"id" => 601, "name" => "verify", "conclusion" => "failure"}, %{"id" => 602, "name" => "build", "conclusion" => "cancelled"}]
+
+      overrides = %{
+        "repos/acme/app/actions/runs/501/attempts/1/jobs?per_page=100" => fn _args -> {Jason.encode!(%{"jobs" => jobs}), 0} end,
+        "repos/acme/app/check-runs/602/annotations" => fn _args -> {"[]", 0} end,
+        "repos/acme/app/actions/jobs/602/logs" => fn _args -> {"gh: Not Found (HTTP 404)", 1} end
+      }
+
+      agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
+
+      assert :ok = run(epic(), gh_runner: red_gh(overrides))
+
+      assert [ci] = created_subissues()
+      assert ci["description"] =~ "printf: write error: Broken pipe"
+      assert ci["description"] =~ "This job's log could not be read. gh ended with status 1. GitHub answered: gh: Not Found (HTTP 404)\n\nThe last 0 lines of the whole job's log"
+    end
+
     test "a log Symphony cannot read is named in the follow-up, and the follow-up is still filed" do
-      overrides = %{"view" => fn _args -> {"HTTP 404: Not Found", 1} end}
+      overrides = %{"repos/acme/app/actions/runs/501" => fn _args -> {"HTTP 404: Not Found", 1} end}
       agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
 
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: red_gh(overrides)) end)
 
       assert [ci] = created_subissues()
-      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log. A GitHub command failed.\n"
+      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log. gh ended with status 1. GitHub answered: HTTP 404: Not Found\n"
       assert log =~ "Epic review could not read the failed log of run 501"
     end
 
-    test "CI that cannot be read files the follow-up without a log" do
+    test "CI that cannot be read files the follow-up, which says why in GitHub's words" do
       agent_result(:fail, %{steps: [ci_step("The CI workflow failed.")]})
 
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: gh_runner({"HTTP 502", 1})) end)
 
       assert [ci] = created_subissues()
-      refute ci["description"] =~ "## CI log"
+      assert ci["description"] =~ "## CI log\n\nSymphony could not read the CI runs of `c0ffee001122`. gh ended with status 1. GitHub answered: HTTP 502"
       assert log =~ "Epic review could not read CI on c0ffee001122 for its follow-up"
     end
 
@@ -1338,13 +1336,8 @@ defmodule SymphonyElixir.EpicReviewTest do
           {Jason.encode!(list), 0}
         end,
         "rerun" => fn _args -> {"", 0} end,
-        "view" => fn
-          ["run", "view", "--job" | _rest] ->
-            {"verify\tgo test\t2026-10-20T06:30:00.000Z --- FAIL: #{@flaky_test} (0.30s)\n" <>
-               "verify\tgo test\t2026-10-20T06:30:01.000Z printf: write error: Broken pipe\n", 0}
-
-          args ->
-            red_answer(args)
+        "repos/acme/app/actions/jobs/601/logs" => fn _args ->
+          {"2026-10-20T06:30:00.000Z --- FAIL: #{@flaky_test} (0.30s)\n2026-10-20T06:30:01.000Z printf: write error: Broken pipe\n", 0}
         end
       })
     end
@@ -1445,7 +1438,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       runner = gh_runner(runs)
       log = capture_log(fn -> assert {:error, {:ci_pending, _info}} = run(epic(), gh_runner: runner, now: @now) end)
 
-      assert_received {:gh, ["run", "list", "--commit", @sha, "--limit", "100", "--json", "databaseId,workflowName,status,conclusion,url,createdAt"], _cwd}
+      assert_received {:gh, ["run", "list", "--commit", @sha, "--limit", "100", "--json", "databaseId,attempt,workflowName,status,conclusion,url,createdAt"], _cwd}
       refute_received {:qa_agent_run, _job, _settings, _opts}
 
       assert log =~ "Epic review for TP-823 waits for CI on c0ffee001122"

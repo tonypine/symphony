@@ -78,7 +78,7 @@ harness spells a tool's name its own way: it says what each does and what it tak
   can't run (launching the app, a host crash check, a check on a device) belongs
   to CI or a QA playbook, and a manual check that `What gets an automated test, and
   how` gives a test becomes that test.
-  Write it in the Director's words (`docs/standards/decision-writing.md`): the
+  Write it in the Director's words: the
   question stands alone and names each ticket by identifier and a short name; no
   file names or paths, code identifiers, branch names, commit hashes, template
   syntax or backticks; each `effect` says what happens to the work. The tool

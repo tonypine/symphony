@@ -91,14 +91,15 @@ type Runners struct {
 	Changed func()
 	Log     *log.Logger
 
-	// atWork is what AtWork answers: the runners starting and awaited, kept by noteAtWork.
+	// atWork is what AtWork answers: the runners starting and running, kept by noteAtWork.
 	atWork atomic.Pointer[[]string]
 
 	mu sync.Mutex
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
 	// memory, and stopped those
 	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner. removals
-	// are those that go on, and awaited the running ones whose end is waited for. finished counts the starts that ended: a
+	// are those that go on. running are those known to run, from their start's end until their own is known, and awaited those
+	// of them whose end is waited for. finished counts the starts that ended: a
 	// listing read while one ended may not hold what it started (Handle).
 	starting map[string]bool
 	finished int
@@ -106,6 +107,7 @@ type Runners struct {
 	ended    map[string]manifest.GitHubRunner
 	stopped  map[string]bool
 	removals map[string]*removal
+	running  map[string]bool
 	awaited  map[string]bool
 	updating bool
 	ready    error
@@ -169,7 +171,7 @@ func (r *Runners) Handle(ctx context.Context, command commands.Command) error {
 	r.noteAtWork()
 	starting, cancel := context.WithCancel(ctx)
 	set(&r.cancels, asked.RunnerID, cancel)
-	go r.start(starting, asked.RunnerID, asked.Repository)
+	go r.start(ctx, starting, asked.RunnerID, asked.Repository)
 	return nil
 }
 
@@ -182,7 +184,9 @@ func holds(found []Found, id string) bool {
 	return false
 }
 
-func (r *Runners) start(ctx context.Context, id, repository string) {
+// start carries a start out in ctx, which a stop of the runner ends; agentCtx is the agent's own, in which the runner's end is
+// waited for.
+func (r *Runners) start(agentCtx, ctx context.Context, id, repository string) {
 	r.changed()
 	err := r.Machine.Ready(ctx)
 	if err == nil {
@@ -193,11 +197,16 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 	// Whether it was stopped is read in the lock that ends the start: a stop after it finds no start and removes the runner
 	// itself, and one before it is left to the start, which stays starting until the removal ended.
 	r.mu.Lock()
-	if r.stopped[id] {
+	stopped := r.stopped[id]
+	if stopped {
 		r.mu.Unlock()
 		// Symphony stopped it while it started: what the start made is taken away, and its end is no breakdown.
 		err = r.removeStopped(ctx, id)
 		r.mu.Lock()
+	}
+	if err == nil && !stopped {
+		// In the lock that ends the start, not with the next report: a reading of the VM's use between them asks who is at work.
+		r.awaitEnd(agentCtx, id)
 	}
 	delete(r.starting, id)
 	r.noteAtWork()
@@ -262,6 +271,10 @@ func (r *Runners) remove(ctx context.Context, id string) error {
 	r.mu.Unlock()
 	going.err = r.Machine.Remove(ctx, id)
 	r.mu.Lock()
+	if going.err == nil {
+		delete(r.running, id)
+		r.noteAtWork()
+	}
 	delete(r.removals, id)
 	r.mu.Unlock()
 	close(going.done)
@@ -343,7 +356,7 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 	for _, runner := range r.ended {
 		reported = append(reported, runner)
 	}
-	said := maps.Clone(r.ended)
+	said, ran := maps.Clone(r.ended), maps.Clone(r.running)
 	r.mu.Unlock()
 	found, err := r.Machine.List(ctx)
 	if err != nil {
@@ -352,6 +365,13 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// One that ran before the listing and runs no longer in it ended, whether its end could be waited for or not.
+	for id := range ran {
+		if !slices.ContainsFunc(found, func(runner Found) bool { return runner.ID == id && runner.Running }) {
+			delete(r.running, id)
+		}
+	}
+	r.noteAtWork()
 	for _, runner := range found {
 		switch {
 		case r.starting[runner.ID] || said[runner.ID].ID != "":
@@ -379,23 +399,27 @@ func (r *Runners) AtWork() []string {
 func (r *Runners) noteAtWork() {
 	ids := map[string]bool{}
 	maps.Copy(ids, r.starting)
-	maps.Copy(ids, r.awaited)
+	maps.Copy(ids, r.running)
 	sorted := slices.Sorted(maps.Keys(ids))
 	r.atWork.Store(&sorted)
 }
 
 // awaitEnd has runner id's end reported at once, as its place is the next job's; r.mu is held. Every report asks, so one an
-// earlier agent started is waited for too, and so is one whose wait failed.
+// earlier agent started is waited for too, and so is one whose wait failed: it is at work until a report finds that it ended.
 func (r *Runners) awaitEnd(ctx context.Context, id string) {
 	if r.awaited[id] {
 		return
 	}
 	set(&r.awaited, id, true)
+	set(&r.running, id, true)
 	r.noteAtWork()
 	go func() {
 		err := r.Machine.AwaitEnd(ctx, id)
 		r.mu.Lock()
 		delete(r.awaited, id)
+		if err == nil {
+			delete(r.running, id)
+		}
 		r.noteAtWork()
 		r.mu.Unlock()
 		if err == nil {

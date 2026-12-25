@@ -50,8 +50,8 @@ in the code. Then answer:
     page shown, a selection or a focus is read from what the app reports. Other positions and order
     come from `{{tool:ui_look}}`'s frames; a picture judges how a thing looks, of the window, or of a crop
     for a close look. Every size and distance you write is in px, as the design gives it;
-  - `design`: the design reference to compare with (a Screens HTML file or image named below, or
-    "the design system alone");
+  - `design`: the design reference to compare with (a Screens HTML file or image named below, or,
+    when no Screens cover it, what "Design" below names next; never a document that list does not hold);
   - `screenshots`: the names to save each judgment under (lowercase, hyphens, no extension);
   - `also` (only for the exception below): the other appearance or window size the step is judged
     in too, such as `light` or a `width` and `height`;

@@ -1,35 +1,47 @@
 defmodule SymphonyElixir.GitHub.StepLog do
   @moduledoc """
-  A failed step's own lines, cut out of a job's log as `gh run view --log` or `--log-failed` prints
-  it (`job<TAB>step<TAB>timestamp line`), or as the jobs API serves one job's log (`timestamp line`,
-  no columns: its lines are placed by their times alone).
+  A failed step's own lines, cut out of a job's log as the jobs API serves it (`timestamp line`): the log
+  names no step, and the end of it is whatever ran last: steps that run after a failure, an installer, a
+  cleanup. The CI log read (`SymphonyElixir.GitHub.CiLog`) and the fix tickets of workflows on `main`
+  (`SymphonyElixir.GitHub.FailedJobs`) read a failed step through `isolate/2`, which places the lines by
+  their timestamps against the step's `started_at`..`completed_at` from the jobs API. GitHub's step times are
+  to the second, so both boundary seconds count, and the runner's `##[group]Run` line that opens a step, and
+  its `Process completed with exit code` line that ends a failed one, trim what another step printed in those
+  seconds. When the step's lines cannot be told apart from the rest it is `:error`, and the caller says so
+  instead of passing other steps' output off as the step's.
 
-  `gh` names each line's step only when it can match the log to the job's steps. When it cannot, its
-  step column reads `UNKNOWN STEP` (or names something else) and `--log-failed` prints the whole
-  job, so the end of its output is whatever ran last: steps that run after a failure, an installer, a
-  cleanup. The CI log tool (`SymphonyElixir.GitHub.CiLog`), `SymphonyElixir.GitHub.FailedLog` and
-  the fix tickets of workflows on `main` (`SymphonyElixir.GitHub.FailedJobs`) read a failed step
-  through `isolate/3`, which tries in order:
-
-    1. `gh`'s step column, when it names the step;
-    2. the lines' timestamps against the step's `started_at`..`completed_at` from the jobs API.
-       GitHub's step times are to the second, so both boundary seconds count, and the runner's
-       `##[group]Run` line that opens a step trims what another step printed in those seconds;
-    3. else `:error`: the step's lines cannot be told apart from the rest, and the caller says so
-       instead of passing other steps' output off as the step's.
+  `page/2` cuts what a reader is given out of those lines: all of them when they fit, else their end,
+  or the lines from a given one on. It never starts at a line that reads like an error: the line that
+  names the cause (`… was not published …: 403 Forbidden`) need not.
   """
 
   @failed_conclusions ~w(FAILURE TIMED_OUT CANCELLED STARTUP_FAILURE ACTION_REQUIRED)
-  @line ~r/\A(?:([^\t]*)\t([^\t]*)\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z ?(.*)\z/su
+  @line ~r/\A\x{FEFF}?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z ?(.*)\z/su
   @step_opening "##[group]Run "
+  @step_failure_end "##[error]Process completed with exit code"
+  @timestamp ~r/\A\x{FEFF}?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/u
+  @ansi ~r/\e\[[0-9;]*[A-Za-z]/
+  @line_chars 1_000
 
-  @typedoc "A step of a job, as the jobs API or `gh run view --json jobs` lists it."
+  @typedoc "A step of a job, as the jobs API lists it."
   @type step :: %{
           name: String.t() | nil,
           number: integer() | nil,
           conclusion: String.t() | nil,
           started_at: String.t() | nil,
           completed_at: String.t() | nil
+        }
+
+  @typedoc """
+  Lines `first_line` to `last_line` of the `total_lines` of a log, counted from 1 (0 for a log with no
+  line), without timestamps and colours; `truncated` when there are others.
+  """
+  @type page :: %{
+          log: String.t(),
+          first_line: non_neg_integer(),
+          last_line: non_neg_integer(),
+          total_lines: non_neg_integer(),
+          truncated: boolean()
         }
 
   @doc """
@@ -57,28 +69,66 @@ defmodule SymphonyElixir.GitHub.StepLog do
   @spec failed([map()]) :: [map()]
   def failed(steps), do: Enum.filter(List.wrap(steps), &failed?(Map.get(&1, :conclusion)))
 
+  @doc "The lines `step` printed in `log`, one job's, or `:error` when they cannot be told apart (see the moduledoc)."
+  @spec isolate(String.t(), map()) :: {:ok, [String.t()]} | :error
+  def isolate(log, step) when is_binary(log) and is_map(step), do: log |> lines() |> Enum.map(&parse/1) |> inherit(nil) |> by_time(window(step))
+
+  @doc "The lines of `log`, bytes that are no text replaced; none for an empty one."
+  @spec lines(String.t()) :: [String.t()]
+  def lines(log) when is_binary(log) do
+    case log |> String.replace_invalid("?") |> String.trim_trailing() do
+      "" -> []
+      text -> String.split(text, "\n")
+    end
+  end
+
+  @doc "`line` as the step printed it: without the timestamp and colours."
+  @spec plain(String.t()) :: String.t()
+  def plain(line), do: line |> String.replace(@timestamp, "") |> String.replace(@ansi, "") |> String.trim_trailing()
+
   @doc """
-  The lines of `log` that step `step` of job `job` printed, as `log` has them (with `gh`'s columns),
-  or `:error` when they cannot be told apart from the other steps' lines. `job` nil reads `log` as
-  one job's; a name keeps that job's lines of a run's log.
+  The page of `lines` that holds at most `:max_lines` lines and `:max_chars` characters (one line is
+  always given), or as many as there are for `:infinity`: their end, or the lines from `:from_line` on. Each line is `plain/1` and `clip/1`ped.
   """
-  @spec isolate(String.t(), String.t() | nil, map()) :: {:ok, [String.t()]} | :error
-  def isolate(log, job, step) when is_binary(log) and is_map(step) do
-    lines = log |> String.replace_invalid("?") |> String.trim_trailing() |> String.split("\n") |> Enum.map(&parse/1) |> inherit(nil) |> of_job(job)
+  @spec page([String.t()], keyword()) :: page()
+  def page(lines, opts) do
+    {max_lines, max_chars} = {Keyword.fetch!(opts, :max_lines), Keyword.fetch!(opts, :max_chars)}
+    total = length(lines)
+    # A number sorts before an atom, so `:infinity` is never the smaller one.
+    max_lines = min(max_lines, total)
 
-    with :error <- by_step_column(lines, Map.get(step, :name)) do
-      by_time(lines, window(step))
-    end
+    {first, shown} =
+      case Keyword.get(opts, :from_line) do
+        nil ->
+          shown = lines |> Enum.take(-max_lines) |> Enum.reverse() |> fitting(max_chars) |> Enum.reverse()
+          {total - length(shown) + 1, shown}
+
+        from_line ->
+          {from_line, lines |> Enum.drop(from_line - 1) |> Enum.take(max_lines) |> fitting(max_chars)}
+      end
+
+    {first, last} = if shown == [], do: {0, 0}, else: {first, first + length(shown) - 1}
+    %{log: Enum.join(shown, "\n"), first_line: first, last_line: last, total_lines: total, truncated: length(shown) < total}
   end
 
-  defp by_step_column(lines, name) when is_binary(name) do
-    case for(%{step: ^name, raw: raw} <- lines, do: raw) do
-      [] -> :error
-      raw -> {:ok, raw}
-    end
+  # The first of `lines`, as a reader is given them, that hold at most `max_chars` characters, and always the first.
+  defp fitting(lines, max_chars) do
+    lines
+    |> Stream.map(&(&1 |> plain() |> clip()))
+    |> Stream.transform(0, fn line, chars ->
+      chars = chars + String.length(line) + 1
+      if chars > max_chars and chars > String.length(line) + 1, do: {:halt, chars}, else: {[line], chars}
+    end)
+    |> Enum.to_list()
   end
 
-  defp by_step_column(_lines, _name), do: :error
+  @doc "How many characters a log line keeps at most."
+  @spec line_chars() :: pos_integer()
+  def line_chars, do: @line_chars
+
+  @doc "A log line, cut to `line_chars/0` characters."
+  @spec clip(String.t()) :: String.t()
+  def clip(line), do: if(String.length(line) > @line_chars, do: String.slice(line, 0, @line_chars - 1) <> "…", else: line)
 
   defp by_time(_lines, nil), do: :error
 
@@ -99,9 +149,15 @@ defmodule SymphonyElixir.GitHub.StepLog do
     end
   end
 
-  # In the step's last second, a `##[group]Run` line after its first opens the next step.
+  # In the step's last second, a `##[group]Run` line after its first opens the next step, and nothing
+  # after the runner's line that ends a failed step is the step's.
   defp trim_end([first | rest], to) do
-    [first | Enum.take_while(rest, &(&1.second != to or not opening?(&1)))]
+    lines = [first | Enum.take_while(rest, &(&1.second != to or not opening?(&1)))]
+
+    case Enum.find_index(lines, &(&1.second == to and String.starts_with?(&1.content, @step_failure_end))) do
+      nil -> lines
+      index -> Enum.take(lines, index + 1)
+    end
   end
 
   defp trim_end([], _to), do: []
@@ -128,30 +184,15 @@ defmodule SymphonyElixir.GitHub.StepLog do
 
   defp parse(raw) do
     case Regex.run(@line, raw, capture: :all_but_first) do
-      [job, step, at, content] -> %{raw: raw, job: job, step: step, second: seconds(at <> "Z"), content: content}
-      nil -> %{raw: raw, job: nil, step: nil, second: nil, content: raw}
+      [at, content] -> %{raw: raw, second: seconds(at <> "Z"), content: content}
+      nil -> %{raw: raw, second: nil, content: raw}
     end
   end
 
-  # A line `gh` printed without its columns belongs with the line before it.
+  # A line without a timestamp belongs with the line before it.
   defp inherit([], _previous), do: []
-
-  defp inherit([%{job: nil} = line | rest], %{} = previous),
-    do: [%{line | job: previous.job, step: previous.step, second: previous.second} | inherit(rest, previous)]
-
-  defp inherit([%{job: nil} = line | rest], nil), do: [line | inherit(rest, nil)]
+  defp inherit([%{second: nil} = line | rest], %{} = previous), do: [%{line | second: previous.second} | inherit(rest, previous)]
   defp inherit([line | rest], _previous), do: [line | inherit(rest, line)]
-
-  # A run's log holds every failed job; one job's log, or a log whose only job is not named as the
-  # caller names it, is read whole.
-  defp of_job(lines, nil), do: lines
-
-  defp of_job(lines, job) do
-    case Enum.filter(lines, &(&1.job == job)) do
-      [] -> if lines |> Enum.map(& &1.job) |> Enum.uniq() |> Enum.reject(&is_nil/1) |> length() <= 1, do: lines, else: []
-      kept -> kept
-    end
-  end
 
   defp upcase(value) when is_binary(value), do: value |> String.trim() |> String.upcase()
   defp upcase(_value), do: nil

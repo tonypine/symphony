@@ -30,6 +30,8 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
 
   # GitHub: every call is reported; each answers what the process dictionary says, `:ok` by default.
   defmodule GitHub do
+    alias SymphonyElixir.TestSupport.CiLogAnswer
+
     for {name, arity} <- [
           rerun_failed: 2,
           enable_auto_merge: 3,
@@ -46,9 +48,9 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       end
     end
 
-    def fetch_failed_log(run_id, opts) do
-      send(self(), {:fetch_failed_log, run_id, opts})
-      Process.get(:fetch_failed_log, {:ok, "setup\nERROR: specs failed\nstack"})
+    def read_ci_log(repo, target, _opts) do
+      send(self(), {:read_ci_log, repo, target})
+      Process.get(:read_ci_log) || CiLogAnswer.of(target, "setup\nERROR: specs failed\nstack")
     end
   end
 
@@ -89,7 +91,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
         head_ref: "auto/TP-7",
         base_ref: "main",
         base_sha: "base-1",
-        failed_checks: [%{name: "specs", run_id: "11", workflow_name: "ci", conclusion: "FAILURE"}]
+        failed_checks: [%{name: "specs", run_id: "11", job_id: 110, workflow_name: "ci", conclusion: "FAILURE"}]
       },
       Map.new(attrs)
     )
@@ -317,7 +319,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
 
       assert %{outcome: :applied, attempts: attempts, fix: %{ci_failure: failure}} = Apply.apply(action, ctx(:code_review))
 
-      assert_received {:fetch_failed_log, "11", [repo: "acme/app"]}
+      assert_received {:read_ci_log, "acme/app", {:jobs, ["110"]}}
       assert_received {:move, @issue_id, "CI Fix"}
       assert origin() == "Code Review"
       assert %{red: 0, conflict: 0, fix_failures: [], streak: []} = attempts
@@ -339,7 +341,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
 
       assert %{outcome: :applied, attempts: attempts, fix: %{ci_failure: fix}} = Apply.apply(action("R21", :ci_fix, args: %{origin: :qa, cause: :red}), ctx)
 
-      refute_received {:fetch_failed_log, _run_id, _opts}
+      refute_received {:read_ci_log, _repo, _target}
       assert %{log_excerpt: "the log read this tick", first_error: "ERROR: the log", earlier_failures: ^earlier} = fix
       # The head's failure is what its run spends as evidence once it ends.
       assert %{red: 1, fix_failures: ^earlier, pending: %{failure: ^failure}} = attempts
@@ -375,7 +377,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert_received {:comment, @issue_id, comment}
       assert comment =~ "because it conflicts with the base branch"
       assert %{head_sha: "head-1", base_sha: "base-1", conflict_key: "head-1|base-1", retry_count: 2, max_retries: 3, approved: true} = conflict
-      refute_received {:fetch_failed_log, _run_id, _opts}
+      refute_received {:read_ci_log, _repo, _target}
     end
 
     test "in CI Fix the ticket stays and the next run takes the fix" do
@@ -416,9 +418,9 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
     test "a step that fails moves nothing and spends nothing" do
       red = action("R21", :ci_fix, args: %{origin: :merging, cause: :red})
 
-      Process.put(:fetch_failed_log, {:error, :gone})
-      capture_log(fn -> assert %{outcome: {:error, {:failed_log_unavailable, "11", :gone}}, attempts: %{red: 0}} = Apply.apply(red, ctx(:merging)) end)
-      Process.delete(:fetch_failed_log)
+      Process.put(:read_ci_log, {:error, :gone})
+      capture_log(fn -> assert %{outcome: {:error, {:failed_log_unavailable, "110", :gone}}, attempts: %{red: 0}} = Apply.apply(red, ctx(:merging)) end)
+      Process.delete(:read_ci_log)
 
       Process.put(:disable_auto_merge, {:error, :forbidden})
       capture_log(fn -> assert %{outcome: {:error, {:disable_auto_merge_failed, :forbidden}}} = Apply.apply(red, ctx(:merging, facts: %{auto_merge: :armed})) end)

@@ -27,7 +27,7 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, PromptSafety, QaModeContract, ReviewAgent}
-  alias SymphonyElixir.QaAgent.{EarlierPasses, PlanCheck, PromptTerms}
+  alias SymphonyElixir.QaAgent.{DesignReferences, EarlierPasses, PlanCheck, PromptTerms}
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.{TicketFiles, TicketJourney}
   alias SymphonyElixir.Walkthrough
@@ -93,6 +93,8 @@ defmodule SymphonyElixir.QaAgent do
           # The ids of the points recorded for this pass that were open when it started (`SymphonyElixir.TicketItems`).
           optional(:open_items) => [String.t()],
           optional(:unprovable) => unprovable(),
+          # What the pass judges the interface against beside the ticket's Screens; none declared when left out.
+          optional(:design_references) => DesignReferences.t(),
           # Each part of the prompt by name, on a pass sent to a host (`SymphonyElixir.RemoteRuns.SteppedQa`).
           optional(:prompt_parts) => %{atom() => String.t()}
         }
@@ -1052,17 +1054,20 @@ defmodule SymphonyElixir.QaAgent do
 
   # QA judges a UI by sight against the design (ADR 0003). The design usually sits on the plan
   # parent, so the parent's documents are readable in this pass, and the runner put the files attached to
-  # both beside the clone before it started (`SymphonyElixir.Runner.TicketFiles`).
+  # both beside the clone before it started (`SymphonyElixir.Runner.TicketFiles`). What comes after them is
+  # the repository's own to declare (`DesignReferences`).
   defp design_section(job, parent) do
+    files = TicketFiles.for_run(job.issue.id)
+    references = Map.get(job, :design_references, DesignReferences.none())
     owners = if is_map(parent), do: "this ticket's and the parent's", else: "this ticket's"
 
     """
 
     Design (judge every screen and UI change against it, in this order):
     1. The Screens documents and HTML screens: #{owners} documents with `{{tool:linear_get_document}}` (without
-       arguments it lists them; the parent's are under `parentDocuments`), and the files below.
-    2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout.
-    #{design_files_text(TicketFiles.for_run(job.issue.id))}
+       arguments it lists them; the parent's are under `parentDocuments`)#{if files != [], do: ", and the files below"}.
+    2. #{DesignReferences.list_entry(references)}
+    #{design_files_text(files)}
     """
   end
 
@@ -1082,8 +1087,9 @@ defmodule SymphonyElixir.QaAgent do
                 named
                 `Design check: <deliverable>`, with its screenshots in `evidence`, and in `details` the
                 design it compared with (the Screens document or file and the screen in it). When no Screens
-                cover the deliverable, judge it against `docs/design/design-system.md` alone and say so in
-                `details`. When the playbook says an appearance cannot be switched, say so in `details`.
+                cover the deliverable, judge it against what the design list above gives next, and name that
+                in `details`: never a document the list does not hold. When the
+                playbook says an appearance cannot be switched, say so in `details`.
                 `pass` when the screenshots match the design. A visible mismatch is `fail`, even when every
                 structural check passes: name in `details` and `findings` what differs from which design,
                 with the screenshot that shows it. A change with no UI deliverable has no `Design check` step.
@@ -1100,7 +1106,7 @@ defmodule SymphonyElixir.QaAgent do
 
   # The runner fills the folder's marker, which only it knows.
   defp design_files_text([]) do
-    "\nNo files are attached to this ticket or its parent: use the documents and the design docs above.\n"
+    "\nNo files are attached to this ticket or its parent.\n"
   end
 
   defp design_files_text(attachments) do

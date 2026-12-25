@@ -2774,7 +2774,12 @@ The QA agent:
   starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them), or, for the design, when the app's playbook asks for it: a `web` and an `android_app` design
-  check MUST judge light and dark. `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
+  check MUST judge light and dark. The design a screen is judged against is, in order, the Screens and files
+  attached to the ticket or its parent, then the documents the repository's manifest declares
+  (`design_documents`, each a `path` in the repository and what it `covers`). A document the pass's
+  checkout does not hold MUST NOT be named. For a repository that declares none, the prompt MUST say so and
+  name what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
+  `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
 - A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
   cannot open without, the test data that holds its params' examples, one way to open it (`url`,
@@ -4174,8 +4179,14 @@ every published build.
   `file:line`, assertion or message and code line, the totals, and the commands that run those tests
   again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `run` line of the
   manifest's scenario whose suite's `-scheme` is the test's target with `-only-testing`, as
-  `run_e2e_tests` runs it, or a line saying no scenario's suite has that target); for a step that names no failed test, its first
-  error line and the end of its own lines. Then what done means. A run whose
+  `run_e2e_tests` runs it, or a line saying no scenario's suite has that target); for a step that names no failed test, its
+  own lines, or the last 60 with how many there are, and the first that reads like an error. The lines
+  before that one MUST NOT be dropped: the one that names the cause need not read like an error. The
+  ticket and its kept fix hold the run's id, the attempt and the failed job's id, as `github_ci_log`
+  takes them. A failed job whose log GitHub does not give MUST be named with its failed step and
+  GitHub's words, and so MUST a run whose jobs it does not give. When more jobs failed than the ticket
+  quotes, it MUST say how many failed in all and name the others with their job ids. Then what done
+  means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
@@ -4195,7 +4206,7 @@ every published build.
   The ticket stays open (a flaky check is a defect to fix at its cause) but is no longer red: its
   title becomes `Flaky in CI: <the flaky tests>` (the failed step when no test was named), in
   Symphony's record and its Linear copy (a Linear write that fails is written again by the reconcile
-  until Linear holds the record's title), a comment says the rerun passed with its link, and it moves
+  until Linear holds the record's title), a comment says the rerun passed with its link and names the failed attempt's job, whose log holds the cause, and it moves
   to the end of the queue, where a new ticket goes. The workflow's next failure adds its evidence to
   the same ticket, gives it back the failure's title and moves it ahead of its repository's tickets.
 - The workflow is red from its failure until a later run, or a rerun, passes or its fix ticket is
@@ -6583,19 +6594,31 @@ Scoped GitHub tool extension contract:
   pending (only the checks the base branch requires, when it requires any; see the CI poller's
   landing read), and MUST pin the merge to the head commit whose checks were read.
 - `github_ci_log`, if exposed, MUST read only the session's `origin` repository: it takes one of a
-  workflow run id, a job id or a pull request number (and `failed_only`, default true), MUST refuse
+  workflow run id (and `attempt`), a job id (and `from_line`) or a pull request number (and
+  `failed_only`, default true), MUST refuse
   a run or job whose URL is not that repository's, and with `failed_only` MUST refuse a job that did
-  not fail. It returns each job's failed steps, its check annotations and the last lines of its log
-  (`gh run view --job <id> --log-failed`), bounded: at most 400 lines per job, each line clipped,
-  and at most 10 jobs, counting the rest. With `failed_only`, the log MUST be the failed steps' own
-  lines, cut out by `gh`'s step column or else by the steps' start and end times, even when later
+  not fail. It MUST read a job's log by the job's id from the jobs API, since a job belongs to one
+  attempt of its run and `gh run view --job` reads the latest attempt's. A run with several attempts
+  is read at the one asked for, else with `failed_only` at the newest that failed, else at the latest,
+  and the answer MUST name that attempt and the others with their conclusions. It returns each job's
+  failed steps, its check annotations and its log, bounded: at most 400 lines per job, each line
+  clipped, 40,000 characters of logs in an answer and at most 10 jobs, counting the rest. A longer log
+  is its end, or the lines from `from_line` on, and MUST say which lines those are and how to read
+  the others. A read GitHub refuses MUST carry how `gh` ended and what GitHub said, never a status alone.
+  `github_get_failed_run_log`, if exposed, MUST be this read for the latest failing run among the
+  session's pull request's checks, never one that picks the attempt another way. Symphony's own reads
+  of a failed log (a red pull request's for its CI Fix run and the same-failure streak, its base's to
+  compare them, a base branch workflow's for a missing secret) MUST be this read too, by the job id of
+  the failed check, or by the run's id and the attempt that was seen red. With
+  `failed_only`, the log MUST be the failed steps' own
+  lines, cut out by the steps' start and end times, even when later
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the
   steps, and its log MUST be labelled the whole job's. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
 - `github_ci_runs`, if exposed, MUST read only the session's `origin` repository, or its ticket's when the
   session has no checkout (as `github_ci_log` does), and MUST change nothing: it lists the workflow runs of any branch (filtered by workflow, `on_branch`, commit and
-  result), each with its earlier attempts, or returns one run's attempts, their jobs and its
-  artifacts (`run_id`), or an artifact's text files (`artifact_id`, `file`). It MUST be bounded: at
+  result), each with how many attempts it has and its earlier ones, or returns one run's attempts (or
+  the one `attempt` names), their jobs and its artifacts (`run_id`), or an artifact's text files (`artifact_id`, `file`). It MUST be bounded: at
   most 20 runs, 5 attempts of a run, and an artifact of at most 20 MB that unpacks to at most 50 MB, in
   memory, of which an answer holds at most 60,000 characters and names the files it left out. It is a read tool, so every run kind has it, the reviewer of a plan's draft included.
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It MUST take

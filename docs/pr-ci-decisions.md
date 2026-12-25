@@ -243,7 +243,8 @@ its base branch requires (kept 10 minutes), whether the base branch has workflow
 head with no check at all, kept 10 minutes), the base branch's workflow runs only to tell a red head
 that is also red on the base (with the jobs of a run that failed there, and the two failed logs when
 the job of the same name failed too, kept 10 minutes per head job and base job), a red head's failed
-log once per head (its first error line), and,
+log once per head (its first error line; by the job ids of its failed checks, so a rerun that starts
+in between never changes which attempt's log it is), and,
 when two or more watched PRs are open or one conflicts or waits on its competitors, the
 repository's open PRs and their files once: the landing order fills `ahead`, and `competing` lists
 every open PR that shares a file with the ticket's, with its ticket when the watcher watches it,

@@ -54,6 +54,11 @@ defmodule SymphonyElixir.ClaudeCode.GitHubCliHookTest do
     end
   end
 
+  test "reading a failed attempt's log is answered with the call that reads it", %{root: root, script: script} do
+    assert {said, 2} = call(script, root, "gh run view 50888396461 --attempt 1 --job 157079286776 --log-failed")
+    assert said =~ "`mcp__symphony__github_ci_log` reads a failed job's log (`run_id` and `attempt` for `gh run view <run_id> --attempt <n> --log-failed`, `job_id` alone for `--job <job_id>`)"
+  end
+
   test "a subcommand no tool of the session replaces is answered with every GitHub tool it has, and no other", %{root: root, script: script} do
     had = for %{"name" => "github_" <> _rest = name} <- DynamicTool.tool_specs(:qa), do: name
     assert "github_get_pull_request" in had

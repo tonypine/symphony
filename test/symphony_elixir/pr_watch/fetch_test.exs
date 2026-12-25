@@ -63,11 +63,20 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       case args do
         ["api", "--include" | _rest] -> graphql
         ["api", "repos/acme/app/actions/runs?head_sha=" <> _rest = endpoint] -> Map.get(rest, endpoint, {~s({"workflow_runs":[]}), 0})
+        ["api", "--hostname", "github.example.com", "repos/acme/app/actions/jobs/" <> job] -> job_answer(job, "github.example.com", rest)
+        ["api", "repos/acme/app/actions/jobs/" <> job] -> job_answer(job, "github.com", rest)
         ["api", endpoint] -> Map.fetch!(rest, endpoint)
         ["run", "list" | _rest] -> Map.fetch!(rest, :runs)
         ["run", "view", run_id, "--json", "headSha,jobs" | _rest] -> Map.fetch!(rest, {:jobs, run_id})
-        ["run", "view", run_id, "--log-failed" | _rest] -> Map.fetch!(rest, {:log, run_id})
       end
+    end
+  end
+
+  # A failed job by its id, or its log (`{:log, job_id}` of `rest`).
+  defp job_answer(job, host, rest) do
+    case String.split(job, "/") do
+      [id, "logs"] -> Map.fetch!(rest, {:log, id})
+      [id] -> {Jason.encode!(%{"id" => id, "conclusion" => "failure", "html_url" => "https://#{host}/acme/app/actions/runs/1/job/#{id}"}), 0}
     end
   end
 
@@ -85,8 +94,9 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
     {Jason.encode!(%{"headSha" => sha, "jobs" => for({name, conclusion, id} <- jobs, do: %{"databaseId" => id, "name" => name, "conclusion" => conclusion})}), 0}
   end
 
-  # A run's `gh run view --log-failed`: each `{job, line}` as gh prints it.
-  defp failed_log(lines), do: {Enum.map_join(lines, "\n", fn {job, line} -> "#{job}\tRun mix test\t2026-10-16T21:02:11.4Z #{line}" end), 0}
+  # A failed job's log, each line as the jobs API serves it.
+  defp failed_log(lines), do: {Enum.map_join(lines, "
+", &"2026-10-16T21:02:11.4Z #{&1}"), 0}
 
   defp flush_gh do
     receive do
@@ -338,8 +348,8 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
         :runs => base_runs([{"ci", "failure", 1}, {"lint", "failure", 2}, {"ci", "success", 3}]),
         {:jobs, "1"} => jobs("base1", [{"build", "success", 10}, {"test", "failure", 11}]),
         {:jobs, "2"} => jobs("base1", [{"lint", "failure", 12}]),
-        {:log, "100"} => failed_log([{"test", "** (CompileError) lib/app.ex:3: undefined function boom/0"}]),
-        {:log, "200"} => failed_log([{"lint", "lib/app.ex:3 Line is too long"}])
+        {:log, "1"} => failed_log(["** (CompileError) lib/app.ex:3: undefined function boom/0"]),
+        {:log, "2"} => failed_log(["lib/app.ex:3 Line is too long"])
       }
 
       assert {:ok, %{red_kind: :also_red_on_base, base_red: base_red} = read} = read(red_head, red_on_base)
@@ -348,7 +358,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
       assert comparisons == %{{"https://github.com/acme/app/actions/runs/100/job/1", "11"} => :name, {"https://github.com/acme/app/actions/runs/200/job/2", "12"} => :name}
       assert_received {:gh, ["run", "view", "1", "--json", "headSha,jobs", "-R", "acme/app"]}
-      assert_received {:gh, ["run", "view", "100", "--log-failed", "-R", "acme/app"]}
+      assert_received {:gh, ["api", "repos/acme/app/actions/jobs/1/logs"]}
 
       # The base's runs, or its run's jobs, can't be read: a plain failure.
       assert {:ok, %{red_kind: :failure}} = read({response(pull(failing)), 0}, %{runs: {"boom", 1}})
@@ -433,7 +443,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
     test "TP-1170: a cancellation beside a real failure is never named as the failure" do
       mixed = rollup([check("e2e", "CANCELLED", workflow: "macos-e2e", run: 300, job: 7), check("test", "FAILURE", run: 100, job: 8)])
-      rest = %{:runs => base_runs([{"ci", "success", 1}]), {:log, "100"} => failed_log([{"test", "** (MatchError) no match"}])}
+      rest = %{:runs => base_runs([{"ci", "success", 1}]), {:log, "8"} => failed_log(["** (MatchError) no match"])}
 
       assert {:ok, read} = read({response(pull(mixed)), 0}, rest)
       assert %{ci: :red, red_kind: :failure, failing_check: "test", past_cancelled: nil} = read
@@ -442,8 +452,8 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       # The failure is read from the failed run only, not the cancelled one.
       read = Fetch.failure(read, nil, gh_runner: runner({response(pull(mixed)), 0}, rest))
       assert %{failure: %{check: "test", error: "** (MatchError) no match"}} = read
-      assert_received {:gh, ["run", "view", "100", "--log-failed" | _rest]}
-      refute_received {:gh, ["run", "view", "300", "--log-failed" | _rest]}
+      assert_received {:gh, ["api", "repos/acme/app/actions/jobs/8/logs"]}
+      refute_received {:gh, ["api", "repos/acme/app/actions/jobs/7/logs"]}
 
       assert Fetch.failures([%{name: "e2e", conclusion: "CANCELLED"}]) == [%{name: "e2e", conclusion: "CANCELLED"}]
     end
@@ -451,7 +461,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
     test "TP-1473: a check only a person clears beside a real failure never names the head's failure, and a required check comes first" do
       protected = check("protected-paths-check", "FAILURE", workflow: "protected-paths", run: 400, job: 9)
       build = check("macos build", "FAILURE", workflow: "macos", run: 100, job: 8)
-      rest = %{:runs => base_runs([]), {:log, "100"} => failed_log([{"macos build", "error: shortcut test failed"}])}
+      rest = %{:runs => base_runs([]), {:log, "8"} => failed_log(["error: shortcut test failed"])}
 
       # Listed first, the guard is still never the failure CI Fix repairs and the backstop counts.
       assert {:ok, read} = read({response(pull(rollup([protected, build]))), 0}, rest)
@@ -460,8 +470,8 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       # Its log is not read for the failure either: the signature is the real failure's.
       read = Fetch.failure(read, nil, gh_runner: runner({response(pull(rollup([protected, build]))), 0}, rest))
       assert %{failure: %{check: "macos build", error: "error: shortcut test failed"}} = read
-      assert_received {:gh, ["run", "view", "100", "--log-failed" | _rest]}
-      refute_received {:gh, ["run", "view", "400", "--log-failed" | _rest]}
+      assert_received {:gh, ["api", "repos/acme/app/actions/jobs/8/logs"]}
+      refute_received {:gh, ["api", "repos/acme/app/actions/jobs/9/logs"]}
 
       # Between real failures, one the base branch requires comes before one it doesn't.
       lint = check("lint", "FAILURE", workflow: "lint", run: 200, job: 3)
@@ -521,7 +531,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
       assert {:ok, %{ci: :red, red_kind: :failure, base_red: nil} = read} = read({response(pull(head)), 0}, base)
       assert read.failing_check == "coverage (4/4)"
-      refute_received {:gh, ["run", "view", _run_id, "--log-failed" | _rest]}
+      refute_received {:gh, ["api", "repos/acme/app/actions/jobs/" <> _job]}
     end
 
     test "the same check is red on the base only when it failed the same tests there" do
@@ -536,17 +546,19 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       own = "1) test the watch block renders (SymphonyElixirWeb.WatchPayloadTest)"
       other = "2) test the clock (SymphonyElixir.ClockTest)"
 
-      base = fn base_log ->
+      base = fn base_2, base_4 ->
         %{
           :runs => base_runs([{"backend-ci", "failure", 7}]),
           {:jobs, "7"} => jobs("c1c4ae62", [{"coverage (2/4)", "failure", 72}, {"coverage (4/4)", "failure", 74}]),
-          {:log, "100"} => failed_log([{"coverage (2/4)", "  " <> flaky}, {"coverage (4/4)", flaky}, {"coverage (4/4)", "  " <> flaky}]),
-          {:log, "7"} => failed_log(base_log)
+          {:log, "2"} => failed_log(["  " <> flaky]),
+          {:log, "4"} => failed_log([flaky, "  " <> flaky]),
+          {:log, "72"} => failed_log(base_2),
+          {:log, "74"} => failed_log(base_4)
         }
       end
 
       # Both checks failed the tests they failed on the base, which read its jobs once.
-      same = base.([{"coverage (2/4)", flaky}, {"coverage (4/4)", flaky}, {"coverage (4/4)", other}])
+      same = base.([flaky], [flaky, other])
 
       assert {:ok, %{red_kind: :also_red_on_base, base_red: base_red, comparisons: comparisons}} = read(graphql, same)
       assert base_red == %{check: "coverage (2/4)", sha: "c1c4ae62", run_id: "7", basis: :tests}
@@ -556,12 +568,12 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       refute_received {:gh, ["run", "view", "7", "--json" | _rest]}
 
       # A test of the head's own that the base never failed: the head's failure, not the base's.
-      different = base.([{"coverage (2/4)", flaky}, {"coverage (4/4)", other}])
+      different = base.([flaky], [other])
       assert {:ok, %{red_kind: :failure, base_red: nil, comparisons: comparisons}} = read(graphql, different)
       assert comparisons[{"https://github.com/acme/app/actions/runs/100/job/4", "74"}] == :different
 
       # The head's own new test, failing in the job of the same name on the base for another test.
-      own_test = Map.put(different, {:log, "100"}, failed_log([{"coverage (2/4)", flaky}, {"coverage (4/4)", own}]))
+      own_test = Map.put(different, {:log, "4"}, failed_log([own]))
       assert {:ok, %{red_kind: :failure}} = read(graphql, own_test)
 
       # A comparison already made isn't read again.
@@ -571,10 +583,10 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       assert {:ok, %{red_kind: :also_red_on_base, comparisons: %{}}} =
                read(graphql, different, base_comparisons: known)
 
-      refute_received {:gh, ["run", "view", _run_id, "--log-failed" | _rest]}
+      refute_received {:gh, ["api", "repos/acme/app/actions/jobs/" <> _job]}
 
       # A log that can't be read leaves the names compared, and isn't kept.
-      unread = Map.put(same, {:log, "7"}, {"HTTP 410", 1})
+      unread = Map.merge(same, %{{:log, "72"} => {"HTTP 410", 1}, {:log, "74"} => {"HTTP 410", 1}})
       assert {:ok, %{red_kind: :also_red_on_base, base_red: %{basis: :name}} = read} = read(graphql, unread)
       assert read.comparisons == %{}
     end
@@ -582,7 +594,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
     test "a GitHub Enterprise red head reads the base's runs on its host" do
       pr_url = "https://github.example.com/acme/app/pull/7"
       runs = {Jason.encode!([%{"databaseId" => 5, "workflowName" => "ci", "status" => "completed", "conclusion" => "failure"}]), 0}
-      base = %{:runs => runs, {:jobs, "5"} => jobs("base1", [{"test", "failure", 50}]), {:log, "100"} => failed_log([{"test", "boom"}])}
+      base = %{:runs => runs, {:jobs, "5"} => jobs("base1", [{"test", "failure", 50}]), {:log, "1"} => failed_log(["boom"])}
       gh = runner({response(pull(rollup([check("test", "FAILURE")]))), 0}, base)
 
       assert {:ok, %{red_kind: :also_red_on_base}} =
@@ -655,13 +667,11 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
   describe "failure/3" do
     defmodule Logs do
-      def fetch_failed_log(run_id, opts) do
-        send(self(), {:log, run_id, opts[:repo]})
+      alias SymphonyElixir.TestSupport.CiLogAnswer
 
-        case run_id do
-          "500" -> {:error, :gone}
-          _other -> {:ok, "setup\nERROR: test failed in run #{run_id}\nstack"}
-        end
+      def read_ci_log(repo, {:jobs, [job_id]} = target, _opts) do
+        send(self(), {:log, job_id, repo})
+        if job_id == "500", do: {:error, :gone}, else: CiLogAnswer.of(target, "setup\nERROR: test failed in job #{job_id}\nstack")
       end
     end
 
@@ -673,7 +683,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
           ci: :red,
           red_kind: :failure,
           failing_check: "test",
-          failed_checks: [%{name: "test", run_id: "100"}]
+          failed_checks: [%{name: "test", run_id: "100", job_id: 1}]
         },
         attrs
       )
@@ -681,18 +691,18 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
     test "reads a plain red head's failed check and first error line once, with the log for the fix run" do
       read = Fetch.failure(red_read(), nil, github: Logs, line_limit: 5)
-      assert %{failure: %{check: "test", error: "ERROR: test failed in run 100", head_sha: "abc123"}, failed_log: %{excerpt: excerpt}} = read
-      assert excerpt =~ "ERROR: test failed in run 100"
-      assert_received {:log, "100", "acme/app"}
+      assert %{failure: %{check: "test", error: "ERROR: test failed in job 1", head_sha: "abc123"}, failed_log: %{excerpt: excerpt}} = read
+      assert excerpt =~ "ERROR: test failed in job 1"
+      assert_received {:log, "1", "acme/app"}
 
       # Known for this head: not read again.
       known = %{check: "test", error: "ERROR: earlier", head_sha: "abc123"}
       assert %{failure: ^known} = read = Fetch.failure(red_read(), known, github: Logs)
       refute Map.has_key?(read, :failed_log)
-      refute_received {:log, _run_id, _repo}
+      refute_received {:log, _job_id, _repo}
 
       # Known for another head: read.
-      assert %{failure: %{error: "ERROR: test failed in run 100"}} = Fetch.failure(red_read(), %{known | head_sha: "old"}, github: Logs)
+      assert %{failure: %{error: "ERROR: test failed in job 1"}} = Fetch.failure(red_read(), %{known | head_sha: "old"}, github: Logs)
     end
 
     test "names a check when the read names none, the host of an Enterprise PR, and nothing when the log can't be read" do
@@ -700,9 +710,10 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
       enterprise = red_read(%{pr_url: "https://github.example.com/acme/app/pull/7"})
       assert %{failure: %{}} = Fetch.failure(enterprise, nil, github: Logs, github_enterprise_hosts: ["github.example.com"])
-      assert_received {:log, "100", "github.example.com/acme/app"}
+      assert_received {:log, "1", "github.example.com/acme/app"}
 
-      assert %{failure: nil} = Fetch.failure(red_read(%{failed_checks: [%{name: "test", run_id: "500"}]}), nil, github: Logs)
+      unread = red_read(%{failed_checks: [%{name: "test", run_id: "100", job_id: 500}]})
+      assert %{failure: nil} = Fetch.failure(unread, nil, github: Logs)
       assert %{failure: %{}} = Fetch.failure(red_read(%{pr_url: "not a url"}), nil, github: Logs)
     end
 
@@ -718,7 +729,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
         assert %{failure: nil} = Fetch.failure(red_read(attrs), nil, github: Logs)
       end
 
-      refute_received {:log, _run_id, _repo}
+      refute_received {:log, _job_id, _repo}
     end
   end
 

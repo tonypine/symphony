@@ -5,13 +5,13 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
 
   For each repository, one `gh run list` reads the latest runs on its base branch (newest first).
   A workflow whose two latest finished runs both failed (cancelled and skipped runs aside) has the
-  failed-step log of its latest run read, with `gh run view --log-failed` as the CI poller reads a
-  PR's. Each secret that log names as missing becomes one action, in the update of every project
+  failed-step log of its latest run read (`SymphonyElixir.GitHub.FailedLog.text/2`), at the attempt the
+  list gave the failure for, so a rerun started since does not change which log it is. Each secret that log names as missing becomes one action, in the update of every project
   the repository routes. The next green run of the workflow breaks the streak, so the action
   drops out of the next update.
 
-  Only secret names are taken from a log, never values. A run's log is read once: the names found
-  are kept by run id while the run stays the latest failure of its workflow. When GitHub or Linear
+  Only secret names are taken from a log, never values. An attempt's log is read once: the names found
+  are kept by run id and attempt while the run stays the latest failure of its workflow. When GitHub or Linear
   cannot be read for a repository, its last actions stay listed, so a failed read does not close
   and reopen them.
   """
@@ -19,7 +19,7 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
   require Logger
 
   alias SymphonyElixir.Config
-  alias SymphonyElixir.GitHub.PullRequest
+  alias SymphonyElixir.GitHub.{FailedLog, PullRequest}
   alias SymphonyElixir.HumanActions.{Action, Collector}
   alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.Repo.Status, as: RepoStatus
@@ -53,12 +53,15 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
   @typedoc "A workflow whose latest runs failed: its name, its latest run, and how many failed in a row."
   @type failing_workflow :: %{name: String.t(), latest: PullRequest.workflow_run(), failures: pos_integer()}
 
+  @typedoc "The secret names each failed log named, by its run's id and attempt."
+  @type logs :: %{{String.t(), pos_integer() | nil} => [String.t()]}
+
   @typedoc """
-  What one read leaves for the next: per repository, the secret names found per failed run id
+  What one read leaves for the next: per repository, the secret names found per failed run id and attempt
   and the last actions listed; and the projects found per project filter.
   """
   @type cache :: %{
-          optional(:repos) => %{String.t() => %{logs: %{String.t() => [String.t()]}, actions: [Action.t()]}},
+          optional(:repos) => %{String.t() => %{logs: logs(), actions: [Action.t()]}},
           optional(:projects) => %{map() => [%{id: String.t(), name: String.t() | nil}]}
         }
 
@@ -67,7 +70,8 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
 
   Options: `:settings` (the tracker settings route a repository to its projects),
   `:linear_client` (`(query, variables, opts)` GraphQL function), `:github` (a module with
-  `list_branch_runs/3` and `fetch_failed_log/2`, default `SymphonyElixir.GitHub.PullRequest`),
+  `list_branch_runs/3` and `read_ci_log/3`, default `SymphonyElixir.GitHub.PullRequest`'s and
+  `SymphonyElixir.GitHub.CiLog.read/3`),
   `:github_repo` (repo -> GitHub repository or nil) and `:base_branch` (repo key -> branch).
   """
   @spec collect([term()], cache(), keyword()) :: {%{String.t() => Collector.project_actions()}, cache()}
@@ -97,7 +101,7 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
          gh_repo when is_binary(gh_repo) <- Keyword.get(opts, :github_repo, &RepoStatus.github_repo/1).(repo),
          branch = Keyword.get(opts, :base_branch, &Config.base_branch/1).(repo_key),
          {:ok, runs} <- github.list_branch_runs(gh_repo, branch, []),
-         {:ok, read} <- read_logs(failing_workflows(runs), gh_repo, previous.logs, github),
+         {:ok, read} <- read_logs(failing_workflows(runs), previous.logs, [repo: gh_repo] ++ Keyword.take(opts, [:github])),
          failing = Enum.reject(read, fn {_workflow, secrets} -> secrets == [] end),
          {:ok, projects, cache} <- projects(project_filter, failing, cache, opts) do
       target = %{repo: gh_repo, branch: branch}
@@ -108,7 +112,7 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
         end
 
       # A log that names no secret is kept too, so it is not read again on the next poll.
-      logs = Map.new(read, fn {workflow, secrets} -> {workflow.latest.id, secrets} end)
+      logs = Map.new(read, fn {workflow, secrets} -> {attempt_key(workflow.latest), secrets} end)
       {actions, put_in(cache, [Access.key(:repos, %{}), repo_key], %{logs: logs, actions: actions})}
     else
       none when none in [nil, :none] ->
@@ -144,22 +148,24 @@ defmodule SymphonyElixir.HumanActions.CiSecrets do
   end
 
   # Pairs each workflow with the secrets its latest log names, none included.
-  defp read_logs(workflows, gh_repo, logs, github) do
+  defp read_logs(workflows, logs, read_opts) do
     Enum.reduce_while(workflows, {:ok, []}, fn workflow, {:ok, acc} ->
-      case secrets_of(workflow.latest.id, gh_repo, logs, github) do
+      case secrets_of(workflow.latest, logs, read_opts) do
         {:ok, secrets} -> {:cont, {:ok, acc ++ [{workflow, secrets}]}}
         {:error, reason} -> {:halt, {:error, {:failed_log_unavailable, workflow.latest.id, reason}}}
       end
     end)
   end
 
-  defp secrets_of(run_id, gh_repo, logs, github) do
-    case Map.fetch(logs, run_id) do
+  defp attempt_key(run), do: {run.id, run.attempt}
+
+  defp secrets_of(run, logs, read_opts) do
+    case Map.fetch(logs, attempt_key(run)) do
       {:ok, secrets} ->
         {:ok, secrets}
 
       :error ->
-        with {:ok, log} <- github.fetch_failed_log(run_id, repo: gh_repo), do: {:ok, missing_secrets(log)}
+        with {:ok, log} <- FailedLog.text({:run, run.id}, [attempt: run.attempt] ++ read_opts), do: {:ok, missing_secrets(log)}
     end
   end
 

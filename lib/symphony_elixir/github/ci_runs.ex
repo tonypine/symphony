@@ -6,10 +6,11 @@ defmodule SymphonyElixir.GitHub.CiRuns do
 
   `read/3` answers one of three questions, by its arguments:
 
-    * a list of runs, newest first, filtered by `workflow`, `on_branch`, `commit` and `result`. A run
-      that was run again carries its `earlier_attempts`, so one that failed and then passed with no
-      change reads as that;
-    * one run (`run_id`): its attempts with the jobs of each, whose ids `CiLog` takes, and its artifacts;
+    * a list of runs, newest first, filtered by `workflow`, `on_branch`, `commit` and `result`. Each
+      says how many attempts it has (`attempt_count`), and one that was run again carries its
+      `earlier_attempts`, so one that failed and then passed with no change reads as that;
+    * one run (`run_id`): its attempts with the jobs of each, whose ids `CiLog` takes, and its
+      artifacts; with `attempt`, that attempt alone;
     * one artifact (`artifact_id`): its files, with the last lines of each text one, or of `file` alone.
 
   Every endpoint is under the repository's own path, so an id of another repository is not found.
@@ -20,11 +21,10 @@ defmodule SymphonyElixir.GitHub.CiRuns do
   The scoped tool `github_ci_runs` reads it (`SymphonyElixir.AgentTools.GitHub`).
   """
 
-  alias SymphonyElixir.GitHub.{CiLog, PullRequest}
+  alias SymphonyElixir.GitHub.{CiLog, PullRequest, RunAttempts, StepLog}
 
   @default_runs 10
   @max_runs 20
-  @max_attempts 5
   @max_zip_bytes 20_000_000
   @max_unpacked_bytes 50_000_000
   @max_files 20
@@ -39,7 +39,7 @@ defmodule SymphonyElixir.GitHub.CiRuns do
 
   @doc "The arguments `read/3` takes."
   @spec arguments() :: [String.t()]
-  def arguments, do: @list_arguments ++ ~w(run_id artifact_id file)
+  def arguments, do: @list_arguments ++ ~w(run_id attempt artifact_id file)
 
   @doc "The results a list of runs may be filtered by."
   @spec results() :: [String.t()]
@@ -69,11 +69,17 @@ defmodule SymphonyElixir.GitHub.CiRuns do
     cond do
       length(asked) > 1 -> refuse("ambiguous_ci_runs_target", "{{tool:github_ci_runs}} takes run_id, artifact_id or the filters of a list, one of the three at a time.")
       Map.has_key?(args, "file") and not Map.has_key?(args, "artifact_id") -> refuse("file_without_artifact", "`file` names a file of an artifact: pass its artifact_id too.")
+      Map.has_key?(args, "attempt") and not Map.has_key?(args, "run_id") -> refuse("attempt_without_run", "`attempt` is one of a run's: pass its run_id too.")
       true -> :ok
     end
   end
 
-  defp answer(%{"run_id" => id}, repo, opts), do: with({:ok, id} <- id(id, "run_id"), do: one_run(repo, id, opts))
+  defp answer(%{"run_id" => id} = args, repo, opts) do
+    with {:ok, id} <- id(id, "run_id"),
+         {:ok, attempt} <- attempt(Map.get(args, "attempt")),
+         do: one_run(repo, id, attempt, opts)
+  end
+
   defp answer(%{"artifact_id" => id} = args, repo, opts), do: with({:ok, id} <- id(id, "artifact_id"), do: artifact(repo, id, Map.get(args, "file"), opts))
 
   defp answer(args, repo, opts) do
@@ -93,12 +99,9 @@ defmodule SymphonyElixir.GitHub.CiRuns do
   # -- A list --------------------------------------------------------------------------------------
 
   defp listed(run, repo, opts) do
-    earlier = for number <- earlier_attempts(run), {:ok, attempt} <- [get(repo, "actions/runs/#{run["id"]}/attempts/#{number}", opts)], do: attempt_fields(attempt)
+    [_latest | earlier] = RunAttempts.read(run, &get(repo, &1, opts))
     run |> run_fields() |> Map.put(:earlier_attempts, earlier)
   end
-
-  defp earlier_attempts(%{"run_attempt" => newest}) when is_integer(newest) and newest > 1, do: Enum.to_list((newest - 1)..max(newest - @max_attempts + 1, 1)//-1)
-  defp earlier_attempts(_run), do: []
 
   defp run_fields(run) do
     %{
@@ -109,19 +112,10 @@ defmodule SymphonyElixir.GitHub.CiRuns do
       branch: run["head_branch"],
       commit: run["head_sha"],
       title: run["display_title"],
-      url: run["html_url"]
+      url: run["html_url"],
+      attempt_count: RunAttempts.count(run)
     }
-    |> Map.merge(attempt_fields(run))
-  end
-
-  defp attempt_fields(attempt) do
-    %{
-      attempt: attempt["run_attempt"],
-      status: attempt["status"],
-      conclusion: attempt["conclusion"],
-      started_at: attempt["run_started_at"],
-      updated_at: attempt["updated_at"]
-    }
+    |> Map.merge(RunAttempts.latest(run))
   end
 
   # The path of the runs to list: the repository's, or one workflow's, by its id, its file or its name.
@@ -170,15 +164,21 @@ defmodule SymphonyElixir.GitHub.CiRuns do
 
   # -- One run -------------------------------------------------------------------------------------
 
-  defp one_run(repo, id, opts) do
+  defp one_run(repo, id, attempt, opts) do
     with {:ok, run} <- get(repo, "actions/runs/#{id}", opts),
+         :ok <- has_attempt(run, attempt),
          {:ok, artifacts} <- get(repo, "actions/runs/#{id}/artifacts?per_page=100", opts) do
-      newest = run["run_attempt"] || 1
-      earlier = run |> listed(repo, opts) |> Map.fetch!(:earlier_attempts)
-      attempts = for attempt <- [%{attempt_fields(run) | attempt: newest} | earlier], do: Map.put(attempt, :jobs, jobs(repo, id, attempt.attempt, opts))
+      get = &get(repo, &1, opts)
+      attempts = if attempt, do: [RunAttempts.read_one(run, attempt, get)], else: RunAttempts.read(run, get)
+      attempts = for attempt <- attempts, do: Map.put(attempt, :jobs, jobs(repo, id, attempt.attempt, opts))
 
       {:ok, %{run: run |> run_fields() |> Map.put(:attempts, attempts), artifacts: for(artifact <- List.wrap(artifacts["artifacts"]), do: artifact_fields(artifact))}}
     end
+  end
+
+  defp has_attempt(run, attempt) do
+    count = RunAttempts.count(run)
+    if attempt == nil or attempt <= count, do: :ok, else: refuse("attempt_not_found", "Run #{run["id"]} has no attempt #{attempt}: it has #{count}.")
   end
 
   # The attempt's jobs, or why they could not be read: the run itself still reads.
@@ -255,7 +255,7 @@ defmodule SymphonyElixir.GitHub.CiRuns do
     if String.valid?(contents) and not String.contains?(contents, <<0>>) do
       lines = contents |> String.trim_trailing() |> String.split("\n")
       kept = Enum.take(lines, -most)
-      text = Enum.map_join(kept, "\n", &CiLog.clip/1)
+      text = Enum.map_join(kept, "\n", &StepLog.clip/1)
       truncated? = length(lines) > most or String.length(text) > @max_text_chars
       %{name: name, bytes: byte_size(contents), text: String.slice(text, max(String.length(text) - @max_text_chars, 0), @max_text_chars), total_lines: length(lines), truncated: truncated?}
     else
@@ -269,6 +269,12 @@ defmodule SymphonyElixir.GitHub.CiRuns do
 
   defp id(id, name) do
     if is_binary(id) and id =~ ~r/\A[1-9]\d*\z/, do: {:ok, id}, else: refuse("invalid_id", "`#{name}` must be a positive number.")
+  end
+
+  defp attempt(nil), do: {:ok, nil}
+
+  defp attempt(number) do
+    with {:ok, number} <- id(number, "attempt"), do: {:ok, number |> to_string() |> String.to_integer()}
   end
 
   defp get(repo, path, opts) do

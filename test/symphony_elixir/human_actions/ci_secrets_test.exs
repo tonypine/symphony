@@ -12,20 +12,22 @@ defmodule SymphonyElixir.HumanActions.CiSecretsTest do
   # Answers from the test process's dictionary and reports every call, so a test sees each GitHub
   # request the read makes.
   defmodule FakeGitHub do
+    alias SymphonyElixir.TestSupport.CiLogAnswer
+
     def list_branch_runs(repo, branch, _opts) do
       send(self(), {:list_runs, repo, branch})
       Process.get(:runs)
     end
 
-    def fetch_failed_log(run_id, opts) do
-      send(self(), {:fetch_log, run_id, opts[:repo]})
-      Process.get({:log, run_id}, {:ok, ""})
+    def read_ci_log(repo, {:run, run_id} = target, opts) do
+      send(self(), {:read_log, run_id, opts[:attempt], repo})
+      with {:ok, log} <- Process.get({:log, run_id}, {:ok, ""}), do: CiLogAnswer.of(target, log)
     end
   end
 
   defp run(id, workflow, conclusion, attrs \\ %{}) do
     Map.merge(
-      %{id: id, workflow_name: workflow, status: "COMPLETED", conclusion: conclusion, url: "https://github.com/acme/cycle/actions/runs/#{id}", created_at: nil},
+      %{id: id, attempt: 1, workflow_name: workflow, status: "COMPLETED", conclusion: conclusion, url: "https://github.com/acme/cycle/actions/runs/#{id}", created_at: nil},
       attrs
     )
   end
@@ -57,15 +59,15 @@ defmodule SymphonyElixir.HumanActions.CiSecretsTest do
   describe "missing_secrets/1" do
     test "names the secrets a failed-step log says are missing" do
       log = """
-      release\tSign\t2026-10-04T10:00:00.0000000Z ##[group]Run ./scripts/sign.sh
-      release\tSign\t2026-10-04T10:00:00.0000000Z   MACOS_CERTIFICATE: ***
-      release\tSign\t2026-10-04T10:00:01.0000000Z Error: ${{ secrets.macos_certificate }} is empty
-      release\tSign\t2026-10-04T10:00:01.0000000Z secret MACOS_CERTIFICATE_PASSWORD is not set
-      release\tSign\t2026-10-04T10:00:01.0000000Z ::error::Missing secret: `NOTARY_KEY`
-      release\tSign\t2026-10-04T10:00:01.0000000Z missing required secret APPLE_TEAM_ID
-      release\tSign\t2026-10-04T10:00:01.0000000Z The 'SLACK_WEBHOOK' secret has not been configured
-      release\tSign\t2026-10-04T10:00:01.0000000Z SIGNING_KEY=#{@fake_value} secret is not set
-      release\tSign\t2026-10-04T10:00:02.0000000Z Error: Process completed with exit code 1.
+      2026-10-04T10:00:00.0000000Z ##[group]Run ./scripts/sign.sh
+      2026-10-04T10:00:00.0000000Z   MACOS_CERTIFICATE: ***
+      2026-10-04T10:00:01.0000000Z Error: ${{ secrets.macos_certificate }} is empty
+      2026-10-04T10:00:01.0000000Z secret MACOS_CERTIFICATE_PASSWORD is not set
+      2026-10-04T10:00:01.0000000Z ::error::Missing secret: `NOTARY_KEY`
+      2026-10-04T10:00:01.0000000Z missing required secret APPLE_TEAM_ID
+      2026-10-04T10:00:01.0000000Z The 'SLACK_WEBHOOK' secret has not been configured
+      2026-10-04T10:00:01.0000000Z SIGNING_KEY=#{@fake_value} secret is not set
+      2026-10-04T10:00:02.0000000Z Error: Process completed with exit code 1.
       """
 
       assert CiSecrets.missing_secrets(log) == ["MACOS_CERTIFICATE", "MACOS_CERTIFICATE_PASSWORD", "NOTARY_KEY", "APPLE_TEAM_ID", "SLACK_WEBHOOK"]
@@ -110,7 +112,7 @@ defmodule SymphonyElixir.HumanActions.CiSecretsTest do
       {collected, cache} = collect(%{})
 
       assert_received {:list_runs, "acme/cycle", "main"}
-      assert_received {:fetch_log, "8", "acme/cycle"}
+      assert_received {:read_log, "8", 1, "acme/cycle"}
       assert_received {:projects_query, %{"slugId" => %{"eq" => "cycle"}}}
 
       assert %{"project-1" => %{project: %{id: "project-1", name: "Cycle"}, actions: [signing, notary]}} = collected
@@ -137,8 +139,13 @@ defmodule SymphonyElixir.HumanActions.CiSecretsTest do
 
       # The same red run again: its log and the project are not read twice.
       {^collected, cache} = collect(cache)
-      refute_received {:fetch_log, _run_id, _repo}
+      refute_received {:read_log, _run_id, _attempt, _repo}
       refute_received {:projects_query, _filter}
+
+      # Run again and red again: the new attempt's own log is read.
+      Process.put(:runs, {:ok, [run("8", "Release", "FAILURE", %{attempt: 2}), run("7", "Release", "FAILURE")]})
+      {^collected, cache} = collect(cache)
+      assert_received {:read_log, "8", 2, "acme/cycle"}
 
       Process.put(:runs, {:ok, [run("9", "Release", "SUCCESS"), run("8", "Release", "FAILURE"), run("7", "Release", "FAILURE")]})
       assert {%{}, cache} = collect(cache)
@@ -151,12 +158,12 @@ defmodule SymphonyElixir.HumanActions.CiSecretsTest do
 
       assert {%{}, cache} = collect(%{})
       assert_received {:list_runs, "acme/cycle", "main"}
-      assert_received {:fetch_log, "8", "acme/cycle"}
+      assert_received {:read_log, "8", 1, "acme/cycle"}
       refute_received {:projects_query, _filter}
 
       assert {%{}, ^cache} = collect(cache)
       assert_received {:list_runs, "acme/cycle", "main"}
-      refute_received {:fetch_log, _run_id, _repo}
+      refute_received {:read_log, _run_id, _attempt, _repo}
 
       assert {%{}, %{}} = collect(%{}, github_repo: fn _repo -> nil end)
       refute_received {:list_runs, _repo, _branch}

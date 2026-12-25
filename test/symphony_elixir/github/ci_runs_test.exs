@@ -2,6 +2,7 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.GitHub.CiRuns
+  alias SymphonyElixir.TestSupport.RerunRun
 
   @repo "acme/app"
   @sha "103298b05c0ffee0000000000000000000000000"
@@ -59,6 +60,7 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
         assert {:ok, %{repo: @repo, total: 2, runs: [rerun, failed]}} = read(args, answers)
         assert %{run_id: 101, workflow: "e2e", branch: "main", commit: @sha, started_by: "push"} = rerun
         assert %{attempt: 2, conclusion: "success"} = rerun
+        assert rerun.attempt_count == 2
         assert [%{attempt: 1, conclusion: "failure"}] = rerun.earlier_attempts
         assert %{run_id: 100, conclusion: "failure", earlier_attempts: []} = failed
       end
@@ -105,6 +107,27 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
       assert %{attempt: 1, conclusion: "failure", jobs: [%{job_id: 9, name: "hosts", failed_steps: ["Run it"]}]} = first
       assert %{attempt: 2, conclusion: "success", jobs: %{unread: "The jobs of attempt 2 could not be read" <> _why}} = second
     end
+  end
+
+  test "a run that failed and passed when run again says what each attempt came to, and reads the one it is asked for" do
+    read = fn args -> CiRuns.read(@repo, Map.put(args, "run_id", RerunRun.run_id()), gh_runner: RerunRun.gh()) end
+
+    assert {:ok, %{run: %{attempt_count: 2, conclusion: "success", attempts: [second, first]}}} = read.(%{})
+    assert %{attempt: 2, conclusion: "success"} = second
+    assert %{attempt: 1, conclusion: "failure", jobs: [%{name: "ci-gate"}, failed]} = first
+    assert %{name: "publish-images", conclusion: "failure", failed_steps: ["Publish the app images"]} = failed
+    assert to_string(failed.job_id) == RerunRun.failed_job_id()
+
+    assert {:ok, %{run: %{attempt: 2, attempts: [^first]}}} = read.(%{"attempt" => "1"})
+    assert {:error, {:ci_runs, %{"code" => "attempt_not_found", "message" => "Run 50888396461 has no attempt 3: it has 2."}}} = read.(%{"attempt" => 3})
+  end
+
+  test "an attempt GitHub does not give says why, and is not left out" do
+    answers = %{"actions/runs?per_page=10" => runs([run(%{"run_attempt" => 7})])}
+    assert {:ok, %{runs: [%{attempt_count: 7, earlier_attempts: earlier}]}} = read(%{}, answers)
+    assert [%{attempt: 6, unread: unread} | _older] = earlier
+    assert unread == "gh ended with status 1. GitHub answered: HTTP 404: actions/runs/101/attempts/6"
+    assert Enum.map(earlier, & &1.attempt) == [6, 5, 4, 3]
   end
 
   describe "an artifact" do
@@ -158,6 +181,8 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
           {%{"run_id" => 1, "artifact_id" => 2}, "ambiguous_ci_runs_target"},
           {%{"run_id" => 1, "on_branch" => "main"}, "ambiguous_ci_runs_target"},
           {%{"file" => "a.log"}, "file_without_artifact"},
+          {%{"attempt" => 1}, "attempt_without_run"},
+          {%{"run_id" => 1, "attempt" => 0}, "invalid_id"},
           {%{"run_id" => "../1"}, "invalid_id"},
           {%{"artifact_id" => 0}, "invalid_id"},
           {%{"commit" => "main"}, "invalid_commit"},

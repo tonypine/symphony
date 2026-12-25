@@ -1,43 +1,59 @@
 defmodule SymphonyElixir.GitHub.CiLog do
   @moduledoc """
   The failed jobs of a GitHub Actions run, a single job or a pull request's checks, read with `gh`
-  the way the PR watcher reads a red head's log, and bounded for an agent's context or a ticket.
+  and bounded for an agent's context or a ticket.
+
+  A job id belongs to one attempt of its run, and its log is read by that id from the jobs API
+  (`SymphonyElixir.GitHub.PullRequest.job_log/3`). `gh run view --job <id>` is never used for it:
+  without `--attempt` it downloads the logs of the run's latest attempt and finds the job in them by
+  its name, so the log of a failure that was run again came back as the rerun's.
+
+  A run is read at one attempt. Asked for none, with `failed_only`, it is the newest that failed, so a
+  failure is not replaced by the rerun that passed; else the latest. The read names the attempt, lists
+  the others with their conclusions (`attempts`), and `attempt_notice` says so when there are several.
 
   Each job comes with its failed steps, its check annotations (`Process completed with exit code
-  1`, a test's `file:line`) and the last lines of its log (`gh run view --job <id> --log-failed`,
-  or `--log` for every step), without `gh`'s job, step and timestamp columns. With `failed_only`,
-  the log is the failed steps' own lines, cut out of what `gh` prints by
-  `SymphonyElixir.GitHub.StepLog` (`log_of: "failed_steps"`): `gh` prints the whole job when it
-  cannot match the log to the steps, and the job's end is then the steps that ran after the failure.
-  When the failed steps' lines cannot be told apart, the log is the end of the whole job's log
-  (`log_of: "job"`) and `notice` says so, naming the steps. The read is held to
-  one repository: a run or job whose URL is not that repository's is refused, and so, when
-  `failed_only` is set, is a job that did not fail.
+  1`, a test's `file:line`) and its log, without timestamps and colours. With `failed_only`, the log is
+  the failed steps' own lines, cut out by `SymphonyElixir.GitHub.StepLog` (`log_of: "failed_steps"`).
+  When they cannot be told apart, the log is the whole job's (`log_of: "job"`) and `notice` says so,
+  naming the steps.
 
-  The scoped tool `github_ci_log` reads it for any agent run (`SymphonyElixir.AgentTools.GitHub`),
-  and the epic review quotes it in the follow-up it files for a red CI (`SymphonyElixir.EpicReview`).
+  A log comes back whole when it fits: at most 400 lines a job and 40,000 characters an answer,
+  shared between its jobs. That is some 13,000 tokens, which leaves room in an agent's context, and more
+  than nearly every failed step prints. A longer one comes back as its end, where a step's failure is,
+  with `first_line`, `last_line` and `total_lines`, and `rest` names the call that reads the other
+  lines: the job's id with `:from_line`.
+
+  The read is held to one repository: a run or job whose URL is not that repository's is refused, and
+  so, when `failed_only` is set, is a job that did not fail.
+
+  It is the one read of a failed log: the scoped tool `github_ci_log` gives it to any agent run
+  (`SymphonyElixir.AgentTools.GitHub`), the epic review quotes it in the follow-up it files for a red CI
+  (`SymphonyElixir.EpicReview`), and what Symphony reads of a red check or of a red run on its own, it reads
+  through `SymphonyElixir.GitHub.FailedLog`, from the ids it already holds. The fix tickets of `main`'s
+  workflows cut the same jobs' logs with the same `SymphonyElixir.GitHub.StepLog` (`SymphonyElixir.GitHub.FailedJobs`).
   """
 
-  alias SymphonyElixir.GitHub.{PullRequest, StepLog}
+  alias SymphonyElixir.GitHub.{CiRefusal, PullRequest, RunAttempts, StepLog}
 
   @default_line_limit 400
-  @line_chars 1_000
+  @answer_chars 40_000
   @job_limit 10
   @annotation_limit 50
-  @run_fields "databaseId,url,workflowName,jobs"
-  @gh_prefix ~r/\A[^\t]*\t[^\t]*\t\x{FEFF}?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/u
 
-  @typedoc "What to read: a workflow run, one job, or the checks of a pull request, by number."
-  @type target :: {:run, String.t()} | {:job, String.t()} | {:pr, String.t()}
+  @typedoc "What to read: a workflow run, one job, several jobs, or the checks of a pull request, by number."
+  @type target :: {:run, String.t()} | {:job, String.t()} | {:jobs, [String.t(), ...]} | {:pr, String.t()}
 
   @typedoc """
-  One job's read: its failed steps, annotations and the last lines of its log, and what that log is
-  of: `"failed_steps"` (the failed steps' own lines) or `"job"` (the job's log as `gh` prints it),
-  with a `notice` when the failed steps' lines could not be told apart from the job's.
+  One job's read: the attempt it ran in, its failed steps, annotations and lines `first_line` to
+  `last_line` of its log, and what that log is of: `"failed_steps"` (the failed steps' own lines) or
+  `"job"` (every step's), with a `notice` when the failed steps' lines could not be told apart from the
+  job's or its log could not be read, and how to read the `rest` when lines were left out.
   """
   @type job :: %{
           job_id: String.t(),
           run_id: String.t() | nil,
+          attempt: pos_integer() | nil,
           name: String.t() | nil,
           conclusion: String.t() | nil,
           url: String.t() | nil,
@@ -46,24 +62,33 @@ defmodule SymphonyElixir.GitHub.CiLog do
           log: String.t(),
           log_of: String.t(),
           notice: String.t() | nil,
-          log_lines: non_neg_integer(),
+          first_line: non_neg_integer(),
+          last_line: non_neg_integer(),
           total_lines: non_neg_integer(),
-          truncated: boolean()
+          truncated: boolean(),
+          rest: String.t() | nil
         }
 
-  @typedoc "The read: the repository, the target, the jobs read and how many more were left out."
+  @typedoc """
+  The read: the repository, the target, the jobs read and how many more were left out; for a run, the
+  `attempt` read, how many it has and what each came to.
+  """
   @type read :: %{
-          repo: String.t(),
-          target: String.t(),
-          workflow: String.t() | nil,
-          url: String.t() | nil,
-          failed_only: boolean(),
-          line_limit: pos_integer(),
-          jobs: [job()],
-          omitted_jobs: non_neg_integer()
+          optional(:attempt) => pos_integer(),
+          optional(:attempt_count) => pos_integer(),
+          optional(:attempts) => [RunAttempts.attempt()],
+          optional(:attempt_notice) => String.t() | nil,
+          required(:repo) => String.t(),
+          required(:target) => String.t(),
+          required(:workflow) => String.t() | nil,
+          required(:url) => String.t() | nil,
+          required(:failed_only) => boolean(),
+          required(:line_limit) => pos_integer(),
+          required(:jobs) => [job()],
+          required(:omitted_jobs) => non_neg_integer()
         }
 
-  @doc "How many log lines a job keeps by default, its last ones."
+  @doc "How many log lines a job comes with at most, by default."
   @spec default_line_limit() :: pos_integer()
   def default_line_limit, do: @default_line_limit
 
@@ -71,9 +96,9 @@ defmodule SymphonyElixir.GitHub.CiLog do
   @spec job_limit() :: pos_integer()
   def job_limit, do: @job_limit
 
-  @doc "How many characters a log line or annotation keeps at most."
-  @spec line_chars() :: pos_integer()
-  def line_chars, do: @line_chars
+  @doc "How many characters of logs one read holds at most, shared between its jobs."
+  @spec answer_chars() :: pos_integer()
+  def answer_chars, do: @answer_chars
 
   @doc """
   The target of a tool call's arguments: exactly one of `run_id`, `job_id` and `pr_number`, each a
@@ -97,6 +122,34 @@ defmodule SymphonyElixir.GitHub.CiLog do
   defp numeric_id(_id), do: {:error, :invalid_ci_log_target}
 
   @doc """
+  The options of `read/3` in a tool call's arguments: `attempt`, one of a `run_id`'s, and `from_line`,
+  a line of a `job_id`'s log. A job id is already one attempt's.
+  """
+  @spec options(map()) :: {:ok, keyword()} | {:error, term()}
+  def options(args) when is_map(args) do
+    cond do
+      args["attempt"] != nil and args["run_id"] == nil ->
+        refuse("attempt_without_run", "`attempt` is one of a run's: pass it with run_id. A job_id is one attempt's job already, so pass that alone.")
+
+      args["from_line"] != nil and args["job_id"] == nil ->
+        refuse("from_line_without_job", "`from_line` is a line of one job's log: pass it with that job's job_id.")
+
+      true ->
+        with {:ok, attempt} <- positive(args, "attempt"),
+             {:ok, from_line} <- positive(args, "from_line"),
+             do: {:ok, [attempt: attempt, from_line: from_line]}
+    end
+  end
+
+  defp positive(args, name) do
+    case args[name] && numeric_id(args[name]) do
+      nil -> {:ok, nil}
+      {:ok, number} -> {:ok, String.to_integer(number)}
+      {:error, _reason} -> refuse("invalid_#{name}", "`#{name}` must be a positive number.")
+    end
+  end
+
+  @doc """
   The `owner/repo` (or `host/owner/repo` on GitHub Enterprise) of a GitHub run, job or pull request
   URL, or nil for any other URL.
   """
@@ -115,8 +168,11 @@ defmodule SymphonyElixir.GitHub.CiLog do
   Reads `target` in `repo` (`owner/repo` or `host/owner/repo`).
 
   Options: `:failed_only` (default true: only failed jobs, and only their failed steps' log),
-  `:line_limit` (the last lines kept per job, default #{@default_line_limit}), and `:gh_runner` and
-  `:cwd` for `gh`.
+  `:attempt` (the attempt of a run to read, else as the moduledoc says), `:from_line` (the log's lines
+  from that one on, for a job, in place of its end), `:line_limit` (the most lines per job, default
+  #{@default_line_limit}), `:max_chars` (fewer characters of logs than the #{@answer_chars} an answer
+  holds), `:whole` (every line of every job, for a reader that looks for something in them rather than an agent),
+  `:annotations` (default true: read each job's), and `:gh_runner` and `:cwd` for `gh`.
   """
   @spec read(String.t(), target(), keyword()) :: {:ok, read()} | {:error, term()}
   def read(repo, target, opts \\ []) when is_binary(repo) and is_list(opts) do
@@ -125,7 +181,9 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
     with {:ok, repo_parts} <- parse_repo(repo),
          {:ok, source, jobs, omitted} <- jobs(repo_parts, target, failed_only, opts),
-         {:ok, jobs} <- read_jobs(jobs, repo_parts, failed_only, line_limit, opts) do
+         limits = limits(line_limit, length(jobs), opts),
+         {:ok, jobs} <- read_jobs(jobs, repo_parts, failed_only, limits, opts),
+         :ok <- line_in_log(jobs, Keyword.get(opts, :from_line)) do
       {:ok,
        Map.merge(source, %{
          repo: repo,
@@ -137,6 +195,14 @@ defmodule SymphonyElixir.GitHub.CiLog do
        })}
     end
   end
+
+  defp limits(line_limit, job_count, opts) do
+    if whole?(opts),
+      do: [max_lines: :infinity, max_chars: :infinity],
+      else: [max_lines: line_limit, max_chars: opts |> Keyword.get(:max_chars, @answer_chars) |> min(@answer_chars) |> div(job_count)]
+  end
+
+  defp whole?(opts), do: Keyword.get(opts, :whole, false)
 
   @typedoc "A repository's host, owner and name, and the text they were read from."
   @type repo_parts :: %{host: String.t(), owner: String.t(), name: String.t(), repo: String.t()}
@@ -153,19 +219,26 @@ defmodule SymphonyElixir.GitHub.CiLog do
     end
   end
 
+  defp target_label({:jobs, ids}), do: "jobs #{Enum.join(ids, ", ")}"
   defp target_label({kind, id}), do: "#{kind} #{id}"
 
   # What the target is, the jobs to read for it in the order GitHub lists them (at most
   # `@job_limit`), and how many more were left out.
   defp jobs(repo, {:run, run_id}, failed_only, opts) do
-    with {:ok, output} <- PullRequest.run_gh(["run", "view", run_id, "-R", repo.repo, "--json", @run_fields], opts),
-         {:ok, %{} = run} <- decode(output, :invalid_ci_run_payload),
-         :ok <- in_repo(run["url"], repo, {:run_not_in_repo, run_id, repo.repo}) do
-      jobs = for job <- List.wrap(run["jobs"]), is_map(job), do: normalize_job(job, run_id)
+    with {:ok, run} <- get(repo, "actions/runs/#{run_id}", :invalid_ci_run_payload, opts),
+         :ok <- in_repo(run["html_url"], repo, {:run_not_in_repo, run_id, repo.repo}),
+         attempts = RunAttempts.read(run, &get(repo, &1, :invalid_ci_run_payload, opts)),
+         {:ok, attempt} <- attempt_to_read(attempts, Keyword.get(opts, :attempt), failed_only, run_id),
+         {:ok, jobs} <- PullRequest.attempt_jobs(repo.repo, run_id, attempt, opts) do
+      jobs = for job <- jobs, do: job |> Map.put(:job_id, job.id) |> with_failed_steps(run_id, attempt)
 
       case select(jobs, failed_only) do
-        [] -> {:error, {:no_failed_jobs, run_id}}
-        selected -> {:ok, %{workflow: run["workflowName"], url: run["url"]}, Enum.take(selected, @job_limit), omitted(selected)}
+        [] ->
+          {:error, {:no_failed_jobs, "attempt #{attempt} of run #{run_id} (its attempts: #{conclusions(attempts)})"}}
+
+        selected ->
+          read = %{workflow: run["name"], url: run["html_url"], attempt: attempt, attempt_count: RunAttempts.count(run), attempts: attempts}
+          {:ok, Map.put(read, :attempt_notice, attempt_notice(read)), within_limit(selected, opts), omitted(selected, opts)}
       end
     end
   end
@@ -174,6 +247,13 @@ defmodule SymphonyElixir.GitHub.CiLog do
     with {:ok, job} <- api_job(repo, job_id, opts),
          :ok <- failed_if_required(job, failed_only) do
       {:ok, %{workflow: nil, url: job.url}, [job], 0}
+    end
+  end
+
+  defp jobs(repo, {:jobs, ids}, failed_only, opts) do
+    with {:ok, source, jobs, omitted} <- api_jobs(repo, ids, nil, opts),
+         :ok <- all_failed_if_required(jobs, failed_only) do
+      {:ok, source, jobs, omitted}
     end
   end
 
@@ -189,11 +269,33 @@ defmodule SymphonyElixir.GitHub.CiLog do
         |> Enum.uniq()
 
       case job_ids do
-        [] -> {:error, {:no_failed_jobs, {:pr, number}}}
+        [] -> {:error, {:no_failed_jobs, "the checks of pull request #{number}, each as its latest attempt ended"}}
         ids -> api_jobs(repo, ids, pr_url, opts)
       end
     end
   end
+
+  # The attempt a run is read at. `attempts` holds the newest ones, the latest first.
+  defp attempt_to_read([latest | _earlier] = attempts, nil, failed_only, _run_id) do
+    failed = if failed_only, do: Enum.find(attempts, &failed?(Map.get(&1, :conclusion)))
+    {:ok, (failed || latest).attempt}
+  end
+
+  defp attempt_to_read([%{attempt: count} | _earlier], asked, _failed_only, _run_id) when is_integer(asked) and asked <= count, do: {:ok, asked}
+
+  defp attempt_to_read([%{attempt: count} | _earlier], asked, _failed_only, run_id),
+    do: refuse("attempt_not_found", "Run #{run_id} has no attempt #{asked}: it has #{count}.")
+
+  defp attempt_notice(%{attempt_count: 1}), do: nil
+
+  defp attempt_notice(%{attempt: attempt, attempt_count: count, attempts: attempts}) do
+    "This is attempt #{attempt} of #{count}. The run's attempts, the latest first: #{conclusions(attempts)}. Pass `attempt` with the run_id to read another."
+  end
+
+  defp conclusions(attempts), do: Enum.map_join(attempts, ", ", &"#{&1.attempt} #{conclusion(&1)}")
+
+  defp conclusion(%{unread: why}), do: "could not be read (#{why})"
+  defp conclusion(%{conclusion: conclusion, status: status}), do: conclusion || status || "has no conclusion"
 
   # A pull request's check is read when it is a GitHub Actions job of this repository; a status
   # context or another app's check has no log to read.
@@ -208,9 +310,9 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
   defp check_job_id(_check, _repo), do: []
 
-  defp api_jobs(repo, ids, pr_url, opts) do
+  defp api_jobs(repo, ids, url, opts) do
     ids
-    |> Enum.take(@job_limit)
+    |> within_limit(opts)
     |> Enum.reduce_while({:ok, []}, fn id, {:ok, jobs} ->
       case api_job(repo, id, opts) do
         {:ok, job} -> {:cont, {:ok, [job | jobs]}}
@@ -218,33 +320,34 @@ defmodule SymphonyElixir.GitHub.CiLog do
       end
     end)
     |> case do
-      {:ok, jobs} -> {:ok, %{workflow: nil, url: pr_url}, Enum.reverse(jobs), omitted(ids)}
+      {:ok, jobs} -> {:ok, %{workflow: nil, url: url}, Enum.reverse(jobs), omitted(ids, opts)}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp omitted(jobs), do: max(length(jobs) - @job_limit, 0)
+  defp within_limit(jobs, opts), do: if(whole?(opts), do: jobs, else: Enum.take(jobs, @job_limit))
+  defp omitted(jobs, opts), do: length(jobs) - length(within_limit(jobs, opts))
 
   defp api_job(repo, job_id, opts) do
-    with {:ok, output} <- PullRequest.run_gh(api_args(repo, "repos/#{repo.owner}/#{repo.name}/actions/jobs/#{job_id}"), opts),
-         {:ok, %{} = job} <- decode(output, :invalid_ci_job_payload),
+    with {:ok, job} <- get(repo, "actions/jobs/#{job_id}", :invalid_ci_job_payload, opts),
          :ok <- in_repo(job["html_url"], repo, {:job_not_in_repo, job_id, repo.repo}) do
-      {:ok, normalize_job(job, id(job["run_id"]))}
+      {:ok,
+       with_failed_steps(
+         %{job_id: job_id, name: job["name"], conclusion: upcase(job["conclusion"]), url: job["html_url"], steps: StepLog.steps(job["steps"])},
+         id(job["run_id"]),
+         job["run_attempt"]
+       )}
     end
   end
 
-  defp normalize_job(job, run_id) do
-    steps = StepLog.steps(job["steps"])
+  defp with_failed_steps(job, run_id, attempt) do
+    job
+    |> Map.take([:job_id, :name, :conclusion, :url, :steps])
+    |> Map.merge(%{run_id: run_id, attempt: attempt, failed_steps: for(%{name: name} <- StepLog.failed(job.steps), is_binary(name), do: name)})
+  end
 
-    %{
-      job_id: id(job["databaseId"] || job["id"]),
-      run_id: run_id,
-      name: job["name"],
-      conclusion: upcase(job["conclusion"]),
-      url: job["url"] || job["html_url"],
-      steps: steps,
-      failed_steps: for(%{name: name} <- StepLog.failed(steps), is_binary(name), do: name)
-    }
+  defp get(repo, path, error, opts) do
+    with {:ok, output} <- PullRequest.run_gh(api_args(repo, "repos/#{repo.owner}/#{repo.name}/#{path}"), opts), do: decode(output, error)
   end
 
   defp select(jobs, true), do: Enum.filter(jobs, &failed?(&1.conclusion))
@@ -255,6 +358,9 @@ defmodule SymphonyElixir.GitHub.CiLog do
   defp failed_if_required(job, true) do
     if failed?(job.conclusion), do: :ok, else: {:error, {:job_not_failed, job.job_id, job.conclusion}}
   end
+
+  defp all_failed_if_required(jobs, failed_only),
+    do: jobs |> Enum.map(&failed_if_required(&1, failed_only)) |> Enum.find(:ok, &(&1 != :ok))
 
   @doc "Whether a run's, job's or step's conclusion is a failure (`failure`, `timed_out`, `cancelled`, …)."
   @spec failed?(term()) :: boolean()
@@ -269,51 +375,68 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
   defp in_repo(_url, _repo, error), do: {:error, error}
 
-  defp read_jobs(jobs, repo, failed_only, line_limit, opts) do
-    jobs
-    |> Enum.reduce_while({:ok, []}, fn job, {:ok, read} ->
-      case read_log(job, repo, failed_only, opts) do
-        {:ok, log} ->
-          {log, scope} = scope(job, log, failed_only)
+  # Each job with its log. One whose log cannot be read (it was cancelled before it ran, say) says why
+  # and leaves the others' readable; the read fails when no log can be.
+  defp read_jobs(jobs, repo, failed_only, limits, opts) do
+    logs = for job <- jobs, do: {job, PullRequest.job_log(repo.repo, job.job_id, opts)}
 
-          job =
-            job
-            |> Map.delete(:steps)
-            |> Map.merge(tail(log, line_limit))
-            |> Map.merge(scope)
-            |> Map.put(:annotations, annotations(job, repo, opts))
-
-          {:cont, {:ok, [job | read]}}
-
-        {:error, reason} ->
-          {:halt, {:error, {:ci_log_unavailable, job.job_id, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, read} -> {:ok, Enum.reverse(read)}
-      {:error, reason} -> {:error, reason}
+    case Enum.all?(logs, &match?({_job, {:error, _reason}}, &1)) and hd(logs) do
+      {job, {:error, reason}} -> {:error, {:ci_log_unavailable, job.job_id, reason}}
+      false -> {:ok, for({job, log} <- logs, do: read_job(job, log, repo, failed_only, limits, opts))}
     end
   end
 
-  defp read_log(job, repo, failed_only, opts) do
-    PullRequest.run_gh(["run", "view", "--job", job.job_id, if(failed_only, do: "--log-failed", else: "--log"), "-R", repo.repo], opts)
+  defp read_job(job, {:ok, log}, repo, failed_only, limits, opts) do
+    {lines, scope} = scope(job, log, failed_only)
+    page = StepLog.page(lines, limits ++ Keyword.take(opts, [:from_line]))
+
+    job
+    |> Map.delete(:steps)
+    |> Map.merge(page)
+    |> Map.merge(scope)
+    |> Map.merge(%{rest: rest(page, job, failed_only), annotations: annotations(job, repo, opts)})
   end
+
+  defp read_job(job, {:error, reason}, repo, _failed_only, limits, opts) do
+    job
+    |> Map.delete(:steps)
+    |> Map.merge(StepLog.page([], limits))
+    |> Map.merge(%{log_of: "job", notice: "This job's log could not be read. #{CiRefusal.sentence(reason)}", rest: nil, annotations: annotations(job, repo, opts)})
+  end
+
+  # How to read the lines a page left out: the ones before it, a page back, and the ones after it.
+  defp rest(%{truncated: false}, _job, _failed_only), do: nil
+
+  defp rest(%{first_line: first, last_line: last, total_lines: total}, job, failed_only) do
+    before = if first > 1, do: "from_line #{max(first - (last - first + 1), 1)} for the ones just before them"
+    later = if last < total, do: "from_line #{last + 1} for the ones after them"
+    whole_job = if failed_only, do: "", else: ", failed_only false"
+    from_line = [before, later] |> Enum.reject(&is_nil/1) |> Enum.join(", or ")
+
+    "These are lines #{first} to #{last} of #{total}. Call {{tool:github_ci_log}} with job_id #{job.job_id}#{whole_job} and #{from_line}."
+  end
+
+  # Past the last line there is nothing to show, which would read as an empty log.
+  defp line_in_log([%{first_line: 0, total_lines: total, job_id: job_id}], from_line) when is_integer(from_line) and from_line > 1,
+    do: refuse("from_line_past_end", "The log of job #{job_id} has #{total} lines, so none from line #{from_line} on.")
+
+  defp line_in_log(_jobs, _from_line), do: :ok
 
   # The failed steps' own lines, in order, when each can be told apart from the job's log; else the
   # job's log, said to be the whole job's and not those steps'.
   defp scope(job, log, true) do
     case StepLog.failed(job.steps) do
-      [] -> {log, %{log_of: "job", notice: nil}}
-      steps -> isolated(log, Enum.map(steps, &{&1, StepLog.isolate(log, nil, &1)}))
+      [] -> {StepLog.lines(log), %{log_of: "job", notice: nil}}
+      steps -> isolated(log, Enum.map(steps, &{&1, StepLog.isolate(log, &1)}))
     end
   end
 
-  defp scope(_job, log, false), do: {log, %{log_of: "job", notice: nil}}
+  defp scope(_job, log, false), do: {StepLog.lines(log), %{log_of: "job", notice: nil}}
 
   defp isolated(log, isolated) do
     case for({step, :error} <- isolated, do: step_label(step)) do
-      [] -> {Enum.flat_map(isolated, fn {_step, {:ok, lines}} -> lines end) |> Enum.join("\n"), %{log_of: "failed_steps", notice: nil}}
-      unseparated -> {log, %{log_of: "job", notice: unseparated_notice(unseparated)}}
+      [] -> {Enum.flat_map(isolated, fn {_step, {:ok, lines}} -> lines end), %{log_of: "failed_steps", notice: nil}}
+      unseparated -> {StepLog.lines(log), %{log_of: "job", notice: unseparated_notice(unseparated)}}
     end
   end
 
@@ -323,22 +446,23 @@ defmodule SymphonyElixir.GitHub.CiLog do
   defp unseparated_notice([step]),
     do:
       "The lines of the failed step #{step} could not be separated from the job's log: GitHub's log names no step for them and " <>
-        "the step's times do not place them. The log below is the end of the whole job's log, every step's, not that step's own output."
+        "the step's times do not place them. The log below is the whole job's, every step's, not that step's own output."
 
   defp unseparated_notice(steps),
     do:
       "The lines of the failed steps #{Enum.join(steps, ", ")} could not be separated from the job's log: GitHub's log names no step " <>
-        "for them and the steps' times do not place them. The log below is the end of the whole job's log, every step's, not those steps' own output."
+        "for them and the steps' times do not place them. The log below is the whole job's, every step's, not those steps' own output."
 
   # The job's check annotations, the lines GitHub shows on the run's summary. An unreadable list
   # leaves them out: the log is what the read is for.
   defp annotations(job, repo, opts) do
-    with {:ok, output} <- PullRequest.run_gh(api_args(repo, "repos/#{repo.owner}/#{repo.name}/check-runs/#{job.job_id}/annotations"), opts),
+    with true <- Keyword.get(opts, :annotations, true),
+         {:ok, output} <- PullRequest.run_gh(api_args(repo, "repos/#{repo.owner}/#{repo.name}/check-runs/#{job.job_id}/annotations"), opts),
          {:ok, list} when is_list(list) <- Jason.decode(output) do
       for(%{} = annotation <- list, do: annotation_line(annotation))
       |> Enum.take(@annotation_limit)
     else
-      _unreadable -> []
+      _unasked_or_unreadable -> []
     end
   end
 
@@ -350,27 +474,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" ")
     |> String.replace(~r/\s*\n\s*/, " ")
-    |> clip()
+    |> StepLog.clip()
   end
-
-  # The last `line_limit` lines of the log, without `gh`'s job, step and timestamp columns, each
-  # clipped to `@line_chars`.
-  defp tail(log, line_limit) do
-    lines = log |> String.replace_invalid("?") |> String.trim_trailing() |> String.split("\n")
-    lines = if lines == [""], do: [], else: lines
-    kept = Enum.take(lines, -line_limit)
-
-    %{
-      log: Enum.map_join(kept, "\n", &(&1 |> String.replace(@gh_prefix, "") |> String.trim_trailing() |> clip())),
-      log_lines: length(kept),
-      total_lines: length(lines),
-      truncated: length(lines) > line_limit
-    }
-  end
-
-  @doc "A log line, cut to `line_chars/0` characters."
-  @spec clip(String.t()) :: String.t()
-  def clip(line), do: if(String.length(line) > @line_chars, do: String.slice(line, 0, @line_chars - 1) <> "…", else: line)
 
   @doc "The `gh` arguments that read `endpoint` on the host of `parse_repo/1`'s answer."
   @spec api_args(repo_parts(), String.t()) :: [String.t()]
@@ -383,6 +488,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
       _other -> {:error, error}
     end
   end
+
+  defp refuse(code, message), do: {:error, {:ci_log, %{"code" => code, "message" => message}}}
 
   defp id(value) when is_integer(value), do: Integer.to_string(value)
   defp id(value) when is_binary(value), do: value

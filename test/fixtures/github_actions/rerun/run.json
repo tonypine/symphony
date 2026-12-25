@@ -1,0 +1,15 @@
+{
+ "id": 50888396461,
+ "name": "ci",
+ "path": ".github/workflows/ci.yml",
+ "event": "push",
+ "head_branch": "main",
+ "head_sha": "1c7dac81480ef85066f6426ed5bfc9a86922db14",
+ "display_title": "ci: run CI and image publishing on Symphony's own Linux runners (#14)",
+ "html_url": "https://github.com/acme/app/actions/runs/50888396461",
+ "run_attempt": 2,
+ "status": "completed",
+ "conclusion": "success",
+ "run_started_at": "2026-12-21T22:17:58Z",
+ "updated_at": "2026-12-21T22:21:59Z"
+}

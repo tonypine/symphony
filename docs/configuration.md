@@ -273,6 +273,8 @@ entry owns, a removed path a part still claims).
   apps it connects to first.
 - `scenarios`: the end-to-end workflows, what each `covers` (parts or `from>to` connections), and
   its `run` line or the CI `workflow` it runs in.
+- `design_documents` (optional): the documents that say how the interface must look, each a `path`
+  and what it `covers` in one line; QA judges by them after the ticket's own designs.
 - `shared`: paths no part owns and the parts a change to them reaches.
 - `services`: what production needs (postgres, redis...), which a Linux run starts beside its
   sandbox.
@@ -1814,7 +1816,9 @@ files on `uploads.linear.app`, the newest attachment of each title, up to 20 per
 per file) into `design/` in the pass's temp folder, and the prompt names each file's path, or says
 none is attached. A file it cannot download is logged and left out. The prompt names where the
 design comes from, in order: the ticket's and the parent's Screens documents and HTML screens, then
-`docs/design/design-system.md` and `docs/design/director-app-screens.md` in the worktree.
+the documents the repository's manifest declares (`design_documents`, each by its path and what it
+covers, as the head's manifest has them). For a repository that declares none, the prompt says so and
+names what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
 
 QA never runs the test suite, `make all`, coverage or Dialyzer: a pass starts only once CI is green
 on the PR head, so the prompt and every built-in playbook tell the agent to rely on CI and to build
@@ -2730,7 +2734,8 @@ workers:
 
 ### `github`
 
-GitHub integration defaults.
+GitHub integration defaults. `failed_run_log_max_bytes` caps the characters of logs
+`github_get_failed_run_log` answers with when it is under the 40,000 every CI log read holds.
 
 ```yaml
 github:
@@ -3687,9 +3692,9 @@ lists:
   post to, and its workflow runs are not read. Only the secret's name is taken from the log, never a
   value.
 
-  Each read costs one `gh run list` per repository, plus one `gh run view --log-failed` per
-  workflow whose latest run is newly red twice in a row: a run's log is read once, as the CI poller
-  reads a PR's. Finding the repository's projects costs one Linear request per repository, the
+  Each read costs one `gh run list` per repository, plus a read of the
+  failed jobs and their logs per workflow whose latest run is newly red twice in a row: each attempt's
+  log is read once, at the attempt the list gave the failure for. Finding the repository's projects costs one Linear request per repository, the
   first time one of its workflows fails this way. When GitHub or Linear cannot be read, the
   repository's last actions stay listed.
 
@@ -4432,9 +4437,9 @@ others to the implementation runs.
 | `github_get_pull_request` | Reads the run's pull request (the current branch's; in QA, the one it judges): title, description, state, URL and branches. |
 | `github_get_pr_checks` | Reads its checks: names, status and conclusions. |
 | `github_list_pr_comments`, `github_list_pr_review_comments`, `github_list_pr_reviews` | Read its comments and reviews. |
-| `github_get_failed_run_log` | Reads the failed log of its latest failing run, clamped to `github.failed_run_log_max_bytes`. |
-| `github_ci_log` | Reads a failed job's log: pass `run_id` (a run's failed jobs), `job_id` (one job) or `pr_number` (a pull request's failed checks). Each job comes with its failed steps, its annotations and the last 400 lines of its failed steps' log, each line clipped, at most 10 jobs. `failed_only` (default true) refuses a job that did not fail; `false` reads every job and step. A run or job of another repository is refused. |
-| `github_ci_runs` | Reads the repository's workflow runs on any branch, `main` included, and changes nothing. Lists runs (`workflow`, `on_branch`, `commit`, `result`, `limit`), each with its earlier attempts; `run_id` gives one run's attempts, their jobs and its artifacts; `artifact_id` (and `file`) an artifact's text files. |
+| `github_get_failed_run_log` | The same read as `github_ci_log` for its latest failing run, so the run's id need not be known: the newest attempt that failed, or the one `attempt` names, and the answer says which. |
+| `github_ci_log` | Reads a failed job's log: pass `run_id` (a run's failed jobs), `job_id` (one job) or `pr_number` (a pull request's failed checks). A run that was run again has several attempts: `attempt` names the one to read, else it is the newest that failed, and the answer names the others. Each job (at most 10) comes with its failed steps, its annotations and its failed steps' log: whole up to 400 lines a job and 40,000 characters an answer, else its end, with how to read the rest (`job_id` and `from_line`). `failed_only` (default true) refuses a job that did not fail; `false` reads every job and step. A run or job of another repository is refused. |
+| `github_ci_runs` | Reads the repository's workflow runs on any branch, `main` included, and changes nothing. Lists runs (`workflow`, `on_branch`, `commit`, `result`, `limit`), each with its number of attempts and what the earlier ones came to; `run_id` gives one run's attempts (or the one `attempt` names), their jobs and its artifacts; `artifact_id` (and `file`) an artifact's text files. |
 | `github_fetch_origin`, `github_sync_base` | Fetch `origin`, and merge the base branch outside the sandbox. |
 | `github_create_pull_request`, `github_update_pull_request_body`, `github_add_pr_comment`, `github_reply_to_review_comment` | Open the pull request and write on it. |
 | `github_push_branch` | Pushes the branch (see [Push check](#push-check)). |

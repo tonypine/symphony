@@ -21,7 +21,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.ErrorSentence
-  alias SymphonyElixir.GitHub.CiRuns
+  alias SymphonyElixir.GitHub.{CiLog, CiRuns}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
@@ -531,17 +531,25 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "github_get_failed_run_log",
-      "description" => "Read the length-clamped failed-step log excerpt for the latest failing GitHub Actions run on the current pull request.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      "description" =>
+        "The same read as {{tool:github_ci_log}}, for the latest failing GitHub Actions run among the checks of the current pull request, so you need not know its run_id. Its answer names the attempt read.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "attempt" => %{"type" => ["integer", "string"], "description" => "The run's attempt to read; without it, the newest that failed."}
+        }
+      }
     },
     %{
       "name" => "github_ci_log",
       "description" =>
         "Read the log of a failed GitHub Actions job in this run's repository, to name a red check's cause instead of guessing it from the job's name. " <>
           "Pass one of run_id (a workflow run: its failed jobs), job_id (one job) or pr_number (the failed checks of a pull request). " <>
-          "Each job comes with its failed steps, its annotations and the last #{SymphonyElixir.GitHub.CiLog.default_line_limit()} lines of its failed steps' own log " <>
-          "(at most #{SymphonyElixir.GitHub.CiLog.job_limit()} jobs). When a failed step's lines cannot be separated from the job's log, the job's notice says so, names the step, and its log is the end of the whole job's (log_of: job). " <>
-          "failed_only (default true) refuses a job that did not fail; false reads every job and step. " <>
+          "A run that was run again has several attempts: attempt names the one to read. Without it you get the newest attempt that failed, and the answer names it and the others. A job_id is one attempt's job. " <>
+          "Each job comes with its failed steps, its annotations and its failed steps' own log (at most #{CiLog.job_limit()} jobs). The log is whole when it is at most #{CiLog.default_line_limit()} lines and the answer at most #{CiLog.answer_chars()} characters; " <>
+          "a longer one is cut to its end, and the job's `rest` says how to read the other lines, with job_id and from_line. When a failed step's lines cannot be separated from the job's log, the job's notice says so, names the step, and its log is the whole job's (log_of: job). " <>
+          "failed_only (default true) refuses a job that did not fail; false reads every job and step. Symphony asks GitHub, so you need no token. " <>
           "A run, job or pull request of another repository is refused.",
       "inputSchema" => %{
         "type" => "object",
@@ -550,6 +558,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "run_id" => %{"type" => ["integer", "string"], "description" => "A workflow run id, as in .../actions/runs/<run_id>."},
           "job_id" => %{"type" => ["integer", "string"], "description" => "A job id, as in .../actions/runs/<run_id>/job/<job_id>."},
           "pr_number" => %{"type" => ["integer", "string"], "description" => "A pull request number in this repository."},
+          "attempt" => %{"type" => ["integer", "string"], "description" => "With run_id: the attempt to read, as in .../actions/runs/<run_id>/attempts/<attempt>."},
+          "from_line" => %{"type" => ["integer", "string"], "description" => "With job_id: read the log from this line on, in place of its end. Lines count from 1."},
           "failed_only" => %{"type" => "boolean", "description" => "Only failed jobs and their failed steps (default true)."}
         }
       }
@@ -558,8 +568,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "name" => "github_ci_runs",
       "description" =>
         "Read the GitHub Actions workflow runs of this run's repository, on any branch, main included. It only reads. " <>
-          "With no run_id or artifact_id it lists runs, newest first, each with its result and its earlier attempts; filter them by workflow, on_branch, commit and result. " <>
-          "With run_id it returns that run's attempts, the jobs of each ({{tool:github_ci_log}} reads a job's log by its job_id) and its artifacts. " <>
+          "With no run_id or artifact_id it lists runs, newest first, each with its result, how many attempts it has and what the earlier ones came to; filter them by workflow, on_branch, commit and result. " <>
+          "With run_id it returns that run's attempts (or the one `attempt` names), the jobs of each with their failed steps ({{tool:github_ci_log}} reads a job's log by its job_id) and its artifacts. " <>
           "With artifact_id it returns the artifact's text files, the last lines of each, and names the ones left out for size; pass `file` to read one alone.",
       "inputSchema" => %{
         "type" => "object",
@@ -571,6 +581,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "result" => %{"type" => "string", "enum" => CiRuns.results(), "description" => "Only runs with this result."},
           "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => CiRuns.max_runs(), "description" => "How many runs to list (default 10)."},
           "run_id" => %{"type" => ["integer", "string"], "description" => "One workflow run, as in .../actions/runs/<run_id>."},
+          "attempt" => %{"type" => ["integer", "string"], "description" => "With run_id: only this attempt of the run."},
           "artifact_id" => %{"type" => ["integer", "string"], "description" => "One artifact, by the id its run lists."},
           "file" => %{"type" => "string", "description" => "With artifact_id: the one file of the artifact to read."}
         }
@@ -653,8 +664,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_list_pr_comments" => [],
     "github_list_pr_review_comments" => [],
     "github_list_pr_reviews" => [],
-    "github_get_failed_run_log" => [],
-    "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
+    "github_get_failed_run_log" => ["attempt"],
+    "github_ci_log" => ["run_id", "attempt", "job_id", "from_line", "pr_number", "failed_only"],
     "github_ci_runs" => CiRuns.arguments(),
     "run_tests" => ["files", "tests", "repeat", "runner"],
     "list_tests" => ["files"],
@@ -1030,7 +1041,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp execute_github_tool("github_list_pr_reviews", context, _args, opts), do: GitHub.list_pr_reviews(context, opts)
-  defp execute_github_tool("github_get_failed_run_log", context, _args, opts), do: GitHub.get_failed_run_log(context, opts)
+  defp execute_github_tool("github_get_failed_run_log", context, args, opts), do: GitHub.get_failed_run_log(context, args, opts)
   defp execute_github_tool("github_ci_log", context, args, opts), do: GitHub.ci_log(context, args, opts)
   defp execute_github_tool("github_ci_runs", context, args, opts), do: GitHub.ci_runs(context, args, opts)
 
@@ -1226,6 +1237,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
   defp tool_error_payload({:services, error}), do: %{"error" => error}
   defp tool_error_payload({:ci_runs, error}), do: %{"error" => error}
+  defp tool_error_payload({:ci_log, error}), do: %{"error" => error}
   defp tool_error_payload({:infrastructure, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
@@ -2155,7 +2167,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp tool_error_payload({:no_failed_jobs, target}) do
-    %{"error" => %{"code" => "no_failed_jobs", "message" => "No failed GitHub Actions job to read for #{inspect(target)}. Pass failed_only: false to read every job."}}
+    %{
+      "error" => %{
+        "code" => "no_failed_jobs",
+        "message" => "No failed GitHub Actions job to read in #{target}. {{tool:github_ci_runs}} lists the attempts and jobs of a run. Pass failed_only: false to read every job."
+      }
+    }
   end
 
   defp tool_error_payload(reason) when reason in [:missing_ci_log_target, :ambiguous_ci_log_target, :invalid_ci_log_target] do

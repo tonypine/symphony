@@ -13,8 +13,10 @@ defmodule SymphonyElixir.HumanActionsTest do
 
   # GitHub as the test process's dictionary says it is.
   defmodule FakeGitHub do
+    alias SymphonyElixir.TestSupport.CiLogAnswer
+
     def list_branch_runs("acme/cycle", "main", _opts), do: {:ok, Process.get(:runs)}
-    def fetch_failed_log(run_id, repo: "acme/cycle"), do: {:ok, Process.get({:log, run_id})}
+    def read_ci_log("acme/cycle", {:run, run_id} = target, _opts), do: CiLogAnswer.of(target, Process.get({:log, run_id}))
   end
 
   defp action(key, attrs \\ %{}) do
@@ -235,7 +237,7 @@ defmodule SymphonyElixir.HumanActionsTest do
   test "lists a workflow on the default branch that keeps failing on a missing secret, until it is green again" do
     clock = start_clock(0)
     fake_value = "ghp_" <> String.duplicate("A1b2", 9)
-    red = fn id -> %{id: id, workflow_name: "Release", status: "COMPLETED", conclusion: "FAILURE", url: nil, created_at: nil} end
+    red = fn id -> %{id: id, attempt: 1, workflow_name: "Release", status: "COMPLETED", conclusion: "FAILURE", url: nil, created_at: nil} end
 
     github_opts = [github: FakeGitHub, github_repo: fn %{name: "cycle"} -> "acme/cycle" end, base_branch: fn "cycle" -> "main" end]
     ci_collect = fn repos, cache, opts -> CiSecrets.collect(repos, cache, opts ++ github_opts) end

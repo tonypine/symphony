@@ -23,7 +23,7 @@ defmodule SymphonyElixir.EpicReview.CiRerunTest do
     Map.merge(%{id: id, workflow_name: "CI", status: "COMPLETED", conclusion: conclusion, url: "#{@runs}/#{id}", created_at: nil}, attrs)
   end
 
-  # `gh` for a run whose one failed job `verify` logs a failed Go test named after the run, and
+  # `gh` for a run whose one failed job `verify` logs a failed Go test, far before its last lines, and
   # whose rerun answers `rerun_answer`.
   defp gh(rerun_answer \\ {"", 0}) do
     recipient = self()
@@ -35,17 +35,25 @@ defmodule SymphonyElixir.EpicReview.CiRerunTest do
         ["run", "rerun" | _rest] ->
           rerun_answer
 
-        ["run", "view", "--job", _job | _rest] ->
-          {"verify\tgo test\t2026-10-20T06:30:00.000Z --- FAIL: TestFlaky (0.30s)\n", 0}
-
-        ["run", "view", id | _rest] ->
-          job = %{"databaseId" => String.to_integer("9" <> id), "name" => "verify", "conclusion" => "failure", "url" => "#{@runs}/#{id}/job/9#{id}"}
-          {Jason.encode!(%{"url" => "#{@runs}/#{id}", "workflowName" => "CI", "jobs" => [job]}), 0}
-
-        ["api", _endpoint] ->
-          {"[]", 0}
+        ["api", "repos/acme/app/actions/" <> path] ->
+          actions_answer(path |> String.split("?") |> hd() |> String.split("/"))
       end
     end
+  end
+
+  defp actions_answer(["jobs", _id, "logs"]) do
+    lines = ["--- FAIL: TestFlaky (0.30s)" | for(n <- 1..500, do: "line #{n}")]
+    {Enum.map_join(lines, "\n", &"2026-10-20T06:30:00.000Z #{&1}"), 0}
+  end
+
+  defp actions_answer(["runs", id]) do
+    {Jason.encode!(%{"id" => String.to_integer(id), "html_url" => "#{@runs}/#{id}", "name" => "CI", "run_attempt" => 1, "status" => "completed", "conclusion" => "failure"}), 0}
+  end
+
+  defp actions_answer(["runs", id, "attempts", "1", "jobs"]) do
+    step = %{"name" => "go test", "number" => 2, "conclusion" => "failure", "started_at" => "2026-10-20T06:30:00Z", "completed_at" => "2026-10-20T06:30:01Z"}
+    job = %{"id" => String.to_integer("9" <> id), "name" => "verify", "conclusion" => "failure", "html_url" => "#{@runs}/#{id}/job/9#{id}", "steps" => [step]}
+    {Jason.encode!(%{"jobs" => [job]}), 0}
   end
 
   defp check(runs, opts \\ [], sha \\ @sha, repo_key \\ @repo_key),
