@@ -1132,6 +1132,26 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert {:error, "`plan.limits` must list" <> _rest} = read.(%{"limits" => "none"})
     end
 
+    test "a `plan_change` reads as the whole plan it makes of the last draft, by the same rules" do
+      last_draft = %{"shape" => "single", "summary" => "s", "text" => "Keep it.", "checks" => [Map.put(@outcome, "id", "c1")], "size" => %{"tokens" => 1, "runs" => 1}}
+      read = &Answer.parse(json(&1), plan: true, qa_setting: true, last_draft: last_draft)
+      edit = fn words -> %{"plan_change" => %{"text_edits" => [%{"find" => "it", "replace" => words}]}} end
+
+      assert {:ok, %{plan: %{text: "Keep the filter.", checks: [%{id: "c1", kind: "outcome"}]}}} = read.(edit.("the filter"))
+      assert {:error, "`plan.text` holds 20006 characters" <> _rest} = read.(edit.(String.duplicate("x", 20_000)))
+      assert {:error, "the answer holds a `plan` and a `plan_change`: give one of them"} = read.(Map.put(edit.("x"), "plan", last_draft))
+      assert {:error, "there is no `last_draft` to change" <> _rest} = Answer.parse(json(edit.("x")), plan: true, last_draft: nil)
+      # Only a turn that may change the last draft is read for one.
+      assert {:error, "the answer holds neither a `plan` nor a question (`ask_person`)"} = Answer.parse(json(edit.("x")), plan: true)
+    end
+
+    test "Grooming's rules name every field a `plan_change` takes" do
+      rules = File.read!(Path.join(:code.priv_dir(:symphony_elixir), "conductor/grooming_prompt.md"))
+      [_before, form] = String.split(rules, ~s("plan_change": null or {), parts: 2)
+      [form, _after] = String.split(form, ~s("answers":), parts: 2)
+      for field <- ~w("text_edits" "checks" "removed_checks" "sub_tickets" "ask_edits" "removed_sub_tickets" `shape` `layers` `parts` `summary` `text` `limits` `size`), do: assert(form =~ field)
+    end
+
     test "Grooming's rules ask for the map's parts, a QA check's client and platform, and the limits the plan states" do
       rules = File.read!(Path.join(:code.priv_dir(:symphony_elixir), "conductor/grooming_prompt.md"))
 

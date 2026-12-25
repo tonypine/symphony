@@ -638,7 +638,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
     defp answer!(ctx, question, answer), do: assert({:ok, _answered} = Questions.answer({:ticket, "default", ctx.issue_id}, question.id, answer))
 
-    test "a draft reads the gaps of the one before it, its reviewer nothing of them, and a second session marks each", ctx do
+    test "a draft reads the gaps of the one before it, and its reviewer nothing of them until its trace is written", ctx do
       rounds(ctx, [2])
       assert_received {:drafting, first}
       refute Map.has_key?(first, "open_gaps")
@@ -658,6 +658,93 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert step(ctx, 0) == :ok
       refute_received {:drafting, _facts}
       assert TicketPlan.groomed?(ctx.issue_id)
+    end
+
+    # One gap raised, answered by a redraft given as a change, and closed by the one turn that traces it.
+    # `sessions` says what a prompt of the reviewer's may be asked in: `:resumed` or `:lost`, a session
+    # its provider no longer has.
+    defp redrafted_and_traced(ctx, change, sessions) do
+      test = self()
+      assert groom(ctx, planned()) == :again
+      assert step(ctx, 1) == :again
+      flush()
+
+      script = fn
+        %{junction: "grooming"}, _issue, _run_id, _prompt ->
+          {:ok, [answer(%{"plan" => nil, "plan_change" => change, "update" => "One change.", "answers" => [%{"gap" => "g1", "answer" => "Named."}]})], 1}
+
+        %{resume_session_id: "sess-trace"} = plan, _issue, run_id, prompt ->
+          send(test, {:asked_in_session, run_id, prompt, plan.timeout_ms})
+          marks = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "Named."}]}
+          if sessions == :resumed, do: {:ok, [Jason.encode!(marks)], 20, "sess-trace"}, else: {:error, {:resume_not_found, %{}}, 0}
+
+        _plan, _issue, run_id, "You check" <> _rest = prompt ->
+          send(test, {:asked_whole, run_id, prompt_facts(prompt)})
+          {:ok, [Jason.encode!(%{"earlier" => [%{"id" => "g1", "state" => "partly", "proof" => "Half."}]})], 3}
+
+        _plan, _issue, run_id, prompt ->
+          send(test, {:traced, run_id, prompt})
+          {:ok, [Jason.encode!(trace())], 100, "sess-trace"}
+      end
+
+      step = fn -> Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere", surroundings: fn -> %{} end) end
+      assert step.() == :again
+      runs = length(events(ctx.issue_id, "run.started"))
+      assert step.() == :again
+      assert length(events(ctx.issue_id, "run.started")) == runs + 1
+      step
+    end
+
+    @named %{"text_edits" => [%{"find" => "the view state", "replace" => "the view state, in ViewState.swift"}]}
+
+    test "a gap is answered by a change of the draft and closed in the turn that traces it, in its own session", ctx do
+      publish = redrafted_and_traced(ctx, @named, :resumed)
+
+      # The draft is stored whole, as one written whole is: every reader sees a plan, its checks under their ids.
+      assert [%{payload: whole}, %{payload: changed}] = events(ctx.issue_id, "plan.drafted")
+      assert changed.text == "Approach: store the filter with the view state, in ViewState.swift."
+      assert Map.drop(changed, [:text, :version, :began_at, :answers, :update]) == Map.drop(whole, [:text, :version, :began_at, :answers, :update])
+      assert Map.keys(changed) -- Map.keys(whole) == [:answers]
+
+      # One run traced and marked: the gap reached it only after its trace, without the facts it already had.
+      assert_received {:traced, run_id, review}
+      refute review =~ "Nobody stores"
+      assert_received {:asked_in_session, ^run_id, marking, timeout_ms}
+      assert marking =~ "Nobody stores part 1."
+      refute marking =~ "ViewState.swift"
+      assert timeout_ms <= 5_000
+      assert [_first, %{run_id: ^run_id, payload: traced}] = events(ctx.issue_id, "plan.traced")
+      assert %{gaps: [], earlier: [%{id: "g1", state: "closed"}]} = traced
+      assert %{payload: %{tokens: 120}} = List.last(events(ctx.issue_id, "run.ended"))
+
+      assert publish.() == :ok
+      assert TicketPlan.current(ctx.issue_id).text == changed.text
+    end
+
+    test "the marks are asked of a fresh session, with all the facts, when the one that traced is gone", ctx do
+      _publish = redrafted_and_traced(ctx, @named, :lost)
+      assert_received {:asked_in_session, run_id, _prompt, _timeout_ms}
+      assert_received {:asked_whole, ^run_id, %{"plan" => %{"text" => "Approach: " <> _rest}} = facts}
+      assert %{"trace" => %{"segments" => [_segment]}, "earlier_gaps" => [%{"id" => "g1"}]} = facts
+      assert [_first, %{payload: %{earlier: [%{id: "g1", state: "partly"}]}}] = events(ctx.issue_id, "plan.traced")
+    end
+
+    test "a change that cannot be made goes back in the same turn, with why", ctx do
+      rounds(ctx, [1])
+      test = self()
+
+      script = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked, prompt})
+        edit = if prompt =~ "Symphony refused your answer", do: @named, else: %{"text_edits" => [%{"find" => "the store", "replace" => "x"}]}
+        {:ok, [answer(%{"plan_change" => edit, "update" => "One change."})], 1}
+      end
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere") == :again
+      assert_received {:asked, _first}
+      assert_received {:asked, again}
+      assert again =~ ~s(`plan_change.text_edits[1]` finds "the store" nowhere)
+      assert [_first, %{payload: %{text: "Approach: store the filter with the view state, in ViewState.swift."}}] = events(ctx.issue_id, "plan.drafted")
+      assert status_notes(ctx.issue_id) == []
     end
 
     test "traces that stop converging close the loop: the gaps go into one more draft, published with no trace and no question", ctx do

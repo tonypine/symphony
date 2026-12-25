@@ -637,7 +637,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       budget: budget(record, events, opts)
     }
     |> put_present(:main_runs, main_runs(events))
-    |> Map.merge(last_draft(PlanTrace.draft(events), events))
+    |> Map.merge(drafted(PlanTrace.draft(events), events))
     |> put_map(map(record, opts), PlanTrace.draft(events))
   end
 
@@ -709,8 +709,9 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   When an earlier draft was traced and the slice is the same, `earlier_round` holds that trace's
   `segments`, each with its evidence and `flagged` when a gap was found on it (never the gap's
-  words: whether a gap is closed is the earlier gaps' reading, `Conductor`'s second session), and
-  what the redraft `changed`, so the trace re-checks only those and the flagged segments. A changed
+  words: they are asked about once the trace is written, `SymphonyElixir.Conductor`), and
+  what the redraft `changed`, down to the passages of its text (none are given when most of it is new),
+  so the trace re-checks only those and the flagged segments. A changed
   slice, or a second trace of the same draft (the Director asked for one), gets a whole fresh read:
   no `earlier_round`.
   """
@@ -760,7 +761,8 @@ defmodule SymphonyElixir.Conductor.Facts do
     end
   end
 
-  # What the redraft changed: the plan's fields, and its checks by id.
+  # What the redraft changed: the plan's fields, its checks by id, and the passages of its text and of
+  # each sub-ticket's ask.
   defp changed(before, now) do
     fields =
       for field <- [:shape, :summary, :text, :parts, :limits, :sub_tickets],
@@ -771,8 +773,46 @@ defmodule SymphonyElixir.Conductor.Facts do
     checks_now = Map.new(payload_field(now, :checks) || [], &{payload_field(&1, :id), &1})
     changed_checks = for {id, check} <- checks_now, Map.get(checks_before, id) != check, do: id
     removed_checks = for id <- Map.keys(checks_before), not Map.has_key?(checks_now, id), do: id
+
     %{fields: fields, checks: Enum.sort(changed_checks), removed_checks: Enum.sort(removed_checks)}
+    |> put_present(:text, changed_passages(payload_field(before, :text), payload_field(now, :text)))
+    |> put_present(:sub_tickets, changed_sub_tickets(before, now))
   end
+
+  # By their keys: a sub-ticket that is `new`, one that is `removed`, and one that stands with what of it changed.
+  defp changed_sub_tickets(before, now) do
+    [held, now] = for draft <- [before, now], do: Map.new(payload_field(draft, :sub_tickets) || [], &{payload_field(&1, :key), &1})
+    changed = for {key, sub_ticket} <- now, held[key] != sub_ticket, do: changed_sub_ticket(held[key], sub_ticket)
+    removed = for key <- Map.keys(held), not Map.has_key?(now, key), do: %{key: key, removed: true}
+    if changed ++ removed != [], do: changed ++ removed
+  end
+
+  defp changed_sub_ticket(nil, now), do: %{key: payload_field(now, :key), new: true}
+
+  defp changed_sub_ticket(before, now) do
+    fields = for {field, value} <- now, Map.get(before, field) != value, do: to_string(field)
+    ask = changed_passages(payload_field(before, :ask), payload_field(now, :ask))
+    put_present(%{key: payload_field(now, :key), fields: Enum.sort(fields)}, :ask, ask)
+  end
+
+  # The sentences that went and the ones that came in their place, in the text's order; nil when none
+  # changed, and when more than half of the text is new: it is then read whole.
+  defp changed_passages(same, same), do: nil
+
+  defp changed_passages(before, now) do
+    passages =
+      sentences(before)
+      |> List.myers_difference(sentences(now))
+      |> Enum.chunk_by(&(elem(&1, 0) == :eq))
+      |> Enum.reject(&match?([{:eq, _sentences} | _rest], &1))
+      |> Enum.map(fn edits -> %{was: joined(edits, :del), now: joined(edits, :ins)} end)
+
+    came = passages |> Enum.map(&String.length(&1.now)) |> Enum.sum()
+    if passages != [] and came * 2 <= String.length(now), do: passages
+  end
+
+  defp sentences(text), do: String.split(text || "", ~r/(?<=[.;:!?])\s+|\n+/, trim: true)
+  defp joined(edits, kind), do: for({^kind, sentences} <- edits, sentence <- sentences, do: sentence) |> Enum.join(" ")
 
   defp payload_field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
@@ -814,18 +854,30 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The newest draft of the plan, its trace, the major gaps open now, and why Symphony did not
   # publish it, when it did not.
-  defp last_draft(nil, _events), do: %{}
+  defp drafted(nil, _events), do: %{}
 
-  defp last_draft(%Event{id: id, payload: draft}, events) do
+  defp drafted(%Event{id: id} = draft, events) do
     trace = Enum.find(events, &(&1.type == "plan.traced" and payload(&1, :draft_id) == id))
     refused = Enum.find(events, &(&1.type == "plan.publish_refused" and payload(&1, :draft_id) == id))
 
     drop_nil(%{
-      last_draft: draft |> Map.take([:shape, :layers, :summary, :text, :checks, :size, :sub_tickets, :answers]) |> Map.replace_lazy(:checks, &draft_checks/1),
+      last_draft: last_draft(draft),
       last_trace: trace && Map.take(trace.payload, [:segments, :gaps]),
       open_gaps: PlanTrace.open_majors(events),
       publish_refused: refused && payload(refused, :reason)
     })
+  end
+
+  @doc """
+  The plan of `draft` (a `plan.drafted`) as Grooming reads it back (`last_draft`), in the words an answer
+  gives a plan in, so what a `plan_change` names of it is what the turn saw
+  (`SymphonyElixir.Conductor.PlanChange`).
+  """
+  @spec last_draft(Event.t()) :: map()
+  def last_draft(%Event{payload: draft}) do
+    draft
+    |> Map.take([:shape, :layers, :parts, :summary, :text, :checks, :limits, :size, :sub_tickets, :answers])
+    |> Map.replace_lazy(:checks, &draft_checks/1)
   end
 
   # A draft's checks in the words an answer gives them in: the app state a check needs is its `needs`.

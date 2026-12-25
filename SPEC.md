@@ -715,7 +715,7 @@ not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh rea
 Symphony's tools that read the code, its CI and its services and none that reads the ticket's record or its pull
 request, traces the newest draft from end to end (`plan.traced`: the segments of its
 path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
-closed or open), a draft with an open major gap is drafted again, and one with none is written as
+closed or open by the same session in the same turn, told of them only once its own trace is written), a draft with an open major gap is drafted again, and one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
 next draft reads). A segment that is not there is a major gap only when the trace names no owner for it;
 one a limit of the plan covers, or that is the pipeline's own (a run on `main`, a published build), needs
@@ -732,7 +732,10 @@ the parts cut (`RepoManifest.Slice`: the parts and what reaches them, every conn
 in both directions, the scenarios crossing them and each part's delivery), which it walks one
 segment per connection and part, and, when an earlier draft was traced on the same slice, that
 trace's segments with their evidence (`earlier_round`, flagged where it found a gap, never the gap's
-words) and what the redraft changed, so it re-checks only those. An unproved gap closes only by a
+words) and what the redraft changed, down to the passages of the plan's text, so it re-checks only those
+and names the other segments as standing (`plan.traced` holds every segment whole). A redraft may be
+given as a change of the last draft (`plan_change`), of which Symphony makes the whole plan that
+`plan.drafted` holds. An unproved gap closes only by a
 proof in the ticket or a limit the plan states (`limits`), never by naming another ticket. Code
 Review's prompt holds the slice its diff cuts. After 5 traces, or two in a row that
 left 2 or more open major gaps and no fewer than the trace before, the draft written next with those

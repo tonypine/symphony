@@ -36,7 +36,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     done
     cat >> "$prompt"
     if grep -q "this turn is Grooming" "$prompt"; then pwd > "#{root}/grooming.cwd"; fi
-    if [ -n "$resumed" ]; then echo "$resumed" >> "#{root}/resumed.session"; answer=resumed
+    if [ -n "$resumed" ]; then echo "$resumed" >> "#{root}/resumed.session"; answer="resumed-$resumed"
     elif grep -q "You check whether a plan closes gaps" "$prompt"; then answer=earlier
     elif grep -q "You review a plan before anyone builds from it" "$prompt"; then answer=trace
     elif grep -q "this turn is Grooming" "$prompt"; then answer=grooming
@@ -266,14 +266,16 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     draft = fn text -> stream("sess-grooming", Jason.encode!(%{"plan" => mapped.(plan(%{"text" => text})), "update" => "A first draft."})) end
     # Its first plan is too long: the session that wrote it is resumed and shortens it.
     File.write!(Path.join(ctx.root, "first-grooming.jsonl"), draft.(String.duplicate("a", 20_206)))
-    File.write!(Path.join(ctx.root, "resumed.jsonl"), draft.(first))
+    File.write!(Path.join(ctx.root, "resumed-sess-grooming.jsonl"), draft.(first))
 
     trace_answers!(ctx.root, "first-trace", [gap])
     closed = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "The plan names the view state."}]}
-    File.write!(Path.join(ctx.root, "earlier.jsonl"), stream("sess-earlier", Jason.encode!(closed)))
-    # The second draft keeps the ids the first one's checks were given.
-    kept = for {check, id} <- Enum.zip(plan()["checks"], ["c1", "c2"]), do: Map.put(check, "id", id)
-    grooming_answers!(ctx.root, mapped.(plan(%{"checks" => kept})))
+    # The reviewer is asked of the gap in the session that traced the second draft.
+    File.write!(Path.join(ctx.root, "resumed-sess-trace.jsonl"), stream("sess-trace", Jason.encode!(closed)))
+    # The second draft is given as a change of the first: the rest of the plan stands, its checks under their ids.
+    change = %{"text_edits" => [%{"find" => "keep the filter somewhere", "replace" => "store the filter with the view state"}]}
+    redraft = %{"plan_change" => change, "update" => "I read this as one small change.\n\nNext: one coding run.", "answers" => [%{"gap" => "g1", "answer" => "The view state."}]}
+    File.write!(Path.join(ctx.root, "grooming.jsonl"), stream("sess-grooming", Jason.encode!(redraft)))
     # Before Grooming, a run of this ticket would read its description.
     assert PromptBuilder.build_prompt(issue) =~ "<linear_issue_body>\nThe ticket list forgets my filter"
 
@@ -310,7 +312,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
     # The implementation run started in the same dispatch, after the Conductor's turns, and is the
     # ticket's one run.
-    assert run_kinds(issue_id) == List.duplicate("conductor", 5) ++ ["implementation"]
+    assert run_kinds(issue_id) == List.duplicate("conductor", 4) ++ ["implementation"]
     assert started_runs(issue_id) == [run_id]
     assert [%{run_id: ^run_id, seq: started}] = Enum.filter(events(issue_id, "run.started"), &(&1.payload.run_kind == "implementation"))
     assert started > update.seq
@@ -348,6 +350,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert [_redraft] = Enum.filter(groomings, &(&1 =~ missing))
     refute Enum.any?(reviews, &(&1 =~ missing))
     assert earlier =~ missing
+    assert File.read!(Path.join(ctx.root, "resumed.session")) == "sess-grooming\nsess-trace\n"
 
     # Grooming reads the map, and its redraft the slice its first draft's parts cut. Each trace walks
     # that slice; the second is handed the first's segments, the flagged one marked, and what changed.

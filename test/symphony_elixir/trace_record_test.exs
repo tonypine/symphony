@@ -44,6 +44,22 @@ defmodule SymphonyElixir.TraceRecordTest do
     assert Keyword.keys(TraceRecord.event_fields()) |> Enum.sort() == trace |> Map.keys() |> Enum.sort()
   end
 
+  test "a segment that stands is the earlier trace's, whole, and one no earlier trace has is refused" do
+    read = segment(%{"id" => "p1", "flagged" => true})
+    again = segment(%{"id" => "p2", "evidence" => "read again"})
+    opts = [earlier_segments: [read, segment(%{"id" => "p2"})]]
+
+    assert {:ok, %{segments: [stands, %{id: "p2", evidence: "read again"}]}} = TraceRecord.parse(answer(%{"segments" => [%{"id" => "p1", "stands" => true}, again]}), opts)
+    assert {:ok, %{segments: [^stands]}} = TraceRecord.parse(answer(%{"segments" => [read]}))
+
+    assert {:error, "an entry of `segments` says that \"p7\" `stands`, and no earlier segment has that id"} =
+             TraceRecord.parse(answer(%{"segments" => [%{"id" => "p7", "stands" => true}]}), opts)
+
+    # What nobody makes is a gap however the segment was read.
+    unmade = [earlier_segments: [segment(%{"id" => "p1", "exists" => "no", "owner" => nil})]]
+    assert {:ok, %{gaps: [%{severity: "major", segment: "p1"}]}} = TraceRecord.parse(%{"segments" => [%{"id" => "p1", "stands" => true}]}, unmade)
+  end
+
   describe "a segment nobody owns" do
     test "is a major gap when it does not exist or only in part, whatever the reviewer called it" do
       segments = [

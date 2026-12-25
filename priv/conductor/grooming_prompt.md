@@ -68,9 +68,11 @@ leaves unsaid, the reviewer does not know. When `last_draft` is in the facts, th
 - `last_draft` is the draft the reviewer read, `last_trace` the path it found and all its gaps, and
   `open_gaps` the major ones still open. `publish_refused` says why Symphony could not file the last
   draft, when it could not. An ask or a message newer than the draft is what else it must answer.
-- Write the whole plan again, better: keep what is right in the last draft, keep its checks'
-  `id` and words where they still hold, and close each open gap. Check each gap against the code before you act on
-  it: the reviewer can be wrong.
+- Change the last draft, do not write it again: close each open gap in `plan_change` (below) and leave
+  `plan` null. Change only what a gap, or a newer ask or message, makes you change: what you leave out
+  stands as it is, and a sentence said in other words is read again as a new one. Give the whole `plan`
+  instead only when a newer ask or message changes most of it. Check each gap against the code before
+  you act on it: the reviewer can be wrong.
 - Answer every open gap in `answers`, by its id: what you changed in the plan, or why it is not a
   gap. An answer that changes nothing and gives no reason leaves the gap open.
 - A gap an open ticket closes once it is done is the wait's (`wait_for`), never a question.
@@ -288,6 +290,15 @@ Write your answer as one JSON object and nothing else:
     "sub_tickets": [{"title": "<at most 120 characters>", "ask": "<the complete request>", "after": ["s1"], "repo": "<optional repo key>",
                      "identifier": "<only to adopt a sub-ticket the ticket already has>"}]
   },
+  "plan_change": null or {
+    "text_edits": [{"find": "<words of the last draft's `text`, copied exactly, that stand in it once>", "through": "<optional: the last words of a longer passage that `find` opens>", "replace": "<the words in their place>"}],
+    "checks": [{"id": "<a check of the last draft>", <only the fields you change>}, {<a new check, whole, with no `id`>}],
+    "removed_checks": ["<the id of a check that goes>"],
+    "sub_tickets": [{"key": "<a sub-ticket of the last draft>", "ask_edits": [{"find": "...", "replace": "..."}], <and only the other fields you change>},
+                    {<a new sub-ticket, whole, with no `key`>}],
+    "removed_sub_tickets": ["<the key of a sub-ticket that goes>"],
+    <and any of `shape`, `layers`, `parts`, `summary`, `text`, `limits` and `size` that changes, each whole>
+  },
   "answers": [{"gap": "<the id of an open gap>", "answer": "<what changed in the plan, or why it is no gap, at most 1000 characters>"}],
   "wait_for": null or {"tickets": ["<an identifier from open_tickets>", ...], "reason": "<what this ticket needs of them, at most 1000 characters>"},
   "services": null or ["<a service the ticket's runs start with: redis, postgres, ...>"],
@@ -300,6 +311,11 @@ Write your answer as one JSON object and nothing else:
 
 `parts` is given when the facts hold a `map`: Symphony refuses an id the map does not hold. `limits`
 is left out, or `[]`, when everything can be proved before the merge.
+`plan_change` is given only when the facts hold `last_draft`, in place of `plan`: Symphony makes the whole
+plan of the two, and refuses a change it cannot make, saying which. To add words, `find` the few before
+them and `replace` those with themselves and the new ones; to replace a long passage, `find` its first
+words and give its last ones in `through`. A sub-ticket is built from its `ask` alone:
+what you change in the plan's `text` for one, change in its `ask` too.
 `answers` is given only when the facts hold `open_gaps`. `sub_tickets` is given only with `"shape": "split"`. Symphony names them `s1`, `s2`, ... in the
 order you list them, and the checks `c1`, `c2`, ...; `after` refers to those names. A plan holds at
 most 30 checks and 12 sub-tickets: Symphony refuses a longer one.

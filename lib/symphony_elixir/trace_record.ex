@@ -200,10 +200,15 @@ defmodule SymphonyElixir.TraceRecord do
       them is left out. Without it, `earlier` holds what the answer marked.
     * `first_gap`: the number of the first gap's id (1 by default), for a caller that keeps gap ids
       unique over several traces.
+    * `earlier_segments`: the segments of an earlier trace of the same path. An entry of `segments` that says
+      no more than its `id` and `"stands": true` is that trace's segment, as it was read then, so a
+      re-trace writes only the ones it read again. One no earlier segment has is refused.
   """
   @spec parse(term(), keyword()) :: {:ok, trace()} | {:error, String.t()}
   def parse(answer, opts) when is_map(answer) and not is_struct(answer) do
-    with {:ok, segments} <- entries(answer, :segments, &segment/1),
+    standing = Map.new(Keyword.get(opts, :earlier_segments, []), &{field(&1, :id), &1})
+
+    with {:ok, segments} <- entries(answer, :segments, &segment(&1, standing)),
          :ok <- some_segments(segments),
          {:ok, gaps} <- entries(answer, :gaps, &gap/1),
          {:ok, earlier} <- parse_earlier(answer, Keyword.get(opts, :earlier)) do
@@ -267,6 +272,16 @@ defmodule SymphonyElixir.TraceRecord do
 
   defp some_segments([]), do: {:error, "`segments` must hold at least one entry"}
   defp some_segments(_segments), do: :ok
+
+  defp segment(entry, standing) do
+    id = field(entry, :id)
+
+    case {field(entry, :stands), standing} do
+      {true, %{^id => earlier}} -> segment(earlier)
+      {true, _none} -> {:error, "says that #{inspect(id)} `stands`, and no earlier segment has that id"}
+      _read_again -> segment(entry)
+    end
+  end
 
   defp segment(entry) do
     with {:ok, texts} <- texts(entry, @segment_texts),

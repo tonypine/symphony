@@ -3268,15 +3268,21 @@ exactly as before.
   `size` (`tokens`, `runs`) and, for a split, `sub_tickets`. A plan holds at most 30 checks and 12
   sub-tickets: one with more is an answer Symphony refuses. Symphony names the checks `c1`, `c2`
   and so on (a later version's new check gets an id no version used), cuts a text that is too
-  long, and records the plan as a draft, `plan.drafted`. A draft is not the ticket's plan: no run
+  long, and records the plan as a draft, `plan.drafted`. A later draft may be given as a change of the
+  last one (`plan_change`: words of its text to replace, and the checks and sub-tickets that change, are
+  new or go). Symphony makes the whole plan of it, reads it as any plan and stores it whole, so what the
+  change does not name stands word for word, its checks under the same ids. A draft is not the ticket's plan: no run
   reads it, it files no sub-ticket, and the person gets no update yet.
 - **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
   with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
   code, its CI and its services, and none that reads the ticket's record or a pull request: it
   follows the path the result takes through the real parts, and lists its segments and its gaps
-  (`plan.traced`). It is never told that there were drafts before. It reads the protected paths too: a plan that changes one
+  (`plan.traced`). While it traces it is told of no gap found before. It reads the protected paths too: a plan that changes one
   without saying that the person must allow it has a major gap. When the trace before left major
-  gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
+  gaps, the same session is asked about them once its own trace is written, in the same turn, and marks each one
+  closed, partly closed or open. A trace after a redraft that cuts the same slice of the map gets the segments
+  read before and the passages the redraft changed: it reads again what those touch and what had a gap, and
+  the other segments stand as they were read. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
   question. A segment that is not there and that nobody makes is always a major gap; one a limit of the plan
   covers, or that is the pipeline's own (the next run on `main`, a published build), needs no owner.

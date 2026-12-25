@@ -286,7 +286,7 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       trace = File.read!("priv/conductor/plan_trace_prompt.md")
       [_before, rounds] = String.split(trace, "- `earlier_round`, sometimes:", parts: 2)
       refute String.replace(rounds, ~r/`earlier_round`|an earlier trace of this plan/, "") =~ ~r/\bround \d|earlier|revis|again since|previous/i
-      for words <- ["`flagged`", "re-check only the segments the plan's `changed` fields and checks"], do: assert(trace =~ words)
+      for words <- ["`flagged`", "re-check only the segments the plan's `changed` fields and checks", ~s("stands": true)], do: assert(trace =~ words)
     end
 
     test "take a plan that changes a protected path as a gap, unless it says the person must allow it" do

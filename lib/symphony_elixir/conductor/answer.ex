@@ -84,6 +84,9 @@ defmodule SymphonyElixir.Conductor.Answer do
       `s<its place>`. With a question (`ask_person`) the plan is left unread: the person answers
       first. A Grooming answer holds a plan or a question; one with neither is refused, and so is
       a plan that misses this shape. Its `instructions` may be null.
+    * `plan_change` (`last_draft:`, a Grooming turn's), in place of `plan`: what changes in the last draft
+      (`SymphonyElixir.Conductor.PlanChange`). The whole plan it makes is read as a `plan` is and is
+      the answer's `plan`; one that cannot be made, or that comes beside a `plan`, is refused.
 
     * `done` and `tree` (a turn's on a ticket with sub-tickets, `tree: true`: every turn on such a
       ticket but Grooming, whatever its junction, `SymphonyElixir.Conductor.Tree`): `done` is `true`
@@ -192,6 +195,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.CheckType
   alias SymphonyElixir.Conductor.Facts
+  alias SymphonyElixir.Conductor.PlanChange
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
@@ -386,7 +390,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept`, `qa_setting: true` and `last_draft: <the draft a `plan_change` changes, as decoded JSON, nil for
+  none>` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -439,8 +444,21 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp answered_plan(answer, {:ok, ask_person}, opts) do
     asks? = Keyword.get(opts, :message, false) == true and Map.get(answer, "ask") == true and is_nil(ask_person)
     read_plan = {Keyword.get(opts, :sub_tickets, :required), Keyword.get(opts, :qa_setting, false)}
-    plan(Map.get(answer, "plan"), plan_read(Keyword.get(opts, :plan, false), asks?, answer), ask_person, read_plan)
+
+    with {:ok, plan} <- whole_plan(answer, ask_person, opts),
+         do: plan(plan, plan_read(Keyword.get(opts, :plan, false), asks?, answer), ask_person, read_plan)
   end
+
+  # The plan the answer gives, or the one its `plan_change` makes of the last draft.
+  defp whole_plan(%{"plan_change" => %{} = change} = answer, nil, opts) do
+    cond do
+      not Keyword.has_key?(opts, :last_draft) -> {:ok, Map.get(answer, "plan")}
+      is_map(Map.get(answer, "plan")) -> {:error, "the answer holds a `plan` and a `plan_change`: give one of them"}
+      true -> PlanChange.apply_to(change, Keyword.fetch!(opts, :last_draft))
+    end
+  end
+
+  defp whole_plan(answer, _ask_person, _opts), do: {:ok, Map.get(answer, "plan")}
 
   # What only some turns' answers are read for: the final check's `done`, the waivers, the hold.
   defp extras(answer, opts) do

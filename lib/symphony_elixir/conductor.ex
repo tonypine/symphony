@@ -108,7 +108,8 @@ defmodule SymphonyElixir.Conductor do
   for `conductor.grooming_timeout_ms`, on its own prompt (`priv/conductor/grooming_prompt.md`) and facts (what was asked, recorded as
   `ask.recorded` just before). Its answer holds the ticket's plan, which Symphony records as
   `plan.drafted`, or a question, which holds the ticket as any other. A fresh reviewer then traces
-  the draft from end to end, Grooming drafts again while the trace leaves a major gap (once more, with
+  the draft from end to end and then marks the gaps found before it, Grooming drafts again (as a change
+  of the last draft, `SymphonyElixir.Conductor.PlanChange`) while the trace leaves a major gap (once more, with
   no trace after it, when the traces stop converging), and Symphony
   publishes the draft as the ticket's plan (`SymphonyElixir.Conductor.PlanTrace`): one step a
   dispatch, whose run does not start (`run/3` answers `:again`) until the plan is published. A step
@@ -228,7 +229,7 @@ defmodule SymphonyElixir.Conductor do
   @grooming_prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "grooming_prompt.md"]))
   @external_resource @grooming_prompt_path
   @grooming_prompt File.read!(@grooming_prompt_path)
-  # The reviewer's two turns: the trace of a draft, and the earlier gaps it leaves closed or open.
+  # The two prompts of the reviewer's turn: the trace of a draft, then the earlier gaps it leaves closed or open.
   @plan_trace_prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "plan_trace_prompt.md"]))
   @external_resource @plan_trace_prompt_path
   @plan_trace_prompt File.read!(@plan_trace_prompt_path)
@@ -1150,7 +1151,9 @@ defmodule SymphonyElixir.Conductor do
   defp take_step(:trace, plan, issue, events, opts), do: trace(plan, issue, events, opts)
 
   defp draft(%{issue_id: issue_id} = plan, issue, events, opts) do
-    {exit, held, _route} = turn(in_workspace(plan, issue, opts), issue, opts)
+    # What a redraft given as a change is a change of, as its facts show it.
+    last_draft = if drafted = PlanTrace.draft(events), do: drafted |> Facts.last_draft() |> Jason.encode!() |> Jason.decode!()
+    {exit, held, _route} = plan |> Map.put(:last_draft, last_draft) |> in_workspace(issue, opts) |> turn(issue, opts)
 
     cond do
       exit == @closed -> {:wait, "Symphony is about to restart"}
@@ -1162,17 +1165,17 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  # The reviewer's turn: a fresh session that never learns of the rounds before traces the draft,
-  # and, when earlier major gaps are open, a second one marks each. Both are one `plan.traced`.
+  # The reviewer's turn: a fresh session that is told nothing of the gaps found before traces the draft
+  # and, once its trace is written, marks each earlier major gap still open. It is one `plan.traced`.
   defp trace(%{issue_id: issue_id, repo_key: repo_key} = plan, issue, events, opts) do
     plan = plan |> Map.put(:junction, @plan_trace) |> in_workspace(issue, opts)
     draft = PlanTrace.draft(events)
     facts = Facts.plan_trace(record(issue_id, opts), draft, events, Keyword.take(opts, [:map])) |> with_code(plan) |> Map.merge(surroundings(opts))
-    first_gap = PlanTrace.next_gap(events)
+    standing = get_in(facts, [:earlier_round, :segments]) || []
+    reading = [first_gap: PlanTrace.next_gap(events), earlier: [], earlier_segments: standing]
 
-    with {:ok, traced, run_id} <- reviewed(with_what_gets_tested(@plan_trace_prompt), facts, &TraceRecord.parse(&1, first_gap: first_gap), plan, issue, opts),
-         {:ok, earlier} <- earlier_gaps(PlanTrace.open_majors(events), traced, facts, plan, issue, opts),
-         payload = Map.merge(traced, %{draft_id: draft.id, earlier: earlier}),
+    with {:ok, traced, run_id} <- reviewed(facts, reading, PlanTrace.open_majors(events), plan, issue, opts),
+         payload = Map.put(traced, :draft_id, draft.id),
          {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "plan.traced", payload, run_id: run_id, idempotency: "plan.traced:#{run_id}") do
       :again
     else
@@ -1182,24 +1185,9 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp earlier_gaps([], _traced, _facts, _plan, _issue, _opts), do: {:ok, []}
-
-  defp earlier_gaps(gaps, traced, facts, plan, issue, opts) do
-    facts = Map.merge(facts, %{trace: Map.take(traced, [:segments, :gaps]), earlier_gaps: gaps})
-
-    read = fn
-      %{"earlier" => _marks} = answer -> TraceRecord.parse_earlier(answer, gaps)
-      _answer -> {:error, "the answer holds no `earlier`"}
-    end
-
-    with {:ok, earlier, _run_id} <- reviewed(@earlier_gaps_prompt, facts, read, plan, issue, opts), do: {:ok, earlier}
-  end
-
-  # One session of the reviewer's, recorded as a run of the Conductor's: what `read` makes of its
-  # answer, the only thing read of it, or why the step waits or failed.
-  defp reviewed(text, facts, read, plan, issue, opts) do
-    prompt = instructions_and_facts(text, Jason.encode!(facts, pretty: true), Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end))
-    session = fn -> audited(plan, issue, &review(plan, issue, &1, prompt, read, opts)) end
+  # The reviewer's turn, recorded as one run of the Conductor's: its trace, or why the step waits or failed.
+  defp reviewed(facts, reading, gaps, plan, issue, opts) do
+    session = fn -> audited(plan, issue, &review(plan, issue, &1, {facts, reading, gaps}, opts)) end
 
     case ConductorGate.run(Keyword.get(opts, :gate, ConductorGate), session) do
       :closed -> {:wait, "Symphony is about to restart"}
@@ -1208,16 +1196,39 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp review(plan, issue, run_id, prompt, read, opts) do
+  defp review(plan, issue, run_id, reviewing, opts) do
     started_at = DateTime.utc_now()
     phase = record(plan.issue_id, opts).phase || issue.state
     record_run_started(plan, run_id, phase)
-    outcome = plan |> bounded_texts(issue, run_id, prompt, turn_fun(opts)) |> elem(0) |> read_answer(read)
+    outcome = traced_and_marked(plan, issue, run_id, reviewing, opts)
     seen_usage_limit(outcome, issue, opts)
     exit = if(match?({:error, _reason, _tokens}, outcome), do: exit_text(elem(outcome, 1)), else: @answered)
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: elem(outcome, 2), started_at: started_at, phase: phase})
     {outcome, run_id}
   end
+
+  # The trace, and then the marks on `gaps`, asked in the session that traced: it has the plan and all it
+  # read of the code, and was told of no gap before its own trace was written. Both share the turn's limit.
+  defp traced_and_marked(plan, issue, run_id, {facts, reading, gaps}, opts) do
+    deadline = System.monotonic_time(:millisecond) + plan.timeout_ms
+    architecture = Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end)
+    prompt = &instructions_and_facts(&1, Jason.encode!(&2, pretty: true), architecture)
+    ask = &bounded_texts(&1, issue, run_id, &2, turn_fun(opts))
+    {texts, said} = ask.(plan, prompt.(with_what_gets_tested(@plan_trace_prompt), facts))
+
+    with {:ok, traced, tokens} when gaps != [] <- read_answer(texts, &TraceRecord.parse(&1, reading)) do
+      found = %{trace: Map.take(traced, [:segments, :gaps]), earlier_gaps: gaps}
+      in_session = String.replace(@earlier_gaps_prompt, "{{facts}}", Jason.encode!(put_in(found.trace, Map.take(traced, [:gaps])), pretty: true))
+      {marked, _said} = asked_in(said.session_id, {in_session, prompt.(@earlier_gaps_prompt, Map.merge(facts, found))}, plan, deadline, ask)
+      marked |> read_answer(&read_marks(&1, gaps)) |> with_marks(traced, tokens)
+    end
+  end
+
+  defp read_marks(%{"earlier" => _marks} = answer, gaps), do: TraceRecord.parse_earlier(answer, gaps)
+  defp read_marks(_answer, _gaps), do: {:error, "the answer holds no `earlier`"}
+
+  defp with_marks({:ok, earlier, more}, traced, tokens), do: {:ok, %{traced | earlier: earlier}, tokens + more}
+  defp with_marks({:error, reason, more}, _traced, tokens), do: {:error, reason, tokens + more}
 
   defp review_failed(nil, reason), do: {:failed, "its plan was not traced: " <> why_ungroomed(exit_text(reason))}
   defp review_failed(why, _reason), do: {:wait, why}
@@ -1764,15 +1775,17 @@ defmodule SymphonyElixir.Conductor do
     whole = prompt <> String.replace(@refused_answer, "{{answer}}", said.answer) <> refused_back
 
     said.session_id
-    |> answered_again(refused_back, whole, {plan, issue, run_id, turn, deadline})
+    |> asked_in({refused_back, whole}, plan, deadline, &bounded_turn(&1, issue, run_id, &2, turn))
     |> accepted(kinds -- [elem(refusal, 0)], {plan, issue, run_id, whole, turn, deadline, opts})
   end
 
-  defp answered_again(nil, _refused_back, whole, {plan, issue, run_id, turn, deadline}), do: plan |> within(deadline) |> bounded_turn(issue, run_id, whole, turn)
+  # One more prompt of the turn, in what is left of its limit: `in_session` where the turn's session
+  # `session_id` can be gone on with, `whole` in a fresh one where there is none.
+  defp asked_in(nil, {_in_session, whole}, plan, deadline, ask), do: plan |> within(deadline) |> ask.(whole)
 
-  defp answered_again(session_id, refused_back, whole, {plan, issue, run_id, turn, deadline} = asking) do
-    case plan |> within(deadline) |> Map.put(:resume_session_id, session_id) |> bounded_turn(issue, run_id, refused_back, turn) do
-      {{:error, {:resume_not_found, _info}, _tokens}, _said} -> answered_again(nil, refused_back, whole, asking)
+  defp asked_in(session_id, {in_session, _whole} = prompts, plan, deadline, ask) do
+    case plan |> within(deadline) |> Map.put(:resume_session_id, session_id) |> ask.(in_session) do
+      {{:error, {:resume_not_found, _info}, _tokens}, _said} -> asked_in(nil, prompts, plan, deadline, ask)
       answered -> answered
     end
   end
@@ -1910,7 +1923,7 @@ defmodule SymphonyElixir.Conductor do
       settle: true,
       items: true,
       hold: true
-    ]
+    ] ++ Keyword.new(Map.take(plan, [:last_draft]))
   end
 
   defp plan_read(%{junction: @grooming}), do: true
