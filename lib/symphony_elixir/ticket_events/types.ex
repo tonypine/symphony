@@ -282,7 +282,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   again, or `rework`, the ticket went to Rework with the turn's finding). A turn that watched a
   running run names the junction `during_run`. `conductor.steer` is machine-only too: guidance the
   Conductor's watch gave a running run (`SymphonyElixir.Conductor.Watch`), under that run's
-  `run_id`: its `text` (at most 1,500 characters), when it asked for it (`when`: `next_turn`, `now`
+  `run_id`: its `text` (at most 24,000 characters: what the turn said and, for a plan the run was not told
+  yet, the plan's summary and every check), when it asked for it (`when`: `next_turn`, `now`
   or `stop`), what made it look (`trigger`) and how and when it reached the run (`delivered`: `how`,
   `next_turn`, `now` or `stopped`, and `at`), or why it never did (`undelivered`, at most 500
   characters: a run on a host whose agent declined it, or that ended first).
@@ -1427,7 +1428,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "conductor.steer" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [text: {:string, 6_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
+      # Holds the longest steer: its message, a plan's summary and 30 checks (`SymphonyElixir.Conductor.Steer`).
+      required: [text: {:string, 24_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
       optional:
         [
           delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string},
