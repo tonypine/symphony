@@ -411,10 +411,10 @@ defmodule SymphonyElixir.Conductor.Message do
   `earlier_messages` the same reply answers (and, on a finished ticket, the `rules` that bind the
   answer), the sub-ticket's message and its reply at `child_message` (`child`, with the other
   unread ones as `other_children`), or the `new_ask` a recalibration plans for. The facts'
-  `conversation` is cut to every ask and the newest #{@conversation_messages} messages.
+  `conversation` leaves out what the turn answers and is cut to every ask and the newest #{@conversation_messages} messages.
   """
   @spec facts(map(), map()) :: map()
-  def facts(facts, plan), do: facts |> capped() |> about(plan)
+  def facts(facts, plan), do: facts |> without_answered(plan) |> capped() |> about(plan)
 
   # Every ask stays; of the messages, the newest #{@conversation_messages} with their replies.
   defp capped(%{conversation: said} = facts) when is_list(said) do
@@ -423,6 +423,14 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   defp capped(facts), do: facts
+
+  # `conversation` is what was said before what the turn answers, which the facts hold on its own.
+  defp without_answered(%{conversation: said} = facts, %{message: %{event: %Event{id: id}} = about}) when is_list(said) do
+    answered = [id | for(%{event: %Event{id: also}} <- Map.get(about, :also, []), do: also)]
+    %{facts | conversation: Enum.reject(said, &(&1.event_id in answered))}
+  end
+
+  defp without_answered(facts, _plan), do: facts
 
   defp about(facts, %{message: %{event: %Event{type: "ask.recorded"} = ask}}) do
     new_ask = %{event_id: ask.id, source: field(ask, :source), from: field(ask, :from), text: Facts.cut(field(ask, :text), @message_max)}
@@ -462,7 +470,12 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   defp said(%Event{} = message) do
-    %{event_id: message.id, by: Messages.writer(message.actor), text: Facts.cut(field(message, :text), @message_max)}
+    said = %{event_id: message.id, by: Messages.writer(message.actor), text: Facts.cut(field(message, :text), @message_max)}
+
+    case field(message, :files) do
+      [_name | _rest] = files -> Map.put(said, :files, files)
+      _none -> said
+    end
   end
 
   defp child_said(%Event{} = message, child) do

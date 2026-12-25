@@ -11,7 +11,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     * `check` (the default): `accepted`, and for a manifest Symphony refuses its `errors`, each the
       place in the document (the map's against the workspace's files too, as a push checks it: every
       file the workspace's git tracks or would add has one owner, every CI workflow is listed) (`at`, a JSON pointer such as `#/toolchain/lint/0`) and the `problem`
-      there. For one it takes, `derived`: the `toolchain` (its host, runtimes, what it requires, its
+      there and the `rule`, what the format says of that place (`SymphonyElixir.RepoManifest.Schema.rule/2`). For one it takes, `derived`: the `toolchain` (its host, runtimes, what it requires, its
       secrets' names and network), the `steps` of a coding run's step list that the manifest gives
       commands (`SymphonyElixir.StepList`), each with its entries or why it is `empty`, what
       `run_checks` and `run_tests` pick from (`run_checks`: the fast `format`, `lint` and `types`
@@ -22,7 +22,11 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       the one the run started with (the session's `manifest`), so a manifest the run changed takes
       effect for the runs that start after it reaches the base branch, but for the test runners it adds,
       which `run_tests` and `list_tests` read at once, and its services, which `start_service` does.
-    * `format`: the manifest's reference (`docs/design/repo-manifest/README.md`), as text.
+    * `format`: the manifest's reference (`docs/design/repo-manifest/README.md`,
+      `SymphonyElixir.RepoManifest.Reference`): the `sections` asked for, or with none named what the
+      manifest is and the names of the sections. Each definition of the JSON schema is one too
+      (`tests-fields`). The whole reference is 28,000 characters, and a turn that opens it needs one
+      topic.
     * `schema`: its JSON schema (`priv/manifest.schema.json`), which the loader validates against.
 
   It only reads, so every run kind has it. `check` needs a workspace on Symphony's host (or the
@@ -32,13 +36,10 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
 
   alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Part, Product, Scenario, Schema, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Part, Product, Reference, Scenario, Schema, Toolchain}
   alias SymphonyElixir.StepList
 
   @manifest_path ".symphony/manifest.yml"
-  @reference_path Path.expand("../../../docs/design/repo-manifest/README.md", __DIR__)
-  @external_resource @reference_path
-  @reference File.read!(@reference_path)
   @shows ~w(check format schema)
   @entry_keys ~w(name tool run check fix related before services files test_files when paths dir hosts cost secrets)
   @app_keys [:prepare, :start, :ready, :stop, :services, :needs, :builds, :secrets, :requires]
@@ -54,31 +55,65 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
         "Check the workspace's repository manifest (#{@manifest_path}) as Symphony reads it, or read the manifest's format. " <>
           "With no argument: whether Symphony accepts the file as it is on disk, the errors with the place of each, and what Symphony derives from it " <>
           "(the toolchain, the commands of each step, what {{tool:run_checks}} and {{tool:run_tests}} pick from, the map's parts, connections and scenarios, the products and their services). " <>
-          "`show: \"format\"` returns the format's reference, `show: \"schema\"` its JSON schema. It changes nothing and has no call limit.",
+          "`show: \"format\"` returns the sections of the format's reference that `sections` names, or what the manifest is and the sections' names; `show: \"schema\"` its JSON schema. It changes nothing and has no call limit.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
         "properties" => %{
-          "show" => %{"type" => "string", "enum" => @shows, "description" => "`check` (default), `format` or `schema`."}
+          "show" => %{"type" => "string", "enum" => @shows, "description" => "`check` (default), `format` or `schema`."},
+          "sections" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "With `show: \"format\"`: the sections to read, such as `tests-fields` (a test runner's fields) or `deploy`. Left out, their names are listed."
+          }
         }
       }
     }
   end
 
-  @doc "The manifest's reference, as `show: \"format\"` returns it."
-  @spec reference() :: String.t()
-  def reference, do: @reference
-
   @doc "Answers `args`' `show` for the session `context` (see the moduledoc)."
   @spec run(map(), map()) :: {:ok, map()} | {:error, error()}
   def run(context, args) do
-    case Map.get(args, "show", "check") do
+    names = args |> Map.get("sections") |> List.wrap()
+
+    case Map.get(args, "show", if(names == [], do: "check", else: "format")) do
       "check" -> check(context)
-      "format" -> {:ok, %{"format" => @reference, "schema_note" => "The JSON schema the loader validates against: {{tool:manifest_check}} with show: \"schema\"."}}
+      "format" -> format(names)
       "schema" -> {:ok, %{"schema" => Schema.document(7)}}
       other -> refusal("invalid_show", "#{inspect(other)} is not one of #{Enum.join(@shows, ", ")}.")
     end
   end
+
+  defp format([]) do
+    [overview | _rest] = sections = Reference.sections()
+
+    {:ok,
+     %{
+       "format" => overview.text,
+       "sections" => Enum.map(sections, & &1.name) ++ Enum.sort(Map.keys(fields())),
+       "next" =>
+         "Read the ones you need: {{tool:manifest_check}} with show: \"format\" and `sections`, their names. One that ends in `-fields` is the schema of that entry, every field with what it means " <>
+           "(a `$ref` in it to `#/$defs/step` is the section `step-fields`); the others explain."
+     }}
+  end
+
+  defp format(names) do
+    sections = Reference.sections()
+    texts = for %{name: name, text: text} <- sections, name in names, do: text
+    fields = Map.take(fields(), names)
+
+    case names -- (Enum.map(sections, & &1.name) ++ Map.keys(fields)) do
+      [] ->
+        {:ok, %{"format" => Enum.join(texts, "\n\n"), "fields" => fields} |> Map.reject(fn {_key, value} -> value in ["", %{}] end)}
+
+      unknown ->
+        refusal("unknown_section", "The format has no section #{Enum.map_join(unknown, ", ", &inspect/1)}. {{tool:manifest_check}} with show: \"format\" and no `sections` lists them.")
+    end
+  end
+
+  # The schema's definitions, each a section of its own: the reference explains the format, and the
+  # fields of an entry (a test runner's, a service's) are written in the schema alone.
+  defp fields, do: Map.new(Schema.document(7)["$defs"], fn {name, definition} -> {String.replace(name, "_", "-") <> "-fields", definition} end)
 
   defp check(context) do
     with {:ok, workspace} <- local_workspace(context) do
@@ -137,7 +172,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "next",
       "The file is version #{version}, which cannot say who owns a file outside its products, so a change to one runs every QA playbook. " <>
         "Written as version #{answer["version"]}, each file has an owner: a part, or a `shared` entry (`reaches: []` for one that reaches no part, such as docs and ignore files). " <>
-        "The format: {{tool:manifest_check}} with show: \"format\"."
+        "The format: {{tool:manifest_check}} with show: \"format\" and sections: [\"upgrade-from-v6\", \"architecture-map\", \"ownership\"]."
     )
   end
 
@@ -146,17 +181,19 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "accepted" => false,
       "path" => @manifest_path,
       "errors" => errors,
-      "next" => "Fix each error at its place and call {{tool:manifest_check}} again. The format: {{tool:manifest_check}} with show: \"format\"."
+      "next" => "Fix each error at its place, by its `rule` when it has one, and call {{tool:manifest_check}} again. More on the format: {{tool:manifest_check}} with show: \"format\"."
     }
   end
 
   # A problem is `<place>: <what is wrong>` (`SymphonyElixir.RepoManifest.Schema`), the place a JSON
   # pointer into the document, or `yaml` for text that does not parse.
-  @doc "A problem of `SymphonyElixir.RepoManifest.parse/2` as the answer lists it: its place (`at`) and what is wrong there (`problem`)."
+  @doc "A problem of `SymphonyElixir.RepoManifest.parse/2` as the answer lists it: its place (`at`), what is wrong there (`problem`) and what the format says of it (`rule`), when it says something."
   @spec error_json(String.t()) :: %{String.t() => String.t()}
   def error_json(problem) do
     [what | at] = problem |> String.split(": ", parts: 2) |> Enum.reverse()
-    %{"at" => List.first(at, "#"), "problem" => what}
+    place = List.first(at, "#")
+    error = %{"at" => place, "problem" => what}
+    if rule = Schema.rule(place, what), do: Map.put(error, "rule", rule), else: error
   end
 
   # The run's tools and steps use the manifest the run started with.

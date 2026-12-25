@@ -42,8 +42,8 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   At `grooming` the ticket is new and no run has worked on it, so the document is another one
   (same `schema`, `junction` and `focus`): `ticket` (identifier, title, URL, `repo` and labels),
-  `asks` (every `ask.recorded`, oldest first, word for word: its `source` and where it came
-  `from`), the person's `decisions`, `notes` and `answers`, `parent` (when the ticket has one
+  `asks` (what is asked now, `SymphonyElixir.TicketPlan.standing_ask/1`, oldest first, word for word:
+  its `source` and where it came `from`; the same at every junction), the person's `decisions`, `notes` and `answers`, `parent` (when the ticket has one
   Symphony tracks: its identifier, title, current `plan` and the notes a run tagged), `sub_tickets`
   (the sub-tickets the ticket already has, made by hand or by an earlier split: each one's
   identifier, title and state, for a split to adopt), `siblings`
@@ -70,8 +70,8 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   At `message` and `child_message`, on a groomed ticket, the document is the conversation's (same
   `schema`, `junction` and `focus`): `ticket` (as the tree's, with its `parent`'s identifier),
-  `conversation` (every `ask.recorded` and every `message.sent`, oldest first: an ask with its
-  `source` and where it came `from`, a message with who wrote it and the `reply` the Conductor
+  `conversation` (the asks that stand and every `message.sent`, oldest first: an ask with its
+  `source` and where it came `from`, a message (one an ask holds only says so) with who wrote it and the `reply` the Conductor
   gave it, null while it has none), the current `plan` and its `checks`, `standing`, `last_run`,
   `sub_tickets` (as the tree's, when the ticket has any), the person's `decisions` and `answers`,
   `conductor`, `earlier_tries` (`turn_tries/1`) and `budget`. `SymphonyElixir.Conductor` adds which
@@ -196,6 +196,8 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # What was asked and the plan reach a turn whole: at least as long as both may be.
   @plan_text_max 100_000
+  # What the conversation holds in place of a message's words when an ask of it holds them.
+  @said_in_ask "Its words are the ask that came `from` this message."
   @max_siblings 20
   # The key `SymphonyElixir.Conductor.Grooming` counts a failed try under: `grooming.try:<n>`.
   @grooming_try_key "grooming.try:"
@@ -366,7 +368,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       junction: junction,
       focus: Map.fetch!(@focus, junction),
       ticket: record |> family_ticket() |> Map.merge(%{url: record.url, repo: record.repo_key, parent: parent}) |> drop_nil(),
-      conversation: Enum.flat_map(events, &said(&1, events)),
+      conversation: said(events),
       files: files(record),
       plan: plan_facts(TicketPlan.current(events)),
       checks: checks(events),
@@ -398,6 +400,16 @@ defmodule SymphonyElixir.Conductor.Facts do
     end)
     |> Enum.take(-@max_tries)
     |> Enum.map(&%{event_id: &1.id, at: iso8601(&1.at), reason: cut(payload(&1, :text), @text_max)})
+  end
+
+  # A message the ask holds is written there, whole, and here with the reply it got.
+  defp said(events) do
+    standing = events |> TicketPlan.standing_ask() |> MapSet.new(& &1.event_id)
+    in_ask = TicketPlan.messages_in_ask(events)
+
+    for event <- events, event.type != "ask.recorded" or MapSet.member?(standing, event.id), said <- said(event, events) do
+      if MapSet.member?(in_ask, event.id), do: %{said | text: @said_in_ask}, else: said
+    end
   end
 
   defp said(%Event{type: "ask.recorded"} = ask, _events) do
@@ -450,7 +462,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       else: Map.put(facts, :sub_tickets, family(record, children, MapSet.put(path, identifier)))
   end
 
-  defp asks(ticket), do: for(ask <- TicketPlan.ask(ticket), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: cut(ask.text, @plan_text_max)}))
+  defp asks(ticket), do: for(ask <- TicketPlan.standing_ask(ticket), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: cut(ask.text, @plan_text_max)}))
 
   defp checks(ticket) do
     for check <- TicketChecks.list(ticket) do
@@ -632,7 +644,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       junction: @grooming,
       focus: Map.fetch!(@focus, @grooming),
       ticket: %{identifier: record.issue_identifier, title: record.title, url: record.url, repo: record.repo_key, labels: record.labels},
-      asks: for(ask <- TicketPlan.ask(events), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: ask.text})),
+      asks: for(ask <- TicketPlan.standing_ask(events), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: ask.text})),
       files: files(record),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       messages: messages(events),
@@ -732,7 +744,7 @@ defmodule SymphonyElixir.Conductor.Facts do
 
     %{
       ticket: %{identifier: record.issue_identifier, title: record.title, repo: record.repo_key},
-      asks: for(ask <- TicketPlan.ask(events), do: ask.text),
+      asks: for(ask <- TicketPlan.labelled_ask(events), do: ask.text),
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
@@ -819,7 +831,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   end
 
   defp messages(events) do
-    for %Event{type: "message.sent"} = message <- events, do: %{event_id: message.id, at: iso8601(message.at), text: cut(payload(message, :text), @message_text_max)}
+    for message <- Messages.outside_ask(events), do: %{event_id: message.id, at: iso8601(message.at), text: cut(payload(message, :text), @message_text_max)}
   end
 
   # The newest draft of the plan, its trace, the major gaps open now, and why Symphony did not
@@ -975,7 +987,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     numbered = events |> TicketChecks.list() |> Enum.with_index(1)
 
     %{
-      problem: events |> TicketPlan.ask() |> Enum.map_join("\n\n", &to_string(&1.text)) |> cut(@section_max),
+      problem: events |> TicketPlan.labelled_ask() |> Enum.map_join("\n\n", &to_string(&1.text)) |> cut(@section_max),
       acceptance: record.issue_id |> TicketJourney.acceptance() |> Enum.join("\n") |> cut(@section_max),
       walkthrough: record.issue_id |> TicketJourney.steps() |> Enum.map_join("\n", & &1.text) |> cut(@section_max),
       proved_steps: Enum.flat_map(numbered, &proved_step/1)

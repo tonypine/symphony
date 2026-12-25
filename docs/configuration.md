@@ -3252,7 +3252,7 @@ exactly as before.
 - Before it plans, the turn traces the path the change lives on, from what feeds it to who sees the
   result, and writes under `Tests:` in the plan's `text` only the test gaps it found, each with the
   test to write or the existing one to extend.
-- Its facts (`GET /api/v1/tickets/<identifier>/facts?junction=grooming`) are every ask, the
+- Its facts (`GET /api/v1/tickets/<identifier>/facts?junction=grooming`) are the asks that stand, the
   ticket's title, identifier, repo and labels, the person's decisions, notes and answers, the layer
   names a plan may use (`screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`, `docs`),
   the reason of each earlier try that wrote no plan, and, for a sub-ticket, the parent's current
@@ -3320,6 +3320,11 @@ exactly as before.
   run (a paused provider, a usage limit), the dispatch gate holds the ticket and says so, even when the
   run's own provider is free. A draft ready to be published is published all the same. A model API that cannot be reached is tried again later, as a failed
   run is.
+- Every prompt (coding, CI fix, rework, Code Review, QA, the Conductor's) carries what is asked now,
+  once. What a person wrote always stands: the ask as filed, and each message the Conductor read as a
+  change to it. A parent's `rewrite` replaces the parent's earlier versions and nothing else; beside a
+  person's words, each part opens with a line that says whose it is. One line counts the versions replaced, which `ticket_plan` still gives, marked `replaced`. Where a prompt
+  also lists messages, one the ask holds only says so.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`
   (one line per check: `[open]`, `[proved]` or `[waived]`, its id and its statement), above
@@ -4607,7 +4612,7 @@ Every run kind, the reviewer and QA included, gets these tools on the current ti
 | --- | --- |
 | `ticket_events` | Reads the ticket's events, oldest first, each with its id, seq, time, type, actor, summary, payload, head and artifacts (`{id, kind, label, url}`). `types`, `since` (ISO 8601, exclusive), `run_id`, `open_findings` (the findings QA has not confirmed fixed: open, resolved awaiting QA, reopened; each finding's `finding.recorded` carries `finding`, its `state`, resolution, the head it was resolved on, the event that reopened it and the resolution that event superseded) and `limit` (at most 200) narrow the read. |
 | `ticket_record` | Records one event: `finding.resolved`, a delegated step's `step.started` and `step.completed` (its `outcome`: `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, `skipped` with a `reason`; Symphony records machine and orchestrated steps, and refuses them from an agent), `evidence` (with an optional `proof`: the walkthrough step and its `tests`; `measures`, each measured value as `name`, a number `value`, `unit` and an optional number `expected`; and for a QA step its `step` and its answer as `result`: `status` and optional `expected`, `actual` and `measures`), `checklist.answered`, `check.proved` (a check of the plan by its `check_id`, and how it was proved: `by` `test` with its `tests`, each a `file` and a `name`, or, in a QA run, `qa` or `design`; recorded once per check and head, refused as `unknown_check`, with the ids the plan holds, for any other id, and as `proved_another_way` when the plan has the check proved another way: a `test` check takes a `test`, and a check QA walks or judges against a design takes `qa` or `design` from a QA run) and `note` (with an optional `tag`: `discovery` or `base_fault`) in any run, `finding.recorded` in a QA run, and `brief.written` (the ticket's brief: `text` and `walkthrough`, prose with no backtick) in an implementation, rework or review-feedback run. Symphony fills the run, run kind, phase and head. `artifacts` are files under the workspace or the run's `$TMPDIR`, kept in the artifact store: a tool argument, never a payload field. In a run on a host the two folders are the sandbox's own (its clone, and the `$TMPDIR` the host sets: `/tmp` in a Linux sandbox, `/private/tmp/sy/<8 hex>` in a macOS one): the runner checks each path there, reads the file (at most 25 MB) and sends its name and bytes to Symphony with the call, which keeps them with the event under the same size and type checks; a refused path names the two folders. Nothing is accepted and then dropped: a payload field the type lacks (`artifacts` inside the payload included) or a value out of shape is refused. The tool's description lists every type's payload shape, generated from the event catalog. A refusal (`unknown_type`, `not_allowed` with the types the run may record, `invalid_payload` naming the fields, `unknown_finding`, `already_resolved` naming the resolution, `no_head` for a resolution with no head that fixes it, `unknown_parent`, `invalid_artifact`) returns the type's schema and its one-line shape and writes nothing. |
-| `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
+| `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`, and `replaced: true` on a parent's ask that its later one replaced), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
 | `ticket_items` | Reads the items the run's kind must answer, with no argument: the points the Conductor recorded on the ticket (`item.recorded`, its answer's `items`), each with its `id` (`i1`, ...), `text`, the `junction` that asked, its `state` (`open` or `answered`) and the `answered` answer, and the `open` ids. A run answers each with `ticket_record`'s `item.answered` (`item_id`, `answer`, `evidence`), refused as `unknown_item`, `not_allowed` (another run kind's) or `already_answered`. The `review_verdict` and `qa_verdict` tools refuse any verdict while one of their run kind's items is open, naming the ids; `ticket_record` refuses an implementation or rework run's `step.completed` of `code` or `handoff` with `passed` the same way (`items_open`, with the `open` ids). It also refuses one of `handoff` while the ticket's branch has commits no pull request carries (`no_pull_request`): the run opens it with `github_create_pull_request` and ends the step again. A run with an open item is told in one line of its prompt to fetch them; their text is never in the prompt. |
 | `ticket_repo` | Reads the repository the ticket belongs to, from its record, with no argument: `key`, `github_repository` (`owner/repo`, `null` when it has none), `base_branch` and `workflow` (the `WORKFLOW.md` Symphony reads: `file`, `source` `ref` or `local`, and `read_from`, the remote base branch or the file's path). A ticket whose record names no configured repository is the `no_repo` refusal, logged. An implementation or rework run's prompt carries the same attributes in its runtime context. |
 
@@ -4829,7 +4834,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
 - `accepted`: whether Symphony takes the file.
 - `errors`, for a file it refuses: each the place in the document (`at`, a JSON pointer such as
   `#/toolchain/tests/0`, `yaml` for text that does not parse, the path for a missing file) and the
-  `problem` there. A value outside an enum is answered with the allowed values, and a failed
+  `problem` there, and the `rule`: what the format's schema says of that place, when it says
+  something. A value outside an enum is answered with the allowed values, and a failed
   if/then rule of the schema with the rule itself.
 - `derived`, for a file it takes: the `toolchain` (host, runtimes, what it requires, the names of
   its secrets, its network and ignored globs); `steps`, the steps of a coding run's step list the
@@ -4848,9 +4854,11 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   on the base branch. The test runners it adds are the exception, which `run_tests` and `list_tests`
   read at once, and its services, which `start_service` does.
 
-`show: "format"` returns the manifest's reference (`docs/design/repo-manifest/README.md`) and
-`show: "schema"` its JSON schema (`priv/manifest.schema.json`); neither needs a workspace, so a run
-in any repository, and the Conductor, can read them.
+`show: "format"` returns the sections of the manifest's reference
+(`docs/design/repo-manifest/README.md`) that `sections` names; with none named, what the
+manifest is and the names of its sections. Each definition of the JSON schema is a section too, named
+after it (`tests-fields`, `service-fields`): the fields of one entry. `show: "schema"` returns the
+whole JSON schema (`priv/manifest.schema.json`). Neither needs a workspace, so a run in any repository, and the Conductor, can read them.
 
 When `run_checks` finds no entry for the changed files, or `run_tests` is given a file no runner
 takes, the answer says what the tool looked for, what the manifest has (the fast entries or the

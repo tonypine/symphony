@@ -499,7 +499,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp to_draw_a_list({:no_list, _why}, base_branch) do
     "Merging #{base_branch} does not bring that: change the manifest itself. Give the gallery's program an argument that takes a JSON file " <>
-      "listing the entries and draws them all in one run (the manifest check tool describes it, asked with `show: \"format\"`), and name it in draw_args, as " <>
+      "listing the entries and draws them all in one run (the manifest check tool describes it, asked with `sections: [\"catalog-fields\"]`), and name it in draw_args, as " <>
       ~s(["--shot-list", "{list}"])
   end
 

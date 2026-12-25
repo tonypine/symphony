@@ -28,6 +28,57 @@ defmodule SymphonyElixir.TicketPlanTest do
 
   defp at(minutes), do: DateTime.add(@base, minutes * 60)
 
+  describe "standing_ask/1" do
+    defp asked(asks) do
+      for {source, text} <- asks do
+        opts = [source: source, from: if(source == "message", do: "message of #{text}", else: "PLN-1")]
+        {:ok, _event} = TicketPlan.record_ask(@repo_key, @issue_id, text, opts)
+      end
+
+      Enum.map(TicketPlan.standing_ask(@issue_id), & &1.text)
+    end
+
+    test "a ticket with no ask has none" do
+      assert TicketPlan.standing_ask(@issue_id) == []
+      assert TicketPlan.messages_in_ask(@issue_id) == MapSet.new()
+    end
+
+    test "a parent's ask replaces the parent's earlier ones, and ask/1 keeps them all" do
+      assert asked([{"parent", "one"}, {"parent", "two"}, {"parent", "three"}]) == ["three"]
+      assert Enum.map(TicketPlan.ask(@issue_id), & &1.text) == ["one", "two", "three"]
+      assert TicketPlan.labelled_ask(@issue_id) == TicketPlan.standing_ask(@issue_id)
+      assert TicketPlan.whole_ask(@issue_id).text == "three"
+    end
+
+    test "what a person wrote always stands: the ask as filed and each message, before and after a parent's rewrite" do
+      asks = [{"control", "one"}, {"parent", "two"}, {"message", "three"}, {"parent", "four"}, {"message", "five"}]
+      assert asked(asks) == ["one", "three", "four", "five"]
+      assert TicketPlan.messages_in_ask(@issue_id) == MapSet.new(["message of three", "message of five"])
+
+      assert Enum.map(TicketPlan.labelled_ask(@issue_id), & &1.text) == [
+               "[The ask as the person filed it:]\n\none",
+               "[Added to the ask by the person:]\n\nthree",
+               "[The newest version of the ask from the parent ticket, PLN-1:]\n\nfour",
+               "[Added to the ask by the person:]\n\nfive"
+             ]
+
+      assert TicketPlan.whole_ask(@issue_id).text == "four"
+    end
+
+    test "with no parent's ask nothing is labelled, and the whole ask is the one filed" do
+      assert TicketPlan.whole_ask(@issue_id) == nil
+      assert asked([{"linear", "one"}, {"message", "two"}]) == ["one", "two"]
+      assert TicketPlan.labelled_ask(@issue_id) == TicketPlan.standing_ask(@issue_id)
+      assert TicketPlan.whole_ask(@issue_id).text == "one"
+    end
+
+    test "a parent's ask with no parent named is labelled all the same" do
+      {:ok, _ask} = TicketPlan.record_ask(@repo_key, @issue_id, "one", source: "parent")
+      {:ok, _ask} = TicketPlan.record_ask(@repo_key, @issue_id, "two", source: "message")
+      assert [%{text: "[The newest version of the ask from the parent ticket:]\n\none"}, _added] = TicketPlan.labelled_ask(@issue_id)
+    end
+  end
+
   describe "the plan" do
     test "a ticket with no plan is not groomed and has none" do
       {:ok, _ask} = TicketPlan.record_ask(@repo_key, @issue_id, "Show the plan.")

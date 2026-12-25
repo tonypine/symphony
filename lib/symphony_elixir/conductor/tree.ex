@@ -975,7 +975,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   operations on the ticket `issue_id`, put after the answer's own, and the list taken off the plan:
 
     * an entry with no `identifier` is an `add` (its `key` is the name later operations use);
-    * an entry with an `identifier` and an `ask` that differs from that sub-ticket's newest is a
+    * an entry with an `identifier` and an `ask` that differs from the whole ask it was last given
+      (`SymphonyElixir.TicketPlan.whole_ask/1`) is a
       `rewrite`; one with no `ask`, or the same, keeps the sub-ticket as it is;
     * an entry that gives `after` sets what it waits on (`depend`, when that changes it): the
       identifiers or keys of other entries;
@@ -1192,8 +1193,10 @@ defmodule SymphonyElixir.Conductor.Tree do
     [if(Map.has_key?(entry, :repo), do: Map.put(add, :repo, entry.repo), else: add)]
   end
 
+  # Compared with the whole ask the sub-ticket was last given: a person's message on it since then is
+  # no new ask of its parent's, so the same entry again is no `rewrite`.
   defp rewrites(%{identifier: identifier, ask: ask}, known, reason) do
-    current = with %{id: id} <- Map.get(known, identifier), %{text: text} <- List.last(TicketPlan.ask(id)), do: text
+    current = with %{id: id} <- Map.get(known, identifier), %{text: text} <- TicketPlan.whole_ask(id), do: text
     if current == ask, do: [], else: [%{op: "rewrite", ticket: identifier, ask: ask, stop: false, reason: reason}]
   end
 

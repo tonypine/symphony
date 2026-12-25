@@ -33,6 +33,24 @@ defmodule SymphonyElixir.RepoManifest.Schema do
   @spec document(version) :: map()
   def document(version) when is_map_key(@documents, version), do: Map.fetch!(@documents, version)
 
+  @doc """
+  What the current format's schema says of the `place` (a JSON pointer into a manifest) a `problem`
+  is at: the description of the property the problem says is missing, else of the place, else of the
+  nearest thing around it. Nil when the schema describes none.
+  """
+  @spec rule(String.t(), String.t()) :: String.t() | nil
+  def rule("#" <> _rest = place, problem) do
+    root = document(7)
+    missing = for [_all, name] <- Regex.scan(~r/^Required property (\S+) was not present/, problem), do: name
+
+    ((place |> String.split("/") |> tl()) ++ missing)
+    |> Enum.scan(root, &(&2 |> below(&1, root) |> deref(root)))
+    |> Enum.reverse()
+    |> Enum.find_value(& &1["description"])
+  end
+
+  def rule(_no_pointer, _problem), do: nil
+
   @doc "Validates `document` against the schema of format `version`."
   @spec validate(term, version) :: :ok | {:error, [String.t()]}
   def validate(document, version) when is_map_key(@documents, version) do

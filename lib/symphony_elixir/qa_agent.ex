@@ -1154,7 +1154,7 @@ defmodule SymphonyElixir.QaAgent do
 
   @doc """
   The parent of a sub-ticket as Symphony's record holds it (`SymphonyElixir.TicketPlan.parent_id/1`):
-  its identifier and title, every ask, its current plan and its checks with where each stands. Nil
+  its identifier and title, what is asked now, its current plan and its checks with where each stands. Nil
   when the ticket has no parent on the record.
   """
   @spec parent(Issue.t()) :: map() | nil
@@ -1166,7 +1166,7 @@ defmodule SymphonyElixir.QaAgent do
       %{
         identifier: Map.get(record, :issue_identifier),
         title: Map.get(record, :title),
-        asks: Enum.map(TicketPlan.ask(events), & &1.text),
+        asks: Enum.map(TicketPlan.labelled_ask(events), & &1.text),
         plan: TicketPlan.current(events),
         checks: TicketChecks.list(events)
       }

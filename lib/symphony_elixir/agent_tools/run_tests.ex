@@ -184,7 +184,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
             Map.put(
               @runner_schema,
               "description",
-              "How to run the files no test runner takes: one entry of the manifest's `toolchain.tests`, with any field it has there (`{{tool:manifest_check}}` with `show: \"format\"`). It reads no secret of its own in this run."
+              "How to run the files no test runner takes: one entry of the manifest's `toolchain.tests`, with any field it has there (`{{tool:manifest_check}}` with `sections: [\"tests-fields\"]`). It reads no secret of its own in this run."
             )
         }
       }

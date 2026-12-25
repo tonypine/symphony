@@ -693,7 +693,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "list_tests" => ["files"],
     "run_e2e_tests" => ["scenario", "tests"],
     "run_checks" => [],
-    "manifest_check" => ["show"],
+    "manifest_check" => ["show", "sections"],
     "manifest_write_entry" => ["section", "name", "entry"],
     "review_verdict" => Verdict.tool_arguments(),
     "qa_verdict" => QaVerdict.tool_arguments()
