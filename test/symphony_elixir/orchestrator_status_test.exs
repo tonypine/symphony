@@ -13,6 +13,17 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
   # this long; it only keeps a slow, loaded host from failing on the deadline.
   @min_wait_ms 5_000
 
+  defmodule LoggedText do
+    # A :logger handler that tells `recipient` when a message holding `text` is logged.
+    @spec log(:logger.log_event(), :logger.handler_config()) :: :ok
+    def log(%{msg: {:string, message}}, %{config: %{recipient: recipient, text: text}}) do
+      if IO.chardata_to_string(message) =~ text, do: send(recipient, {:logged, text})
+      :ok
+    end
+
+    def log(_event, _config), do: :ok
+  end
+
   defmodule StopSessionAgent do
     @spec stop_session(map()) :: :ok
     def stop_session(%{recipient: recipient}) when is_pid(recipient) do
@@ -2205,23 +2216,21 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     }
 
     orchestrator_name = Module.concat(__MODULE__, :DailyBudgetOrchestrator)
-    {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
-
-    on_exit(fn ->
-      if Process.alive?(pid) do
-        stop_process(pid)
-      end
-    end)
-
-    :sys.replace_state(pid, fn state ->
-      %{state | budget_daily_used: 10}
-    end)
-
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
 
+    exhausted = "Daily token budget exhausted"
+    :ok = :logger.add_handler(LoggedText, LoggedText, %{config: %{recipient: self(), text: exhausted}})
+    on_exit(fn -> :logger.remove_handler(LoggedText) end)
+
+    # The pause is logged once, by whichever poll sees the budget spent first, the orchestrator's own first
+    # one included: the capture is open before the budget is spent, and until the line is logged.
     warning =
       capture_log(fn ->
+        {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
+        on_exit(fn -> if Process.alive?(pid), do: stop_process(pid) end)
+        :sys.replace_state(pid, &%{&1 | budget_daily_used: 10})
         send(pid, :run_poll_cycle)
+        assert_receive {:logged, ^exhausted}, @min_wait_ms
 
         assert %{running: [], budget: budget} =
                  wait_for_snapshot(pid, fn snapshot ->
@@ -2233,7 +2242,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
         assert budget.daily_remaining == 0
       end)
 
-    assert warning =~ "Daily token budget exhausted"
+    assert warning =~ exhausted
     assert warning =~ "pausing new dispatch"
   end
 
