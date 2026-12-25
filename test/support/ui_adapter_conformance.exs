@@ -432,7 +432,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp assert_page_scrolls(session, %{"location" => location, "end" => page_end}) do
     call!(session, "open", %{"location" => location})
-    end_shows? = fn -> :visible in find!(session, %{"test_id" => page_end}).states end
+    end_states = fn -> find!(session, %{"test_id" => page_end}).states end
+    end_shows? = fn -> :visible in end_states.() end
+    assert :out_of_view in end_states.(), "the end of the long page, below the fold, is not out_of_view: #{inspect(end_states.())}"
     refute end_shows?.(), "the end of the long page shows before any scroll"
     assert %{"at_edge" => true} = call!(session, "scroll", %{"to" => "bottom"})
     assert end_shows?.(), "the end of the page does not show after a scroll of the page to its bottom"

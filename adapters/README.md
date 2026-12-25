@@ -107,6 +107,9 @@ to `registry.yml`.
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
   answer another picture than the one asked for without saying so.
+- An element's states say whether it is in view (`visible`) or shown and scrolled out of it (`out_of_view`), where the
+  platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
+  Android only says it is not displayed, so an element says neither. A wait takes both as shown.
 - A scroll with no `target` scrolls the page: a web page as a whole or, where the page itself does not
   scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.
 - A key by one set of names on every platform (protocol.schema.json, `key_name`), or one character.

@@ -752,7 +752,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp elements(state) do
     [
       element(state, "title", "heading", state.view),
-      element(state, "end", "text", nil, text: "The end", visible: MapSet.member?(state.revealed, "end"))
+      element(state, "end", "text", nil, text: "The end", view_state: if(MapSet.member?(state.revealed, "end"), do: "visible", else: "out_of_view"))
     ]
   end
 
@@ -782,7 +782,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp element(state, key, role, name, opts \\ []) do
-    states = if Keyword.get(opts, :visible, true), do: ["enabled", "visible"], else: ["enabled"]
+    view_state = Keyword.get(opts, :view_state, if(Keyword.get(opts, :visible, true), do: "visible"))
+    states = ["enabled" | List.wrap(view_state)]
 
     %{
       "role" => role,

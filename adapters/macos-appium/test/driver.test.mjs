@@ -448,7 +448,7 @@ test("a find and a look agree on what shows: a row scrolled out of its list is f
   const shown = (await driver.look({ target: "screen" })).tree.children[0].children.at(-1).children.at(-1);
   assert.equal(shown.handle, hidden.handle, "the look's node is the found element");
   assert.deepEqual(shown.states, hidden.states);
-  assert.ok(!hidden.states.includes("visible"));
+  assert.deepEqual(hidden.states, ["enabled", "out_of_view"], "a scroll of its list brings it into view");
 });
 
 test("a find within an element matches only below it, and a handle found is read from the page source", async () => {

@@ -228,3 +228,23 @@ test("a link says where it goes and whether that is a new tab, an image its file
   assert.deepEqual(await said("notes"), { placeholder: "Notes" });
   assert.deepEqual(await said("plain"), {});
 });
+
+test("what a scroll would bring into view is out_of_view, and what no scroll reaches is hidden", async (t) => {
+  const at = (id, style, inner = id) => `<div data-cy="${id}" style="${style}">${inner}</div>`;
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body style="margin: 0">${at("top", "height: 20px")}
+${at("list", "height: 40px; overflow: auto", at("space", "height: 200px") + at("row", "height: 20px"))}
+${at("folded", "height: 0; overflow: hidden", at("panel", "height: 20px"))}
+${at("skip", "position: absolute; left: -9999px; width: 50px; height: 20px")}
+${at("drawer", "position: fixed; left: 100vw; top: 0; width: 200px; height: 100vh", at("entry", "height: 20px"))}
+${at("not-shown", "visibility: hidden; height: 20px")}<div style="display: none">${at("left-out", "")}</div>
+<div style="height: 4000px"></div><h2 data-cy="sources">Sources</h2>${at("low-list", "height: 40px; overflow: auto", at("low-space", "height: 200px") + at("low-row", "height: 20px"))}</body></html>`,
+  );
+  const stateOf = async (id) => (await driver.find({ test_id: id })).elements[0].states.filter((state) => /visible|out_of_view/.test(state)).join();
+  const states = {};
+  for (const id of ["top", "row", "sources", "low-row", "panel", "skip", "entry", "not-shown", "left-out"]) states[id] = await stateOf(id);
+  assert.deepEqual(states, { top: "visible", row: "out_of_view", sources: "out_of_view", "low-row": "out_of_view", panel: "", skip: "", entry: "", "not-shown": "", "left-out": "" });
+  await driver.scroll({ to: "bottom" });
+  assert.deepEqual([await stateOf("sources"), await stateOf("top"), await stateOf("low-row")], ["visible", "out_of_view", "out_of_view"]);
+});

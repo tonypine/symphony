@@ -12,7 +12,7 @@ defmodule SymphonyElixir.UiDriver.Element do
   """
 
   @roles ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)a
-  @states ~w(enabled selected focused expanded checked visible)a
+  @states ~w(enabled selected focused expanded checked visible out_of_view)a
   @role_names Map.new(@roles, &{Atom.to_string(&1), &1})
   @state_names Map.new(@states, &{Atom.to_string(&1), &1})
   @fields ~w(role name test_id text value url opens_new_tab placeholder states frame handle children)
@@ -40,7 +40,7 @@ defmodule SymphonyElixir.UiDriver.Element do
           | :group
           | :window
           | :other
-  @type state :: :enabled | :selected | :focused | :expanded | :checked | :visible
+  @type state :: :enabled | :selected | :focused | :expanded | :checked | :visible | :out_of_view
   @type t :: %__MODULE__{
           role: role(),
           name: String.t() | nil,
@@ -55,6 +55,11 @@ defmodule SymphonyElixir.UiDriver.Element do
           handle: String.t(),
           children: [t()]
         }
+
+  @doc "Whether an `element`, as an adapter answers it, is shown: in view, or scrolled out of it. One that says no states is taken as shown."
+  @spec shown?(%{String.t() => term()}) :: boolean()
+  def shown?(%{"states" => states}) when is_list(states), do: "visible" in states or "out_of_view" in states
+  def shown?(_element), do: true
 
   @doc "The closed list of roles."
   @spec roles() :: [role()]

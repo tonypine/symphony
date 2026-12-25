@@ -174,23 +174,43 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return said;
   }
 
-  function isVisible(node) {
-    if (!node.isConnected) return false;
+  // "visible" when some of the node is in view, "out_of_view" when a scroll would bring it there, null when it
+  // is hidden: not laid out, or cut off by what does not scroll.
+  function viewStateOf(node) {
+    if (!node.isConnected) return null;
     const style = getComputedStyle(node);
-    if (style.visibility === "hidden" || style.display === "none") return false;
+    if (style.visibility === "hidden" || style.display === "none") return null;
     const rect = node.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return false;
+    if (rect.width === 0 && rect.height === 0) return null;
     let box = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-    const clip = (other) => {
-      box = { left: Math.max(box.left, other.left), top: Math.max(box.top, other.top), right: Math.min(box.right, other.right), bottom: Math.min(box.bottom, other.bottom) };
+    let state = "visible";
+    let isFixed = style.position === "fixed";
+    // Cuts the box to the clip. One wholly outside it is hidden, unless a scroll brings it in: then what is
+    // seen of it from further out is seen where the clip is.
+    const cutTo = (clip, reachable) => {
+      const cut = { left: Math.max(box.left, clip.left), top: Math.max(box.top, clip.top), right: Math.min(box.right, clip.right), bottom: Math.min(box.bottom, clip.bottom) };
+      const [missedAcross, missedDown] = [cut.right <= cut.left, cut.bottom <= cut.top];
+      const missed = missedAcross || missedDown;
+      if (missed && !reachable({ missedAcross, missedDown })) return false;
+      if (missed) state = "out_of_view";
+      box = missed ? clip : cut;
+      return true;
     };
+    const scrolls = (overflow) => /(auto|scroll)/.test(overflow);
     for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
-      const ancestorStyle = getComputedStyle(ancestor);
-      if (ancestorStyle.display === "none") return false;
-      if (/(auto|scroll|hidden|clip)/.test(ancestorStyle.overflowX + ancestorStyle.overflowY)) clip(ancestor.getBoundingClientRect());
+      const { display, overflowX, overflowY, position } = getComputedStyle(ancestor);
+      if (display === "none") return null;
+      isFixed ||= position === "fixed";
+      if (!/(auto|scroll|hidden|clip)/.test(overflowX + overflowY)) continue;
+      const { left, top, right, bottom } = ancestor.getBoundingClientRect();
+      if (!cutTo({ left, top, right, bottom }, ({ missedAcross, missedDown }) => (!missedAcross || scrolls(overflowX)) && (!missedDown || scrolls(overflowY)))) return null;
     }
-    clip({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
-    return box.right > box.left && box.bottom > box.top;
+    // The page scrolls to what is on it, never to what is fixed to the window or before its corner.
+    const root = document.documentElement;
+    const locked = [root, document.body].some((each) => each && /(hidden|clip)/.test(getComputedStyle(each).overflowY));
+    const onPage = () =>
+      !isFixed && !locked && box.right + window.scrollX > 0 && box.bottom + window.scrollY > 0 && box.left + window.scrollX < root.scrollWidth && box.top + window.scrollY < root.scrollHeight;
+    return cutTo({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, onPage) ? state : null;
   }
 
   function statesOf(node) {
@@ -200,7 +220,8 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     if (document.activeElement === node) states.push("focused");
     if (node.getAttribute("aria-expanded") === "true" || (node.tagName === "DETAILS" && node.open)) states.push("expanded");
     if (node.checked === true || node.getAttribute("aria-checked") === "true") states.push("checked");
-    if (isVisible(node)) states.push("visible");
+    const viewState = viewStateOf(node);
+    if (viewState) states.push(viewState);
     return states;
   }
 

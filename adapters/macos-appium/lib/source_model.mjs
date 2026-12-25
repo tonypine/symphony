@@ -144,11 +144,13 @@ export function frameOf(node) {
   return { x: number("x"), y: number("y"), width: Math.max(0, number("width")), height: Math.max(0, number("height")) };
 }
 
-// Whether any of the node shows: it has a size, and it is inside each scroll area and window that
-// holds it.
-export function isVisible(node) {
+// "visible" when some of the node is in view: it has a size, and it is inside each scroll area and window
+// that holds it. "out_of_view" when a scroll area has it outside its frame, where a scroll brings it in;
+// null when it is hidden.
+export function viewStateOf(node) {
   let box = frameOf(node);
-  if (box.width === 0 || box.height === 0) return false;
+  let state = "visible";
+  if (box.width === 0 || box.height === 0) return null;
   for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
     if (!CLIPPING.has(ancestor.type)) continue;
     const clip = frameOf(ancestor);
@@ -156,11 +158,16 @@ export function isVisible(node) {
     const top = Math.max(box.y, clip.y);
     const right = Math.min(box.x + box.width, clip.x + clip.width);
     const bottom = Math.min(box.y + box.height, clip.y + clip.height);
-    if (right <= left || bottom <= top) return false;
-    box = { x: left, y: top, width: right - left, height: bottom - top };
+    const missed = right <= left || bottom <= top;
+    if (missed && ancestor.type === "Window") return null;
+    if (missed) state = "out_of_view";
+    // Scrolled in, it is seen where the scroll area is.
+    box = missed ? clip : { x: left, y: top, width: right - left, height: bottom - top };
   }
-  return true;
+  return state;
 }
+
+export const isVisible = (node) => viewStateOf(node) === "visible";
 
 // What the app draws over or beside its window, each on its own: it may reach past the window's
 // frame, and the page source places it under the window, the menu bar or the app itself.
@@ -223,9 +230,9 @@ function chosenItemOf(children) {
   return chosen ? (blank(chosen.attributes.label) ?? blank(chosen.attributes.title)) : null;
 }
 
-// The protocol's element of a node's attributes, frame and whether it shows, without its handle or
+// The protocol's element of a node's attributes, frame and how much of it is in view, without its handle or
 // children. A source that carries focused (not every WebDriverAgentMac's does) gives the state.
-function elementOf({ type, attributes, frame, visible, children }) {
+function elementOf({ type, attributes, frame, viewState, children }) {
   const role = ROLES[type] ?? "other";
   const { identifier, label, title, value, placeholderValue, enabled, selected } = attributes;
   const name = blank(label) ?? blank(title) ?? (role === "textbox" ? blank(placeholderValue) : null);
@@ -243,7 +250,7 @@ function elementOf({ type, attributes, frame, visible, children }) {
   if (role === "checkbox" || role === "switch") {
     if (elementValue === true) states.push("checked");
   }
-  if (visible) states.push("visible");
+  if (viewState) states.push(viewState);
   const element = { role, name, test_id: blank(identifier), text, value: elementValue, states, frame };
   if (blank(placeholderValue)) element.placeholder = placeholderValue;
   return element;
@@ -251,7 +258,7 @@ function elementOf({ type, attributes, frame, visible, children }) {
 
 // The protocol's element of one node of a page source, without its handle or children.
 export function describe(node) {
-  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), visible: isVisible(node), children: node.children });
+  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), viewState: viewStateOf(node), children: node.children });
 }
 
 // Every node under (and with) node, depth first.

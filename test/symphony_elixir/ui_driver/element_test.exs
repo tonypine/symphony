@@ -18,7 +18,7 @@ defmodule SymphonyElixir.UiDriver.ElementTest do
     assert Element.roles() ==
              ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)a
 
-    assert Element.states() == ~w(enabled selected focused expanded checked visible)a
+    assert Element.states() == ~w(enabled selected focused expanded checked visible out_of_view)a
   end
 
   test "reads an element and its children" do

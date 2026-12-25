@@ -273,6 +273,64 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
   end
 
+  test "ui_wait_for takes an element below the fold as there, as ui_find does, and never as gone", context do
+    {_fake, state} = started(context)
+    {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+    {%{"elements" => [%{"states" => states}]}, true, state} = call!(state, "ui_find", %{"test_id" => "end"})
+    assert states == ["enabled", "out_of_view"]
+    {%{"element" => %{"test_id" => "end", "states" => ^states}}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "end"})
+    {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "end", "absent" => true, "timeout_ms" => 50})
+    assert detail =~ "Still on the screen"
+  end
+
+  test "a wait in vain says what a find does: the element under another role, the nearest names, or that it is there and not in the state", context do
+    {_fake, state} = started(context)
+
+    wait = fn state, arguments ->
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, state} = call!(state, "ui_wait_for", Map.put(arguments, "timeout_ms", 50))
+      {detail, state}
+    end
+
+    {detail, state} = wait.(state, %{"role" => "heading", "name" => "Save"})
+    {%{"error" => %{"code" => "not_found", "detail" => found_none}}, false, state} = call!(state, "ui_find", %{"role" => "heading", "name" => "Save"})
+    said = ~s|Nearest on the screen: {"name":"Save","role":"button","test_id":"save"}. It is there as role button: ask for it with that role, or with none.|
+    assert String.contains?(detail, said) and String.contains?(found_none, said), detail
+
+    {detail, state} = wait.(state, %{"test_id" => "item-20"})
+    assert String.ends_with?(detail, ~s|It is there, hidden: {"name":"Item 20","role":"listitem","test_id":"item-20"}|)
+    {detail, state} = wait.(state, %{"test_id" => "save", "state" => "checked"})
+    assert String.ends_with?(detail, ~s|It is there, not checked: {"name":"Save","role":"button","test_id":"save"}|)
+
+    # Below the fold, under another role.
+    {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+    {detail, _state} = wait.(state, %{"role" => "heading", "name" => "The end"})
+    assert detail =~ "It is there as role text"
+  end
+
+  test "a wait in vain on an app that then answers no find says why, and a fault is the fault", context do
+    for {last, check} <- [
+          {{:error, :timeout, "the page did not answer"},
+           fn %{"error" => %{"code" => "timeout", "detail" => detail}} -> assert detail =~ "What is on the screen could not be read: timeout: the page did not answer" end},
+          {{:error, :environment_fault, "no display server"}, fn answer -> assert %{"environment_fault" => %{"detail" => "no display server"}} = answer end}
+        ] do
+      fake =
+        FakeAdapter.scripted([
+          {"hello", {:result, FakeAdapter.hello()}},
+          {"start", {:result, %{"state" => "running"}}},
+          {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+          {"find", {:error, :not_found, "nothing matches"}},
+          {"find", last},
+          {"status", {:result, %{"state" => "running"}}}
+        ])
+
+      state = new_state(context, [web("Web")], %{"Web" => fake})
+      {_status, true, state} = call!(state, "ui_start_app")
+      # The wait asks once, sleeps to its bound and asks what is there.
+      {answer, _success, _state} = call!(put_in(state.waits.poll_ms, 1_000), "ui_wait_for", %{"name" => "Ready", "timeout_ms" => 50})
+      check.(answer)
+    end
+  end
+
   test "ui_wait_for counts a match still in the tree but hidden as gone", context do
     {_fake, state} = started(context)
 
@@ -2124,6 +2182,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       assert for({"appearance", %{"mode" => mode}} <- FakeAdapter.calls(fake), do: mode) == ~w(dark light dark light)
       {%{"mode" => "light", "was" => "light"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    end
+
+    test "names no relaunch for an app that keeps its settings through one", context do
+      {_fake, state} = started(context, desktop("Desk", []), follows_appearance: false)
+      state = put_in(state.waits.redraw_ms, 30)
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      refute detail =~ "ui_relaunch"
     end
 
     test "that could not be put back says so, and a put back that faults is the fault", context do

@@ -74,7 +74,10 @@
     "role": {
       "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
     },
-    "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
+    "state": {
+      "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible", "out_of_view"],
+      "description": "visible: some of it is in view. out_of_view: it is shown, and scrolled out of the window or a scroll area, so a scroll brings it into view; left out by a platform that does not tell that from hidden (Android). Neither: hidden."
+    },
     "frame": {
       "type": "object",
       "description": "In layout px (units).",

@@ -87,7 +87,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
   alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
-  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, KeyPress, NearestNames}
+  alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, Element, KeyPress, NearestNames}
   alias SymphonyElixir.UiDriver.{PlaceCheck, PlaceOpening, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -1582,7 +1582,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     condition = %{locator: locator, state: arguments["state"] || "visible", absent: absent, timeout_ms: timeout_ms, left: []}
 
     on_current(state, "ui_wait_for", [], fn entry, state ->
-      state |> wait_for(entry, condition, System.monotonic_time(:millisecond) + timeout_ms) |> with_page_waited_on(entry)
+      answer = wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+      with_page_waited_on(answer, entry)
     end)
   end
 
@@ -2856,7 +2857,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     if remaining <= 0 do
       expected = if condition.absent, do: "gone", else: condition.state
       waited_in_vain = {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
-      if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition.locator)
+      if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition)
     else
       {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
 
@@ -2922,26 +2923,34 @@ defmodule SymphonyElixir.Runner.UiTools do
     {{:error, "timeout", detail <> told}, state}
   end
 
-  # An element that is there and never reached the state is no misnamed one.
-  defp with_names_after_wait({{:error, "timeout", detail}, state}, entry, locator) do
+  # What a find of the same locator says now: the names nearest to it, as its not_found does, or the element
+  # that is there and never reached the state.
+  defp with_names_after_wait({{:error, "timeout", detail}, state}, entry, %{locator: locator, state: wanted}) do
     case request(state, entry, "find", locator) do
       {{:error, "not_found", _none}, state} ->
         {{:error, _code, told}, state} = with_nearest_names({{:error, "not_found", detail}, state}, entry, locator)
         {{:error, "timeout", told}, state}
 
-      {_found_or_failed, state} ->
-        {{:error, "timeout", detail}, state}
+      {{:ok, %{"elements" => [element | _more]}}, state} ->
+        {{:error, "timeout", "#{detail}. It is there, #{if wanted == "visible", do: "hidden", else: "not #{wanted}"}: #{NearestNames.describe_element(element, locator)}"}, state}
+
+      {{:error, code, why}, state} ->
+        {{:error, "timeout", "#{detail}. What is on the screen could not be read: #{code}: #{why}"}, state}
+
+      fault_or_gap ->
+        fault_or_gap
     end
   end
 
-  # The protocol answers no match as not_found, never as an empty list. Gone is no visible match:
-  # an element still in the tree but hidden is gone, as it is on every platform. A find describes
+  # The protocol answers no match as not_found, never as an empty list. An element scrolled out
+  # of view is there, for a wait as for a find; gone is no match that shows: one still in the tree but hidden
+  # is gone, as it is on every platform. A find describes
   # only the first matches (`more`), so a state none of them is in may be on one past them: the
   # locator must then be more specific, never waited on to a false timeout.
   defp wait_outcome({:ok, %{"elements" => elements} = found}, condition) do
-    wanted = if condition.absent, do: "visible", else: condition.state
+    reached? = if condition.absent or condition.state == "visible", do: &Element.shown?/1, else: &(condition.state in &1["states"])
 
-    case {Enum.find(elements, &(wanted in &1["states"])), condition.absent, found["more"] == true} do
+    case {Enum.find(elements, reached?), condition.absent, found["more"] == true} do
       {nil, _absent, true} -> {:done, {:error, "invalid_params", too_broad(condition)}}
       {nil, true, false} -> {:done, {:ok, %{}}}
       {nil, false, false} -> :again
@@ -3250,7 +3259,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default), or is gone (absent: true): no match is visible, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
+        "Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 
