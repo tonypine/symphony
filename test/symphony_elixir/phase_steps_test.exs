@@ -525,13 +525,24 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert ctx.git.(["rev-parse", "HEAD"]) == head
     end
 
-    test "a file changed or deleted since the run was cut off is not swept into the commit", ctx do
+    test "a file changed since the run was cut off is not swept into the commit", ctx do
       cut_off_before_commit(ctx)
       write_in!(ctx, "lib/ação.ex", "fixed\nthe agent's\n")
 
       assert ctx.run.(%{run_id: "run-next"}) == :passed
       assert ctx.committed.() == [@fix_commit, "lib/two words.ex"]
       assert ctx.git.(["show", "HEAD:lib/ação.ex"]) == "loose\n"
+    end
+
+    test "a file deleted since the run was cut off is neither committed nor an error", ctx do
+      cut_off_before_commit(ctx)
+      File.rm!(Path.join(ctx.workspace, "lib/ação.ex"))
+
+      assert ctx.run.(%{run_id: "run-next"}) == :passed
+      assert ctx.committed.() == [@fix_commit, "lib/two words.ex"]
+      assert ctx.git.(["show", "HEAD:lib/ação.ex"]) == "loose\n"
+      assert ctx.git.(["-c", "core.quotePath=false", "status", "--porcelain"]) == " D lib/ação.ex\n"
+      assert %{payload: %{signal_details: %{formatted_files: ["lib/two words.ex"]}}} = List.last(events("step.completed"))
     end
 
     test "a resumed commit git does not take fails the step with what git said", ctx do
