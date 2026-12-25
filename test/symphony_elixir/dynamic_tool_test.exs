@@ -87,10 +87,13 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"recorded" => true, "verdict" => "approve"} = Jason.decode!(response["output"])
       assert_received {:review_verdict, %{verdict: :approve, comments: ["Nit."]}}
 
-      response = DynamicTool.execute("review_verdict", %{"verdict" => "looks good"}, opts)
+      {response, log} =
+        ExUnit.CaptureLog.with_log(fn -> DynamicTool.execute("review_verdict", %{"verdict" => "looks good", "reason" => "All of it, kept."}, opts) end)
 
+      assert log =~ ~s(Review verdict refused issue_id=issue-current issue_identifier= reason=:invalid_verdict input={"reason":"All of it, kept.","verdict":"looks good"})
       refute response["success"]
-      assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message, "valid_shape" => shape}} = Jason.decode!(response["output"])
+      assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message, "example" => example, "valid_shape" => shape}} = Jason.decode!(response["output"])
+      assert example == SymphonyElixir.ReviewAgent.Verdict.example()
 
       assert message ==
                "Symphony could not read the verdict, and recorded none of it: `verdict` must be one of approve, request_changes or block. Fix it and call {{tool:review_verdict}} again."
