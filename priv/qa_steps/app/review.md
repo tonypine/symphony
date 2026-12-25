@@ -9,10 +9,10 @@ Do not fail a pass for:
 
 - behaviour or data the checks do not state and that is not a visible flaw of the interface: that
   is a remark in the step's `details`;
-- something that looks wrong only because the fixture does not hold what the real app is always
-  given: name the fixture and the missing data in the step's `details`, and judge the step on
-  what the check asks. When the pull request itself changes that fixture or the code that serves
-  it, the fault is the change's and is a defect;
+- something that looks wrong only because the data the app was started on does not hold what the
+  real app is always given: name that data and what it misses in the step's `details`, and judge
+  the step on what the check asks. When the pull request itself changes that data or the code that
+  serves it, the fault is the change's and is a defect;
 - an expectation your own brief added and the check does not state: the brief was wrong, not the
   app.
 
@@ -61,8 +61,8 @@ Rules Symphony keeps on the verdict:
   missing QA tool. `needs_dev_server` only when a step was blocked because the project's own server
   was not running and Symphony started none.
 - A step that needs a QA tool or setup this PR itself adds is `skipped`, never {{status:blocked}}.
-- A step that needs a QA tool, a fixture page or the live server this pass does not have is
-  {{status:unprovable}}, with what it needed in `details`; {{status:blocked}} is for a step that could not be judged
+- A step that needs a QA tool this pass does not have, or data or a server the app cannot be
+  started on here, is {{status:unprovable}}, with what it needed in `details`; {{status:blocked}} is for a step that could not be judged
   for any other reason.
 - A QA harness fault (an `environment_fault` answer, or a click refused because of another app)
   makes the verdict {{status:blocked}} with the tool's message as `reason`. Two exceptions are a
@@ -75,7 +75,7 @@ Rules Symphony keeps on the verdict:
   walk saw at that size is a {{status:fail}} naming the page and the window size.
   A change with nothing on screen to judge answers {{status:pass}} with `"scope": "none"` and the reason;
   Symphony accepts it only when the app built, launched and checked healthy.
-- Name each step's environment (`fixture` or `live`).
+- Name each step's `environment`, by the rule Symphony gives below for this app.
 - A walk or design check keeps what it judged: the step list shows its word. When you
   overrule one (a {{status:fail}} you judge an artifact of the seed, a {{status:blocked}} a recheck settled), say in
   the verdict's `summary` which step you overruled and why.

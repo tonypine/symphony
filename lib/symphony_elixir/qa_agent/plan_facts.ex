@@ -3,10 +3,12 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   The facts of the app a stepped QA pass hands its plan session (TP-1687), each read from its
   one source when the prompt is built, so the plan never searches the code for them:
 
-  - `fixtures/2`: the committed fixture directories under the folders the app declares for them
-    (`SymphonyElixir.RepoManifest.LaunchSettings.directories/1`) in the pass's worktree and the files each holds, read from the directories themselves: a directory that holds
+  - `fixtures/2`: the committed fixture directories under the folders the app's launch settings take
+    (`SymphonyElixir.RepoManifest.LaunchSettings.directory_settings/1`) in the pass's worktree and the files each holds, read from the directories themselves: a directory that holds
     only directories is a set of fixtures, one per child; any other is one fixture;
-  - `fixture_settings/1`: the launch setting that starts the app on one, when it is not `api_fixtures`;
+  - `opening/1`: the launch settings the app declares, each with what it chooses and the values it
+    takes, and the sizes its window is made for;
+  - `needs/1`: the shapes of a brief's `needs` that are about the app's data, for an app that has a choice of it;
   - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
   - `gallery/1`: the Component Gallery's entries, as the built app's gallery lists them
     (`qa_gallery` with no entry).
@@ -22,40 +24,56 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.RepoManifest.LaunchSettings
 
-  # The Mac app's, which the steps' prompts name.
-  @fixtures_setting "api_fixtures"
   @fixtures_bytes 24_000
   @gallery_bytes 8_000
   @files_per_fixture 40
 
-  @doc "The fixture directories under `folders` in `worktree`, with the files each holds."
-  @spec fixtures(Path.t(), [String.t()]) :: String.t()
-  def fixtures(_worktree, []), do: ""
+  @doc "The fixture directories in `worktree` under the folder each of `settings` takes (`{name, folder}`), with the files each holds."
+  @spec fixtures(Path.t(), [{String.t(), String.t()}]) :: String.t()
+  def fixtures(worktree, settings) when is_binary(worktree) and is_list(settings),
+    do: settings |> Enum.map_join("\n", &fixtures_of(worktree, &1)) |> cut(@fixtures_bytes)
 
-  def fixtures(worktree, folders) when is_binary(worktree) do
-    case Enum.flat_map(folders, &fixture_dirs(worktree, &1)) do
+  defp fixtures_of(worktree, {name, folder}) do
+    case fixture_dirs(worktree, folder) do
       [] ->
-        "- Fixtures: this worktree holds no fixture directory under #{Enum.map_join(folders, ", ", &"`#{&1}`")}."
+        "- Fixtures (`#{name}`): this worktree holds no fixture directory under `#{folder}`."
 
-      dirs ->
-        lines = Enum.map_join(dirs, "\n", &fixture_line(worktree, &1))
-
-        cut(
-          "- Fixtures (`#{@fixtures_setting}`: the directory by its path in the checkout, such as `#{hd(dirs)}`; " <>
-            "a state fixture by its name alone), each with the files it holds, read from this worktree:\n" <> lines,
-          @fixtures_bytes
-        )
+      [first | _others] = dirs ->
+        "- Fixtures (`#{name}`: the directory by its path in the checkout, such as `#{first}`; " <>
+          "a state fixture by its name alone), each with the files it holds, read from this worktree:\n" <> Enum.map_join(dirs, "\n", &fixture_line(worktree, &1))
     end
   end
 
-  @doc "The launch settings that take a folder of fixtures in an app that does not name them as the steps' prompts do (`api_fixtures`); empty for one that does, or has none."
-  @spec fixture_settings(LaunchSettings.declared()) :: String.t()
-  def fixture_settings(settings) do
-    case LaunchSettings.directory_settings(settings) do
-      [] -> ""
-      [{@fixtures_setting, _directory}] -> ""
-      named -> "Where these instructions say `#{@fixtures_setting}`, this app takes #{Enum.map_join(named, ", ", fn {name, directory} -> "`#{name}` (a folder of `#{directory}`)" end)}."
-    end
+  @doc """
+  What the app a pass drives can be opened in, as its manifest declares it: its launch settings, each
+  with its values, or that it has none, and the sizes its window is made for.
+  """
+  @spec opening(%{
+          :launch_settings => LaunchSettings.declared(),
+          :window_sizes => String.t() | nil,
+          optional(atom()) => term()
+        }) :: String.t()
+  def opening(%{launch_settings: settings, window_sizes: window_sizes}) do
+    window_lines = if window_sizes, do: ["- Its window: #{window_sizes}"], else: []
+    Enum.join([launch_settings(LaunchSettings.describe(settings)) | window_lines], "\n")
+  end
+
+  defp launch_settings([]), do: "- Launch settings: the app declares none. Start it without `settings`; a brief's `launch` names none."
+
+  defp launch_settings(lines),
+    do: "- Launch settings the app declares, the only ones `{{tool:ui_start_app}}` takes in its `settings` and a brief's `launch` names:\n" <> Enum.map_join(lines, "\n", &"  - #{&1}")
+
+  @doc """
+  The shapes a brief's `needs` may take beside a tool's, for an app started on data the pass picks: a
+  page of a fixture, and the live server. Empty for an app that has no such choice.
+  """
+  @spec needs(LaunchSettings.declared()) :: String.t()
+  def needs(settings) do
+    if LaunchSettings.chooses_data?(settings),
+      do:
+        ~S|- A brief's `needs` may also name data: `{"kind": "fixture_page", "fixture": "<directory>", "page": "<page>"}` for a page of a committed fixture | <>
+          ~S|(the directory by its path in the checkout or by its name), and `{"kind": "server"}` for the live server.|,
+      else: ""
   end
 
   @doc "The pages the app opens on at launch, and the ticket page."
@@ -63,7 +81,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   def pages do
     "- Pages the app opens on at launch (a brief's `page`): " <>
       QaPages.listing() <>
-      "; and a ticket's page, by its identifier (`TP-12's page`), for a ticket the fixture holds."
+      "; and a ticket's page, by its identifier (`TP-12's page`), for a ticket the app's data holds."
   end
 
   @doc """

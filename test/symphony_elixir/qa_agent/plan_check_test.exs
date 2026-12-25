@@ -18,7 +18,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
         live: false,
         live_reason: "no QA check of the plan is set to the live server",
         worktree: worktree,
-        fixture_folders: ["macos/Tests/Fixtures/director-app"]
+        fixture_settings: [{"api_fixtures", "macos/Tests/Fixtures/director-app"}]
       }
     }
   end

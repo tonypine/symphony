@@ -283,9 +283,8 @@ defmodule SymphonyElixir.QaAgent do
   as the one session's prompt carries them), `:conductor` (those instructions alone, for the design
   check; a walk reads none), `:design` (the design
   and the files attached to the ticket), `:ticket_files` (those files alone, for a walk and the review), `:servers` (empty since the old QA host's forwarded ports went),
-  `:qa_mode` (what the runner gives the app, and the QA target), `:qa_mode_in_setting` (the same
-  without the QA target, for a session Symphony launched in its step's setting, whose size is that
-  setting's) and `:unprovable` (the steps no playbook of the pass can prove).
+  `:qa_mode` (what the runner gives the app and the page checks, without the QA target, which `opening_rules/1`
+  says on the host) and `:unprovable` (the steps no playbook of the pass can prove).
   """
   @spec prompt_parts(job(), map() | nil, [atom()]) :: String.t()
   def prompt_parts(job, parent, parts) when is_list(parts) do
@@ -317,8 +316,7 @@ defmodule SymphonyElixir.QaAgent do
 
   # The old QA host's forwarded ports were this part's only content; a host's servers need no words here.
   defp prompt_part(:servers, _job, _parent), do: ""
-  defp prompt_part(:qa_mode, job, _parent), do: qa_mode_section(job)
-  defp prompt_part(:qa_mode_in_setting, job, _parent), do: setting_qa_mode_section(job)
+  defp prompt_part(:qa_mode, job, _parent), do: app_section(job)
   defp prompt_part(:unprovable, job, _parent), do: unprovable_rule(job)
 
   defp earlier_passes_section(job) do
@@ -332,38 +330,53 @@ defmodule SymphonyElixir.QaAgent do
   # before it (`Conductor.prompt_section/2`'s `for_run:`), never ones written for another run.
   defp conductor_section(job), do: SymphonyElixir.Conductor.prompt_section(Map.get(job.issue, :id), for_run: Map.get(job, :run_id))
 
-  # What the runner gives the app in QA mode (TP-1346).
+  # What the runner gives the app in QA mode (TP-1346), the sizes it opens at and, for a Mac app, the page checks.
   defp qa_mode_section(job) do
-    case QaModeContract.section(job.playbooks) do
-      nil -> opening_section(job)
-      section -> "\n" <> section <> "\n" <> opening_section(job)
-    end
+    contract = QaModeContract.section(job.playbooks)
+    checks = if Enum.any?(job.playbooks, &(Map.get(&1, :kind) == "macos_app")), do: page_checks(job), else: ""
+    if(contract, do: "\n" <> contract <> "\n", else: "") <> opening_rules(job) <> checks
   end
 
   # The window's size and the appearance each check opens the app in, and the pass's target for
   # whatever no check says. Built from the step statuses and the QA tools (`PromptTerms`); the sizes
-  # are the plan's checks' (`job.journey.steps`).
-  @opening_rules PromptTerms.build!(
-                   "lib/symphony_elixir/qa_agent.ex: the window and the appearance",
-                   """
+  # are the plan's checks' (`job.journey.steps`). An app that declares no `appearance` is told the size alone.
+  @opening_rules Map.new(
+                   [
+                     size_and_appearance: """
 
-                   The size and the appearance the app opens in:
-                   - Name both, every time: `{{tool:ui_start_app}}` with `window`, and with `appearance` in its `settings`
-                     when the app declares one. Neither has a default; a start that names none is refused. Its
-                     answer's `window` is the size the window has.
-                   {{openings}}
-                   - The QA target, for every start no check names them for: {{target}}.
-                   - Name the size in each step's `viewport`, and the report names it. Judge no other size or
-                     appearance unless the ticket is about it: only when its ask or plan names another, or the
-                     change is to how the app adapts to its appearance or window size, open the app in that one
-                     too, and say so in the step.
-                   - Every size, frame and distance the tools take and answer is in px, the unit the app is laid
-                     out in and its designs are written in: compare a design's value as it is. Take coordinates
-                     from frames, never by measuring the picture file, which keeps the screen's full resolution
-                     (`pixel_density` of its pixels to a px).
-                   """,
-                   PromptTerms.terms(),
-                   keep: ~w(openings target)
+                     The size and the appearance the app opens in:
+                     - Name both, every time: `{{tool:ui_start_app}}` with `window`, and with `appearance` in its `settings`
+                       when the app declares one. Neither has a default; a start that names none is refused. Its
+                       answer's `window` is the size the window has.
+                     {{openings}}
+                     - The QA target, for every start no check names them for: {{target}}.
+                     - Name the size in each step's `viewport`, and the report names it. Judge no other size or
+                       appearance unless the ticket is about it: only when its ask or plan names another, or the
+                       change is to how the app adapts to its appearance or window size, open the app in that one
+                       too, and say so in the step.
+                     """,
+                     size: """
+
+                     The size the app opens at:
+                     - Name it, every time: `{{tool:ui_start_app}}` with `window`. It has no default; a start that
+                       names none is refused. Its answer's `window` is the size the window has.
+                     {{openings}}
+                     - The QA target, for every start no check names it for: {{target}}.
+                     - Name the size in each step's `viewport`, and the report names it. Judge no other size unless
+                       the ticket is about it: only when its ask or plan names another, or the change is to how the
+                       app adapts to its window size, open the app in that one too, and say so in the step.
+                     """
+                   ],
+                   fn {key, text} ->
+                     px = """
+                     - Every size, frame and distance the tools take and answer is in px, the unit the app is laid
+                       out in and its designs are written in: compare a design's value as it is. Take coordinates
+                       from frames, never by measuring the picture file, which keeps the screen's full resolution
+                       (`pixel_density` of its pixels to a px).
+                     """
+
+                     {key, PromptTerms.build!("lib/symphony_elixir/qa_agent.ex: #{key} the app opens in", text <> px, PromptTerms.terms(), keep: ~w(openings target))}
+                   end
                  )
   # The playbooks that drive an app with a window of its own.
   @windowed_playbooks ~w(macos_app web)
@@ -397,42 +410,51 @@ defmodule SymphonyElixir.QaAgent do
                   )}
                end)
 
-  defp opening_section(job) do
-    kinds = Enum.map(job.playbooks, &Map.get(&1, :kind))
-
-    cond do
-      "macos_app" in kinds -> opening_rules(job) <> page_checks(job)
-      Enum.any?(kinds, &(&1 in @windowed_playbooks)) -> opening_rules(job)
-      true -> ""
-    end
+  @doc """
+  The size, and the appearance when the app has one, each check of `job` opens its app in, and the pass's
+  target; "" for a pass whose app has no window of its own. A stepped pass reads it on the host, where the
+  app its manifest declares (`job.app`) and the target (`job.qa_target`) are known; before that, nothing is
+  known of the app, and the text says what holds when it declares an appearance.
+  """
+  @spec opening_rules(map()) :: String.t()
+  def opening_rules(job) do
+    if Enum.any?(job.playbooks, &(Map.get(&1, :kind) in @windowed_playbooks)), do: windowed_opening_rules(job), else: ""
   end
 
-  defp opening_rules(job) do
+  defp windowed_opening_rules(job) do
     steps = job |> Map.get(:journey, %{}) |> Map.get(:steps, [])
     settings = for %{setting: %{} = setting} = step <- steps, do: {step, setting}
+    appearance? = appearance?(job)
+    target = Map.get_lazy(job, :qa_target, fn -> settings |> List.first({nil, %{}}) |> elem(1) end)
 
     @opening_rules
-    |> String.replace("{{openings}}\n", Enum.map_join(settings, "", fn {step, setting} -> "- #{PlanCheck.step_name(step)} opens at #{opening_text(setting)}.\n" end))
-    |> String.replace("{{target}}", settings |> List.first({nil, %{}}) |> elem(1) |> opening_text())
+    |> Map.fetch!(if(appearance?, do: :size_and_appearance, else: :size))
+    |> String.replace("{{openings}}\n", Enum.map_join(settings, "", fn {step, setting} -> "- #{PlanCheck.step_name(step)} opens at #{opening_text(setting, appearance?)}.\n" end))
+    |> String.replace("{{target}}", opening_text(target, appearance?))
   end
+
+  # Whether the app declares an `appearance`; an app not known yet may.
+  defp appearance?(%{app: %{launch_settings: settings}}), do: is_map_key(settings, "appearance")
+  defp appearance?(_job), do: true
 
   # What no check names, for an app that has it, is the app's `minimum` size and each appearance it
   # declares (`SymphonyElixir.Runner.QaTarget`): never one picked for it.
-  defp opening_text(setting) do
+  defp opening_text(setting, appearance?) do
     window =
       case Map.get(setting, :window) do
         %{width: width, height: height} = window -> "#{width}×#{height} px" <> if(window[:name], do: " (`#{window.name}`)", else: "")
         _none -> "the app's `minimum` size when it declares one"
       end
 
-    window <> ", in " <> if(appearance = Map.get(setting, :appearance), do: "#{appearance} appearance", else: "each appearance it declares, if any, since no check names one")
+    if appearance?, do: window <> ", in " <> appearance_text(Map.get(setting, :appearance)), else: window
   end
 
-  # A session Symphony launched in its step's setting is told that setting's size alone (its app
-  # line): it gets what the driver gives the app and the page checks, never the QA target's size.
-  defp setting_qa_mode_section(job) do
-    "\n" <> ([QaModeContract.section(job.playbooks), page_checks(job)] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n"))
-  end
+  defp appearance_text(nil), do: "each appearance it declares, if any, since no check names one"
+  defp appearance_text(appearance), do: "#{appearance} appearance"
+
+  # What the driver gives the app and the page checks, which every session of a stepped pass reads: the
+  # QA target is apart (`opening_rules/1`), for a session in its step's setting is never told it.
+  defp app_section(job), do: [QaModeContract.section(job.playbooks), page_checks(job)] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")
 
   # The checks of the playbook whose app the pass drives, in its platform's tools.
   defp page_checks(job), do: Enum.find_value(job.playbooks, &Map.get(@page_checks, Map.get(&1, :kind)))

@@ -24,7 +24,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     proved as recorded, with nothing read from CI;
   - `symphony:qa_build`: `qa_build`, the app Symphony built for the commit; a build that failed
     fails the step;
-  - `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window
+  - `symphony:qa_launch`: `qa_launch_app` on the data the app starts on by itself, at the QA target's window
     size and in its appearance, then `qa_check_app` once the app had a moment to
     start; an app that is not healthy fails the step, and the agent steps between it
     and the quit step are skipped. It is the pass's health check of the app: each session that
@@ -82,7 +82,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   reaches it through the plan's brief.
 
   The plan is handed the app's facts, so it never searches the code for them
-  (`SymphonyElixir.QaAgent.PlanFacts`): the fixture directories in the worktree and the files each
+  (`SymphonyElixir.QaAgent.PlanFacts`): the launch settings the app declares and its window's sizes, the fixture directories in the worktree and the files each
   holds, the pages the app opens on, the Component Gallery's entries as the built app's gallery lists
   them (`qa_gallery`, once the build step built it), and, in its screen rules, the element names
   (the playbook's "QA names").
@@ -115,7 +115,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   reports it running at that moment, with the setting it is in; a launch
   that failed, or an app that is not running, is said with why, and no PID is given. A session in
   a setting is told that setting's window size alone, never the QA target's
-  (`QaAgent.prompt_parts/3`'s `:qa_mode_in_setting`). The step prompts and the text Symphony adds
+  (`SymphonyElixir.QaAgent.opening_rules/1`). The step prompts and the text Symphony adds
   around them take their statuses from `statuses/0` and their QA tools from the runner's
   `SymphonyElixir.Runner.UiTools`, built by `SymphonyElixir.QaAgent.PromptTerms`.
 
@@ -203,10 +203,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @output_key {__MODULE__, :output}
   @gallery_key {__MODULE__, :gallery}
   # What a session is told of an app no check names an appearance for.
-  @no_appearance_named " No check names an appearance, so the app is in the one it opens in by itself: when it declares several, " <>
+  @no_appearance_named " No check names an appearance, so the app is in the one it opens in by itself. It declares several: " <>
                          "judge what you judge in each of them, naming it in `{{tool:ui_start_app}}`."
   @nothing_changed "no Component Gallery picture changed and the plan names none of the app's screens to judge"
-  @screen_rules_lead "The playbook's rules for screens and fixtures (pass on what applies in each brief):"
+  @screen_rules_lead "The playbook's rules for the app's screens (pass on what applies in each brief):"
   @no_catalog "the app has no Component Gallery to draw"
   # Built from the step statuses and the driver's tools (`PromptTerms`), as the prompts around it are.
   @judged_rule PromptTerms.build!(
@@ -214,7 +214,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                  "A step's answer `status` is {{status:pass}} only when every check in its brief was actually seen and judged. " <>
                    "When any part could not be reached, seen or judged (an empty state, a screenshot not viewed, a harness fault), " <>
                    "the status is {{status:blocked}} and `actual` says what blocked it: never {{status:pass}}, never {{status:fail}}. " <>
-                   "When the step needs a QA tool, a fixture page or the live server this pass does not have, the status is " <>
+                   "When the step needs a QA tool this pass does not have, or data or a server the app cannot be started on here, the status is " <>
                    "{{status:unprovable}} and `actual` says what it needed (Symphony marks the steps it can see so before any session).",
                  PromptTerms.terms(statuses: @statuses)
                )
@@ -259,16 +259,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "every file you write under `{{evidence_folder}}/` with `-fresh`, so the first run's files are kept.",
                     launch_failed:
                       "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
-                        "Start it with `{{tool:ui_start_app}}` at the step's window size (`window`) and in its launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
+                        "Start it with `{{tool:ui_start_app}}` at the step's window size (`window`) and in its launch settings, when it has any, when the step needs it.",
                     not_launched: "The app: Symphony has not started it for this step; start it with `{{tool:ui_start_app}}` when the step needs it.",
                     relaunch_by_brief:
-                      "When your brief's `launch` (in the design check, the briefs' fixtures) names another state " <>
-                        "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `{{tool:ui_stop_app}}` and call " <>
-                        "`{{tool:ui_start_app}}` with those launch settings, the window size (`window`) and the appearance named: the brief's, or the QA target's. " <>
+                      "When your brief's `launch` (in the design check, the briefs') names another state " <>
+                        "(another window size, or a launch setting the app declares), stop it with `{{tool:ui_stop_app}}` and call " <>
+                        "`{{tool:ui_start_app}}` with that window size (`window`) and those launch settings (`settings`), and the QA target's for what the brief does not name. " <>
                         "Otherwise use it as it is and open the page the step needs.",
                     relaunch_in_setting:
                       "Use it as it is: do not stop and restart it to reach this setting. Restart it only for what the setting does not state " <>
-                        "(another launch setting in `also`), with `{{tool:ui_stop_app}}` and then `{{tool:ui_start_app}}` with the step's launch settings, its `window` and its `appearance`. " <>
+                        "(another launch setting in `also`), with `{{tool:ui_stop_app}}` and then `{{tool:ui_start_app}}` with the step's `window` and its launch settings, when it has any. " <>
                         "Another appearance or size in `also` needs no restart: `{{tool:ui_appearance}}` and `{{tool:ui_resize}}` change them as it runs.",
                     unhealthy: "`{{tool:ui_app_status}}` found it unhealthy at start: {{health}}. ",
                     review_answer: "Write a recheck, or the verdict when `{{tool:qa_verdict}}` is not available, to `{{path}}`.",
@@ -452,7 +452,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       live: Map.get(app, :live) == true or Map.get(app, :kind) not in [nil, "macos_app"],
       live_reason: Map.get(app, :live_reason),
       worktree: worktree,
-      fixture_folders: job |> declared_settings() |> LaunchSettings.directories()
+      fixture_settings: job |> declared_settings() |> LaunchSettings.directory_settings()
     }
   end
 
@@ -775,7 +775,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # The app the walk's steps drive, on the default fixtures, at the QA target's size and in its
+  # The app the walk's steps drive, on the data it starts on by itself, at the QA target's size and in its
   # appearance (the driver names both), checked once it had a moment to start.
   defp launch(state) do
     Process.delete(@app_key)
@@ -2038,7 +2038,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp context_for(state, %Step{id: @plan}) do
     [
-      state.services.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode, :unprovable]),
+      state.services.prompt_parts(state.job, parent(state), [:issue, :design, :servers, :qa_mode]),
+      QaAgent.opening_rules(state.job),
+      state.services.prompt_parts(state.job, parent(state), [:unprovable]),
       plan_facts(state),
       items(state, :items_to_plan),
       earlier_passes(state, :plan),
@@ -2054,6 +2056,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
+      environment_rule(state),
       items(state, :items_to_answer),
       earlier_passes(state, :review),
       catalog_apps_fact(state),
@@ -2125,7 +2128,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp surface_lines(state, brief) do
     [
       if(command_line?(state, brief), do: command_line_rules(state), else: Enum.join([app_line(state), driven_text(state)], "\n\n")),
-      state.services.prompt_parts(state.job, nil, [:ticket_files, :servers, qa_mode_part(state)])
+      state.services.prompt_parts(state.job, nil, [:ticket_files, :servers, :qa_mode]),
+      target_rules(state)
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
@@ -2133,8 +2137,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # A session Symphony launched in its step's setting is told that setting's window size alone (its
   # app line), never the QA target's.
-  defp qa_mode_part(%{session: {:launched, %{setting: %{}}}}), do: :qa_mode_in_setting
-  defp qa_mode_part(_state), do: :qa_mode
+  defp target_rules(%{session: {:launched, %{setting: %{}}}}), do: ""
+  defp target_rules(state), do: QaAgent.opening_rules(state.job)
 
   defp walk_brief(state, step) do
     case Map.get(state.checks, step.id) do
@@ -2188,9 +2192,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
       appearances_text(state),
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
       gallery_pictures(state.gallery),
-      "The plan's briefs, for the screens and fixtures to use:\n" <> json(Map.get(plan, "walk", [])),
+      "The plan's briefs, for the screens to reach and how each is launched:\n" <> json(Map.get(plan, "walk", [])),
       earlier_passes(state, :design_check),
-      state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode, :conductor])
+      state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode]),
+      QaAgent.opening_rules(state.job),
+      state.services.prompt_parts(state.job, parent(state), [:conductor])
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
@@ -2263,7 +2269,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     driven = around_text(state, :driven, product: app.product, platform: app.platform, adapter: app.adapter)
     listed = app.places |> Places.describe_all() |> Enum.map_join("\n", &"- #{&1}")
     places = if listed != "", do: around_text(state, :places, places: listed)
-    joined([driven, PlanFacts.fixture_settings(app.launch_settings), places])
+    joined([driven, PlanFacts.opening(app), places])
   end
 
   defp driven_text(_state), do: ""
@@ -2275,8 +2281,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp where_text(%{job: job}, %{setting: nil}) do
     target = Map.get(job, :qa_target, %{})
 
-    Enum.join(["on the default fixtures, at the QA target" | opening_texts(target)], ", ") <>
-      ". The plan gives this step no setting, so Symphony opened it at the pass's target." <> if(target[:appearance], do: "", else: @no_appearance_named)
+    data = if LaunchSettings.directory_settings(declared_settings(job)) == [], do: [], else: ["on the default fixtures"]
+    several? = is_nil(target[:appearance]) and is_map_key(declared_settings(job), "appearance")
+
+    Enum.join(data ++ ["at the QA target" | opening_texts(target)], ", ") <>
+      ". The plan gives this step no setting, so Symphony opened it at the pass's target." <> if(several?, do: @no_appearance_named, else: "")
   end
 
   defp where_text(state, %{setting: %{place: place} = setting}) do
@@ -2292,13 +2301,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp where_in_setting(state, setting, place, page) do
-    {source, not_applied} =
-      case fixture_not_applied(state, setting) do
-        nil -> {": " <> source_text(state, setting), ""}
-        none -> {"", " " <> none}
-      end
-
-    Enum.join(["#{place}in this step's setting#{source}" | page ++ opening_texts(setting)], ", ") <> "." <> not_applied
+    not_applied = fixture_not_applied(state, setting)
+    source = if is_nil(not_applied) and chooses_data?(state), do: ": " <> source_text(state, setting), else: ""
+    Enum.join(["#{place}in this step's setting#{source}" | page ++ opening_texts(setting)], ", ") <> "." <> if(not_applied, do: " " <> not_applied, else: "")
   end
 
   # What a session is told of a check's fixture on an app no launch setting puts on one, which is
@@ -2360,12 +2365,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "- The PR's diff: `git diff origin/HEAD...HEAD` in this worktree (`origin/HEAD` is the base branch).",
       "Walkthrough steps QA walks (each needs a brief in `walk`):\n" <> walked,
       marked_facts(state.marked, :plan),
-      pass_tools(state.facts),
+      pass_tools(state),
       if(checks == "", do: "No step is proved by a named test.", else: "Steps a recorded test proves (proved, do not brief them):\n" <> checks),
-      "The app's fixtures, pages and Gallery, read by Symphony for this pass (use them as given; the element names are the " <>
+      "What the app declares and holds, read by Symphony for this pass (use it as given; the element names are the " <>
         "\"QA names\" in the screen rules below):",
-      PlanFacts.fixtures(state.facts.worktree, state.facts.fixture_folders),
-      PlanFacts.fixture_settings(declared_settings(state.job)),
+      if(app = state.job[:app], do: PlanFacts.opening(app), else: ""),
+      PlanFacts.fixtures(state.facts.worktree, state.facts.fixture_settings),
+      PlanFacts.needs(declared_settings(state.job)),
       state.services.pages_text(state.job),
       plan_places(state.job),
       catalog_apps_fact(state),
@@ -2428,9 +2434,19 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # What the plan checks each brief's `needs` against, and what Symphony checks them against itself.
-  defp pass_tools(facts) do
-    "- The live server: #{if facts.live, do: "this pass runs it", else: "this pass does not run it"}.\n" <>
-      "- The QA driver's tools: #{Enum.join(facts.tools, ", ")}."
+  # An app that is started on no data of the pass's choice has no live server to be told apart from.
+  defp pass_tools(%{facts: facts} = state) do
+    server = if chooses_data?(state), do: "- The live server: #{if facts.live, do: "this pass runs it", else: "this pass does not run it"}.\n", else: ""
+    server <> "- The QA driver's tools: #{Enum.join(facts.tools, ", ")}."
+  end
+
+  defp chooses_data?(state), do: state.job |> declared_settings() |> LaunchSettings.chooses_data?()
+
+  # The `environment` each step of the verdict names: the data its app was started on, for one that has the choice.
+  defp environment_rule(state) do
+    if chooses_data?(state),
+      do: "Each step of the verdict names its `environment`: `fixture` when its app was started on a fixture, `live` when it ran on the live server.",
+      else: "Each step of the verdict names `host` as its `environment`: the app this pass started in its sandbox."
   end
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
@@ -2440,9 +2456,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
       setting_facts(state, setting, fixture_not_applied(state, setting))
   end
 
+  defp setting_fact(%{facts: %{fixture_settings: []}}, _step), do: "Setting: none in the plan; work out where it starts and how to launch the app for it."
   defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
 
-  defp setting_facts(state, setting, nil), do: Enum.join([source_fact(state, setting), start_fact(state, setting) | opening_facts(setting)], "; ")
+  defp setting_facts(state, setting, nil) do
+    source = if chooses_data?(state), do: [source_fact(state, setting)], else: []
+    Enum.join(source ++ [start_fact(state, setting) | opening_facts(setting)], "; ")
+  end
 
   defp setting_facts(state, setting, not_applied),
     do: Enum.join(data_settings(state, setting) ++ [start_fact(state, setting) | opening_facts(setting)], "; ") <> ". " <> not_applied

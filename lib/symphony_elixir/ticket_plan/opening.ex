@@ -166,8 +166,13 @@ defmodule SymphonyElixir.TicketPlan.Opening do
 
   defp with_window_name(check, _map), do: check
 
-  @doc "What the part's app declares to open in and on, by platform: `window_sizes`, `appearances` and `places`, each left out when it declares none."
-  @spec declared(RepoManifest.t(), Part.t()) :: %{optional(:window_sizes | :appearances | :places) => map()}
+  @doc """
+  What the part's app declares to open in and on, by platform: `window_sizes`, `appearances`, `places`
+  and `fixture_folders` (the folders whose fixtures it can be started on), each left out when it
+  declares none.
+  """
+  @spec declared(RepoManifest.t(), Part.t()) ::
+          %{optional(:window_sizes | :appearances | :places | :fixture_folders) => map()}
   def declared(%RepoManifest{} = map, %Part{id: id, platforms: platforms}) do
     products =
       for platform <- platforms,
@@ -184,7 +189,13 @@ defmodule SymphonyElixir.TicketPlan.Opening do
 
     places = for {platform, product} <- products, (places = Places.list(product)) != [], into: %{}, do: {platform, places}
 
-    Map.reject(%{window_sizes: sizes, appearances: appearances, places: places}, fn {_key, value} -> value == %{} end)
+    folders =
+      for {platform, product} <- products, (folders = LaunchSettings.directories(product)) != [], into: %{} do
+        {platform, folders}
+      end
+
+    declared = %{window_sizes: sizes, appearances: appearances, places: places, fixture_folders: folders}
+    Map.reject(declared, fn {_key, value} -> value == %{} end)
   end
 
   # The product the check drives, on its platform; the platform alone when the map does not hold it.

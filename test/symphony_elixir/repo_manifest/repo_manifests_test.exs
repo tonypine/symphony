@@ -115,6 +115,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert QaProducts.prompt_section(manifest) =~
                "**mac-app**, driven by `macos-appium`:\n  - `window`, the size it opens at, always named: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or"
 
+      assert QaProducts.prompt_section(manifest) =~ "  - Launch settings, the only ones `settings` takes:\n    - `api_fixtures`: "
       refute QaProducts.prompt_section(manifest) =~ "**gallery**"
 
       # The app environment: the server's app starts before the app's, which reaches it over http.

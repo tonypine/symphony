@@ -19,7 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   """
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Product, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
   alias SymphonyElixir.Runner.UiTools
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Registry}
@@ -105,12 +105,20 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   defp driven_lines(product, gaps, catalog_alone?) do
     alone = if catalog_alone?, do: "    The tools start the catalog themselves: list and draw it, or open an entry, with no app started.\n", else: ""
-    window_line(product) <> gap_lines(gaps) <> catalog_lines(product.catalogs) <> alone
+    window_line(product) <> settings_lines(product) <> gap_lines(gaps) <> catalog_lines(product.catalogs) <> alone
   end
 
   # What `ui_start_app`'s `window` may be, for a product with a window of its own.
   defp window_line(product) do
     if WindowSizes.window?(product), do: "  - `window`, the size it opens at, always named: #{WindowSizes.choices(product)}\n", else: ""
+  end
+
+  # What `ui_start_app`'s `settings` may name: what the product declares, and nothing else.
+  defp settings_lines(product) do
+    case LaunchSettings.describe(product) do
+      [] -> "  - Launch settings: none. Start it without `settings`.\n"
+      lines -> "  - Launch settings, the only ones `settings` takes:\n" <> Enum.map_join(lines, "", &"    - #{&1}\n")
+    end
   end
 
   defp gap_lines([]), do: "  - Gaps: none.\n"

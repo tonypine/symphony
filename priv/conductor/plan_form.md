@@ -37,7 +37,9 @@ them. It keeps its `limits` the same way; `[]` says there are none. A `setting` 
 whole, on a check you keep too. A new check names its `window` and its `appearance`, for neither has a default: take the size
 from the `window_sizes` its client's part lists on the `map` (its `minimum` unless the check is
 about another), and the appearance from that part's `appearances`. A client that lists no
-`appearances` takes none, and a phone takes no `window`. A new QA check gives its
+`appearances` takes none, and a phone takes no `window`. Its `source` is `live`, what the app's own
+server holds, unless its client's part lists `fixture_folders`: then it may be `fixture`, a folder
+in one of them the app is started on. A new QA check gives its
 `setting` and its `walked_on`, in the shapes above (a repo-relative path is never absolute and holds
 no `~`, `./` or `..`), and, when the plan names `parts` of the repository's map, the client it
 drives (`part`) and the `platform`, or Symphony refuses the plan. Its `place` is where the walk

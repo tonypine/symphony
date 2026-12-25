@@ -1156,7 +1156,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert {:ok, %{plan: %{checks: [_outcome, %{setting: %{place: %{name: "ticket", params: %{"id" => "SHOP-410"}}}}]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
       assert rules =~ "Only for a client whose part lists no `places`, give `page` in its stead"
 
-      for words <- [~s("setting": {"source": "fixture" or "live"), ~s("walked_on": [{"path"), ~s("holds": "present" or "added"), "`priv/qa_seed/`) and to the fixtures in the same pull request"] do
+      for words <- [~s("setting": {"source": "fixture" or "live"), ~s("walked_on": [{"path"), ~s("holds": "present" or "added"), "each of them the repository has, in the same pull request"] do
         assert rules =~ words
       end
     end

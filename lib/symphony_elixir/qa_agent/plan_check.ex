@@ -28,13 +28,13 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
   @status "unprovable"
   @kinds ~w(tool fixture_page server)
 
-  @typedoc "What the pass has: the driver's tools, whether it runs the live server (and why not), its worktree and the app's folders of fixtures."
+  @typedoc "What the pass has: the driver's tools, whether it runs the live server (and why not), its worktree and the app's launch settings that take a folder of fixtures, each with that folder."
   @type facts :: %{
           tools: [String.t()],
           live: boolean(),
           live_reason: String.t() | nil,
           worktree: Path.t(),
-          fixture_folders: [String.t()]
+          fixture_settings: [{String.t(), String.t()}]
         }
 
   @typedoc "A walked step Symphony marked: the step, and what it needed that the pass lacks, one sentence each."
@@ -176,8 +176,8 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
 
   # A fixture is named by its path in the checkout, or by its directory's name in one of the folders the
   # app's launch settings take fixtures from.
-  defp fixture_dir?(%{worktree: worktree, fixture_folders: folders}, fixture) do
-    Enum.any?([fixture | Enum.map(folders, &Path.join(&1, fixture))], &File.dir?(Path.join(worktree, &1)))
+  defp fixture_dir?(%{worktree: worktree, fixture_settings: settings}, fixture) do
+    Enum.any?([fixture | Enum.map(settings, fn {_name, folder} -> Path.join(folder, fixture) end)], &File.dir?(Path.join(worktree, &1)))
   end
 
   defp page_note(page) when is_binary(page), do: " (page #{String.trim(page)})"

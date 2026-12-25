@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
 
     [web | _rest] = Enum.filter(manifest.products, & &1.app)
     unknown = %{manifest | products: [%{web | name: "Kiosk", ui: %RepoManifest.Product.Ui{adapter: "kiosk-unknown"}, catalogs: []}]}
-    assert QaProducts.prompt_section(unknown) =~ "- **Kiosk**, driven by `kiosk-unknown`:\n  - Gaps: none.\n  - Catalog: none.\n"
+    assert QaProducts.prompt_section(unknown) =~ "- **Kiosk**, driven by `kiosk-unknown`:\n  - Launch settings: none. Start it without `settings`.\n  - Gaps: none.\n  - Catalog: none.\n"
 
     # A Storybook served by an app of its own is used with the site not started.
     refute section =~ "with no app started"

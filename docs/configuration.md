@@ -2266,6 +2266,15 @@ once; a second time Symphony asks a person. A pass with no check to walk opens t
 what no one names is left to the app, as when a person opens it, and the step's output says so. The Component
 Gallery is then drawn in every appearance the app declares. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
 
+A QA pass is told what its app can be opened in from the manifest alone. Its plan, each session that drives
+the app and the single session's prompt list the launch settings the app declares
+(`ui.<platform>.launch_settings`), each with its description and the values it takes, and the sizes its window
+is made for (`window_sizes`). An app that declares no launch settings is said to have none: its briefs name
+none, and it is started without `settings`. The fixtures in the checkout, whether the pass runs the live
+server, and the check's `source` are said only of an app that has the choice: one that declares
+`environment`, or a setting that takes a folder. The instructions the QA steps read (`priv/qa_steps/`) name no
+product's settings.
+
 The Director's **Settings → Project server** shows the project's server as one group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
 chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file
@@ -2286,14 +2295,15 @@ workflow preview --repo <key>` shows it.
 
 ##### Two environments: fixtures and a live server
 
-A Mac app can be judged in two environments. The **fixtures**: the app reads a state from
+An app whose manifest declares the choice can be judged in two environments. The **fixtures**: the app reads a state from
 committed files (the Director's `api_fixtures`, its QA mode), the fast way to judge how it draws
 that state. A **live server**: the project's own server, with seeded data, for a step whose point
 is the round trip through it (press Decide and the Inbox row goes; pause a repository and its
 tickets stop starting). On a host both are the manifest's: the server is a product with an `app`
 of its own, the Mac app's `app.needs` starts it first, and the Mac app's `ui.launch_settings` names
 the choice (`environment: fixture` or `live`, with the fixture set, appearance and start page),
-which the agent passes to `ui_start_app`.
+which the agent passes to `ui_start_app`. The Conductor reads which folders of fixtures a client takes on the
+map (`fixture_folders`, from its launch settings); a check of a client that lists none is set to `live`, its own server.
 
 A pass is live when the ticket's plan has a QA check that QA still walks (not waived, and no
 recorded test proves it) whose `setting` names the live server (`source: live`). No word in a step
@@ -4142,7 +4152,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   with none reached it passes at once, and a failed one names each place that failed and why;
 - `symphony:qa_build`: the app Symphony built for the commit (`qa_build`); a failed build fails
   the step;
-- `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window size and in
+- `symphony:qa_launch`: `qa_launch_app` on the data the app starts on by itself, at the QA target's window size and in
   its appearance (one no check names is left to the app, and the output says so), then `qa_check_app`; an app that is
   not healthy fails the step, and the agent steps between it and the quit are skipped. It always
   runs: a pass with nothing on screen to judge rests on the app building, starting and checking
@@ -4222,8 +4232,8 @@ runs as a fresh turn of the list's `repeat: walkthrough` step, or one fresh turn
 share a `group`, between the launch and the quit and attach steps run again, then the review runs
 again; a brief whose `step` Symphony marked `unprovable` is refused and asked again, so a marked
 step gets no recheck session either. Past two rounds the pass is `inconclusive`. A walk-style answer's `status` is `pass`,
-`fail`, `blocked`, `unprovable` or `plan_mismatch`: `unprovable` is a step that needs a QA tool, a
-fixture page or the live server the pass does not have, with what it needed; `blocked` is a step
+`fail`, `blocked`, `unprovable` or `plan_mismatch`: `unprovable` is a step that needs a QA tool
+the pass does not have, or data or a server its app cannot be started on there, with what it needed; `blocked` is a step
 that could not be judged for any other reason (a harness fault, an empty state).
 
 Symphony checks the plan before any session walks a step, from data, never from a step's words. Before the
@@ -4231,6 +4241,7 @@ Symphony checks the plan before any session walks a step, from data, never from 
 run it, or a fixture directory the worktree does not hold, is marked `unprovable` with what it
 needed; the plan is told so and briefs it no more. Each of the plan's briefs may name, in `needs`,
 what its step needs that a pass may lack, in fixed shapes: `{"kind": "tool", "name": "qa_drag"}`,
+and, which the plan is told of for an app started on data the pass picks,
 `{"kind": "fixture_page", "fixture": "<directory>", "page": "<page>"}` or `{"kind": "server"}`. A
 fixture is named by its path in the checkout (`macos/Tests/Fixtures/director-app/update-paused`) or
 by its directory's name among the state fixtures (`update-paused`), and so is a plan check's fixture

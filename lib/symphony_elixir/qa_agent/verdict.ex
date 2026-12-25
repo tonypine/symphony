@@ -110,7 +110,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
         "type" => "string",
         "enum" => ["fixture", "live", "host"],
         "description" =>
-          "Where you proved the step: fixture (the committed state fixtures), live (Symphony's own server on the QA host) or host (the app running in the sandbox of a pass that runs on a host)."
+          "Where you proved the step: fixture (the app started on data committed in the repository), live (the project's own server) or host (the app in the pass's sandbox, when it has no such choice)."
       },
       "check" => %{"type" => "string", "description" => "Epic review: the id of the epic's check the step resolves, such as c1."},
       "gap" => %{"type" => "string", "description" => "Epic review: a short label for a failing step."},

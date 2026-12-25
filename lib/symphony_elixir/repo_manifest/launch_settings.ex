@@ -28,6 +28,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   @type declared :: %{optional(String.t()) => Product.Ui.launch_setting()}
 
   @appearance "appearance"
+  @environment "environment"
   @nothing %{env: %{}, arguments: [], route: nil}
   @value_segment ~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
@@ -98,7 +99,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   """
   @spec for_data(declared(), map()) :: {:ok, %{optional(String.t()) => String.t()}} | {:error, String.t()}
   def for_data(settings, %{source: source} = setting) do
-    environment = if is_map_key(settings, "environment"), do: %{"environment" => source}, else: %{}
+    environment = if is_map_key(settings, @environment), do: %{@environment => source}, else: %{}
 
     case Map.get(setting, :fixture) do
       fixture when is_binary(fixture) and source == "fixture" -> with {:ok, named} <- fixture_setting(directory_settings(settings), fixture), do: {:ok, Map.merge(environment, named)}
@@ -136,13 +137,19 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   end
 
   @doc """
-  The lines naming `product`'s launch settings for a prompt, one per setting: its name, what it
-  chooses and the values it takes. Empty for a product with none.
+  The lines naming an app's launch settings for a prompt (a product's, or `settings/1`'s), one per
+  setting: its name, what it chooses and the values it takes. Empty for an app with none.
   """
-  @spec describe(Product.t()) :: [String.t()]
-  def describe(%Product{} = product) do
-    for {name, setting} <- Enum.sort(settings(product)), do: "`#{name}`: #{setting.description} (#{takes(setting)})"
+  @spec describe(Product.t() | declared()) :: [String.t()]
+  def describe(%Product{} = product), do: product |> settings() |> describe()
+
+  def describe(%{} = settings) do
+    for {name, setting} <- Enum.sort(settings), do: "`#{name}`: #{setting.description} (#{takes(setting)})"
   end
+
+  @doc "Whether an app that declares `settings` is started on data a pass picks: it declares `environment`, or a setting that takes a folder."
+  @spec chooses_data?(declared()) :: boolean()
+  def chooses_data?(settings), do: is_map_key(settings, @environment) or directory_settings(settings) != []
 
   @doc "The closed values a product's setting takes, in order; empty for an open setting or one it lacks."
   @spec values(Product.t(), String.t()) :: [String.t()]
