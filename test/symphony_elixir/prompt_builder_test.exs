@@ -1688,6 +1688,9 @@ defmodule SymphonyElixir.PromptBuilderTest do
       own = repo_prompt("implementation", step_runner: true)
       assert own =~ "A run without the `github_push_branch` tool pushes nothing itself: Symphony pushes the commits as the `handoff` step starts"
       assert own =~ "Then hand off: in the `handoff` step, once the branch is pushed (item 7), open the PR (or update it)."
+
+      assert own =~
+               "put them on the ticket: attached to the Linear issue with `linear_attach_file`, or, in a run without that tool, as the `artifacts` of an `evidence` recorded with `ticket_record`."
     end
 
     test "a run with no step list still reads the open findings and leaves the slow checks to CI" do

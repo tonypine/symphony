@@ -18,7 +18,10 @@ rather than reading SSH config or credential files from the sandbox.
 To merge the base branch into your branch, use `{{ "github_sync_base" | tool_name }}()` (no arguments)
 rather than `git merge` in your shell: it merges outside the sandbox, so the base
 branch's changes to write-protected files such as `.agents/skills` come through. The
-`pull` skill says what to do with its result.
+`pull` skill says what to do with its result. A run without these two tools (a run on a
+host) fetches nothing itself: Symphony fetched `origin` when the run started, and merged
+the base branch in where it merges cleanly. Where it does not, merge the fetched copy in
+your shell (`git merge origin/<base branch>`), resolve the conflicts and commit the merge.
 
 Do not craft raw Linear GraphQL from prompts.
 
