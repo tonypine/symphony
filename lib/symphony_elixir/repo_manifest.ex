@@ -440,8 +440,9 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   # What a launch setting sets must be what its product's platform takes at launch: variables on
-  # macOS, launch arguments on macOS and Android, a route on the web. A pattern must compile.
-  @launch_effect_platforms %{"env" => ["macos"], "arguments" => ["macos", "android"], "route" => ["web"]}
+  # macOS, launch arguments on macOS and Android, a route and a page's local storage on the web. A
+  # pattern must compile.
+  @launch_effect_platforms %{"env" => ["macos"], "arguments" => ["macos", "android"], "route" => ["web"], "local_storage" => ["web"]}
 
   defp launch_settings(%{"parts" => parts}) when is_list(parts) do
     problems =

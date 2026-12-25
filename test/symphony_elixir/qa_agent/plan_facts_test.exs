@@ -36,6 +36,10 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
     assert PlanFacts.opening(%{launch_settings: %{}, window_sizes: nil}) ==
              "- Launch settings: the app declares none. Start it without `settings`; a brief's `launch` names none."
 
+    effect = %{env: %{}, arguments: [], route: nil, local_storage: %{}}
+    appearance = %{look | description: "Light or dark, as the reader chose it", values: %{"light" => effect, "dark" => %{effect | local_storage: %{"theme" => "dark"}}}}
+    assert PlanFacts.opening(%{launch_settings: %{"appearance" => appearance}, window_sizes: nil}) =~ "\n  - `appearance`: Light or dark, as the reader chose it (one of `dark`, `light`)"
+
     assert PlanFacts.needs(%{"data" => folder}) =~ ~s({"kind": "fixture_page")
     assert PlanFacts.needs(%{"environment" => look}) =~ ~s({"kind": "server"})
     assert PlanFacts.needs(%{"look" => look}) == ""

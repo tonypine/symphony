@@ -121,12 +121,14 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     @typedoc """
     What a launch setting's value sets when the app starts: variables (`env`, macOS), launch
-    arguments (`arguments`, macOS and Android) and the path the first page opens (`route`, web).
+    arguments (`arguments`, macOS and Android), the path the first page opens (`route`, web) and what
+    the page's local storage holds before it loads (`local_storage`, web).
     """
     @type launch_effect :: %{
             env: %{optional(String.t()) => String.t()},
             arguments: [String.t()],
-            route: String.t() | nil
+            route: String.t() | nil,
+            local_storage: %{optional(String.t()) => String.t()}
           }
 
     @typedoc """
@@ -328,7 +330,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
     }
   end
 
-  defp launch_effect(effect), do: %{env: effect["env"] || %{}, arguments: effect["arguments"] || [], route: effect["route"]}
+  defp launch_effect(effect),
+    do: %{env: effect["env"] || %{}, arguments: effect["arguments"] || [], route: effect["route"], local_storage: effect["local_storage"] || %{}}
 
   defp with_test_id_attribute(target, :web), do: Map.put_new(target, :test_id_attribute, @default_test_id_attribute)
   defp with_test_id_attribute(target, _platform), do: target

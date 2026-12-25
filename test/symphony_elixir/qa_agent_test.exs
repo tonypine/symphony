@@ -850,6 +850,7 @@ defmodule SymphonyElixir.QaAgentTest do
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
+      assert Map.fetch!(playbooks, "web") =~ "when the app's launch settings have an `appearance`, switch with `{{tool:ui_appearance}}`"
       assert Map.fetch!(playbooks, "web") =~ "`{{tool:ui_appearance}}` with `mode: \"dark\"`"
       assert Map.fetch!(playbooks, "web") =~ "dark is not applicable: judge light alone and say so in the step"
       refute Map.fetch!(playbooks, "cli") =~ "Design check"

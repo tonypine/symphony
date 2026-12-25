@@ -250,8 +250,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     defp launches_over_sessions(ctx, fixture \\ []) do
       evidence = Path.join(ctx.root, "evidence")
       adapter = FixtureApp.start([evidence_directory: evidence] ++ fixture)
-      effect = %{env: %{}, arguments: ["--page", "{value}"], route: nil}
-      none = %{env: %{}, arguments: [], route: nil}
+      effect = %{env: %{}, arguments: ["--page", "{value}"], route: nil, local_storage: %{}}
+      none = %{env: %{}, arguments: [], route: nil, local_storage: %{}}
 
       settings = %{
         "page" => %{description: "The page", values: nil, pattern: "[a-z]+", directory: nil, effect: effect},

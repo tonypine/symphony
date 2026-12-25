@@ -14,7 +14,7 @@ const TITLE_WITHIN_MS = 1_000;
 
 const withoutFragment = (url) => url.split("#")[0];
 
-function originOf(url) {
+export function originOf(url) {
   try {
     return new URL(url).origin;
   } catch {
