@@ -26,6 +26,8 @@ export function watchNavigation(tab) {
   // The request of a navigation that has not shown its page yet, and what the page on the screen failed with.
   let pending = null;
   let failure = null;
+  // The last page the server answered with an HTTP error, by its address.
+  let refusal = null;
   let loaded = true;
 
   const isNavigation = (request) => {
@@ -40,6 +42,10 @@ export function watchNavigation(tab) {
 
   tab.on("request", (request) => {
     if (isNavigation(request)) pending = request;
+  });
+  tab.on("response", (response) => {
+    if (response.request() !== pending) return;
+    refusal = response.status() >= 400 ? { url: response.url(), status: response.status() } : null;
   });
   tab.on("requestfailed", (request) => {
     if (request !== pending) return;
@@ -76,6 +82,7 @@ export function watchNavigation(tab) {
       if (originOf(url) !== originOf(baseUrl)) page.outside_app = true;
       if (failed) return { ...page, error: failed.error };
       if (pending) return { ...page, loading: true };
+      if (refusal && withoutFragment(refusal.url) === withoutFragment(url)) page.http_status = refusal.status;
       const title = await Promise.race([tab.title().catch(() => ""), pause(TITLE_WITHIN_MS).then(() => "")]);
       if (title) page.title = title;
       if (!loaded) page.loading = true;

@@ -348,7 +348,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("relaunch", _params, state), do: {{:result, %{"state" => "running"}}, next_view(state, "home")}
 
   defp answer("open", %{"location" => location}, state) when location in ["/", "/other"] do
-    {{:result, %{}}, %{next_view(state, view_at(location)) | history: [state.view | state.history]}}
+    opened = %{next_view(state, view_at(location)) | history: [state.view | state.history]}
+    {{:result, page_answer(state, page_shown(opened))}, opened}
   end
 
   defp answer("open", %{"location" => location}, state), do: {{:error, :not_found, "no page at #{location}"}, state}

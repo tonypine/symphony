@@ -127,6 +127,17 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     assert none =~ ~s(expected the element {"test_id":"home"}. The app is on none of its places.)
   end
 
+  test "a place whose page the server answered with an error says the error" do
+    failing = fn
+      "find", _params, _calls -> {:error, "not_found", "nothing"}
+      "status", _params, _calls -> {:ok, %{"page" => %{"url" => "http://app.test/", "http_status" => 500}}}
+      _method, _params, _calls -> nil
+    end
+
+    assert {{:error, "place_not_shown", detail}, _calls} = open("home", %{}, failing)
+    assert String.ends_with?(detail, "The app is on none of its places; its page http://app.test/ was answered HTTP 500.")
+  end
+
   test "a page's path is compared decoded, as the browser and the manifest may write it otherwise" do
     page = %{
       "description" => "A user",

@@ -21,7 +21,8 @@ and dark (step 5); (c) the console check (step 6).
    place the step starts from (`place`, and its `params`; `{{tool:ui_places}}` lists them), or, when the
    product declares none, with the route (`route: "/"` for the home page; a route also takes the `window` and the `appearance` to open it in, when a step needs another size or the other appearance). A step about the gallery opens each
    component's state as a catalog entry (`component`, `state`, `window`, `appearance`; `{{tool:ui_catalog_list}}` lists them), never by a
-   route written by hand: the entry is drawn in the appearance asked, and the other appearance is the same call with the other value. A page that does not load (connection refused, a 500, a blank body) is a failing step;
+   route written by hand: the entry is drawn in the appearance asked, and the other appearance is the same call with the other value. A page that does not load (connection refused, a 500, a blank body) is a failing step,
+   unless that page is what the step is about (an unknown address's 404 page: judge what it shows; `page` says its `http_status`);
    quote what `{{tool:ui_look}}` or `{{tool:ui_logs}}` shows.
 2. Follow the ticket's `## User walkthrough` step by step. When there is no walkthrough, open each
    page the change touches (from the acceptance criteria and the changed files) and use the
@@ -36,8 +37,9 @@ and dark (step 5); (c) the console check (step 6).
 3. After each step, judge the page the step's last action answered (`look: "window"`), or a
    `{{tool:ui_look}}` (`target: "window"`), against the ticket: the text, links
    and controls it describes are there, have sensible labels, and react when used. Judge where a link goes by its
-   `url`, which `{{tool:ui_find}}` answers, without a click. Wait for the
-   page to settle (`{{tool:ui_wait_for}}` on the element or text you expect) before you judge it.
+   `url`, which `{{tool:ui_find}}` answers, without a click.
+   `{{tool:ui_open}}` returns when the page has loaded: no wait is needed after it. `{{tool:ui_wait_for}}` is for what
+   appears later, after an action.
 4. Keep one picture per step from `{{tool:ui_look}}`, and name its path, as the tool answered it, in the
    step's `evidence`. A picture says what it shows; there is no default: `target: "window"` is the
    page in the browser's viewport, `target: "crop"` with `crop` (`x`, `y`, `width`, `height`) one

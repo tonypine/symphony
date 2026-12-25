@@ -197,6 +197,23 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert Map.keys(told) == ["code", "detail"]
   end
 
+  test "ui_open answers the page it opened, and with `look` what it shows, in the one call", context do
+    {fake, state} = started(context, web("Web"))
+    {%{"page" => %{"url" => _url}, "view" => %{"picture" => _picture}}, true, state} = call!(state, "ui_open", %{"route" => "/other", "look" => "window"})
+    assert ["open", "look"] == fake |> methods() |> Enum.take(-2)
+
+    {%{"view" => %{"picture" => _crop}}, true, state} =
+      call!(state, "ui_open", %{"back" => true, "look" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}})
+
+    {opened, true, state} = call!(state, "ui_open", %{"route" => "/", "look" => false})
+    refute is_map_key(opened, "view")
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", %{"route" => "/gone", "look" => "window"})
+    asked = length(methods(fake))
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_open", %{"route" => "/", "look" => "page"})
+    assert detail =~ ~s(`look` is "page")
+    assert length(methods(fake)) == asked
+  end
+
   test "ui_wait_for answers the element once it is in the state, an absent one once it is gone, and an adapter's other errors at once", context do
     {fake, state} = started(context)
 
@@ -2683,7 +2700,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     element.("1:window", "window", "Web", for(name <- names, do: element.("1:#{name}", "button", name, [])))
   end
 
-  test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
+  test "an action or an open answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
     {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})
     assert ["click", "look"] == fake |> methods() |> Enum.take(-2)
@@ -2698,7 +2715,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert Enum.all?(
              UiTools.tools("/evidence"),
              &(Map.has_key?(&1["inputSchema"]["properties"], "look") ==
-                 &1["name"] in ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs))
+                 &1["name"] in ~w(ui_open ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs))
            )
   end
 

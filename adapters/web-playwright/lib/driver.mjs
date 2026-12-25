@@ -308,14 +308,18 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
-  async function go(location, tab = page) {
-    let response;
+  async function visit(location, tab) {
     try {
-      response = await tab.goto(location);
+      return await tab.goto(location);
     } catch (error) {
       await navigations.get(tab).untilErrorPageShows();
       throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
     }
+  }
+
+  // Where the app or a catalog entry is expected: a page the server has not, or fails at, is none.
+  async function go(location, tab = page) {
+    const response = await visit(location, tab);
     if (response && response.status() >= 400) throw new AdapterError("not_found", `no page at ${location} (HTTP ${response.status()})`);
   }
 
@@ -702,8 +706,17 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         if (!wentBack) throw new AdapterError("not_found", "there is no earlier page in this tab's history");
         return { page: await navigation.describe(target.base_url) };
       }
-      await go(location);
-      return {};
+      const navigation = navigations.get(live);
+      try {
+        // The page the server answers an error with is a page as any other: the answer says its status.
+        await visit(location, live);
+      } catch (error) {
+        // A page that is there and whose load event is late is open, and its answer says it still loads.
+        const page = navigation.pending() === null ? await navigation.describe(target.base_url) : {};
+        if (!page.loading) throw error;
+        return { page };
+      }
+      return { page: await navigation.describe(target.base_url) };
     },
 
     // Files given to a file input, as a person picks them, or dropped onto an element that takes

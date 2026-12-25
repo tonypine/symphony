@@ -48,6 +48,8 @@ async function started(t) {
   const base = await listening(t, ({ url }, response) => {
     const path = url.split("?")[0];
     if (path === "/hanging") return;
+    if (path === "/slow") return html(response, `<!doctype html><title>Slow</title><p>Slow<img src="/hanging">`);
+    if (path === "/missing") return response.writeHead(404, { "content-type": "text/html" }).end(`<!doctype html><title>Missing</title><h1>Not here</h1><button data-testid="view" onclick="history.pushState({}, '', '/view')">View</button>`);
     if (path === "/download") response.writeHead(200, { "content-disposition": "attachment; filename=a.bin" }).end("a");
     else html(response, path === "/other" ? "<!doctype html><title>Other</title><p>Other" : home({ outside, refusing }));
   });
@@ -124,4 +126,23 @@ test("after a route that fails to load, the next call finds the error page in pl
   await assert.rejects(driver.open({ location: refusing }));
   await driver.open({ location: "/other" });
   assert.deepEqual(await driver.open({ back: true }), { page: { url: refusing, outside_app: true, error: "net::ERR_CONNECTION_REFUSED" } });
+});
+
+test("open answers the page once it has loaded, and one whose load event is late as still loading", async (t) => {
+  const { driver, base } = await started(t);
+  assert.deepEqual(await driver.open({ location: "/other" }), { page: { url: `${base}/other`, title: "Other" } });
+  assert.deepEqual(await driver.open({ location: "/slow" }), { page: { url: `${base}/slow`, title: "Slow", loading: true } });
+});
+
+test("a page the server answers with an error is open and says its status", async (t) => {
+  const { driver, base, click } = await started(t);
+  const missing = { url: `${base}/missing`, title: "Missing", http_status: 404 };
+  assert.deepEqual(await driver.open({ location: "/missing#part" }), { page: { ...missing, url: `${base}/missing#part` } });
+  assert.equal((await driver.find({ role: "heading" })).elements[0].name, "Not here");
+  assert.deepEqual((await driver.status()).page, { ...missing, url: `${base}/missing#part` });
+  assert.deepEqual((await click("view")).page, { url: `${base}/view`, title: "Missing" }, "the status is of the address the server answered");
+  await driver.open({ location: "/missing" });
+  await driver.open({ location: "/other" });
+  assert.deepEqual(await driver.open({ back: true }), { page: missing });
+  assert.deepEqual(await driver.open({ location: "/other" }), { page: { url: `${base}/other`, title: "Other" } });
 });

@@ -54,8 +54,8 @@ How to drive the app:
   order or position in a `{{tool:ui_look}}`.
 - Wait only with `{{tool:ui_wait_for}}`: a locator (`role`, `name`, `test_id` or `text`) and the `state` it
   should reach, or `absent: true` for one that must go, for at most `timeout_ms`. Wherever a brief
-  or this prompt says to wait or settle, wait for an element the page must show. Never sleep in your
-  shell: the harness blocks it, and a step that says the app was healthy after a wait quotes
+  or this prompt says to wait or settle, wait for an element the page must show, by a name the brief
+  gives or a tool answered, never one guessed from an address. Never sleep in your shell: the harness blocks it, and a step that says the app was healthy after a wait quotes
   `{{tool:ui_app_status}}`.
 - A file the app must open: write it under `{{evidence_folder}}/` or `$TMPDIR`, call `{{tool:ui_write_workspace_file}}`, and
   give the app the `path` it returns. A git checkout: `{{tool:ui_write_workspace_file}}`.
@@ -72,8 +72,14 @@ How to drive the app:
 
 How to judge:
 
+{{for:web}}
+- `{{tool:ui_open}}` returns when the page has loaded, and with `look: "window"` shows it in the same call:
+  judge that, with no wait after it.
+{{end}}
+{{for:macos_app android_app}}
 - Settle before you judge: call `{{tool:ui_wait_for}}` with an element the page must show after it opens,
   then read `{{tool:ui_look}}`.
+{{end}}
 {{for:macos_app}}
 - A window can open at the right size and collapse seconds later: change focus once (raise another
   window, then this one) and wait again before you read it.

@@ -752,6 +752,14 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
+  # What it opened is pictured in the same call, as an action's view is.
+  defp run("ui_open", arguments, state) when is_map_key(arguments, "look") or is_map_key(arguments, "crop") do
+    case UiPictureTarget.read("ui_open", "look", arguments) do
+      {:ok, picture} -> "ui_open" |> run(Map.drop(arguments, ~w(look crop)), state) |> pictured(picture)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
+  end
+
   defp run("ui_open", %{"place" => _name} = arguments, state) do
     case {Map.keys(arguments) -- ~w(place params), state.sessions[state.primary]} do
       {[_ | _] = others, _entry} ->
@@ -1699,6 +1707,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
   # kept as evidence; a look that fails is said, the action's answer kept.
+  defp pictured({{:ok, _opened}, state} = opened, %{} = picture), do: with_view(opened, state.sessions[state.current], picture)
+  defp pictured(answer, _picture), do: answer
+
   defp with_view({{:ok, result}, state}, entry, picture) do
     case take_look(state, entry, shown_look_params(picture)) do
       {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, state}
@@ -3171,7 +3182,8 @@ defmodule SymphonyElixir.Runner.UiTools do
         "ui_open",
         "Open one of the app's places by name (`place`, and its `params`): Symphony takes it there and answers once the place is on screen, " <>
           "else with what was expected and what shows. Use it for every place the app declares; click your way only when the navigation is what you judge. " <>
-          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true), which answers the page it landed on.",
+          "Or open a route, URL or deep link no place covers (`route`, with the `window` and the `appearance` to open it in when they are to change), or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true), which answers the page it landed on. " <>
+          "It returns when the page has loaded (a browser's, with its `page`), so no wait is needed after it. A page answered with an HTTP error is open too: `page` says its http_status. look: \"window\" shows it in the same call.",
         %{
           "place" => %{"type" => "string", "description" => "A place's name, as the pass's prompt and {{tool:ui_places}} list them."},
           "params" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}, "description" => "The place's params by name. Only with place."},
@@ -3274,7 +3286,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
+        "For something that appears later, after an action: {{tool:ui_open}} has already waited for its page. Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 
@@ -3464,7 +3476,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do: spec("ui_sample", "A CPU and hang sample of the app's process, written as a report.", %{"seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 60}}, ["seconds"])
 
   defp spec(name, description, properties, required \\ []) do
-    properties = if name in @acting_tools, do: Map.merge(properties, %{"look" => @look_after, "crop" => @frame}), else: properties
+    properties = if name in ["ui_open" | @acting_tools], do: Map.merge(properties, %{"look" => @look_after, "crop" => @frame}), else: properties
     schema = %{"type" => "object", "properties" => properties, "additionalProperties" => false}
     %{"name" => name, "description" => description, "inputSchema" => if(required == [], do: schema, else: Map.put(schema, "required", required))}
   end

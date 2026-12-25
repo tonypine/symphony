@@ -228,6 +228,7 @@
         "title": { "type": "string" },
         "outside_app": { "const": true, "description": "The page is on another origin than target.base_url." },
         "error": { "type": "string", "description": "The page failed to load, with the browser's reason, and the tab shows the browser's error page." },
+        "http_status": { "type": "integer", "minimum": 400, "description": "The HTTP error the server answered the page with. The page is open, and shows what came with it." },
         "loading": { "const": true, "description": "The page has not finished loading." }
       }
     },
@@ -334,7 +335,7 @@
     "open_result": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "page": { "$ref": "#/definitions/page", "description": "The page back landed on. A browser's." } }
+      "properties": { "page": { "$ref": "#/definitions/page", "description": "The page open took the tab to, answered once its load event fired, or still loading when that takes longer than the browser waits; back's is the page it landed on. A browser's." } }
     },
     "look_params": {
       "type": "object",

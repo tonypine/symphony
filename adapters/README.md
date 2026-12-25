@@ -137,7 +137,8 @@ to `registry.yml`.
   show; `true` when the app's structure changed and the picture with it, or when the pictures differ where nothing
   moves by itself. A tree alone cannot tell: it holds no unnamed control, drawn content or native menu.
 - A browser's click, typing or key that takes the tab to another page, or on its way to one, answers that `page`, and
-  `open` with `back` the page it landed on (protocol.schema.json, page): its `url` and `title`, `outside_app`, the
+  `open` the page it took the tab to, once it has loaded (one the server answers with an error is open too, its
+  `http_status` saying so; only what shows no page of the server's is `not_found`), or with `back` landed on (protocol.schema.json, page): its `url` and `title`, `outside_app`, the
   `error` of one that failed to load, `loading` while it still does. `status` answers the page the tab shows, which a wait in vain says too. An app has no
   page and leaves it out.
 - The `value` of a control that holds a choice (a select, a pop-up button, a segmented control, a radio
