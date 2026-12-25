@@ -29,7 +29,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     start; an app that is not healthy fails the step, and the agent steps between it
     and the quit step are skipped. It is the pass's health check of the app: each session that
     drives the app gets its own launch (below). It always runs: a pass with nothing on screen to
-    judge rests on the app building, starting and checking healthy (the driver's app check). When the plan answered
+    judge rests on the app building, starting and checking healthy (the result's `app_check`: `built`
+    from the build step, `launched` and `checked` from this one). When the plan answered
     `needs_app: false` and no walkthrough step is walked, the agent steps between the launch and the
     quit (the design check) are skipped, saying the plan found nothing on screen to
     judge, and the review's `pass` is a pass with `scope: none`, which `SymphonyElixir.QaVerification`
@@ -171,6 +172,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   @plan "plan"
   @review "review"
+  @build "symphony:qa_build"
   @launch "symphony:qa_launch"
   @quit "symphony:qa_quit"
   @attach "symphony:qa_attach"
@@ -406,6 +408,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
       plan: nil,
       gallery: nil,
       launch: nil,
+      # What the build and launch steps proved of the app, which a pass with nothing on screen to judge rests on.
+      app_check: %{built: false, launched: false, checked: false},
       session: nil,
       # The walked steps whose place Symphony could not put the app on, each with why.
       unplaced: [],
@@ -589,7 +593,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
       tokens: state.tokens,
       rounds: state.rounds,
       launched: match?({:launched, _app}, state.launch),
-      launch: if(match?({:failed, _output}, state.launch), do: state.launch)
+      launch: if(match?({:failed, _output}, state.launch), do: state.launch),
+      app_check: state.app_check
     }
 
     case state.services.put_pass(state.context, pass) do
@@ -640,7 +645,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
         sessions: pass.sessions,
         tokens: pass.tokens,
         rounds: pass.rounds,
-        launch: pass.launch
+        launch: pass.launch,
+        app_check: Map.get(pass, :app_check, state.app_check)
     }
   end
 
@@ -648,7 +654,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # again. That prepares the app; it walks no step.
   defp relaunch(state) do
     state.listed
-    |> Enum.filter(&(runs?(&1, "symphony:qa_build") or runs?(&1, @launch)))
+    |> Enum.filter(&(runs?(&1, @build) or runs?(&1, @launch)))
     |> Enum.reduce(state, fn step, state -> state |> run_step(step) |> elem(0) end)
   end
 
@@ -680,6 +686,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp after_machine({:failed, output}, state, step, _attempt) do
     state = if runs?(step, @launch), do: %{state | launch: {:failed, tail(output)}}, else: state
+    state = check_app(state, step, false)
     state = add_result(state, step, "failed", tail(output))
 
     if is_binary(step.on_fail),
@@ -692,7 +699,19 @@ defmodule SymphonyElixir.QaAgent.Steps do
     {%{add_result(state, step, "paused", reason) | ended: reason}, :failed}
   end
 
+  # What `step` proved of the app, each fact by the step that shows it: the build by the build step,
+  # the start and the health check by the launch step, whose app may start and not check healthy.
+  defp check_app(state, step, passed?) do
+    cond do
+      runs?(step, @build) -> put_in(state.app_check.built, passed?)
+      runs?(step, @launch) -> update_in(state.app_check, &%{&1 | launched: Process.get(@app_key) != nil, checked: passed?})
+      true -> state
+    end
+  end
+
   defp machine_passed(state, step) do
+    state = check_app(state, step, true)
+
     cond do
       runs?(step, @launch) -> %{state | launch: {:launched, Process.get(@app_key)}, undriven: Process.get(@app_key)["pid"]}
       runs?(step, @quit) -> forget_app(state)
@@ -729,7 +748,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp builtins(state) do
     %{
       "symphony:qa_pre_checks" => fn _context -> pre_checks(state) end,
-      "symphony:qa_build" => fn _context -> build(state) end,
+      @build => fn _context -> build(state) end,
       @launch => fn _context -> launch(state) end,
       @gallery => fn _context -> gallery(state) end,
       @places => fn _context -> places(state) end,
@@ -757,6 +776,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # The app the walk's steps drive, on the default fixtures, at the QA target's size and in its
   # appearance (the driver names both), checked once it had a moment to start.
   defp launch(state) do
+    Process.delete(@app_key)
+
     with {:ok, %{"pid" => pid} = launched} <- tool(state, "qa_launch_app", %{"fresh" => true}),
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}) do
@@ -2499,7 +2520,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp finish(state), do: {:error, {:malformed_qa_response, :no_verdict_object}, state.tokens}
 
-  defp run_result(state, result), do: %{result: result |> with_marked(state.marked) |> with_unplaced(state.unplaced) |> with_design(state), tokens: state.tokens, session_id: state.session_id}
+  defp run_result(state, result) do
+    result = result |> with_marked(state.marked) |> with_unplaced(state.unplaced) |> with_design(state)
+    %{result: Map.put(result, :app_check, state.app_check), tokens: state.tokens, session_id: state.session_id}
+  end
 
   # What the design check judged of the plan's design checks: its status and the ids it named in
   # `checks`, for `SymphonyElixir.QaVerification` to prove (`TicketJourney.record_walked/4`). A

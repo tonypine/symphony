@@ -795,6 +795,30 @@ defmodule SymphonyElixir.QaVerificationTest do
       refute_received {:fixer_create, _attrs}
     end
 
+    test "walked in steps, is a pass once its own build and launch steps proved the app" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:qa_agent_result, scope_none_result(%{built: true, launched: true, checked: true}))
+      assert :ok = run(workspace, stepped: true)
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert [%{outcome: "pass", details: %{scope: "none"}}] = verdicts()
+    end
+
+    for {app_check, why} <- [
+          {%{built: true, launched: false, checked: false}, "but the pass never started the app, so"},
+          {%{built: false, launched: true, checked: true}, "but no build step of the pass passed, so"},
+          {%{built: true, launched: true, checked: false}, "but the app it started did not check healthy, so"},
+          {nil, "but the run did not report whether the app started, so"}
+        ] do
+      test "walked in steps, is inconclusive with the true reason: #{why}" do
+        {workspace, _head} = git_workspace!()
+        Process.put(:qa_agent_result, scope_none_result(unquote(Macro.escape(app_check))))
+        capture_log(fn -> assert :ok = run(workspace, stepped: true) end)
+        refute_received {:memory_tracker_state_update, @issue_id, _state}
+        assert [%{outcome: "inconclusive", details: %{reason: reason}}] = verdicts()
+        assert reason =~ unquote(why)
+      end
+    end
+
     test "carries the reason into the merge confirmation with manual review on" do
       {workspace, _head} = git_workspace!()
       Process.put(:qa_agent_result, scope_none_result(%{built: true, launched: true, checked: true}))

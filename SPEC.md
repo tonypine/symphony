@@ -2814,7 +2814,8 @@ The QA agent:
 - A `pass` with `scope: none` (the change has nothing on screen to judge, by the agent's answer or
   because the QA policy found no changed path matching any selected playbook's `paths` and no
   `## User walkthrough`) MUST be recorded `pass` only when the pass started the app (a
-  `ui_start_app` that succeeded); otherwise it is `inconclusive`. An `inconclusive` pass is the QA
+  `ui_start_app` that succeeded; in a stepped pass, a build step that passed and a launch step that
+  started the app and found it healthy); otherwise it is `inconclusive`, saying which is missing. An `inconclusive` pass is the QA
   run's omission, never an environment fault: it MUST be rerun once on the same change and then
   pause the ticket on a Needs Decision hold, and MUST NOT reach the self-heal lane. With the
   Conductor's `after_qa_blocked` junction on, its turn runs first and its route or question takes
