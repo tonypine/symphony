@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.Conductor.{Facts, Message}
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, RunStore, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, SavedWork, ToolCalls, TransferLimits}
@@ -1072,7 +1072,10 @@ defmodule SymphonyElixirWeb.RunApiTest do
           refute message =~ "boom"
         end)
 
-      assert log =~ ~r/run_api.tool_call_crashed run_id=run-1 tool= reference=[0-9A-F]{8} reason=:boom/
+      assert [_line, reference] = Regex.run(~r/run_api.tool_call_crashed run_id=run-1 tool= reference=([0-9A-F]{8}) reason=:boom/, log)
+      # The ticket holds the error under the reference the answer gave.
+      events = RunStore.list_ticket_events(@issue_id, [])
+      assert %{payload: %{tool: "unknown", error: ":boom"}, run_id: "run-1"} = Enum.find(events, &(&1.type == "tool.crashed" and &1.payload.reference == reference))
     end
 
     test "the plan's open checks are read now, with what a refusal of them answers; a run with no spec is 404", %{token: token, repo_key: repo_key} do

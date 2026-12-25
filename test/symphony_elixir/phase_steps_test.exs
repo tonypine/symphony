@@ -1458,7 +1458,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", true))
       refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("mix.lock\n", true))
       refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", false))
-      # What the ticket holds changes with no file changed.
+      # What failed in CI is the run's own; what the ticket holds changes with no file changed.
+      failed_check = %ListStep{id: "failed_check", title: "The failed check", mode: "machine"}
+      assert PhaseSteps.rests_on_workspace?(failed_check, diffed.("", true))
       assert PhaseSteps.rests_on_workspace?(step(steps, "fast_checks"), diffed.("", true))
       refute PhaseSteps.rests_on_workspace?(step(steps, "plan_checks"), diffed.("", true))
 

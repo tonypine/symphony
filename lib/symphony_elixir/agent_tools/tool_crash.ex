@@ -35,7 +35,7 @@ defmodule SymphonyElixir.AgentTools.ToolCrash do
   end
 
   defp append(%{report_buffer: buffer} = context, payload) when not is_nil(buffer) do
-    ReportBuffer.append("tool.crashed", payload |> Map.put(:run_id, Map.get(context, :run_id)) |> cut(), nil, server: buffer)
+    ReportBuffer.append("tool.crashed", payload |> Map.put(:run_id, Map.get(context, :run_id)) |> cut_error(), nil, server: buffer)
   catch
     :exit, reason -> {:error, reason}
   end
@@ -48,9 +48,9 @@ defmodule SymphonyElixir.AgentTools.ToolCrash do
 
     if issue_id && repo_key do
       payload = if run_id, do: Map.put(payload, :run_id, run_id), else: payload
-      TicketEvents.record(repo_key, issue_id, "tool.crashed", payload |> Map.update!(:error, &AuditLog.redact_text/1) |> cut(), run_id: run_id)
+      TicketEvents.record(repo_key, issue_id, "tool.crashed", payload |> Map.update!(:error, &AuditLog.redact_text/1) |> cut_error(), run_id: run_id)
     end
   end
 
-  defp cut(payload), do: Map.update!(payload, :error, &(&1 |> String.replace_invalid() |> String.slice(0, @error_max)))
+  defp cut_error(payload), do: Map.update!(payload, :error, &(&1 |> String.replace_invalid() |> String.slice(0, @error_max)))
 end

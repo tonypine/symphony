@@ -25,27 +25,27 @@ defmodule SymphonyElixir.AgentTools.ArgumentShape do
   @doc "`:ok`, or `{:error, {:argument_shape, message}}` for the first argument of another shape than `schema` gives it."
   @spec check(map(), term()) :: :ok | {:error, {:argument_shape, String.t()}}
   def check(schema, arguments) do
-    case misshapen(schema, arguments, nil) do
+    case shape_fault(schema, arguments, nil) do
       nil -> :ok
       {path, schema, value} -> {:error, {:argument_shape, "#{subject(path)} must be #{wanted(schema)}, and you sent #{sent(value)}."}}
     end
   end
 
-  defp misshapen(_schema, nil, _path), do: nil
+  defp shape_fault(_schema, nil, _path), do: nil
 
-  defp misshapen(schema, value, path) do
-    if shape(value) in shapes(schema), do: misshapen_within(schema, value, path), else: {path, schema, value}
+  defp shape_fault(schema, value, path) do
+    if shape(value) in shapes(schema), do: shape_fault_within(schema, value, path), else: {path, schema, value}
   end
 
-  defp misshapen_within(%{"properties" => properties}, %{} = value, path) do
-    Enum.find_value(properties, fn {name, schema} -> misshapen(schema, value[name], if(path, do: "#{path}.#{name}", else: name)) end)
+  defp shape_fault_within(%{"properties" => properties}, %{} = value, path) do
+    Enum.find_value(properties, fn {name, schema} -> shape_fault(schema, value[name], if(path, do: "#{path}.#{name}", else: name)) end)
   end
 
-  defp misshapen_within(%{"items" => schema}, [_ | _] = values, path) do
-    values |> Enum.with_index() |> Enum.find_value(fn {value, index} -> misshapen(schema, value, "#{path}[#{index}]") end)
+  defp shape_fault_within(%{"items" => schema}, [_ | _] = values, path) do
+    values |> Enum.with_index() |> Enum.find_value(fn {value, index} -> shape_fault(schema, value, "#{path}[#{index}]") end)
   end
 
-  defp misshapen_within(_schema, _value, _path), do: nil
+  defp shape_fault_within(_schema, _value, _path), do: nil
 
   # A schema that names no type takes any.
   defp shapes(%{"type" => types}), do: types |> List.wrap() |> Enum.map(&if(&1 in ["object", "array"], do: &1, else: "plain"))

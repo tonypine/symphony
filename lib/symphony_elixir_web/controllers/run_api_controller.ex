@@ -67,7 +67,7 @@ defmodule SymphonyElixirWeb.RunApiController do
   require Logger
 
   alias Plug.Conn
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.AgentTools.{FailureAnswer, ToolCrash}
   alias SymphonyElixir.{Artifacts, ChecksHold, PathUnlock, RunStore, WaiverRequests}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
@@ -133,6 +133,7 @@ defmodule SymphonyElixirWeb.RunApiController do
   defp tool_answer(conn, {:ok, {:error, {:crashed, reason}}}, name) do
     %{"code" => code, "message" => message, "reference" => reference} = FailureAnswer.crashed(name || "the tool")
     Logger.error("run_api.tool_call_crashed run_id=#{conn.assigns.run_id} tool=#{name} reference=#{reference} reason=#{Exception.format_exit(reason)}")
+    record_crash(conn.assigns.run_id, name, reference, Exception.format_exit(reason))
     refuse(conn, 500, code, message)
   end
 
@@ -140,6 +141,11 @@ defmodule SymphonyElixirWeb.RunApiController do
   defp tool_answer(conn, {:ok, {:error, _unread}}, _name), do: refuse(conn, 503, "unavailable", "The ticket's history could not be read; ask again")
   defp tool_answer(conn, {:pending, call_id}, _name), do: conn |> put_status(202) |> json(%{call_id: call_id})
   defp tool_answer(conn, :unknown, _name), do: refuse(conn, 404, "unknown_call", "No such tool call of this run")
+
+  defp record_crash(run_id, name, reference, error) do
+    with {:ok, %{ticket: %{issue_id: issue_id, repo_key: repo_key}}} <- RunSpec.stored(run_id),
+         do: ToolCrash.record(%{issue_id: issue_id, repo_key: repo_key, run_id: run_id}, name, reference, error)
+  end
 
   @spec unproved_checks(Conn.t(), map()) :: Conn.t()
   def unproved_checks(conn, _params) do
