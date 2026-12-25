@@ -10,14 +10,16 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
 
     * `events`: the ticket's events the walker reads (`step.started`, `step.completed`, the phase
       marks `phase.entered` and `ticket.moved`, the findings, Code Review's change requests that
-      stand (`SymphonyElixir.CodeReview.ChangeRequests`) and any event that supersedes one), to
+      stand (`SymphonyElixir.CodeReview.ChangeRequests`), the note that the base branch was merged in
+      after a failure and any event that supersedes one), to
       skip a step that passed, run the failed tests first, go on where a run stopped and read QA's
       findings and what Code Review asked for;
     * `unproved_checks`: the checks of the plan no test or attachment proves yet;
     * `interrupted_run`: the ticket's last run, when a restart interrupted it in the phase the
       ticket is in now (`run_id`, `session_id`, `state`), else nil;
-    * `artifacts`: the output the interrupted run's last step kept, by artifact id, which a
-      restart carries to the step it goes on at;
+    * `artifacts`: the output the ticket's last step kept, by artifact id: an interrupted run's, which a
+      restart carries to the step it goes on at, or a step's that paused on a Question, which an answer
+      that sends it back carries to the agent;
     * `refused_checks_answer`: what a refusal of this run's open checks answers
       (`SymphonyElixir.ChecksHold.refusal_answer/3`), `:retry` or `:ask`;
     * `artifact_max_bytes`: the largest artifact Symphony keeps (`ledger.artifact_max_bytes`), never
@@ -38,6 +40,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
 
   alias SymphonyElixir.{ChecksHold, Config, Questions, TicketPullRequest, TransitionGuard}
   alias SymphonyElixir.CodeReview.ChangeRequests
+  alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{FinishedRun, TransferLimits}
   alias SymphonyElixir.TicketEvents.Event
@@ -172,12 +175,15 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   def with_atom_keys(list) when is_list(list), do: Enum.map(list, &with_atom_keys/1)
   def with_atom_keys(value), do: value
 
-  defp atom_key(key) when is_binary(key) do
+  defp atom_key(key) when is_atom(key), do: key
+
+  defp atom_key(key) do
     String.to_existing_atom(key)
   rescue
     ArgumentError -> key
   end
 
+  defp walker_event?(%Event{type: "note", payload: %{signal: signal}}), do: signal == PhaseSteps.base_merged_signal()
   defp walker_event?(%Event{type: type, supersedes: supersedes}), do: type in @walker_event_types or not is_nil(supersedes)
 
   defp newest_mark(events) do
@@ -196,14 +202,18 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
 
   defp interrupted_run(_newest, _reads), do: nil
 
-  defp kept_output(%{}, %Event{type: "step.completed", artifacts: [id | _rest]}, reads) do
+  defp kept_output(nil, %Event{payload: %{outcome: "paused"}} = newest, reads), do: read_output(newest, reads)
+  defp kept_output(%{}, %Event{type: "step.completed"} = newest, reads), do: read_output(newest, reads)
+  defp kept_output(_interrupted, _newest, _reads), do: %{}
+
+  defp read_output(%Event{artifacts: [id | _rest]}, reads) do
     case LocalSink.read_artifact(reads, id) do
       {:ok, bytes} -> %{id => bytes}
       {:error, _gone} -> %{}
     end
   end
 
-  defp kept_output(_interrupted, _newest, _reads), do: %{}
+  defp read_output(_kept_nothing, _reads), do: %{}
 
   defp decode_event(encoded) do
     record = with_atom_keys(encoded)

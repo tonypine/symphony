@@ -1002,7 +1002,7 @@ joined by `; `. The log line names the kind too (`Dispatch pause active kind=bui
   run's, goes on: at a step that started and did not end (an agent step in the interrupted turn's
   session, resumed by its id kept on the run's record, so its conversation goes on; a machine step
   runs again), or at the step after one that ended (the step a failed machine step fails to, with
-  its kept output; the step a failed agent step returns to). The turn's prompt says Symphony
+  its kept output and the base branch merged in since the failure; the step a failed agent step returns to). The turn's prompt says Symphony
   restarted. What is kept: the workspace and its changes, every step that ended (none runs again),
   and the session's conversation when the agent can resume it (Claude, opencode); a session that
   can't be resumed is replaced, once, by a new session at the same step with the ticket's history.
@@ -3743,7 +3743,7 @@ how many lines were left out between, never to its end alone. When the step ran 
 whole output, without the run's secrets, MUST be in a file the agent can read, which the prompt names, and
 in the step's artifact (which MAY be cut the same way past 2 MB). No result runs it again, up to `no_result_limit` in a row, then ends it
 `paused` on a Question (go on past it, run it again, or the person's own words) that pauses the
-ticket; a `when` that doesn't match the change skips it with the reason. A machine step whose last
+ticket, and an answer that sends it to its `on_fail` step gives that turn the output as a failure does; a `when` that doesn't match the change skips it with the reason. A machine step whose last
 run of the same commands passed on the workspace's current head, with nothing uncommitted then and
 now, MUST NOT run again: it is `skipped`, naming that pass, and the walk goes on (a restarted run on
 the same head). A step of Symphony's own commands, which read the ticket, always runs.
@@ -3754,6 +3754,8 @@ the runner MUST merge the base branch in and MUST hand the failure to the agent 
 any step runs again: the step's output, that the base branch was merged in after the failure, the files the
 merge brought in, and that the failed test is to be run first. The failure counts against the inputs the step
 ran on, the branch before the merge. A base branch that conflicts is left out, and the agent is told the files.
+The merge MUST be on the ticket's record before anything else runs, with the step it followed and the files it
+brought in, and a run that takes over before the agent's turn MUST tell the agent the same.
 
 An agent step MAY set what its turn runs with (`model`, `effort`), the session it continues
 (`session`: steps with one name continue one session; `fresh` starts one for that step alone) and
