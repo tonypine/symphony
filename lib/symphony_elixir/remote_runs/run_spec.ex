@@ -48,7 +48,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Control, SessionTranscripts, TicketContext, TransferLimits}
   alias SymphonyElixir.Runner.AppServices
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TicketEvents
@@ -292,7 +292,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @doc """
   The spec of a run that only saves the work of `ticket`'s sandbox on host `host_id` and ends
   (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`): kind `save_work`, no steps, no agent. Its
-  session is the one the ticket's last run reported, whose file the save carries. Options `run_id`,
+  session is the one the ticket's last run reported, whose file the save carries, and its context names
+  the sessions Symphony was never sent, which its runner sends when the sandbox holds them. Options `run_id`,
   `api_url`, `base_branch`, `limits`, `image`, `runner_tree` and `claude_code_version` are required.
   """
   @spec build_save_work(%{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}, String.t(), keyword()) ::
@@ -313,6 +314,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       runner_tree: Keyword.fetch!(opts, :runner_tree),
       claude_code_version: Keyword.fetch!(opts, :claude_code_version),
       session: %{resume_id: last_session(issue_id)},
+      context: %{TicketContext.empty() | artifact_max_bytes: TransferLimits.artifact_max_bytes(), unsent_sessions: SessionTranscripts.unsent_sessions(issue_id)},
       host_id: host_id,
       api_url: api_url
     }

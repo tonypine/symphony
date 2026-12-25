@@ -1,15 +1,17 @@
 defmodule SymphonyElixir.RemoteRuns.ReportTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Artifacts, Paths, PhaseSteps, RepoManifest, StepList, TicketEvents, TicketPlan}
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.{Artifacts, Infrastructure, Paths, PhaseSteps, RepoManifest, StepList, TicketEvents, TicketPlan}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Secret}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, RefusedReports, Report, RunToken, SessionTranscripts, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RefusedReports, Report, RunToken}
+  alias SymphonyElixir.RemoteRuns.{SavedWork, SessionTranscripts, TicketContext}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
   @repo_key "symphony"
   @issue_id "issue-1"
   @run_id "run-1"
+  @ticket %{repo_key: @repo_key, issue_id: @issue_id}
   @sha String.duplicate("a", 40)
 
   setup do
@@ -94,10 +96,76 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     end
   end
 
+  describe "an agent's session in its run's saved work" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "report-saved-work-#{System.unique_integer([:positive])}")
+      Application.put_env(:symphony_elixir, :saved_work_root, root)
+
+      on_exit(fn ->
+        Application.delete_env(:symphony_elixir, :saved_work_root)
+        File.rm_rf(root)
+      end)
+    end
+
+    defp session_saved!(run_id) do
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, kind: "implementation", host_id: "host-1", ticket: @ticket})
+      file = SavedWork.receiving_file()
+      File.write!(file, @session)
+      :ok = SavedWork.put_piece(run_id, "session.jsonl", file, :sha256 |> :crypto.hash(@session) |> Base.encode16(case: :lower))
+    end
+
+    test "is on the end of a run whose runner was gone before it sent it" do
+      session_saved!(@run_id)
+      assert Report.apply(@run_id, Enum.take(session_reports(@run_id, 1, [], @session), 1)) == {:ok, 1}
+
+      assert {:ok, 2} = Report.lost(@run_id, "The host lost the runner.")
+      ended!(@run_id)
+      assert SessionTranscripts.attach_after_run_ended(@issue_id) == :ok
+
+      assert kept(@run_id) == [@session]
+      assert SessionTranscripts.unsent_sessions(@issue_id) == []
+    end
+
+    test "is not kept a second time when its runner sent it" do
+      session_saved!(@run_id)
+      reports = session_reports(@run_id, 1, [@run_id], @session) ++ [report(3, "run.finished", %{"outcome" => "stopped"})]
+      assert Report.apply(@run_id, reports) == {:ok, 3}
+      assert [_sent_by_its_runner] = Enum.filter(events(), &(&1.payload.kind == "transcript"))
+    end
+
+    test "that can't be kept as the run ends holds up no end, and the log says why" do
+      session_saved!(@run_id)
+      secrets = Secret.table()
+      log = capture_log(fn -> assert {:ok, 1} = run_store_table_unreadable(secrets, fn -> Report.lost(@run_id, "The host lost the runner.") end) end)
+      assert log =~ "Run ended with its session in its saved work only issue_id=#{@issue_id} run_id=#{@run_id}: the agent's session"
+      assert [%{type: "run.finished"}] = events(["run.finished"])
+    end
+  end
+
+  test "a session that a run given no secrets sends is kept without the repository's, and not at all while they can't be read" do
+    {:ok, _id} = Infrastructure.put_secret("application_secret", "#{@repo_key}/API_KEY", "tok-123456")
+    :ok = RunStore.put_run_spec("save-1", %{run_id: "save-1", kind: "save_work", host_id: "host-1", ticket: @ticket})
+    reports = session_reports("save-1", 1, ["save-1"], ~s({"text":"tok-123456"}\n))
+    secrets = Secret.table()
+
+    capture_log(fn -> assert {:error, {:unavailable, 1}} = run_store_table_unreadable(secrets, fn -> Report.apply("save-1", reports) end) end)
+    assert Report.apply("save-1", reports) == {:ok, 2}
+
+    assert [%{artifacts: [id]}] = Enum.filter(events(), &(&1.payload.kind == "transcript"))
+    {:ok, path} = Artifacts.path(id)
+    assert File.read!(path) == ~s({"text":"[redacted]"}\n)
+    # One the secret can't be taken out of is replaced by an entry that says so.
+    assert {:ok, replaced} = SessionTranscripts.redact(@repo_key, <<"tok-123456", 0>>)
+    assert Jason.decode!(replaced)["content"] =~ "An entry of 11 bytes is left out here: it holds the value"
+  end
+
   test "a ticket whose record cannot be read keeps a run's end: its sessions are not put on it, and the log says why" do
     log = capture_log(fn -> assert SessionTranscripts.attach_after_run_ended(nil) == :ok end)
     assert log =~ "Agent sessions not put on the run.ended events of issue_id=nil: :invalid_issue_id"
     assert SessionTranscripts.unsent_sessions(nil) == []
+    assert SessionTranscripts.unsent_on_host(nil, "host-1") == []
+    saved = %{run_id: @run_id, session_id: "s-1", path: "none"}
+    assert {:error, _reason} = SessionTranscripts.file_saved(%{@ticket | issue_id: nil}, saved)
   end
 
   test "a batch is applied in seq order whatever order it arrives in, and a repeated seq once" do

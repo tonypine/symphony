@@ -848,6 +848,18 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.run_secret(host.id, "run-1", "production/POSTGRES_PASSWORD") == {:error, :not_found}
     end
 
+    test "the values of a repository's run secrets are its own and Claude's, and none while one can't be read" do
+      for {name, value} <- [{"web/API_KEY", "web-value"}, {"other/API_KEY", "other-value"}], do: {:ok, _id} = Infrastructure.put_secret("application_secret", name, value)
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "web/SETTINGS", %{"not" => "text"})
+      {:ok, _connection} = Infrastructure.put_claude_token("fake-claude-token")
+
+      assert Infrastructure.run_secret_values("web") == {:ok, %{"web/API_KEY" => "web-value", "@symphony/CLAUDE_CODE_OAUTH_TOKEN" => "fake-claude-token"}}
+
+      %{id: id} = Enum.find(read(fn -> Store.all(Secret) end), &(&1.name == "web/API_KEY"))
+      :ok = Vault.delete(id)
+      assert {:error, {:secret_unreadable, "web/API_KEY", _reason}} = Infrastructure.run_secret_values("web")
+    end
+
     test "a stored pull credential of another shape is no credential" do
       host = owned_host!()
       image = SymphonyElixir.BuildInfo.run_image_repository() <> ":tree"

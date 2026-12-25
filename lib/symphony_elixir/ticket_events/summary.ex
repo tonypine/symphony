@@ -233,7 +233,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("runtime.not_added", payload, _event), do: {"Runtime not added", [text(payload, :runtime), text(payload, :error)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
-  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its VM is replaced", []}
+  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its sandbox is removed", []}
   defp summary("desktop.control_taken", _payload, %Event{actor: actor}), do: {"#{person_name(actor)} took control of the VM's desktop", []}
   defp summary("desktop.control_released", payload, %Event{actor: actor}), do: {"#{person_name(actor)} gave the VM's desktop back", [released_why(text(payload, :why))]}
   defp summary("work.saved", _payload, _event), do: {"Work saved", []}

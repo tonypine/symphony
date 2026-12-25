@@ -86,7 +86,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Placement, Places, QaProducts, ReachableHosts}
   alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SandboxRemoval, SavedWork}
-  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.RemoteRuns.{SessionTranscripts, TicketContext}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.Runner.Mcp, as: RunnerMcp
@@ -226,7 +226,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   @doc """
   Sends a run that only saves the work in `ticket`'s sandbox on host `host_id` and ends, for the VM's replace
-  (`SymphonyElixir.Infrastructure.HostVmReplace`): no placement, since the sandbox is where it is, and no agent. Its
+  (`SymphonyElixir.Infrastructure.HostVmReplace`), or before the sandbox of an ended ticket goes with an agent session
+  Symphony was never sent (`SymphonyElixir.RemoteRuns.SandboxRemoval`): no placement, since the sandbox is where it is, and no agent. Its
   runner saves the work as a ticket's run does at its end and reports `work.saved` or `work.save_failed`
   (`SymphonyElixir.Runner.SavedWork`); its end is no end of the ticket's runs (`SymphonyElixir.RemoteRuns.Report`).
   `work.save_asked` on the ticket says it was sent. Options: `run_id` (required) and `symphony_url`, as `dispatch/3`'s.
@@ -578,7 +579,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @spec remove_pull_request_sandbox(map()) :: :ok | {:error, term()}
   def remove_pull_request_sandbox(%{run_id: run_id, host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(host_id) do
     ticket = %{repo_key: repo_key, issue_id: issue_id}
-    remove_run_sandbox(ticket, %{run_id: run_id, host_id: host_id}, reason: :run_ended)
+    removed = remove_run_sandbox(ticket, %{run_id: run_id, host_id: host_id}, reason: :run_ended)
+    :ok = SessionTranscripts.tell_lost(ticket, host_id)
+    removed
   end
 
   def remove_pull_request_sandbox(_spec_without_host), do: :ok

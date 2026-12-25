@@ -43,7 +43,8 @@ defmodule SymphonyElixir.Runner do
   it (the walk stops at its step and keeps the workspace) or cancels it on the control socket,
   Symphony refuses its reports, or the runner's own processes fail beyond their supervisor's
   restarts. A stopped run reports `run.finished` as `stopped` before it exits, so Symphony frees
-  what the run held on the host, and a walk that crashed reports it `failed`, with why. The exit status is 0 for a run handed off, stopped or cancelled, 1
+  what the run held on the host, and a walk that crashed reports it `failed`, with why. A walk that was killed or crashed left the agent's sessions unsent: the
+  runner sends them before that report (`SymphonyElixir.Runner.SessionTranscripts.send_after_walk/2`). The exit status is 0 for a run handed off, stopped or cancelled, 1
   for a run that failed or could not start, and 2 for a wrong command line. A tree that cannot start (a control socket that cannot be bound, a buffer directory that
   cannot be written) is a run that could not start.
   """
@@ -51,7 +52,7 @@ defmodule SymphonyElixir.Runner do
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, Mcp, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, ToolHomes, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, SessionTranscripts, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -135,11 +136,13 @@ defmodule SymphonyElixir.Runner do
         [run_token: read_run_token, desktop_socket: DesktopJobs.socket_path(control_path), agent_socket: UiSessions.agent_socket_path(control_path)] ++ Keyword.get(options, :walk_options, [])
 
       walk = Keyword.get(options, :walk, fn spec -> Walk.run(spec, walk_options) end)
+      run_walk = fn -> walk.(spec) end
+      send_sessions = fn -> SessionTranscripts.send_after_walk(spec, walk_options) end
 
       result =
         case started do
           {:ok, supervisor} ->
-            {:ended, walk_to_the_end(supervisor, {owner, reference}, spec["run_id"], fn -> walk.(spec) end, options)}
+            {:ended, walk_to_the_end(supervisor, {owner, reference}, spec["run_id"], run_walk, options, send_sessions)}
 
           {:error, reason} ->
             {:error, "the runner could not start: #{inspect(reason)}"}
@@ -152,10 +155,11 @@ defmodule SymphonyElixir.Runner do
   end
 
   # The walk runs in a process of its own, so a stop or a cancel can end it while it works.
-  defp walk_to_the_end(supervisor, {owner, reference}, run_id, walk, options) do
+  # `send_sessions` sends what a walk that did not end by itself left unsent of the agent's sessions.
+  defp walk_to_the_end(supervisor, {owner, reference}, run_id, walk, options, send_sessions) do
     walker = spawn_link(fn -> send(owner, {reference, {:walked, walk.()}}) end)
 
-    waits = options |> waits() |> Map.put(:close_apps, Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0))
+    waits = options |> waits() |> Map.merge(%{close_apps: Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0), send_sessions: send_sessions})
     await_end(supervisor, reference, walker, waits, run_id)
   end
 
@@ -192,7 +196,7 @@ defmodule SymphonyElixir.Runner do
 
         {:EXIT, ^walker, reason} ->
           waits.close_apps.()
-          report_crashed(run_id, reason)
+          report_crashed(run_id, reason, waits.send_sessions)
           await_delivered(reference, waits.delivery_ms, waits)
           {:crashed, reason}
 
@@ -218,7 +222,7 @@ defmodule SymphonyElixir.Runner do
       waits.stop_ms ->
         kill(walker)
         waits.close_apps.()
-        report_stopped(run_id)
+        report_stopped(run_id, waits.send_sessions)
     end
 
     await_delivered(reference, min(waits.delivery_ms, waits.stop_delivery_ms), waits)
@@ -226,16 +230,21 @@ defmodule SymphonyElixir.Runner do
   end
 
   # The walk may have reported its end just before it was killed: the run's end is reported once.
-  defp report_stopped(run_id) do
-    unless ReportBuffer.reported?("run.finished"), do: ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "stopped"}, nil)
+  defp report_stopped(run_id, send_sessions) do
+    unless ReportBuffer.reported?("run.finished") do
+      send_sessions.()
+      ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "stopped"}, nil)
+    end
+
     :ok
   end
 
   # A walk that crashed reported no end: the runner reports it failed, with why, so Symphony ends the
   # run now rather than once its host reports the runner gone. The reason is the crash's as the
   # runner prints it, which never holds the run token (`Runner.main/3`), cut to a bounded length.
-  defp report_crashed(run_id, reason) do
+  defp report_crashed(run_id, reason, send_sessions) do
     unless ReportBuffer.reported?("run.finished") do
+      send_sessions.()
       error = "The runner's walk crashed: " <> (reason |> Exception.format_exit() |> SecretRedaction.first_characters(2_000))
       ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "failed", error: error}, nil)
     end

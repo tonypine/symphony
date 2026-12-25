@@ -90,6 +90,25 @@ defmodule SymphonyElixir.Runner.SessionTranscriptsTest do
     assert {sent(context), notes(context)} == {[], []}
   end
 
+  test "a walk that was killed has its sessions sent for it, but for one it sent already", %{context: context} do
+    session!(context, "s-1", ~s({"n":1}\n))
+    started!(context, "s-1")
+    spec = %{"run_id" => "run-1"}
+    options = [workspace: context.workspace, report_buffer: context.report_buffer]
+
+    assert SessionTranscripts.send_after_walk(spec, options) == :ok
+    assert [{%{"session_id" => "s-1", "run_ids" => ["run-1"]}, ~s({"n":1}\n)}] = sent(context)
+    assert SessionTranscripts.send_after_walk(spec, options) == :ok
+    assert [_once] = sent(context)
+  end
+
+  test "a failure as a killed walk's sessions are sent is on the ticket, and fails nothing else", %{context: context} do
+    options = [workspace: context.workspace, report_buffer: context.report_buffer]
+    log = capture_log(fn -> assert SessionTranscripts.send_after_walk(%{"run_id" => "run-1", "context" => "no context"}, options) == :ok end)
+    assert log =~ "Runner could not send the sessions of run run-1"
+    assert ["The agent's sessions of this run could not be sent: " <> _why] = notes(context)
+  end
+
   test "an earlier run's session goes under that run, and one this sandbox does not hold is left to another", %{context: context} do
     session!(context, "s-0", ~s({"n":0}\n))
     unsent = [%{session_id: "s-0", run_ids: ["run-0"]}, %{session_id: "s-other-host", run_ids: ["run-00"]}]

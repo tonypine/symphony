@@ -4,6 +4,7 @@ defmodule SymphonyElixir.RunnerTest do
   import ExUnit.CaptureIO
   import ExUnit.CaptureLog
 
+  alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest.Product
@@ -353,6 +354,48 @@ defmodule SymphonyElixir.RunnerTest do
     send_line(context.socket, ~s({"type":"stop"}))
     assert Task.await(task) == {:ended, :stopped}
     assert_received {:reports, [{"run.finished", %{"run_id" => "run-1", "outcome" => "stopped"}}]}
+  end
+
+  test "a walk that crashed, or did not stop in time, has its agent's session sent before its end is reported", context do
+    test = self()
+    workspace = Path.join(context.root, "workspace")
+    Application.put_env(:symphony_elixir, :claude_projects_dir, Path.join(context.root, "projects"))
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
+    session_file = Transcript.session_path(:claude, workspace, "s-1")
+    File.mkdir_p!(Path.dirname(session_file))
+    File.write!(session_file, ~s({"type":"user"}\n))
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, reports})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    in_session = fn ending ->
+      fn _spec ->
+        ReportBuffer.append("agent.event", %{run_id: "run-1", kind: "session", data: %{session_id: "s-1"}}, nil)
+        send(test, :in_session)
+        ending.()
+      end
+    end
+
+    options = options(context, acknowledging) |> Keyword.merge(stop_wait_ms: 50, walk_options: [workspace: workspace])
+    crashing = Keyword.put(options, :walk, in_session.(fn -> exit(:boom) end))
+    capture_log(fn -> assert Runner.run(argv(context), crashing) == {:ended, {:crashed, :boom}} end)
+    assert_received :in_session
+    assert ["session", "transcript", "failed"] = Enum.map(received_reports(), &(&1["payload"]["kind"] || &1["payload"]["outcome"]))
+
+    write_spec(context.spec)
+    File.rm_rf!(Path.join(context.root, "run-1"))
+    task = Task.async(fn -> Runner.run(argv(context), Keyword.put(options, :walk, in_session.(fn -> Process.sleep(:infinity) end))) end)
+    assert_receive :in_session
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+    reports = received_reports()
+    assert ["session", "transcript", "stopped"] = Enum.map(reports, &(&1["payload"]["kind"] || &1["payload"]["outcome"]))
+    assert reports |> Enum.at(1) |> Map.fetch!("artifact") |> Base.decode64!() == ~s({"type":"user"}\n)
   end
 
   test "a walk that reported its end but is slow to stop is not reported stopped a second time", context do

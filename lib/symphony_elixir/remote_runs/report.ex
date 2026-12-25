@@ -250,6 +250,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
       %{payload: payload} ->
         spec = with({:error, _reason} <- RunStore.get_run_spec(run_id), do: nil)
+        :ok = file_saved_session(run_id, spec)
         :ok = Dispatcher.finish(run_id)
         :ok = Dispatcher.run_ended_on_host(spec)
         FinishedRun.start(run_id, spec, payload)
@@ -259,6 +260,17 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   defp finished(error, _run_id, _pending), do: error
+
+  # The run sends nothing more: a session it saved and did not send is kept from its save. Its end stands whatever comes
+  # of it, and the save is not removed before its session is on the ticket (`SavedWork.forget/2`).
+  defp file_saved_session(run_id, %{ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(repo_key) and is_binary(issue_id) do
+    with {:error, why} <- SavedWork.file_session(repo_key, issue_id, run_id) do
+      Logger.warning("Run ended with its session in its saved work only issue_id=#{issue_id} run_id=#{run_id}: #{why}")
+      :ok
+    end
+  end
+
+  defp file_saved_session(_run_id, _no_spec_or_ticket), do: :ok
 
   defp invalid({:ok, checked}), do: {:ok, checked}
   defp invalid({:error, problems}), do: {:error, {:invalid, problems}}
@@ -387,7 +399,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp keep_event(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
-    with {:ok, artifacts} <- keep_artifact(context, report),
+    with {:ok, report} <- redact_saved_session(progress, run_id, report),
+         {:ok, artifacts} <- keep_artifact(context, report),
          opts = [actor: report.actor, run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
          {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts),
          :ok <- attach_session(progress.issue_id, report) do
@@ -398,6 +411,19 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       {:error, reason} -> unavailable(run_id, applied, reason)
     end
   end
+
+  # A run that only saves the ticket's work is given no secret, so its runner has none to take out of a session.
+  defp redact_saved_session(%{repo_key: repo_key}, run_id, %{type: "agent.event", artifact: bytes} = report) when is_binary(bytes) do
+    with "save_work" <- run_kind(run_id),
+         {:ok, clean} <- SessionTranscripts.redact(repo_key, bytes) do
+      {:ok, %{report | artifact: clean}}
+    else
+      {:error, reason} -> {:error, reason}
+      _runner_redacted_it -> {:ok, report}
+    end
+  end
+
+  defp redact_saved_session(_progress, _run_id, report), do: {:ok, report}
 
   # A session the runner sent whole goes on the end of its runs, when that is written already.
   defp attach_session(issue_id, %{type: "agent.event", artifact: bytes}) when is_binary(bytes), do: SessionTranscripts.attach_to_ended_runs(issue_id)

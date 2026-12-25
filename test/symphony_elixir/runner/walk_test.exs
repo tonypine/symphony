@@ -617,6 +617,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     spec = %{context.spec | "kind" => "save_work", "steps" => [], "manifest" => %{}}
     spec = spec |> Map.put("subject", %{"type" => "ticket", "issue_id" => "issue-1"}) |> Map.put("session", %{"resume_id" => "session-0"})
+    # Symphony was never sent the session of an earlier run, which was lost.
+    spec = Map.put(spec, "context", %{"unsent_sessions" => [%{"session_id" => "session-0", "run_ids" => ["run-lost"]}]})
     script = fn _step, _prompt, _session, _turn_options -> flunk("a save runs no agent") end
 
     assert Walk.run(spec, walk_options(context, script)) == {:done, :handed_off}
@@ -625,7 +627,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert patch =~ "+unsaved"
     assert_receive {:saved_piece, "session.jsonl", _sha256, ~s({"type":"user"}\n)}
     journal = ReportBuffer.journal(context.names.buffer)
-    assert [%{"type" => "work.saved", "payload" => %{"session_id" => "session-0"}}, %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}}] = journal
+    assert [%{"type" => "work.saved", "payload" => %{"session_id" => "session-0"}}, sent, %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}}] = journal
+    assert %{"payload" => %{"kind" => "transcript", "data" => %{"session_id" => "session-0", "run_ids" => ["run-lost"]}}} = sent
   end
 
   # SY-17: the agent ended its step paused on an id it made up, then asked the question. The walk

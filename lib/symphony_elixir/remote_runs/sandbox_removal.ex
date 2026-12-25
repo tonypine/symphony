@@ -15,8 +15,14 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   | Symphony keeps a run spec of the ticket on H | kept | a run is going there, or waits on a person's answer |
   | its removal was decided (a `run.removed` on H with no run sent to H since), for the ticket's end, and the ticket is open again | kept | the ticket was reopened: the sandbox may hold the only copy of its work |
   | its removal was decided, in any other case | garbage | see below |
-  | the ticket is in a terminal state and Symphony keeps no run spec of it | garbage | the ticket's end, or the end of its last kept run |
+  | the ticket is in a terminal state and Symphony keeps no run spec of it | garbage | the ticket's end, or the end of its last kept run; with an agent session Symphony was never sent, the end of a run that saves it |
   | anything else: the ticket is open | kept | |
+
+  A sandbox may hold the only copy of an agent's session: its run was lost, or stopped while its host was silent. Such a
+  sandbox of an ended ticket that its host lists is first sent a run that saves the ticket's work and the sessions
+  (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`), whose end removes it. What is removed with a session in it all the
+  same (that run found none, Start over, a VM a person deleted) is told on the ticket
+  (`SymphonyElixir.RemoteRuns.SessionTranscripts.tell_lost/2`).
 
   A pull request's own sandbox (`run-<run id>`) is garbage once its run finished and its spec is gone. A sandbox whose
   name Symphony does not know (another Symphony's, a repository it does not have, a ticket it has no record of) is left
@@ -85,11 +91,11 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   alias SymphonyElixir.{Config, Infrastructure, PrRun, RunStore, TicketEvents, TicketState, WorkspaceRemoval}
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, Places, SavedWork}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement, Places, SavedWork, SessionTranscripts}
 
   # A pull request's run: its repository and the pull request's number.
   @pull_request_run ~r/\Apr-(.+)-(\d+)-\d+-\d+\z/
-  @event_types ~w(run.dispatched work.save_asked run.finished run.removed)
+  @event_types ~w(run.dispatched work.save_asked work.saved work.save_failed run.finished run.removed)
 
   @type ticket :: %{repo_key: String.t(), issue_id: String.t()}
 
@@ -301,13 +307,64 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   end
 
   # The ticket ended: its sandbox goes from every host, and its saved work once every removal was sent and no run of
-  # it is kept.
+  # it is kept. A sandbox whose agent session Symphony was never sent goes once a run saved it.
   defp end_ticket(ticket, facts, hosts) do
-    results = for sandbox <- sandboxes_of(ticket, facts, hosts), do: remove_if_garbage(ticket, sandbox, facts)
+    :ok = file_saved_sessions(ticket)
+    results = for sandbox <- sandboxes_of(ticket, facts, hosts), do: end_sandbox(ticket, sandbox, facts)
 
     case Enum.find(results, &match?({:error, _reason}, &1)) do
-      nil -> if facts.kept == [], do: forget_saved_work(ticket), else: :ok
+      nil -> if facts.kept == [] and :saving not in results, do: forget_saved_work(ticket), else: :ok
       error -> error
+    end
+  end
+
+  defp end_sandbox(ticket, sandbox, facts) do
+    with {:remove, _run_id, :ticket_ended} <- decide(sandbox, facts),
+         true <- holds_unsent_session?(ticket, sandbox, facts) do
+      save_sessions(ticket, sandbox.host_id)
+    else
+      _nothing_to_save -> remove_if_garbage(ticket, sandbox, facts)
+    end
+  end
+
+  # Whether the sandbox may hold the only copy of a session (its run was lost, or stopped while its host was
+  # silent), and no run was sent there for it since. A sandbox its host does not list holds nothing.
+  defp holds_unsent_session?(_ticket, %{listed_at: nil}, _facts), do: false
+
+  defp holds_unsent_session?(%{issue_id: issue_id}, %{host_id: host_id}, facts),
+    do: not saved_since_last_run?(facts.events, host_id) and SessionTranscripts.unsent_on_host(issue_id, host_id) != []
+
+  # A save a full host declined says neither, and is asked again.
+  defp saved_since_last_run?(events, host_id) do
+    since = events |> Enum.reverse() |> Enum.take_while(&(not (&1.type == "run.dispatched" and host_of(&1) == host_id)))
+    asked = for %{type: "work.save_asked"} = event <- since, host_of(event) == host_id, do: run_of(event)
+    Enum.any?(since, &(&1.type in ["work.saved", "work.save_failed"] and run_of(&1) in asked))
+  end
+
+  # The run that saves the ticket's work sends the sessions too (`Dispatcher.save_work/3`), and its end removes the
+  # sandbox (`Dispatcher.finish/1`). While its host has no place for it, each report of the host asks again.
+  defp save_sessions(%{issue_id: issue_id} = ticket, host_id) do
+    run_id = "#{issue_id}-save-#{System.system_time(:microsecond)}"
+
+    case HostRun.dispatcher().save_work(Map.put(ticket, :identifier, identifier(issue_id)), host_id, run_id: run_id) do
+      {:ok, ^run_id} -> Logger.info("The sandbox of ended ticket #{issue_id} on host #{host_id} goes once its agent's session is kept run_id=#{run_id}")
+      {_held_or_error, reason} -> Logger.warning("The sandbox of ended ticket #{issue_id} on host #{host_id} stays until its agent's session is kept: #{FailureCause.describe(reason)}")
+    end
+
+    :saving
+  end
+
+  defp identifier(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{issue_identifier: identifier} when is_binary(identifier) -> identifier
+      _unnamed_or_unread -> issue_id
+    end
+  end
+
+  defp file_saved_sessions(%{repo_key: repo_key, issue_id: issue_id}) do
+    with {:error, why} <- SavedWork.file_sessions(repo_key, issue_id) do
+      Logger.warning("A session in the saved work of ticket #{issue_id} is not on it yet: #{why}")
+      :ok
     end
   end
 
@@ -321,6 +378,8 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   @spec remove_from_every_host(ticket()) :: :ok | {:error, term()}
   def remove_from_every_host(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key) and is_binary(issue_id) do
     ticket = %{repo_key: repo_key, issue_id: issue_id}
+
+    :ok = file_saved_sessions(ticket)
 
     with {:ok, %{kept: kept} = facts, hosts} <- read_facts(ticket, true) do
       facts = %{facts | kept: []}
@@ -444,7 +503,7 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
     case Dispatcher.remove_run_sandbox(ticket, %{run_id: run_id, host_id: host_id}, opts) do
       :ok ->
         Logger.info("Removed the sandbox of #{ticket.issue_id} from host #{host_id} run_id=#{run_id} reason=#{reason}")
-        :ok
+        SessionTranscripts.tell_lost(ticket, host_id)
 
       {:error, why} = error ->
         Logger.warning("The sandbox of #{ticket.issue_id} on host #{host_id} was not removed run_id=#{run_id}: #{inspect(why)}")

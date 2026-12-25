@@ -8,6 +8,9 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   `work.saved` naming them. `keep/2` checks every piece it names is there with that SHA-256, writes `saved.json` and removes
   every older save of the ticket. A save that failed is the runner's `work.save_failed`, with why, on the ticket.
 
+  The session file in a save may be the only copy of its run's session (a runner killed before it sent it), so no save is
+  removed before its session is on the ticket (`file_session/3`, `SymphonyElixir.RemoteRuns.SessionTranscripts.file_saved/2`).
+
   A run placed on a host of the same system as the save gets it in its spec (`for_run/4`) when the host's last report does
   not list the ticket's sandbox, or when the save was made on another host: the sandbox the host holds is then older than
   the save (the ticket went from A to B and back to A): its runner fetches the pieces (`piece_path/2`) and puts them back. Whether its agent goes on in
@@ -20,10 +23,14 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Infrastructure.{Host, Store}
   alias SymphonyElixir.Paths
-  alias SymphonyElixir.RemoteRuns.{Places, RunSpec}
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.{Places, RunSpec, SessionTranscripts}
 
   @pieces ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
   @manifest "saved.json"
+  # The manifest of an older save that stays only for its session, which is not on the ticket yet: never put back.
+  @superseded_manifest "superseded.json"
+  @session_piece "session.jsonl"
 
   @typedoc "The ticket a run works for, with whatever else the caller holds of it."
   @type ticket :: %{required(:repo_key) => String.t(), required(:issue_id) => String.t(), optional(atom()) => term()}
@@ -126,12 +133,59 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
     end
   end
 
-  @doc "Removes the ticket's saved work: its end, or Start over, leaves nothing to go on from."
+  @doc """
+  Removes the ticket's saved work: its end, or Start over, leaves nothing to go on from. Each session in it that is not on
+  the ticket yet is put there first; while one can't be, nothing is removed, and the answer says why.
+  """
   @spec forget(String.t(), String.t()) :: :ok | {:error, String.t()}
   def forget(repo_key, issue_id) do
-    case File.rm_rf(Path.join([root(), repo_key, issue_id])) do
-      {:ok, _removed} -> :ok
-      {:error, reason, path} -> {:error, "#{path} could not be removed: #{:file.format_error(reason)}"}
+    with :ok <- file_sessions(repo_key, issue_id) do
+      case File.rm_rf(Path.join([root(), repo_key, issue_id])) do
+        {:ok, _removed} -> :ok
+        {:error, reason, path} -> {:error, "#{path} could not be removed: #{:file.format_error(reason)}"}
+      end
+    end
+  end
+
+  @doc "`file_session/3` for every run whose work is saved for the ticket; the first error."
+  @spec file_sessions(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def file_sessions(repo_key, issue_id) do
+    filed = for run_id <- listed(Path.join([root(), repo_key, issue_id])), do: file_session(repo_key, issue_id, run_id)
+    Enum.find(filed, :ok, &match?({:error, _why}, &1))
+  end
+
+  @doc """
+  Puts the session run `run_id` saved on the ticket, when Symphony was not sent it: whether or not the run said its save was
+  whole. `:ok` for a run that saved none. The error says why it is not there yet.
+  """
+  @spec file_session(String.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  def file_session(repo_key, issue_id, run_id) do
+    folder = Path.join([root(), repo_key, issue_id, run_id])
+    path = Path.join(folder, @session_piece)
+    ticket = %{repo_key: repo_key, issue_id: issue_id}
+    if File.regular?(path), do: file_session_at(path, folder, ticket, run_id), else: :ok
+  end
+
+  defp file_session_at(path, folder, ticket, run_id) do
+    saved = %{run_id: run_id, session_id: session_id(folder, ticket.issue_id, run_id), path: path}
+
+    with {:error, reason} <- SessionTranscripts.file_saved(ticket, saved) do
+      why = FailureCause.describe(reason)
+      {:error, "the agent's session run #{run_id} saved is not on the ticket yet: #{why}"}
+    end
+  end
+
+  # As the save says it; for a runner gone before it said so, the last session the run reported, else the one it was
+  # sent to save.
+  defp session_id(folder, issue_id, run_id) do
+    saved = read(Path.join(folder, @manifest)) || read(Path.join(folder, @superseded_manifest)) || %{}
+    saved["session_id"] || LocalSink.reported_session(issue_id, run_id) || resumed_session(run_id) || "unknown"
+  end
+
+  defp resumed_session(run_id) do
+    case RunSpec.stored(run_id) do
+      {:ok, %{session: %{resume_id: session_id}}} -> session_id
+      _none -> nil
     end
   end
 
@@ -157,11 +211,25 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
 
       File.mkdir_p!(folder)
       File.write!(Path.join(folder, @manifest), Jason.encode!(saved))
-      for older <- File.ls!(Path.dirname(folder)), older != run_id, do: File.rm_rf!(Path.join(Path.dirname(folder), older))
+      for older <- File.ls!(Path.dirname(folder)), older != run_id, do: drop_older(spec.ticket, older)
       :ok
     else
       {:error, :unknown_run} -> {:error, "Symphony has no ticket for run #{run_id}."}
       {:error, why} -> {:error, why}
+    end
+  end
+
+  # An older save whose session can't be put on the ticket now stays for the next try, and is no save to put back.
+  defp drop_older(%{repo_key: repo_key, issue_id: issue_id}, run_id) do
+    folder = Path.join([root(), repo_key, issue_id, run_id])
+
+    case file_session(repo_key, issue_id, run_id) do
+      :ok ->
+        File.rm_rf!(folder)
+
+      {:error, why} ->
+        Logger.warning("An older save of the ticket stays issue_id=#{issue_id} run_id=#{run_id}: #{why}")
+        _renamed_or_none = File.rename(Path.join(folder, @manifest), Path.join(folder, @superseded_manifest))
     end
   end
 

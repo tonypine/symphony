@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Orchestrator do
     Connected,
     DispatchLoop,
     ErrorSentence,
+    FailureCause,
     Handoff,
     Harnesses,
     IdlePark,
@@ -89,6 +90,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Infrastructure.HostVmReplace
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
+  alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss, SetupSteps}
   alias SymphonyElixir.RemoteRuns.{SandboxRemoval, SessionTranscripts}
@@ -6680,30 +6682,44 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The transcript is copied and hashed in a task, so a large one never holds up the orchestrator;
-  # the event keeps the time the run ended. A transcript the store refuses, or a task that can't
-  # start, leaves the event without it.
+  # the event keeps the time the run ended. One larger than an artifact goes in parts. A transcript the
+  # store refuses, or a task that can't start, leaves the event without it, and the ticket says why.
   defp record_run_ended_with_transcript(repo_key, issue_id, path, payload, opts) do
     case start_task_supervisor_child(fn -> ingest_run_transcript(repo_key, issue_id, path, payload, opts) end) do
-      {:ok, _pid} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Recording run.ended without its transcript on issue_id=#{issue_id} run_id=#{payload.run_id}: #{inspect(reason)}")
-        TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+      {:ok, _pid} -> :ok
+      {:error, reason} -> record_run_ended_and_why(repo_key, issue_id, reason, payload, opts)
     end
   end
 
   defp ingest_run_transcript(repo_key, issue_id, path, payload, opts) do
-    meta = %{repo_key: repo_key, issue_id: issue_id, kind: "transcript", run_id: payload.run_id}
-
-    case Artifacts.ingest(path, meta, roots: [Transcript.root(:claude)]) do
-      {:ok, %{id: id}} ->
-        TicketSignals.record_event(repo_key, issue_id, "run.ended", Map.put(payload, :transcript, id), [artifacts: [id]] ++ opts)
+    case keep_run_transcript(path, %{repo_key: repo_key, issue_id: issue_id, kind: "transcript", run_id: payload.run_id}) do
+      {:ok, [first | _parts] = ids} ->
+        TicketSignals.record_event(repo_key, issue_id, "run.ended", Map.put(payload, :transcript, first), [artifacts: ids] ++ opts)
 
       {:error, reason} ->
-        Logger.warning("Recording run.ended without its transcript on issue_id=#{issue_id} run_id=#{payload.run_id}: #{inspect(reason)}")
-        TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+        record_run_ended_and_why(repo_key, issue_id, reason, payload, opts)
     end
+  end
+
+  # Only a file under Claude Code's projects folder is read: `Artifacts.ingest/3` looks at where it is before its size.
+  defp keep_run_transcript(path, meta) do
+    case Artifacts.ingest(path, meta, roots: [Transcript.root(:claude)]) do
+      {:ok, %{id: id}} ->
+        {:ok, [id]}
+
+      {:error, reason} when reason in [:too_large, :unsupported_mime] ->
+        with {:ok, bytes} <- File.read(path), do: LocalSink.ingest_session(meta, bytes, "Agent session #{Path.basename(path, ".jsonl")}")
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp record_run_ended_and_why(repo_key, issue_id, reason, payload, opts) do
+    Logger.warning("Recording run.ended without its transcript on issue_id=#{issue_id} run_id=#{payload.run_id}: #{inspect(reason)}")
+    TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+    text = "The agent's session of run #{payload.run_id} could not be kept: #{FailureCause.describe(reason)}."
+    TicketSignals.record_event(repo_key, issue_id, "note", %{text: String.slice(text, 0, 2_000)}, run_id: payload.run_id, idempotency: "session_not_kept:#{payload.run_id}")
   end
 
   defp run_events(issue_id, type, keep?) do

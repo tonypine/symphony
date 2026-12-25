@@ -168,6 +168,8 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk(%{"kind" => "save_work"} = spec, options) do
     context = context(spec, options)
     :ok = save_work(context, "passed")
+    # Its ticket may have ended, and its sandbox go once this run does: the sessions only it holds go to the ticket.
+    :ok = SessionTranscripts.send_earlier(context)
     _seq = ReportBuffer.append("run.finished", %{run_id: context.run_id, outcome: "passed"}, nil, server: context.report_buffer)
     {:done, :handed_off}
   end

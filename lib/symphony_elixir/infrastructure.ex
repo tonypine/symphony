@@ -1507,6 +1507,31 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
+  The values of the secrets a run of the repository `repo_key` may be given (`run_secret/3`), its own and Claude's token, by
+  name: what is taken out of a file of such a run that Symphony keeps. The reason when one can't be read.
+  """
+  @spec run_secret_values(String.t()) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def run_secret_values(repo_key) when is_binary(repo_key) do
+    prefix = repo_key <> "/"
+    all = Store.read(fn -> for %{kind: "application_secret", name: name} = secret <- Store.all(Secret), do: {name, secret.id} end)
+
+    with secrets when is_list(secrets) <- all do
+      named = for {name, id} <- secrets, name == @claude_token or String.starts_with?(name, prefix), do: {name, id}
+      Enum.reduce(named, {:ok, %{}}, &add_secret_value/2)
+    end
+  end
+
+  defp add_secret_value(_secret, {:error, _reason} = error), do: error
+
+  defp add_secret_value({name, id}, {:ok, values}) do
+    case Vault.fetch(id) do
+      {:ok, value} when is_binary(value) -> {:ok, Map.put(values, name, value)}
+      {:ok, _no_text} -> {:ok, values}
+      {:error, reason} -> {:error, {:secret_unreadable, name, reason}}
+    end
+  end
+
+  @doc """
   The name of the credential every run on a host names for Claude Code's token, the variable Claude
   Code reads it from: its value is Symphony's own secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which
   Connect Claude stores (`put_claude_token/1`).
