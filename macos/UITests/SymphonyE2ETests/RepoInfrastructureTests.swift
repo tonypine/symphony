@@ -56,8 +56,8 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertTrue(secret.exists)
 
         // Back leads to the environments, and a card to its page, on the releases now.
-        try page.button("Infrastructure").click()
-        try page.found("label == 'preview' AND elementType == \(XCUIElement.ElementType.button.rawValue)", "preview's card").click()
+        try page.crumb("Infrastructure").click()
+        try page.open("infrastructure-environment-preview")
         try page.button("Deploy Latest…").click()
         XCTAssertTrue(page.wait(for: try page.button("Deploy"), "isEnabled == true"), "the plan never came")
         page.keepPicture("the deploy's sheet")
@@ -115,6 +115,13 @@ private struct InfrastructurePage {
 
     func field(_ label: String, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
         try found("label == '\(label)' AND elementType == \(XCUIElement.ElementType.textField.rawValue)", "the field \(label)", file: file, line: line)
+    }
+
+    /// A link of the window bar's breadcrumb.
+    func crumb(_ title: String, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
+        let link = try named("breadcrumb", file: file, line: line).descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        guard link.exists(within: 15) else { throw stop("the breadcrumb does not show \(title)", file: file, line: line) }
+        return link
     }
 
     // MARK: Doing
