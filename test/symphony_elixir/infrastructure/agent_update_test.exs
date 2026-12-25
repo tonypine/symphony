@@ -221,18 +221,19 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id}}
   end
 
-  test "a machine waits for its host VM's runs", %{served: served} do
+  test "a machine is updated while its host VM has a run and a GitHub runner, whose own agent waits", %{served: served} do
     machine = host!("machine")
     machine_id = machine.id
     {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine.id)
     :ok = RunStore.put_run_spec("run-vm", %{run_id: "run-vm", host_id: host_vm.id})
     windows = digest("MZ the served build")
-    report!(machine, %{"agent_arch" => "windows-amd64"})
+    {:ok, []} = CommandStream.connect(host_vm.id, nil)
+    report!(host_vm, %{"runs" => [%{"run_id" => "run-vm", "starting" => false, "runner_gone" => false}]})
     refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
 
-    :ok = RunStore.delete_run_spec("run-vm")
     report!(machine, %{"agent_arch" => "windows-amd64"})
     assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^machine_id, arch: "windows-amd64", sha256: ^windows}}
+    assert get(host_vm).agent_update == nil
     refute windows == served
   end
 
