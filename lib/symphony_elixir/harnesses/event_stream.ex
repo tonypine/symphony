@@ -42,6 +42,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   require Logger
 
+  alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.UsageReadings
 
@@ -678,6 +679,18 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   defp apply_event({kind, _payload} = event, on_message, acc)
        when kind in [:tool_use, :tool_result, :notification, :agent_text] do
     on_message.(event)
+    acc
+  end
+
+  # A call whose input was not JSON: the harness refused it itself, so the tool never saw it and this
+  # is its one trace. Claude Code hands on the first 2,048 characters of the input and its length.
+  defp apply_event({:tool_use, tool, %{"__unparsedToolInput" => %{"raw" => raw} = unparsed} = input}, on_message, acc) do
+    Logger.warning(
+      "#{acc.label} tool call input did not parse #{issue_log_context(acc.issue)} session_id=#{inspect(acc.session_id)} " <>
+        "tool=#{tool} input_bytes=#{unparsed["len"]} input=#{raw |> AuditLog.redact_text() |> inspect(printable_limit: :infinity)}"
+    )
+
+    on_message.({:tool_use, tool, input})
     acc
   end
 

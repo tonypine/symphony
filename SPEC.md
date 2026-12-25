@@ -2405,16 +2405,18 @@ the push.
 
 The reviewer SHOULD receive the issue context, the pull request's title and description (read once
 when the review starts; the prompt says so when the ticket has no open pull request, its description
-is empty or GitHub could not be read) plus the pull request's committed diff, and the
+is empty or GitHub could not be read) plus what the pull request changes, and the
 validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
 `step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
-structured verdict of `approve`, `request_changes`, or `block`. Reviewer
+structured verdict of `approve`, `request_changes`, or `block`. The prompt SHOULD write
+the ticket once, and SHOULD name every changed file with its stat and give the command and base commit
+that read the committed diff, rather than carry part of the diff. Reviewer
 sessions MUST be read-only and SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
 through which the reviewer records its verdict: its input schema is the verdict contract (a
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
-`suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
+`suggested_fix`, `comments` notes as text, a `reason`, and `checks`: each check of the ticket's plan, by
 its id, stated `proved` or not with its `evidence`, and a `trace`: the path the change lives on and
 the gaps on it), it MUST refuse an `approve` with no `trace` or whose trace leaves a major gap open,
 it MUST refuse an `approve` while a check of

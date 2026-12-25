@@ -22,6 +22,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
+  alias SymphonyElixir.AuditLog
   alias SymphonyElixir.GitHub.{CiLog, CiRuns}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.MachinePlatform
@@ -886,7 +887,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # not proved. Any verdict is refused while one of the review's items is open (`SymphonyElixir.TicketItems`).
   defp execute_tool("review_verdict", context, args, opts) do
     issue_id = context_issue_id(context)
-    Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(issue_id), open_items: TicketItems.open_ids(issue_id, "code_review"))
+    recorded = Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(issue_id), open_items: TicketItems.open_ids(issue_id, "code_review"))
+
+    with {:error, {:invalid_review_verdict, reason}} <- recorded do
+      identifier = Map.get(Map.get(context, :issue) || %{}, :identifier)
+      Logger.warning("Review verdict refused issue_id=#{issue_id} issue_identifier=#{identifier} reason=#{inspect(reason)} input=#{args |> Jason.encode!() |> AuditLog.redact_text()}")
+      recorded
+    end
   end
 
   defp context_issue_id(%{issue: %{id: id}}) when is_binary(id), do: id
@@ -1402,6 +1409,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "invalid_review_verdict",
         "message" => "Symphony could not read the verdict, and recorded none of it: #{Verdict.describe_error(reason)} Fix it and call {{tool:review_verdict}} again.",
+        "example" => Verdict.example(),
         "valid_shape" => Verdict.tool_spec()["inputSchema"]
       }
     }

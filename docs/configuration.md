@@ -1585,13 +1585,19 @@ its `WORKFLOW.md`), and the full suite, coverage and Dialyzer run only in CI. An
 writes its code, runs its checks and pushes; no reviewer runs before the push.
 
 The reviewer's prompt carries the pull request's title and description, read once when the review
-starts, beside the ticket, its plan and the diff; it says so when the ticket has no open pull
-request, the description is empty or GitHub could not be read.
+starts, beside the ticket and its plan, each written once; it says so when the ticket has no open pull
+request, the description is empty or GitHub could not be read. It carries no line of the diff: it names
+every changed file with its status, its added and removed lines and whether it is source, lock, generated or
+binary, and gives the `git diff` command and the base commit that read the diff whole. With them come the
+commit messages, the paths of the tests named after a changed file that the change does not touch, where the
+functions it adds are used, and the evidence on the ticket's record.
 
 The reviewer records its verdict with the `review_verdict` tool, whose input schema is the verdict
 contract (`approve`, `request_changes` or `block`, findings with file, line range, quoted snippet,
-summary and suggested fix, and `checks`: each check of the ticket's plan, by its id, stated proved or
-not with the evidence). The tool refuses an `approve` while a check of the plan is unstated or stated
+summary and suggested fix, `comments`: notes that are not findings, as text, one to a line, and
+`checks`: each check of the ticket's plan, by its id, stated proved or
+not with the evidence). A verdict it cannot read is refused naming the argument, what was sent and what is
+taken, with an example verdict, and logged whole. The tool refuses an `approve` while a check of the plan is unstated or stated
 unproved, naming those checks, so a review cannot approve past a check it did not prove. The review
 answers for every check but the ones a person waived and the ones QA proves (`qa_step`,
 `design_match`). The same rule holds for a verdict read from the final message, and for a change

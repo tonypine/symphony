@@ -85,6 +85,11 @@ When logging Codex execution lifecycle events, include:
 - `AgentSandboxConfig`: an operator's `allow_read_paths` entry that would open one of Symphony's own
   credentials logs `Sandbox allow_read_paths entry ignored` at warning level with `path=` and
   `reason=`, once per entry and reason until Symphony restarts. It is a setting's, so it has no issue context.
+- `Harnesses.EventStream`: a tool call the harness refused because its input is no JSON, which the tool never saw,
+  logs `<harness> tool call input did not parse` at warning level with issue context, `session_id=`, `tool=`,
+  `input_bytes=` (the whole input's length) and `input=` (what the harness hands on of it: Claude Code its first
+  2,048 characters). A `review_verdict` call Symphony refuses logs `Review verdict refused` at warning level with
+  issue context, `reason=` and `input=`, whole. Configured secrets are taken out of both.
 - `Codex.AppServer`: log session start/completion/error with issue context and `session_id`.
 - `McpServer`: log JSON decode/framing failures, handler crashes, and response-send failures with MCP method, tool name, request ID, MCP session ID, payload byte size, and transport when available. Raw payload logging must stay redacted and preview-limited.
 - `RemoteRuns.GitEndpoint` (a remote run's git through Symphony): each push it passed on logs one

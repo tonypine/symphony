@@ -93,6 +93,24 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
       assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => [" Nit. ", 3]})
     end
 
+    # The refused calls of the reviews of TP-1584 and TP-1697: `"comments": <parameter name="comments">["c2: grep...`,
+    # a list of sentences the model wrote as text, which made the whole call no JSON.
+    test "takes comments as text, one note to a line, as its schema asks for them" do
+      assert %{"type" => "string"} = Verdict.tool_spec()["inputSchema"]["properties"]["comments"]
+
+      text = "c2: grep for after_merge / 'after the merge' across lib/ finds nothing.\n\n- c1: \"answer.ex\" builds each check as a fresh map.\n * No coverage was removed."
+
+      assert {:ok, %{comments: comments}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => text})
+
+      assert comments == [
+               "c2: grep for after_merge / 'after the merge' across lib/ finds nothing.",
+               "c1: \"answer.ex\" builds each check as a fresh map.",
+               "No coverage was removed."
+             ]
+
+      assert {:ok, %{comments: []}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => " \n"})
+    end
+
     test "refuses a field the tool does not name, on the verdict or a finding, and a decision that is not text" do
       assert {:error, :unknown_field} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "score" => 3})
 
@@ -123,7 +141,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
 
     test "refuses malformed comments, findings and finding fields" do
       assert {:error, :not_a_json_object} = Verdict.from_map(["approve"])
-      assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => "note"})
+      assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => %{"note" => 1}})
       assert {:error, :invalid_findings} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "findings" => %{}})
       assert {:error, :invalid_finding} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "findings" => ["text"]})
       assert {:error, :missing_request_changes_comments} = Verdict.from_map(%{"verdict" => "request_changes"})
@@ -275,6 +293,30 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     assert check_schema["required"] == ["id", "proved", "evidence"]
   end
 
+  test "record/3 refuses an argument of another shape naming it, what was sent and what is taken" do
+    refusal = fn args ->
+      assert {:error, {:invalid_review_verdict, reason}} = Verdict.record(Map.put(args, "verdict", "request_changes"), self())
+      Verdict.describe_error(reason)
+    end
+
+    assert refusal.(%{"comments" => %{"note" => "x"}}) == "`comments` must be one string, and you sent an object."
+    assert refusal.(%{"unread_files" => "lib/a.ex"}) == "`unread_files` must be a list of strings, and you sent text: write the value itself, not text that holds it."
+    assert refusal.(%{"findings" => "[{}]"}) =~ "`findings` must be a list, each item an object with `decision`, `file`, "
+    assert refusal.(%{"findings" => [finding(%{}), "text"]}) =~ "`findings[1]` must be an object with "
+    assert refusal.(%{"checks" => %{"id" => "c1"}}) =~ "`checks` must be a list, each item an object with `evidence`, `id`, `proved`, and you sent an object."
+    assert refusal.(%{"comments" => "x", "trace" => "p1"}) =~ "`trace` must be an object with `earlier`, `gaps`, `segments`, and you sent text"
+
+    # Of its shape, so refused for what it says.
+    assert refusal.(%{"checks" => [%{"id" => "c1", "proved" => true, "evidence" => " "}]}) == Verdict.describe_error(:invalid_checks)
+    assert refusal.(%{}) == Verdict.describe_error(:missing_request_changes_comments)
+    refute_received {:review_verdict, _result}
+  end
+
+  test "the example a refusal shows is a verdict the tool takes, of its schema's shape" do
+    assert {:ok, %{"recorded" => true}} = Verdict.record(Verdict.example(), self(), plan_checks: ["c1"])
+    assert SymphonyElixir.AgentTools.ArgumentShape.check(Verdict.tool_spec()["inputSchema"], Verdict.example()) == :ok
+  end
+
   test "describe_error/1 names what to fix for every parser error" do
     {:error, decode_error} = Jason.decode("{")
 
@@ -283,7 +325,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
           {:no_json_object, "the reply had no {{tool:review_verdict}} call and no JSON object."},
           {:not_a_json_object, "the verdict must be a JSON object."},
           {:invalid_verdict, "`verdict` must be one of approve, request_changes or block."},
-          {:invalid_comments, "`comments` must be a list of strings."},
+          {:invalid_comments, "`comments` must be text, one note to a line."},
           {:invalid_unread_files, "`unread_files` must be a list of file paths."},
           {:invalid_findings, "`findings` must be a list of objects."},
           {:invalid_finding, "each finding must be an object."},

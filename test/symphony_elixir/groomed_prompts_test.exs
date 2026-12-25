@@ -3,7 +3,6 @@ defmodule SymphonyElixir.GroomedPromptsTest do
   # prompt it had (`SymphonyElixir.TicketJourney`).
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.ReviewAgent.Context
   alias SymphonyElixir.{TicketChecks, TicketPlan}
 
   @repo_key "default"
@@ -107,28 +106,6 @@ defmodule SymphonyElixir.GroomedPromptsTest do
       assert prompt =~ history_line
       refute prompt =~ "load the issue description"
       refute prompt =~ "not from the Linear description"
-    end
-  end
-
-  describe "the Code Review context" do
-    defp git_fun, do: fn _args -> {:ok, ""} end
-
-    test "reads the acceptance criteria from the description of a ticket that is not groomed" do
-      assert {:ok, source} = Context.build(issue(), System.tmp_dir!(), "origin/main..HEAD", [], git_fun())
-      assert source.acceptance_criteria_items == ["The description's criterion."]
-      assert source.issue_description =~ "<linear_issue_body>\nThe Linear description."
-    end
-
-    test "reads a groomed ticket's outcome checks as its acceptance criteria, and its plan as its description" do
-      groom!()
-      {:ok, _waived} = TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can test it.", by: :person)
-
-      assert {:ok, source} = Context.build(issue(), System.tmp_dir!(), "origin/main..HEAD", [], git_fun())
-      assert source.acceptance_criteria_items == ["[c1] The prompt carries the plan."]
-      assert source.issue_description =~ "<linear_ticket_plan>\n## Ask\n\nMake every run read the plan."
-      refute source.issue_description =~ "The Linear description."
-      assert source.diff =~ "1. <linear_issue_acceptance_criteria>\n[c1] The prompt carries the plan."
-      refute source.diff =~ "The description's criterion."
     end
   end
 end

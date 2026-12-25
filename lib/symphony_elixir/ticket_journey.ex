@@ -227,11 +227,17 @@ defmodule SymphonyElixir.TicketJourney do
   @spec acceptance(ticket(), (String.t() | nil -> [String.t()])) :: [String.t()]
   def acceptance(ticket, ungroomed \\ fn _description -> [] end) do
     if groomed?(ticket) do
-      for {%{kind: "outcome", state: state} = check, _number} <- numbered(ticket), state != :waived, do: "[#{check.id}] #{one_line(check.statement)}"
+      for check <- outcomes(ticket), do: "[#{check.id}] #{one_line(check.statement)}"
     else
       ungroomed.(description(ticket))
     end
   end
+
+  @doc "The ids of the checks that are a groomed ticket's acceptance list (`acceptance/2`), in the plan's order."
+  @spec acceptance_ids(ticket()) :: [String.t()]
+  def acceptance_ids(ticket), do: ticket |> outcomes() |> Enum.map(& &1.id)
+
+  defp outcomes(ticket), do: for({%{kind: "outcome", state: state} = check, _number} <- numbered(ticket), state != :waived, do: check)
 
   @doc "Whether a groomed ticket's plan says the change shows on screen (its layers hold `screen` or `gallery`)."
   @spec on_screen?(ticket()) :: boolean()
