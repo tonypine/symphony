@@ -251,8 +251,14 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
   defp tick!(pid, times \\ 1) do
     for _n <- 1..times, do: assert({:ok, _summary} = Repo.poll(pid))
-    :ok
+    settle!(pid)
   end
+
+  # Waits until the watcher has re-decided every change of a record it was told of: it asks itself to,
+  # behind the calls it holds by then, and a decision's own change may have it decide once more.
+  defp settle!(pid, quiet \\ 0)
+  defp settle!(_pid, 2), do: :ok
+  defp settle!(pid, quiet), do: settle!(pid, if(Enum.empty?(:sys.get_state(pid).redecide), do: quiet + 1, else: 0))
 
   defp watch(issue_id), do: RunStore.get_ticket_state(issue_id) |> TicketState.pr_watch()
 
@@ -853,18 +859,19 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       {:ok, _job, []} = Store.write(fn -> with({:ok, job} <- Store.update(GitHubJob, job.id, fields, now()), do: {:ok, job, []}) end)
     end
 
-    defp start_reading_github! do
+    defp start_reading_github!(opts \\ []) do
       test = self()
       timer = fn message, delay_ms -> send(test, {:timer, message, delay_ms}) end
-      start!(fetch: SymphonyElixir.PrWatch.Fetch, gh_runner: gh_of_checks(), follow_records: true, timer: timer)
+      reading = [fetch: SymphonyElixir.PrWatch.Fetch, gh_runner: gh_of_checks(), timer: timer, follow_records: true]
+      start!(Keyword.merge(reading, opts))
     end
 
     # The watcher asked itself to read the head again at once, which the test's timer hands back.
     defp read_again!(pid) do
-      :sys.get_state(pid)
+      settle!(pid)
       assert_received {:timer, :confirm, 0}
       send(pid, :confirm)
-      :sys.get_state(pid)
+      settle!(pid)
     end
 
     defp rollup_check(name, conclusion, job, run \\ 100) do
@@ -1091,6 +1098,31 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert World.calls(:rerun) == ["200"]
       tick!(pid)
       assert moves(issue_id) == ["CI Fix"]
+    end
+
+    test "a refused rerun the watcher reads before it is told of it is asked about at once, and the notice asks nothing more" do
+      issue_id = ticket!("1", "QA")
+      ended_full!(failed_on_runner!(5, 2))
+      serve_checks!([rollup_check("images", "FAILURE", 5)])
+      # The test tells the watcher of each change itself, so their order is fixed.
+      pid = start_reading_github!(follow_records: false)
+      tick!(pid)
+      title = "Check images failed for its runner on TP-1"
+      pick!(issue_id, title, "Go for it", "Run it again")
+      tick!(pid)
+      assert %{owner: :ci} = decision(issue_id)
+
+      mark_job!(5, %{rerun_refusal: "gh: Must have admin rights to the repository. (HTTP 403)"})
+      send(pid, {:ticket_record, @repo_key, issue_id, :changed, [:pause]})
+      settle!(pid)
+      assert %{title: ^title, question: question} = deciding(issue_id)
+      assert question =~ "GitHub refused: gh: Must have admin rights to the repository. (HTTP 403). Should it"
+
+      send(pid, {:ticket_event, %{type: "infrastructure.github_job_not_rerun"}})
+      settle!(pid)
+      tick!(pid, 2)
+      assert asked(issue_id, title) == 2
+      assert %{rule: "R4", owner: :person} = decision(issue_id)
     end
 
     test "walkthrough 2: a check cancelled a third time in a row asks to keep retrying or wait, naming the check and the cause (R19a)" do
