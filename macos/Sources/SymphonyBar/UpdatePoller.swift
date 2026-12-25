@@ -17,7 +17,10 @@ final class UpdatePoller: ObservableObject {
 
     var isChecking: Bool { schedule.isChecking }
 
-    private let checker = UpdateChecker(url: AppStores.current.updateURL)
+    private let checker = UpdateChecker(
+        url: AppStores.current.updateURL,
+        releaseTagsURL: AppStores.current.releaseTagsURL
+    )
     private var timer: Timer?
 
     init() {
@@ -45,18 +48,20 @@ final class UpdatePoller: ObservableObject {
     }
 
     /// Takes the release Symphony reported on a status poll: checks at once when it is newer than this build and no
-    /// check started for it yet, so a new release costs one GitHub request and the timer stays the safety net.
+    /// check started for it yet, so a new release starts one check, for that release by its tag, and the timer stays
+    /// the safety net.
     func reported(_ release: ReportedRelease?) {
         guard schedule.checksAtOnce(for: release, running: current, now: Date()) else { return }
         check(manual: false, reported: release)
     }
 
+    /// Checks for the latest release, or for the `reported` one by its tag.
     func check(manual: Bool, reported: ReportedRelease? = nil) {
         guard !isChecking else { return }
         schedule.began(reported: reported)
         timer?.invalidate()
         Task {
-            let result = await checker.check(current: current)
+            let result = await checker.check(current: current, reported: reported)
             schedule.finished(result, at: Date())
             arm()
             onResult?(result, manual)

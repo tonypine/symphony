@@ -10,8 +10,10 @@ import Foundation
 ///   usual interval when that is longer. Any other failed check, such as one that couldn't reach GitHub, retries at
 ///   the usual interval. A check chosen by hand counts too.
 /// - Symphony reports the newest release on each status poll (`ReportedRelease`), so the app hears of one without
-///   asking GitHub. A newer one than the app knows starts a check at once, one per release (`checksAtOnce`); the timer
-///   is the safety net for when Symphony doesn't report.
+///   asking GitHub. A newer one than the app knows starts a check at once, one per release (`checksAtOnce`).
+///   That check asks GitHub for the reported release by its tag, since GitHub may still answer the previous one as
+///   the latest; every other check asks for the latest. When the check fails, as when GitHub has no such release,
+///   the next one is the timer's, which is also the safety net for when Symphony doesn't report.
 public struct UpdateCheckSchedule: Equatable {
     /// The result of a finished check and when it finished.
     public struct Outcome: Equatable {

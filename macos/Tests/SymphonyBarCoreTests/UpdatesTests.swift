@@ -138,6 +138,89 @@ final class UpdatesTests: XCTestCase {
         XCTAssertNil(checker.releaseRequest().value(forHTTPHeaderField: "If-None-Match"))
     }
 
+    // MARK: - A release Symphony reported
+
+    private let reported = ReportedRelease(tag: "v0.0.1.42")
+    private let reportedURL = URL(string: "https://api.github.com/repos/tonypine/symphony/releases/tags/v0.0.1.42")!
+    private let build41 = AppBuild(build: 41, isDevelopment: false)
+
+    func testAReportedReleaseIsAskedForByItsTag() async throws {
+        let transport = try stub()
+        transport.responses[reportedURL] = transport.responses[releaseURL]
+        transport.responses[releaseURL] = nil
+
+        let result = await UpdateChecker(transport: transport).check(current: build41, reported: reported)
+
+        XCTAssertEqual(result, .available(release()))
+        XCTAssertEqual(transport.requests.map(\.url), [reportedURL, versionURL])
+    }
+
+    func testEachURLKeepsItsOwnETag() async throws {
+        let transport = try stub(etag: #"W/"latest""#)
+        transport.responses[reportedURL] = (200, try releaseJSON(), ["ETag": #"W/"tag""#])
+        let checker = UpdateChecker(transport: transport)
+
+        _ = await checker.check(current: build41)
+        XCTAssertNil(checker.releaseRequest(tag: reported.tag).value(forHTTPHeaderField: "If-None-Match"))
+
+        _ = await checker.check(current: build41, reported: reported)
+        XCTAssertEqual(checker.releaseRequest().value(forHTTPHeaderField: "If-None-Match"), #"W/"latest""#)
+        XCTAssertEqual(checker.releaseRequest(tag: reported.tag).value(forHTTPHeaderField: "If-None-Match"), #"W/"tag""#)
+    }
+
+    func testAReportedReleaseGitHubDoesNotHaveIsAFailedCheck() async throws {
+        let transport = try stub()
+        transport.responses[reportedURL] = (404, "Not Found", [:])
+
+        let result = await UpdateChecker(transport: transport).check(current: build41, reported: reported)
+
+        XCTAssertEqual(
+            result,
+            .failed("Couldn't check for updates: GitHub has no release v0.0.1.42, which Symphony reported")
+        )
+    }
+
+    func testAReportedReleaseThatIsNotNewerIsAFailedCheckNotUpToDate() async throws {
+        let transport = try stub()
+        transport.responses[reportedURL] = transport.responses[releaseURL]
+
+        let result = await UpdateChecker(transport: transport).check(current: releaseBuild, reported: reported)
+
+        XCTAssertEqual(
+            result,
+            .failed(
+                "Couldn't check for updates: v0.0.1.42, which Symphony reported, is build 42, not newer than this app's 42"
+            )
+        )
+    }
+
+    func testAReportedReleaseThatCannotBeReadIsNamedInTheFailure() async throws {
+        let transport = StubUpdateTransport()
+        transport.responses[reportedURL] = (200, "{", [:])
+        let unreadable = await UpdateChecker(transport: transport).check(current: build41, reported: reported)
+        XCTAssertEqual(unreadable, .failed("Couldn't check for updates: GitHub's release v0.0.1.42 couldn't be read"))
+
+        transport.responses[reportedURL] = (200, try releaseJSON(assets: []), [:])
+        let bare = await UpdateChecker(transport: transport).check(current: build41, reported: reported)
+        XCTAssertEqual(
+            bare,
+            .failed("Couldn't check for updates: the release Symphony reported (v0.0.1.42) has no version.json")
+        )
+    }
+
+    func testALocalUpdateFeedIsAskedAtItsOneURLForAReportedRelease() async throws {
+        let feed = URL(string: "http://127.0.0.1:8123/releases/latest")!
+        let transport = try stub()
+        transport.responses[feed] = transport.responses[releaseURL]
+        let checker = UpdateChecker(transport: transport, url: feed, releaseTagsURL: nil)
+
+        let newer = await checker.check(current: build41, reported: ReportedRelease(tag: "v0.0.1.90002"))
+        XCTAssertEqual(newer, .available(release()))
+        let same = await checker.check(current: releaseBuild, reported: ReportedRelease(tag: "v0.0.1.90002"))
+        XCTAssertEqual(same, .upToDate(release()))
+        XCTAssertEqual(transport.requests.filter { $0.url != versionURL }.map(\.url), [feed, feed])
+    }
+
     func testMalformedReleaseJSON() async {
         let transport = StubUpdateTransport()
         transport.responses[releaseURL] = (200, "{\"tag_name\": 42", [:])
