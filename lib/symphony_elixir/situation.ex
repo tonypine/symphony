@@ -1323,11 +1323,17 @@ defmodule SymphonyElixir.Situation do
     number = ticket_pr_number(ctx)
     subject = if number, do: "PR ##{number}", else: "its PR"
 
-    base("waiting_for_ci", "Waiting for CI", "Checks are running on #{subject}.", "#{next_phase(ctx)} starts when they pass.", checks_started(ctx), %{
+    cause = describe_awaited_rerun(ctx) || "Checks are running on #{subject}."
+
+    base("waiting_for_ci", "Waiting for CI", cause, "#{next_phase(ctx)} starts when they pass.", checks_started(ctx), %{
       pr: number,
       check: first_check(ctx.facts)
     })
   end
+
+  # A check that failed for Symphony's own runner and is run again: the watcher's words, which say it.
+  defp describe_awaited_rerun(%{record: %{pr_watch: %{facts: %{runner_failure: %{}}, decision: %{owner: :ci, reason: reason}}}}), do: sentence(reason)
+  defp describe_awaited_rerun(_ctx), do: nil
 
   # The run that waits for CI on a commit: its phase's own (the epic review), else the next run.
   defp next_run_label(ctx) do

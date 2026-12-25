@@ -870,11 +870,11 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     # A job of `runner`'s that failed, and the runner's row as Symphony has it: `disks` as its VM's agent reports them.
     defp job_on(runner, name, fields), do: job(name, "Build", Map.merge(%{runner_name: runner}, fields))
 
-    defp put_runner(state, disks \\ []) do
+    defp put_runner(state, disks \\ [], attrs \\ %{}) do
       now = DateTime.utc_now()
       place = %{host_id: "hst_1", repository_id: "symphony", github: @repo, labels: ["symphony-linux"]}
       fields = Map.merge(place, %{state: state, state_at: DateTime.to_iso8601(now), lost: false})
-      runner = Runner |> Entity.new(fields, now) |> Map.put(:disks, Disks.read(disks))
+      runner = Runner |> Entity.new(fields, now) |> Map.merge(Map.put(attrs, :disks, Disks.read(disks)))
       {:ok, _runner, []} = Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end)
       runner.id
     end
@@ -891,7 +891,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       gate_log = {"2026-11-13T16:00:06.0Z ##[error]Process completed with exit code 1.\n", 0}
 
       log = capture_log(fn -> assert deliver(event(), Keyword.put(opts, :gh_runner, gh(%{jobs: jobs([images, gate]), log: gate_log}))) == :started end)
-      assert log =~ "failed for their runner's disk, which is no failure of the repository's: images: The job's Docker disk was full: 15.8 of 15.8 GB."
+      assert log =~ "failed for their runner, which is no failure of the repository's: images: The job's Docker disk was full: 15.8 of 15.8 GB."
       refute_received {:create, _attrs, _opts}
       assert MainWorkflows.red_workflows(opts) == []
 
@@ -902,6 +902,13 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert attrs.title == "backend-ci failed on main: Build"
       assert attrs.description =~ "* Job “lint”"
       refute attrs.description =~ "images"
+    end
+
+    test "a job whose runner was lost files nothing", %{opts: opts} do
+      runner = put_runner("ended", [], %{lost: true, ended_why: "Its VM stopped reporting."})
+      log = capture_log(fn -> assert deliver(event(), Keyword.put(opts, :gh_runner, gh_jobs(jobs([job_on(runner, "images", %{})])))) == :started end)
+      assert log =~ "failed for their runner, which is no failure of the repository's: images: The job's runner broke. Its VM stopped reporting."
+      refute_received {:create, _attrs, _opts}
     end
 
     test "a failed job whose runner has not ended is judged once its VM says how it ended", %{opts: opts} do
@@ -924,7 +931,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       runner = put_runner("busy")
       opts = Keyword.merge(opts, gh_runner: gh_jobs(jobs([job_on(runner, "images", %{})])), runner_end_timeout_ms: 0)
       log = capture_log(fn -> assert deliver(event(), opts) == :started end)
-      assert log =~ "whether their disks were full is not known runner_ids=#{runner}"
+      assert log =~ "whether it failed for them is not known runner_ids=#{runner}"
       assert_received {:create, _attrs, _opts}
     end
 

@@ -64,11 +64,12 @@ defmodule SymphonyElixirWeb.ObservabilityPubSub do
 
   @doc """
   Subscribes the caller to the notices of events written to tickets' histories
-  (`SymphonyElixir.TicketEvents.record/5`): each arrives as `{:ticket_event, notice}`.
+  (`SymphonyElixir.TicketEvents.record/5`): each arrives as `{:ticket_event, notice}`. With no PubSub
+  running it subscribes to nothing.
   """
   @spec subscribe_ticket_events() :: :ok | {:error, term()}
   def subscribe_ticket_events do
-    Phoenix.PubSub.subscribe(@pubsub, @ticket_events_topic)
+    if Process.whereis(@pubsub), do: Phoenix.PubSub.subscribe(@pubsub, @ticket_events_topic), else: :ok
   end
 
   @spec unsubscribe_ticket_events() :: :ok

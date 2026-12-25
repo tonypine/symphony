@@ -22,8 +22,8 @@ defmodule SymphonyElixir.HumanActions.PlainWords do
   `:outside_workspace`, and the message names the root. Every other field, and a relative path or
   any other link anywhere, is refused as before.
 
-  Ticket identifiers (`TP-891`), PR numbers (`#448`, `PR #448`), numbers and ordinary sentences
-  pass. Symphony's own requests are written to pass the same check: their fixed words are plain, and
+  Ticket identifiers (`TP-891`), PR numbers (`#448`, `PR #448`), numbers, a slash alone between words
+  (`publish / release`) and ordinary sentences pass. Symphony's own requests are written to pass the same check: their fixed words are plain, and
   the text they quote from elsewhere (a ticket's title, a failure's reason) goes through `scrub/1`,
   which says each token of code in plain words, before it is quoted.
   """
@@ -256,6 +256,8 @@ defmodule SymphonyElixir.HumanActions.PlainWords do
   end
 
   defp word_kind(""), do: nil
+  # A slash alone between words is no path: GitHub names a called workflow's job `publish / release`.
+  defp word_kind("/"), do: nil
 
   defp word_kind(word) do
     cond do

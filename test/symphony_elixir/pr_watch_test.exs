@@ -121,6 +121,10 @@ defmodule SymphonyElixir.PrWatchTest do
       PrWatchSupport.put_watch!(@repo_key, "3", decision: %{rule: "R20a", kind: :update_branch, reason: "specs is no longer red on main"})
       assert PrWatch.dispatch_reason(ci_fix, settings) == "the PR watcher (R20a): specs is no longer red on main"
 
+      # The only failure is Symphony's runner's: there is no code to repair.
+      PrWatchSupport.put_watch!(@repo_key, "3", decision: %{rule: "R19c", kind: :wait, owner: :person, reason: "images failed for the runner"})
+      assert PrWatch.dispatch_reason(ci_fix, settings) == "the PR watcher (R19c): images failed for the runner"
+
       for decision <- [%{rule: "R21", kind: :ci_fix, reason: "specs failed"}, %{rule: "R1", kind: :wait, owner: :github, reason: "GitHub's limit"}] do
         PrWatchSupport.put_watch!(@repo_key, "3", decision: decision)
         assert PrWatch.dispatch_reason(ci_fix, settings) == nil

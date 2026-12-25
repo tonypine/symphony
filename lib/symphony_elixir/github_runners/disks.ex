@@ -5,15 +5,9 @@ defmodule SymphonyElixir.GitHubRunners.Disks do
   at the end, in bytes and in files. They stay on the runner's row (`SymphonyElixir.Infrastructure.Runner`).
 
   The agent says which disk the job filled (`full`): the job had next to no room left on it at some time. It is never read from a
-  job's log. A failed job that filled a disk failed for the disk: `SymphonyElixir.GitHubRunners.Reruns` has it run again, and
-  `SymphonyElixir.MainWorkflows` files no fix ticket for it. An agent from before this says nothing of its disks, and a Mac's never does.
+  job's log. A failed job that filled a disk failed for the disk (`SymphonyElixir.GitHubRunners.JobFailures`): Symphony has it run
+  again, and it is no failure of the repository's code. An agent from before this says nothing of its disks, and a Mac's never does.
   """
-
-  require Logger
-
-  alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.Infrastructure.Entity
-  alias SymphonyElixirWeb.ObservabilityPubSub
 
   @names %{"docker" => "Docker disk", "cache" => "cache disk"}
   @moments ~w(start peak end)
@@ -88,41 +82,5 @@ defmodule SymphonyElixir.GitHubRunners.Disks do
 
     texts = for field <- ~w(made_why problem), text = disk[field], do: {field, inspect(text)}
     size ++ [reused: disk["reused"], full: disk["full"]] ++ uses ++ texts
-  end
-
-  @doc """
-  What `describe_full/1` says of each runner of `runner_ids` whose job filled a disk, by the runner's id. GitHub may say that a
-  job failed just before the VM says how its runner ended: a runner that has not ended is waited for, by the notice of its change,
-  `timeout_ms` at most. An id that is no runner of Symphony's has none.
-  """
-  @spec find_full([String.t()], non_neg_integer()) :: %{String.t() => String.t()}
-  def find_full([], _timeout_ms), do: %{}
-
-  def find_full(runner_ids, timeout_ms) do
-    # Before the first read: an end written between the two is then heard.
-    :ok = ObservabilityPubSub.subscribe_ticket_events()
-    runners = await_ended(runner_ids, System.monotonic_time(:millisecond) + timeout_ms)
-    :ok = ObservabilityPubSub.unsubscribe_ticket_events()
-    for runner <- runners, full = describe_full(runner[:disks]), into: %{}, do: {runner.id, full}
-  end
-
-  @spec await_ended([String.t()], integer()) :: [Entity.record()]
-  defp await_ended(runner_ids, until_ms) do
-    runners = Enum.filter(Runners.list(), &(&1.id in runner_ids))
-
-    case Enum.reject(runners, &(&1.state == "ended")) do
-      [] -> runners
-      unended -> await_change(runners, unended, runner_ids, until_ms)
-    end
-  end
-
-  defp await_change(runners, unended, runner_ids, until_ms) do
-    receive do
-      {:ticket_event, %{type: "infrastructure.github_runner_changed"}} -> await_ended(runner_ids, until_ms)
-    after
-      max(until_ms - System.monotonic_time(:millisecond), 0) ->
-        Logger.warning("GitHub runners whose job failed did not end, so whether their disks were full is not known runner_ids=#{Enum.map_join(unended, ",", & &1.id)}")
-        runners
-    end
   end
 end

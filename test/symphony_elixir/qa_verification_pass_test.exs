@@ -477,6 +477,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       for {facts, reason} <- [
             {%{mergeable: :dirty}, "the PR conflicts with its base branch, so CI cannot run on this head"},
             {%{ci: :red}, "CI is red on this head"},
+            {%{ci: :red, red_kind: :runner_failure, failing_check: "images"}, "the check images failed on this head for its runner, not for the code"},
             {%{ci: :required_missing}, "a required check never reported on this head"}
           ] do
         RunStore.delete_ticket_state(@issue_id)

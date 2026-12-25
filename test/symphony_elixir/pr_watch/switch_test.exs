@@ -9,6 +9,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{CiFix, Inbox, Pauses, PrWatch, Questions, TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.GitHubRunners.{Jobs, Runners}
+  alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Runner, Store}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Repo}
   alias SymphonyElixirWeb.WatchPayload
@@ -26,6 +28,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
             issues: %{},
             prs: %{},
             calls: [],
+            checks: [],
             fix_tickets: %{},
             open_pulls: nil,
             now: ~U[2026-10-16 12:00:00Z],
@@ -809,6 +812,212 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       tick!(pid)
       assert %{rule: "R24", kind: :wait} = decision(issue_id)
       refute watch(issue_id).attempts.reruns |> Map.has_key?("head-1-1")
+    end
+
+    @image_runner_full "The job's Docker disk was full: 15.8 of 15.8 GB."
+
+    # The runner of the head's failed `images` job, whose end the VM has not said, and the job as
+    # GitHub's delivery left it.
+    defp failed_on_runner!(github_job_id, run_attempt) do
+      place = %{host_id: "hst_1", repository_id: "app", github: "acme/app", labels: ["symphony-linux"]}
+      runner = Entity.new(Runner, Map.merge(place, %{state: "busy", state_at: DateTime.to_iso8601(now()), lost: false}), now())
+      {:ok, _runner, []} = Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end)
+
+      said = %{
+        "id" => github_job_id,
+        "run_id" => 100,
+        "run_attempt" => run_attempt,
+        "workflow_name" => "ci",
+        "name" => "images",
+        "html_url" => "https://github.com/acme/app/actions/runs/100/job/#{github_job_id}",
+        "labels" => ["symphony-linux"],
+        "status" => "completed",
+        "conclusion" => "failure",
+        "head_sha" => "head-1-1",
+        "runner_name" => runner.id
+      }
+
+      :ok = said |> Jobs.read() |> Jobs.record("app")
+      runner.id
+    end
+
+    # The VM's report that its runner ended with its Docker disk full.
+    defp ended_full!(runner_id) do
+      peak = %{"used_bytes" => 17_000_000_000, "size_bytes" => 17_000_000_000, "used_inodes" => 5, "inodes" => 100}
+      disk = %{"name" => "docker", "size_bytes" => 17_179_869_184, "full" => true, "peak" => peak}
+      :ok = Runners.after_report("hst_1", Runners.read_report([%{"id" => runner_id, "state" => "ended", "disks" => [disk]}], nil), now())
+    end
+
+    defp mark_job!(github_job_id, fields) do
+      job = Enum.find(Jobs.list(), &(&1.github_job_id == github_job_id))
+      {:ok, _job, []} = Store.write(fn -> with({:ok, job} <- Store.update(GitHubJob, job.id, fields, now()), do: {:ok, job, []}) end)
+    end
+
+    defp start_reading_github! do
+      test = self()
+      timer = fn message, delay_ms -> send(test, {:timer, message, delay_ms}) end
+      start!(fetch: SymphonyElixir.PrWatch.Fetch, gh_runner: gh_of_checks(), follow_records: true, timer: timer)
+    end
+
+    # The watcher asked itself to read the head again at once, which the test's timer hands back.
+    defp read_again!(pid) do
+      :sys.get_state(pid)
+      assert_received {:timer, :confirm, 0}
+      send(pid, :confirm)
+      :sys.get_state(pid)
+    end
+
+    defp rollup_check(name, conclusion, job, run \\ 100) do
+      %{
+        "__typename" => "CheckRun",
+        "name" => name,
+        "status" => if(conclusion, do: "COMPLETED", else: "QUEUED"),
+        "conclusion" => conclusion,
+        "completedAt" => if(conclusion, do: DateTime.to_iso8601(now())),
+        "detailsUrl" => "https://github.com/acme/app/actions/runs/#{run}/job/#{job}",
+        "checkSuite" => %{"workflowRun" => %{"workflow" => %{"name" => "ci"}}}
+      }
+    end
+
+    # The job of `check`, as the jobs API lists it: `ci` sums the others up, so it starts after them.
+    defp job_of(%{"conclusion" => conclusion, "name" => name, "detailsUrl" => url}, runners) do
+      id = url |> String.split("/") |> List.last() |> String.to_integer()
+      conclusion = String.downcase(conclusion)
+
+      %{
+        "id" => id,
+        "name" => name,
+        "conclusion" => conclusion,
+        "runner_name" => runners[id],
+        "started_at" => if(name == "ci", do: "2026-10-16T12:00:10Z", else: "2026-10-16T11:50:00Z"),
+        "completed_at" => if(name == "ci", do: "2026-10-16T12:00:20Z", else: "2026-10-16T12:00:00Z"),
+        "steps" => [%{"name" => "Summarize", "number" => 1, "conclusion" => conclusion}]
+      }
+    end
+
+    # GitHub, as the real `Fetch` reads the PR's head and the jobs of its run.
+    defp serve_checks!(checks), do: World.update(:checks, fn _checks -> checks end)
+
+    defp gh_of_checks do
+      fn
+        ["api", "--include" | _query], _opts ->
+          pull = %{
+            "number" => 1,
+            "url" => "https://github.com/acme/app/pull/1",
+            "state" => "OPEN",
+            "isDraft" => false,
+            "merged" => false,
+            "baseRefName" => "main",
+            "headRefName" => "auto/TP-1",
+            "headRefOid" => "head-1-1",
+            "mergeable" => "MERGEABLE",
+            "mergeStateStatus" => "CLEAN",
+            "headRef" => %{"name" => "auto/TP-1"},
+            "commits" => %{"nodes" => [%{"commit" => %{"statusCheckRollup" => %{"contexts" => %{"nodes" => World.get(:checks)}}}}]}
+          }
+
+          {"HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\n\r\n" <>
+             Jason.encode!(%{"data" => %{"repository" => %{"defaultBranchRef" => %{"name" => "main"}, "pullRequest" => pull}}}), 0}
+
+        ["api", "repos/acme/app/actions/runs/100/jobs?per_page=100"], _opts ->
+          runners = Map.new(Jobs.list(), &{&1.github_job_id, &1.runner_name})
+          failed = Enum.filter(World.get(:checks), & &1["conclusion"])
+          {Jason.encode!(%{"jobs" => Enum.map(failed, &job_of(&1, runners))}), 0}
+
+        ["api", "repos/acme/app/actions/jobs/" <> _log], _opts ->
+          {"2026-10-16T12:00:11.0Z ##[error]Process completed with exit code 1.\n", 0}
+
+        ["run", "list" | _base_runs], _opts ->
+          {"[]", 0}
+
+        ["api", "repos/acme/app/actions/runs?" <> _head], _opts ->
+          {~s({"workflow_runs":[]}), 0}
+
+        ["api", "repos/acme/app/rules/branches/" <> _branch], _opts ->
+          {"[]", 0}
+
+        ["api", _branch], _opts ->
+          {"{}", 0}
+      end
+    end
+
+    test "walkthrough: a check whose runner's disk filled waits for Symphony's rerun, in words, with no rerun or CI Fix of the watcher's; the rerun passes and QA goes on" do
+      issue_id = ticket!("1", "QA")
+      runner_id = failed_on_runner!(1, 1)
+      gate = rollup_check("ci", "FAILURE", 2)
+      serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", "FAILURE", 1)])
+      pid = start_reading_github!()
+
+      # GitHub's delivery came before the VM's word.
+      tick!(pid)
+      assert %{rule: "R24", owner: :ci, reason: unknown} = decision(issue_id)
+      assert unknown =~ "The `images` check"
+      assert unknown =~ "the VM has not said yet how the runner ended"
+
+      # The VM's report has the head read again, with no tick.
+      ended_full!(runner_id)
+      read_again!(pid)
+      again = "The `images` check on PR #1 failed for the runner, not for the code, and Symphony has GitHub run it again. #{@image_runner_full}"
+      assert %{rule: "R24", owner: :ci, reason: ^again} = decision(issue_id)
+      assert %{ci: :pending, runner_failure: failure} = watch(issue_id).facts
+      assert failure == %{checks: ["images"], reason: @image_runner_full, no_rerun: nil}
+
+      # The gate that sums it up fails too, and is not acted on.
+      serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", "FAILURE", 1), gate])
+      tick!(pid)
+      assert %{rule: "R19b", owner: :ci, reason: reason} = decision(issue_id)
+      assert reason == "#{again} The `ci` check failed too: Symphony acts on it once its workflow run finishes"
+
+      # GitHub was asked and lists neither until the new attempt is queued.
+      mark_job!(1, %{rerun: "asked"})
+      serve_checks!([rollup_check("specs", "SUCCESS", 3)])
+      tick!(pid)
+      assert %{rule: "R24", reason: ^again} = decision(issue_id)
+
+      # The rerun runs, then passes.
+      serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", nil, 5)])
+      tick!(pid)
+      assert %{rule: "R24", reason: "Checks are running" <> _rest} = decision(issue_id)
+      serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", "SUCCESS", 5), rollup_check("ci", "SUCCESS", 6)])
+      tick!(pid)
+      assert %{kind: :dispatch} = decision(issue_id)
+
+      assert World.calls(:rerun) == []
+      assert moves(issue_id) == []
+      assert %{red: 0} = attempts(issue_id)
+      assert "CI failed" not in for({^issue_id, label} <- World.calls(:label), do: label)
+    end
+
+    test "walkthrough: a rerun that fills its disk again holds the head for a person with no CI Fix, while a failure of the code beside it is rerun and repaired as ever" do
+      issue_id = ticket!("1", "QA")
+      runner_id = failed_on_runner!(1, 1)
+      ended_full!(runner_id)
+      serve_checks!([rollup_check("images", "FAILURE", 1)])
+      pid = start_reading_github!()
+      tick!(pid)
+      assert %{rule: "R24"} = decision(issue_id)
+
+      # What the second attempt's end records has the heads that wait for a rerun read again.
+      second = failed_on_runner!(5, 2)
+      ended_full!(second)
+      serve_checks!([rollup_check("images", "FAILURE", 5), rollup_check("ci", "FAILURE", 6)])
+      SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_event(%{type: "infrastructure.github_job_not_rerun"})
+      read_again!(pid)
+
+      assert %{rule: "R19c", kind: :wait, owner: :person, reason: reason} = decision(issue_id)
+      assert reason == "The `images` check on PR #1 failed for the runner, not for the code. #{@image_runner_full} Symphony does not run it again: this was a second attempt already"
+      assert %{ci: :red, red_kind: :runner_failure, failing_check: "images"} = watch(issue_id).facts
+      tick!(pid, 2)
+      assert World.calls(:rerun) == []
+      assert moves(issue_id) == []
+      assert %{red: 0} = attempts(issue_id)
+
+      # Another workflow's check failed for the code: the watcher acts on that one.
+      serve_checks!([rollup_check("images", "FAILURE", 5), rollup_check("ci", "FAILURE", 6), rollup_check("lint", "FAILURE", 7, 200)])
+      tick!(pid)
+      assert World.calls(:rerun) == ["200"]
+      tick!(pid)
+      assert moves(issue_id) == ["CI Fix"]
     end
 
     test "walkthrough 2: a check cancelled a third time in a row asks to keep retrying or wait, naming the check and the cause (R19a)" do

@@ -20,6 +20,7 @@ defmodule SymphonyElixir.ReleaseBuildTest do
     UpdateHold
   }
 
+  alias SymphonyElixir.Infrastructure.{Entity, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
 
   @repo "acme/symphony"
@@ -266,6 +267,14 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       assert line(opts) =~ "failed on GitHub; waiting for a fix"
     end
 
+    test "a failed job of a called workflow, which GitHub names with a slash, is asked about in plain words", %{github: github, opts: opts} do
+      set(github, :started, [failed_job("publish / release", nil, "Sign app.zip")])
+      runs(github, [run(1, "completed", "failure")])
+      assert {:ok, %{state: :failed, question: %{attempt: 1}}} = check(opts)
+      assert_received {:asked, _ticket, %{question: question}}
+      assert question =~ "the step “Sign a file” of the job “publish / release” failed"
+    end
+
     test "a failed release gate files a fix ticket once per attempt, asks nobody and pauses nothing", %{github: github, opts: opts} do
       Process.put(:main_workflows_test, self())
       opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
@@ -290,6 +299,99 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       Process.put(:main_workflows_reply, {:attached, "TP-1520"})
       assert {:ok, %{state: :failed, fix: %{identifier: "TP-1520", attempt: 2}}} = check(opts)
       assert_received {:gate_failed, %{attempt: 2}}
+    end
+
+    # A job of a release run that failed, and the row of the Symphony runner it ran on.
+    defp failed_job(name, runner, step), do: %{"name" => name, "conclusion" => "failure", "runner_name" => runner, "steps" => [%{"name" => step, "conclusion" => "failure"}]}
+
+    defp put_runner(state, fields \\ %{}) do
+      row = %{host_id: "hst_1", repository_id: @repo_key, github: @repo, labels: ["symphony-linux"]}
+      ended = Map.merge(%{state: state, state_at: DateTime.to_iso8601(@now), lost: false}, fields)
+      runner = Entity.new(Runner, Map.merge(row, ended), @now)
+      {:ok, _runner, []} = Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end)
+      runner.id
+    end
+
+    defp lost, do: %{lost: true, ended_why: "Its VM stopped reporting."}
+
+    test "a gate that failed only for its runner is rerun once with no fix ticket, and a person is asked when that attempt fails so too", %{github: github, opts: opts} do
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
+      set(github, :started, [failed_job("release gate / checks", put_runner("ended", lost()), "Run tests")])
+      runs(github, [run(1, "completed", "failure")])
+
+      log = capture_log(fn -> assert {:ok, %{state: :queued, rerun_attempt: 1, reruns: 0}} = check(opts) end)
+      assert log =~ "failed for their runner, which is no failure of the code: run_id=41086214847 release gate / checks: The job's runner broke. Its VM stopped reporting."
+      assert_received {:rerun, "41086214847"}
+      assert line(opts) =~ "the job “release gate / checks” failed for its runner, not for the code, so Symphony reran it"
+      assert symphony_conditions() == []
+
+      runs(github, [run(2, "completed", "failure")])
+      capture_log(fn -> assert {:ok, %{state: :failed, question: %{kind: :failed, attempt: 2}}} = check(opts) end)
+      assert_received {:asked, _ticket, %{question: question, why: why}}
+      assert question =~ "the job “release gate / checks” failed for its runner, not for the code: The job's runner broke. Its VM stopped reporting. TP-1251 waits"
+      assert why =~ "nothing in the code has to change"
+      refute_received {:rerun, _id}
+      refute_received {:gate_failed, _build}
+    end
+
+    test "a runner-failed gate GitHub won't rerun is asked about, one a newer run replaced is not, and a job past the gate is never rerun by itself",
+         %{github: github, opts: opts} do
+      runner = put_runner("ended", lost())
+      set(github, :started, [failed_job("release gate", runner, "Run tests")])
+      runs(github, [run(1, "completed", "failure")])
+
+      set(github, :main, :down)
+      capture_log(fn -> assert {:ok, %{question: nil}} = check(opts) end)
+      refute_received {:rerun, _id}
+
+      set(github, :main, [])
+      set(github, :rerun, :refused)
+      capture_log(fn -> assert {:ok, %{state: :failed, question: %{attempt: 1}}} = check(opts) end)
+      assert_received {:rerun, _id}
+
+      set(github, :main, [%{run(1, "queued") | "number" => 751, "databaseId" => 41_086_214_900}])
+      capture_log(fn -> assert {:ok, %{state: :superseded}} = check(opts) end)
+
+      :ok = RunStore.clear()
+      set(github, :rerun, :ok)
+      set(github, :main, [])
+      set(github, :started, [failed_job("publish / release", put_runner("ended", lost()), "Build the app")])
+      capture_log(fn -> assert {:ok, %{state: :failed, question: %{attempt: 1}}} = check(opts) end)
+      refute_received {:rerun, _id}
+    end
+
+    test "a gate's own failure beside a runner's files its fix ticket for it alone, and a runner that has not ended is waited for",
+         %{github: github, opts: opts} do
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
+      busy = put_runner("busy")
+      ended = fn at -> [Map.put(failed_job("release gate / checks", busy, "Run tests"), "completed_at", DateTime.to_iso8601(at))] end
+      runs(github, [run(1, "completed", "failure")])
+
+      set(github, :started, ended.(DateTime.add(@now, -30)))
+      assert {:ok, %{question: nil}} = check(opts)
+      refute_received {:gate_failed, _build}
+      refute_received {:rerun, _id}
+
+      set(github, :started, ended.(DateTime.add(@now, -180)))
+      assert {:ok, %{state: :failed, fix: %{attempt: 1}}} = check(opts)
+      assert_received {:gate_failed, build}
+      refute Map.has_key?(build, :jobs)
+
+      runs(github, [run(2, "completed", "failure")])
+
+      set(github, :started, [
+        Map.put(failed_job("release gate / images", put_runner("ended", lost()), "Build"), "id", 1),
+        Map.put(failed_job("release gate / checks", "GitHub Actions 7", "Run tests"), "id", 2)
+      ])
+
+      capture_log(fn ->
+        assert {:ok, %{state: :failed, fix: %{attempt: 2}} = record} = check(opts)
+        refute Map.has_key?(record, :jobs)
+      end)
+
+      assert_received {:gate_failed, %{failure: %{job: "release gate / checks"}, jobs: [%{name: "release gate / checks"}]}}
     end
 
     test "the gate's job, which failures are the gate's, and the release workflow has that job" do

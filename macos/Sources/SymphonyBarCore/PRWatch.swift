@@ -14,8 +14,10 @@ public struct WatchBlock: Equatable {
         public var ci: String?
         /// `not_configured` or `not_reported`: why a head reads as having no CI.
         public var noCI: String?
-        /// `failure`, `cancelled`, `human_only`, `also_red_on_base` or `run_in_progress`.
+        /// `failure`, `cancelled`, `human_only`, `also_red_on_base`, `run_in_progress` or `runner_failure`.
         public var redKind: String?
+        /// The checks that failed for Symphony's own runner, not for the code; the decision's reason says why.
+        public var runnerFailedChecks: [String]
         public var failingCheck: String?
         public var missingChecks: [String]
         /// Code Review's judgement of the head: `pending` or `approved`, and in Rework `changes_requested`.
@@ -50,7 +52,7 @@ public struct WatchBlock: Equatable {
             run: String? = nil, hold: String? = nil, github: String? = nil, githubResetAt: Date? = nil,
             headOrigin: String? = nil, baseRef: String? = nil, redAttempts: Int? = nil, maxRedAttempts: Int? = nil,
             conflictAttempts: Int? = nil, sameFailureStreak: Int? = nil, fixFailures: [Failure] = [], protectedFiles: [String] = [],
-            review: String? = nil
+            review: String? = nil, runnerFailedChecks: [String] = []
         ) {
             self.pr = pr
             self.prNumber = prNumber
@@ -74,6 +76,7 @@ public struct WatchBlock: Equatable {
             self.fixFailures = fixFailures
             self.protectedFiles = protectedFiles
             self.review = review
+            self.runnerFailedChecks = runnerFailedChecks
         }
     }
 
@@ -273,7 +276,8 @@ public struct WatchBlock: Equatable {
                 conflictAttempts: facts?.conflictAttempts, sameFailureStreak: facts?.sameFailureStreak,
                 fixFailures: (facts?.fixFailures ?? []).map { Failure(check: $0.check, error: $0.error, head: $0.headSha) },
                 protectedFiles: facts?.protectedFiles ?? [],
-                review: facts?.review
+                review: facts?.review,
+                runnerFailedChecks: facts?.runnerFailure?.checks ?? []
             ),
             actions: (payload.actions ?? []).map {
                 Action(rule: $0.rule, action: $0.action, head: $0.head, at: date($0.at), source: $0.source)
@@ -295,12 +299,17 @@ public struct WatchBlock: Equatable {
                 let headSha: String?
             }
 
+            struct RunnerFailure: Decodable {
+                let checks: [String]?
+            }
+
             let pr: String?
             let prNumber: Int?
             let prUrl: String?
             let ci: String?
             let noCi: String?
             let redKind: String?
+            let runnerFailure: RunnerFailure?
             let failingCheck: String?
             let missingChecks: [String]?
             let review: String?

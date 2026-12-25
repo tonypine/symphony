@@ -186,6 +186,9 @@ public struct PRWatchCard: Equatable {
             status = .working
             word = "Working"
             headline = "A run is working on it"
+        } else if watch.owner == "ci", !facts.runnerFailedChecks.isEmpty, let reason {
+            headline = reason
+            waitingOn = "CI"
         } else if watch.owner == "ci", ["R24", "R32"].contains(watch.rule ?? "") || facts.ci == "pending" {
             headline = "Waiting for CI" + (watch.head.map { " on \(Self.short($0))" } ?? "")
             waitingOn = "CI"
@@ -394,6 +397,7 @@ public struct PRWatchCard: Equatable {
 
     private static func checksWords(_ facts: WatchBlock.Facts) -> String? {
         switch facts.ci {
+        case "pending" where !facts.runnerFailedChecks.isEmpty: return "\(list(facts.runnerFailedChecks)) failed for the runner, to run again"
         case "pending": return "running"
         case "green": return "passing"
         case "none": return facts.noCI == "not_reported" ? "none reported (counts as passing)" : "no CI (counts as passing)"
@@ -404,6 +408,7 @@ public struct PRWatchCard: Equatable {
             case "cancelled": return "\(check) cancelled"
             case "human_only": return "\(check) failed; only a person clears it"
             case "also_red_on_base": return "\(check) failing, on the base branch too"
+            case "runner_failure": return "\(check) failed for the runner, not for the code"
             case "run_in_progress": return "running; \(check) already failed"
             default: return "\(check) failing"
             }

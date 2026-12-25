@@ -4054,6 +4054,13 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   the base (the same update-branch call, no agent run) instead of rerunning the check (R22) or
   sending it to `CI Fix` (R21); the next rules read the new head, so only a head still red after the
   update goes to `CI Fix`. A head GitHub can't update loses the mark and follows R22 and R21.
+- A check that failed for Symphony's own runner, not for the code (the runner or its VM broke, or the job
+  filled a disk of the runner's, as the runner's record says), MUST NOT count as a failed check: no rerun
+  (R22), no `CI Fix` run (R21), no attempt spent. While Symphony's own rerun of the job is to report, or
+  the VM has yet to say how the runner ended (two minutes at most from the job's end), the check reads as
+  one still to report, and the decision's reason says why it waits. A job that is not run again leaves
+  the head red (`red_kind: runner_failure`), and R19c waits on a person without a `CI Fix` run. A check of
+  the same workflow run that only sums it up counts with it.
 - An action is applied at most once per head and rule in a stay in the phase (the phase a move of
   the watcher put the ticket in starts a new stay), so a repeated poll never repeats a move, a
   rerun, an update-branch or a fix-ticket filing. An action that fails is not recorded, and the
@@ -4200,15 +4207,18 @@ every published build.
   quotes, it MUST say how many failed in all and name the others with their job ids. Then what done
   means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
-  configured for file nothing. A failed job that filled a disk of its Symphony runner, as its VM
-  measured it (never read from a log), MUST be left out, and so MUST a job that only sums it up: the
+  configured for file nothing. A job that failed for its Symphony runner (the runner or its VM broke, or
+  the job filled a disk of the runner's, as the runner's record says it, never a log) MUST be left out, and so MUST a job that only sums it up: the
   ticket is filed for the other failed jobs, and none is when nothing else failed. When the runner of a
   failed job has not ended yet, its end is waited for, two minutes at most.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
   evidence to it as a comment and leaves it where it is in the queue; a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
 - The release build watch names the gate's failed job and step from the same jobs API, with the
-  jobs' times, so a job that only waited on a failed one is not the one named. A release run cancelled
+  jobs' times, so a job that only waited on a failed one is not the one named. A gate's job that failed
+  for its Symphony runner MUST be left out in the same way: when nothing else failed, no fix ticket is
+  filed and the run is rerun once, unless a newer one replaced it. A person is asked when the second
+  attempt fails so too, when GitHub refuses the rerun, or when the job is past the gate. A release run cancelled
   while a newer one exists on `main` was replaced by it, whether or not a job had started: it files
   nothing, asks nothing and is not run again, and the tickets held for it wait for the newer build.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it is filed right before the
@@ -5849,8 +5859,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   at the end, whether it was reused, and whether it was full (`disks`, absent from an older agent), and Symphony keeps it on
   the runner's row and logs it.
 - A failed GitHub job that filled a disk is treated as one whose runner broke: it runs again once, on an empty disk, and a
-  release's asks a person first. When a later attempt fills its disk too it is not run again, and
-  `infrastructure.github_job_not_rerun` says so, with the disk as its `cause` and the attempt (`run_attempt`).
+  release's asks a person first. When a later attempt fails for its runner too (it broke, or its disk was full) it is not run
+  again, and `infrastructure.github_job_not_rerun` says so, with why as its `cause` and the attempt (`run_attempt`).
 - The third GitHub runner in a row that fails on a host VM or a Mac for the same reason before it got a job (its start failed or was
   declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,

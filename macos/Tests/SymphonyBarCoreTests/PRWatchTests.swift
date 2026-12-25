@@ -305,6 +305,13 @@ final class PRWatchTests: XCTestCase {
         XCTAssertEqual(fact(stillGoing, "Checks"), "running; coverage (4/4) already failed")
         XCTAssertEqual(try card(["rule": "R19b"], facts: [:]).headline, "Checks are still running, and a check already failed: Symphony acts once its run finishes")
 
+        let full = "The `images` check on PR #42 failed for the runner, not for the code, and Symphony has GitHub run it again. The job's Docker disk was full: 17.0 of 17.0 GB."
+        let rerun = try card(["rule": "R24", "owner": "ci", "reason": full, "clears_when": "the rerun reports"],
+                             facts: ["ci": "pending", "runner_failure": ["checks": ["images"], "reason": "The job's Docker disk was full: 17.0 of 17.0 GB."]])
+        XCTAssertEqual(rerun.headline, full.replacingOccurrences(of: "`", with: ""))
+        XCTAssertEqual(rerun.waitingOn, "CI")
+        XCTAssertEqual(fact(rerun, "Checks"), "images failed for the runner, to run again")
+
         let unnamedBase = try card(["rule": "R23"], facts: ["base_ref": "release"])
         XCTAssertEqual(unnamedBase.headline, "A check is red on release too: waiting for it to go green there")
 
@@ -378,6 +385,7 @@ final class PRWatchTests: XCTestCase {
         XCTAssertEqual(try checks(["ci": "required_missing", "missing_checks": ["build", "lint"]]), "build and lint never reported")
         XCTAssertEqual(try checks(["ci": "required_missing"]), "a required check never reported")
         XCTAssertEqual(try checks(["ci": "red", "red_kind": "cancelled", "failing_check": "test"]), "test cancelled")
+        XCTAssertEqual(try checks(["ci": "red", "red_kind": "runner_failure", "failing_check": "images"]), "images failed for the runner, not for the code")
         XCTAssertEqual(try checks(["ci": "red"]), "a check failing")
         XCTAssertNil(try checks(["ci": "weird"]))
         XCTAssertEqual(try merge("behind"), "behind the base branch")

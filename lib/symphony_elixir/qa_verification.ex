@@ -1227,6 +1227,7 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   defp rejection(%{mergeable: :dirty}), do: "the PR conflicts with its base branch, so CI cannot run on this head"
+  defp rejection(%{ci: :red, red_kind: :runner_failure, failing_check: check}), do: "the check #{check} failed on this head for its runner, not for the code"
   defp rejection(%{ci: :red, failing_check: check}) when is_binary(check), do: "CI is red on this head: #{check} failed"
   defp rejection(%{ci: :red}), do: "CI is red on this head"
   defp rejection(%{ci: :required_missing}), do: "a required check never reported on this head"
