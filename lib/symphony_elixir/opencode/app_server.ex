@@ -34,7 +34,6 @@ defmodule SymphonyElixir.Opencode.AppServer do
   @port_line_bytes 1_048_576
   # The hosts OpenCode itself needs: its provider endpoints and its model catalog.
   @provider_hosts ["opencode.ai", "*.opencode.ai", "models.dev"]
-  @no_proxy "localhost,127.0.0.1,::1"
 
   @type session :: map()
 
@@ -343,21 +342,14 @@ defmodule SymphonyElixir.Opencode.AppServer do
   # OpenCode's four folders in the session's own, its temp folder there too, and HTTP(S)
   # through the egress proxy.
   defp session_env(%{home: home, proxy: proxy} = session) do
-    proxy_url = "http://127.0.0.1:#{EgressProxy.port(proxy)}"
-
     %{
       "XDG_CONFIG_HOME" => Path.join(home, "config"),
       "XDG_DATA_HOME" => Path.join(home, "data"),
       "XDG_STATE_HOME" => Path.join(home, "state"),
       "XDG_CACHE_HOME" => Path.join(home, "cache"),
-      "TMPDIR" => home,
-      "HTTP_PROXY" => proxy_url,
-      "HTTPS_PROXY" => proxy_url,
-      "http_proxy" => proxy_url,
-      "https_proxy" => proxy_url,
-      "NO_PROXY" => @no_proxy,
-      "no_proxy" => @no_proxy
+      "TMPDIR" => home
     }
+    |> Map.merge(EgressProxy.environment(proxy))
     |> Map.merge(Map.get(session, :extra_env, %{}))
   end
 

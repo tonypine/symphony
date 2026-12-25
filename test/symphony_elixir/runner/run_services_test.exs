@@ -67,7 +67,7 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     assert_received :asked
     assert_received {:added, "/agent.sock", [%{name: "redis", image: "redis:7", env: %{}, port: 6379}], "run-1"}
     assert_received {:set_env, %{"REDIS_URL" => "redis://redis:6379"}}
-    assert File.read!(Runtimes.env_file(home)) == Runtimes.env_script(%{}, %{"REDIS_URL" => "redis://redis:6379"})
+    assert File.read!(Runtimes.env_file(home)) =~ "REDIS_URL='redis://redis:6379'"
     assert decode(RunServices.call("services", nil, "run-1", %{"service" => "redis"}, options)) == started
 
     # One the manifest does not declare starts too, and the answer says to declare it.
@@ -236,7 +236,7 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
       assert_received {:added, _socket, [%{name: "postgres"}], _run_id}
       assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "site", options) == {:ok, both}
       assert_received {:added, "/agent.sock", [%{name: "redis", image: "redis:7"}], "run-1"}
-      assert_received {:set_env, ^both}
+      assert_received {:set_env, %{"DATABASE_URL" => _postgres, "REDIS_URL" => _redis}}
 
       assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "site", options) == {:ok, both}
       assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "docs", options) == {:ok, both}
@@ -278,9 +278,22 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     refute_received {:set_env, _variables}
   end
 
+  test "a running service's name is reached straight, not by the sandbox's proxy, beside what already was", %{options: options, home: home} do
+    saved = System.get_env("NO_PROXY")
+    on_exit(fn -> if saved, do: System.put_env("NO_PROXY", saved), else: System.delete_env("NO_PROXY") end)
+    System.put_env("NO_PROXY", "localhost,[::1]")
+
+    for name <- ["minio", "mailpit"], do: assert(%{"success" => true} = RunServices.call("start_service", nil, "run-1", %{"service" => name}, options))
+    hosts = "localhost,[::1],minio,mailpit"
+    assert_received {:set_env, %{"NO_PROXY" => ^hosts, "no_proxy" => ^hosts}}
+    assert Runtimes.variables(home)["NO_PROXY"] == hosts
+    # What a client reads to find a service is no list of hosts.
+    assert RunServices.variables(RunServices.listed(options)) == %{}
+  end
+
   test "the variables are set in the runner's own environment, which its commands inherit, and a list that cannot be kept is logged", %{options: options, root: root} do
     on_exit(fn ->
-      System.delete_env("NATS_URL")
+      for name <- ~w(NATS_URL NO_PROXY no_proxy), do: System.delete_env(name)
       :persistent_term.erase(AgentEnv)
     end)
 

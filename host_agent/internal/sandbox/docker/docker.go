@@ -399,12 +399,10 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	if d.AgentProgram != "" {
 		args = append(args, "--mount", "type=bind,src="+d.AgentProgram+",dst="+buildCommand+",readonly")
 	}
+	for _, variable := range sandbox.ProxyEnvironment(proxy) {
+		args = append(args, "-e", variable)
+	}
 	args = append(args,
-		"-e", "HTTPS_PROXY="+proxy, "-e", "https_proxy="+proxy,
-		"-e", "HTTP_PROXY="+proxy, "-e", "http_proxy="+proxy,
-		// The loopback is the sandbox's own servers' (a QA app, a test's): reached straight, never
-		// through the proxy, which serves only CONNECT to the allowlist.
-		"-e", "NO_PROXY="+loopbackHosts, "-e", "no_proxy="+loopbackHosts,
 		"-e", packagecache.Environment(proxy),
 		// The sandbox's temp folder, named as the macOS sandbox names its own: a run reads
 		// $TMPDIR for where it may write the files it attaches to the ticket.
@@ -434,9 +432,6 @@ func (d *Driver) caBundleArgs() []string {
 		"-e", "GIT_SSL_CAINFO=" + sandboxCABundle,
 	}
 }
-
-// loopbackHosts are the loopback's names, NO_PROXY's.
-const loopbackHosts = "localhost,127.0.0.1,::1"
 
 // LockfileCacheRoot is where the agents before the package cache kept a folder per lockfile hash, which sandboxes mounted.
 const LockfileCacheRoot = "/var/cache/symphony"

@@ -518,7 +518,7 @@ agent's sandbox:
 - **Network.** The server may connect only to loopback, and can't serve on any interface the
   network reaches (see [below](#macos-the-dev-server-listens-on-a-unix-socket) for how macOS does
   it). It reaches the dependency hosts through a proxy on loopback that Symphony runs for
-  it (`HTTPS_PROXY` and `HTTP_PROXY`): the proxy only tunnels HTTPS (`CONNECT`) to the agent's
+  it (`HTTPS_PROXY` and `HTTP_PROXY`, with `NODE_USE_ENV_PROXY=1` so Node uses them): the proxy only tunnels HTTPS (`CONNECT`) to the agent's
   built-in dependency hosts plus `execution.permissions.network.allowed_domains`, less
   `denied_domains`, and to none with `mode: block`. The model provider hosts are left out. Any
   other host gets a 403.

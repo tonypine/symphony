@@ -534,7 +534,9 @@ repositories:
   a host the allow list does not name and refuses it when it resolves to an address that is not
   public (loopback, private, link-local, the tailnet's), so the host, its other sandboxes and its
   network stay out of reach. A host the proxy refuses gets a `403` that names it and says why, in the status line, the
-  `X-Symphony-Egress` header and the body. A run is told in its prompt which hosts it reaches and to ask for another one with
+  `X-Symphony-Egress` header and the body. The sandbox names the proxy in `HTTPS_PROXY` and `HTTP_PROXY`, and sets
+  `NODE_USE_ENV_PROXY=1`, without which Node ignores them (Node 22.21 and 24.5 on read it). Java and Erlang's `:httpc`
+  read neither: a program of theirs is given the proxy in its own settings. A run is told in its prompt which hosts it reaches and to ask for another one with
   a question to the person (a QA pass blocks the step on it), and the Conductor plans with the same list (its facts'
   `reachable_hosts`). Symphony reads it at each dispatch, so a change applies to the next
   run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host

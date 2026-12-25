@@ -737,7 +737,7 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 		// The roots by file: the profile does not reach securityd.
 		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem",
 		// The loopback is reached straight, not through the proxy.
-		"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"} {
+		"NO_PROXY=localhost,127.0.0.1,::1,[::1]", "no_proxy=localhost,127.0.0.1,::1,[::1]", "NODE_USE_ENV_PROXY=1"} {
 		if !strings.Contains(env, want+"\n") {
 			t.Fatalf("no %s in\n%s", want, env)
 		}
@@ -1045,7 +1045,7 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	for file, user := range map[string]string{"build-env": "symphony-run-formbricks-SY-1", "env": "symphony-desktop"} {
 		env, _ := os.ReadFile(filepath.Join(f.state, file))
 		for _, want := range []string{"\nHOME=" + filepath.Join(state, "home"), "USER=" + user, "CFFIXED_USER_HOME=" + filepath.Join(state, "home"),
-			"TMPDIR=" + filepath.Join(state, "tmp"), "TMPPREFIX=" + filepath.Join(state, "tmp", "zsh"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
+			"TMPDIR=" + filepath.Join(state, "tmp"), "TMPPREFIX=" + filepath.Join(state, "tmp", "zsh"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1,[::1]"} {
 			if !strings.Contains(string(env), want+"\n") {
 				t.Fatalf("no %s in %s %s", want, file, env)
 			}

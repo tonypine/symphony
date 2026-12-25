@@ -24,7 +24,6 @@ defmodule SymphonyElixir.Verification.DevServer do
   @tmp_dir_prefix "symphony-dev-server-"
   # A fresh worktree's build fetches and compiles every dependency.
   @build_timeout_ms 900_000
-  @no_proxy "localhost,127.0.0.1,::1"
 
   defstruct [
     :run_id,
@@ -364,22 +363,12 @@ defmodule SymphonyElixir.Verification.DevServer do
   # server is told the unix socket to listen on. A dev server runs on Symphony's own machine with
   # that machine's tools, so mise is told where they are when it isn't mise's default folder.
   defp child_env(env, %{tmp_dir: tmp_dir, proxy: proxy, socket: socket}) do
-    proxy_url = "http://127.0.0.1:#{EgressProxy.port(proxy)}"
-
     System.get_env()
     |> Map.take([@mise_data_dir_env])
     |> Map.merge(AgentCaches.env())
     |> Map.merge(if(socket, do: %{@socket_env => socket}, else: %{}))
-    |> Map.merge(%{
-      Verification.env_var() => verification_port(env),
-      "TMPDIR" => tmp_dir,
-      "HTTP_PROXY" => proxy_url,
-      "HTTPS_PROXY" => proxy_url,
-      "http_proxy" => proxy_url,
-      "https_proxy" => proxy_url,
-      "NO_PROXY" => @no_proxy,
-      "no_proxy" => @no_proxy
-    })
+    |> Map.merge(EgressProxy.environment(proxy))
+    |> Map.merge(%{Verification.env_var() => verification_port(env), "TMPDIR" => tmp_dir})
   end
 
   # A dev server that never listened on its unix socket most likely listens on a TCP port, which

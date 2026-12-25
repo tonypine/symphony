@@ -2343,7 +2343,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         assert started == %{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => true, "host" => "redis", "port" => 6379, "env" => %{"REDIS_URL" => "redis://redis:6379"}}
         assert Jason.decode!(call.("services", %{"service" => "redis"})["output"]) == started
         # The agent's shell has the variables from its next command.
-        assert File.read!(Runtimes.env_file(home)) == Runtimes.env_script(%{}, %{"REDIS_URL" => "redis://redis:6379"})
+        assert %{"REDIS_URL" => "redis://redis:6379"} = Runtimes.variables(home)
         record_step(session, "code", %{outcome: "passed"})
     end
 

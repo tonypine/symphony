@@ -37,7 +37,7 @@ defmodule SymphonyElixir.Opencode.AppServerTest do
     {
       echo "ARGV=$*"
       echo "CONFIG=$XDG_CONFIG_HOME DATA=$XDG_DATA_HOME"
-      echo "PROXY=$HTTPS_PROXY KEY=$OPENCODE_API_KEY EXTRA=$EXTRA_FLAG"
+      echo "PROXY=$HTTPS_PROXY NODE=$NODE_USE_ENV_PROXY KEY=$OPENCODE_API_KEY EXTRA=$EXTRA_FLAG"
       echo "STDIN=$(cat)"
     } >> "#{ctx.trace}"
     cat <<'OPENCODE_EVENTS'
@@ -100,7 +100,7 @@ defmodule SymphonyElixir.Opencode.AppServerTest do
       [argv, homes, env, stdin] = trace(ctx)
       assert argv == "ARGV=run --standalone --archived --auto --format json --model opencode-go/kimi-k3"
       assert homes == "CONFIG=#{session.home}/config DATA=#{session.home}/data"
-      assert env =~ ~r/^PROXY=http:\/\/127\.0\.0\.1:\d+ KEY=oc-test-key EXTRA=yes$/
+      assert env =~ ~r/^PROXY=http:\/\/127\.0\.0\.1:\d+ NODE=1 KEY=oc-test-key EXTRA=yes$/
       assert stdin =~ "STDIN=Do the work"
 
       File.rm!(ctx.trace)
