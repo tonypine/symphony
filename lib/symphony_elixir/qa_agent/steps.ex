@@ -159,6 +159,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     QaAgent
   }
 
+  alias SymphonyElixir.FailureCause
+
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
@@ -1095,7 +1097,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp driver_module(state), do: Keyword.fetch!(state.opts, :qa_driver_module)
 
   defp tool_error({:qa_tool, code, message}), do: "#{code}: #{message}\n"
-  defp tool_error(other), do: "#{inspect(other)}\n"
+  defp tool_error(other), do: "#{FailureCause.describe(other)}\n"
 
   # A failed step's reason is the last line it printed (`PhaseSteps.failure_reason/1`): an error of several lines, such
   # as one that quotes a command's output, says what failed in its first and why at its end, so it says its own.
@@ -1621,7 +1623,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     case PhaseSteps.agent_outcome(step, state.context, since) do
       {outcome, _reason} when outcome in [:passed, :skipped] -> {:ok, %{}}
       :none -> {:error, "the turn ended without recording `step.completed` for the step"}
-      other -> {:error, "the agent ended the step #{inspect(other)}"}
+      {outcome, why} -> {:error, "the agent ended the step as #{outcome}: #{why}"}
     end
   end
 

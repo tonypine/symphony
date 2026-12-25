@@ -77,11 +77,14 @@ defmodule SymphonyElixir.AgentTools.TicketRepoTest do
 
       log =
         capture_log(fn ->
-          for {issue_id, reason} <- [{"issue-ticket-repo-unrecorded", "ticket_has_no_repo"}, {"issue-ticket-repo-unconfigured", "repo_not_configured"}] do
+          for {issue_id, reason} <- [
+                {"issue-ticket-repo-unrecorded", "The run's ticket names no repository."},
+                {"issue-ticket-repo-unconfigured", "The repository of the run's ticket is not set up in Symphony."}
+              ] do
             response = DynamicTool.execute("ticket_repo", %{}, issue: %Issue{id: issue_id})
             assert response["success"] == false
             assert %{"error" => %{"reason" => "no_repo", "message" => message}} = Jason.decode!(response["output"])
-            assert message =~ reason
+            assert message == reason
           end
 
           response = DynamicTool.execute("ticket_repo", %{}, [])

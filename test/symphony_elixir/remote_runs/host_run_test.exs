@@ -36,7 +36,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
   end
 
   describe "a coding run sent to a host" do
-    test "carries the first-turn prompt a run on this Mac opens with, and the ticket's plan" do
+    test "carries the first-turn prompt of a run that follows a step list, and the ticket's plan" do
       plan = %{shape: "single", layers: ["engine"], summary: "Export", text: "Add a CSV export", checks: [], size: %{tokens: 1, runs: 1}}
       {:ok, _event} = TicketPlan.write("default", @issue.id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
 
@@ -46,11 +46,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert opts[:run_id] == "run-host-1"
       assert opts[:phase] == "In Progress"
       assert opts[:credentials] == ["CLAUDE_CODE_OAUTH_TOKEN"]
-      # The first turn's prompt of a coding run on this Mac, which named no step list: each step's
-      # section comes from the runner.
-      assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: false))
-      refute opts[:prompt] =~ "This run follows a step list"
-      assert FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: true)) =~ "This run follows a step list"
+      # The first turn's prompt of a run that follows a step list, as every coding run on a host does.
+      assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: true))
+      assert opts[:prompt] =~ "This run follows a step list"
+      assert opts[:prompt] =~ "the handoff step pushes"
       assert %{summary: "Export", text: "Add a CSV export"} = opts[:plan]
       assert opts[:plan] == TicketPlan.current(@issue.id)
       refute Keyword.has_key?(opts, :ci_failure)

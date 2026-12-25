@@ -297,7 +297,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowserTest do
       for {answer, why} <- [
             {{:ok, {"unknown option '--only-shell'\n", 1}}, "its installer ended with exit status 1: unknown option '--only-shell'"},
             {{:timeout, ""}, "its installer did not end in 5 minutes"},
-            {{:error, :enoent}, "its installer could not start: :enoent"}
+            {{:error, :enoent}, "its installer could not start: no such file or directory"}
           ] do
         check = PlaywrightBrowser.check(@adapter, manifest([e2e]), workspace, opts.(answer))
         assert check.by_package == %{"." => {:not_downloaded, "1.66.1", why}}

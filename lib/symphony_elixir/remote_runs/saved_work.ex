@@ -17,6 +17,7 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
 
   require Logger
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Infrastructure.{Host, Store}
   alias SymphonyElixir.Paths
   alias SymphonyElixir.RemoteRuns.{Places, RunSpec}
@@ -261,7 +262,7 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
     host_id = Map.get(spec, :host_id)
 
     case is_binary(host_id) && Store.read(fn -> Store.get(Host, host_id) end) do
-      {:error, reason} -> {:error, "Symphony could not read the host run #{run_id} was on: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "Symphony could not read the host run #{run_id} was on: #{FailureCause.describe(reason)}"}
       %{} = host -> said_host_kind(get_in(host, [:last_report, "capacity", "host_kind"]), run_id)
       _gone -> said_host_kind(nil, run_id)
     end

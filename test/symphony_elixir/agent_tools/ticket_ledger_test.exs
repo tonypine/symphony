@@ -266,7 +266,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {false, %{"error" => %{"reason" => "invalid_artifact", "message" => message}}} =
                call("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => [Path.join(ctx.tmp_dir, "big.log")]}, session(ctx))
 
-      assert message =~ "could not be kept (:too_large)"
+      assert message =~ "could not be kept (too large)"
       nothing_written()
     end
 
@@ -411,7 +411,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         assert {false, %{"error" => %{"reason" => "no_repo", "message" => message}}} =
                  call(tool, args, session(ctx, issue: %Issue{id: "issue-unrecorded", repo_key: @repo_key}))
 
-        assert message =~ "ticket_has_no_repo"
+        assert message == "The run's ticket names no repository."
       end
 
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.record(%{issue: nil}, %{"type" => "note", "payload" => %{"text" => "x"}})
@@ -680,7 +680,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
           assert {:error, {:ticket_ledger, %{"reason" => "no_repo", "message" => message}}} =
                    TicketLedger.current_ticket(%{issue: %{copy | id: "issue-elsewhere"}})
 
-          assert message =~ "repo_not_configured"
+          assert message == "The repository of the run's ticket is not set up in Symphony."
         end)
 
       assert log =~ "could not resolve the repository of its ticket"

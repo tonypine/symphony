@@ -218,7 +218,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     keeper = find_keeper(runner.pid)
     Process.exit(keeper, :kill)
 
-    assert {:error, "could not run: :killed"} = Task.await(runner)
+    assert {:error, "could not run: its process was killed"} = Task.await(runner)
     assert AppEnvironment.Keeper.stop(keeper) == :ok
   end
 
@@ -357,7 +357,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
                AppEnvironment.start([server], context.options ++ [port_holder: fn _port -> {:error, :unreachable} end])
 
       assert AppEnvironment.port_held_text(unnamed) =~
-               "is held by a process Symphony could not name: the host agent could not be asked (:unreachable)"
+               "is held by a process Symphony could not name: the host agent could not be asked (unreachable)"
 
       # Nothing listening by the time it is asked: the start goes on (and here its ready check fails).
       assert {:error, "Server: was not ready" <> _rest} = AppEnvironment.start([server], context.options ++ [ready_timeout_ms: 600, port_holder: fn _port -> :none end])
@@ -386,7 +386,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
       assert unnamed.({:port_holder_refused, 500, "boom"}) =~ "the host agent refused /run/port-holder (HTTP 500)"
       assert unnamed.(:no_agent_socket) =~ "no host agent socket to ask"
       assert unnamed.({:port_holder_unreadable, "x"}) =~ "the host agent's answer could not be read"
-      assert unnamed.(:timeout) =~ "the host agent could not be asked (:timeout)"
+      assert unnamed.(:timeout) =~ "the host agent could not be asked (it took longer than its time limit)"
 
       # Asked of a real host agent's socket, one from before it knew the question: it answers 404.
       socket = Path.join(System.tmp_dir!(), "ae-#{System.unique_integer([:positive])}.sock")

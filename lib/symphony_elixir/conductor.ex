@@ -203,6 +203,8 @@ defmodule SymphonyElixir.Conductor do
     WorkflowSource
   }
 
+  alias SymphonyElixir.FailureCause
+
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
   alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, Message, PlanTrace, Steer}
   alias SymphonyElixir.Conductor.{Surroundings, Tree, WaitFor, Watch}
@@ -721,7 +723,7 @@ defmodule SymphonyElixir.Conductor do
       %{junction: junction, issue_id: issue_id, repo_key: repo_key, timeout_ms: timeout_ms(settings, junction)}
       |> with_profile(profile(repo_key, Keyword.get(opts, :available?, fn _profile -> true end), opts))
     else
-      {:error, reason} -> {:unplanned, "the ticket's record could not be read: #{inspect(reason)}"}
+      {:error, reason} -> {:unplanned, "the ticket's record could not be read: #{FailureCause.describe(reason)}"}
       _none -> nil
     end
   rescue
@@ -1131,7 +1133,7 @@ defmodule SymphonyElixir.Conductor do
     else
       # The note is written and Grooming is never due again: the run starts without a plan.
       {:error, :ask_too_long} -> :ok
-      {:error, reason} -> {:wait, "the ticket's record could not be read or written: #{inspect(reason)}"}
+      {:error, reason} -> {:wait, "the ticket's record could not be read or written: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -1176,7 +1178,7 @@ defmodule SymphonyElixir.Conductor do
     else
       {:wait, why} -> {:wait, why}
       {:failed, why} -> step_failed(plan, issue, why)
-      {:error, reason} -> step_failed(plan, issue, "the trace of its plan could not be recorded: #{inspect(reason)}")
+      {:error, reason} -> step_failed(plan, issue, "the trace of its plan could not be recorded: #{FailureCause.describe(reason)}")
     end
   end
 
@@ -1270,7 +1272,7 @@ defmodule SymphonyElixir.Conductor do
   defp publish_refused(plan, drafted, why) do
     case TicketEvents.record(plan.repo_key, plan.issue_id, "plan.publish_refused", %{draft_id: drafted.id, reason: Facts.fit(why, 2_000)}) do
       {:ok, _event} -> :again
-      {:error, reason} -> {:wait, "the ticket's record could not be written: #{inspect(reason)}"}
+      {:error, reason} -> {:wait, "the ticket's record could not be written: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -1299,7 +1301,7 @@ defmodule SymphonyElixir.Conductor do
 
     case Grooming.failed(plan.repo_key, plan.issue_id, why) do
       :ok -> :again
-      {:error, reason} -> {:wait, "a failed step of Grooming could not be counted: #{inspect(reason)}"}
+      {:error, reason} -> {:wait, "a failed step of Grooming could not be counted: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -2050,7 +2052,7 @@ defmodule SymphonyElixir.Conductor do
 
       {:error, reason} ->
         Logger.warning("Conductor's items were not recorded #{context(issue, plan)}: #{inspect(reason)}")
-        not_carried(plan, run_id, "the items for later runs were not recorded: #{inspect(reason)}")
+        not_carried(plan, run_id, "the items for later runs were not recorded: #{FailureCause.describe(reason)}")
     end
   end
 
@@ -2124,7 +2126,7 @@ defmodule SymphonyElixir.Conductor do
   defp waiver_refusal(:outcome_binds),
     do: "it is an outcome of the plan, which only the person waives. Ask the person with an option that `waives` it, or write the plan again when it is proved another way"
 
-  defp waiver_refusal(reason), do: inspect(reason)
+  defp waiver_refusal(reason), do: FailureCause.describe(reason)
 
   # The answer with what it tells the person (`update`), the next run (`instructions`) and the
   # working run (`steer`) opened by the waivers Symphony refused: each was written as if they held.

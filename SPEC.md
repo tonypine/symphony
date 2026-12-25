@@ -6588,6 +6588,16 @@ Scoped GitHub tool extension contract:
   path (Symphony's `protected-paths-check` workflow runs
   `mix protected_paths.check`), unless a person with write access other than
   the pull request's author waives it.
+- A tool that fails MUST answer a named `code` and a `message` in plain words, never a term of the
+  implementation, the command it ran or the text the agent sent. For a failed `gh` or git command the
+  message MUST carry what GitHub or git said and how the command ended.
+- A tool whose own code failed MUST answer that Symphony failed, with the tool's name and a reference
+  that the log line holding the error also carries.
+- When GitHub refuses to open a pull request, `github_create_pull_request`, if exposed, MUST say so with
+  its own code when, read from GitHub, the branch's pull request is already open (with its URL,
+  recording no handoff), the branch is not on GitHub, or the branch has no commits its base lacks; for
+  these two it MUST name how the run's branch is pushed. It MUST also say so when the branch is the base
+  branch itself.
 - `github_merge_pull_request`, if exposed, MUST merge only the current
   workspace branch's pull request, MUST refuse unless the current issue is in
   the human-approved `Merging` state, MUST refuse while any check is failing or

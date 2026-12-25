@@ -62,7 +62,10 @@ defmodule SymphonyElixirWeb.RunApiController do
 
   use Phoenix.Controller, formats: [:json]
 
+  require Logger
+
   alias Plug.Conn
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.{Artifacts, ChecksHold, PathUnlock, RunStore, WaiverRequests}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
@@ -118,7 +121,13 @@ defmodule SymphonyElixirWeb.RunApiController do
   defp tool_answer(conn, {:ok, {:error, :not_forwarded}}, name), do: refuse(conn, 404, "not_forwarded", "#{name} is not a tool Symphony answers for a run")
   defp tool_answer(conn, {:ok, {:error, :unknown_run}}, _name), do: refuse(conn, 404, "not_found", "No such run")
   defp tool_answer(conn, {:ok, {:error, :invalid_arguments}}, _name), do: refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
-  defp tool_answer(conn, {:ok, {:error, {:crashed, _reason}}}, _name), do: refuse(conn, 500, "tool_failed", "The tool failed inside Symphony")
+
+  defp tool_answer(conn, {:ok, {:error, {:crashed, reason}}}, name) do
+    %{"code" => code, "message" => message, "reference" => reference} = FailureAnswer.crashed(name || "the tool")
+    Logger.error("run_api.tool_call_crashed run_id=#{conn.assigns.run_id} tool=#{name} reference=#{reference} reason=#{Exception.format_exit(reason)}")
+    refuse(conn, 500, code, message)
+  end
+
   defp tool_answer(conn, {:ok, {:error, :run_ended}}, _name), do: refuse(conn, 409, "run_ended", "The run has ended")
   defp tool_answer(conn, {:ok, {:error, _unread}}, _name), do: refuse(conn, 503, "unavailable", "The ticket's history could not be read; ask again")
   defp tool_answer(conn, {:pending, call_id}, _name), do: conn |> put_status(202) |> json(%{call_id: call_id})

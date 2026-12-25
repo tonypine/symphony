@@ -103,6 +103,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.{Artifacts, CheckProof, CheckSearch, ChecksHold, PromptSafety, Questions, TicketJourney}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
@@ -684,7 +685,7 @@ defmodule SymphonyElixir.PhaseSteps do
       {:ok, {text, status}} when details != %{} -> {:failed, [output, kept(text), "\n(exit status #{status})\n"], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
-      {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
+      {:error, reason} -> {:failed, [output, "(could not run: #{FailureCause.describe(reason)})\n"], %{}}
     end
   end
 
@@ -1079,6 +1080,7 @@ defmodule SymphonyElixir.PhaseSteps do
       "- This turn is the `#{step.id}` step (#{step.title}) of the run's step list. Symphony runs the list's machine steps (a build, checks, tests) itself " <>
         "between turns, with this session closed, and a machine step that fails brings the run back to the step it names, with its output."
     ]
+    |> Kernel.++(what_waits_for_the_handoff(step))
     |> Kernel.++(how_it_ends(step, notes, harness))
     |> Kernel.++(reminder(step, notes))
     |> Kernel.++(resumed(Map.get(notes, :resume)))
@@ -1088,6 +1090,17 @@ defmodule SymphonyElixir.PhaseSteps do
     |> Kernel.++(failure(carry))
     |> Enum.join("\n")
   end
+
+  # The rest of the prompt speaks of pushing and of the pull request to every turn of the run.
+  defp what_waits_for_the_handoff(%_{id: "code"}) do
+    ["- The run's `handoff` step pushes the branch and opens the pull request, after the checks: in this step, commit your work and end the step."]
+  end
+
+  defp what_waits_for_the_handoff(%_{id: "fix"}) do
+    ["- The run's `handoff` step pushes the fix, after the checks: in this step, commit your work and end the step."]
+  end
+
+  defp what_waits_for_the_handoff(_step), do: []
 
   defp how_it_ends(%_{mode: "delegated", id: id}, _notes, harness) do
     [

@@ -102,8 +102,9 @@ auth/permissions that cannot be resolved in-session.
   self-heal lane. The tool sets the `Needs Decision` hold, which pauses the ticket in
   its phase — no state moves, so the ticket never looks like a validated PR review — and
   the run ends shortly after: first push your committed work (open or update the PR if
-  the rest of the ticket is done) and record the blocker in a `note` with `{{ "ticket_record" | tool_name }}`, then call it,
-  so the person finds the PR waiting with the ticket. Never add a label to say a person
+  the rest of the ticket is done; in a run that follows a step list, commit it instead:
+  its `handoff` step pushes) and record the blocker in a `note` with `{{ "ticket_record" | tool_name }}`, then call it,
+  so the person finds the work waiting with the ticket. Never add a label to say a person
   must act: `Needs Decision` is set by the tool, not by you.
 - Before requesting a human action for slow or stuck CI, compute the job's age
   from the API's UTC timestamps (`startedAt`, `createdAt`) against the current

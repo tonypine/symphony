@@ -41,6 +41,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   and never in what a failure answers.
   """
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
@@ -442,7 +443,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   # What the command printed, then how it ended: what is kept of a long output is its end.
   defp failure_output(command, {:ok, {output, status}}), do: ended(output, "`#{command}` exited with status #{status}")
   defp failure_output(command, {:timeout, output}), do: ended(output, "`#{command}` had not ended after #{div(@command_timeout_ms, 60_000)} minutes")
-  defp failure_output(command, {:error, reason}), do: "`#{command}` could not run: #{inspect(reason)}"
+  defp failure_output(command, {:error, reason}), do: "`#{command}` could not run: #{FailureCause.describe(reason)}"
 
   defp ended(output, how), do: String.trim_leading(String.trim_trailing(output) <> "\n" <> how)
 

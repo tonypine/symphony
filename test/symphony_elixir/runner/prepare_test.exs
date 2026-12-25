@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
 
     other = put_in(spec, ["ticket_files", Access.at(0), "files", Access.at(0), "sha256"], String.duplicate("0", 64))
     assert {:error, "ticket_files", why} = Prepare.run(other, options ++ [ticket_file_download: fn _sha256, _path -> {:error, {:status, 404}} end])
-    assert why == "The files attached to the ticket could not be put in place: prototype/index.html could not be fetched: {:status, 404}"
+    assert why == "The files attached to the ticket could not be put in place: prototype/index.html could not be fetched: it answered HTTP 404"
   end
 
   test "a kept clone takes in the branch as it moved on its origin: a merge when apart, nothing on a conflict",
@@ -539,7 +539,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     failing = fn _command, _workspace, _timeout -> {:error, :enoent} end
 
     assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: failing) ==
-             {:error, "install", "`echo installed` could not run: :enoent"}
+             {:error, "install", "`echo installed` could not run: no such file or directory"}
   end
 
   test "another checkout of the repository is prepared as the run's is, in no setup step, and the agent's runtimes stay", %{workspace: workspace, server: server} do
@@ -598,7 +598,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     cannot_start = fn _command, _workspace, _timeout -> {:error, :enoent} end
 
     assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: cannot_start) ==
-             {:error, "runtimes", "`mise where symphony-no-such-tool@0 >/dev/null 2>&1 || mise install symphony-no-such-tool@0` could not run: :enoent"}
+             {:error, "runtimes", "`mise where symphony-no-such-tool@0 >/dev/null 2>&1 || mise install symphony-no-such-tool@0` could not run: no such file or directory"}
   end
 
   test "the commands of the run, mise's install among them, see neither the run token nor the model credential",

@@ -11,7 +11,7 @@ defmodule SymphonyElixir.DependencyGate do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.TicketRepo
+  alias SymphonyElixir.AgentTools.{FailureAnswer, TicketRepo}
   alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, ErrorSentence, Notifications, TicketRecord}
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.TicketSignals
@@ -92,7 +92,7 @@ defmodule SymphonyElixir.DependencyGate do
      failure_response(
        "ticket_repo_unresolved",
        "Pull request creation is refused because the ticket's record names no configured repository.",
-       %{"reason" => inspect(reason)}
+       %{"reason" => FailureAnswer.words(reason)}
      )}
   end
 
@@ -282,7 +282,7 @@ defmodule SymphonyElixir.DependencyGate do
          failure_response(
            "dependency_audit_failed",
            "Pull request creation is blocked because dependency audit failed.",
-           %{"reason" => inspect(reason)}
+           %{"reason" => FailureAnswer.words(reason)}
          )}
     end
   end

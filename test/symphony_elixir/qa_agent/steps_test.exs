@@ -538,7 +538,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                ])
 
       [review] = turns()
-      assert review.prompt =~ ":down"
+      assert review.prompt =~ "\ndown\n"
       assert review.prompt =~ "Quit 4242: qa_no_app: gone"
     end
 

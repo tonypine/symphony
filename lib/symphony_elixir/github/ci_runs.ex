@@ -21,7 +21,7 @@ defmodule SymphonyElixir.GitHub.CiRuns do
   The scoped tool `github_ci_runs` reads it (`SymphonyElixir.AgentTools.GitHub`).
   """
 
-  alias SymphonyElixir.GitHub.{CiLog, PullRequest, RunAttempts, StepLog}
+  alias SymphonyElixir.GitHub.{CiLog, CiRefusal, PullRequest, RunAttempts, StepLog}
 
   @default_runs 10
   @max_runs 20
@@ -194,8 +194,11 @@ defmodule SymphonyElixir.GitHub.CiRuns do
           }
         end
 
-      unread ->
-        %{unread: "The jobs of attempt #{attempt} could not be read: #{inspect(unread, limit: 5, printable_limit: 300)}"}
+      {:error, reason} ->
+        %{unread: "The jobs of attempt #{attempt} could not be read. #{CiRefusal.sentence(reason)}"}
+
+      {:ok, _no_jobs} ->
+        %{unread: "The jobs of attempt #{attempt} could not be read. #{CiRefusal.sentence(:invalid_run_jobs_payload)}"}
     end
   end
 

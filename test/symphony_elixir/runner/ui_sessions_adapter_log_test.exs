@@ -30,9 +30,9 @@ defmodule SymphonyElixir.Runner.UiSessionsAdapterLogTest do
     assert UiSessions.read_adapter_log(%{path: path, fetch: fetch}) == {:ok, "request look id=4 ok 30ms [redacted]\n"}
 
     refused = fn "adapter.log" -> {:error, {:evidence_refused, 404, "no such file"}} end
-    assert UiSessions.read_adapter_log(%{path: path, fetch: refused}) == {:error, ~s(adapter.log: {:evidence_refused, 404, "no such file"})}
+    assert UiSessions.read_adapter_log(%{path: path, fetch: refused}) == {:error, "adapter.log: evidence refused 404: no such file"}
 
     File.mkdir_p!(path)
-    assert UiSessions.read_adapter_log(%{path: path, fetch: nil}) == {:error, "adapter.log: :eisdir"}
+    assert UiSessions.read_adapter_log(%{path: path, fetch: nil}) == {:error, "adapter.log: illegal operation on a directory"}
   end
 end

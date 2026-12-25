@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.AgentTools.GitHubTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.GitHub
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.SecretScanner
@@ -194,6 +195,83 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
                )
     after
       File.rm_rf(workspace)
+    end
+  end
+
+  describe "create_pull_request/5 when GitHub refuses it" do
+    setup do
+      workspace = tmp_workspace!("github-agent-create-refused")
+      on_exit(fn -> File.rm_rf(workspace) end)
+
+      # GitHub as it stands: the branch's pull request, whether it has the branch, and what the branch is ahead by.
+      github = fn state ->
+        fn
+          ["pr", "create" | _rest], _opts -> {state.refusal, 1}
+          ["pr", "view", "auto/ACME-3051" | _rest], _opts -> state[:pull_request] || {"no pull requests found for branch \"auto/ACME-3051\"", 1}
+          ["api", "repos/acme/symphony/commits/auto%2FACME-3051" | _rest], _opts -> state[:head] || {String.duplicate("a", 40), 0}
+          ["api", "repos/acme/symphony/compare/" <> range | _rest], _opts -> {compare(range, state), 0}
+        end
+      end
+
+      open = fn context, state ->
+        opts = [git_runner: branch_runner(workspace), gh_runner: github.(state)]
+        GitHub.create_pull_request(context, "Title", "Body", false, opts)
+      end
+
+      context = scoped_context(workspace)
+      on_host = context |> Map.put(:workspace, nil) |> update_in([:command_security], &Map.merge(&1, %{current_branch: "auto/ACME-3051", base_branch: "develop"}))
+      %{open: open, context: context, on_host: on_host}
+    end
+
+    # GitHub's refusal says "No commits between" too: the answer comes from what GitHub has, not from these words.
+    test "names a branch GitHub does not have, with who pushes it", %{open: open, context: context, on_host: on_host} do
+      state = %{
+        refusal:
+          "pull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between main and no-such-branch-b12-probe, Head ref must be a branch (createPullRequest)\n",
+        ahead: 0,
+        head: {~s|{"message":"No commit found for SHA: auto/ACME-3051","status":"422"}gh: No commit found for SHA: auto/ACME-3051 (HTTP 422)|, 1}
+      }
+
+      assert open.(context, state) == {:error, {:branch_not_on_github, "auto/ACME-3051", :push_tool}}
+      assert {:error, refused} = open.(on_host, state)
+      assert refused == {:branch_not_on_github, "auto/ACME-3051", :handoff_step}
+      assert %{"code" => "branch_not_on_github"} = FailureAnswer.answer(refused)
+    end
+
+    test "names a run on the base branch itself", %{open: open, on_host: on_host} do
+      on_base = update_in(on_host.command_security, &Map.merge(&1, %{current_branch: "main", base_branch: "main"}))
+
+      assert open.(on_base, %{refusal: "head branch \"main\" is the same as base branch \"main\", cannot create a pull request\n"}) == {:error, {:branch_is_base, "main"}}
+    end
+
+    test "names the pull request that is open already, and records no handoff", %{open: open, context: context} do
+      url = "https://github.com/acme/symphony/pull/3051"
+      state = %{refusal: "a pull request for branch \"auto/ACME-3051\" into branch \"main\" already exists:\n#{url}\n", pull_request: {Jason.encode!(%{"state" => "OPEN", "url" => url}), 0}}
+
+      assert open.(context, state) == {:error, {:pull_request_already_open, url}}
+      assert Handoff.signals("default", context.issue_id) == []
+    end
+
+    test "names a branch with no commits its base lacks", %{open: open, context: context, on_host: on_host} do
+      refusal = "pull request create failed: GraphQL: No commits between main and auto/ACME-3051 (createPullRequest)\n"
+      state = %{refusal: refusal, ahead: 0}
+
+      assert open.(context, state) == {:error, {:no_commits_for_pull_request, "auto/ACME-3051", nil, :push_tool}}
+      assert open.(on_host, state) == {:error, {:no_commits_for_pull_request, "auto/ACME-3051", "develop", :handoff_step}}
+    end
+
+    test "keeps GitHub's own refusal for any other reason, or while GitHub cannot be read", %{open: open, context: context} do
+      refusal = "HTTP 403: Resource not accessible"
+      assert {:error, {:gh_failed, _args, 1, ^refusal}} = open.(context, %{refusal: refusal})
+
+      down = {"HTTP 502", 1}
+      state = %{refusal: "HTTP 502", pull_request: down, head: down}
+      assert {:error, {:gh_failed, ["pr", "create" | _rest], 1, "HTTP 502"}} = open.(context, state)
+    end
+
+    defp compare(range, state) do
+      assert range in ["HEAD...auto%2FACME-3051", "develop...auto%2FACME-3051"]
+      Jason.encode!(%{"status" => "ahead", "total" => Map.get(state, :ahead, 1), "files" => [], "commits" => []})
     end
   end
 
@@ -1332,7 +1410,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       down = fn ["pr", "view" | _rest], _opts -> {"HTTP 502", 1} end
 
-      assert {:error, {:ci_log, %{"code" => "github_refused", "message" => "gh ended with status 1. GitHub answered: HTTP 502"}}} =
+      assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} =
                GitHub.get_failed_run_log(scoped_context(workspace), %{}, Keyword.put(opts, :gh_runner, down))
 
       assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} = GitHub.list_pr_reviews(scoped_context(workspace), Keyword.put(opts, :gh_runner, down))

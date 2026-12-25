@@ -48,10 +48,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   require Logger
 
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
-  alias SymphonyElixir.{CiWait, ErrorSentence, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
+  alias SymphonyElixir.{CiWait, ErrorSentence, FailureCause, Orchestrator, PrReviewPoller, RunEnd}
   alias SymphonyElixir.Linear.{RateLimit, TransientRetry}
   alias SymphonyElixir.RemoteRuns.{FinishedPullRequestRun, HostRun, QaPass}
-  alias SymphonyElixir.{TicketPullRequest, TicketRecord, Tracker}
+  alias SymphonyElixir.{RunStore, TicketEvents, TicketPullRequest, TicketRecord, Tracker}
 
   @handoff_step "handoff"
   @qa_kinds [:qa, "qa"]
@@ -225,7 +225,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     end
 
     with {:not_started, reason} <- in_task(guarded, opts) do
-      :ok = HostRun.notify_end(run_id, {:failed, "The decision on the run's end could not start: #{inspect(reason)}"})
+      :ok = HostRun.notify_end(run_id, {:failed, "The decision on the run's end could not start: #{FailureCause.describe(reason)}"})
     end
 
     :ok

@@ -36,11 +36,13 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.{Config, McpServer}
   alias SymphonyElixir.RemoteRuns.{PullRequestGate, RepoClone, RunSpec}
   alias SymphonyElixir.Repo.Status
+  alias SymphonyElixir.ToolNames
 
   # The arguments that would name another ticket, repository or branch than the run's.
   @target_arguments ~w(issue_id issueId issue issue_identifier identifier ticket ticket_id repo_key head branch base)
@@ -49,8 +51,6 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   @task_supervisor SymphonyElixir.TaskSupervisor
   # How long a forwarded call may take, the pull request's dependency audit included.
   @timeout_ms 300_000
-  @failed_output "The tool failed inside Symphony. Symphony logged the error; try again, or ask the Director if it keeps failing."
-
   @typedoc "The result of an MCP `tools/call`: the tool's output as text, and whether it refused."
   @type result :: %{String.t() => term()}
 
@@ -62,7 +62,8 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   the call (5 minutes by default) and `artifact_root` is where the folder of a call's attached
   files is made (the system's temp folder by default). `:not_forwarded` for a tool that is not forwarded, `:unknown_run`
   for a run with no spec, `:invalid_arguments` for arguments that are not an object. A tool that
-  crashes or runs out of time is an error result with a fixed text; the error itself is logged.
+  crashes or runs out of time is an error result that says so, with a reference; the error itself is
+  logged under it.
   """
   @spec call(String.t(), String.t(), term(), keyword()) :: {:ok, result()} | {:error, refusal()}
   def call(run_id, name, arguments, opts \\ []) when is_binary(run_id) and is_binary(name) do
@@ -155,13 +156,22 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
 
   defp failed(run_id, name, %{ticket: ticket}, failure) do
     reason = if failure, do: Exception.format_exit(elem(failure, 1)), else: "timeout"
+    %{"reference" => reference} = answer = FailureAnswer.crashed(ToolNames.marker_or_given(name))
 
     Logger.error(
       "remote_runs.forwarded_tool_failed issue_id=#{ticket.issue_id} issue_identifier=#{Map.get(ticket, :identifier)} " <>
-        "run_id=#{run_id} tool=#{name} reason=#{reason}"
+        "run_id=#{run_id} tool=#{name} reference=#{reference} reason=#{reason}"
     )
 
-    %{"content" => [%{"type" => "text", "text" => @failed_output}], "isError" => true}
+    error = if failure, do: answer, else: timed_out(name, reference)
+    mcp_result(%{"output" => Jason.encode!(%{"error" => error}), "success" => false})
+  end
+
+  defp timed_out(name, reference) do
+    message =
+      "Symphony ran out of time for `#{ToolNames.marker_or_given(name)}`, so what it did is not known: read it before you call it again. Symphony's log has it under the reference #{reference}."
+
+    %{"code" => "tool_timeout", "message" => message, "reference" => reference}
   end
 
   # The session a tool of this run would have on the Mac, from the spec alone. A coding run's session

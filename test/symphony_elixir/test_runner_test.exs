@@ -228,7 +228,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
              run.({:timeout, "compiling\n"}, [@exunit])
 
-    assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
+    assert {:ok, %{errors: [%{reason: "could not run: no such file or directory", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
 
     modules = %{@exunit | "run" => "mix test {module}"}
 
@@ -252,7 +252,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"], ended: :no_result}]}} =
              run.({:timeout, "waiting\n"}, [before])
 
-    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [before])
+    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` could not run: no such file or directory", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [before])
 
     # A tool the host lacks ran no test: an error, never a failed test.
     assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "not installed on this host (exit status 127)", ended: :no_result}]}} =

@@ -64,6 +64,7 @@ defmodule SymphonyElixir.Conductor.Filing do
   alias SymphonyElixir.Conductor.{Facts, Tree}
   alias SymphonyElixir.{Config, RunStore, SelfHeal, TicketEvents, TicketPlan, TicketRecord}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
@@ -160,10 +161,10 @@ defmodule SymphonyElixir.Conductor.Filing do
   end
 
   defp filed({:error, {:hold_failed, reason}, ticket}, route, relation, context) do
-    {:ok, ticket |> record_filed(route, relation, context) |> Map.put(:unheld, inspect(reason))}
+    {:ok, ticket |> record_filed(route, relation, context) |> Map.put(:unheld, FailureCause.describe(reason))}
   end
 
-  defp filed({:error, reason}, _route, _relation, _context), do: {:error, "the ticket could not be filed: #{inspect(reason)}"}
+  defp filed({:error, reason}, _route, _relation, _context), do: {:error, "the ticket could not be filed: #{FailureCause.describe(reason)}"}
 
   @doc """
   The sentence the Conductor's update on the current ticket carries about `filed`: the ticket, its

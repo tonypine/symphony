@@ -76,7 +76,7 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     # Whether the gate that ran after it adds anything is not known without its log, so it is kept too.
     assert [%{job: "coverage (2/4)", tests: [%{test: @test}], unread: nil}, gate] = FailedJobs.read(@repo, jobs(), gh_runner: runner)
     assert %{job: "backend-ci", job_id: "149721859241", step: %{name: _name}, tests: [], excerpt: nil, own_evidence: false} = gate
-    assert gate.unread == "gh ended with status 1. GitHub answered: HTTP 410"
+    assert gate.unread == "GitHub answered: HTTP 410 (gh ended with status 1)."
 
     other = %{job("coverage (2/4)") | id: "1", name: "other"}
     assert [%{job: "other", job_id: "1"}] = FailedJobs.read(@repo, [other, %{other | id: nil}], gh_runner: runner)

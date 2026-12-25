@@ -35,6 +35,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
   the next run of the repository has it from its start.
   """
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Runner.{AgentSocket, Prepare, ReportBuffer}
   alias SymphonyElixir.Workspace
 
@@ -259,7 +260,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
     case AgentSocket.request(socket, "POST", @path, %{"tool" => tool, "version" => version}, timeout_ms: timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, "The host did not install #{tool}@#{version} (#{status}): #{String.trim(body)}"}
-      {:error, reason} -> {:error, "The host agent could not be asked: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "The host agent could not be asked: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -296,7 +297,7 @@ defmodule SymphonyElixir.Runner.Runtimes do
         {:error, "mise did not install #{tool} in time: #{String.trim(output)}"}
 
       {:error, reason} ->
-        {:error, "mise could not run: #{inspect(reason)}"}
+        {:error, "mise could not run: #{FailureCause.describe(reason)}"}
     end
   end
 

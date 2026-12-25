@@ -11,6 +11,7 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.EscalationRules
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
@@ -1019,7 +1020,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   defp present_pull_request({:error, reason}, harness) do
     """
-    Pull request: Symphony could not read its title and description (#{inspect(reason)}). Read them with the `#{ToolNames.call_name(harness, "github_get_pull_request")}` tool before you judge them or a check about them.
+    Pull request: Symphony could not read its title and description (#{FailureCause.describe(reason)}). Read them with the `#{ToolNames.call_name(harness, "github_get_pull_request")}` tool before you judge them or a check about them.
     """
   end
 

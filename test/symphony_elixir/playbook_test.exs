@@ -160,7 +160,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assert flat =~ "withdraw it with `linear_withdraw_human_action`"
 
     assert flat =~
-             "the run ends shortly after: first push your committed work (open or update the PR if the rest of the ticket is done) and record the blocker in a `note` with `ticket_record`, then call it, so the person finds the PR waiting with the ticket."
+             "the run ends shortly after: first push your committed work (open or update the PR if the rest of the ticket is done; in a run that follows a step list, commit it instead: its `handoff` step pushes) and record the blocker in a `note` with `ticket_record`, then call it, so the person finds the work waiting with the ticket."
 
     assert flat =~ "Never add a label to say a person must act: `Needs Decision` is set by the tool, not by you."
   end
@@ -254,7 +254,8 @@ defmodule SymphonyElixir.PlaybookTest do
 
     # PR to Code Review.
     assert flat =~
-             "The review brief is left before the push (see `Review brief`): it links the PR and says what to check. " <>
+             "The review brief is left before the push (see `Review brief`; in a run that follows a step list, in its `handoff` step, once the PR is open): " <>
+               "it links the PR and says what to check. " <>
                "On a later handoff (review comments addressed, a rework verdict answered), write the whole brief again with `linear_write_review_brief`"
 
     # Human-action handoffs.

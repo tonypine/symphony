@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.PhaseSteps.Transcript
   alias SymphonyElixir.TicketEvents
 
@@ -143,7 +144,8 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
     @get_pull_request "mcp__symphony__github_get_pull_request"
 
     test "a failed result says why in one sentence, read with the tool it answers" do
-      no_pr = Jason.encode!(%{"error" => %{"code" => ~s({:gh_failed, ["pr", "view"], 1, "no pull requests found for branch"}), "message" => "Dynamic tool execution failed."}})
+      refusal = {:gh_failed, ["pr", "view"], 1, ~s(no pull requests found for branch "auto/SY-1")}
+      no_pr = Jason.encode!(%{"error" => FailureAnswer.answer(refusal)})
       no_pr_blocks = [%{type: "text", text: no_pr}]
 
       text =
@@ -166,7 +168,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
                %{summary: "3 passed, 1 failed", details: ["test x"]}
              ] = Transcript.lines(text)
 
-      assert raw =~ "gh_failed"
+      assert raw =~ "no_pull_request"
     end
 
     test "a step's artifact is one JSON object a line" do

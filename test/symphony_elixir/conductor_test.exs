@@ -985,12 +985,12 @@ defmodule SymphonyElixir.ConductorTest do
         end)
 
       assert log =~ "Conductor filed TP-2000 (blocks)"
-      assert log =~ "could not hold the ticket on it: :store_down"
+      assert log =~ "could not hold the ticket on it: store down"
       assert [%{payload: %{identifier: "TP-2000", by: "conductor"}}] = events(ctx.issue_id, "ticket.filed")
       assert [%{payload: %{route: "ticket"}}] = events(ctx.issue_id, "conductor.instructions")
       assert [%{payload: %{text: text}}] = events(ctx.issue_id, "conductor.update")
       assert text =~ "QA could not build the app.\n\nI filed `TP-2000` as blocking this ticket: "
-      assert text =~ "This ticket could not be held on it (:store_down), so it goes on for now."
+      assert text =~ "This ticket could not be held on it (store down), so it goes on for now."
       assert ctx.issue_id |> RunStore.get_ticket_state() |> TicketState.pause_reasons() == []
     end
 

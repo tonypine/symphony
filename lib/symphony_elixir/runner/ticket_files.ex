@@ -13,6 +13,7 @@ defmodule SymphonyElixir.Runner.TicketFiles do
   fails the run's setup: an agent told of files it does not have would guess at them.
   """
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Runner.Prepare
 
   @tries 3
@@ -87,7 +88,7 @@ defmodule SymphonyElixir.Runner.TicketFiles do
   end
 
   defp fetched(:ok, sha256, target), do: if(sha256(target) == sha256, do: :ok, else: {:error, "what arrived is not the file that was attached (its SHA-256 differs)"})
-  defp fetched({:error, reason}, _sha256, _target), do: {:error, inspect(reason)}
+  defp fetched({:error, reason}, _sha256, _target), do: {:error, FailureCause.describe(reason)}
 
   defp made(:ok, _path), do: :ok
   defp made({:error, reason}, path), do: {:error, "#{path} could not be written: #{:file.format_error(reason)}"}

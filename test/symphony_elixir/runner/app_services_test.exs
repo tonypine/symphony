@@ -216,7 +216,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
       end)
 
     :ok = :gen_tcp.controlling_process(listener, acceptor)
-    assert {:error, "the app services could not be removed: {:relay_unanswered, :closed}"} = AppServices.stop(context.socket, "run-1")
+    assert {:error, "the app services could not be removed: it closed the connection before it answered"} = AppServices.stop(context.socket, "run-1")
   end
 
   test "an answer's body is read as far as its Content-Length, however it comes", context do

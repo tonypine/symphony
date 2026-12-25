@@ -87,8 +87,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   end
 
   # A branch with no pull request yet answers `none`, with `"pull_request" => nil`, instead of failing.
-  defp or_no_pull_request({:error, {:gh_failed, _args, _status, output}} = error, none) do
-    if no_pull_request?(output), do: {:ok, Map.merge(%{"pull_request" => nil, "message" => @no_pull_request_message}, none)}, else: error
+  defp or_no_pull_request({:error, reason} = error, none) do
+    if CiRefusal.no_pull_request?(reason), do: {:ok, Map.merge(%{"pull_request" => nil, "message" => @no_pull_request_message}, none)}, else: error
   end
 
   defp or_no_pull_request(result, _none), do: result
@@ -103,9 +103,6 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   # The number at the end of a pull request's URL; nil for a URL that names none.
   defp pull_request_number(url), do: with([_whole, number] <- Regex.run(~r{/pull/(\d+)}, url), do: String.to_integer(number))
-
-  # What `gh pr view` says of a branch with no pull request.
-  defp no_pull_request?(output), do: is_binary(output) and output =~ "no pull requests found"
 
   @spec fetch_origin(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def fetch_origin(context, opts \\ []) do
@@ -147,6 +144,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
+  @doc """
+  Opens the pull request of the session's branch and records it, with the handoff, on the run's
+  ticket. When GitHub refuses it, Symphony tells why from what it reads there, never from the refusal's
+  words, which name several causes at once: the base branch itself (`:branch_is_base`), a pull request that is open already
+  (`{:pull_request_already_open, url}`, which records no handoff: the push into it is the handoff), a
+  branch that is not on GitHub yet (`:branch_not_on_github`) or one with no commits of its own
+  (`:no_commits_for_pull_request`), the last two with who pushes the branch
+  (`t:SymphonyElixir.AgentTools.FailureAnswer.pushed_by/0`). Any other refusal is GitHub's own.
+  """
   @spec create_pull_request(context(), term(), term(), term(), keyword()) :: {:ok, map()} | {:error, term()}
   def create_pull_request(context, title, body, draft \\ nil, opts \\ []) do
     with {:ok, title} <- require_string(title, :invalid_title),
@@ -162,12 +168,11 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, draft?} <- resolve_draft(draft, opts),
          {:ok, origin_repo} <- origin_repo(context),
          {:ok, branch} <- current_branch(context, opts),
-         {:ok, output} <-
-           PullRequest.run_gh(
-             ["pr", "create", "--repo", origin_repo, "--head", branch] ++
-               base_args(context) ++ ["--title", title, "--body", body] ++ draft_args(draft?),
-             github_opts(context, opts)
-           ) do
+         create =
+           ["pr", "create", "--repo", origin_repo, "--head", branch] ++
+             base_args(context) ++ ["--title", title, "--body", body] ++ draft_args(draft?),
+         opened = PullRequest.run_gh(create, github_opts(context, opts)),
+         {:ok, output} <- or_why_not_opened(opened, origin_repo, branch, context, opts) do
       pr_url = String.trim(output)
       CommentRegistry.record_pull_request(Map.get(context, :comment_registry))
 
@@ -177,6 +182,53 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       end
     end
   end
+
+  defp or_why_not_opened({:error, {:gh_failed, _args, _status, _output}} = refused, repo, branch, context, opts) do
+    with nil <- base_itself(branch, context),
+         nil <- already_open(context, opts),
+         nil <- not_on_github(repo, branch, context, opts),
+         nil <- no_commits(repo, branch, context, opts),
+         do: refused
+  end
+
+  defp or_why_not_opened(answer, _repo, _branch, _context, _opts), do: answer
+
+  defp base_itself(branch, context) do
+    if branch == Map.get(command_security(context), :base_branch), do: {:error, {:branch_is_base, branch}}
+  end
+
+  defp already_open(context, opts) do
+    case view_current_pull_request(context, opts, @pr_head_fields) do
+      {:ok, %{"state" => "OPEN", "url" => url}} -> {:error, {:pull_request_already_open, url}}
+      _none_or_unread -> nil
+    end
+  end
+
+  # GitHub answers 422 for a branch the repository does not have, and 404 for a repository it does not show.
+  defp not_on_github(repo, branch, context, opts) do
+    head = PullRequest.branch_head(repo, branch, github_opts(context, opts))
+
+    with {:error, {:gh_failed, _args, _status, output}} <- head,
+         true <- output =~ "HTTP 422" do
+      {:error, {:branch_not_on_github, branch, pushed_by(context)}}
+    else
+      _there_or_unread -> nil
+    end
+  end
+
+  # `HEAD` is the repository's default branch, which `gh` opens a pull request into when the session names no base.
+  defp no_commits(repo, branch, context, opts) do
+    base = Map.get(command_security(context), :base_branch)
+    base_ref = URI.encode(base || "HEAD", &URI.char_unreserved?/1)
+
+    case PullRequest.compare_to_branch(repo, base_ref, branch, github_opts(context, opts)) do
+      {:ok, %{total_commits: 0}} -> {:error, {:no_commits_for_pull_request, branch, base, pushed_by(context)}}
+      _ahead_or_unread -> nil
+    end
+  end
+
+  # A run on a host has no workspace here, and no push tool: Symphony pushes its branch.
+  defp pushed_by(context), do: if(Map.get(context, :workspace), do: :push_tool, else: :handoff_step)
 
   @spec update_pull_request_body(context(), term(), keyword()) :: {:ok, map()} | {:error, term()}
   def update_pull_request_body(context, body, opts \\ []) do
@@ -338,7 +390,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       {:ok, Map.merge(read, %{pr_url: Map.get(status, :pr_url), check: check})}
     else
       {:ok, %{"pull_request" => nil} = none} -> {:ok, Map.put(none, "jobs", [])}
-      {:error, _reason} = error -> in_github_words(error, :ci_log)
+      {:error, _reason} = error -> error
     end
   end
 
@@ -348,7 +400,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   their logs (`SymphonyElixir.GitHub.CiLog`). `failed_only` (default true) refuses a job that did not
   fail and reads only the failed steps' log; `attempt` names a run's attempt, `from_line` the line a
   job's log is read from. GitHub is asked by Symphony, with its own login, so the session needs none;
-  what GitHub refuses comes back in GitHub's words.
+  what GitHub refuses comes back in GitHub's words (`SymphonyElixir.AgentTools.FailureAnswer`).
   """
   @spec ci_log(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def ci_log(context, args, opts \\ []) when is_map(args) do
@@ -356,20 +408,13 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, target} <- CiLog.target(args),
          {:ok, options} <- CiLog.options(args),
          {:ok, failed_only} <- failed_only(Map.get(args, "failed_only", true)) do
-      repo
-      |> CiLog.read(target, [failed_only: failed_only] ++ options ++ Keyword.take(opts, [:max_chars]) ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
-      |> in_github_words(:ci_log)
+      CiLog.read(
+        repo,
+        target,
+        [failed_only: failed_only] ++ options ++ Keyword.take(opts, [:max_chars]) ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd])
+      )
     end
   end
-
-  # A read `gh` failed, with what GitHub said of it.
-  defp in_github_words({:error, {:ci_log_unavailable, _job_id, _refusal} = reason}, :ci_log),
-    do: {:error, {:ci_log, %{"code" => "ci_log_unavailable", "message" => CiRefusal.sentence(reason)}}}
-
-  defp in_github_words({:error, reason}, tool) when elem(reason, 0) in [:gh_failed, :gh_unavailable],
-    do: {:error, {tool, %{"code" => "github_refused", "message" => CiRefusal.sentence(reason)}}}
-
-  defp in_github_words(answer, _tool), do: answer
 
   @doc """
   The workflow runs of the session's repository (its `origin`, else its ticket's), on any branch, or one run's attempts and
@@ -378,7 +423,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @spec ci_runs(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def ci_runs(context, args, opts) when is_map(args) do
     with {:ok, repo} <- ci_repo(context),
-         do: repo |> CiRuns.read(args, Keyword.take(github_opts(context, opts), [:gh_runner, :cwd])) |> in_github_words(:ci_runs)
+         do: CiRuns.read(repo, args, Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
   end
 
   # The repository whose CI a session reads: its checkout's `origin`, else the one its ticket's record

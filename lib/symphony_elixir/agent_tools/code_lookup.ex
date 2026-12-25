@@ -19,6 +19,7 @@ defmodule SymphonyElixir.AgentTools.CodeLookup do
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.{Config, TicketEvents, TicketPullRequest, Workspace}
 
@@ -160,7 +161,7 @@ defmodule SymphonyElixir.AgentTools.CodeLookup do
   defp ticket(context) do
     case TicketRepo.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
-      {:error, reason} -> refusal("no_repo", "The turn's ticket names no configured repository (#{inspect(reason)}).")
+      {:error, reason} -> refusal("no_repo", FailureAnswer.words({:ticket_repo, reason}))
     end
   end
 

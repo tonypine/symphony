@@ -1320,7 +1320,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
           assert {:turn, %ListStep{id: "code"}, %{step: %ListStep{id: "findings"}, output: output}} =
                    PhaseSteps.run_machine_steps(steps, step(steps, "findings"), context)
 
-          assert output =~ "(could not run: :invalid_issue_id)"
+          assert output =~ "(could not run: invalid issue id)"
           refute output =~ "No open findings"
         end)
 
@@ -1569,9 +1569,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:end, %{step: %Step{id: "lint"}, output: output}} =
                PhaseSteps.run_machine_steps(steps, step(steps, "lint"), context(ctx, %{"lint" => [{:error, :enoent}]}))
 
-      assert output =~ "could not run: :enoent"
+      assert output =~ "could not run: no such file or directory"
       assert [%{payload: %{outcome: "failed", returns_to: "end", returns_to_title: "the end of the run"} = payload}] = events("step.completed")
-      assert payload.reason == "`lint` could not run: :enoent"
+      assert payload.reason == "`lint` could not run: no such file or directory"
     end
 
     test "a failed step's reason names the command that ended it, how it ended and the last line it printed" do
@@ -1712,6 +1712,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert section =~ "End this step by recording `step.completed` for it with `ticket_record` (payload `step_id: \"code\"`"
       assert section =~ "ask them with the question tool and end the turn"
       refute section =~ "Reminder"
+
+      # The code step is told that the push and the pull request come later, a CI fix's that the push does.
+      handed_off = "The run's `handoff` step pushes the branch and opens the pull request"
+      assert section =~ handed_off
+      refute PhaseSteps.prompt_section(%{code | id: "handoff"}, nil, %{}, nil) =~ "The run's `handoff` step"
+
+      assert PhaseSteps.prompt_section(%{code | id: "fix"}, nil, %{}, nil) =~
+               "The run's `handoff` step pushes the fix, after the checks: in this step, commit your work and end the step."
 
       assert PhaseSteps.prompt_section(code, nil, %{reminder: true}, nil) =~
                "Reminder: the last turn ended without recording `step.completed` for the `code` step."

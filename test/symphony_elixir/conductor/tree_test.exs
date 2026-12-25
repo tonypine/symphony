@@ -357,7 +357,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       mailbox()
       Process.put(:records_down, [child.id])
 
-      assert Tree.split("default", ctx.issue, [store: RecordsDown] ++ @later) == {:error, "the ticket's sub-tickets could not be read: :timeout"}
+      assert Tree.split("default", ctx.issue, [store: RecordsDown] ++ @later) == {:error, "the ticket's sub-tickets could not be read: it took longer than its time limit"}
       assert [_only] = sub_tickets(ctx)
     end
 
@@ -430,7 +430,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # The ticket's own record can't be read, or is not there: nothing is created.
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, NoRecords)) == {:error, "the ticket has no record"}
       Process.put(:records_down, [ctx.issue_id])
-      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the ticket could not be read: :timeout"}
+      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the ticket could not be read: it took longer than its time limit"}
       Process.put(:records_down, [])
       refute Enum.any?(mailbox(), &(elem(&1, 0) == :memory_tracker_issue_created))
       assert RunStore.get_ticket_state(ctx.issue_id) |> Map.get(:sub_issues, []) |> List.wrap() == []
@@ -445,12 +445,12 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # A dependency the store refuses (the first already depends on the second: a cycle) stops it.
       :ok = RunStore.remove_dependency(second_id, first_id)
       :ok = RunStore.add_dependency(first_id, second_id, :done)
-      assert Tree.split("default", ctx.issue, opts) == {:error, "#{second} could not be made to depend on #{first}: :dependency_cycle"}
+      assert Tree.split("default", ctx.issue, opts) == {:error, "#{second} could not be made to depend on #{first}: dependency cycle"}
       :ok = RunStore.remove_dependency(first_id, second_id)
 
       # The parent lists the sub-tickets it filed; their own records can't be read, or are not there.
       Process.put(:records_down, [first_id])
-      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the sub-tickets could not be read: :timeout"}
+      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the sub-tickets could not be read: it took longer than its time limit"}
       Process.put(:records_down, [])
       Process.put(:records_missing, [second_id])
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "Symphony's records do not list #{second} under the ticket yet"}
@@ -458,8 +458,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       # One an older build left in Backlog is moved to Todo; a move or the park Linear refused says so.
       for {call, replies, why} <- [
-            {:update_issue_state, [{:error, :refused}], "#{second} could not be moved to Todo: :refused"},
-            {:update_issue_state, [:pass, {:error, :refused}], "the ticket could not be moved to the waiting state: :refused"}
+            {:update_issue_state, [{:error, :refused}], "#{second} could not be moved to Todo: refused"},
+            {:update_issue_state, [:pass, {:error, :refused}], "the ticket could not be moved to the waiting state: refused"}
           ] do
         :ok = RunStore.update_ticket_state(second_id, %{phase: "Backlog"})
         script(call, replies)
@@ -1216,7 +1216,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       parent = waiting!(ctx, [hd(ended()), @left], two())
       # MT-3 is on Symphony's records since an older build filed it in Backlog and could not start it,
       # which it said on the parent.
-      failed = "Symphony created MT-3 but could not make its dependency on MT-1 (:dependency_cycle). It stays in Backlog, where it holds this ticket, and Symphony tries again."
+      failed = "Symphony created MT-3 but could not make its dependency on MT-1 (dependency cycle). It stays in Backlog, where it holds this ticket, and Symphony tries again."
       {:ok, _event} = TicketEvents.record("default", ctx.issue_id, "note", %{text: failed, status: true}, idempotency: "tree.start_failed:c3")
       # MT-1 and the parent already depend on MT-3, so MT-3 can't depend on MT-1: a cycle.
       :ok = RunStore.add_dependency("c1", "c3", :done)
@@ -1244,7 +1244,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       :ok = RunStore.put_ticket_state(record)
 
       assert [_failed, first, _second, third, asked] = status_notes(ctx.issue_id)
-      assert first == "Symphony could not start MT-3 again: its dependency on MT-1 (:dependency_cycle)."
+      assert first == "Symphony could not start MT-3 again: its dependency on MT-1 (dependency cycle)."
       assert third == "Symphony could not start MT-3 again: it has no record."
       assert asked == "A sub-ticket could not be started, 3 times, so Symphony asked the person."
       assert [%{title: "A sub-ticket could not be started", question: question, options: options}] = Questions.open({:ticket, "default", ctx.issue_id})
@@ -1254,7 +1254,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # Asked to try again, it counts from zero.
       Process.put(:records_down, ["c3"])
       assert Tree.start_left("default", ctx.parent, store: RecordsDown) == :ok
-      assert List.last(status_notes(ctx.issue_id)) == "Symphony could not start MT-3 again: it could not be read (:timeout)."
+      assert List.last(status_notes(ctx.issue_id)) == "Symphony could not start MT-3 again: it could not be read (it took longer than its time limit)."
     end
 
     test "SY-20: one the plan does not list is started by the poll with no dependency on its parent, and then owes nothing", ctx do
@@ -1285,6 +1285,12 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Tree.start_left("default", ctx.parent) == :ok
       assert status_notes(ctx.issue_id) == notes
       refute_received {:memory_tracker_state_update, "c3", _state}
+
+      :ok = RunStore.update_ticket_state("c3", %{phase: "Backlog"})
+      script(:update_issue_state, [{:error, :refused}])
+      capture_log(fn -> assert Tree.start_left("default", ctx.parent, tracker: Scripted) == :ok end)
+      script(:update_issue_state, [])
+      assert List.last(status_notes(ctx.issue_id)) == "Symphony could not start MT-3 again: its move to Todo (refused)."
 
       :ok = RunStore.update_ticket_state("c3", %{phase: "Backlog"})
       assert Tree.start_left("default", ctx.parent) == :ok
@@ -1673,8 +1679,11 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert log =~ "The Conductor's cancel was not carried out"
       assert log =~ "on=MT-1: MT-1 already ended (Done)"
       assert log =~ "on=MT-404: MT-404 is not a sub-ticket of this ticket"
-      assert log =~ "on=MT-3: :pr_close_failed"
-      assert log =~ "on=MT-2: its run was not stopped ({:ok, %{stopped: false}})"
+      assert log =~ "on=MT-3: pr close failed"
+      assert log =~ "on=MT-2: its run was not stopped (no run works on it)"
+
+      down = Keyword.put(opts, :stop, fn _identifier -> :unavailable end)
+      assert capture_log(fn -> recalibrate(ctx, Enum.slice(refused, 3, 1), down) end) =~ "its run was not stopped (the Symphony service it called was not running)"
       assert TicketPlan.current(ctx.issue_id).version == 1
       assert interventions("c2") == []
       assert TicketPlan.ask("c2") == []
@@ -2103,7 +2112,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       assert Tree.not_done(ctx.issue_id, "run-place") == [
                "the place of #{tail.identifier} in front of MT-404 (MT-404 is not a sub-ticket of this ticket)",
-               "its reorder of MT-4 (:store_down)"
+               "its reorder of MT-4 (store down)"
              ]
 
       assert intervened("c5") == ["reordered"]

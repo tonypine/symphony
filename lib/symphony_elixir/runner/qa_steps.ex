@@ -19,6 +19,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   reads as it reads a pass it walked itself.
   """
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.QaAgent.{PassServices, Selection, StepPrompts, Steps}
   alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
@@ -165,7 +166,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   end
 
   defp ended({:ok, _run}), do: {:done, :handed_off}
-  defp ended({:error, reason, _tokens}), do: {:failed, @step_id, "The QA pass could not end: #{inspect(reason, limit: 20)}"}
+  defp ended({:error, reason, _tokens}), do: {:failed, @step_id, "The QA pass could not end: #{FailureCause.describe(reason)}"}
 
   @doc "The product `name` as `manifest` holds it; nil for a pass that drives none."
   @spec driven_product(RepoManifest.t(), String.t() | nil) :: Product.t() | nil

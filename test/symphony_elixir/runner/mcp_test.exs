@@ -865,7 +865,9 @@ defmodule SymphonyElixir.Runner.McpTest do
 
     odd = start_client(%{context | client: :"#{context.client}_odd"}, fn _m, _p, _b -> {500, "boom"} end)
     assert %{"success" => false, "output" => output} = Mcp.forward_tool("linear_add_comment", %{}, odd)
-    assert Jason.decode!(output)["error"]["code"] == "run_api_unreachable"
+
+    assert Jason.decode!(output)["error"] ==
+             %{"code" => "run_api_unreachable", "message" => "The call to Symphony failed: it answered HTTP 500."}
   end
 
   defp connect!(%{transport: :unix, socket_path: path, token: token}) do

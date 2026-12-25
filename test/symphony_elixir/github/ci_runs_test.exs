@@ -109,6 +109,19 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
     end
   end
 
+  test "an answer that holds no jobs says so in words, and the run still reads" do
+    answers = %{
+      "actions/runs/101" => run(),
+      "actions/runs/101/attempts/1/jobs?per_page=100" => %{"message" => "Server Error"},
+      "actions/runs/101/artifacts?per_page=100" => %{"artifacts" => []}
+    }
+
+    assert {:ok, %{run: %{attempts: [%{jobs: %{unread: unread}}]}}} = read(%{"run_id" => 101}, answers)
+
+    assert unread ==
+             "The jobs of attempt 1 could not be read. GitHub's answer could not be read: invalid run jobs payload."
+  end
+
   test "a run that failed and passed when run again says what each attempt came to, and reads the one it is asked for" do
     read = fn args -> CiRuns.read(@repo, Map.put(args, "run_id", RerunRun.run_id()), gh_runner: RerunRun.gh()) end
 
@@ -126,7 +139,7 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
     answers = %{"actions/runs?per_page=10" => runs([run(%{"run_attempt" => 7})])}
     assert {:ok, %{runs: [%{attempt_count: 7, earlier_attempts: earlier}]}} = read(%{}, answers)
     assert [%{attempt: 6, unread: unread} | _older] = earlier
-    assert unread == "gh ended with status 1. GitHub answered: HTTP 404: actions/runs/101/attempts/6"
+    assert unread == "GitHub answered: HTTP 404: actions/runs/101/attempts/6 (gh ended with status 1)."
     assert Enum.map(earlier, & &1.attempt) == [6, 5, 4, 3]
   end
 

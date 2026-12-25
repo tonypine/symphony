@@ -260,7 +260,9 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
     File.write!(Path.join(workspace, "new.txt"), "new\n")
     refusing = fn _name, _path, _sha256 -> {:error, :closed} end
 
-    assert {:error, "untracked.tar could not be sent: :closed"} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "main", session_id: nil}, refusing)
+    assert {:error, "untracked.tar could not be sent: the connection closed before an answer came"} =
+             SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "main", session_id: nil}, refusing)
+
     assert {:error, "git rev-parse exited " <> _rest} = SavedWork.save(%{workspace: Path.join(context.root, "none"), branch: nil, base: "main", session_id: nil}, refusing)
 
     File.mkdir_p!(Path.join(context.root, "empty"))
@@ -288,7 +290,7 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
       {:error, :enoent}
     end
 
-    assert {:error, "changes.patch could not be fetched: :enoent"} = SavedWork.restore_files(saved, workspace, fetch)
+    assert {:error, "changes.patch could not be fetched: no such file or directory"} = SavedWork.restore_files(saved, workspace, fetch)
     assert_received {:fetched_to, folder}
     assert %File.Stat{access: :read_write} = File.stat!(folder)
   end
@@ -301,7 +303,7 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
 
     File.write!(Path.join(context.stored, "changes.patch"), "tampered")
     assert {:error, "changes.patch is not the piece saved: its SHA-256 differs"} = SavedWork.restore_files(saved, workspace, context.download)
-    assert {:error, "changes.patch could not be fetched: :enoent"} = SavedWork.restore_files(saved, workspace, fn _name, _path -> {:error, :enoent} end)
+    assert {:error, "changes.patch could not be fetched: no such file or directory"} = SavedWork.restore_files(saved, workspace, fn _name, _path -> {:error, :enoent} end)
 
     garbage = "garbage\n"
     piece = %{"name" => "changes.patch", "sha256" => sha256(garbage)}

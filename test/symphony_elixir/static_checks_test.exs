@@ -144,7 +144,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert reason == "not installed on this host (exit status 127)"
     assert unrun.({:ok, {"error Command \"biome\" not found.\n", 1}}, entry) == "not installed on this host (exit status 1)"
     assert unrun.({:timeout, "half"}, entry) == "stopped: no result within 5 s"
-    assert unrun.({:error, :enoent}, entry) == "could not run: :enoent"
+    assert unrun.({:error, :enoent}, entry) == "could not run: no such file or directory"
     assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"all good", 0}}, entry)
 
     modules = %{entry | "check" => "./gradlew {module}:lint"}

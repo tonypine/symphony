@@ -373,7 +373,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       assert output =~ "half\n(web-e2e's suite gave no result before the step's timeout)\n"
 
       assert {:ask, output, %{title: "TP-77: the end-to-end tests could not run"}} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:error, :enoent} end)
-      assert output =~ "(could not run: the web-e2e end-to-end suite could not start: :enoent)"
+      assert output =~ "(could not run: the web-e2e end-to-end suite could not start: no such file or directory)"
     end
 
     test "a desktop suite that runs past the deadline gives no result; a run with no ticket name asks of this ticket", ctx do

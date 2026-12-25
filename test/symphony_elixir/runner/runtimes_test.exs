@@ -254,7 +254,7 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
     for {result, detail} <- [
           {{:ok, {"boom\n", 3}}, "mise could not install node@24 from the host's cache (exit 3): boom"},
           {{:timeout, "slow\n"}, "mise did not install node@24 in time: slow"},
-          {{:error, :enoent}, "mise could not run: :enoent"}
+          {{:error, :enoent}, "mise could not run: no such file or directory"}
         ] do
       File.rm(socket)
       serve(socket, ok_answer())

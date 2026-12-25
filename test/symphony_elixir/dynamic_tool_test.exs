@@ -1993,7 +1993,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     assert response["success"] == false
 
-    assert %{"error" => %{"code" => ":comment_not_owned_by_run"}} =
+    assert %{"error" => %{"code" => "comment_not_owned_by_run", "message" => "The tool did not do it: comment not owned by run."}} =
              Jason.decode!(response["output"])
   end
 
@@ -2092,7 +2092,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert response["success"] == false
 
-      assert %{"error" => %{"code" => ":path_outside_workspace"}} =
+      assert %{"error" => %{"code" => "path_outside_workspace"}} =
                Jason.decode!(response["output"])
     after
       File.rm_rf(test_root)
@@ -2413,6 +2413,39 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
+  test "a pull request GitHub refuses answers its reason in plain words, never the command or the body (MA-43)" do
+    workspace = tmp_workspace!("github-create-pr-refused")
+    on_exit(fn -> File.rm_rf(workspace) end)
+
+    gh_runner = fn
+      ["pr", "create" | _rest], _opts -> {"Warning: 1 uncommitted change\npull request create failed: GraphQL: Head sha can't be blank (createPullRequest)\n", 1}
+      ["pr", "view" | _rest], _opts -> {"no pull requests found for branch \"auto/ACME-3051\"", 1}
+      ["api", "repos/acme/symphony/commits/" <> _branch | _rest], _opts -> {Process.get(:head_answer), 1}
+      ["api", "repos/acme/symphony/compare/" <> _range | _rest], _opts -> {"HTTP 502", 1}
+    end
+
+    opts = github_tool_opts(workspace, gh_runner: gh_runner, git_runner: fn ["branch", "--show-current"], _opts -> {"auto/ACME-3051\n", 0} end)
+
+    open = fn head_answer ->
+      Process.put(:head_answer, head_answer)
+      response = DynamicTool.execute("github_create_pull_request", %{"title" => "Add tools", "body" => "The whole body"}, opts)
+      assert response["success"] == false
+      refute response["output"] =~ "The whole body"
+      Jason.decode!(response["output"])["error"]
+    end
+
+    assert open.("gh: No commit found for SHA: auto/ACME-3051 (HTTP 422)") == %{
+             "code" => "branch_not_on_github",
+             "message" =>
+               "The branch auto/ACME-3051 is not on GitHub yet, so no pull request can be opened from it. Push the branch first with {{tool:github_push_branch}}, then open the pull request."
+           }
+
+    assert open.("HTTP 502") == %{
+             "code" => "github_refused",
+             "message" => "GitHub answered: pull request create failed: GraphQL: Head sha can't be blank (createPullRequest) (gh ended with status 1)."
+           }
+  end
+
   test "github.create_pull_request rejects smuggled repo arguments" do
     response =
       DynamicTool.execute(
@@ -2542,7 +2575,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "pull_request_not_recorded", "url" => ^pr_url, "reason" => reason, "message" => message}} =
                Jason.decode!(created["output"])
 
-      assert reason == inspect({:ticket_has_no_repo, "issue-unrecorded"})
+      assert reason == "The run's ticket names no repository."
       assert message =~ "is open on GitHub, but Symphony could not record it on the ticket"
       assert message =~ "Do not report a handoff"
 
@@ -2698,7 +2731,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       failing = DynamicTool.execute("github_merge_pull_request", %{}, merge_tool_opts(workspace, "Merging", [failing_check]))
       assert %{"error" => %{"code" => "checks_not_passing", "reason" => reason}} = Jason.decode!(failing["output"])
-      assert reason =~ "mix test"
+      assert reason == "failed: mix test"
+
+      pending = DynamicTool.execute("github_merge_pull_request", %{}, merge_tool_opts(workspace, "Merging", [%{failing_check | "status" => "IN_PROGRESS", "conclusion" => nil}]))
+      assert %{"error" => %{"code" => "checks_not_passing", "reason" => "pending"}} = Jason.decode!(pending["output"])
 
       closed = DynamicTool.execute("github_merge_pull_request", %{}, merge_tool_opts(workspace, "Merging", [], "CLOSED"))
       assert %{"error" => %{"code" => "pull_request_not_open", "message" => message}} = Jason.decode!(closed["output"])
@@ -3503,7 +3539,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     gone = fn ["api", path] = args, gh_opts -> if String.ends_with?(path, "/logs"), do: {"gh: Gone (HTTP 410)", 1}, else: RerunRun.gh("acme/symphony").(args, gh_opts) end
     response = DynamicTool.execute("github_ci_log", %{"job_id" => job_id}, Keyword.put(opts, :gh_runner, gone))
     assert %{"error" => %{"code" => "ci_log_unavailable", "message" => message}} = Jason.decode!(response["output"])
-    assert message == "The log of job #{job_id} could not be read. gh ended with status 1. GitHub answered: gh: Gone (HTTP 410)"
+    assert message == "The log of job #{job_id} could not be read. GitHub answered: gh: Gone (HTTP 410) (gh ended with status 1)."
   end
 
   test "github_ci_runs lists a workflow's runs on main for every run kind, in the run's repository alone" do

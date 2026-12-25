@@ -48,6 +48,6 @@ defmodule SymphonyElixir.Conductor.WaitForTest do
   test "a ticket Symphony holds no record of waits for nothing", ctx do
     open = ctx.ticket.("OPEN", %{})
     assert %{waits: [], refused: [refused]} = store(ctx, %{id: "issue-none"}, [open])
-    assert refused =~ "ticket_state_not_found"
+    assert refused =~ "ticket state not found"
   end
 end

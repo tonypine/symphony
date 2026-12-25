@@ -11,12 +11,14 @@ defmodule SymphonyElixir.RemoteRuns.PullRequestGate do
   failed audit pauses the ticket on its question, as on the Mac (`DependencyGate.enforce_pr_create/3`).
   The head it read is the one the pull request's handoff is bound to.
 
-  A branch Symphony cannot read or check out (not pushed yet, no clone of the repository) refuses
-  the pull request with nothing held: the run pushes, then asks again.
+  A branch that is not there yet refuses the pull request with nothing held, saying that Symphony
+  pushes it at the run's handoff step (`SymphonyElixir.AgentTools.FailureAnswer`). So does one Symphony
+  cannot read or check out (no clone of the repository), saying that instead.
   """
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.{DependencyGate, Workspace}
 
   @tool "github_create_pull_request"
@@ -29,7 +31,7 @@ defmodule SymphonyElixir.RemoteRuns.PullRequestGate do
   @spec check(map(), Path.t() | nil, String.t(), keyword()) :: {:ok, String.t()} | {:blocked, map()}
   def check(%{id: issue_id} = issue, clone, branch, opts) when is_binary(branch) do
     with {:ok, clone} <- cloned(clone),
-         {:ok, head} <- git(clone, ["rev-parse", "--verify", "--quiet", "refs/heads/#{branch}^{commit}"]),
+         {:ok, head} <- pushed_head(clone, branch),
          {:ok, gated} <- in_checkout(clone, head, &enforce(issue, &1, opts)) do
       with :allow <- gated, do: {:ok, head}
     else
@@ -39,7 +41,15 @@ defmodule SymphonyElixir.RemoteRuns.PullRequestGate do
             "branch=#{branch} reason=#{inspect(reason)}"
         )
 
-        {:blocked, unreadable(branch)}
+        {:blocked, refused(reason, branch)}
+    end
+  end
+
+  # `--quiet` prints nothing and ends with status 1 for a branch that is not there.
+  defp pushed_head(clone, branch) do
+    case git(clone, ["rev-parse", "--verify", "--quiet", "refs/heads/#{branch}^{commit}"]) do
+      {:error, {:git_failed, 1, ""}} -> {:error, :branch_not_pushed}
+      answer -> answer
     end
   end
 
@@ -74,10 +84,15 @@ defmodule SymphonyElixir.RemoteRuns.PullRequestGate do
     end
   end
 
-  defp unreadable(branch) do
+  defp refused(:branch_not_pushed, branch) do
+    %{"code" => code, "message" => message} = FailureAnswer.answer({:branch_not_on_github, branch, :handoff_step})
+    DependencyGate.failure_response(code, message, %{"branch" => branch})
+  end
+
+  defp refused(_unreadable, branch) do
     DependencyGate.failure_response(
       "run_branch_unavailable",
-      "Pull request creation is refused because Symphony could not read the run's branch. Push it, then open the pull request again.",
+      "Symphony could not read the run's branch in its own clone of the repository, so no pull request was opened. Its log has the details; try again once.",
       %{"branch" => branch}
     )
   end

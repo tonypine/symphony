@@ -16,6 +16,7 @@ defmodule SymphonyElixir.AgentTools.Infrastructure do
   control API's.
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Infrastructure, as: Context
   alias SymphonyElixir.Infrastructure.{EnvironmentDraft, Payload}
@@ -140,7 +141,7 @@ defmodule SymphonyElixir.AgentTools.Infrastructure do
   defp repository(context) do
     case TicketRepo.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
-      {:error, reason} -> refusal("no_repo", "The infrastructure tools act on the ticket's repository, and Symphony could not name it (#{inspect(reason)}).")
+      {:error, reason} -> refusal("no_repo", FailureAnswer.words({:ticket_repo, reason}))
     end
   end
 

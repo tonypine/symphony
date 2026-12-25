@@ -149,6 +149,23 @@ defmodule SymphonyElixir.ErrorSentence do
   end
 
   @doc """
+  What `reason` is called, for one `describe/2` has no sentence for: its tag in words, with the text or
+  the numbers beside it ("comment not owned by run", "file upload status 500", "host not allowed:
+  example.com"). Never an Elixir term.
+  """
+  @spec name(term()) :: String.t()
+  def name(reason) when is_binary(reason), do: reason |> String.trim_trailing(".") |> String.slice(0, @max_length)
+  def name(reason) when is_atom(reason), do: reason |> Atom.to_string() |> String.replace("_", " ")
+  def name({tag, text}) when is_atom(tag) and is_binary(text), do: "#{name(tag)}: #{name(text)}"
+
+  def name(reason) when is_tuple(reason) and tuple_size(reason) > 0 and is_atom(elem(reason, 0)) do
+    [tag | rest] = Tuple.to_list(reason)
+    Enum.join([name(tag) | Enum.filter(rest, &is_integer/1)], " ")
+  end
+
+  def name(_reason), do: "an error Symphony has no name for"
+
+  @doc """
   A value a person gave, quoted for a sentence: “SY-1”, “42”. A value that is not text or a number
   reads as "that value".
   """

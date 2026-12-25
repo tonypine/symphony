@@ -304,7 +304,7 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       overrides = %{@jobs => jobs([cancelled, test_job()]), ["api", "repos/acme/app/actions/jobs/202/logs"] => gone}
       assert {:ok, %{jobs: [unread, %{job_id: "201", total_lines: 5}]}} = read({:run, "101"}, [], overrides)
       assert %{job_id: "202", log: "", notice: notice} = unread
-      assert notice == ~s|This job's log could not be read. gh ended with status 1. GitHub answered: {"message":"Not Found"}gh: Not Found (HTTP 404)|
+      assert notice == ~s|This job's log could not be read. GitHub answered: {"message":"Not Found"}gh: Not Found (HTTP 404) (gh ended with status 1).|
     end
 
     test "annotations that cannot be read are left out" do
@@ -380,7 +380,7 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       }
 
       assert {:ok, %{attempt: 3, attempt_notice: notice}} = read({:run, "101"}, [], overrides)
-      assert notice =~ "the latest first: 3 in_progress, 2 could not be read (gh ended with status 1. GitHub answered: HTTP 502), 1 has no conclusion."
+      assert notice =~ "the latest first: 3 in_progress, 2 could not be read (GitHub answered: HTTP 502 (gh ended with status 1)), 1 has no conclusion."
     end
   end
 

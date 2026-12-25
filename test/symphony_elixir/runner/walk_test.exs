@@ -290,7 +290,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     context = put_in(context.spec["subject"], %{"type" => "ticket", "issue_id" => "issue-1"})
     task = start_walk(context, script)
 
-    assert_receive {:turn, "code", nil, _prompt}, 5_000
+    assert_receive {:turn, "code", nil, code_prompt}, 5_000
+    assert code_prompt =~ "This turn is the `code` step (Write the code) of the run's step list."
+    assert code_prompt =~ "The run's `handoff` step pushes the branch and opens the pull request, after the checks: in this step, commit your work and end the step."
     assert_receive {:question, %{"step_id" => "code", "question" => "Which wording?"}}, 5_000
     refute Task.yield(task, 200)
 
@@ -363,7 +365,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Walk.run(context.spec, options) == {:done, :handed_off}
 
     journal = ReportBuffer.journal(context.names.buffer)
-    assert %{"payload" => %{"error" => "session.jsonl could not be sent: :closed"}} = Enum.find(journal, &(&1["type"] == "work.save_failed"))
+    assert %{"payload" => %{"error" => "session.jsonl could not be sent: the connection closed before an answer came"}} = Enum.find(journal, &(&1["type"] == "work.save_failed"))
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(journal)
   end
 
@@ -1003,7 +1005,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
   test "a turn the harness fails, a branch that cannot be pushed, and a failed prepare fail the walk", context do
     failing = fn "code", _prompt, _session, _turn_options -> {:error, :port_exit} end
-    assert {:failed, "code", "The agent's turn failed: :port_exit"} = run_walk(context, failing)
+    assert {:failed, "code", "The agent's turn failed: port exit"} = run_walk(context, failing)
     assert %{"type" => "run.finished", "payload" => finished} = List.last(ReportBuffer.journal(context.names.buffer))
     refute Map.has_key?(finished, "usage_limit")
 
@@ -1323,7 +1325,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     options = context |> walk_options(fn _step, _prompt, _session, _options -> {:ok, %{}} end) |> Keyword.merge(report_buffer: buffer, run_api: client)
 
     capture_log(fn ->
-      assert {:failed, "handoff", "The branch could not be pushed: Symphony did not take the run's reports: :unknown_run"} = Walk.run(%{context.spec | "steps" => steps}, options)
+      assert {:failed, "handoff", "The branch could not be pushed: Symphony did not take the run's reports: unknown run"} = Walk.run(%{context.spec | "steps" => steps}, options)
     end)
 
     assert {_output, status} = System.cmd("git", ["--git-dir", context.origin, "rev-parse", "--verify", "--quiet", "refs/heads/tp-1-change"])
@@ -2586,7 +2588,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert {:failed, "qa", reason} = run_walk(%{context | spec: stepped_spec(context, [review_step()])}, script)
       assert reason =~ "The QA pass could not end"
       assert %{"payload" => %{"qa" => %{"stepped" => %{"error" => error}}}} = List.last(ReportBuffer.journal(context.names.buffer))
-      assert error =~ "port_exit"
+      assert error == "qa agent failed: port exit"
 
       unread = put_in(qa_spec(context, []), ["qa"], %{"stepped" => %{"pass" => "not base64!"}})
       assert run_walk(%{context | spec: unread}, nil) == {:failed, "qa", "The spec's stepped QA pass could not be read."}

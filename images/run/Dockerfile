@@ -62,11 +62,12 @@ ENV LANG=C.UTF-8 \
 # libatomic1 for runtimes from the host's runtime cache that link against it (aqua's pnpm); a C
 # compiler and the C library's headers for what builds C code: cgo (`go test -race`) and the native
 # parts of a package (an Elixir NIF, a Python extension); ssh and ssh-keygen, and jq, for what a
-# repository's tests and scripts call. No python on the PATH: a repository declares its own, and a
-# run installs one it lacks (`SymphonyElixir.Runner.MissingRuntimes`). The agent's own is below.
+# repository's tests and scripts call; file, which agents call on what they download. No python
+# on the PATH: a repository declares its own, and a run installs one it lacks
+# (`SymphonyElixir.Runner.MissingRuntimes`). The agent's own is below.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git libssl3 libncurses6 libstdc++6 libatomic1 zlib1g xz-utils bzip2 unzip procps \
+      ca-certificates curl git libssl3 libncurses6 libstdc++6 libatomic1 zlib1g xz-utils bzip2 unzip procps file \
       gcc libc6-dev openssh-client jq \
  && rm -rf /var/lib/apt/lists/*
 

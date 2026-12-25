@@ -15,7 +15,8 @@ again on the default branch and on other PRs.
 2. Diagnose the root cause, fix it, rerun the targeted checks locally and the
    failing test files with `{{ "run_tests" | tool_name }}` (again after each change; not the full
    suite: CI reruns it on push), then loop back through the validation, diff-review, commit, and push
-   gates.
+   gates (in a run that follows a step list, commit and end the step: the list runs the
+   checks again and its `handoff` step pushes).
 3. A test that fails only some of the time is a defect like any other. Find why it
    fails only some of the time (a race, an order or timing dependence, state shared
    between tests) and fix it at that cause: make the race deterministic by injecting
@@ -36,7 +37,8 @@ the ticket is past the handoff, a red head or a merge conflict moves it to `CI F
 and the run you get there is this protocol's mechanical lane. A CI-fix run ends in
 one of three ways only:
 
-- **A new head.** Push the repair to the same branch: a formatting fix, a dependency
+- **A new head.** Push the repair to the same branch (in a run that follows a step
+  list, commit it: its `handoff` step pushes it): a formatting fix, a dependency
   bump, a resolved conflict, a failing or flaky test fixed at its cause (in code the
   ticket touched or not), a failing step made robust. A green head returns the ticket
   to where it came from (`Code Review`, `QA`, `Merging` or `Rework`) with its

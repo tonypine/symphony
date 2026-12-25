@@ -7,6 +7,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   alias SymphonyElixir.AgentTools.{
     CodeLookup,
+    FailureAnswer,
     GitHub,
     Linear,
     ListTests,
@@ -20,7 +21,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
-  alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.GitHub.{CiLog, CiRuns}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.MachinePlatform
@@ -1461,7 +1461,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "linear_api_request",
         "message" => "Linear GraphQL request failed before receiving a successful response.",
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -1503,7 +1503,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "Created #{identifier} in Todo, but could not store that #{current} depends on it, so #{current} would not wait for it. Call {{tool:linear_add_blocked_by}} with #{identifier} to store it.",
         "identifier" => identifier,
         "blocked" => current,
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -1644,7 +1644,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "Created the document, but could not attach it to the issue, so later runs cannot find or edit it. " <>
             "This run can still edit it; record its id and URL in a `note` with `{{tool:ticket_record}}`, where later runs find it.",
         "document" => document,
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -1678,7 +1678,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "The review brief is written, but the issue's summary block could not be pointed at it. " <>
             "Call {{tool:linear_write_review_brief}} again with the same `body`: it edits the same comment and writes the link.",
         "url" => url,
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -1784,7 +1784,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "The current issue can't depend on #{blocker}: it is one of #{blocker}'s sub-tickets, and #{blocker} waits for them to end, so neither could ever end. Any later `blocked_by` dependencies are missing: call again without #{blocker}.",
         "blocker" => blocker,
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -1796,7 +1796,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in a `note` with `{{tool:ticket_record}}`: a person adds a blocker from the ticket page in the Director.",
         "blocker" => blocker,
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -2106,10 +2106,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "pull_request_not_recorded",
         "message" =>
-          "The pull request #{pr_url} is open on GitHub, but Symphony could not record it on the ticket (#{inspect(reason)}), " <>
-            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `{{tool:ticket_record}}` that it was not recorded, with this reason.",
+          "The pull request #{pr_url} is open on GitHub, but Symphony could not record it on the ticket, so the ticket is not handed off: " <>
+            "#{FailureAnswer.words(reason)} Do not report a handoff: say in a `note` with `{{tool:ticket_record}}` that it was not recorded, with this reason.",
         "url" => pr_url,
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -2119,10 +2119,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "handoff_not_recorded",
         "message" =>
-          "The push or pull request went to GitHub, but Symphony could not store the handoff (#{inspect(reason)}), " <>
-            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `{{tool:ticket_record}}` that it was not stored, with this reason.",
+          "The push or pull request went to GitHub, but Symphony could not store the handoff, so the ticket is not handed off: " <>
+            "#{FailureAnswer.words(reason)} Do not report a handoff: say in a `note` with `{{tool:ticket_record}}` that it was not stored, with this reason.",
         "details" => Map.new(details, fn {key, value} -> {to_string(key), value} end),
-        "reason" => inspect(reason)
+        "reason" => FailureAnswer.words(reason)
       }
     }
   end
@@ -2143,7 +2143,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "checks_not_passing",
         "message" => "Pull request checks are not all passing yet. Wait for pending checks to finish or fix the failures, then merge.",
-        "reason" => inspect(outcome)
+        "reason" => checks_outcome(outcome)
       }
     }
   end
@@ -2282,15 +2282,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload(reason) do
-    %{
-      "error" => %{
-        "code" => inspect(reason),
-        "message" => ErrorSentence.describe(reason),
-        "reason" => inspect(reason)
-      }
-    }
-  end
+  # Every error with no answer above, a failed `gh` or git command among them.
+  defp tool_error_payload(reason), do: %{"error" => FailureAnswer.answer(reason)}
+
+  defp checks_outcome({:failure, checks}), do: "failed: " <> Enum.map_join(checks, ", ", &(Map.get(&1, :name) || "a check with no name"))
+  defp checks_outcome(outcome), do: Atom.to_string(outcome)
 
   defp short_sha(sha), do: String.slice(sha, 0, 12)
 end

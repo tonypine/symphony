@@ -11,6 +11,7 @@ defmodule SymphonyElixir.Conductor.WaitFor do
   """
 
   alias SymphonyElixir.Dispatch.{DependsOn, Queue}
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.{RunStore, TicketEvents, TicketState}
 
   @max_open_tickets 100
@@ -64,7 +65,7 @@ defmodule SymphonyElixir.Conductor.WaitFor do
     else
       why when is_binary(why) -> {:error, why}
       {:error, :dependency_cycle} -> {:error, "it waits for this ticket"}
-      {:error, reason} -> {:error, inspect(reason)}
+      {:error, reason} -> {:error, FailureCause.describe(reason)}
     end
   end
 

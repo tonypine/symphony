@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.Runner.UiToolsTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog, only: [capture_log: 1]
+
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Places, Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
@@ -2242,7 +2244,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       broken = look_at("broken.png")
       absent = look_at("absent.png")
 
-      for {looks, why} <- [{[broken, absent], "could not be read"}, {[absent], ":enoent"}, {[window_look(context, "a.png"), absent], ":enoent"}] do
+      for {looks, why} <- [{[broken, absent], "could not be read"}, {[absent], "no such file"}, {[window_look(context, "a.png"), absent], "no such file"}] do
         {%{"error" => %{"code" => "adapter_fault", "detail" => detail}}, _fake, _state} = switched(context, looks)
         assert detail =~ why
       end
@@ -2838,7 +2840,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     Process.put(:host_gives, {:error, :enoent})
     {{_answer, true, state}, log} = ExUnit.CaptureLog.with_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
     assert log =~ "was not brought back: file=" and log =~ "reason={:error, :enoent}"
-    assert {[_first, _first_tree, %{lost: "it was not brought back from the host: {:error, :enoent}"} | _tree], _state} = UiTools.take_evidence(state)
+    assert {[_first, _first_tree, %{lost: "it was not brought back from the host: no such file or directory"} | _tree], _state} = UiTools.take_evidence(state)
   end
 
   test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do
@@ -3038,15 +3040,40 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   test "a tool that raises or exits answers a failed call, and the pass goes on", context do
     state = new_state(context, [web("Web")], %{"Web" => fixture(context)})
-    {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, state} = call!(state, "ui_start_app", %{"product" => %{}})
-    assert detail =~ "{{tool:ui_start_app}} failed: "
+
+    log =
+      capture_log(fn ->
+        {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, _state} = call!(state, "ui_start_app", %{"product" => %{}})
+        assert detail =~ "Symphony itself failed while it ran `{{tool:ui_start_app}}`. Check that the arguments have the shape"
+        assert [_whole, reference] = Regex.run(~r/reference ([0-9A-F]{8})/, detail)
+        send(self(), {:reference, reference})
+      end)
+
+    assert_received {:reference, reference}
+    assert log =~ "runner.ui_tool_crashed tool=ui_start_app reference=#{reference} ** ("
+
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
 
     {%{"elements" => [_save]}, true, _state} = call!(state, "ui_find", %{"test_id" => "save"})
 
     exiting = %{state | sessions: %{}, primary: nil, current: nil, open_session: fn _product -> exit(:relay_gone) end}
-    {%{"error" => %{"code" => "tool_failed", "detail" => "{{tool:ui_start_app}} failed: " <> reason}}, false, _state} = call!(exiting, "ui_start_app")
-    assert reason =~ "relay_gone"
+
+    log =
+      capture_log(fn ->
+        {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, _state} = call!(exiting, "ui_start_app")
+        refute detail =~ "relay_gone"
+      end)
+
+    assert log =~ "relay_gone"
+
+    # So does Symphony's own check of the places.
+    log =
+      capture_log(fn ->
+        assert {%{"success" => false, "output" => output}, _state} = UiTools.check_places(%{"product" => "Web", "places" => 1}, exiting)
+        assert output =~ "Symphony itself failed while it ran `check_places`"
+      end)
+
+    assert log =~ "runner.ui_tool_crashed tool=check_places reference="
   end
 
   test "a product whose services the host could not start, or a desktop app with secrets, is refused with an environment fault", context do

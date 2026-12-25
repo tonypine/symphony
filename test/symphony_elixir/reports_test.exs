@@ -200,7 +200,7 @@ defmodule SymphonyElixir.ReportsTest do
       assert {:error, "The report was not published: " <> reason, _state} =
                Report.execute("symphony_publish_report", %{"sentences" => [sentence("FIX-3 went back.", [ids.moved])]}, state(material, %{model: ""}))
 
-      assert reason =~ "invalid_payload"
+      assert reason =~ ~r/\Ainvalid payload: .*model.*\.\z/
       assert {:error, "shell is not a tool of a report run: it has symphony_publish_report and request_decision only.", _state} = Report.execute("shell", %{}, state(material))
       assert Report.names() == Enum.map(Report.specs(), & &1["name"])
     end

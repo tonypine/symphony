@@ -29,6 +29,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
   """
 
   alias SymphonyElixir.Artifacts.Transcript
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.Runner.{Prepare, SecretRedaction}
 
@@ -225,7 +226,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
 
       case upload.(name, path, sha256) do
         :ok -> {:cont, {:ok, sent ++ [%{"name" => name, "sha256" => sha256, "bytes" => File.stat!(path).size}]}}
-        {:error, reason} -> {:halt, {:error, "#{name} could not be sent: #{inspect(reason)}"}}
+        {:error, reason} -> {:halt, {:error, "#{name} could not be sent: #{FailureCause.describe(reason)}"}}
       end
     end)
   end
@@ -301,7 +302,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
       {:ok, path}
     else
       {:download, {:error, reason}} ->
-        {:error, "#{name} could not be fetched: #{inspect(reason)}"}
+        {:error, "#{name} could not be fetched: #{FailureCause.describe(reason)}"}
 
       {:sha256, _other} ->
         File.rm(path)
@@ -327,5 +328,5 @@ defmodule SymphonyElixir.Runner.SavedWork do
   defp made({:ok, _output}), do: :made
   defp made({:error, _why} = error), do: error
 
-  defp written(result), do: if(result == :ok, do: :made, else: {:error, "the file could not be written: #{inspect(result)}"})
+  defp written(result), do: if(result == :ok, do: :made, else: {:error, "the file could not be written: #{FailureCause.describe(result)}"})
 end

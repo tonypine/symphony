@@ -21,5 +21,7 @@ When a ticket has an attached PR, run this before the push that hands it off to
    Top-level comments use `{{ "github_add_pr_comment" | tool_name }}` instead. Word replies naturally,
    e.g. `Symphony AI handled this in <commit>: <what changed>` or
    `Symphony AI is leaving this unchanged because <reason>`.
-4. Re-run validation after feedback-driven changes and push.
+4. Re-run validation after feedback-driven changes and push (in a run that follows a step
+   list, commit them and end the step: the list runs the checks and its `handoff` step
+   pushes).
 5. Repeat until no actionable comments remain.

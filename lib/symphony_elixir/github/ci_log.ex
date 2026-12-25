@@ -294,7 +294,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
   defp conclusions(attempts), do: Enum.map_join(attempts, ", ", &"#{&1.attempt} #{conclusion(&1)}")
 
-  defp conclusion(%{unread: why}), do: "could not be read (#{why})"
+  defp conclusion(%{unread: why}), do: "could not be read (#{String.trim_trailing(why, ".")})"
   defp conclusion(%{conclusion: conclusion, status: status}), do: conclusion || status || "has no conclusion"
 
   # A pull request's check is read when it is a GitHub Actions job of this repository; a status

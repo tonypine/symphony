@@ -11,6 +11,7 @@ defmodule SymphonyElixir.AgentTools.Services do
   one, and the attached and running services are still read.
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.{Config, RepoManifest, TicketServices}
   alias SymphonyElixir.RemoteRuns.RepoClone
@@ -62,7 +63,7 @@ defmodule SymphonyElixir.AgentTools.Services do
 
   defp ticket(context) do
     with {:error, reason} <- TicketRepo.ticket(context) do
-      {:error, {:services, %{"code" => "no_repo", "message" => "The turn's ticket names no configured repository (#{inspect(reason)})."}}}
+      {:error, {:services, %{"code" => "no_repo", "message" => FailureAnswer.words({:ticket_repo, reason})}}}
     end
   end
 

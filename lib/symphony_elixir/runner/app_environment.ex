@@ -49,6 +49,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   """
 
   alias SymphonyElixir.AgentEnv
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner.{BuildStore, PortHolder, Prepare, Runtimes, SecretRedaction, ToolHomes}
@@ -571,7 +572,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   defp unnamed_text({:port_holder_refused, status, _body}), do: "the host agent refused /run/port-holder (HTTP #{status})"
   defp unnamed_text(:no_agent_socket), do: "no host agent socket to ask"
   defp unnamed_text({:port_holder_unreadable, _body}), do: "the host agent's answer could not be read"
-  defp unnamed_text(other), do: "the host agent could not be asked (#{inspect(other)})"
+  defp unnamed_text(other), do: "the host agent could not be asked (#{FailureCause.describe(other)})"
 
   defp process_text(holder), do: "#{holder.command}, pid #{holder.pid}, process group #{holder.pgid}, user #{holder.user}"
 
@@ -657,7 +658,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
           {:ok, status}
 
         {:DOWN, ^monitor, :process, _pid, reason} ->
-          {:error, "could not run: #{inspect(reason)}"}
+          {:error, "could not run: #{FailureCause.describe(reason)}"}
       after
         timeout_ms ->
           Process.demonitor(monitor, [:flush])

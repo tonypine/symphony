@@ -83,7 +83,7 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
     assert PlanFacts.gallery(:no_catalog) == ""
     assert PlanFacts.gallery({:ok, %{"entries" => []}}) == "- The Component Gallery: the built app's gallery lists no entry."
     assert PlanFacts.gallery({:error, {:qa_tool, "qa_no_build", "Run qa_build first."}}) =~ "(qa_no_build: Run qa_build first.)"
-    assert PlanFacts.gallery({:error, :timeout}) =~ "could not be listed (:timeout)"
+    assert PlanFacts.gallery({:error, :timeout}) =~ "could not be listed (it took longer than its time limit)"
 
     many = %{"entries" => for(n <- 1..400, do: %{"id" => "entry-#{n}", "variations" => ["entry-#{n}-a"]})}
     assert byte_size(PlanFacts.gallery({:ok, many})) < 8_100

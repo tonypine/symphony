@@ -103,6 +103,7 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
         case tool do
           "python3" -> {422, %{"error" => "\"python3 -I Tests/qa-key-test.py\" is not a command a desktop job runs"}}
           "xcodebuild" -> {503, "busy"}
+          "swift" -> {500, %{"odd" => true}}
         end
       end)
 
@@ -112,7 +113,10 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
     assert output =~ "== Keys (in macos/: python3 -I Tests/qa-key-test.py)\n"
 
     assert {:could_not_run, why, _output} = DesktopJobs.run(socket, %{workspace: context.workspace}, [suite("App", "xcodebuild test")], deadline(60_000))
-    assert why == ~s(the host's desktop jobs could not run the App end-to-end suite \(HTTP 503\): "busy")
+    assert why == ~s(the host's desktop jobs could not run the App end-to-end suite \(HTTP 503\): busy)
+
+    assert {:could_not_run, why, _output} = DesktopJobs.run(socket, %{workspace: context.workspace}, [suite("Core", "swift test")], deadline(60_000))
+    assert why == "the host's desktop jobs could not run the Core end-to-end suite (HTTP 500): it gave no reason"
 
     missing = Path.join(context.dir, "none.sock")
     assert {:could_not_run, why, _output} = DesktopJobs.run(missing, %{workspace: context.workspace}, [suite("App", "xcodebuild test")], deadline(60_000))
