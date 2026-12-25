@@ -318,12 +318,46 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {detail, state} = wait.(state, %{"test_id" => "item-20"})
     assert String.ends_with?(detail, ~s|It is there, hidden: {"name":"Item 20","role":"listitem","test_id":"item-20"}|)
     {detail, state} = wait.(state, %{"test_id" => "save", "state" => "checked"})
-    assert String.ends_with?(detail, ~s|It is there, not checked: {"name":"Save","role":"button","test_id":"save"}|)
+    assert String.ends_with?(detail, ~s|It is there, not checked, but enabled, visible: {"name":"Save","role":"button","test_id":"save"}|)
 
     # Below the fold, under another role.
     {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
     {detail, _state} = wait.(state, %{"role" => "heading", "name" => "The end"})
     assert detail =~ "It is there as role text"
+  end
+
+  test "a navigation's link to the open page is waited for as current, and a wait for another state says it is current", context do
+    link = fn states -> {"find", {:result, %{"elements" => [Map.merge(element("1:data"), %{"role" => "link", "name" => "Data", "states" => states})]}}} end
+    current = link.(["enabled", "current", "visible"])
+
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+        current,
+        current,
+        current,
+        {"status", {:result, %{"state" => "running"}}},
+        link.([]),
+        link.([])
+      ])
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"element" => %{"name" => "Data"}}, true, state} = call!(state, "ui_wait_for", %{"name" => "Data", "state" => "current"})
+
+    # Each wait asks once, sleeps to its bound and asks what is there.
+    in_vain = fn state ->
+      arguments = %{"name" => "Data", "state" => "selected", "timeout_ms" => 50}
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, state} = call!(put_in(state.waits.poll_ms, 1_000), "ui_wait_for", arguments)
+      {detail, state}
+    end
+
+    {detail, state} = in_vain.(state)
+    assert detail =~ "It is there, not selected, but enabled, current, visible: "
+    {detail, _state} = in_vain.(state)
+    assert detail =~ "It is there, not selected, and in no state: "
   end
 
   test "a wait in vain on an app that then answers no find says why, and a fault is the fault", context do

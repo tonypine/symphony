@@ -229,6 +229,18 @@ test("a link says where it goes and whether that is a new tab, an image its file
   assert.deepEqual(await said("plain"), {});
 });
 
+test("the item a page marks as the current one is current, not selected", async (t) => {
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body><nav><a href="/data" data-cy="page" aria-current="page">Data</a><a href="/a" data-cy="other">A</a>
+<a href="/b" data-cy="not" aria-current="false">B</a><a href="/c" data-cy="empty" aria-current="">C</a></nav><button role="tab" aria-selected="true" data-cy="tab">T</button></body></html>`,
+  );
+  const statesOf = async (id) => (await driver.find({ test_id: id })).elements[0].states.filter((state) => /current|selected/.test(state));
+  const states = {};
+  for (const id of ["page", "other", "not", "empty", "tab"]) states[id] = await statesOf(id);
+  assert.deepEqual(states, { page: ["current"], other: [], not: [], empty: [], tab: ["selected"] });
+});
+
 test("what a scroll would bring into view is out_of_view, and what no scroll reaches is hidden", async (t) => {
   const at = (id, style, inner = id) => `<div data-cy="${id}" style="${style}">${inner}</div>`;
   const driver = await startedOn(

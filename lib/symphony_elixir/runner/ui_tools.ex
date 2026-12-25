@@ -108,7 +108,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # the most pixels a px is drawn with for that.
   @readable_crop_pixels 400
   @most_crop_density 16
-  @element_states ~w(enabled selected focused expanded checked visible)
+  @element_states ~w(enabled selected current focused expanded checked visible)
   @wait_fields ~w(state absent timeout_ms)
   # The roles that say no kind of element: whoever asks for one sees the words and not what holds them.
   @kindless_roles ~w(other text)
@@ -2999,6 +2999,12 @@ defmodule SymphonyElixir.Runner.UiTools do
     {{:error, "timeout", detail <> told}, state}
   end
 
+  # What the element is in place of the state waited for: the states it does have, since the one the caller
+  # is after may go by another name (a navigation's link to the open page is current, not selected).
+  defp states_said("visible", _states), do: "hidden"
+  defp states_said(wanted, []), do: "not #{wanted}, and in no state"
+  defp states_said(wanted, states), do: "not #{wanted}, but #{Enum.join(states, ", ")}"
+
   # What a find of the same locator says now: the names nearest to it, as its not_found does, or the element
   # that is there and never reached the state.
   defp with_names_after_wait({{:error, "timeout", detail}, state}, entry, %{locator: locator, state: wanted}) do
@@ -3008,7 +3014,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         {{:error, "timeout", told}, state}
 
       {{:ok, %{"elements" => [element | _more]}}, state} ->
-        {{:error, "timeout", "#{detail}. It is there, #{if wanted == "visible", do: "hidden", else: "not #{wanted}"}: #{NearestNames.describe_element(element, locator)}"}, state}
+        {{:error, "timeout", "#{detail}. It is there, #{states_said(wanted, element["states"])}: #{NearestNames.describe_element(element, locator)}"}, state}
 
       {{:error, code, why}, state} ->
         {{:error, "timeout", "#{detail}. What is on the screen could not be read: #{code}: #{why}"}, state}
@@ -3345,7 +3351,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "For something that appears later, after an action: {{tool:ui_open}} has already waited for its page. Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
+        "For something that appears later, after an action: {{tool:ui_open}} has already waited for its page. Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it; current: the web page marks it as the current one, as a navigation's link to the open page, which is not selected), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 
