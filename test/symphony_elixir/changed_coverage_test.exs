@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.ChangedCoverageTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.ChangedCoverage
+  alias SymphonyElixir.{ChangedCoverage, CoverageReport}
   alias SymphonyElixir.TestRunner.ExUnit, as: ExUnitResults
 
   @tests %{
@@ -144,10 +144,11 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
     # `bar.ex` changed too: its test runs, as a plain `mix test` of the change would run it.
     tests = ["test/extra_test.exs", "test/symphony_elixir/bar_test.exs", "test/symphony_elixir/foo_test.exs", "test/symphony_elixir/other_test.exs"]
-    assert_received {:run_parts, [{"part-1", ^tests}], [SymphonyElixir.Foo]}
-    assert_received {:coverage, [SymphonyElixir.Foo], ["part-1"]}
+    assert_received {:run_parts, [{"part-1", ^tests}], [SymphonyElixir.Foo, SymphonyElixir.Other]}
+    assert_received {:coverage, [SymphonyElixir.Foo, SymphonyElixir.Other], ["part-1"]}
 
     assert [
+             "checking SymphonyElixir.Other: named by edited test/symphony_elixir/other_test.exs",
              "skipped SymphonyElixir.Bar: in mix.exs test_coverage ignore_modules",
              "skipped SymphonyElixir.Foo.Helper: in mix.exs test_coverage ignore_modules" | _rest
            ] = infos()
@@ -193,10 +194,45 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     assert_received {:run_parts, [{"part-1", ["test/symphony_elixir/foo_test.exs", "test/symphony_elixir/other_test.exs"]}], [SymphonyElixir.Foo.Helper, SymphonyElixir.Other]}
     lines = infos()
     assert "SymphonyElixir.Foo.Helper 100.00% (lib/symphony_elixir/foo.ex)" in lines
-    assert "checking SymphonyElixir.Bar: named by deleted test/symphony_elixir/gone_test.exs" in lines
+    assert "checking SymphonyElixir.Foo.Helper: named by deleted test/symphony_elixir/gone_test.exs" in lines
     assert "checking SymphonyElixir.Other: named by deleted test/symphony_elixir/gone_test.exs" in lines
     assert "skipped SymphonyElixir.Bar: in mix.exs test_coverage ignore_modules" in lines
     assert "SymphonyElixir.Other 50.00%, uncovered: lib/symphony_elixir/other.ex:552" in lines
+  end
+
+  test "checks the unchanged modules an edited test names, the ones CI's report blames on the change, with --all too" do
+    git = fn
+      ["merge-base" | _] -> {:ok, "abc123\n"}
+      ["diff", "--name-only", "--diff-filter=ACMR", "abc123"] -> {:ok, "test/symphony_elixir/other_test.exs\n"}
+      ["diff", "--name-only", "--diff-filter=D", "abc123"] -> {:ok, ""}
+      ["ls-files" | _] -> {:ok, ""}
+    end
+
+    lines = fn module -> [{{module, 3}, {1, 0}}, {{module, 158}, {0, 1}}] end
+    fakes = deps(%{git: git, coverage: fn modules, _exports -> Map.new(modules, &{&1, {:ok, lines.(&1)}}) end})
+
+    for opts <- [[], [all: true]] do
+      assert {:error, message} = ChangedCoverage.run(opts, fakes)
+      assert message =~ "1 changed module(s) below 100% coverage: SymphonyElixir.Other."
+      assert_received {:run_parts, _parts, [SymphonyElixir.Other]}
+      assert "checking SymphonyElixir.Other: named by edited test/symphony_elixir/other_test.exs" in infos()
+    end
+
+    # CI's report, of the whole app's coverage, fails the same module and no other.
+    report = %{
+      git: git,
+      modules: fakes.modules,
+      coverage: fn -> Map.new(fakes.modules.(), fn {module, _source} -> {module, lines.(module)} end) end,
+      read_file: fn
+        "baseline" -> {:ok, Jason.encode!(%{modules: Map.new(fakes.modules.(), fn {module, _source} -> {inspect(module), %{uncovered: []}} end)})}
+        file -> {:ok, Map.fetch!(@tests, file)}
+      end,
+      write_file: fn _path, _text -> :ok end,
+      info: fn _line -> :ok end,
+      print: fn _line -> :ok end
+    }
+
+    assert {:error, "1 module(s) below 100% coverage, their uncovered lines above: SymphonyElixir.Other"} = CoverageReport.run([base: "origin/main", baseline: "baseline"], report)
   end
 
   test "fails naming a deleted test git could not read" do
@@ -259,15 +295,17 @@ defmodule SymphonyElixir.ChangedCoverageTest do
       ["ls-files" | _] -> {:ok, ""}
     end
 
-    read_file = fn path -> flunk("read #{path} to find the tests that name no module") end
+    # Read for the modules it names, and no other test to find the tests that name a module.
+    read_file = fn "test/symphony_elixir/other_test.exs" -> "alias SymphonyElixir.Other\n" end
 
-    assert :ok = ChangedCoverage.run([ignore_modules: [SymphonyElixir.Bar]], deps(%{git: git, read_file: read_file}))
+    assert :ok = ChangedCoverage.run([ignore_modules: [SymphonyElixir.Bar, SymphonyElixir.Other]], deps(%{git: git, read_file: read_file}))
 
     assert_received {:run_parts, [{"part-1", ["test/symphony_elixir/bar_test.exs", "test/symphony_elixir/other_test.exs"]}], []}
     refute_received {:coverage, _modules, _exports}
 
     assert infos() == [
              "skipped SymphonyElixir.Bar: in mix.exs test_coverage ignore_modules",
+             "skipped SymphonyElixir.Other: in mix.exs test_coverage ignore_modules",
              "running 2 test file(s) in 1 part(s), no coverage:\n  test/symphony_elixir/bar_test.exs\n  test/symphony_elixir/other_test.exs",
              "3 tests passed in 1 part(s)\n3 tests, 0 failures",
              "no changed lib/ module to check"
@@ -285,7 +323,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     spec = "test/symphony_elixir/other_test.exs:4"
     outputs = %{"part-1" => {2, failed_output([spec])}, "retry" => {2, failed_output([spec])}}
 
-    assert {:error, "1 test(s) fail: " <> _rest} = ChangedCoverage.run([], deps(%{git: git, run_parts: run_parts(outputs)}))
+    assert {:error, "1 test(s) fail: " <> _rest} = ChangedCoverage.run([ignore_modules: [SymphonyElixir.Other]], deps(%{git: git, run_parts: run_parts(outputs)}))
     assert_received {:run_parts, [{"retry", [^spec]}], []}
     refute "no changed lib/ module to check" in infos()
   end
