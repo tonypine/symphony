@@ -566,3 +566,45 @@ func TestAnAnswerRefusedPastTheLimitIsKeptUntilItsRunnerListens(t *testing.T) {
 		t.Fatalf("acks %v connections %q", acks, connections)
 	}
 }
+
+// Symphony writes to the stream every few seconds: one that brings nothing is a dead connection, which nothing else
+// tells. The next opens another, resuming after the last command.
+func TestAStreamThatFallsSilentIsReconnected(t *testing.T) {
+	fake := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = io.WriteString(w, event(3, "run.start"))
+		return true
+	}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	logs := &bytes.Buffer{}
+	stream := New(server.URL+"/agent", "agc_1.secret", log.New(logs, "", 0))
+	stream.MinBackoff, stream.SilentAfter = time.Millisecond, 50*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	handled := 0
+	// A command that takes longer than the silence allowed is no silence of Symphony's.
+	go func() {
+		done <- stream.Run(ctx, func(Command) error { handled++; time.Sleep(150 * time.Millisecond); return nil })
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if connections, _ := fake.seen(); len(connections) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never reconnected")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	connections, acks := fake.seen()
+	if connections[1] != "3" || len(acks) != 1 || handled != 1 {
+		t.Fatalf("connections = %v, acks = %v, handled %d", connections, acks, handled)
+	}
+	if !strings.Contains(logs.String(), "Symphony sent nothing on the command stream for 50ms: its connection is taken as lost") {
+		t.Fatalf("log = %s", logs)
+	}
+}

@@ -365,6 +365,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert %{title: "Host desktop in use", detail: "SY-61 QA"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1", turn: "SY-61 QA"})
   end
 
+  test "a silent machine names its VMs that still report, and one heard again says why it was silent" do
+    silent = %{host_id: "hst_1", last_reported_at: "2026-12-09T10:00:00Z", reporting_vms: ["lab-1", "lab-2"]}
+    assert %{title: "Host silent", detail: "Last reported at 2026-12-09T10:00:00Z · Its VMs still report: lab-1, lab-2"} = render("infrastructure.host_silent", silent)
+
+    heard_again = %{host_id: "hst_1", silent_at: "2026-12-09T10:04:00Z", cause: "Its last 3 reports got no answer"}
+    assert %{title: "Host heard again", detail: "Silent since 2026-12-09T10:04:00Z · Its last 3 reports got no answer"} = render("infrastructure.host_heard_again", heard_again)
+  end
+
   test "a setup step with no name still reads as one" do
     assert %{title: "Setup step", detail: "done"} = render("run.setup_step", %{run_id: "run-4", state: "done", started_at: "t1"})
   end

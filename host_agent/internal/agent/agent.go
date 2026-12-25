@@ -27,6 +27,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/reconnect"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
@@ -47,9 +48,11 @@ type Agent struct {
 	// StateDir holds the agent's identity and, under projects/, the Compose projects.
 	StateDir string
 	Interval time.Duration
-	Version  string
-	Hostname func() (string, error)
-	Docker   apply.Runner
+	// AnswerTimeout is how long a machine's pass waits for one answer of its hypervisor (answerTimeout when zero).
+	AnswerTimeout time.Duration
+	Version       string
+	Hostname      func() (string, error)
+	Docker        apply.Runner
 	// FindDocker is the path of the host's docker CLI, empty when it has none and so no container and no
 	// volume, and an error when it has one the agent may not run; nil on a host that has one for its
 	// sandboxes (Docker).
@@ -114,6 +117,8 @@ type Agent struct {
 	SetupProgram string
 
 	client *channel.Client
+	// requestTimeout is how long Symphony has to answer a request (channel.New's when zero).
+	requestTimeout time.Duration
 	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
 	hostID        string
 	commandStream *commands.Stream
@@ -177,6 +182,8 @@ type heartbeat struct {
 	dataBytes   map[string]int64
 	dataBytesAt time.Time
 	sentAt      time.Time
+	// missed are the reports Symphony has not taken since the last it took, which the next one tells it; nil for none.
+	missed *manifest.MissedReports
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -311,7 +318,8 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
-	a.Trust.Apply(a.commandStream.HTTP)
+	// Its own connections, as the channel's client has: neither waits on, nor keeps up, one the other is stuck on.
+	a.commandStream.HTTP.Transport = reconnect.NewTransport(a.Trust.Transport())
 	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.commandStream.Answered = a.commandAnswered
 	a.commandStream.Connected = a.commandStreamHeard
@@ -369,7 +377,10 @@ func (a *Agent) loadTrust() error {
 // channel is a client of the channel at url, trusting what Trust trusts.
 func (a *Agent) channel(url, credential string) *channel.Client {
 	client := channel.New(url, credential)
-	a.Trust.Apply(client.HTTP)
+	if a.requestTimeout > 0 {
+		client.HTTP.Timeout = a.requestTimeout
+	}
+	client.HTTP.Transport = reconnect.NewTransport(a.Trust.Transport())
 	return client
 }
 
@@ -603,7 +614,6 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 // send reports the host: report with its figures, capacity and runs. Its caller holds heartbeat.sending.
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
-	a.heartbeat.sentAt = time.Now()
 	if a.heartbeat.contents != nil {
 		contents := *a.heartbeat.contents
 		contents.AgeSeconds = int(time.Since(a.heartbeat.contentsAt).Seconds())
@@ -634,18 +644,45 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.putBuild(&report)
-	answer, err := a.client.Report(ctx, report)
+	answer, err := a.deliver(ctx, report)
 	if err != nil {
-		a.Log.Printf("report: %v", err)
 		return
 	}
-	a.reportTaken()
 	if a.githubRunners != nil {
 		a.githubRunners.Taken(ctx, report.GitHubRunners)
 	}
 	usageAccepted()
 	vmUsageAccepted()
 	a.runsReported(answer)
+}
+
+// deliver sends report to Symphony, telling it of the reports it did not take before this one, and why the last was not:
+// what kept the host silent is known only here. Its caller holds heartbeat.sending.
+func (a *Agent) deliver(ctx context.Context, report manifest.Report) (channel.ReportAnswer, error) {
+	sentAt := time.Now()
+	a.heartbeat.mu.Lock()
+	a.heartbeat.sentAt = sentAt
+	report.MissedReports = a.heartbeat.missed
+	a.heartbeat.mu.Unlock()
+	answer, err := a.client.Report(ctx, report)
+	if err == nil {
+		a.reportTaken()
+	} else {
+		a.Log.Printf("report: %v", err)
+	}
+	a.heartbeat.mu.Lock()
+	defer a.heartbeat.mu.Unlock()
+	if err == nil {
+		a.heartbeat.missed = nil
+		return answer, nil
+	}
+	missed := manifest.MissedReports{Since: sentAt.UTC().Format(time.RFC3339)}
+	if earlier := a.heartbeat.missed; earlier != nil {
+		missed = *earlier
+	}
+	missed.Count, missed.Error = missed.Count+1, err.Error()
+	a.heartbeat.missed = &missed
+	return answer, err
 }
 
 // runsReported tells the runs' keepers that Symphony has what a report said of them, and what it answered.

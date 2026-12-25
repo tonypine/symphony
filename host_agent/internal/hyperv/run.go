@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/console"
 )
@@ -49,6 +50,8 @@ func (p PowerShell) command(ctx context.Context, script string) *exec.Cmd {
 	}
 	command := exec.CommandContext(ctx, path, arguments()...)
 	command.Stdin = strings.NewReader(script)
+	// What it started may keep its output open past its end.
+	command.WaitDelay = 5 * time.Second
 	console.HideWindow(command)
 	return command
 }

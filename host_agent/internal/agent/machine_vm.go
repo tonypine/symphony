@@ -34,6 +34,8 @@ type machineVM struct {
 	prepared    bool
 	nextPrepare time.Time
 	lastError   string
+	// lookError is why the last look at the VM could not tell its state; empty when it could.
+	lookError string
 	// lastCommand is how the last command Symphony sent for the VM ended, until a report has carried it.
 	lastCommand *manifest.HostVMCommand
 	// earlierFailures are the commands for the VM that failed and that a later one came after before a report carried
@@ -460,6 +462,9 @@ func (v *machineVM) look(ctx context.Context) (hostVM manifest.HostVM, foreign h
 	// VM that Inspect saw without an owner.
 	creating := v.isCreating()
 	state, err := v.driver.Inspect(ctx)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("the hypervisor gave no answer in %s: %w", v.agent.answerWithin(), err)
+	}
 	creating = v.isCreating() || creating
 	machineID := v.agent.machineID()
 	switch {
@@ -488,6 +493,10 @@ func (v *machineVM) look(ctx context.Context) (hostVM manifest.HostVM, foreign h
 		hostVM.ImageDiskGB = state.ImageDiskGB
 	}
 	v.agent.machine.mu.Lock()
+	v.lookError = ""
+	if err != nil {
+		v.lookError = err.Error()
+	}
 	if v.owned && foreign == (hostvm.Owner{}) {
 		hostVM.HostID = v.hostID
 	}

@@ -82,6 +82,10 @@ type machineState struct {
 	jobVM *channel.JobVMSettings
 	// ticketVM is what Symphony last said a Mac's ticket VMs are made with; nil until it said anything.
 	ticketVM *channel.TicketVMSettings
+	// waitsOn is what the pass that is going asked for last and has no answer to yet, and waitsSince when; empty between
+	// passes.
+	waitsOn    string
+	waitsSince time.Time
 }
 
 // RunMachine is a machine's agent: it waits for a pairing code typed on its setup page (or enrols
@@ -104,6 +108,13 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}
 	a.Board.Record("Agent started", "")
 	go a.watchTrial(ctx)
+	var beating sync.WaitGroup
+	beating.Add(1)
+	go func() {
+		defer beating.Done()
+		a.beatMachine(ctx)
+	}()
+	defer beating.Wait()
 	a.recoverGitHubJobs(ctx)
 	// Before the first report too: a run whose VM this agent does not know yet would be said to be gone.
 	a.runs.Restore(ctx)
@@ -320,6 +331,127 @@ func (a *Agent) machineID() string {
 	return a.hostID
 }
 
+// answerTimeout is how long a pass waits for the hypervisor to answer one question before it goes on without the answer.
+const answerTimeout = time.Minute
+
+// asking runs ask, which asks the machine for what, as a part of a pass: with answerTimeout to answer, and with what it
+// waits on known to the reports sent meanwhile (MachineHeartbeat).
+func (a *Agent) asking(ctx context.Context, what string, ask func(ctx context.Context)) {
+	ctx, cancel := context.WithTimeout(ctx, a.answerWithin())
+	defer cancel()
+	a.waitsOn(what)
+	defer a.waitsOn("")
+	ask(ctx)
+}
+
+func (a *Agent) answerWithin() time.Duration {
+	if a.AnswerTimeout > 0 {
+		return a.AnswerTimeout
+	}
+	return answerTimeout
+}
+
+func (a *Agent) waitsOn(what string) {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.waitsOn, a.machine.waitsSince = what, time.Now()
+}
+
+// whatPassWaitsOn is what the pass that is going waits on, and since when; empty for none.
+func (a *Agent) whatPassWaitsOn() string {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	if a.machine.waitsOn == "" {
+		return ""
+	}
+	return fmt.Sprintf("the agent has waited since %s for %s", a.machine.waitsSince.UTC().Format(time.RFC3339), a.machine.waitsOn)
+}
+
+// silentPasses is how many Intervals may go by with no report before the machine is reported beside its passes.
+const silentPasses = 2
+
+// beatMachine runs MachineHeartbeat every Interval until ctx ends.
+func (a *Agent) beatMachine(ctx context.Context) {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.sentAt = time.Now()
+	a.heartbeat.mu.Unlock()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(a.Interval):
+			a.MachineHeartbeat(ctx, time.Now())
+		}
+	}
+}
+
+// MachineHeartbeat reports the machine when no report was sent for silentPasses Intervals at now, whatever a pass waits
+// on: its VMs, its sandboxes and its problems as the last pass saw them, and what the pass waits on. It says nothing of
+// the machine's runs and GitHub runners: one that came or went since that pass would be told wrong.
+func (a *Agent) MachineHeartbeat(ctx context.Context, now time.Time) {
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
+	a.heartbeat.mu.Lock()
+	due := now.Sub(a.heartbeat.sentAt) >= silentPasses*a.Interval
+	last := a.heartbeat.last
+	a.heartbeat.mu.Unlock()
+	if !due {
+		return
+	}
+	report := a.machineReport()
+	report.HostVM, report.HostVMs, report.HardwareID = last.HostVM, last.HostVMs, last.HardwareID
+	report.Capacity, report.MacosVMs, report.MacosImage, report.JobVMFence = last.Capacity, last.MacosVMs, last.MacosImage, last.JobVMFence
+	problems := slices.DeleteFunc([]string{last.Error, a.whatPassWaitsOn()}, func(problem string) bool { return problem == "" })
+	report.Error = strings.Join(problems, "; ")
+	if a.githubRunners != nil {
+		report.GitHubRunner = &manifest.GitHubRunnerReadiness{Problem: "The Mac's agent has not looked at its job VMs since its last report."}
+	}
+	answer, err := a.deliver(ctx, report)
+	a.Board.Reported(err, (*status.HostVM)(answer.HostVM))
+}
+
+// machineReport is what every report of a machine says, with nothing asked of its hypervisor.
+func (a *Agent) machineReport() manifest.Report {
+	report := manifest.Report{
+		Status:         manifest.StatusLive,
+		Services:       map[string]string{},
+		Machine:        manifest.Machine(a.Machine.Read()),
+		AgentVersion:   a.Version,
+		AgentStartedAt: a.StartedAt.UTC().Format(time.RFC3339),
+		DeletesVMs:     true,
+		FirstVMDeleted: a.isVMGone(hostvm.FirstName),
+	}
+	a.putBuild(&report)
+	return report
+}
+
+// deliverPass sends a pass's report, and keeps of it what a heartbeat repeats (MachineHeartbeat): how a VM's last commands
+// ended is told once.
+func (a *Agent) deliverPass(ctx context.Context, report manifest.Report) (channel.ReportAnswer, error) {
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
+	last := report
+	last.HostVM = withoutCommands(report.HostVM)
+	vms := []manifest.HostVM{}
+	for i := range *report.HostVMs {
+		vms = append(vms, *withoutCommands(&(*report.HostVMs)[i]))
+	}
+	last.HostVMs = &vms
+	a.heartbeat.mu.Lock()
+	a.heartbeat.last = last
+	a.heartbeat.mu.Unlock()
+	return a.deliver(ctx, report)
+}
+
+func withoutCommands(vm *manifest.HostVM) *manifest.HostVM {
+	if vm == nil {
+		return nil
+	}
+	kept := *vm
+	kept.LastCommand, kept.EarlierFailures = nil, nil
+	return &kept
+}
+
 // MachinePass prepares again each VM that is due, then reports the machine and its VMs' states,
 // and keeps what Symphony answers for the status page and the tray.
 func (a *Agent) MachinePass(ctx context.Context) {
@@ -339,7 +471,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	var first *manifest.HostVM
 	reported := []manifest.HostVM{}
 	for i, vm := range vms {
-		seen[i], foreign[i] = vm.look(ctx)
+		a.asking(ctx, "the state of the host VM "+vm.name, func(ctx context.Context) { seen[i], foreign[i] = vm.look(ctx) })
 		if a.isVMGone(vm.name) {
 			// It went while it was looked at.
 			a.dropVM(vm)
@@ -352,19 +484,11 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	}
 	reported = append(append(reported, a.goneVMs()...), a.unopenedVMs()...)
 	figures := a.Machine.Read()
-	report := manifest.Report{
-		Status:         manifest.StatusLive,
-		Services:       map[string]string{},
-		Machine:        manifest.Machine(figures),
-		AgentVersion:   a.Version,
-		AgentStartedAt: a.StartedAt.UTC().Format(time.RFC3339),
-		HostVM:         first,
-		HostVMs:        &reported,
-		DeletesVMs:     true,
-		FirstVMDeleted: a.isVMGone(hostvm.FirstName),
-		HardwareID:     a.hardwareID(ctx),
-		Error:          a.vmErrors(vms),
-	}
+	report := a.machineReport()
+	report.Machine, report.HostVM, report.HostVMs = manifest.Machine(figures), first, &reported
+	a.asking(ctx, "the machine's hardware", func(ctx context.Context) { report.HardwareID = a.hardwareID(ctx) })
+	report.Error = a.vmErrors(vms)
+	a.waitsOn("its runs, its GitHub jobs and the VMs of both")
 	if a.Sandboxes != nil {
 		report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
 		a.putRuns(ctx, &report, figures)
@@ -377,19 +501,16 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		report.JobVMFence = fence.Fence(ctx)
 	}
 	a.putMacosVMs(ctx, &report)
-	a.putBuild(&report)
+	a.waitsOn("")
 	vmUsageAccepted := a.putVMUsage(&report)
-	answer, err := a.client.Report(ctx, report)
-	if err != nil {
-		a.Log.Printf("report: %v", err)
-	}
+	answer, err := a.deliverPass(ctx, report)
 	a.Board.Reported(err, (*status.HostVM)(answer.HostVM))
 	if err != nil {
 		return
 	}
-	a.reportTaken()
 	vmUsageAccepted()
 	a.runsReported(answer)
+	a.waitsOn("the removal of its ended GitHub runners")
 	// Before the ended runners are removed: whether their job VM stays is the answer's to say.
 	if jobs, ok := a.GitHubJobs.(keeping); ok {
 		jobs.Keep(answer.JobVMKeep, time.Now())
@@ -397,6 +518,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	if a.githubRunners != nil {
 		a.githubRunners.Taken(ctx, report.GitHubRunners)
 	}
+	a.waitsOn("")
 	a.keepJobVMSettings(answer.JobVM)
 	a.keepTicketVMSettings(answer.TicketVM)
 	for i, vm := range vms {
@@ -411,9 +533,9 @@ func (a *Agent) MachinePass(ctx context.Context) {
 			}
 			a.Board.HeardOfOtherVM(vm.name, (*status.HostVM)(summary))
 		}
-		vm.heard(ctx, seen[i], foreign[i], summary, settings)
+		a.asking(ctx, "a change of the host VM "+vm.name, func(ctx context.Context) { vm.heard(ctx, seen[i], foreign[i], summary, settings) })
 	}
-	a.settleDeletions(ctx, answer)
+	a.asking(ctx, "the state of the host VM "+hostvm.FirstName, func(ctx context.Context) { a.settleDeletions(ctx, answer) })
 	a.openAnsweredVMs(answer)
 	a.keepSetupProgram(ctx, answer.InstallerSHA256)
 }
@@ -470,6 +592,9 @@ func (a *Agent) vmErrors(vms []*machineVM) string {
 	for _, vm := range vms {
 		if vm.lastError != "" {
 			found = append(found, vm.label(vm.lastError))
+		}
+		if vm.lookError != "" && !strings.Contains(vm.lastError, vm.lookError) {
+			found = append(found, vm.label(vm.lookError))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(a.machine.unopened)) {
