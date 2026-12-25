@@ -611,6 +611,37 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       refute Map.has_key?(no_map, :slice) or Map.has_key?(no_map, :earlier_round)
     end
 
+    test "a trace after a redraft reads the passages that changed, of the plan's text and of each sub-ticket's ask", ctx do
+      stands = "The queue holds one job. " |> String.duplicate(10) |> String.trim()
+      sub = fn key, ask -> %{key: key, title: "Part #{key}", ask: ask, after: []} end
+      split = %{parts: ["runner"], shape: "split", text: "Approach: retry in the runner. #{stands}"}
+
+      first = draft!(ctx, Map.put(split, :sub_tickets, [sub.("s1", "Retry. #{stands}"), sub.("s2", "Log it."), sub.("s3", "Say so."), sub.("s4", "Count it.")]))
+      traced!(ctx, first)
+
+      now = [sub.("s1", "Retry twice. #{stands}"), sub.("s2", "Log each try with its cause."), sub.("s4", "Count it."), sub.("s5", "Show it.")]
+      second = draft!(ctx, Map.merge(split, %{text: "Approach: retry twice in the runner. #{stands}\n\nTests: extend runner_test.", sub_tickets: now}))
+      %{earlier_round: %{changed: changed}} = facts = Facts.plan_trace(ctx.record, second, Facts.events(ctx.issue_id), map: ctx.map)
+
+      assert %{fields: ["text", "sub_tickets"], checks: [], removed_checks: []} = changed
+
+      # A passage that only came has nothing before it.
+      assert changed.text == [
+               %{was: "retry in the runner.", now: "retry twice in the runner."},
+               %{was: "", now: "Tests: extend runner_test."}
+             ]
+
+      # An ask most of which is new is read whole.
+      assert changed.sub_tickets == [
+               %{key: "s1", fields: ["ask"], ask: [%{was: "Retry.", now: "Retry twice."}]},
+               %{key: "s2", fields: ["ask"]},
+               %{key: "s5", new: true},
+               %{key: "s3", removed: true}
+             ]
+
+      assert {:ok, _json} = Jason.encode(facts)
+    end
+
     test "SY-96: the final check, and any turn after it, know the pull request Symphony just merged as merged", ctx do
       {:ok, _plan} = TicketPlan.write(ctx.repo, ctx.issue_id, plan())
       # The merge is a moment old: every record of the pull request still says open.

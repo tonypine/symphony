@@ -30,6 +30,53 @@
       "issue": "QA-101"
     }
   ],
+  "versions": [
+    {"name": "currency", "title": "Prices show the currency of the buyer", "minutes_ago": 12960, "published": true},
+    {"name": "tags", "title": "Search looks at the tags of a product too", "minutes_ago": 4320, "published": true},
+    {
+      "name": "pictures", "title": "Product pictures open full size", "minutes_ago": 2900, "published": false,
+      "runs": [{"run_id": "9102", "workflow": "images", "workflow_path": ".github/workflows/images.yml", "conclusion": "cancelled", "minutes_ago": {"started_at": 2899, "finished_at": 2890}}]
+    },
+    {"name": "reviews", "title": "Buyers can leave a review of a product", "minutes_ago": 1800, "adds": ["db/0007_reviews.sql"], "published": true},
+    {"name": "wish_list", "title": "A buyer keeps a wish list", "minutes_ago": 1200, "published": true},
+    {
+      "name": "stock", "title": "Stock is counted when an order is paid", "minutes_ago": 380, "adds": ["db/0008_stock.sql"], "published": false,
+      "runs": [
+        {
+          "run_id": "9104", "workflow": "images", "workflow_path": ".github/workflows/images.yml", "conclusion": "failure",
+          "failed_checks": ["build api"], "failed_check_url": "https://github.com/symphony-qa/seed/actions/runs/9104/job/1",
+          "rerun_refusal": "GitHub refused: Must have admin rights to Repository. (HTTP 403).", "minutes_ago": {"started_at": 379, "finished_at": 371}
+        }
+      ]
+    },
+    {
+      "name": "invoices", "title": "Order emails carry the invoice", "minutes_ago": 200, "published": false,
+      "runs": [
+        {
+          "run_id": "9105", "workflow": "images", "workflow_path": ".github/workflows/images.yml", "conclusion": "failure",
+          "failed_checks": ["build api", "build site"], "failed_check_url": "https://github.com/symphony-qa/seed/actions/runs/9105/job/1", "minutes_ago": {"started_at": 199, "finished_at": 187}
+        }
+      ]
+    },
+    {
+      "name": "registry", "title": "Images are built on one runner", "minutes_ago": 95, "published": false,
+      "runs": [{"run_id": "9106", "workflow": "images", "workflow_path": ".github/workflows/images.yml", "conclusion": "success", "minutes_ago": {"started_at": 94, "finished_at": 88}}]
+    },
+    {
+      "name": "readme", "title": "The readme names the services", "minutes_ago": 60, "published": false,
+      "runs": [{"run_id": "9107", "workflow": "lint", "workflow_path": ".github/workflows/lint.yml", "conclusion": "success", "minutes_ago": {"started_at": 59, "finished_at": 58}}]
+    },
+    {
+      "name": "filters", "title": "Search filters by price", "minutes_ago": 6, "published": false,
+      "runs": [
+        {"run_id": "9108", "workflow": "images", "workflow_path": ".github/workflows/images.yml", "minutes_ago": {"started_at": 5}},
+        {
+          "run_id": "9109", "workflow": "lint", "workflow_path": ".github/workflows/lint.yml", "conclusion": "failure",
+          "failed_checks": ["lint"], "failed_check_url": "https://github.com/symphony-qa/seed/actions/runs/9109/job/1", "minutes_ago": {"started_at": 5, "finished_at": 4}
+        }
+      ]
+    }
+  ],
   "infrastructure": {
     "provider_accounts": [
       {
@@ -155,13 +202,13 @@
         "environment_id": "env_qa_production",
         "host_id": "hst_qa_br_se1",
         "revision_id": "enr_qa_production",
-        "commit": "4c1f0e2b7a9d3586e0f14c2a8b6d9e7350f1a2c4",
+        "commit": "{version:tags}",
         "kind": "deploy",
         "state": "live",
         "stage": null,
         "started_by": "Director",
         "plan": {
-          "commit": "4c1f0e2b7a9d3586e0f14c2a8b6d9e7350f1a2c4",
+          "commit": "{version:tags}",
           "title": "Search looks at the tags of a product too",
           "host_id": "hst_qa_br_se1",
           "revision_id": "enr_qa_production",
@@ -212,13 +259,13 @@
         "environment_id": "env_qa_production",
         "host_id": "hst_qa_br_se1",
         "revision_id": "enr_qa_production",
-        "commit": "9ab37d1e5c0f4826b3a7d918e2c64f50a1b3d7e9",
+        "commit": "{version:reviews}",
         "kind": "deploy",
         "state": "failed",
         "stage": null,
         "started_by": "Director",
         "plan": {
-          "commit": "9ab37d1e5c0f4826b3a7d918e2c64f50a1b3d7e9",
+          "commit": "{version:reviews}",
           "title": "Buyers can leave a review of a product",
           "host_id": "hst_qa_br_se1",
           "revision_id": "enr_qa_production",

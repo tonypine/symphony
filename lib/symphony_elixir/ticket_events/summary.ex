@@ -519,6 +519,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.environment_removing", payload, _event), do: {"Environment being removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.environment_removed", payload, _event), do: {"Environment removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.published_images_read", payload, _event), do: {"Published images read", [text(payload, :problem) || text(payload, :registry)]}
+  defp summary("infrastructure.versions_changed", payload, _event), do: {"Versions changed", [text(payload, :repository_id)]}
+
+  defp summary("infrastructure.version_rerun", payload, _event) do
+    refusal = text(payload, :refusal)
+    title = ["#{text(payload, :workflow) || "Build"} #{if refusal, do: "not run again", else: "run again"}" | prefixed("on", short_sha(text(payload, :commit)))]
+    {Enum.join(title, " "), [text(payload, :repository_id), refusal]}
+  end
+
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
@@ -624,6 +632,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("plan.traced", payload, _event), do: {"Plan traced", [traced(payload)]}
   defp summary("reach.traced", payload, _event), do: {reach_title(list(field(payload, :passes))), [reach_parts(list(field(payload, :parts)))]}
   defp summary("qa_pass.judged", payload, _event), do: {"QA pass on #{reach_pass(payload)}: #{text(payload, :verdict)}", [text(payload, :summary)]}
+  defp summary("plan.trace_read", _payload, _event), do: {"Plan read by its reviewer", ["The gaps found before are marked next"]}
   defp summary("plan.publish_refused", payload, _event), do: {"Plan not published", [text(payload, :reason)]}
 
   defp summary("check.proved", payload, _event) do

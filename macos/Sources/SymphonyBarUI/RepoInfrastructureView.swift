@@ -29,6 +29,8 @@ public struct RepoInfrastructureActions {
     public var dismissDeploy: () -> Void = {}
     public var retryDeploy: (_ environmentID: String) -> Void = { _ in }
     public var endUndo: (_ environmentID: String) -> Void = { _ in }
+    /// Try Again on a version whose build failed.
+    public var rerunVersion: (_ commit: String) -> Void = { _ in }
     public var openRemoval: (_ environmentID: String) -> Void = { _ in }
     public var typeRemovalName: (String) -> Void = { _ in }
     public var confirmRemoval: () -> Void = {}
@@ -86,6 +88,9 @@ public struct RepoInfrastructureContent: Equatable {
     public var oldCopySheet: InfrastructureOldCopySheet?
     /// Why a move could not be stopped.
     public var stopRefusal: String?
+    /// The version whose build is being asked for again, and why each could not be, by commit.
+    public var rerunning: String?
+    public var rerunProblems: [String: String] = [:]
 
     public init(
         repository: String, section: RepoInfrastructure?, readError: InfrastructureReadError? = nil, openedID: String? = nil,
@@ -110,6 +115,13 @@ public struct RepoInfrastructureContent: Equatable {
     public func moving(_ sheet: InfrastructureMoveSheet?, oldCopy: InfrastructureOldCopySheet? = nil, stopRefusal: String? = nil) -> RepoInfrastructureContent {
         var content = self
         (content.moveSheet, content.oldCopySheet, content.stopRefusal) = (sheet, oldCopy, stopRefusal)
+        return content
+    }
+
+    /// The same content, with the version whose build is being asked for again, and why each could not be.
+    public func rerunning(_ commit: String?, problems: [String: String]) -> RepoInfrastructureContent {
+        var content = self
+        (content.rerunning, content.rerunProblems) = (commit, problems)
         return content
     }
 

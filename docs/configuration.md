@@ -3222,7 +3222,8 @@ no ticket, so it can neither change nor read the repository; its only tools are 
 ticket through Symphony only: with its `move` at any junction and with its route at
 `after_qa_blocked` (below); a ticket it files that blocks this one
 holds it, as a question does. Its own
-run is recorded on the ticket (`run.started`, `run.ended` with its model and tokens, `counted: false`
+run is recorded on the ticket (`run.started`, `run.ended` with its model, its time (`duration_ms`) and its tokens, those by kind in
+`signal_details.usage`: `new_input_tokens`, `cached_input_tokens` and `output_tokens`; `counted: false`
 so the dispatch-loop guard ignores it), and its tokens count toward the ticket under the phase it ran
 in. A dispatch pause stops it as it stops any run. Read on each dispatch, so a change applies without
 a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
@@ -3268,15 +3269,26 @@ exactly as before.
   `size` (`tokens`, `runs`) and, for a split, `sub_tickets`. A plan holds at most 30 checks and 12
   sub-tickets: one with more is an answer Symphony refuses. Symphony names the checks `c1`, `c2`
   and so on (a later version's new check gets an id no version used), cuts a text that is too
-  long, and records the plan as a draft, `plan.drafted`. A draft is not the ticket's plan: no run
+  long, and records the plan as a draft, `plan.drafted`. A later draft may be given as a change of the
+  last one (`plan_change`: words of its text to replace, and the checks and sub-tickets that change, are
+  new or go). Symphony makes the whole plan of it, reads it as any plan and stores it whole, so what the
+  change does not name stands word for word, its checks under the same ids. A split's draft may hold the
+  `plan` of each new sub-ticket, in the same form without `shape` and `sub_tickets`, and with the `services` its
+  runs start with: Symphony checks it as it checks any plan, against the map of that sub-ticket's repository. A draft is not the ticket's plan: no run
   reads it, it files no sub-ticket, and the person gets no update yet.
 - **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
   with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
   code, its CI and its services, and none that reads the ticket's record or a pull request: it
   follows the path the result takes through the real parts, and lists its segments and its gaps
-  (`plan.traced`). It is never told that there were drafts before. It reads the protected paths too: a plan that changes one
+  (`plan.traced`). While it traces it is told of no gap found before. It reads the protected paths too: a plan that changes one
   without saying that the person must allow it has a major gap. When the trace before left major
-  gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
+  gaps, the same session is asked about them once its own trace is written, in the same turn, and marks each one
+  closed, partly closed or open. An answer that holds no trace Symphony can read goes back to its session
+  once, with why, in the same turn. The trace is stored as soon as it is read (`plan.trace_read`), so when the
+  turn ends without the marks, the next step asks a fresh session for those alone. A trace after a redraft that cuts the same slice of the map gets the segments
+  read before and the passages the redraft changed: it reads again what those touch and what had a gap, and
+  the other segments stand as they were read. The trace holds the commit it read the code at (`commit`), and a segment
+  may name the `files` its evidence rests on. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
   question. A segment that is not there and that nobody makes is always a major gap; one a limit of the plan
   covers, or that is the pipeline's own (the next run on `main`, a published build), needs no owner.
@@ -3342,8 +3354,15 @@ exactly as before.
 - **Split.** For each entry of a split plan's `sub_tickets` Symphony creates a sub-ticket under the
   ticket: Urgent, in the ticket's team and project, assigned as the ticket is (an entry with a
   `repo` of its own goes to that repo's first routed team and project). The entry's `ask` is its
-  description and its first `ask.recorded` (`source: parent`), so its own Grooming plans from it.
-  Every sub-ticket is created in Symphony's record first, in `Todo`, with a Symphony identifier, its
+  description and its first `ask.recorded` (`source: parent`), and the `plan` the split wrote for it is its first
+  `plan.drafted`, with the `run_id` of the turn that wrote it. Its own Grooming then starts with the trace, once
+  the ticket is about to start: on the code the siblings it waited for merged. One with no `plan`, with an ask or a message newer
+  than it, or whose plan is refused by then (a note on it says why) is drafted by its own Conductor first.
+- **What a sub-ticket's first trace takes as read.** The segments of the parent's newest trace that the
+  sub-ticket owns, with their evidence. One is read again when a gap was found on it, or when the code moved since the
+  parent's trace (`commit`) and it names no `files`, or git lists one of them (or a file in a folder it names) as changed between
+  that commit and the sub-ticket's workspace. All are read again when git cannot compare the two, as for a sub-ticket in another repository.
+- **How a sub-ticket is filed.** Every sub-ticket is created in Symphony's record first, in `Todo`, with a Symphony identifier, its
   parent and its dependencies (one that waits `after` siblings depends on each from the start, and
   the dispatch gate holds it until they are done); its Linear issue is created from the record
   afterwards, so a Linear that is down or slow never stops a split. An entry that names the `identifier` of a

@@ -50,9 +50,9 @@ struct EnvironmentPage: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             EnvironmentMenuButton(card: card, actions: actions)
-            if let latest = section.latestOffer(environment) {
+            if let latest = section.latestOffer(environment, detail: detail) {
                 InfrastructureButton(
-                    RepoInfrastructure.deployLatestTitle, kind: latest.primary ? .primary : .secondary, offReason: section.deployOffReason(environment)
+                    RepoInfrastructure.deployLatestTitle(latest.commit), kind: latest.primary ? .primary : .secondary, offReason: section.deployOffReason(environment)
                 ) { actions.openDeploy(environment.id, latest.commit) }
                     .qaPart("deploy-latest")
             }
@@ -123,8 +123,8 @@ struct EnvironmentPage: View {
         if environment.removal == nil {
             read { detail in
                 VersionsTable(
-                    environmentID: environment.id, rows: section.versionRows(detail, of: environment), problem: detail.versionsProblem,
-                    offReason: section.deployOffReason(environment), actions: actions
+                    environmentID: environment.id, rows: section.versionRows(detail, of: environment, rerunProblems: content.rerunProblems),
+                    problem: detail.versionsProblem, offReason: section.deployOffReason(environment), rerunning: content.rerunning, actions: actions
                 )
             }
         }
@@ -136,6 +136,8 @@ struct EnvironmentPage: View {
             drawn(detail)
         } else if let error = content.detailError {
             InfrastructureCard { InfrastructureProblemRow(message: RepoInfrastructureView.sentence(error)) }
+        } else {
+            EmptyState(title: content.tab.readingTitle, symbol: content.tab.symbol, showsSpinner: true).frame(maxWidth: .infinity)
         }
     }
 }
@@ -216,6 +218,8 @@ private struct VersionsTable: View {
     let problem: String?
     /// Why none of its buttons can be pressed.
     let offReason: String?
+    /// The version whose build is being asked for again.
+    let rerunning: String?
     let actions: RepoInfrastructureActions
 
     var body: some View {
@@ -233,18 +237,24 @@ private struct VersionsTable: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(row.migrations.joined(separator: "\n"))
-                    VersionStanding(standing: row.standing)
+                    VersionStanding(row: row, actions: actions)
                     Group {
                         if let action = row.action {
                             InfrastructureButton(action == .deploy ? RepoInfrastructure.deployTitle : RepoInfrastructure.rollBackTitle, size: .small, offReason: offReason) {
                                 actions.openDeploy(environmentID, row.commit)
                             }
                             .accessibilityLabel(action == .deploy ? "Deploy \(row.hash)…" : "Roll back to \(row.hash)…")
+                        } else if row.reruns {
+                            InfrastructureButton(
+                                RepoInfrastructure.tryAgainTitle, size: .small, offReason: rerunning == row.commit ? RepoInfrastructure.askingGitHubReason : nil
+                            ) { actions.rerunVersion(row.commit) }
+                                .accessibilityLabel("Build \(row.hash) again")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .qaName(QAElementNames.infrastructureVersion(row.hash))
+                if let refusal = row.refusal { InfrastructureProblemRow(message: refusal) }
             }
             if let problem {
                 RowSeparator()
@@ -254,15 +264,33 @@ private struct VersionsTable: View {
     }
 }
 
+/// Where a version stands, since when, and the run at GitHub that says so.
 private struct VersionStanding: View {
-    let standing: RepoInfrastructure.VersionRow.Standing?
+    let row: RepoInfrastructure.VersionRow
+    let actions: RepoInfrastructureActions
 
     var body: some View {
-        switch standing {
-        case let .state(status, word)?: StateWord(status: status, word: word)
-        case let .word(word)?: CellText(word)
-        case let .quiet(word)?: CellText(word, quiet: true)
-        case nil: Color.clear.frame(width: 0, height: 0)
+        HStack(spacing: DesignTokens.Space.s2) {
+            word
+                .help(row.explanation ?? "")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(row.spoken)
+            if let since = row.since { CellText(since, quiet: true).fixedSize() }
+            if let url = row.url {
+                Spacer(minLength: 0)
+                IconButton("arrow.up.right.square", help: "Open the run of \(row.hash)", size: .small) { actions.openURL(url) }
+            }
+        }
+    }
+
+    @ViewBuilder private var word: some View {
+        switch row.standing {
+        case let .state(status, word): StateWord(status: status, word: word)
+        case let .failed(check): StateWord(status: .problem, word: check, ending: "failed")
+        case let .word(word): CellText(word)
+        case let .quiet(word): CellText(word, quiet: true)
+        // As wide as the other rows' glyphs, so its middle is theirs.
+        case .reading: SpinnerMark().frame(width: DesignTokens.RepoInfrastructure.stateGlyph)
         }
     }
 }
