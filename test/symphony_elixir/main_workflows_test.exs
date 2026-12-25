@@ -881,6 +881,12 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert body =~ "Why it failed is in the log of attempt 1, not the rerun's: read it with Symphony's `github_ci_log` tool, `job_id` #{job_id}."
     end
 
+    test "a failure whose attempt GitHub's delivery does not name is placed by its run", %{opts: opts} do
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(%{attempt: nil}), opts) end)
+      assert_received {:create, %{description: description}, _opts}
+      assert description =~ "(job “release gate”, step “Test the update”). The failure is in run #{@run_id}."
+    end
+
     test "a long failed step is quoted by its end, and the ticket says of how many lines", %{opts: opts} do
       long = Enum.map_join(1..100, "\n", &"2026-11-13T16:00:02.0Z line #{&1}")
       capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, gh(%{jobs: coverage_failed(), log: {long, 0}}))) end)

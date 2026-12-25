@@ -277,6 +277,11 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert {:ok, %{"number" => 8}} = GitHub.get_pull_request(context, opts)
       assert_received {:gh, ["pr", "view", "auto/SY-1", "--repo", "acme/symphony" | _rest]}
 
+      # A session given its pull request's address names it by that, whatever its branch.
+      addressed = put_in(context, [:command_security, :pull_request_url], "https://github.com/acme/symphony/pull/8")
+      assert {:ok, %{"number" => 8}} = GitHub.get_pull_request(addressed, opts)
+      assert_received {:gh, ["pr", "view", "https://github.com/acme/symphony/pull/8", "--repo", "acme/symphony" | _rest]}
+
       # A session that names no ticket has no record to read, and a push needs the branch checked out.
       assert {:error, :missing_current_branch} = GitHub.get_pull_request(Map.delete(context, :issue_id), opts)
       assert {:error, :missing_current_branch} = GitHub.push_branch(context, opts)

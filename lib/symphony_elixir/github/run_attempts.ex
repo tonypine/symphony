@@ -30,11 +30,7 @@ defmodule SymphonyElixir.GitHub.RunAttempts do
   def count(%{"run_attempt" => latest}) when is_integer(latest) and latest > 0, do: latest
   def count(_run), do: 1
 
-  @doc "The most attempts `read/2` reads, the newest ones."
-  @spec max_read() :: pos_integer()
-  def max_read, do: @max_read
-
-  @doc "The attempts of `run`, the latest first, at most `max_read/0`. The latest is `run` itself, so a run with one asks GitHub nothing."
+  @doc "The attempts of `run`, the latest first, at most #{@max_read}. The latest is `run` itself, so a run with one asks GitHub nothing."
   @spec read(map(), get()) :: [attempt()]
   def read(run, get) do
     latest = count(run)

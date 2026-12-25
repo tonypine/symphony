@@ -181,7 +181,8 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
         }
 
         assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [], overrides)
-        assert %{failed_steps: ["Test the desktop lock"], log_of: "failed_steps", notice: nil, first_line: 1, last_line: 5, total_lines: 5, truncated: false} = job
+        assert %{failed_steps: ["Test the desktop lock"], log_of: "failed_steps", notice: nil} = job
+        assert %{first_line: 1, last_line: 5, total_lines: 5, truncated: false} = job
 
         assert job.log ==
                  "##[group]Run scripts/test-desktop-lock.sh\n##[endgroup]\nTesting the desktop lock\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1."
@@ -286,7 +287,8 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       cancelled = lint_job(%{"conclusion" => "cancelled"})
       gone = {~s|{"message":"Not Found"}gh: Not Found (HTTP 404)|, 1}
       overrides = %{@jobs => jobs([cancelled, test_job()]), ["api", "repos/acme/app/actions/jobs/202/logs"] => gone}
-      assert {:ok, %{jobs: [%{job_id: "202", log: "", notice: notice}, %{job_id: "201", total_lines: 5}]}} = read({:run, "101"}, [], overrides)
+      assert {:ok, %{jobs: [unread, %{job_id: "201", total_lines: 5}]}} = read({:run, "101"}, [], overrides)
+      assert %{job_id: "202", log: "", notice: notice} = unread
       assert notice == ~s|This job's log could not be read. GitHub answered: {"message":"Not Found"}gh: Not Found (HTTP 404)|
     end
 
@@ -325,7 +327,8 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
 
     test "reads the attempt that failed, its failed step's log whole, and names the others" do
       assert {:ok, read} = read_rerun({:run, RerunRun.run_id()})
-      assert %{attempt: 1, attempt_count: 2, attempts: [%{attempt: 2, conclusion: "success"}, %{attempt: 1, conclusion: "failure"}]} = read
+      assert %{attempt: 1, attempt_count: 2, attempts: attempts} = read
+      assert [%{attempt: 2, conclusion: "success"}, %{attempt: 1, conclusion: "failure"}] = attempts
 
       assert read.attempt_notice ==
                "This is attempt 1 of 2. The run's attempts, the latest first: 2 success, 1 failure. Pass `attempt` with the run_id to read another."
@@ -344,7 +347,8 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
 
       gh = RerunRun.gh()
       runner = fn ["api", path] = args, opts -> if String.ends_with?(path, "/logs"), do: {"2026-12-21T22:21:53.1Z ok", 0}, else: gh.(args, opts) end
-      assert {:ok, %{attempt: 2, jobs: [_publish, _gate]}} = read_rerun({:run, RerunRun.run_id()}, failed_only: false, gh_runner: runner)
+      any_job = [failed_only: false, gh_runner: runner]
+      assert {:ok, %{attempt: 2, jobs: [_publish, _gate]}} = read_rerun({:run, RerunRun.run_id()}, any_job)
 
       assert {:error, {:ci_log, %{"code" => "attempt_not_found", "message" => "Run 50888396461 has no attempt 3: it has 2."}}} =
                read_rerun({:run, RerunRun.run_id()}, attempt: 3)

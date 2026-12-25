@@ -1271,6 +1271,24 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert ci["description"] =~ "not that step's own output.\n\nThe last 2 lines of the whole job's log:\n\n```text\nchecking the bundle\nPost job cleanup.\n```"
     end
 
+    test "a failed job whose log is gone says so beside the one that reads" do
+      jobs = [%{"id" => 601, "name" => "verify", "conclusion" => "failure"}, %{"id" => 602, "name" => "build", "conclusion" => "cancelled"}]
+
+      overrides = %{
+        "repos/acme/app/actions/runs/501/attempts/1/jobs?per_page=100" => fn _args -> {Jason.encode!(%{"jobs" => jobs}), 0} end,
+        "repos/acme/app/check-runs/602/annotations" => fn _args -> {"[]", 0} end,
+        "repos/acme/app/actions/jobs/602/logs" => fn _args -> {"gh: Not Found (HTTP 404)", 1} end
+      }
+
+      agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
+
+      assert :ok = run(epic(), gh_runner: red_gh(overrides))
+
+      assert [ci] = created_subissues()
+      assert ci["description"] =~ "printf: write error: Broken pipe"
+      assert ci["description"] =~ "This job's log could not be read. GitHub answered: gh: Not Found (HTTP 404)\n\nThe last 0 lines of the whole job's log"
+    end
+
     test "a log Symphony cannot read is named in the follow-up, and the follow-up is still filed" do
       overrides = %{"repos/acme/app/actions/runs/501" => fn _args -> {"HTTP 404: Not Found", 1} end}
       agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})

@@ -176,7 +176,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
     with {:ok, repo_parts} <- parse_repo(repo),
          {:ok, source, jobs, omitted} <- jobs(repo_parts, target, failed_only, opts),
-         {:ok, jobs} <- read_jobs(jobs, repo_parts, failed_only, [max_lines: line_limit, max_chars: div(@answer_chars, length(jobs))], opts),
+         limits = [max_lines: line_limit, max_chars: div(@answer_chars, length(jobs))],
+         {:ok, jobs} <- read_jobs(jobs, repo_parts, failed_only, limits, opts),
          :ok <- line_in_log(jobs, Keyword.get(opts, :from_line)) do
       {:ok,
        Map.merge(source, %{

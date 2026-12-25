@@ -112,9 +112,11 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
   test "a run that failed and passed when run again says what each attempt came to, and reads the one it is asked for" do
     read = fn args -> CiRuns.read(@repo, Map.put(args, "run_id", RerunRun.run_id()), gh_runner: RerunRun.gh()) end
 
-    assert {:ok, %{run: %{attempt_count: 2, conclusion: "success", attempts: [%{attempt: 2, conclusion: "success"}, first]}}} = read.(%{})
+    assert {:ok, %{run: %{attempt_count: 2, conclusion: "success", attempts: [second, first]}}} = read.(%{})
+    assert %{attempt: 2, conclusion: "success"} = second
     assert %{attempt: 1, conclusion: "failure", jobs: [%{name: "ci-gate"}, failed]} = first
-    assert failed == %{job_id: String.to_integer(RerunRun.failed_job_id()), name: "publish-images", conclusion: "failure", failed_steps: ["Publish the app images"]}
+    assert %{name: "publish-images", conclusion: "failure", failed_steps: ["Publish the app images"]} = failed
+    assert to_string(failed.job_id) == RerunRun.failed_job_id()
 
     assert {:ok, %{run: %{attempt: 2, attempts: [^first]}}} = read.(%{"attempt" => "1"})
     assert {:error, {:ci_runs, %{"code" => "attempt_not_found", "message" => "Run 50888396461 has no attempt 3: it has 2."}}} = read.(%{"attempt" => 3})
@@ -122,7 +124,8 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
 
   test "an attempt GitHub does not give says why, and is not left out" do
     answers = %{"actions/runs?per_page=10" => runs([run(%{"run_attempt" => 7})])}
-    assert {:ok, %{runs: [%{attempt_count: 7, earlier_attempts: [%{attempt: 6, unread: unread} | _older] = earlier}]}} = read(%{}, answers)
+    assert {:ok, %{runs: [%{attempt_count: 7, earlier_attempts: earlier}]}} = read(%{}, answers)
+    assert [%{attempt: 6, unread: unread} | _older] = earlier
     assert unread == "GitHub answered: HTTP 404: actions/runs/101/attempts/6"
     assert Enum.map(earlier, & &1.attempt) == [6, 5, 4, 3]
   end
