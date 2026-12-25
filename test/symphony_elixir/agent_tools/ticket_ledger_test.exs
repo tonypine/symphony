@@ -598,11 +598,11 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         %{required: required, optional: optional} = Types.catalog()[type]
 
         # Every field the catalog gives an agent is in the line, and none it never may send: the
-        # machinery's signal, a note's status, a machine or orchestrated step's own fields, and what an
-        # older runner says a test step ran.
+        # machinery's signal, a note's status, a machine or orchestrated step's own fields (the
+        # plan version its checks were read from), and what an older runner says a test step ran.
         note_only = if(type == "note", do: [:status], else: [])
         step_only = if(type == "step.started", do: [:command, :prompt_ref], else: [])
-        ran = if(type == "step.completed", do: ~w(files_without_result coverage_gap test_files tests_skipped tests_not_run)a, else: [])
+        ran = if(type == "step.completed", do: ~w(plan_version files_without_result coverage_gap test_files tests_skipped tests_not_run)a, else: [])
         not_agents = [:signal, :signal_details] ++ note_only ++ step_only ++ ran
 
         for {name, _spec} <- required, do: assert(line =~ "#{name}: ", "#{type}.#{name}")

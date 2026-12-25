@@ -663,6 +663,58 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.outdated(@issue_id) == nil
     end
 
+    test "outdated/1: a version written while the run works is the code's once a steer names it, whatever made the steer, or the run's plan checks passed on it" do
+      plan!()
+      run_id = "run-coding-2"
+      put_dispatch(@repo_key, @issue_id, kind: :rework, run_id: run_id)
+      assert TicketJourney.told_version(@issue_id, run_id) == 1
+      assert TicketJourney.told_version(@issue_id, "run-unknown") == nil
+      rewrite!()
+      # Written, nothing delivered, no plan checks passed on it.
+      assert TicketJourney.outdated(@issue_id) == :rewritten
+      assert TicketJourney.told_version(@issue_id, run_id) == 1
+
+      ended = fn run_id, outcome, fields ->
+        payload = Map.merge(%{step_id: "plan_checks", title: "The plan's checks", mode: "machine", outcome: outcome}, fields)
+        %TicketEvents.Event{type: "step.completed", run_id: run_id, payload: payload, seq: 999_999}
+      end
+
+      events = RunStore.list_ticket_events(@issue_id, types: ["run.started", "plan.written"])
+
+      # A pass on the earlier version, one that names none, a failure and another run's pass cover nothing.
+      passed = %{plan_version: 2}
+
+      for other <- [
+            ended.(run_id, "passed", %{plan_version: 1}),
+            ended.(run_id, "passed", %{}),
+            ended.(run_id, "failed", Map.merge(passed, %{returns_to: "code", returns_to_title: "Write the code"})),
+            ended.("run-other", "passed", passed)
+          ],
+          do: assert(TicketJourney.outdated(events ++ [other]) == :rewritten)
+
+      assert TicketJourney.outdated(events ++ [ended.(run_id, "passed", passed)]) == nil
+
+      # The watch's steer of a failed step, delivered: the code is written from the version it names.
+      steer = %{text: "Read the check.", when: "next_turn", trigger: "step_failed", plan_version: 2, delivered: %{how: "next_turn", at: "2026-12-24T00:29:25Z"}}
+      {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "conductor.steer", steer, run_id: run_id)
+      assert TicketJourney.outdated(@issue_id) == nil
+      assert TicketJourney.told_version(@issue_id, run_id) == 2
+    end
+
+    test "outdated/1: a pass on a version that dropped a code check the run was told of covers nothing, for it never proves that work is gone" do
+      check = fn id -> %{"id" => id, "kind" => "outcome", "statement" => "#{id} holds.", "proof" => "test"} end
+      plan = fn seq, version, ids -> %TicketEvents.Event{type: "plan.written", payload: %{"version" => version, "checks" => Enum.map(ids, check)}, seq: seq} end
+      started = %TicketEvents.Event{type: "run.started", run_id: "run-1", payload: %{"run_kind" => "implementation"}, seq: 2}
+      passed = fn version -> %TicketEvents.Event{type: "step.completed", run_id: "run-1", payload: %{"outcome" => "passed", "plan_version" => version}, seq: 9} end
+      told = [plan.(1, 1, ["c1", "c2"]), started]
+
+      assert TicketJourney.outdated(told ++ [plan.(3, 2, ["c1", "c2", "c3"]), passed.(2)]) == nil
+      assert TicketJourney.outdated(told ++ [plan.(3, 2, ["c1", "c3"]), passed.(2)]) == :rewritten
+      # A version Symphony has no record of proves nothing, and one first written under the run drops nothing.
+      assert TicketJourney.outdated(told ++ [plan.(3, 2, ["c1", "c3"]), passed.(7)]) == :rewritten
+      assert TicketJourney.outdated([started, plan.(3, 1, ["c1"]), passed.(1)]) == nil
+    end
+
     test "outdated/1: a plan first written after the coding run started is a rewrite of code written from none" do
       started!(:implementation)
       assert TicketJourney.outdated(@issue_id) == nil

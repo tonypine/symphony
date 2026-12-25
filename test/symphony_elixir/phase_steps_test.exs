@@ -146,6 +146,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
     def read_ticket_events(context), do: {:ok, step_events(context)}
 
     @impl true
+    def plan_version(_context), do: nil
+
+    @impl true
     def unproved_checks(%{sink_store: store}), do: Agent.get(store, & &1.unproved)
 
     @impl true
@@ -925,7 +928,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       refute_received {:ran, _command, _env, _timeout}
       refute_received {:notice, _notice}
       refute PhaseSteps.runs_anything?(steps, step(steps, "plan_checks"), context(ctx, %{}))
-      assert [%{payload: %{step_id: "plan_checks", outcome: "passed"}}] = TicketEvents.query(@issue_id, types: ["step.completed"])
+      assert [%{payload: %{step_id: "plan_checks", outcome: "passed"} = passed}] = TicketEvents.query(@issue_id, types: ["step.completed"])
+      refute Map.has_key?(passed, :plan_version)
     end
 
     test "fails back to the code step, naming the open checks a test or an attachment proves", ctx do
@@ -1112,6 +1116,10 @@ defmodule SymphonyElixir.PhaseStepsTest do
       File.write!(Path.join(ctx.workspace, "lib/pad.ex"), "nothing of it")
       assert {:turn, %Step{id: "handoff"}, nil} = run_search(ctx)
       assert %{state: :proved, proved_by: %{by: "search", details: "Symphony searched lib for `workpad` and found nothing.", run_id: "run-steps"}} = removed_check()
+
+      # The failed end names no plan version, the passed one the version whose checks it read.
+      assert [%{payload: %{outcome: "failed"} = failed}, %{payload: %{outcome: "passed", plan_version: 1}}] = events("step.completed")
+      refute Map.has_key?(failed, :plan_version)
 
       # The proof rests on the search: the text coming back opens the check again.
       File.write!(Path.join(ctx.workspace, "lib/again.ex"), "a workpad once more")

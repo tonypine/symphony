@@ -95,10 +95,13 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
 
     marked = PlanCheck.verdict_step(%{target: %{number: 2, check_id: "c2"}, needs: ["the tool qa_drag"]})
     result = verdict |> Map.update!(:steps, &(&1 ++ [marked])) |> Map.put(:design, %{status: "fail", checks: ["d1"], details: "off grid"})
+    # What the build and launch steps proved is Symphony's own, so it travels beside the agent's verdict.
+    result = Map.put(result, :app_check, %{built: true, launched: true, checked: false})
 
     tokens = Map.put(QaAgent.empty_tokens(), :total_tokens, 12)
     reported = {:ok, %{result: result, tokens: tokens, session_id: "s-1"}} |> SteppedQa.result() |> Jason.encode!() |> Jason.decode!()
 
+    refute Map.has_key?(reported["result"], "app_check")
     assert SteppedQa.read_result(reported) == {:ok, %{result: result, tokens: tokens, session_id: "s-1"}}
   end
 

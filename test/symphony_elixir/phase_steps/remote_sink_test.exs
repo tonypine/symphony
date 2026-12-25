@@ -217,6 +217,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
     capture_log(fn ->
       assert RemoteSink.unproved_checks(context) == checks
+      assert RemoteSink.plan_version(context) == nil
       assert RemoteSink.proof_claims(context) == []
       assert RemoteSink.refuse_checks(context, checks) == :ask
     end)
@@ -228,11 +229,12 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
   test "open checks and a refusal's answer are read from Symphony when the Run API answers", %{context: context, buffer: buffer} do
     checks = [%{"id" => "c2", "kind" => "outcome", "statement" => "It ships.", "proof" => "test", "state" => "open"}]
-    answers = %{"unproved_checks" => checks, "refused_checks_answer" => "ask"}
+    answers = %{"unproved_checks" => checks, "refused_checks_answer" => "ask", "plan_version" => 3}
     client = start_client(buffer, fn _conn -> {200, answers} end)
     context = Map.put(context, :run_api, client)
 
     assert [%{id: "c2", statement: "It ships."}] = RemoteSink.unproved_checks(context)
+    assert RemoteSink.plan_version(context) == 3
     assert RemoteSink.proof_claims(context) == []
     assert RemoteSink.refuse_checks(context, []) == :ask
 

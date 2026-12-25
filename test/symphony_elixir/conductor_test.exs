@@ -1945,6 +1945,27 @@ defmodule SymphonyElixir.ConductorTest do
         assert %{payload: %{plan_version: ^version, delivered: %{how: "next_turn"}}} = List.last(steers(ctx.issue_id))
         assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
       end
+
+      # A steer of a turn that writes no plan names the version too; one written elsewhere that the
+      # run was not told goes with it.
+      steer_alone = turn(watch_answer(%{"steer" => %{"message" => "Read the check.", "when" => "next_turn"}}))
+      told = SymphonyElixir.TicketPlan.current(ctx.issue_id).version
+      assert Conductor.watch(run, "step_failed", turn: steer_alone) == :ok
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", text: "Read the check."}}
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      assert %{payload: %{plan_version: ^told, trigger: "step_failed"}} = List.last(steers(ctx.issue_id))
+
+      checks = [%{id: "c1", kind: "outcome", statement: "The gate signs three times.", proof: "test"}]
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{checks: checks, reason: "Asked", by: "recalibration"}), change_outcomes: true)
+      assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == :rewritten
+      untold = told + 1
+
+      assert Conductor.watch(run, "step_failed", turn: steer_alone) == :ok
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", text: "Read the check.\n\nPlan version" <> plan_text}}
+      assert plan_text =~ "- [c1] The gate signs three times."
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      assert %{payload: %{plan_version: ^untold, trigger: "step_failed", delivered: %{how: "next_turn"}}} = List.last(steers(ctx.issue_id))
+      assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
     end
 
     test "a steer for now interrupts the run's live Claude turn", ctx do

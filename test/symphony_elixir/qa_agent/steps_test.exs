@@ -471,7 +471,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
          ctx do
       answers(%{"plan" => [{:write, plan([], %{needs_app: false, screens: []})}], "review" => [{:verdict, @pass}]})
 
-      assert {:ok, %{result: %{verdict: :pass, scope: :none}}} = run(ctx, %{journey: %{steps: []}})
+      assert {:ok, %{result: %{verdict: :pass, scope: :none} = result}} = run(ctx, %{journey: %{steps: []}})
+      assert result.app_check == %{built: true, launched: true, checked: true}
       assert Enum.map(turns(), & &1.id) == ["plan", "review"]
       assert_received {:tool, _driver, "qa_launch_app", %{}}
       assert_received {:tool, _driver, "qa_check_app", %{"pid" => 4242, "page" => "launch"}}
@@ -502,7 +503,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_build", {:ok, %{"exit_status" => 2, "output" => "error: no such module"}}))
       answers(%{"review" => [{:verdict, @pass}]})
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      assert {:ok, %{result: %{verdict: :pass, app_check: %{built: false, launched: false, checked: false}}}} = run(ctx)
       [review] = turns()
       assert review.prompt =~ "- `build` (Build the app): failed: $ symphony:qa_build\nerror: no such module"
       assert review.prompt =~ "(exit status 2)"
@@ -513,7 +514,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_check_app", {:ok, %{"healthy" => false, "problems" => ["exited"]}}))
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      assert {:ok, %{result: %{verdict: :pass, app_check: %{built: true, launched: true, checked: false}}}} = run(ctx)
       assert Enum.map(turns(), & &1.id) == ["plan", "review"]
     end
 
@@ -529,7 +530,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       [review] = turns()
       assert review.prompt =~ "qa_build_unavailable: no build"
 
-      assert {:ok, %{result: %{verdict: :pass}}} =
+      assert {:ok, %{result: %{verdict: :pass, app_check: %{launched: false, checked: false}}}} =
                run(ctx, %{}, [], [
                  machine("launch", "symphony:qa_launch", %{"on_fail" => "quit"}),
                  machine("quit", "symphony:qa_quit"),

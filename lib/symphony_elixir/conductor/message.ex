@@ -555,7 +555,8 @@ defmodule SymphonyElixir.Conductor.Message do
 
   @doc """
   Carries out what the answer of a message turn asks for besides its reply and its plan: the new
-  ticket of a finished ticket, the steer and the stop of the working run. The answer, whose reply
+  ticket of a finished ticket, the steer and the stop of the working run. Whatever the turn answers
+  (a person's message, a sub-ticket's, or a new ask from the parent), a plan it wrote reaches the working run. The answer, whose reply
   names the new ticket when one was created. `opts`: `running` (`(issue_id -> run | nil)`, the
   ticket's working run, default read from the orchestrator), `stop` (as
   `SymphonyElixir.Conductor.Tree.apply/3`'s) and `Tree.create/4`'s.
@@ -566,6 +567,12 @@ defmodule SymphonyElixir.Conductor.Message do
     stop(answer.stop, plan, issue, run_id, opts)
     together(plan, message, run_id)
     new_ticket(answer, plan, issue, message, opts)
+  end
+
+  def acted(answer, %{junction: junction, message: %{event: %Event{}}} = plan, %Issue{} = issue, run_id, opts) when junction in [@junction, @child_junction] do
+    steer(answer.steer, Map.get(answer, :plan), plan, run_id, opts)
+    stop(answer.stop, plan, issue, run_id, opts)
+    answer
   end
 
   def acted(answer, _plan, _issue, _run_id, _opts), do: answer
@@ -603,8 +610,8 @@ defmodule SymphonyElixir.Conductor.Message do
     ticket = %{trigger: @junction, repo_key: plan.repo_key, issue_id: plan.issue_id}
 
     with %{} = steer <- Steer.with_plan(asked, version, run, ticket),
-         {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: @junction, run_id: run_id})) do
-      Tree.not_done(plan.repo_key, plan.issue_id, @junction, run_id, ["`steer` was not delivered: #{why}"])
+         {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run_id})) do
+      Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, ["`steer` was not delivered: #{why}"])
     end
 
     :ok
@@ -613,7 +620,7 @@ defmodule SymphonyElixir.Conductor.Message do
   defp instruct(nil, _plan, _run_id), do: :ok
 
   defp instruct(%{message: text}, plan, run_id) do
-    payload = %{junction: @junction, text: Facts.fit(text, Answer.instructions_max())}
+    payload = %{junction: plan.junction, text: Facts.fit(text, Answer.instructions_max())}
     record(plan, "conductor.instructions", payload, run_id: run_id, idempotency: "conductor.instructions:#{run_id}")
   end
 

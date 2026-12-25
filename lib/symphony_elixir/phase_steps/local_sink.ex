@@ -11,7 +11,7 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, Config, Questions, RunStore}
   alias SymphonyElixir.PhaseSteps.StepSink
-  alias SymphonyElixir.{TicketEvents, TicketJourney, TransitionGuard, WaiverRequests}
+  alias SymphonyElixir.{TicketEvents, TicketJourney, TicketPlan, TransitionGuard, WaiverRequests}
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -62,6 +62,9 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @impl true
+  def plan_version(context), do: with(%{version: version} <- TicketPlan.current(context.issue_id), do: version)
 
   @impl true
   def unproved_checks(context), do: TicketJourney.unproved(context.issue_id)

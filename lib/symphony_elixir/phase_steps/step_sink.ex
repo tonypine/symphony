@@ -30,6 +30,12 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   @doc "All the ticket's events like `step_events/1`, but an error when the ledger cannot be read, which the findings step reports."
   @callback read_ticket_events(context :: map()) :: {:ok, [map()]} | {:error, term()}
 
+  @doc """
+  The version of the ticket's plan its checks are read from now, nil when it has none or Symphony
+  cannot be reached. Read before the checks, so a version written in between is never named for them.
+  """
+  @callback plan_version(context :: map()) :: non_neg_integer() | nil
+
   @doc "The open checks of the ticket's plan the coding work proves: by a test, by Symphony's search, or by an attachment."
   @callback unproved_checks(context :: map()) :: [map()]
 

@@ -531,7 +531,10 @@ repositories:
   `toolchain.network` names and the repo's `execution.permissions.network.allowed_domains`. `open` reaches any public host on any port besides: the proxy resolves
   a host the allow list does not name and refuses it when it resolves to an address that is not
   public (loopback, private, link-local, the tailnet's), so the host, its other sandboxes and its
-  network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
+  network stay out of reach. A host the proxy refuses gets a `403` that names it and says why, in the status line, the
+  `X-Symphony-Egress` header and the body. A run is told in its prompt which hosts it reaches and to ask for another one with
+  a question to the person (a QA pass blocks the step on it), and the Conductor plans with the same list (its facts'
+  `reachable_hosts`). Symphony reads it at each dispatch, so a change applies to the next
   run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host
   on the internet**.
 - `browser_downloads`: whether the repo's coding runs download the browsers its own Playwright tests
@@ -1966,9 +1969,9 @@ run store, which the dashboard's run history shows. The `QA` state applies the v
 | Verdict | What it means | What happens |
 | --- | --- | --- |
 | `pass` | every step behaved as the ticket describes, at the QA target | `Merging` |
-| `pass` with `scope: none` | the change has nothing on screen to judge: neither the diff nor the ticket names a walkthrough step or a screen, by the agent's answer or by the QA policy (below) | `Merging` with the reason in the report, but only when the pass started the app (a `ui_start_app` that succeeded), so the merge still waits on the app starting; without it it is `inconclusive` |
+| `pass` with `scope: none` | the change has nothing on screen to judge: neither the diff nor the ticket names a walkthrough step or a screen, by the agent's answer or by the QA policy (below) | `Merging` with the reason in the report, but only when the pass started the app (a `ui_start_app` that succeeded; in a stepped pass, its build step passed and its launch step started the app and found it healthy), so the merge still waits on the app starting; without it it is `inconclusive` |
 | `fail` | a step shows a defect in the change | `Rework` |
-| `inconclusive` | the QA run itself fell short, such as a `scope: none` pass that never started the app | QA runs once more on the same change, then the ticket pauses in `QA` on a Needs Decision hold. Nothing in the environment is broken, so no fix ticket is filed. With the Conductor's `after_qa_blocked` junction on, its turn routes the pass first (below) |
+| `inconclusive` | the QA run itself fell short, such as a `scope: none` pass that never started the app or whose app did not check healthy | QA runs once more on the same change, then the ticket pauses in `QA` on a Needs Decision hold. Nothing in the environment is broken, so no fix ticket is filed. With the Conductor's `after_qa_blocked` junction on, its turn routes the pass first (below) |
 | `blocked` | the pass could not test the change | retried once on the same change, then: the self-heal lane when the host raised the block itself (a fault of its UI adapter, a service, the host, or the project's app that built but did not start), when only a person can clear it (`needs_person`, an access hold), or when the agent named the open ticket that covers it (`covered_by`) or the project's missing dev server (`needs_dev_server`, unless the repository rules a dev server out: below); a block whose only open steps are `unprovable` (below) asks a person at once; any other block (the agent's own account, a crash, the token limit, a check that never finished) pauses the ticket in `QA` on a Needs Decision hold instead of filing a fix ticket for a problem nothing names; with the Conductor's `after_qa_blocked` junction on, such a block takes the Conductor's turn first (below) |
 
 **Steps QA cannot prove here.** A step can need what no playbook of the pass gives: the running app
@@ -3553,7 +3556,9 @@ A QA step blocked for a cause earlier passes already reported gets no steer to t
 leaves it, and the turn after the pass (`after_qa_blocked`) routes the ticket.
 
 Each steer is recorded as it reaches the run, a `conductor.steer` event under the run's `run_id` with
-its text, `when`, `trigger` and how and when it was delivered; one the run never reached is recorded
+its text, `when`, `trigger` and how and when it was delivered. A steer to a coding run names the version of the ticket's
+plan the run works from (`plan_version`), whatever made the turn, and carries that plan when the run was not told it yet:
+a plan written while the run works is delivered whoever asked for it. One the run never reached is recorded
 without `delivered` once the run ends, and with why (`undelivered`) for a run on a host. The Mac app shows it inside the run's group as "Conductor
 steered" with the message. A watch turn's update is never empty: one plain sentence of at most 140
 characters when it neither steers nor stops, a short markdown message when it does. Its
@@ -4648,7 +4653,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   services, needs and builds, the UI adapter); and the `services`. In a git workspace the file is
   also checked against the files a push would carry (tracked and untracked, ignored ones left out).
 - `upgraded_from`: the older version Symphony upgraded the file from in memory, else null; the map's
-  rules apply once it is written as version 7.
+  rules apply once it is written as version 7, and `next` says so: an older one cannot say who owns a
+  file outside its products, so a change to one runs every QA playbook.
 - `in_use`: whether this run's steps and tools already use this manifest. They use the manifest the
   run started with, so a manifest the run changed takes effect for the runs that start after it is
   on the base branch. The test runners it adds are the exception, which `run_tests` and `list_tests`

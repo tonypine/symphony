@@ -307,6 +307,12 @@ defmodule SymphonyElixir.QaAgentTest do
       assert why == "the manifest's map owns no part of Makefile, so Symphony cannot say what the change reaches and every enabled playbook runs"
       assert Selection.unplaced?(unplaced)
 
+      # A longer list says how many more, and an older manifest that it has no place to name an owner.
+      older = QaMap.manifest() |> Map.update!(:raw, &Map.put(&1, "upgraded_from", 6))
+      assert {:run, _unplaced, why} = Selection.decide(issue(), for(n <- 1..7, do: "infra/#{n}.tf"), config, manifest: older)
+      assert why =~ "owns no part of infra/1.tf, infra/2.tf, infra/3.tf, infra/4.tf, infra/5.tf and 2 more, so"
+      assert String.ends_with?(why, "(the manifest is version 6, which cannot say who owns a file: written as version 7, it can)")
+
       assert {:run, [%{unplaced: true}, %{kind: "macos_app", unplaced: true}], why} = Selection.decide(issue(), ["lib/a.ex"], config)
       assert why == "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"
 
