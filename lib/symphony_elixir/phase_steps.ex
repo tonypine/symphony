@@ -1109,10 +1109,12 @@ defmodule SymphonyElixir.PhaseSteps do
       %{outcome: "failed", returns_to: id, returns_to_title: title}
     else
       # Why it ends rides in the event's free map: a Symphony of the build before refuses a field it does not know.
-      {:ends_run, true} -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title, signal_details: %{failed_on_same_inputs: true}}
-      _no_step -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
+      {:ends_run, true} -> Map.put(failed_to_the_end(), :signal_details, %{failed_on_same_inputs: true})
+      _no_step -> failed_to_the_end()
     end
   end
+
+  defp failed_to_the_end, do: %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
 
   # At the no-result cap, or on a failure that came back, the step asks the person; a Question the
   # store refuses fails the step to its `on_fail` instead, so the run never runs it a third time on

@@ -1182,13 +1182,22 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # The base branch, as `take_github_branch/1` just fetched it, goes into work that is about to be pushed. A run
   # with nothing to push leaves the branch alone: the merge alone would send its pull request through CI again.
-  defp take_base_branch(%{base_branch: base_branch} = context) do
-    head_before = head(context)
+  defp take_base_branch(context) do
+    head = head(context)
+    if takes_base?(head, context), do: merge_base_branch(head, context), else: :ok
+  end
 
-    case if(takes_base?(head_before, context), do: Git.take_origin_branch(context.workspace, base_branch), else: :current) do
-      :taken -> {:base_taken, %{branch: base_branch, files: files_changed_since(head_before, context), head_before: head_before}}
-      {:conflict, [_ | _] = files} -> {:base_conflict, %{branch: base_branch, files: files, base_files: files_changed_on_base(context)}}
-      _current_or_not_taken -> :ok
+  defp merge_base_branch(head_before, %{base_branch: base_branch} = context) do
+    case Git.take_origin_branch(context.workspace, base_branch) do
+      :taken ->
+        files = files_changed_since(head_before, context)
+        {:base_taken, %{branch: base_branch, files: files, head_before: head_before}}
+
+      {:conflict, [_ | _] = files} ->
+        {:base_conflict, %{branch: base_branch, files: files, base_files: files_changed_on_base(context)}}
+
+      _current_or_not_taken ->
+        :ok
     end
   end
 

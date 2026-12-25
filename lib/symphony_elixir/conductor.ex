@@ -2480,8 +2480,7 @@ defmodule SymphonyElixir.Conductor do
     Logger.error("Conductor watch turn ended without an answer issue_id=#{issue_id} run_id=#{run_id}: #{cause}")
     events = Facts.events(issue_id)
     # The newest turn on the run: one a restart of Symphony cut before it ended of that.
-    started = for %Event{type: "run.started", payload: %{signal_details: %{watch: %{run_id: ^run_id}}}} = started <- events, do: started
-    started = List.last(started)
+    started = events |> Enum.filter(&match?(%Event{type: "run.started", payload: %{signal_details: %{watch: %{run_id: ^run_id}}}}, &1)) |> List.last()
 
     if started && not Enum.any?(events, &(&1.type == "run.ended" and &1.run_id == started.run_id)) do
       record = record(issue_id, [])

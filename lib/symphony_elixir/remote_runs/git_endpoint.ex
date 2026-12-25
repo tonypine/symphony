@@ -247,7 +247,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   # A runner that fetches is told the branch as GitHub holds it now: it takes the branch in before its
   # push, which GitHub would refuse otherwise, and the base branch, which its pull request would conflict
-  # with. The base a push's delivery fetched (`BasePush`) may be one GitHub has moved past since. A QA run's branch is Symphony's own, at the head it verifies.
+  # with. The base a push's delivery fetched (`BasePush`) may be one GitHub has moved past since. A QA
+  # run's branch is Symphony's own, at the head it verifies.
   defp serve_request(conn, run, %{method: "GET"} = request) do
     if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa" do
       catch_up(run.clone, run.spec.ticket, run.spec.repo.branch, run.run_id)
@@ -276,9 +277,11 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # already (`catch_up/4`).
   defp fetch_base(run) do
     with {:error, %{error: error, fetched_at: fetched_at}} <- RepoClone.fetch_newest(run.clone, run.base_branch) do
+      ticket = run.spec.ticket
+
       Logger.warning(
-        "remote_runs.base_not_fetched issue_id=#{run.spec.ticket.issue_id} issue_identifier=#{Map.get(run.spec.ticket, :identifier)} run_id=#{run.run_id} " <>
-          "base_branch=#{run.base_branch} last_fetched_at=#{fetched_at || "never"}: #{error}"
+        "remote_runs.base_not_fetched issue_id=#{ticket.issue_id} issue_identifier=#{Map.get(ticket, :identifier)} " <>
+          "run_id=#{run.run_id} base_branch=#{run.base_branch} last_fetched_at=#{fetched_at || "never"}: #{error}"
       )
     end
   end
