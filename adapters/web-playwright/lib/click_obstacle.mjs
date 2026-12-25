@@ -32,6 +32,20 @@ export function inPageIsDrawnAt(node, point) {
   return node.getRootNode().elementsFromPoint(point.x, point.y).includes(node);
 }
 
+// The first of a control's labels that is shown, brought into the window; null when none is.
+export function inPageRevealLabel(node) {
+  const shown = Array.from(node.labels ?? []).find((label) => label.checkVisibility({ visibilityProperty: true }) && label.getBoundingClientRect().width > 0);
+  shown?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  return shown ?? null;
+}
+
+// Brings a control that has a label into the window, and answers whether the element is one.
+export function inPageRevealLabelled(node) {
+  if (!node.labels?.length) return false;
+  node.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  return true;
+}
+
 // `undone` is what the refused action did not do ("clicked"); `hit` the protocol's element the mouse hits
 // instead, for `covered` and `passed_through`.
 export function describeObstacle(handle, reason, undone, hit) {

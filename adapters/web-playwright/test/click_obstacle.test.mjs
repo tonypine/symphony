@@ -68,7 +68,15 @@ label:has(:checked), :checked + label, [aria-checked=true] { background: gold }
 <label style="top: 440px"><span class="clipped"><input type="checkbox" role="switch" data-cy="off" disabled></span>Off</label>
 <label style="top: 500px"><span class="clipped"><input type="checkbox" role="switch" data-cy="under"></span>Under</label><div role="dialog" aria-label="Cookies" class="at" style="top: 495px; width: 300px; height: 45px; background: white"></div>
 <input class="at" style="top: 500px; left: 400px" type="checkbox" role="switch" id="drawn" data-cy="drawn"><label style="top: 500px; left: 500px" for="drawn">Drawn</label><div role="dialog" aria-label="Banner" class="at" style="top: 495px; left: 390px; width: 60px; height: 45px; background: white"></div>
+<label style="top: 20px; left: 300px"><input type="checkbox" role="switch" style="display: none" data-cy="undrawn">Undrawn</label>
+<input type="checkbox" id="hidden-box" hidden data-cy="hidden-box"><label style="top: 80px; left: 300px" for="hidden-box">Hidden box</label>
+<label style="top: 140px; left: 300px"><input type="radio" style="visibility: hidden" data-cy="invisible">Invisible</label>
+<label style="top: 200px; left: 300px"><input type="file" hidden data-cy="file">Choose a file</label>
+<label style="top: 260px; left: 300px"><input type="checkbox" hidden disabled data-cy="hidden-off">Hidden off</label>
+<label style="top: 320px; left: 300px"><input type="checkbox" hidden data-cy="hidden-under">Hidden under</label><div role="dialog" aria-label="Notice" class="at" style="top: 315px; left: 290px; width: 260px; height: 45px; background: white"></div>
+<label hidden><input type="checkbox" data-cy="hidden-label">Hidden label</label><input type="checkbox" hidden aria-label="Bare" data-cy="bare">
 <script>
+document.querySelector("[data-cy=file]").addEventListener("click", (event) => { event.preventDefault(); console.log("click file"); });
 for (const each of document.querySelectorAll("button")) each.addEventListener("click", () => each.setAttribute("aria-checked", each.getAttribute("aria-checked") !== "true"));
 addEventListener("mousedown", (event) => console.log("down " + event.target.dataset.cy));
 addEventListener("mouseover", () => { if (document.querySelector("[data-cy=aria]").matches(":hover")) console.log("over aria"); });
@@ -141,15 +149,31 @@ test("an element a click reaches is clicked: below the window, in a shadow root,
 
 const isChecked = async (driver, testId) => (await driver.find({ test_id: testId })).elements[0].states.includes("checked");
 
-test("a click on a switch its own label takes the mouse for toggles it, and says that the screen changed", async (t) => {
+test("a click on a switch its own label takes the mouse for toggles it at once, and says that the screen changed", async (t) => {
   const driver = await started(t, SWITCHES);
-  for (const testId of ["aria", "sibling", "no-size", "below", "thumbed"]) {
+  for (const testId of ["aria", "sibling", "no-size", "below", "thumbed", "undrawn", "hidden-box"]) {
     const target = { handle: await handleOf(driver, testId) };
     for (const checked of [true, false]) {
+      const begun = Date.now();
       const { changed } = await driver.click({ target });
+      assert.ok(Date.now() - begun < 1_000, `${testId}: ${Date.now() - begun} ms, as long as Playwright's own checks have`);
       assert.deepEqual([testId, changed, await isChecked(driver, testId)], [testId, true, checked]);
     }
   }
+});
+
+test("a click on a hidden radio or file input whose label is shown is made on the label, for a handle a look or a find gives", async (t) => {
+  const driver = await started(t, SWITCHES);
+  const { tree } = await driver.look({ target: "window" });
+  const looked = tree.children.flatMap(({ children }) => children).find(({ name }) => name === "Invisible");
+  assert.deepEqual([looked.role, looked.states], ["other", ["enabled"]]);
+  await driver.click({ target: { handle: looked.handle } });
+  assert.deepEqual((await driver.read({ handle: looked.handle })).element.states, ["enabled", "checked"]);
+
+  await driver.click({ target: { handle: (await driver.find({ role: "switch", name: "Undrawn" })).elements[0].handle } });
+  assert.equal(await isChecked(driver, "undrawn"), true);
+  await driver.click({ target: { handle: await handleOf(driver, "file") } });
+  assert.equal((await seen(driver)).at(-1), "click file");
 });
 
 test("a click on a switch is refused where what takes the mouse does not switch it: its group, a link in its label, another's label", async (t) => {
@@ -161,6 +185,10 @@ test("a click on a switch is refused where what takes the mouse does not switch 
   assert.match(await refusal("under"), /is covered by .*"name":"Cookies"/);
   assert.match(await refusal("drawn"), /is covered by .*"name":"Banner"/);
   assert.match(await refusal("off"), /is disabled/);
+  assert.match(await refusal("hidden-off"), /is disabled/);
+  assert.match(await refusal("hidden-under"), /is covered by .*"name":"Notice"/);
+  assert.match(await refusal("hidden-label"), /is hidden/);
+  assert.match(await refusal("bare"), /is hidden/);
   assert.match(await refusal("aria", "right"), /reaches .*, which holds it, so nothing was clicked/);
   assert.deepEqual(await seen(driver), [], "nothing was clicked");
 

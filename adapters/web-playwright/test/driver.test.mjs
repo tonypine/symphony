@@ -331,6 +331,7 @@ function tabbedPlaywright() {
   };
   const dropZone = { dispatched: [], dispatchEvent: (event) => dropZone.dispatched.push(event) };
   const select = Object.assign(new HTMLSelectElement(), { options: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }] });
+  const disabledButton = { getRootNode: () => ({ elementsFromPoint: () => [disabledButton] }) };
   const handleOf = (dom, extra = {}) => ({ evaluate: async (inPage, argument) => inPage(dom, argument), ...extra });
   const nodes = new Map([
     [1, handleOf(Object.assign(new HTMLInputElement(), { type: "file" }), { setInputFiles: async (files) => calls.push(["setInputFiles", files.map((file) => [file.name, file.mimeType, file.buffer.toString()])]) })],
@@ -367,7 +368,7 @@ function tabbedPlaywright() {
     [
       6,
       handleOf(
-        {},
+        disabledButton,
         {
           click: async (options) => {
             calls.push(["click", options]);
