@@ -537,12 +537,12 @@ defmodule SymphonyElixir.PhaseSteps do
   defp passed_at(pass), do: Calendar.strftime(pass.at, "%Y-%m-%d %H:%M")
 
   @doc """
-  Whether what the machine `step` answers rests on the workspace alone: none of its commands is one
-  Symphony runs itself on the ticket's state (its findings, its plan's checks, the check that failed
-  in CI), which changes with no file changed.
+  Whether what the machine `step` answers rests on the workspace alone: it reads neither the ticket's
+  findings nor its plan's checks, which change with no file changed. What failed in CI is the run's own,
+  the same from its start to its end.
   """
   @spec rests_on_workspace?(step(), context()) :: boolean()
-  def rests_on_workspace?(step, context), do: step |> commands(context) |> Enum.all?(&reusable_command?(&1, context))
+  def rests_on_workspace?(step, context), do: step |> commands(context) |> Enum.all?(&(&1 not in [Phases.findings_command(), Phases.checks_command()]))
 
   @doc """
   Whether the workspace is clean now, as it was at the commit `earlier_head`, and none of the files

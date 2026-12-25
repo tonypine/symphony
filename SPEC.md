@@ -6093,8 +6093,8 @@ A machine step that fails goes back to its agent step. When that step then chang
 step reads (the same files, uncommitted ones included, and the same services started; or, from one clean
 head to the next, no file among its inputs) and it fails again, the run MUST end `failed` there, its error
 naming the step, how it failed and the reason the agent recorded, and the ticket goes where a failed run
-goes. A step that reads the ticket's state rather than files (the findings, the plan's checks, the check
-that failed in CI) is not held to this, and a person's answer starts the count again.
+goes. A step that reads the ticket's state rather than files (the findings, the plan's checks) is not held
+to this, and a person's answer starts the count again.
 
 A machine step whose last run in the same run, of the same commands, passed on an earlier clean
 head MUST NOT run again when none of the files changed since that head is one of its inputs: it is
