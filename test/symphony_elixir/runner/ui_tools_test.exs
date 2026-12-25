@@ -3065,6 +3065,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       end)
 
     assert log =~ "relay_gone"
+
+    # So does Symphony's own check of the places.
+    log =
+      capture_log(fn ->
+        assert {%{"success" => false, "output" => output}, _state} = UiTools.check_places(%{"product" => "Web", "places" => 1}, exiting)
+        assert output =~ "Symphony itself failed while it ran `check_places`"
+      end)
+
+    assert log =~ "runner.ui_tool_crashed tool=check_places reference="
   end
 
   test "a product whose services the host could not start, or a desktop app with secrets, is refused with an environment fault", context do
