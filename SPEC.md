@@ -4178,7 +4178,8 @@ every published build.
   own lines, or the last 60 with how many there are, and the first that reads like an error. The lines
   before that one MUST NOT be dropped: the one that names the cause need not read like an error. The
   ticket and its kept fix hold the run's id, the attempt and the failed job's id, as `github_ci_log`
-  takes them. Then what done means. A run whose
+  takes them. A failed job whose log GitHub does not give MUST be named with its failed step and
+  GitHub's words, and so MUST a run whose jobs it does not give. Then what done means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
@@ -6596,7 +6597,9 @@ Scoped GitHub tool extension contract:
   failed steps, its check annotations and its log, bounded: at most 400 lines per job, each line
   clipped, 40,000 characters of logs in an answer and at most 10 jobs, counting the rest. A longer log
   is its end, or the lines from `from_line` on, and MUST say which lines those are and how to read
-  the others. A read GitHub refuses MUST carry what GitHub said, never a status alone. With
+  the others. A read GitHub refuses MUST carry how `gh` ended and what GitHub said, never a status alone.
+  `github_get_failed_run_log`, if exposed, MUST be this read for the latest failing run among the
+  session's pull request's checks, never one that picks the attempt another way. With
   `failed_only`, the log MUST be the failed steps' own
   lines, cut out by the steps' start and end times, even when later
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the

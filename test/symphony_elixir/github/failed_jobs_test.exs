@@ -67,16 +67,22 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert FailedJobs.test_name("pkg.TestDial") == "pkg.TestDial"
   end
 
-  test "read/3 reads each cause job's log once; a log GitHub refuses, or a job with no id, is left out" do
+  test "read/3 reads each failed job's log once, and keeps a job whose log GitHub does not give with its step and why" do
     runner = fn
       ["api", "repos/tonypine/symphony/actions/jobs/149720024670/logs"], _opts -> {coverage_log(), 0}
       ["api", "repos/tonypine/symphony/actions/jobs/" <> _other], _opts -> {"HTTP 410", 1}
     end
 
-    assert [%{job: "coverage (2/4)", tests: [%{test: @test}]}] = FailedJobs.read(@repo, jobs(), gh_runner: runner)
+    # Whether the gate that ran after it adds anything is not known without its log, so it is kept too.
+    assert [%{job: "coverage (2/4)", tests: [%{test: @test}], unread: nil}, gate] = FailedJobs.read(@repo, jobs(), gh_runner: runner)
+    assert %{job: "backend-ci", job_id: "149721859241", step: %{name: _name}, tests: [], excerpt: nil, own_evidence: false} = gate
+    assert gate.unread == "gh ended with status 1. GitHub answered: HTTP 410"
 
     other = %{job("coverage (2/4)") | id: "1", name: "other"}
-    assert FailedJobs.read(@repo, [other, %{other | id: nil}], gh_runner: runner) == []
+    assert [%{job: "other", job_id: "1"}] = FailedJobs.read(@repo, [other, %{other | id: nil}], gh_runner: runner)
+
+    empty = fn _args, _opts -> {"", 0} end
+    assert [%{job: "other", unread: "GitHub gave an empty log."}] = FailedJobs.read(@repo, [other], gh_runner: empty)
   end
 
   # The `backend-ci` gate job's step: the runner's echo of its script (which reads `failed=0`), the

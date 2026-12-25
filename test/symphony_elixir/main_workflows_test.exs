@@ -307,13 +307,20 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert log =~ "Could not move the fix ticket TP-1520 in the queue (:end)"
   end
 
-  test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do
+  test "what GitHub does not give is named with why, and the ticket is filed all the same", %{opts: opts} do
     opts = Keyword.put(opts, :gh_runner, gh(%{log: {"HTTP 502", 1}, commit: {"not json", 0}}))
     unknown = build(%{url: nil, number: nil, attempt: nil, failure: %{job: "release gate", step: nil}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(unknown, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.title == "Release gate failed on main: the job “release gate” (release build not published)"
-    assert attrs.description =~ "* Run: not known\n* Commit: `9f54098b`\n* Job “release gate”, GitHub does not say which step\n\n## Goal"
+
+    assert attrs.description =~
+             "* Run: not known\n* Commit: `9f54098b`\n* Job “release gate”, GitHub does not say which step ([log](#{@url}/job/7001#step:3:1))\n" <>
+               "* The log of job “release gate”, step “Test the update” could not be read, so what it says is not here " <>
+               "(Symphony's `github_ci_log` tool tries again with `job_id` 7001). gh ended with status 1. GitHub answered: HTTP 502\n\n## Goal"
+
+    refute attrs.description =~ "Read the whole log"
+    assert fix_of("symphony", "release").job_id == "7001"
     assert attrs.description =~ "* What made the job `release gate` fail is fixed at its cause."
     refute attrs.description =~ "## The failed step's log"
     refute attrs.description =~ "## What the commit changed"
@@ -323,19 +330,22 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
     assert_received {:create, %{description: no_run_description}, _opts}
     refute no_run_description =~ "## The failed step's log"
+    refute no_run_description =~ "GitHub did not give"
     assert no_run_description =~ "* Run: #{@url}\n"
 
-    # A log with no line, jobs GitHub cannot list, and a pull request read that fails say nothing.
+    # A log with no line and jobs GitHub cannot list are said too; a pull request read that fails says nothing.
     silent = gh(%{log: {"", 0}, commit: {Jason.encode!(%{message: "subject only", files: []}), 0}, pulls: {"HTTP 502", 1}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, silent)) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "* Commit: `9f54098b` subject only\n"
+    assert attrs.description =~ "tries again with `job_id` 7001). GitHub gave an empty log.\n"
     refute attrs.description =~ "## The failed step's log"
 
     unlisted = gh(%{jobs: {"HTTP 502", 1}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, unlisted)) end)
     assert_received {:create, attrs, _opts}
     refute attrs.description =~ "## The failed step's log"
+    assert attrs.description =~ "* GitHub did not give the run's jobs, so the failed step and its log are not here. gh ended with status 1. GitHub answered: HTTP 502\n"
     assert MainWorkflows.failed(build(%{repo: nil}), opts) == {:error, {:unknown_repo, nil}}
   end
 

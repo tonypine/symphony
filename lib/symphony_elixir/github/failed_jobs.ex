@@ -30,7 +30,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   """
 
   alias SymphonyElixir.AgentTools.RunEndToEndTests
-  alias SymphonyElixir.GitHub.{FailedLog, PullRequest, StepLog}
+  alias SymphonyElixir.GitHub.{CiRefusal, FailedLog, PullRequest, StepLog}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.TestRunner.{ExUnit, GoTest, XcodeOutput}
@@ -61,7 +61,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   (`reproduce`) and why a test has none (`unreproducible`), and, when no test is named, the end of
   the lines (`excerpt`), how many there are in all (`total_lines`) when it leaves some out, and the
   first that reads like an error (`error`), never one that only says the script failed. `own_evidence` says whether the step
-  gave a failed test or an error line of its own (see `read/3`).
+  gave a failed test or an error line of its own (see `read/3`). `unread` says, in GitHub's words, why
+  the job's log could not be read, and then nothing is known of what it says.
   """
   @type evidence :: %{
           job: String.t() | nil,
@@ -78,7 +79,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
           excerpt: String.t() | nil,
           total_lines: pos_integer() | nil,
           error: String.t() | nil,
-          own_evidence: boolean()
+          own_evidence: boolean(),
+          unread: String.t() | nil
         }
 
   @doc """
@@ -115,7 +117,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   from `repo`: every cause (`causes/1`), and a job that started after another failed only when its own failed step gives
   evidence of its own (`own_evidence`: a failed test, or an error line outside the runner's echo of
   its script and its `Process completed with exit code` line). A job that only sums up the others
-  gives none and is left out. A job whose log cannot be read is left out. `opts[:manifest]`, the
+  gives none and is left out. A job whose log cannot be read is kept, with why (`unread`): what it
+  says is not known. `opts[:manifest]`, the
   repository's manifest or a function that reads it, goes to `evidence/3`; the other `opts` go to `gh`.
   """
   @spec read(String.t(), [map()], keyword()) :: [evidence()]
@@ -126,10 +129,44 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
 
     # The causes first, whatever order the API lists them in, so a later job never takes a cause's place.
     for %{id: id} = job when is_binary(id) <- Enum.take(causes ++ later, @max_jobs),
-        {:ok, log} <- [PullRequest.job_log(repo, id, gh_opts)],
-        evidence = evidence(job, log, evidence_opts),
-        job in causes or evidence.own_evidence,
+        evidence = read_evidence(job, PullRequest.job_log(repo, id, gh_opts), evidence_opts),
+        job in causes or evidence.own_evidence or evidence.unread != nil,
         do: evidence
+  end
+
+  defp read_evidence(job, {:ok, log}, opts) do
+    if StepLog.lines(log) == [], do: unread(job, "GitHub gave an empty log."), else: evidence(job, log, opts)
+  end
+
+  defp read_evidence(job, {:error, reason}, _opts), do: unread(job, CiRefusal.sentence(reason))
+
+  defp unread(job, why), do: %{unknown(job) | unread: why}
+
+  defp failed_step(job), do: job |> Map.get(:steps, []) |> StepLog.failed() |> List.first()
+
+  # What the jobs API alone says of a failed job: which one, and its failed step.
+  defp unknown(job) do
+    step = failed_step(job)
+    url = Map.get(job, :url)
+
+    %{
+      job: Map.get(job, :name),
+      job_id: Map.get(job, :id),
+      url: url,
+      step: step,
+      step_url: step_url(url, step),
+      isolated: false,
+      tool: nil,
+      tests: [],
+      counts: nil,
+      reproduce: [],
+      unreproducible: [],
+      excerpt: nil,
+      total_lines: nil,
+      error: nil,
+      own_evidence: false,
+      unread: nil
+    }
   end
 
   @doc """
@@ -139,30 +176,12 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   """
   @spec evidence(map(), String.t(), keyword()) :: evidence()
   def evidence(job, log, opts \\ []) when is_map(job) and is_binary(log) do
-    step = job |> Map.get(:steps, []) |> StepLog.failed() |> List.first()
-    {isolated?, step_lines} = step_lines(log, step)
+    {isolated?, step_lines} = step_lines(log, failed_step(job))
     lines = Enum.map(step_lines, &StepLog.plain/1)
     text = Enum.join(lines, "\n")
-    url = Map.get(job, :url)
     own_lines = own_lines(lines)
 
-    base = %{
-      job: Map.get(job, :name),
-      job_id: Map.get(job, :id),
-      url: url,
-      step: step,
-      step_url: step_url(url, step),
-      isolated: isolated?,
-      tool: nil,
-      tests: [],
-      counts: nil,
-      reproduce: [],
-      unreproducible: [],
-      excerpt: nil,
-      total_lines: nil,
-      error: nil,
-      own_evidence: error_line(own_lines) != nil
-    }
+    base = %{unknown(job) | isolated: isolated?, own_evidence: error_line(own_lines) != nil}
 
     case tests(text) do
       {tool, counts, [_ | _] = tests} ->

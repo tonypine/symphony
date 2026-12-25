@@ -88,7 +88,7 @@ defmodule SymphonyElixir.MainWorkflows do
 
   alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore}
   alias SymphonyElixir.Dispatch.Queue
-  alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, Repo}
+  alias SymphonyElixir.GitHub.{CiRefusal, FailedJobs, PullRequest, Repo}
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
@@ -715,19 +715,21 @@ defmodule SymphonyElixir.MainWorkflows do
 
   # What GitHub says about the failure beyond the job and the step: each job that caused it, with
   # its failed tests or the end of its failed step's own log (`FailedJobs`), and the commit's
-  # subject, files and pull request. Each is left out when it cannot be read: the ticket is filed
-  # with what is known.
+  # subject, files and pull request. The ticket is filed with what is known, and says which jobs or log
+  # GitHub did not give and why (`unlisted`, a job's `unread`); a commit it did not give is left out.
   defp evidence(repo_key, run, opts) do
-    %{jobs: failed_jobs(repo_key, run, opts), commit: commit(run, opts)}
+    {jobs, unlisted} = failed_jobs(repo_key, run, opts)
+    %{jobs: jobs, unlisted: unlisted, commit: commit(run, opts)}
   end
 
   defp failed_jobs(repo_key, %{repo: repo} = run, opts) do
     read_opts = [manifest: fn -> manifest(repo_key, run.sha, opts) end] ++ gh_runner(opts)
 
     case Map.get(run, :jobs) || attempt_jobs(run, opts) do
-      jobs when is_list(jobs) -> FailedJobs.read(repo, jobs, read_opts)
-      {:ok, jobs} -> FailedJobs.read(repo, jobs, read_opts)
-      {:error, _reason} -> []
+      jobs when is_list(jobs) -> {FailedJobs.read(repo, jobs, read_opts), nil}
+      {:ok, jobs} -> {FailedJobs.read(repo, jobs, read_opts), nil}
+      {:error, :no_run} -> {[], nil}
+      {:error, reason} -> {[], CiRefusal.sentence(reason)}
     end
   end
 
@@ -975,7 +977,9 @@ defmodule SymphonyElixir.MainWorkflows do
       "* #{job_place(run)}#{log_link(first)}",
       Enum.map_join(jobs -- [first], "\n", &"* Also failed: #{evidence_place(&1)}#{log_link(&1)}"),
       first_error(jobs),
-      log_calls(run, jobs)
+      log_calls(run, jobs),
+      if(evidence.unlisted, do: "* GitHub did not give the run's jobs, so the failed step and its log are not here. #{evidence.unlisted}"),
+      Enum.map_join(for(%{unread: why} = job when is_binary(why) <- jobs, do: job), "\n", &unread_log/1)
     ]
     |> Enum.filter(&(is_binary(&1) and &1 != ""))
     |> Enum.join("\n")
@@ -986,10 +990,16 @@ defmodule SymphonyElixir.MainWorkflows do
 
   # How a run reads the same logs whole: a job id is the failed attempt's own, whatever ran after it.
   defp log_calls(run, jobs) do
-    case for(%{job_id: id} = job when is_binary(id) <- jobs, do: "`job_id` #{id} (#{evidence_place(job)})") do
+    case for(%{job_id: id, unread: nil} = job when is_binary(id) <- jobs, do: "`job_id` #{id} (#{evidence_place(job)})") do
       [] -> nil
       calls -> "* Read the whole log with Symphony's `github_ci_log` tool: #{Enum.join(calls, ", ")}. #{attempt_words(run)}"
     end
+  end
+
+  # A log GitHub did not give is named with why, so a failure is never missing from the ticket without a word.
+  defp unread_log(job) do
+    "* The log of #{evidence_place(job)} could not be read, so what it says is not here " <>
+      "(Symphony's `github_ci_log` tool tries again with `job_id` #{job.job_id}). #{job.unread}"
   end
 
   defp attempt_words(%{run_id: run_id, attempt: attempt}) when is_integer(attempt), do: "The failure is attempt #{attempt} of run #{run_id}."
