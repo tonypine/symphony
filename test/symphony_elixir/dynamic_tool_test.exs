@@ -3353,7 +3353,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
-  test "github.get_failed_run_log returns a configured length-clamped excerpt" do
+  test "github_get_failed_run_log reads the failed attempt of the pull request's failing run, though a rerun passed" do
     workspace = tmp_workspace!("github-failed-run-log")
 
     try do
@@ -3390,28 +3390,26 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                  "name" => "mix test",
                  "status" => "COMPLETED",
                  "conclusion" => "FAILURE",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
+                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/#{RerunRun.run_id()}/job/1"
                }
              ]
            }), 0}
 
-        ["run", "view", "987", "--log-failed"], _opts ->
-          {"0123456789abcdef", 0}
+        ["api", _path] = args, gh_opts ->
+          RerunRun.gh("acme/symphony").(args, gh_opts)
       end
-
-      settings = %Schema{github: %Schema.GitHub{failed_run_log_max_bytes: 10}}
 
       response =
         DynamicTool.execute(
           "github_get_failed_run_log",
           %{},
-          github_tool_opts(workspace, gh_runner: gh_runner, git_runner: git_runner, settings: settings)
+          github_tool_opts(workspace, gh_runner: gh_runner, git_runner: git_runner)
         )
 
       assert response["success"] == true
 
-      assert %{"run_id" => "987", "log" => "0123456789", "truncated" => true, "max_bytes" => 10} =
-               Jason.decode!(response["output"])
+      assert %{"pr_url" => ^pr_url, "attempt" => 1, "attempt_count" => 2, "jobs" => [%{"log" => log}]} = Jason.decode!(response["output"])
+      assert log =~ RerunRun.cause()
     after
       File.rm_rf(workspace)
     end
@@ -3505,7 +3503,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     gone = fn ["api", path] = args, gh_opts -> if String.ends_with?(path, "/logs"), do: {"gh: Gone (HTTP 410)", 1}, else: RerunRun.gh("acme/symphony").(args, gh_opts) end
     response = DynamicTool.execute("github_ci_log", %{"job_id" => job_id}, Keyword.put(opts, :gh_runner, gone))
     assert %{"error" => %{"code" => "ci_log_unavailable", "message" => message}} = Jason.decode!(response["output"])
-    assert message == "The log of job #{job_id} could not be read. GitHub answered: gh: Gone (HTTP 410)"
+    assert message == "The log of job #{job_id} could not be read. gh ended with status 1. GitHub answered: gh: Gone (HTTP 410)"
   end
 
   test "github_ci_runs lists a workflow's runs on main for every run kind, in the run's repository alone" do

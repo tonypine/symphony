@@ -106,8 +106,8 @@ defmodule SymphonyElixir.GitHub.StepLog do
   def plain(line), do: line |> String.replace(@columns, "") |> String.replace(@ansi, "") |> String.trim_trailing()
 
   @doc """
-  The page of `lines` that holds at most `:max_lines` lines and `:max_chars` characters: their end, or
-  the lines from `:from_line` on. Each line is `plain/1` and `clip/1`ped.
+  The page of `lines` that holds at most `:max_lines` lines and `:max_chars` characters (one line is
+  always given): their end, or the lines from `:from_line` on. Each line is `plain/1` and `clip/1`ped.
   """
   @spec page([String.t()], keyword()) :: page()
   def page(lines, opts) do
@@ -128,13 +128,13 @@ defmodule SymphonyElixir.GitHub.StepLog do
     %{log: Enum.join(shown, "\n"), first_line: first, last_line: last, total_lines: total, truncated: length(shown) < total}
   end
 
-  # The first of `lines`, as a reader is given them, that hold at most `max_chars` characters.
+  # The first of `lines`, as a reader is given them, that hold at most `max_chars` characters, and always the first.
   defp fitting(lines, max_chars) do
     lines
     |> Stream.map(&(&1 |> plain() |> clip()))
     |> Stream.transform(0, fn line, chars ->
       chars = chars + String.length(line) + 1
-      if chars > max_chars, do: {:halt, chars}, else: {[line], chars}
+      if chars > max_chars and chars > String.length(line) + 1, do: {:halt, chars}, else: {[line], chars}
     end)
     |> Enum.to_list()
   end

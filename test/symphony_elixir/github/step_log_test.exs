@@ -85,6 +85,7 @@ defmodule SymphonyElixir.GitHub.StepLogTest do
     assert %{log: "line 4\nline 5", first_line: 4} = page.(max_chars: 15)
     assert %{log: "line 2\nline 3", first_line: 2, last_line: 3, truncated: true} = page.(from_line: 2, max_lines: 2)
     assert %{log: "line 2\nline 3", first_line: 2, last_line: 3} = page.(from_line: 2, max_chars: 15)
+    assert %{log: "line 5", first_line: 5, truncated: true} = page.(max_chars: 2)
     assert %{log: "", first_line: 0, last_line: 0, total_lines: 5} = page.(from_line: 6)
     assert StepLog.page([], max_lines: 1, max_chars: 1) == %{log: "", first_line: 0, last_line: 0, total_lines: 0, truncated: false}
   end

@@ -167,7 +167,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
   Options: `:failed_only` (default true: only failed jobs, and only their failed steps' log),
   `:attempt` (the attempt of a run to read, else as the moduledoc says), `:from_line` (the log's lines
   from that one on, for a job, in place of its end), `:line_limit` (the most lines per job, default
-  #{@default_line_limit}), and `:gh_runner` and `:cwd` for `gh`.
+  #{@default_line_limit}), `:max_chars` (fewer characters of logs than the #{@answer_chars} an answer
+  holds), and `:gh_runner` and `:cwd` for `gh`.
   """
   @spec read(String.t(), target(), keyword()) :: {:ok, read()} | {:error, term()}
   def read(repo, target, opts \\ []) when is_binary(repo) and is_list(opts) do
@@ -176,7 +177,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
     with {:ok, repo_parts} <- parse_repo(repo),
          {:ok, source, jobs, omitted} <- jobs(repo_parts, target, failed_only, opts),
-         limits = [max_lines: line_limit, max_chars: div(@answer_chars, length(jobs))],
+         limits = [max_lines: line_limit, max_chars: opts |> Keyword.get(:max_chars, @answer_chars) |> min(@answer_chars) |> div(length(jobs))],
          {:ok, jobs} <- read_jobs(jobs, repo_parts, failed_only, limits, opts),
          :ok <- line_in_log(jobs, Keyword.get(opts, :from_line)) do
       {:ok,

@@ -324,34 +324,21 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end)
   end
 
-  @spec get_failed_run_log(context(), keyword()) :: {:ok, map()} | {:error, term()}
-  def get_failed_run_log(context, opts \\ []) do
-    case get_pr_checks(context, opts) do
-      {:ok, %{"pull_request" => nil} = none} -> {:ok, Map.put(none, "log", nil)}
-      checks -> failed_run_log(checks, context, opts)
-    end
-  end
-
-  defp failed_run_log(checks, context, opts) do
-    with {:ok, status} <- checks,
-         {:ok, check, run_id} <- status |> status_checks() |> latest_failed_check(),
-         {:ok, max_bytes} <- failed_run_log_max_bytes(opts),
-         {:ok, log} <- PullRequest.fetch_failed_log(run_id, github_opts(context, opts)),
-         true <- is_binary(log) do
-      {excerpt, truncated?} = clamp_log(log, max_bytes)
-
-      {:ok,
-       %{
-         "pr_url" => Map.get(status, :pr_url),
-         "check" => check,
-         "run_id" => run_id,
-         "log" => excerpt,
-         "truncated" => truncated?,
-         "max_bytes" => max_bytes
-       }}
+  @doc """
+  The failed log of the latest failing run among the checks of the session's pull request: `ci_log/3` of
+  that run, with the `check` that names it and the pull request's `pr_url`. `args` may name the run's
+  `attempt`; else it is the one `SymphonyElixir.GitHub.CiLog` reads, the newest that failed.
+  """
+  @spec get_failed_run_log(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_failed_run_log(context, args \\ %{}, opts \\ []) when is_map(args) do
+    with {:ok, %{checks: checks} = status} <- get_pr_checks(context, opts),
+         {:ok, check, run_id} <- latest_failed_check(checks),
+         {:ok, max_chars} <- failed_run_log_max_chars(opts),
+         {:ok, read} <- ci_log(context, args |> Map.take(["attempt"]) |> Map.put("run_id", run_id), Keyword.put(opts, :max_chars, max_chars)) do
+      {:ok, Map.merge(read, %{pr_url: Map.get(status, :pr_url), check: check})}
     else
-      false -> {:error, :invalid_failed_run_log}
-      {:error, reason} -> {:error, reason}
+      {:ok, %{"pull_request" => nil} = none} -> {:ok, Map.put(none, "jobs", [])}
+      {:error, _reason} = error -> in_github_words(error, :ci_log)
     end
   end
 
@@ -370,14 +357,14 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, options} <- CiLog.options(args),
          {:ok, failed_only} <- failed_only(Map.get(args, "failed_only", true)) do
       repo
-      |> CiLog.read(target, [failed_only: failed_only] ++ options ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
+      |> CiLog.read(target, [failed_only: failed_only] ++ options ++ Keyword.take(opts, [:max_chars]) ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
       |> in_github_words(:ci_log)
     end
   end
 
   # A read `gh` failed, with what GitHub said of it.
-  defp in_github_words({:error, {:ci_log_unavailable, job_id, reason}}, :ci_log),
-    do: {:error, {:ci_log, %{"code" => "ci_log_unavailable", "message" => "The log of job #{job_id} could not be read. #{CiRefusal.sentence(reason)}"}}}
+  defp in_github_words({:error, {:ci_log_unavailable, _job_id, _refusal} = reason}, :ci_log),
+    do: {:error, {:ci_log, %{"code" => "ci_log_unavailable", "message" => CiRefusal.sentence(reason)}}}
 
   defp in_github_words({:error, reason}, tool) when elem(reason, 0) in [:gh_failed, :gh_unavailable],
     do: {:error, {tool, %{"code" => "github_refused", "message" => CiRefusal.sentence(reason)}}}
@@ -1049,8 +1036,6 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     |> Keyword.put_new(:cwd, Map.get(context, :workspace))
   end
 
-  defp status_checks(%{checks: checks}) when is_list(checks), do: Enum.filter(checks, &is_map/1)
-
   defp latest_failed_check(checks) do
     checks
     |> Enum.filter(&failed_check?/1)
@@ -1080,7 +1065,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp normalize_status_value(value) when is_binary(value), do: value |> String.trim() |> String.upcase()
 
-  defp failed_run_log_max_bytes(opts) do
+  # The setting is a bound of the read, under the one every read has (`CiLog.answer_chars/0`).
+  defp failed_run_log_max_chars(opts) do
     case Keyword.get(opts, :failed_run_log_max_bytes) do
       value when is_integer(value) and value > 0 ->
         {:ok, value}
@@ -1097,22 +1083,6 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     case Keyword.get(opts, :settings) do
       %Schema{} = settings -> settings.github.failed_run_log_max_bytes
       _settings -> Config.settings!().github.failed_run_log_max_bytes
-    end
-  end
-
-  defp clamp_log(log, max_bytes) when is_binary(log) and byte_size(log) > max_bytes do
-    {take_valid_prefix(log, max_bytes), true}
-  end
-
-  defp clamp_log(log, _max_bytes) when is_binary(log), do: {log, false}
-
-  defp take_valid_prefix(log, max_bytes) do
-    prefix = binary_part(log, 0, min(byte_size(log), max_bytes))
-
-    if String.valid?(prefix) do
-      prefix
-    else
-      take_valid_prefix(log, max_bytes - 1)
     end
   end
 

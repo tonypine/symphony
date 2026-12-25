@@ -8,6 +8,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.RunStore
+  alias SymphonyElixir.TestSupport.RerunRun
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.Workflow
   alias SymphonyElixir.Workspace
@@ -1327,267 +1328,71 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert GitHub.list_pr_comments(scoped_context(workspace), opts) == {:ok, Map.put(none, "comments", [])}
       assert GitHub.list_pr_review_comments(scoped_context(workspace), opts) == {:ok, Map.put(none, "comments", [])}
       assert GitHub.list_pr_reviews(scoped_context(workspace), opts) == {:ok, Map.put(none, "reviews", [])}
-      assert GitHub.get_failed_run_log(scoped_context(workspace), opts) == {:ok, none |> Map.put("checks", []) |> Map.put("log", nil)}
+      assert GitHub.get_failed_run_log(scoped_context(workspace), %{}, opts) == {:ok, none |> Map.put("checks", []) |> Map.put("jobs", [])}
 
       down = fn ["pr", "view" | _rest], _opts -> {"HTTP 502", 1} end
+
+      assert {:error, {:ci_log, %{"code" => "github_refused", "message" => "gh ended with status 1. GitHub answered: HTTP 502"}}} =
+               GitHub.get_failed_run_log(scoped_context(workspace), %{}, Keyword.put(opts, :gh_runner, down))
+
       assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} = GitHub.list_pr_reviews(scoped_context(workspace), Keyword.put(opts, :gh_runner, down))
     after
       File.rm_rf(workspace)
     end
   end
 
-  test "get_failed_run_log selects a failed check and clamps log output" do
-    workspace = tmp_workspace!("github-agent-failed-run-log")
-
-    try do
+  describe "get_failed_run_log/3" do
+    # The checks of the session's pull request, as GitHub's rollup gives them, over the two-attempt run.
+    defp failed_run_log(checks, args \\ %{}, opts \\ []) do
+      workspace = tmp_workspace!("github-agent-failed-run-log")
+      on_exit(fn -> File.rm_rf(workspace) end)
       pr_url = "https://github.com/acme/symphony/pull/3051"
 
       gh_runner = fn
-        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
-          {Jason.encode!(%{
-             "number" => 3051,
-             "state" => "OPEN",
-             "title" => "Add tools",
-             "body" => "Body",
-             "url" => pr_url,
-             "headRefName" => "auto/ACME-3051",
-             "baseRefName" => "main"
-           }), 0}
-
-        ["pr", "view", ^pr_url, "--json", "id,number,state,title,url,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"],
-        _opts ->
-          {Jason.encode!(%{
-             "state" => "OPEN",
-             "title" => "Add tools",
-             "url" => pr_url,
-             "headRefOid" => "abc123",
-             "statusCheckRollup" => [
-               %{
-                 "name" => "mix test",
-                 "status" => "COMPLETED",
-                 "conclusion" => "FAILURE",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
-               }
-             ]
-           }), 0}
-
-        ["run", "view", "987", "--log-failed"], _opts ->
-          {"0123456789abcdef", 0}
+        ["pr", "view", "auto/ACME-3051" | _rest], _opts -> {Jason.encode!(%{"number" => 3051, "url" => pr_url}), 0}
+        ["pr", "view", ^pr_url | _rest], _opts -> {Jason.encode!(%{"url" => pr_url, "statusCheckRollup" => checks}), 0}
+        ["api", _path] = args, gh_opts -> RerunRun.gh("acme/symphony").(args, gh_opts)
       end
 
-      assert {:ok,
-              %{
-                "run_id" => "987",
-                "log" => "0123456789",
-                "truncated" => true,
-                "max_bytes" => 10
-              }} =
-               GitHub.get_failed_run_log(scoped_context(workspace),
-                 git_runner: branch_runner(workspace),
-                 gh_runner: gh_runner,
-                 failed_run_log_max_bytes: 10
-               )
-    after
-      File.rm_rf(workspace)
+      runners = [git_runner: branch_runner(workspace), gh_runner: gh_runner]
+      GitHub.get_failed_run_log(scoped_context(workspace), args, runners ++ opts)
     end
-  end
 
-  test "get_failed_run_log uses configured max bytes and preserves valid UTF-8" do
-    workspace = tmp_workspace!("github-agent-failed-run-log-utf8")
+    defp check(name, conclusion, url),
+      do: %{"name" => name, "status" => if(conclusion, do: "COMPLETED", else: "QUEUED"), "conclusion" => conclusion, "detailsUrl" => url}
 
-    try do
-      pr_url = "https://github.com/acme/symphony/pull/3051"
-
-      gh_runner = fn
-        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
-          {Jason.encode!(%{"number" => 3051, "url" => pr_url}), 0}
-
-        ["pr", "view", ^pr_url, "--json", "id,number,state,title,url,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"],
-        _opts ->
-          {Jason.encode!(%{
-             "url" => pr_url,
-             "statusCheckRollup" => [
-               %{"name" => "queued", "status" => "QUEUED"},
-               %{
-                 "name" => "mix test",
-                 "status" => "COMPLETED",
-                 "conclusion" => " timed_out ",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
-               }
-             ]
-           }), 0}
-
-        ["run", "view", "987", "--log-failed"], _opts ->
-          {"aéz", 0}
-      end
-
-      settings = %Schema{github: %Schema.GitHub{failed_run_log_max_bytes: 2}}
-
-      assert {:ok, %{"log" => "a", "truncated" => true, "max_bytes" => 2}} =
-               GitHub.get_failed_run_log(scoped_context(workspace),
-                 git_runner: branch_runner(workspace),
-                 gh_runner: gh_runner,
-                 settings: settings
-               )
-    after
-      File.rm_rf(workspace)
+    defp failed_checks do
+      run_url = "https://github.com/acme/symphony/actions/runs/#{RerunRun.run_id()}/job/#{RerunRun.failed_job_id()}"
+      [check("queued", nil, nil), check("external", "FAILURE", "https://ci.example.com/build/987"), check("publish-images", " timed_out ", run_url)]
     end
-  end
 
-  test "get_failed_run_log returns untruncated logs with default config max bytes" do
-    workspace = tmp_workspace!("github-agent-failed-run-log-default-config")
+    test "reads the run of the first failed GitHub Actions check as github_ci_log does, and names the attempt" do
+      assert {:ok, %{pr_url: "https://github.com/acme/symphony/pull/3051", check: %{name: "publish-images"}, attempt: 1, attempt_count: 2} = read} =
+               failed_run_log(failed_checks())
 
-    try do
-      pr_url = "https://github.com/acme/symphony/pull/3051"
+      assert read.attempt_notice =~ "This is attempt 1 of 2."
+      context = %{scoped_context(File.cwd!()) | command_security: %{origin_gh_repo: "acme/symphony"}}
+      {:ok, ci_log} = GitHub.ci_log(context, %{"run_id" => RerunRun.run_id()}, gh_runner: RerunRun.gh("acme/symphony"))
+      assert Map.drop(read, [:pr_url, :check]) == ci_log
+      assert hd(read.jobs).log =~ RerunRun.cause()
 
-      gh_runner = fn
-        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
-          {Jason.encode!(%{"number" => 3051, "url" => pr_url}), 0}
-
-        ["pr", "view", ^pr_url, "--json", "id,number,state,title,url,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"],
-        _opts ->
-          {Jason.encode!(%{
-             "url" => pr_url,
-             "statusCheckRollup" => [
-               %{
-                 "name" => "failed external check",
-                 "status" => "COMPLETED",
-                 "conclusion" => "FAILURE",
-                 "detailsUrl" => "https://ci.example.com/build/987"
-               },
-               %{
-                 "name" => "mix test",
-                 "status" => "COMPLETED",
-                 "conclusion" => "FAILURE",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
-               }
-             ]
-           }), 0}
-
-        ["run", "view", "987", "--log-failed"], _opts ->
-          {"short log", 0}
-      end
-
-      assert {:ok, %{"log" => "short log", "truncated" => false, "max_bytes" => 65_536}} =
-               GitHub.get_failed_run_log(scoped_context(workspace),
-                 git_runner: branch_runner(workspace),
-                 gh_runner: gh_runner
-               )
-    after
-      File.rm_rf(workspace)
+      assert {:error, {:no_failed_jobs, "attempt 2 of run " <> _rest}} = failed_run_log(failed_checks(), %{"attempt" => 2})
     end
-  end
 
-  test "get_failed_run_log rejects invalid max bytes before fetching logs" do
-    workspace = tmp_workspace!("github-agent-failed-run-log-invalid-max")
+    test "gives at most the configured size of log, and refuses a size that is none" do
+      settings = %Schema{github: %Schema.GitHub{failed_run_log_max_bytes: 45}}
+      assert {:ok, %{jobs: [job]}} = failed_run_log(failed_checks(), %{}, settings: settings)
+      assert %{log: "##[error]Process completed with exit code 1.", truncated: true} = job
+      assert job.rest =~ "These are lines 13 to 13 of 13."
 
-    try do
-      pr_url = "https://github.com/acme/symphony/pull/3051"
-
-      gh_runner = fn
-        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
-          {Jason.encode!(%{"number" => 3051, "url" => pr_url}), 0}
-
-        ["pr", "view", ^pr_url, "--json", "id,number,state,title,url,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"],
-        _opts ->
-          {Jason.encode!(%{
-             "url" => pr_url,
-             "statusCheckRollup" => [
-               %{
-                 "name" => "mix test",
-                 "status" => "COMPLETED",
-                 "conclusion" => "FAILURE",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
-               }
-             ]
-           }), 0}
-
-        ["run", "view", "987", "--log-failed"], _opts ->
-          flunk("failed logs should not be fetched with an invalid clamp")
-      end
-
-      assert {:error, :invalid_failed_run_log_max_bytes} =
-               GitHub.get_failed_run_log(scoped_context(workspace),
-                 git_runner: branch_runner(workspace),
-                 gh_runner: gh_runner,
-                 failed_run_log_max_bytes: 0
-               )
-    after
-      File.rm_rf(workspace)
+      assert {:ok, %{jobs: [^job]}} = failed_run_log(failed_checks(), %{}, failed_run_log_max_bytes: 45)
+      refused = failed_run_log(failed_checks(), %{}, failed_run_log_max_bytes: 0)
+      assert refused == {:error, :invalid_failed_run_log_max_bytes}
     end
-  end
 
-  test "get_failed_run_log rejects non-binary log payloads" do
-    workspace = tmp_workspace!("github-agent-failed-run-log-invalid-payload")
-
-    try do
-      pr_url = "https://github.com/acme/symphony/pull/3051"
-
-      gh_runner = fn
-        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
-          {Jason.encode!(%{"number" => 3051, "url" => pr_url}), 0}
-
-        ["pr", "view", ^pr_url, "--json", "id,number,state,title,url,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"],
-        _opts ->
-          {Jason.encode!(%{
-             "url" => pr_url,
-             "statusCheckRollup" => [
-               %{
-                 "name" => "mix test",
-                 "status" => "COMPLETED",
-                 "conclusion" => "FAILURE",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
-               }
-             ]
-           }), 0}
-
-        ["run", "view", "987", "--log-failed"], _opts ->
-          {:ok, :not_binary}
-      end
-
-      assert {:error, :invalid_failed_run_log} =
-               GitHub.get_failed_run_log(scoped_context(workspace),
-                 git_runner: branch_runner(workspace),
-                 gh_runner: gh_runner,
-                 failed_run_log_max_bytes: 65_536
-               )
-    after
-      File.rm_rf(workspace)
-    end
-  end
-
-  test "get_failed_run_log errors cleanly when no failed run is present" do
-    workspace = tmp_workspace!("github-agent-no-failed-run")
-
-    try do
-      pr_url = "https://github.com/acme/symphony/pull/3051"
-
-      gh_runner = fn
-        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
-          {Jason.encode!(%{"number" => 3051, "url" => pr_url}), 0}
-
-        ["pr", "view", ^pr_url, "--json", "id,number,state,title,url,headRefName,headRefOid,baseRefName,isCrossRepository,headRepository,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"],
-        _opts ->
-          {Jason.encode!(%{
-             "url" => pr_url,
-             "statusCheckRollup" => [
-               %{
-                 "name" => "mix test",
-                 "status" => "COMPLETED",
-                 "conclusion" => "SUCCESS",
-                 "detailsUrl" => "https://github.com/acme/symphony/actions/runs/987/jobs/654"
-               }
-             ]
-           }), 0}
-      end
-
-      assert {:error, :no_failed_github_actions_run} =
-               GitHub.get_failed_run_log(scoped_context(workspace),
-                 git_runner: branch_runner(workspace),
-                 gh_runner: gh_runner
-               )
-    after
-      File.rm_rf(workspace)
+    test "says so when no check of a GitHub Actions run failed" do
+      passed = check("mix test", "SUCCESS", "https://github.com/acme/symphony/actions/runs/987/job/654")
+      assert failed_run_log([passed]) == {:error, :no_failed_github_actions_run}
     end
   end
 
@@ -1687,7 +1492,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
                GitHub.list_pr_reviews(scoped_context(workspace), opts)
 
       assert {:error, :missing_pull_request_url} =
-               GitHub.get_failed_run_log(scoped_context(workspace), opts)
+               GitHub.get_failed_run_log(scoped_context(workspace), %{}, opts)
     after
       File.rm_rf(workspace)
     end

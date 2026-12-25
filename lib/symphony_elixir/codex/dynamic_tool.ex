@@ -531,8 +531,15 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "github_get_failed_run_log",
-      "description" => "Read the length-clamped failed-step log excerpt for the latest failing GitHub Actions run on the current pull request.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      "description" =>
+        "The same read as {{tool:github_ci_log}}, for the latest failing GitHub Actions run among the checks of the current pull request, so you need not know its run_id. Its answer names the attempt read.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "attempt" => %{"type" => ["integer", "string"], "description" => "The run's attempt to read; without it, the newest that failed."}
+        }
+      }
     },
     %{
       "name" => "github_ci_log",
@@ -657,7 +664,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_list_pr_comments" => [],
     "github_list_pr_review_comments" => [],
     "github_list_pr_reviews" => [],
-    "github_get_failed_run_log" => [],
+    "github_get_failed_run_log" => ["attempt"],
     "github_ci_log" => ["run_id", "attempt", "job_id", "from_line", "pr_number", "failed_only"],
     "github_ci_runs" => CiRuns.arguments(),
     "run_tests" => ["files", "tests", "repeat", "runner"],
@@ -1034,7 +1041,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp execute_github_tool("github_list_pr_reviews", context, _args, opts), do: GitHub.list_pr_reviews(context, opts)
-  defp execute_github_tool("github_get_failed_run_log", context, _args, opts), do: GitHub.get_failed_run_log(context, opts)
+  defp execute_github_tool("github_get_failed_run_log", context, args, opts), do: GitHub.get_failed_run_log(context, args, opts)
   defp execute_github_tool("github_ci_log", context, args, opts), do: GitHub.ci_log(context, args, opts)
   defp execute_github_tool("github_ci_runs", context, args, opts), do: GitHub.ci_runs(context, args, opts)
 

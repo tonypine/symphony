@@ -2730,7 +2730,8 @@ workers:
 
 ### `github`
 
-GitHub integration defaults.
+GitHub integration defaults. `failed_run_log_max_bytes` caps the characters of logs
+`github_get_failed_run_log` answers with when it is under the 40,000 every CI log read holds.
 
 ```yaml
 github:
@@ -4432,7 +4433,7 @@ others to the implementation runs.
 | `github_get_pull_request` | Reads the run's pull request (the current branch's; in QA, the one it judges): title, description, state, URL and branches. |
 | `github_get_pr_checks` | Reads its checks: names, status and conclusions. |
 | `github_list_pr_comments`, `github_list_pr_review_comments`, `github_list_pr_reviews` | Read its comments and reviews. |
-| `github_get_failed_run_log` | Reads the failed log of its latest failing run, clamped to `github.failed_run_log_max_bytes`. |
+| `github_get_failed_run_log` | The same read as `github_ci_log` for its latest failing run, so the run's id need not be known: the newest attempt that failed, or the one `attempt` names, and the answer says which. |
 | `github_ci_log` | Reads a failed job's log: pass `run_id` (a run's failed jobs), `job_id` (one job) or `pr_number` (a pull request's failed checks). A run that was run again has several attempts: `attempt` names the one to read, else it is the newest that failed, and the answer names the others. Each job (at most 10) comes with its failed steps, its annotations and its failed steps' log: whole up to 400 lines a job and 40,000 characters an answer, else its end, with how to read the rest (`job_id` and `from_line`). `failed_only` (default true) refuses a job that did not fail; `false` reads every job and step. A run or job of another repository is refused. |
 | `github_ci_runs` | Reads the repository's workflow runs on any branch, `main` included, and changes nothing. Lists runs (`workflow`, `on_branch`, `commit`, `result`, `limit`), each with its number of attempts and what the earlier ones came to; `run_id` gives one run's attempts (or the one `attempt` names), their jobs and its artifacts; `artifact_id` (and `file`) an artifact's text files. |
 | `github_fetch_origin`, `github_sync_base` | Fetch `origin`, and merge the base branch outside the sandbox. |
