@@ -695,7 +695,8 @@ and the asks it has, if any.
 | `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
 
 `trace` is the loop a first plan goes through before it is written (`SymphonyElixir.Conductor.PlanTrace`):
-a draft, a fresh reviewer's trace of it, and a draft again while a major gap is open. It is null before
+a draft, a fresh reviewer's trace of it, and a draft again while a major gap is open. When the traces stop
+converging the last draft is published with no trace of its own, and `trace.gaps` keeps the ones it answered. It is null before
 the first draft, and stays after the plan is written.
 
 | Field | What it holds |

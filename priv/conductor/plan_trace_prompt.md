@@ -116,7 +116,9 @@ plan would change with what it says.
 
 `needs_director` is true only for what nobody but the person can settle: a choice of theirs the ask
 leaves open, or something only they have (an account, a payment, a password, a page only they can open). Never for what the
-code, the facts or ordinary judgement settle.
+code, the facts or ordinary judgement settle: a rule, a contract or a test the plan can decide and
+state by itself is false, even when more than one choice would do. The person may be stopped and asked
+about a gap marked true, and is never asked about one marked false.
 
 ## Your answer
 

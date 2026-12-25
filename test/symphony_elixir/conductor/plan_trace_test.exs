@@ -30,6 +30,8 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
   defp event(:failed, minute), do: %{event("note", %{text: "Grooming did not finish: the turn failed.", status: true}, minute) | idempotency: "grooming.try:#{minute}"}
   defp event(:main_run, minute), do: %{event("note", %{text: "The workflow failed again."}, minute) | idempotency: "main_run:#{minute}:1:failed"}
   defp event(:plan, minute), do: event("plan.written", %{}, minute)
+  # A trace that leaves `majors` major gaps, the last of them one only the Director can settle.
+  defp event({:trace_for_director, majors}, minute), do: update_in(trace(minute, majors, []).payload.gaps, &List.update_at(&1, -1, fn gap -> %{gap | needs_director: true} end))
   # An answer is on the question, not the list: it only takes the minute.
   defp event(:answer, _minute), do: nil
 
@@ -129,15 +131,71 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       assert next([:ask, :draft, {:trace, 1}, :draft, {:trace, 0, [{"g1", "open"}]}]) == :draft
     end
 
-    test "drafts again while majors are open, until the traces stop converging" do
+    test "drafts again while majors are open, and traces that draft while the traces converge" do
       assert next([:draft, {:trace, 7}, :draft, {:trace, 3}]) == :draft
       assert next([:draft, {:trace, 3}, :draft, {:trace, 3}]) == :draft
-      assert next([:draft, {:trace, 3}, :draft, {:trace, 3}, :draft, {:trace, 4}]) == {:ask, :not_converging}
-      assert next([:draft, {:trace, 1}, :draft, {:trace, 1}, :draft, {:trace, 1}]) == :draft
+      assert next([:draft, {:trace, 3}, :draft, {:trace, 3}, :draft]) == :trace
+      ones = [:draft, {:trace, 1}, :draft, {:trace, 1}, :draft, {:trace, 1}]
+      assert next(ones) == :draft
+      assert next(ones ++ [:draft]) == :trace
+    end
+
+    # MA-33: three traces left 2, 3 and 3 major gaps, each with a fix the plan could take.
+    test "closes the loop when the traces stop converging: one more draft, published with no trace" do
+      record = [:ask, :draft, {:trace, 2}, :draft, {:trace, 3}, :draft, {:trace, 3}]
+      assert next(record) == :draft
+      refute PlanTrace.closing_draft?(events(record), [])
+
+      # The same record gives the same step after a restart, and after a step that failed.
+      closed = record ++ [:draft]
+      assert next(closed) == :publish
+      assert PlanTrace.closing_draft?(events(closed), [])
+      assert next(record ++ [:failed]) == :draft
+
+      # One refused by the time it is published is drafted again, and that one closes the loop too.
+      assert next(closed ++ [{:refused, 7}]) == :draft
+      assert next(closed ++ [{:refused, 7}, :draft]) == :publish
+    end
+
+    test "closes the loop after five traces, unless the fifth left no major gap" do
       five = Enum.flat_map([9, 7, 5, 3, 1], &[:draft, {:trace, &1}])
-      assert next(five) == {:ask, :not_converging}
+      assert next(five) == :draft
+      assert next(five ++ [:draft]) == :publish
+
+      clean = Enum.flat_map([9, 7, 5, 3, 0], &[:draft, {:trace, &1}])
+      assert next(clean) == :publish
+      # Nothing of a trace is worked into the draft that follows a refusal: it is traced.
+      assert next(clean ++ [{:refused, 8}, :draft]) == :trace
+    end
+
+    test "asks when the traces stop converging and an open major gap needs the Director" do
+      record = [:ask, :draft, {:trace, 2}, :draft, {:trace, 3}, :draft, {:trace_for_director, 3}]
+      assert next(record) == {:ask, :not_converging}
+      four = Enum.flat_map([9, 7, 5, 3], &[:draft, {:trace, &1}])
+      assert next(four ++ [:draft, {:trace_for_director, 1}]) == {:ask, :not_converging}
+      # While they converge Grooming answers the gap, or asks about it itself.
+      assert next([:ask, :draft, {:trace_for_director, 2}]) == :draft
+      # Only the newest trace's gaps count.
+      assert next([:ask, :draft, {:trace_for_director, 2}, :draft, {:trace, 3}, :draft, {:trace, 3}]) == :draft
+
+      assert next(record ++ [:answer], [answered(@go_on, 7)]) == :publish
+      refute PlanTrace.closing_draft?(events(record ++ [:answer]), [answered(@go_on, 7)])
+      assert next(record ++ [:answer], [answered(@trace_again, 7)]) == :trace
       # Any answer starts the counts again.
-      assert next(five ++ [:answer], [answered(@try_again, 10)]) == :draft
+      assert next(record ++ [:answer], [answered(@try_again, 7)]) == :draft
+      assert next(record ++ [:answer, :draft], [own_words(7)]) == :trace
+    end
+
+    test "an ask or a message starts the loop afresh, the closing draft's too" do
+      record = [:ask, :draft, {:trace, 2}, :draft, {:trace, 3}, :draft, {:trace, 3}]
+
+      for said <- [:ask, :message] do
+        assert next(record ++ [:draft, said]) == :draft
+        assert next(record ++ [:draft, said, :draft]) == :trace
+        assert next(record ++ [:draft, said, :draft, {:trace, 3}, :draft]) == :trace
+        # It came before the closing draft's turn began.
+        assert next(record ++ [said, :draft]) == :trace
+      end
     end
 
     test "drafts with another run of the red workflow, whose traces are counted from there" do
@@ -279,6 +337,15 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       assert [_try, %{label: @go_on}] = some.options
 
       assert DecisionRequest.check(PlanTrace.question(:failing, [])) == :ok
+    end
+
+    test "leads with the gaps only the Director can settle" do
+      directors = %{gap("g2") | missing: "Nobody chose the price.", needs_director: true}
+      traced = event("plan.traced", %{draft_id: "e0", segments: [], gaps: [gap("g1"), directors], earlier: []}, 1)
+      question = PlanTrace.question(:not_converging, [traced])
+      assert DecisionRequest.check(question) == :ok
+      assert question.question =~ "at least one of which only you can settle"
+      assert question.why =~ "- Nobody chose the price.\n- Nothing stores it."
     end
 
     test "quotes code in plain words" do

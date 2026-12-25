@@ -623,7 +623,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
         })
 
       segment = %{id: "p1", name: "The step", where: "CI", exists: "no", evidence: "read", owner: nil, tested_by: nil}
-      {:ok, trace} = SymphonyElixir.TraceRecord.parse(%{segments: [segment], gaps: []})
+      gap = %{segment: "p1", missing: "The account.", would_cause: "It stops.", suggested_fix: "Say which.", severity: "major", needs_director: true}
+      {:ok, trace} = SymphonyElixir.TraceRecord.parse(%{segments: [segment], gaps: [gap]})
 
       for number <- 1..5, do: {:ok, _traced} = TicketEvents.record("symphony", "id-TP-1520", "plan.traced", Map.put(trace, :draft_id, draft.id), idempotency: "trace-#{number}")
 

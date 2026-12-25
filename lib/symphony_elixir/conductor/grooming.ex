@@ -13,7 +13,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
   the first dispatch then finds the plan written and grooms nothing.
 
   The turn does not write the plan: it writes a draft (`write_draft/4`), which a fresh reviewer
-  traces and Grooming drafts again until no major gap is left (`SymphonyElixir.Conductor.PlanTrace`).
+  traces and Grooming drafts again until no major gap is left, or once more when the traces stop
+  converging (`SymphonyElixir.Conductor.PlanTrace`).
   Symphony then publishes the draft (`publish/4`).
 
   Before the turn Symphony records the ask (`record_ask/4`): the ticket's description, word for

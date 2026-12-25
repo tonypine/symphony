@@ -728,8 +728,11 @@ trace's segments with their evidence (`earlier_round`, flagged where it found a 
 words) and what the redraft changed, so it re-checks only those. An unproved gap closes only by a
 proof in the ticket or a limit the plan states (`limits`), never by naming another ticket. Code
 Review's prompt holds the slice its diff cuts. After 5 traces, or two in a row that
-left 2 or more open major gaps and no fewer than the trace before, Symphony asks the person one question
-(go on with the plan as it stands, trace it again, or their own words). No step that stops before the
+left 2 or more open major gaps and no fewer than the trace before, the draft written next with those
+gaps is written as `plan.written` with no trace of its own, and its update says that Code Review checks
+them; only when one of the open major gaps needs the person (`needs_director`) does Symphony ask them one
+question instead (go on with the plan as it stands, trace it again, or their own words). An answer to the
+loop, an ask, a message or another run of the red workflow starts the count of traces again. No step that stops before the
 plan is written leaves a run behind, in the run history or on the ticket. A step that writes neither a
 draft, a trace nor a question is counted in a status note that says why and taken again at the next
 dispatch with that reason in its facts, and after 2 in a row Symphony asks the person; a provider at its
@@ -4411,7 +4414,10 @@ Rules:
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
   person's to waive), it MUST ask the same turn again, with the reason, before anything of the
-  answer is recorded or sent: once for each of the three kinds of refusal. A refusal MUST name
+  answer is recorded or sent: once for each kind of refusal, and twice for an answer that cannot be
+  read, which includes a text over its limit (the refusal says by how much, and nothing is cut). It
+  MUST ask in the session that wrote the answer when the harness can resume it; otherwise the prompt
+  MUST hold the refused answer. A refusal MUST name
   everything of its kind that is wrong. When a later answer still waives such an outcome, the waiver MUST
   be left out and the answer's update, instructions and steer MUST open by saying that the check is
   not waived, so none tells the person or a run of a waiver that did not happen.

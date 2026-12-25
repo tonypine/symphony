@@ -108,7 +108,8 @@ defmodule SymphonyElixir.Conductor do
   for `conductor.grooming_timeout_ms`, on its own prompt (`priv/conductor/grooming_prompt.md`) and facts (what was asked, recorded as
   `ask.recorded` just before). Its answer holds the ticket's plan, which Symphony records as
   `plan.drafted`, or a question, which holds the ticket as any other. A fresh reviewer then traces
-  the draft from end to end, Grooming drafts again while the trace leaves a major gap, and Symphony
+  the draft from end to end, Grooming drafts again while the trace leaves a major gap (once more, with
+  no trace after it, when the traces stop converging), and Symphony
   publishes the draft as the ticket's plan (`SymphonyElixir.Conductor.PlanTrace`): one step a
   dispatch, whose run does not start (`run/3` answers `:again`) until the plan is published. A step
   that wrote nothing is tried once more, then the Director is asked; a turn that no provider can take
@@ -1123,7 +1124,9 @@ defmodule SymphonyElixir.Conductor do
          :ok <- Grooming.record_ask(repo_key, issue, record(issue_id, opts), events),
          {:ok, events} <- Facts.read_events(issue_id) do
       ticket = {:ticket, repo_key, issue_id}
-      take_step(PlanTrace.next_step(events, Questions.open(ticket) ++ Questions.answered(ticket)), plan, issue, events, opts)
+      questions = Questions.open(ticket) ++ Questions.answered(ticket)
+      plan = Map.put(plan, :closing_draft?, PlanTrace.closing_draft?(events, questions))
+      take_step(PlanTrace.next_step(events, questions), plan, issue, events, opts)
     else
       # The note is written and Grooming is never due again: the run starts without a plan.
       {:error, :ask_too_long} -> :ok
@@ -1206,7 +1209,7 @@ defmodule SymphonyElixir.Conductor do
     started_at = DateTime.utc_now()
     phase = record(plan.issue_id, opts).phase || issue.state
     record_run_started(plan, run_id, phase)
-    outcome = plan |> bounded_texts(issue, run_id, prompt, turn_fun(opts)) |> read_answer(read)
+    outcome = plan |> bounded_texts(issue, run_id, prompt, turn_fun(opts)) |> elem(0) |> read_answer(read)
     seen_usage_limit(outcome, issue, opts)
     exit = if(match?({:error, _reason, _tokens}, outcome), do: exit_text(elem(outcome, 1)), else: @answered)
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: elem(outcome, 2), started_at: started_at, phase: phase})
@@ -1242,7 +1245,8 @@ defmodule SymphonyElixir.Conductor do
   defp publish(%Event{payload: draft} = drafted, plan, issue, opts) do
     case Grooming.publish(plan.repo_key, issue, drafted, [run_id: drafted.run_id] ++ Keyword.take(opts, [:repo])) do
       {:ok, _event} ->
-        if draft[:update], do: record_event(plan, "conductor.update", %{junction: @grooming, text: draft.update, refs: []}, drafted.run_id)
+        update = published_update(draft[:update], plan)
+        if update, do: record_event(plan, "conductor.update", %{junction: @grooming, text: update, refs: []}, drafted.run_id)
         attach_services(draft[:services], plan, issue, drafted.run_id)
         after_grooming(plan, issue, opts)
 
@@ -1254,6 +1258,12 @@ defmodule SymphonyElixir.Conductor do
         {:wait, why}
     end
   end
+
+  # The person reads that the plan's last gaps were not checked again before the work starts.
+  defp published_update(update, %{closing_draft?: true}),
+    do: update_with(update, "The gaps the last check found were worked into this plan; code review checks them before anything merges.")
+
+  defp published_update(update, _plan), do: update
 
   # Counted, or the refusal would repeat for ever: a count that cannot be written waits.
   defp publish_refused(plan, drafted, why) do
@@ -1653,22 +1663,34 @@ defmodule SymphonyElixir.Conductor do
   # The turn runs in a task of its own, bounded by `timeout_ms`: one that runs over is stopped, and
   # one that crashes is a failed turn, never the caller's crash. A final check's answer that
   # concludes nothing is given back to the Conductor once, inside the same time limit (`sent_back/6`).
+  # The outcome comes with what the Conductor said and the session it said it in (`bounded_texts/5`).
   defp timed_turn(plan, issue, run_id, prompt, turn) do
     deadline = System.monotonic_time(:millisecond) + plan.timeout_ms
 
     case bounded_turn(plan, issue, run_id, prompt, turn) do
-      {:ok, answer, _tokens} = outcome ->
+      {{:ok, answer, _tokens}, _said} = answered ->
         if concludes_nothing?(answer, plan),
-          do: sent_back(outcome, plan, issue, run_id, {prompt, turn}, deadline),
-          else: outcome
+          do: sent_back(answered, plan, issue, run_id, {prompt, turn}, deadline),
+          else: answered
 
-      outcome ->
-        outcome
+      failed ->
+        failed
     end
   end
 
-  # The refusals of an answer that go back to the Conductor in the same turn.
-  @given_back [:unreadable_answer, :plan_refused, :waiver_refused, :waiver_unanswered]
+  # The refusals of an answer that go back to the Conductor in the same turn, each as often as it is
+  # listed. One for its shape goes back twice: a model cannot count characters, so the answer it
+  # shortened may still be over a limit.
+  @given_back [:unreadable_answer, :unreadable_answer, :plan_refused, :waiver_refused, :waiver_unanswered]
+  @refused_answer """
+
+
+  ## Your answer
+
+  Your answer to this turn was:
+
+  {{answer}}
+  """
   @refused_back """
 
 
@@ -1676,14 +1698,16 @@ defmodule SymphonyElixir.Conductor do
 
   Symphony refused your answer to this turn, and nothing of it was recorded or sent: {{why}}
 
-  Answer again, whole, as one JSON object in the same form.
+  Answer again, whole, as one JSON object in the same form: change what the refusal names, and keep
+  the rest of your answer as it was.
   """
 
   # The turn with its plan recorded. An answer Symphony refuses goes back to the Conductor with the
   # reason, as one more prompt of the same turn (the same run id) in what is left of its limit,
-  # before anything of it is recorded or sent. It goes back once for each kind of refusal: what
+  # before anything of it is recorded or sent. It goes back for each kind of refusal (`@given_back`): what
   # cannot be read (its shape) is told before what the ticket and the map refuse in its plan, so an
-  # answer put right for the first can still be put right for the second. All the answers' tokens
+  # answer put right for the first can still be put right for the second. The Conductor is told in the
+  # session it answered in, which holds its answer and all it read. All the answers' tokens
   # count on the turn. An answer after the first is carried out as any answer is.
   defp accepted_turn(plan, issue, run_id, {prompt, turn}, opts) do
     deadline = System.monotonic_time(:millisecond) + plan.timeout_ms
@@ -1693,7 +1717,7 @@ defmodule SymphonyElixir.Conductor do
     |> accepted(@given_back, {plan, issue, run_id, prompt, turn, deadline, opts})
   end
 
-  defp accepted(asked, kinds, {plan, issue, run_id, _prompt, _turn, _deadline, opts} = asking) do
+  defp accepted({asked, said}, kinds, {plan, issue, run_id, _prompt, _turn, _deadline, opts} = asking) do
     # A waiver refused again is left out, and the rest of the answer is carried out (`waive/4`).
     asked = if :waiver_refused in kinds, do: person_waivers(asked, plan), else: asked
     asked = if :waiver_unanswered in kinds, do: every_request_answered(asked, plan), else: asked
@@ -1701,7 +1725,7 @@ defmodule SymphonyElixir.Conductor do
     case with_plan(asked, plan, issue, run_id, opts) do
       {:error, refusal, tokens} = refused when elem(refusal, 0) in @given_back ->
         if elem(refusal, 0) in kinds,
-          do: refusal |> asked_again(kinds, asking) |> next_answer(refused, tokens),
+          do: refusal |> asked_again(said, kinds, asking) |> next_answer(refused, tokens),
           else: refused
 
       outcome ->
@@ -1709,15 +1733,28 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp asked_again(refusal, kinds, {plan, issue, run_id, prompt, turn, deadline, opts}) do
+  defp asked_again(refusal, said, kinds, {plan, issue, run_id, prompt, turn, deadline, opts}) do
     why = elem(refusal, 1)
-    Logger.info("Conductor's answer was refused #{context(issue, plan)} run_id=#{run_id}: #{why}; Symphony gives it back")
-    again = prompt <> String.replace(@refused_back, "{{why}}", why)
+    Logger.info("Conductor's answer was refused #{context(issue, plan)} run_id=#{run_id} resumed_session=#{is_binary(said.session_id)}: #{why}; Symphony gives it back")
+    refused_back = String.replace(@refused_back, "{{why}}", why)
+    # What a session that holds nothing of the turn yet is asked.
+    whole = prompt <> String.replace(@refused_answer, "{{answer}}", said.answer) <> refused_back
 
-    %{plan | timeout_ms: max(deadline - System.monotonic_time(:millisecond), 1)}
-    |> bounded_turn(issue, run_id, again, turn)
-    |> accepted(kinds -- [elem(refusal, 0)], {plan, issue, run_id, again, turn, deadline, opts})
+    said.session_id
+    |> answered_again(refused_back, whole, {plan, issue, run_id, turn, deadline})
+    |> accepted(kinds -- [elem(refusal, 0)], {plan, issue, run_id, whole, turn, deadline, opts})
   end
+
+  defp answered_again(nil, _refused_back, whole, {plan, issue, run_id, turn, deadline}), do: plan |> within(deadline) |> bounded_turn(issue, run_id, whole, turn)
+
+  defp answered_again(session_id, refused_back, whole, {plan, issue, run_id, turn, deadline} = asking) do
+    case plan |> within(deadline) |> Map.put(:resume_session_id, session_id) |> bounded_turn(issue, run_id, refused_back, turn) do
+      {{:error, {:resume_not_found, _info}, _tokens}, _said} -> answered_again(nil, refused_back, whole, asking)
+      answered -> answered
+    end
+  end
+
+  defp within(plan, deadline), do: %{plan | timeout_ms: max(deadline - System.monotonic_time(:millisecond), 1)}
 
   defp next_answer({:ok, answer, more}, _refused, tokens), do: {:ok, answer, tokens + more}
   # The next try failed: an answer refused only for its waivers is carried out without them (`waive/4`).
@@ -1787,32 +1824,39 @@ defmodule SymphonyElixir.Conductor do
   # what is left of the turn's limit; Symphony then acts on the second answer. Both answers' tokens
   # count on the turn. A second try that fails or runs out of time keeps the first answer, which
   # takes the path any final check that concluded nothing takes (`Tree.apply/3`, `Tree.checked/3`).
-  defp sent_back({:ok, first, tokens}, plan, issue, run_id, {prompt, turn}, deadline) do
+  defp sent_back({{:ok, first, tokens}, said}, plan, issue, run_id, {prompt, turn}, deadline) do
     Logger.info("Conductor's final check concluded nothing #{context(issue, plan)} run_id=#{run_id}: Symphony gives the answer back once")
-    left = max(deadline - System.monotonic_time(:millisecond), 1)
     shown = Jason.encode!(Map.take(first, [:done, :tree, :update, :ask_person]), pretty: true)
     again = prompt <> String.replace(@sent_back, "{{answer}}", shown)
 
-    case bounded_turn(%{plan | timeout_ms: left}, issue, run_id, again, turn) do
-      {:ok, answer, more} -> {:ok, answer, tokens + more}
-      {:error, _reason, more} -> {:ok, first, tokens + more}
+    case plan |> within(deadline) |> bounded_turn(issue, run_id, again, turn) do
+      {{:ok, answer, more}, said_again} -> {{:ok, answer, tokens + more}, said_again}
+      {{:error, _reason, more}, _said} -> {{:ok, first, tokens + more}, said}
     end
   end
 
   defp bounded_turn(plan, issue, run_id, prompt, turn) do
-    with {:ok, texts, tokens} <- bounded_texts(plan, issue, run_id, prompt, turn),
-         do: texts |> answer(tokens, read_opts(plan)) |> limited(plan)
+    case bounded_texts(plan, issue, run_id, prompt, turn) do
+      {{:ok, texts, tokens}, said} -> {texts |> answer(tokens, read_opts(plan)) |> limited(plan), said}
+      failed -> failed
+    end
   end
 
+  # How one prompt of the turn ended, with what the Conductor said (`answer`) and the session that can
+  # be gone on with (`session_id`, nil for none), for an answer that goes back to it.
   defp bounded_texts(plan, issue, run_id, prompt, turn) do
     task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> turn.(plan, issue, run_id, prompt) end)
 
     case Task.yield(task, plan.timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, outcome} -> outcome
-      {:exit, reason} -> {:error, {:crashed, reason}, 0}
-      nil -> timed_out(plan, run_id)
+      {:ok, {:ok, texts, tokens, session_id}} -> {{:ok, texts, tokens}, said(texts, session_id)}
+      {:ok, {:ok, texts, _tokens} = outcome} -> {outcome, said(texts, nil)}
+      {:ok, failed} -> {failed, said([], nil)}
+      {:exit, reason} -> {{:error, {:crashed, reason}, 0}, said([], nil)}
+      nil -> {timed_out(plan, run_id), said([], nil)}
     end
   end
+
+  defp said(texts, session_id), do: %{answer: List.first(texts, "(nothing)"), session_id: session_id}
 
   # A stopped turn never got to remove its own folder, which may hold the ticket's files.
   defp timed_out(plan, run_id) do
@@ -2628,7 +2672,9 @@ defmodule SymphonyElixir.Conductor do
     tools = [read_only: true, builtin_tools: reads_code?]
     ticket = [issue_id: issue && Map.get(issue, :id)]
     session_opts = [worker_host: nil, run_profile: plan.run_profile] ++ ticket ++ tools ++ common
-    turn_opts = [on_message: on_message, run_kind: "conductor"] ++ common
+    # An answer Symphony refused is put right in the session that wrote it (`asked_again/4`).
+    resume = plan |> Map.take([:resume_session_id]) |> Map.to_list()
+    turn_opts = [on_message: on_message, run_kind: "conductor"] ++ common ++ resume
 
     try do
       case agent_module.start_session(folder, session_opts) do
@@ -2645,10 +2691,15 @@ defmodule SymphonyElixir.Conductor do
 
   defp session_turn(agent_module, session, prompt, issue, turn_opts) do
     result = agent_module.run_turn(session, PromptBuilder.for_harness(agent_module, prompt), issue, turn_opts)
-    turn_result(result, drain_messages([]))
+    messages = drain_messages([])
+    with {:ok, texts, tokens} <- turn_result(result, messages), do: {:ok, texts, tokens, resumable_session(messages)}
   after
     agent_module.stop_session(session)
   end
+
+  # The session a later prompt can resume, nil on a harness that resumes none: Claude and OpenCode name
+  # theirs in this message (`Harnesses.EventStream`), and Codex keeps its thread only while its process runs.
+  defp resumable_session(messages), do: List.last(for {:session_started, session_id} <- messages, do: session_id)
 
   @doc false
   # A finished turn's text candidates and tokens, or its error, from the harness's result and the

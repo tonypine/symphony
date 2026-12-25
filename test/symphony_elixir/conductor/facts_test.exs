@@ -445,13 +445,15 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       segment = fn id, owner -> Map.merge(part, %{id: id, owner: owner}) end
       owners = [{"p1", nil}, {"p2", "s1"}, {"p3", "s2"}, {"p4", "s1"}, {"p5", "none needed"}, {"p6", "s1"}]
       segments = for {id, owner} <- owners, do: segment.(id, owner)
-      traced = %{draft_id: "d1", segments: segments, gaps: [], earlier: []}
+      entries = [%{key: "s1", title: "The API", ask: "Add it.", identifier: "SIB-1"}, %{key: "s2", title: "The list", ask: "Read it."}]
+      drafted = Map.merge(plan(), %{began_at: "2026-12-14T09:00:00Z", sub_tickets: entries})
+      {:ok, draft} = TicketPlan.draft(ctx.repo, family.parent.issue_id, drafted, [])
+      traced = %{draft_id: draft.id, segments: segments, gaps: [], earlier: []}
       {:ok, _traced} = TicketEvents.record(ctx.repo, family.parent.issue_id, "plan.traced", traced)
       owned = fn child -> Facts.build(child, "grooming", token_cap: nil).parent |> Map.get(:segments, []) |> Enum.map(& &1.id) end
 
       # No plan of the parent's, or an entry of it that is another ticket's, owns nothing here.
       assert owned.(child) == []
-      entries = [%{key: "s1", title: "The API", ask: "Add it.", identifier: "SIB-1"}, %{key: "s2", title: "The list", ask: "Read it."}]
       {:ok, _plan} = TicketPlan.write(ctx.repo, family.parent.issue_id, %{plan() | sub_tickets: entries})
       assert owned.(%{child | title: "Another"}) == []
 
@@ -460,6 +462,14 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       named = List.update_at(entries, 1, &Map.put(&1, :identifier, ctx.identifier))
       {:ok, _plan} = TicketPlan.write(ctx.repo, family.parent.issue_id, %{plan() | sub_tickets: named})
       assert owned.(%{child | title: "Renamed"}) == ["p2", "p3", "p4"]
+
+      # The plan is a later draft, never traced, that puts a sub-ticket in front: the trace's keys stay its own draft's.
+      [api, list] = named
+      later = [%{key: "s1", title: "The store", ask: "Add it."}, %{api | key: "s2"}, %{list | key: "s3"}]
+      {:ok, _draft} = TicketPlan.draft(ctx.repo, family.parent.issue_id, %{drafted | sub_tickets: later}, [])
+      {:ok, _plan} = TicketPlan.write(ctx.repo, family.parent.issue_id, %{plan() | sub_tickets: later})
+      assert owned.(child) == ["p2", "p3", "p4"]
+      assert owned.(%{child | issue_identifier: "NEW-9", title: "The store"}) == []
     end
 
     test "a ticket that already has sub-tickets lists them, for a split to adopt", ctx do

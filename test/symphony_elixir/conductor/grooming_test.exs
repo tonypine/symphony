@@ -579,7 +579,12 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   # The loop of drafts and traces, through the same entry as a dispatch takes (`Conductor.run/3`).
   describe "the plan's loop of drafts and traces" do
     # One step: a reviewer who finds `majors` major gaps in the draft and says every earlier one is closed.
-    defp step(ctx, majors, plan_attrs \\ %{}) do
+    # `{:for_director, majors}` are gaps only the Director can settle.
+    defp step(ctx, majors, plan_attrs \\ %{})
+    defp step(ctx, {:for_director, majors}, plan_attrs), do: step(ctx, for(n <- 1..majors, do: %{major(n) | "needs_director" => true}), plan_attrs)
+    defp step(ctx, majors, plan_attrs) when is_integer(majors), do: step(ctx, for(n <- 1..majors//1, do: major(n)), plan_attrs)
+
+    defp step(ctx, gaps_found, plan_attrs) do
       test = self()
 
       script = fn
@@ -590,7 +595,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
         %{junction: "plan_trace"}, _issue, _run_id, prompt ->
           send(test, {:review, prompt_facts(prompt)})
-          {:ok, [Jason.encode!(trace(for(n <- 1..majors//1, do: major(n))))], 1}
+          {:ok, [Jason.encode!(trace(gaps_found))], 1}
 
         %{junction: "grooming"}, _issue, _run_id, prompt ->
           send(test, {:drafting, prompt_facts(prompt)})
@@ -655,8 +660,28 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert TicketPlan.groomed?(ctx.issue_id)
     end
 
-    test "traces that stop converging ask the Director, whose pick publishes the draft as it stands", ctx do
-      rounds(ctx, [2, 2, 2])
+    test "traces that stop converging close the loop: the gaps go into one more draft, published with no trace and no question", ctx do
+      rounds(ctx, [2, 3, 3])
+      flush()
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, %{"open_gaps" => [_first, _second, _third]}}
+      refute TicketPlan.groomed?(ctx.issue_id)
+
+      assert step(ctx, 0) == :ok
+      refute_received {:review, _facts}
+      assert Questions.open({:ticket, "default", ctx.issue_id}) == []
+      assert length(events(ctx.issue_id, "plan.traced")) == 3
+      assert length(events(ctx.issue_id, "plan.drafted")) == 4
+      assert [_written] = events(ctx.issue_id, "plan.written")
+
+      assert [%{payload: %{text: update}}] = events(ctx.issue_id, "conductor.update")
+
+      assert update ==
+               "I read this as one small change.\n\nThe gaps the last check found were worked into this plan; code review checks them before anything merges.\n\nNext: one coding run."
+    end
+
+    test "traces that stop converging ask the Director about a gap only they can settle, and their pick publishes the draft as it stands", ctx do
+      rounds(ctx, [2, 2, {:for_director, 2}])
       assert step(ctx, 0) == :held
       question = open_question(ctx)
       assert question.title == "The plan still has gaps"
@@ -673,10 +698,12 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert step(ctx, 0) == :ok
       assert TicketPlan.groomed?(ctx.issue_id)
       assert length(events(ctx.issue_id, "plan.traced")) == 3
+      assert [%{payload: %{text: update}}] = events(ctx.issue_id, "conductor.update")
+      refute update =~ "code review checks them"
     end
 
-    test "five traces ask too, and Trace again traces the same draft once more", ctx do
-      rounds(ctx, [6, 5, 4, 3, 2])
+    test "five traces ask about such a gap too, and Trace again traces the same draft once more", ctx do
+      rounds(ctx, [6, 5, 4, 3, {:for_director, 2}])
       assert step(ctx, 0) == :held
       answer!(ctx, open_question(ctx), "2")
       assert step(ctx, 1) == :again
@@ -689,7 +716,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "words of the Director's own go whole to the next draft and to its reviewer, as what is asked", ctx do
-      rounds(ctx, [2, 2, 2])
+      rounds(ctx, [2, 2, {:for_director, 2}])
       assert step(ctx, 0) == :held
       words = String.duplicate("Mind the empty list. ", 100) <> "Keep the sort order too."
       answer!(ctx, open_question(ctx), words)
@@ -792,7 +819,58 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, split) end)
     end
 
-    test "a draft whose text is too long goes back to its turn with the field and the limit, and nothing of it is cut", ctx do
+    # MA-33: a plan of 13,515 characters came back as 12,206, both written from nothing, and the run was lost.
+    test "a plan whose text is too long is put right in the session that wrote it, told by how much, and twice when it still is", ctx do
+      test = self()
+      text = fn length -> String.duplicate("a", length) end
+
+      turn = fn plan, _issue, run_id, prompt ->
+        send(test, {:asked, run_id, plan[:resume_session_id], prompt})
+        lengths = %{nil => 13_515, "session-1" => 12_206, "session-2" => 12_000}
+        {:ok, [answer], tokens} = planned(%{"text" => text.(lengths[plan[:resume_session_id]])})
+        {:ok, [answer], tokens, %{nil => "session-1", "session-1" => "session-2", "session-2" => "session-3"}[plan[:resume_session_id]]}
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again end)
+      assert_received {:asked, run_id, nil, first}
+      assert_received {:asked, ^run_id, "session-1", second}
+      assert_received {:asked, ^run_id, "session-2", third}
+      assert first =~ "this turn is Grooming"
+      # The session holds its prompt and its answer: it is told the refusal alone.
+      refute second =~ "this turn is Grooming"
+      assert second =~ "`plan.text` holds 13515 characters, and it may hold at most 12000 (1515 too many): nothing of it is cut"
+      assert third =~ "(206 too many)"
+
+      assert [%{payload: %{text: written}}] = events(ctx.issue_id, "plan.drafted")
+      assert String.length(written) == 12_000
+      assert [%{payload: %{exit: "answered", tokens: 27_000}}] = events(ctx.issue_id, "run.ended")
+      assert status_notes(ctx.issue_id) == []
+    end
+
+    test "a refused answer whose session can't be resumed goes back with the whole prompt and the answer in it", ctx do
+      test = self()
+
+      turn = fn plan, _issue, _run_id, prompt ->
+        send(test, {:asked, plan[:resume_session_id], prompt})
+
+        cond do
+          plan[:resume_session_id] -> {:error, {:resume_not_found, %{session_id: "session-1", message: "No conversation found"}}, 0}
+          prompt =~ "Symphony refused your answer" -> planned()
+          true -> planned(%{"shape" => "both"}) |> Tuple.insert_at(3, "session-1")
+        end
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again end)
+      assert_received {:asked, nil, first}
+      assert_received {:asked, "session-1", _refusal}
+      assert_received {:asked, nil, whole}
+      assert String.starts_with?(whole, first <> "\n\n## Your answer")
+      assert whole =~ ~s("shape":"both")
+      assert whole =~ "`plan.shape` must be one of"
+      assert [_draft] = events(ctx.issue_id, "plan.drafted")
+    end
+
+    test "a draft with a check that is too long goes back to its turn with the field and the limit, and nothing of it is cut", ctx do
       test = self()
       removed = %{"kind" => "evidence", "statement" => "The old call is gone.", "type" => "removed", "search" => String.duplicate("x", 201)}
       checks = written()["checks"]
@@ -869,7 +947,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       request = PlanTrace.question(:failing, [])
       {:ok, %{id: id}} = Questions.ask({:ticket, "default", ctx.issue_id}, %{request | title: "Which list?"}, asked_by: %{kind: :run, name: "Conductor", run_id: "conductor-1"})
       {:ok, _answered} = Questions.answer({:ticket, "default", ctx.issue_id}, id, "The ticket list.")
-      rounds(ctx, [2, 2, 2])
+      rounds(ctx, [2, 2, {:for_director, 2}])
       flush()
       assert step(ctx, 0) == :held
       answer!(ctx, open_question(ctx), "2")

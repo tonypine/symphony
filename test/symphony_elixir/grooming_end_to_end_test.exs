@@ -31,11 +31,13 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     : > "$prompt"
     while [ "$#" -gt 0 ]; do
       if [ "$1" = "--append-system-prompt-file" ]; then cat "$2" >> "$prompt"; fi
+      if [ "$1" = "--resume" ]; then resumed="$2"; fi
       shift
     done
     cat >> "$prompt"
     if grep -q "this turn is Grooming" "$prompt"; then pwd > "#{root}/grooming.cwd"; fi
-    if grep -q "You check whether a plan closes gaps" "$prompt"; then answer=earlier
+    if [ -n "$resumed" ]; then echo "$resumed" >> "#{root}/resumed.session"; answer=resumed
+    elif grep -q "You check whether a plan closes gaps" "$prompt"; then answer=earlier
     elif grep -q "You review a plan before anyone builds from it" "$prompt"; then answer=trace
     elif grep -q "this turn is Grooming" "$prompt"; then answer=grooming
     else answer=run; fi
@@ -261,10 +263,10 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     gap = %{"id" => "x1", "segment" => "p1", "missing" => missing, "would_cause" => "The filter is lost.", "suggested_fix" => "Name the store.", "severity" => "major", "needs_director" => false}
     first = "Approach: keep the filter somewhere."
 
-    File.write!(
-      Path.join(ctx.root, "first-grooming.jsonl"),
-      stream("sess-grooming", Jason.encode!(%{"plan" => mapped.(plan(%{"text" => first})), "update" => "A first draft."}))
-    )
+    draft = fn text -> stream("sess-grooming", Jason.encode!(%{"plan" => mapped.(plan(%{"text" => text})), "update" => "A first draft."})) end
+    # Its first plan is too long: the session that wrote it is resumed and shortens it.
+    File.write!(Path.join(ctx.root, "first-grooming.jsonl"), draft.(String.duplicate("a", 12_206)))
+    File.write!(Path.join(ctx.root, "resumed.jsonl"), draft.(first))
 
     trace_answers!(ctx.root, "first-trace", [gap])
     closed = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "The plan names the view state."}]}
@@ -278,6 +280,9 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     # The draft, and its trace: a major gap. Nothing is planned, and the person is told nothing yet.
     step_through(issue, 2)
     assert [%{payload: %{text: ^first}}] = events(issue_id, "plan.drafted")
+    assert File.read!(Path.join(ctx.root, "resumed.session")) == "sess-grooming\n"
+    assert [shorten] = prompts(ctx.prompts) |> Enum.filter(&(&1 =~ "(206 too many)"))
+    refute shorten =~ "this turn is Grooming"
     assert [%{payload: %{gaps: [%{id: "g1", severity: "major", missing: ^missing}], earlier: []}}] = events(issue_id, "plan.traced")
     refute TicketPlan.groomed?(issue_id)
     assert TicketChecks.list(issue_id) == []
@@ -337,7 +342,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert [_draft, _redraft] = groomings = prompts(ctx.prompts, "this turn is Grooming")
     assert [_first, _second] = reviews = prompts(ctx.prompts, "You review a plan before anyone builds from it")
     assert [earlier] = prompts(ctx.prompts, "You check whether a plan closes gaps")
-    assert length(prompts(ctx.prompts)) == 5
+    assert length(prompts(ctx.prompts)) == 6
 
     # Only the second draft is given the gap, and the reviewer of the plan is never told of it.
     assert [_redraft] = Enum.filter(groomings, &(&1 =~ missing))
