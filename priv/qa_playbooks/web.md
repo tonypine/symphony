@@ -47,8 +47,8 @@ and dark (step 5); (c) the console check (step 6).
    size and frame is in CSS px, as the design's are: compare them as they are. Take coordinates from
    frames, never by measuring the picture file (`pixel_density` of its pixels to a px).
 5. **Design check.** For every page, dialog or panel the change adds or changes, judge it by sight
-   in light and in dark against its design: the ticket's or the parent's Screens (named under
-   "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.
+   in light and in dark against its design, in the order "Design" above gives: the ticket's or the
+   parent's Screens, then, when no Screens cover it, what that list names next.
    - Size: when the design names a viewport size, set it with `{{tool:ui_resize}}` (`width`, `height`, in
      px) before the pictures.
    - Appearance: the browser starts light. Switch to dark with the page's own theme control when it
@@ -60,7 +60,8 @@ and dark (step 5); (c) the console check (step 6).
      looks finished.
    Report one step per deliverable named `Design check: <deliverable>`, with both pictures in
    `evidence` and, in `details`, the design it compared with (the Screens document or HTML screen
-   and the screen in it, or "the design system alone: no Screens cover it") and the viewport size.
+   and the screen in it, or, when no Screens cover it, the design document or the existing screens
+   that list names) and the viewport size.
 6. After the last step, read `{{tool:ui_logs}}` (every console message since the browser started, and what
    the app environment printed). Add a last step named `console output` whose `details` list each
    console message, errors and warnings first, with the page it came from, or "No console

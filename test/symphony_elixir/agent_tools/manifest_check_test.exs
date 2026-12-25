@@ -133,6 +133,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert [%{"id" => "web-e2e", "covers" => ["web"], "tool" => "playwright", "run" => "pnpm e2e", "needs" => []}] = derived["scenarios"]
     assert derived["connections"] == []
     assert [%{"name" => "postgres", "version" => "16"}] = derived["services"]
+    assert derived["design_documents"] == []
   end
 
   test "it says whether the run's tools already use the workspace's manifest", ctx do
@@ -151,7 +152,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
 
     assert {true, %{"accepted" => true, "derived" => derived}} = call(%{}, workspace: ctx.workspace)
     assert %{"parts" => [], "connections" => [], "scenarios" => [], "products" => [], "services" => [], "steps" => steps} = derived
-    assert Map.keys(derived) == ~w(connections parts products scenarios services steps)
+    assert Map.keys(derived) == ~w(connections design_documents parts products scenarios services steps)
     assert Enum.all?(steps, &is_binary(&1["empty"]))
   end
 

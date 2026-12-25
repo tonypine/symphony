@@ -292,6 +292,16 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert {:error, {:invalid, [_windows]}} = RepoManifest.check_tree(manifest, @tree, fn _file -> {:ok, "on: [pull_request_target]\njobs: {ci: {}, windows: {}}"} end)
     end
 
+    test "a design document the repository does not have", %{manifest: manifest} do
+      document = &%{"path" => &1, "covers" => "How it looks."}
+      declaring = &%{manifest | raw: Map.put(manifest.raw, "design_documents", Enum.map(&1, document))}
+
+      assert tree_problems(declaring.([hd(@tree), "docs/gone.md"]), @tree) ==
+               ["#/design_documents/1/path: the design document docs/gone.md is no file of the repository"]
+
+      assert :ok = RepoManifest.check_tree(declaring.([hd(@tree)]), @tree)
+    end
+
     test "a path, test glob or workflow that matches no file", %{manifest: manifest} do
       files = @tree -- ["e2e/home.spec.ts", "catalog/main.ts", ".github/workflows/smoke.yml"]
       problems = tree_problems(manifest, ["e2e.md" | files])

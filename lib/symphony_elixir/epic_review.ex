@@ -104,7 +104,7 @@ defmodule SymphonyElixir.EpicReview do
   alias SymphonyElixir.GitHub.{CiLog, PullRequest}
   alias SymphonyElixir.Linear.{Issue, TransientRetry}
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.{Report, Selection}
+  alias SymphonyElixir.QaAgent.{DesignReferences, Report, Selection}
   alias SymphonyElixir.RemoteRuns.QaPass
   alias SymphonyElixir.Repo.Fetcher
 
@@ -325,7 +325,9 @@ defmodule SymphonyElixir.EpicReview do
   end
 
   defp run_qa_agent(issue, workspace, context, settings, opts, checks, started_at) do
-    playbooks = playbooks(issue, settings, manifest_at(workspace, context.sha, opts))
+    manifest = manifest_at(workspace, context.sha, opts)
+    playbooks = playbooks(issue, settings, manifest)
+    context = Map.put(context, :design_references, DesignReferences.read(manifest, workspace, context.sha))
     job = agent_job(issue, workspace, context, settings, opts, playbooks)
     runtime = fn -> System.monotonic_time(:second) - started_at end
 
@@ -396,6 +398,7 @@ defmodule SymphonyElixir.EpicReview do
       base_ref: base_ref,
       sha: sha,
       ci_runs: Map.get(context, :ci_runs),
+      design_references: context.design_references,
       workspace_path: workspace,
       repo_key: repo_key(issue, opts),
       run_id: epic_run_id(issue, opts, sha),

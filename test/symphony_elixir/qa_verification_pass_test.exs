@@ -8,7 +8,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.QaVerification
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.{Part, Product}
   alias SymphonyElixir.RepoManifest.Product.Ui
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.TicketPullRequest
@@ -237,6 +237,35 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       policy = SymphonyElixir.QaVerificationSupport.LivePolicy
       assert :ok = run(workspace, qa_policy: policy, read_manifest: read_manifest)
       assert_received {:qa_agent_run, _job, _settings}
+    end
+
+    test "the pass's prompt names the design documents its head's manifest declares and the head holds, and no other" do
+      {workspace, _head} = git_workspace!()
+      File.write!(Path.join(workspace, "look.md"), "The tokens.")
+      {_out, 0} = System.cmd("git", ["add", "."], cd: workspace)
+      identity = ["-c", "user.email=t@example.com", "-c", "user.name=t"]
+      {_out, 0} = System.cmd("git", identity ++ ["commit", "-q", "-m", "the look"], cd: workspace)
+
+      documents = [%{path: "look.md", covers: "The tokens."}, %{path: "gone.md", covers: "Nothing."}]
+      gallery = %Part{id: "gallery", kind: :catalog}
+      manifest = %RepoManifest{version: 7, parts: [gallery], design_documents: documents}
+      policy = SymphonyElixir.QaVerificationSupport.LivePolicy
+      Process.put(:qa_live_playbook, %{kind: "web", live: true, paths: [], prompt: "Drive the app."})
+
+      declared = fn _clone, _head -> {:ok, manifest} end
+      log = capture_log(fn -> assert :ok = run(workspace, qa_policy: policy, read_manifest: declared) end)
+      assert_received {:qa_agent_run, %{host_prompt: prompt}, _settings}
+      assert prompt =~ "2. The repository's design documents, in this checkout:\n   - `look.md`: The tokens.\n"
+      refute prompt =~ "gone.md"
+      assert log =~ "its tree lacks: gone.md"
+
+      # The same head judged afresh, not by the pass just recorded.
+      RunStore.delete_ticket_state(@issue_id)
+      :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: @pr_url})
+      undeclared = %{manifest | design_documents: []}
+      assert :ok = run(workspace, qa_policy: policy, read_manifest: fn _clone, _head -> {:ok, undeclared} end)
+      assert_received {:qa_agent_run, %{host_prompt: prompt}, _settings}
+      assert prompt =~ "2. The app's existing screens: the pages this change leaves as they were, and the changed stories of its component catalog."
     end
 
     test "a ticket with no plan is not asked for more than its own walkthrough: the pass runs" do

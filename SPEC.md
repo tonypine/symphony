@@ -2774,7 +2774,12 @@ The QA agent:
   starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them), or, for the design, when the app's playbook asks for it: a `web` and an `android_app` design
-  check MUST judge light and dark. `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
+  check MUST judge light and dark. The design a screen is judged against is, in order, the Screens and files
+  attached to the ticket or its parent, then the documents the repository's manifest declares
+  (`design_documents`, each a `path` in the repository and what it `covers`). A document the pass's
+  checkout does not hold MUST NOT be named. For a repository that declares none, the prompt MUST say so and
+  name what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
+  `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
 - A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
   cannot open without, the test data that holds its params' examples, one way to open it (`url`,

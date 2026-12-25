@@ -479,6 +479,13 @@ shared:
   - paths: [lib/symphony_elixir/phase_steps/end_to_end_tests.ex]
     reaches: [server, runner]
 
+# What QA judges the interface by, after the designs a ticket brings.
+design_documents:
+  - path: docs/design/design-system.md
+    covers: "The Mac app's design system: tokens, patterns and components, with their values."
+  - path: docs/design/director-app-screens.md
+    covers: "The Mac app's screens, one by one, as approved."
+
 toolchain:
   host: linux
   runtimes:

@@ -22,6 +22,9 @@ defmodule SymphonyElixir.RepoManifest do
   `deploy` is what Symphony runs the repository on a host with (`SymphonyElixir.RepoManifest.Deploy`),
   nil when the manifest has no such block.
 
+  `design_documents` are the documents that say how the repository's interface must look, which QA
+  judges it by after the designs attached to a ticket; none when the manifest lists none.
+
   The schema holds one `toolchain` object per repository; `toolchains` is a list so
   callers need not change when a repository gains more than one. A toolchain's `host`
   is its default host class; a single check can narrow it with `hosts`. A runtime, or an `install` or
@@ -92,6 +95,9 @@ defmodule SymphonyElixir.RepoManifest do
   @typedoc "A `shared` entry of the map: paths no part owns, and the parts a change to them reaches."
   @type shared :: %{paths: [String.t()], reaches: [String.t()]}
 
+  @typedoc "A document that says how the repository's interface must look: its path from the root, and what it covers in one line."
+  @type design_document :: %{path: String.t(), covers: String.t()}
+
   @enforce_keys [:version]
   defstruct version: 7,
             toolchains: [],
@@ -101,6 +107,7 @@ defmodule SymphonyElixir.RepoManifest do
             shared: [],
             products: [],
             deploy: nil,
+            design_documents: [],
             raw: %{}
 
   @type t :: %__MODULE__{
@@ -112,6 +119,7 @@ defmodule SymphonyElixir.RepoManifest do
           shared: [shared()],
           products: [Product.t()],
           deploy: Deploy.t() | nil,
+          design_documents: [design_document()],
           raw: map
         }
 
@@ -142,11 +150,11 @@ defmodule SymphonyElixir.RepoManifest do
 
   # What a manifest says of the software itself: the branch's to say. The rest is what the branch is
   # held to (its checks, its secrets, how it deploys).
-  @software_sections ~w(parts connections shared services)
+  @software_sections ~w(parts connections shared services design_documents)
 
   @doc """
   The manifest a run on a branch goes by: what the software is made of and how it starts (`parts` with
-  their `app`, `ui` and `catalog`, `connections`, `shared` and `services`) as `branch`, the manifest
+  their `app`, `ui` and `catalog`, `connections`, `shared`, `services` and `design_documents`) as `branch`, the manifest
   of the tree the run works on, says it, and everything the branch is held to (the toolchain and its
   checks, the scenarios, `ci`, `deploy`) as `rules`, its base's, says it. So an app the branch adds or
   changes is the one that starts, and no branch turns its own checks off. Two things of the
@@ -784,6 +792,7 @@ defmodule SymphonyElixir.RepoManifest do
       shared: Enum.map(document["shared"] || [], &%{paths: &1["paths"], reaches: &1["reaches"]}),
       products: products,
       deploy: Deploy.from_document(document),
+      design_documents: Enum.map(document["design_documents"] || [], &%{path: &1["path"], covers: &1["covers"]}),
       raw: document
     }
   end

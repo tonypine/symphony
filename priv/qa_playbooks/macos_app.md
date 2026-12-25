@@ -633,11 +633,11 @@ its appearance or window size:
   the menu from that picture, not only from its items.
 - **Another appearance or size, when the ticket is about it:** `{{tool:ui_stop_app}}`, then start it again
   with that `appearance` and that `window`, and give both in the step.
-- **Judge** each picture side by side with the deliverable's design: the ticket's or the parent's
-  Screens (named under "Design" above), then `docs/design/design-system.md`. Compare layout,
+- **Judge** each picture side by side with the deliverable's design, in the order "Design" above
+  gives: the ticket's or the parent's Screens, then what that list names next. Compare layout,
   spacing, alignment, truncation, contrast, symbols (SF Symbols, icons), wording, and whether it
   looks finished: text and icons stay readable, nothing is clipped or placeholder. When no Screens
-  cover the deliverable, judge it against the design system alone. A menu that never opens on a
+  cover the deliverable, judge it against what that list names next alone. A menu that never opens on a
   healthy app is a failing step, quoted with the tool's message.
 - **A component's or a screen's look is judged on its own, in the Component Gallery.** The gallery
   (`macos/Gallery/`) shows the app's own views, drawn from made-up inputs, outside the running
@@ -674,8 +674,8 @@ its appearance or window size:
   catalog story or the prototype it was designed in. They are direction for that ticket, not a
   standing check: compare the gallery's pictures and the running app's with them, and name what
   still differs. Once a design has shipped, the app is the reference: nothing compares it with
-  the HTML again. When the ticket attaches none, judge against the Screens and the design system,
-  as above.
+  the HTML again. When the ticket attaches none, judge in the order "Design"
+  gives, as above.
 
 After an update: the signed release pair. The app `{{tool:ui_start_app}}` starts has no update key, so it
 never installs an update. When a step judges what the app shows once an update installed, or once
@@ -764,8 +764,8 @@ step you proved, judge what the app shows.
 7. **Design check.** Run the target start above for every UI deliverable and report one step per
    deliverable named `Design check: <deliverable>` (for example `Design check: status-bar menu`).
    Put its pictures in its `evidence`, and in `details` name the design it compared with (the
-   Screens document or HTML screen, and the screen in it, or "the design system alone: no Screens
-   cover it") and the appearance and size it judged. {{status:pass}} when the pictures match the design;
+   Screens document or HTML screen, and the screen in it, or, when no Screens cover it, the design
+   document or the existing screens that list names) and the appearance and size it judged. {{status:pass}} when the pictures match the design;
    {{status:fail}} when one visibly differs, naming what differs.
 8. **Nothing on screen to judge.** In an epic review that starts no app, because the epic changed
    none, there is no window to size. Outside an epic review, a change with nothing on screen to

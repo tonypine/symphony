@@ -85,6 +85,9 @@ send you findings: fix each, in the same session.
    **Connections.** Each `from>to` once, with its `protocol` (`http`, `grpc`, `file`, …): who
    calls whom at run time, from config, clients and env files. An API change reaches every client
    connected to it, so a missing connection is a client QA never sees.
+   **Design documents.** `design_documents`: each document of the repository that says how its
+   interface must look (a design system, the screens), with its `path` and what it `covers` in one
+   line. Leave the key out when there is none.
 3. **Services.** Every program the parts need but the repository doesn't write, from compose
    files, CI `services`, test fixtures and deploy files: its `name` (from the schema's list),
    `version` and `port` as pinned, and `required_by`: each stage that needs it (`tests` with the

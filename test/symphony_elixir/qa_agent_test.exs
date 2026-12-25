@@ -694,17 +694,21 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "What the person asked for:\n(none recorded)\nPlan:\n(none)\nChecks:\n(none)"
     end
 
-    test "names the files attached to the ticket and the design docs, or says none are attached" do
+    test "names the files attached to the ticket and the design documents its repository declares, or says there are none" do
       parent = %{identifier: "TP-243", title: "Parent", asks: [], plan: nil, checks: []}
       ticket = issue(%{id: "issue-qa-files-#{System.unique_integer([:positive])}"})
       files = [%{path: "index.html", artifact: "a1", bytes: 3}]
       {:ok, _event} = SymphonyElixir.TicketEvents.record("default", ticket.id, "files.attached", %{name: "prototype", about: "The design to build.", files: files}, actor: {:person, "the Director"})
-      prompt = QaAgent.prompt(job(%{issue: ticket}), parent)
+      documents = [%{path: "docs/look.md", covers: "The tokens."}, %{path: "docs/screens.md", covers: "Each screen."}]
+      declared = %{design_references: %{documents: documents, catalog?: true}}
+      prompt = QaAgent.prompt(job(Map.put(declared, :issue, ticket)), parent)
 
       assert prompt =~ "Design (judge every screen and UI change against it, in this order):"
       assert prompt =~ "this ticket's and the parent's documents with `{{tool:linear_get_document}}`"
       assert prompt =~ "the parent's are under `parentDocuments`"
-      assert prompt =~ "2. `docs/design/design-system.md` and `docs/design/director-app-screens.md` in this checkout."
+      assert prompt =~ "(without\n   arguments it lists them; the parent's are under `parentDocuments`), and the files below."
+      assert prompt =~ "2. The repository's design documents, in this checkout:\n   - `docs/look.md`: The tokens.\n   - `docs/screens.md`: Each screen.\n"
+      refute prompt =~ "declares no design document"
       assert prompt =~ "They are in `{{ticket_files_folder}}/`"
       assert prompt =~ "- `prototype`: The design to build.\n  `prototype/index.html`"
       refute prompt =~ "No files are attached"
@@ -712,7 +716,24 @@ defmodule SymphonyElixir.QaAgentTest do
       prompt = QaAgent.prompt(job(), nil)
       assert prompt =~ "1. The Screens documents and HTML screens: this ticket's documents"
       assert prompt =~ "No files are attached to this ticket or its parent"
-      assert prompt =~ "`docs/design/design-system.md`"
+      refute prompt =~ "the files below"
+
+      assert prompt =~
+               "2. The app's existing screens: the pages this change leaves as they were. This\n   repository declares no design document, which blocks nothing: do not look for one, and name none."
+
+      assert prompt =~ "Say in `details` which of its screens you compared with."
+      refute prompt =~ "docs/design/"
+
+      # Screens attached, and no document declared.
+      cataloged = QaAgent.prompt(job(%{issue: ticket, design_references: %{documents: [], catalog?: true}}), nil)
+      assert cataloged =~ "- `prototype`: The design to build."
+      assert cataloged =~ "the pages this change leaves as they were, and the changed stories of its component catalog. This\n"
+      assert cataloged =~ "which of its screens or stories you compared with."
+
+      # No Screens, and documents declared.
+      documented = QaAgent.prompt(job(declared), nil)
+      assert documented =~ "- `docs/look.md`: The tokens."
+      assert documented =~ "No files are attached"
 
       epic = QaAgent.prompt(job(%{epic_review: true, base_ref: "origin/main"}), nil)
       assert epic =~ "No files are attached to this ticket or its parent"
@@ -731,7 +752,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert jobs =~ "layout, spacing, alignment, truncation, contrast, symbols, wording, and whether it looks finished"
       assert jobs =~ "Report one step per UI deliverable named `Design check: <deliverable>`, with its screenshots in `evidence`"
       assert jobs =~ "the design it compared with"
-      assert jobs =~ "When no Screens cover the deliverable, judge it against `docs/design/design-system.md` alone and say so"
+      assert jobs =~ "When no Screens cover the deliverable, judge it against what the design list above gives next, and name that in `details`: never a document the list does not hold."
       assert jobs =~ "A visible mismatch is `fail`, even when every structural check passes"
       assert prompt =~ "A `Design check` whose screenshots visibly differ from the design is such a defect."
 
@@ -809,7 +830,8 @@ defmodule SymphonyElixir.QaAgentTest do
         prompt = Map.fetch!(playbooks, kind)
         assert prompt =~ "named `Design check: <deliverable>`", "#{kind} playbook must name the Design check step"
         assert prompt =~ "the design it compared with", "#{kind} playbook must name the design compared with"
-        assert prompt =~ "the design system alone", "#{kind} playbook must fall back to the design system"
+        assert prompt =~ ~r/when no Screens\s+cover it, the design\s+document or the existing screens\s+that list names/, "#{kind} playbook must fall back to the design list"
+        refute prompt =~ "docs/design/", "#{kind} playbook must name no document of Symphony's own repository"
       end
 
       macos = Map.fetch!(playbooks, "macos_app")

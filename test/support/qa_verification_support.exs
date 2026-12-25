@@ -208,7 +208,7 @@ defmodule SymphonyElixir.QaVerificationSupport do
     receive do
       {:host_dispatched, run_id, ticket, :qa, dispatched} ->
         qa = if stepped?, do: Map.put(dispatched[:qa], :stepped, %{"pass" => "walked"}), else: dispatched[:qa]
-        job = %{issue: issue, sha: qa.head, pr_url: qa.pr_url, playbooks: qa.playbooks, unprovable: qa.unprovable, host_prompt: dispatched[:host_prompt]}
+        job = %{issue: issue, sha: qa.head, pr_url: qa.pr_url, playbooks: qa.playbooks, unprovable: qa.unprovable, host_prompt: dispatched[:prompt]}
         spec = %{kind: "qa", ticket: ticket, qa: qa, agent: %{model: @profile.model}}
         QaPass.apply_end(run_id, spec, run_end(agent.run(job, settings, []), stepped?), [fetch_issue: fn _id -> {:ok, issue} end] ++ guard_opts)
         Task.await(task)
