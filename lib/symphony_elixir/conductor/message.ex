@@ -859,7 +859,7 @@ defmodule SymphonyElixir.Conductor.Message do
   when not, `{:error, why}` when the step of Grooming could not be counted. `opts` as `due?/2`'s.
   """
   @spec stopped(String.t(), String.t() | nil, String.t(), keyword()) :: :owed | :done | {:error, term()}
-  def stopped(issue_id, run_id, why, opts \\ []) do
+  def stopped(issue_id, run_id, why, opts) do
     with true <- due?(issue_id, opts),
          %{repo_key: repo_key} <- RunStore.get_ticket_state(issue_id),
          owed = owed(issue_id, opts),
