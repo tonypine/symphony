@@ -4,8 +4,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   @moduledoc """
   The `run_tests` agent tool: runs some of the repository's test files, or some tests of them, in the
-  run's workspace and returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its
-  adapters run them).
+  run's workspace and returns what failed (`SymphonyElixir.TestRunner` and its adapters run them). When
+  something failed it also names the file that holds all its commands printed (`whole_output`), so a
+  runner whose results no reader understands, which gives the start and the end of its output, hides nothing.
 
   `files` are plain paths relative to the workspace, or to a folder a part of the manifest owns (its
   product's, when the agent works in there): one that is no file of the workspace's root but is one in
@@ -44,8 +45,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   as one failed test and fails every file and test it was given; one that gave no result (a timeout, a
   tool this host lacks) records them as `files_without_result` or `tests_without_result`: they did not
   pass, and may run again at once. So does a command that failed some tests and is not known to have reached
-  these (a crash after the failure): the answer names them in `no_result`. `command_errors` keeps why, with the end of what the command printed;
-  the answer's `errors` carry the `exit_status` and the same lines. The `code` step does not end `passed` while a file or a test of the round
+  these (a crash after the failure): the answer names them in `no_result`. `command_errors` keeps why, with the start and the end of what the
+  command printed; the answer's `errors` carry the `exit_status` and more of the same lines. The `code` step does not end `passed` while a file or a test of the round
   failed last (`handoff_refusal/2`).
 
   With `repeat` the call runs its files and tests that many times, 2 to #{@max_repeats}, to prove a flaky
@@ -92,6 +93,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   alias SymphonyElixir.AgentTools.{CodeStep, ManifestWriteEntry, TicketRepo, WorkspaceState}
   alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.CommandOutput
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
   alias SymphonyElixir.Runner.{MissingRuntimes, PlaywrightBrowser}
@@ -143,7 +145,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       "description" =>
         "Run tests of the repo: whole test `files`, or single `tests` by the name `{{tool:list_tests}}` gives them. " <>
           "Run them again as often as you need while you work: they run whenever the code, a test or a fixture changed since their last run. With nothing changed the result would be the same, so the call is refused with that result. " <>
-          "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output; a failure's `file` and `name` can be given back in `tests`. " <>
+          "Returns the counts and the failures only (test, file:line and the lines that say why), and `whole_output` names the file that holds all it printed: read it when the lines do not say enough. A failure's `file` and `name` can be given back in `tests`. " <>
           "A new test file runs like any other, also before you commit it. A test that passes alone does not count as its file's pass: run the whole file before you end the step. " <>
           "For a new kind of test file, which no test runner of the repository's manifest takes yet, give `runner` too: Symphony runs the file with it and, once a test passed or failed, writes it to .symphony/manifest.yml for later calls and runs. " <>
           "To prove a flaky test fixed, give `repeat`: it stops at the first repeat that fails and names it. " <>
@@ -326,6 +328,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         files_without_result: whole.files_without_result ++ single.files_without_result,
         tests_without_result: single.tests_without_result,
         tests_run: single.tests_run,
+        failed_outputs: whole.failed_outputs ++ single.failed_outputs,
         duration_ms: whole.duration_ms + single.duration_ms
     }
   end
@@ -984,7 +987,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
     |> put_when(outcome.maybe_not_built != [], "not_counted_as_run", outcome.maybe_not_built)
     |> put_when(outcome.errors != [], "errors", Enum.map(outcome.errors, &error_json/1))
+    |> put_whole_output(TestRunner.whole_failed_output(outcome), call.context)
   end
+
+  defp put_whole_output(answer, nil, _context), do: answer
+  defp put_whole_output(answer, output, context), do: CommandOutput.put_whole_output(answer, context, output)
 
   defp counts_json(%{counts: nil, errors: []}), do: %{"ran" => false, "message" => "There was no test to run, so nothing was recorded."}
 

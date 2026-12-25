@@ -830,7 +830,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert [%{test: "CoreTests.ATests testOne", location: "/w/Tests/CoreTests/ATests.swift:3", lines: ["boom"]}] = failures = TestRunner.failures_in_output(output)
 
     assert TestRunner.failures_block(failures) ==
-             "\nFailed tests, read from the output above:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    boom\n1 test(s) failed: CoreTests.ATests testOne\n"
+             "\nFailed tests, read from the command's output:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    boom\n1 test(s) failed: CoreTests.ATests testOne\n"
 
     assert TestRunner.failures_in_output("all good\n") == []
     assert TestRunner.failures_block([]) == ""

@@ -107,6 +107,40 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"]} = payload
   end
 
+  test "a failure names the file that holds all its commands printed, and a pass names none", ctx do
+    folder = Path.join(ctx.workspace, "agent-tmp")
+    noise = Enum.map_join(1..300, "\n", &"compiling #{&1}")
+    Process.put(:test_output, "** (CompileError) lib/app.ex:3\n#{noise}\nthe build stopped\n")
+    Process.put(:test_status, 1)
+
+    assert {true, answer} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, agent_tmp_dir: folder))
+    assert %{"errors" => [%{"lines" => lines}], "whole_output" => "The whole output is in " <> named} = answer
+    assert length(lines) == 40
+    assert hd(lines) == "** (CompileError) lib/app.ex:3" and List.last(lines) == "the build stopped"
+    assert Enum.any?(lines, &(&1 =~ "lines left out"))
+
+    path = String.trim_trailing(named, ".")
+    assert Path.dirname(path) == folder
+    assert File.read!(path) =~ "$ mix test test/a_test.exs\n** (CompileError) lib/app.ex:3\n#{noise}\nthe build stopped\n"
+
+    # The ticket keeps the start and the end too.
+    assert %{command_errors: [_why, "** (CompileError) lib/app.ex:3" | kept]} = List.last(recorded())
+    assert List.last(kept) == "the build stopped" and length(kept) == 18
+
+    ends!("3 tests, 0 failures\n", 0)
+    assert {true, passed} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, agent_tmp_dir: folder))
+    refute Map.has_key?(passed, "whole_output")
+
+    # With nowhere to write it, the answer is as it was.
+    ends!("boom\n", 1)
+    File.write!(Path.join(ctx.workspace, "blocked"), "")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {true, answer} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, agent_tmp_dir: Path.join(ctx.workspace, "blocked")))
+      refute Map.has_key?(answer, "whole_output")
+    end)
+  end
+
   test "output that is not valid UTF-8 reaches the agent with its bad bytes replaced, not as a failed call", ctx do
     Process.put(:test_output, "  1) test bytes (AppTest)\n     test/a_test.exs:4\n     got <<0xFF>> " <> <<0xFF, 0xFE>> <> "\n\n3 tests, 1 failure\n")
     assert {true, %{"failures" => [%{"lines" => lines}]}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
@@ -1324,6 +1358,15 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
       ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
       assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+    end
+
+    test "a failure's whole output is in the runner's own folder, which the agent reads", ctx do
+      runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"boom\n3 tests, 1 failure\n", 2}} end
+      remote = Keyword.put(ctx.remote, :test_command_runner, runner)
+      assert {true, %{"whole_output" => "The whole output is in " <> named}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, remote))
+      path = String.trim_trailing(named, ".")
+      assert Path.dirname(path) == ReportBuffer.directory(ctx.buffer)
+      assert File.read!(path) =~ "boom\n3 tests, 1 failure\n"
     end
 
     test "a service its runner needed, started by the call itself, is part of the state it ran in: the same call again is refused", ctx do

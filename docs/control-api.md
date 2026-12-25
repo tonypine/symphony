@@ -1362,8 +1362,8 @@ At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is th
 
 A watch turn (`during_run`) reads the same document plus `live`: the run's `run_id`, `kind`, `model`,
 `harness`, its `steps` and their outcomes, `failed_step` (the newest step that ended `failed`: `step_id`,
-`title`, `reason` and `output`, the last 40 lines of the step's `step_output` artifact cut to 3,000
-characters; null `output` for an agent step, which keeps none), `current_step`, `newest_lines`,
+`title`, `reason` and `output`, the start and the end, 3,000 characters in all, of its report
+(`reason_detail`), else of its `step_output` artifact; null `output` for an agent step, which keeps none), `current_step`, `newest_lines`,
 `elapsed_minutes` and `tokens`.
 
 A recorded `conductor.update` carries the blocks the Conductor picked, resolved from the ticket's

@@ -1320,7 +1320,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     setup context do
       # They pass once `fixed.txt` is in the checkout.
       wider = Path.join(context.root, "wider.sh")
-      File.write!(wider, "echo ran >> #{Path.join(context.root, "wider")}; test -e fixed.txt\n")
+      File.write!(wider, "echo ran >> #{Path.join(context.root, "wider")}; echo the wider tests ran here; test -e fixed.txt\n")
 
       toolchain = %{
         "host" => "linux",
@@ -1342,12 +1342,19 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     defp lines(context, file), do: context.root |> Path.join(file) |> File.read!() |> String.split("\n", trim: true) |> length()
 
-    test "pass on the base branch that fixed them since: it is merged in and the checks run again, with no turn of the agent", context do
+    test "go to the agent at once when the base moved: it is merged in, and the agent gets the failure, what the merge brought in and what to run first", context do
       script = fn
-        "code", _prompt, session, _turn_options ->
-          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
-          commit!(session.workspace, "change")
-          push_to_main!(context, "fixed.txt", "")
+        "code", prompt, session, _turn_options ->
+          if prompt =~ "After that failure" do
+            # The merge fixed them, and the failed test alone tells the agent so: it changes nothing.
+            assert File.exists?(Path.join(session.workspace, "fixed.txt"))
+            assert lines(context, "wider") == 1
+          else
+            File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+            commit!(session.workspace, "change")
+            push_to_main!(context, "fixed.txt", "")
+          end
+
           record_step(session, "code", %{outcome: "passed"})
 
         "handoff", _prompt, session, _turn_options ->
@@ -1356,12 +1363,50 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       assert run_walk(context, script) == {:done, :handed_off}
       assert_received {:turn, "code", _session, _prompt}
-      refute_received {:turn, "code", _session, _again}
+      assert_received {:turn, "code", _session, again}
+      refute_received {:turn, "code", _session, _third}
+      assert again =~ "The `tests_wider` step (Wider tests) failed."
+      assert again =~ "The merge brought in fixed.txt. Run the failed test first"
+      assert again =~ "the wider tests ran here"
+      assert [_line, path] = Regex.run(~r/The whole output is in (\S+)\./, again)
+      assert Path.dirname(path) == ReportBuffer.directory(context.names.buffer)
+      assert File.read!(path) =~ "the wider tests ran here"
       assert {lines(context, "wider"), lines(context, "installs")} == {2, 2}
       assert git!(context.origin, ["log", "--format=%s", "tp-1-change"]) =~ "Merge GitHub's main"
 
       notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
-      assert "Wider tests failed, and main had moved since this run took it in: Symphony merged it into tp-1-change and runs the checks again." in notes
+      assert "Wider tests failed, and main had moved since this run took it in. Symphony merged it into tp-1-change and gave the failure to the agent with the files the merge brought in." in notes
+    end
+
+    test "that fail again after the merge, on what the agent did not change, get a turn on the merged branch before the run ends", context do
+      turns = :counters.new(1, [])
+      File.write!(Path.join(context.root, "install.sh"), "test ! -e moved.txt || { echo the lockfile is out of date; exit 1; }\n")
+      install = [%{"run" => "sh #{Path.join(context.root, "install.sh")}", "source" => "test"}]
+      context = put_in(context.spec["manifest"]["toolchain"]["install"], install)
+
+      script = fn "code", _prompt, session, _turn_options ->
+        :counters.add(turns, 1, 1)
+
+        if :counters.get(turns, 1) == 1 do
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          push_to_main!(context, "moved.txt", "")
+        end
+
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      # The failure before the merge counts against the branch before it: the first one after it is no repeat.
+      assert {:failed, "tests_wider", why} = run_walk(context, script)
+      assert why =~ "failed twice on the same inputs"
+      assert :counters.get(turns, 1) == 3
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, merged}
+      assert merged =~ "The merge brought in moved.txt."
+      assert merged =~ "After main was merged in, installing the repository's dependencies failed"
+      assert merged =~ "the lockfile is out of date"
+      assert_received {:turn, "code", _session, on_merged}
+      refute on_merged =~ "After that failure"
     end
 
     test "go to the agent when the base did not move, and with the files in conflict when it can't be merged", context do

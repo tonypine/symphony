@@ -90,7 +90,7 @@ a recheck) has the word of what it judged: `failed` when it judged the change fa
 `blocked` when it could not check. That word is the step's state; there is nothing to reconcile.
 
 `live.failed_step`, when present, is the newest step that ended failed: its `step_id`, `title`, its
-`reason` when it has one and `output`, the last lines of what the step printed. Read why a step
+`reason` when it has one and `output`, the first and the last lines of what the step reported. Read why a step
 failed from it.
 
 When `live.failed_step` is `plan_checks`, the run is going around on a check of the plan: read which
