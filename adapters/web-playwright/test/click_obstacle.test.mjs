@@ -120,7 +120,7 @@ test("a click an element can't get is refused within seconds, with why and what 
   assert.match(await refusal("none"), /is hidden/);
   assert.match(await refusal("empty"), /has no size/);
   assert.match(await refusal("away"), /is outside the window/);
-  assert.match(await refusal("inert"), /reaches .*"test_id":"holder".*, which holds it/);
+  assert.match(await refusal("inert"), /reaches [\d.]+, \{"tag":"div","test_id":"holder"\}, which holds it/);
   assert.match(await refusal("off"), /is disabled, so nothing was clicked/);
   assert.match(await refusal("moving", "timeout"), /nothing covers it.*may still be moving/);
   assert.equal((await driver.status()).report.title, "Clicks", "nothing was clicked");
@@ -179,9 +179,9 @@ test("a click on a hidden radio or file input whose label is shown is made on th
 test("a click on a switch is refused where what takes the mouse does not switch it: its group, a link in its label, another's label", async (t) => {
   const driver = await started(t, SWITCHES);
   const refusal = (testId, button) => refused(driver, testId, "not_shown", (target) => driver.click({ target, button }));
-  assert.match(await refusal("grouped"), /reaches .*"test_id":"group".*, which holds it, so nothing was clicked/);
-  assert.match(await refusal("linked"), /is covered by .*"test_id":"terms"/);
-  assert.match(await refusal("other"), /is covered by .*"test_id":"other-label"/);
+  assert.match(await refusal("grouped"), /reaches [\d.]+, \{"role":"group","test_id":"group"\}, which holds it, so nothing was clicked/);
+  assert.match(await refusal("linked"), /is covered by [\d.]+, \{"role":"link","name":"Terms","test_id":"terms"/);
+  assert.match(await refusal("other"), /is covered by [\d.]+, \{"tag":"label","test_id":"other-label","text":"Another's"\}/);
   assert.match(await refusal("under"), /is covered by .*"name":"Cookies"/);
   assert.match(await refusal("drawn"), /is covered by .*"name":"Banner"/);
   assert.match(await refusal("off"), /is disabled/);

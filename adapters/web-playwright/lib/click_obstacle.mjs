@@ -47,10 +47,10 @@ export function inPageRevealLabelled(node) {
 }
 
 // `undone` is what the refused action did not do ("clicked"); `hit` the protocol's element the mouse hits
-// instead, for `covered` and `passed_through`.
+// instead, for `covered` and `passed_through`, with its `tag` when it has no role.
 export function describeObstacle(handle, reason, undone, hit) {
-  const { role, name, test_id: testId, text } = hit ?? {};
-  const told = Object.fromEntries(Object.entries({ role, name, test_id: testId, text: text?.slice(0, 80) }).filter(([, value]) => value));
+  const { role, tag, name, test_id: testId, text } = hit ?? {};
+  const told = Object.fromEntries(Object.entries({ ...(tag ? { tag } : { role }), name, test_id: testId, text: text?.slice(0, 80) }).filter(([, value]) => value));
   const other = `${hit?.handle}, ${JSON.stringify(told)}`;
   return {
     hidden: `${handle} is hidden, so nothing was ${undone}: open what shows it first, or find the element that is shown in its place`,

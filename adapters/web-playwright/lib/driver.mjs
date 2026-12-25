@@ -430,8 +430,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return node;
   }
 
-  async function describe(node) {
-    return toWire(await answered(node.evaluate(inPage, model({ mode: "describe" }))));
+  async function describe(node, mode = "describe") {
+    return toWire(await answered(node.evaluate(inPage, model({ mode }))));
   }
 
   // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
@@ -469,7 +469,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     if (!hit) return { reason: "off_screen" };
     const [holdsAsked, position] = await Promise.all(["holdsAsked", "position"].map(async (name) => (await answer.getProperty(name)).jsonValue()));
     const labelHit = (await answer.getProperty("label")).asElement();
-    return { reason: holdsAsked ? "passed_through" : "covered", hit: await describe(hit), label: byLabel && labelHit ? { node: labelHit, at: { position } } : null };
+    return { reason: holdsAsked ? "passed_through" : "covered", hit: await describe(hit, "describe_obstacle"), label: byLabel && labelHit ? { node: labelHit, at: { position } } : null };
   }
 
   // The label a page shows in place of a control it draws nowhere (hidden, clipped away, or with no size), brought
