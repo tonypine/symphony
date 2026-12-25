@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
 
   @doc """
   A host, with the repositories that have an environment on it and its status beside its heartbeat
-  (`SymphonyElixir.Infrastructure.host_status/1`: "Machine offline", "Restarting host", "Recreating
+  (`SymphonyElixir.Infrastructure.host_status/1`: "Machine offline", "Agent not reporting", "Restarting host", "Recreating
   host", "Takes no work: " and what to do about it, "Takes no macOS job: " and why, or nil): the read API's hosts. A host's `kind` is `host` (nil on a row from before machines)
   or `machine`; a host VM's `machine_id` names its machine.
   """

@@ -243,6 +243,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       log = capture_log(fn -> assert Infrastructure.record_silent_hosts(DateTime.utc_now()) == :ok end)
       vm_name = host_vm.name
       assert [%{payload: %{reporting_vms: [^vm_name]}}] = silences()
+      assert Infrastructure.host_status(get(machine)) == "Agent not reporting"
+      assert Infrastructure.host_silence(get(machine)) == %{"state" => "agent_not_reporting", "reporting_vms" => [vm_name]}
+      assert Infrastructure.host_silence(get(host_vm)) == nil
       assert log =~ "host_silent host_id=#{machine.id} last_reported_at=#{long_ago} reporting_vms=[#{inspect(vm_name)}]"
 
       missed = %{"count" => 3, "since" => "2026-12-25T19:43:10Z", "error" => ~s(Post "https://symphony.example/agent/report": context deadline exceeded)}
@@ -327,6 +330,17 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {machine, host} = pair(200, 900)
       assert HostVm.status(host, machine, @now) == "Machine offline"
       assert HostVm.status(machine, nil, @now) == "Machine offline"
+      assert HostVm.silence(machine, nil, @now, []) == %{"state" => "machine_offline", "reporting_vms" => []}
+
+      # Another VM of the machine reports: the machine is on, and only its agent is not heard.
+      assert HostVm.status(machine, nil, @now, ["web"]) == "Agent not reporting"
+      assert HostVm.silence(machine, nil, @now, ["web"]) == %{"state" => "agent_not_reporting", "reporting_vms" => ["web"]}
+      assert HostVm.status(host, machine, @now, ["web"]) == "Agent not reporting"
+      assert HostVm.silence(host, machine, @now, ["web"]) == %{"state" => "agent_not_reporting", "reporting_vms" => []}
+      # A VM that is heard, or that a person stopped, is not silent.
+      {_machine, heard} = pair(200, 10)
+      assert HostVm.silence(heard, machine, @now, ["web"]) == nil
+      assert HostVm.silence(Map.put(host, :stopped_by, %{"by" => "Director"}), machine, @now, ["web"]) == nil
 
       {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(10)})
       assert HostVm.status(host, machine, @now) == "Restarting host"

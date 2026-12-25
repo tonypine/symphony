@@ -115,7 +115,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertNil(vm.vmSettings)
 
         let offline = InfrastructurePage.HostRow(
-            id: "h", label: HostLabel("symphony-host"), spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
+            id: "h", label: HostLabel("symphony-host"), spec: nil, repositories: nil, trail: "", reporting: true, status: "Machine offline", isSilent: true
         )
         XCTAssertEqual(offline.dot, .problem)
         // A step that failed will not proceed: a problem, never a step under way.
@@ -148,6 +148,31 @@ final class InfrastructurePageTests: XCTestCase {
 
     /// A machine with three host VMs: its line says what memory each has of what they may have together, and each VM is a row
     /// of its own, with its own size and its own moves.
+    func testASilentMachineIsAProblemByItsStateAndNamesItsVMsThatStillReport() throws {
+        func machineRow(_ silence: String, status: String) throws -> InfrastructurePage.HostRow {
+            let json = """
+                {"hosts":[{"id":"hst_1","name":"tony-pc","kind":"machine","provider_account_id":"pac_owned","last_reported_at":"2026-12-03T04:14:30Z",
+                "status":"\(status)","silence":\(silence)}]}
+                """
+            let hosts = try XCTUnwrap(InfrastructureHosts.decode(Data(json.utf8)))
+            let page = InfrastructurePage(providers: try page().providers, hosts: hosts, now: now)
+            let owned = try XCTUnwrap(page.detail("pac_owned"))
+            XCTAssertEqual(owned.state.cause, silence == "null" ? "every one with a heartbeat" : "")
+            return try XCTUnwrap(owned.hosts.first)
+        }
+        let agent = try machineRow(#"{"state":"agent_not_reporting","reporting_vms":["android","web"]}"#, status: "Agent not reporting")
+        XCTAssertEqual(agent.status, "Agent not reporting")
+        XCTAssertEqual(agent.failure, "Its VMs still report: android, web")
+        XCTAssertEqual(agent.dot, .problem)
+
+        let offline = try machineRow(#"{"state":"machine_offline","reporting_vms":[]}"#, status: "Machine offline")
+        XCTAssertNil(offline.failure)
+        XCTAssertEqual(offline.dot, .problem)
+        // The words do not decide it, whatever the engine comes to call it; one that is heard is no problem by them.
+        XCTAssertEqual(try machineRow(#"{"state":"machine_offline","reporting_vms":[]}"#, status: "Not heard").dot, .problem)
+        XCTAssertEqual(try machineRow("null", status: "Restarting host").dot, .working)
+    }
+
     func testAMachineShowsEachOfItsVMs() throws {
         let page = try page("infrastructure-vms")
         let rows = try XCTUnwrap(page.detail("pac_owned")).hosts

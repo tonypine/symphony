@@ -26,7 +26,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     (`infrastructure.host_vm_kept`) and on the host (`recovery["kept"]`, what it holds), which reads
     "Silent after restart" until it reports or a person acts;
   - then Symphony waits: the VM's agent reporting again, started after the step, ends the recovery.
-  - The machine silent: nothing can act, and the host reads "Machine offline".
+  - The machine silent: nothing can act, and the host reads "Machine offline", or "Agent not reporting" while a VM of the
+    machine reports: the machine is on, and only its agent is not heard (`silence/4`).
   - A step the machine's agent could not carry out comes back with its next report
     (the VM's `last_command`, `ok` false and the error): the step's failure is recorded on the host
     (`recovery["failed"]`) and its ledger (`infrastructure.host_vm_step_failed`), and the host reads
@@ -420,26 +421,57 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @doc """
   The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Deleting VM" or "Delete failed" for
   a VM a person deletes; "Stopping host", then
-  "Stopped by " and who, for a VM a person stopped; "Machine offline" for a silent machine, and for a silent host VM of one; "Silent after restart" for a host VM
+  "Stopped by " and who, for a VM a person stopped; "Machine offline" for a silent machine, and for a silent host VM of one, or
+  "Agent not reporting" for both while one of the machine's VMs (`reporting_vms`, their names) reports (`silence/4`); "Silent after restart" for a host VM
   kept because more than runs lives on it; "Restart failed" or "Recreate
   failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
   host" while a recovery step waits; "Desktop held: " and what holds it, while the app of a QA pass that
   ended still runs on a host that reports; "Checking VM" or "Check failed: " and which, before a new VM takes work;
   "Takes no macOS job: " and why (`no_macos_job_prefix/0`) for a Mac that reports and can make no job VM; nil otherwise (its heartbeat says the rest).
   """
-  @spec status(map(), map() | nil, DateTime.t()) :: String.t() | nil
-  def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: no_macos_job_status(machine), else: "Machine offline")
-
-  def status(%{recovery: %{"step" => "delete"} = recovery}, _machine, _now), do: if(is_map_key(recovery, "failed"), do: "Delete failed", else: "Deleting VM")
-  def status(%{stopped_by: %{"by" => by}} = host, _machine, _now), do: stop_status(Map.get(host, :recovery)) || "Stopped by #{by}"
-
-  def status(host, %{} = machine, now) do
-    if not reporting?(machine, now) and not reporting?(host, now),
-      do: "Machine offline",
-      else: HostVmReplace.status(host) || recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(host, :vm_size_change), host) || check_status(host, now) || desktop_status(host, now)
+  @spec status(map(), map() | nil, DateTime.t(), [String.t()]) :: String.t() | nil
+  def status(host, machine, now, reporting_vms \\ []) do
+    case silence(host, machine, now, reporting_vms) do
+      %{"state" => "agent_not_reporting"} -> "Agent not reporting"
+      %{"state" => "machine_offline"} -> "Machine offline"
+      nil -> heard_status(host, machine, now)
+    end
   end
 
-  def status(host, nil, now), do: desktop_status(host, now)
+  @doc """
+  What is silent of `host` (its `machine` for a host VM, nil otherwise), as its status says it in words: `state`
+  `machine_offline`, or `agent_not_reporting` while VMs of the machine report (`reporting_vms`, which a machine's own names).
+  Nil for a host that is heard, one whose machine is, and a VM that is stopped or being deleted: its silence is no news.
+  """
+  @spec silence(map(), map() | nil, DateTime.t(), [String.t()]) :: %{String.t() => String.t() | [String.t()]} | nil
+  def silence(%{kind: "machine"} = machine, _machine, now, reporting_vms),
+    do: if(not reporting?(machine, now), do: silence_of(reporting_vms, reporting_vms))
+
+  def silence(%{recovery: %{"step" => "delete"}}, _machine, _now, _reporting_vms), do: nil
+  def silence(%{stopped_by: %{"by" => _by}}, _machine, _now, _reporting_vms), do: nil
+
+  def silence(host, %{} = machine, now, reporting_vms),
+    do: if(not reporting?(machine, now) and not reporting?(host, now), do: silence_of(reporting_vms, []))
+
+  def silence(_host, nil, _now, _reporting_vms), do: nil
+
+  defp silence_of([], _named), do: %{"state" => "machine_offline", "reporting_vms" => []}
+  defp silence_of(_reporting_vms, named), do: %{"state" => "agent_not_reporting", "reporting_vms" => named}
+
+  @doc "The names of the VMs of the machine `machine_id` that report at `now`, by name. Runs inside a transaction."
+  @spec reporting_vms(String.t(), DateTime.t()) :: [String.t()]
+  def reporting_vms(machine_id, now) when is_binary(machine_id),
+    do: Enum.sort(for(vm <- children(machine_id), reporting?(vm, now), do: vm.name))
+
+  defp heard_status(%{kind: "machine"} = machine, _machine, _now), do: no_macos_job_status(machine)
+  defp heard_status(%{recovery: %{"step" => "delete"} = recovery}, _machine, _now), do: if(is_map_key(recovery, "failed"), do: "Delete failed", else: "Deleting VM")
+  defp heard_status(%{stopped_by: %{"by" => by}} = host, _machine, _now), do: stop_status(Map.get(host, :recovery)) || "Stopped by #{by}"
+
+  defp heard_status(host, %{}, now) do
+    HostVmReplace.status(host) || recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(host, :vm_size_change), host) || check_status(host, now) || desktop_status(host, now)
+  end
+
+  defp heard_status(host, nil, now), do: desktop_status(host, now)
 
   defp stop_status(%{"step" => "stop", "failed" => _error}), do: "Stop failed"
   defp stop_status(%{"step" => "stop", "done" => _at}), do: nil
@@ -490,11 +522,25 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   """
   @spec status(map()) :: String.t() | nil
   def status(host) do
-    {machine, holds_a_job_vms_place?} =
-      if Map.get(host, :machine_id), do: Store.read(fn -> {Store.get(Host, host.machine_id), holds_a_job_vms_place?(host)} end), else: {nil, false}
+    now = DateTime.utc_now()
+    holds_a_job_vms_place? = Map.get(host, :machine_id) != nil and Store.read(fn -> holds_a_job_vms_place?(host) end)
+    {machine, reporting_vms} = read_machine(host, now)
 
-    status(host, machine, DateTime.utc_now()) || if(holds_a_job_vms_place?, do: no_work_status())
+    status(host, machine, now, reporting_vms) || if(holds_a_job_vms_place?, do: no_work_status())
   end
+
+  @doc "What is silent of `host` (`silence/4`), its machine and that machine's VMs read from the store."
+  @spec silence(map()) :: %{String.t() => String.t() | [String.t()]} | nil
+  def silence(host) do
+    now = DateTime.utc_now()
+    {machine, reporting_vms} = read_machine(host, now)
+    silence(host, machine, now, reporting_vms)
+  end
+
+  # The machine of a host VM, and the names of the VMs that report of its machine, or of `host` when it is one.
+  defp read_machine(%{kind: "machine", id: id}, now), do: {nil, Store.read(fn -> reporting_vms(id, now) end)}
+  defp read_machine(%{machine_id: id}, now) when is_binary(id), do: Store.read(fn -> {Store.get(Host, id), reporting_vms(id, now)} end)
+  defp read_machine(_host, _now), do: {nil, []}
 
   @doc """
   What the row of a Mac's VM says while its limits have it take no work (`places` 0: a person's choice, or what

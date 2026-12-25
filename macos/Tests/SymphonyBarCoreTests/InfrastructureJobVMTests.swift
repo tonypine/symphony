@@ -116,10 +116,10 @@ final class InfrastructureJobVMTests: XCTestCase {
 
         // The engine's own status comes first.
         var offline = try mac(Self.hostsJSON(fence: Self.fence("fetching")))
-        offline.status = InfrastructurePage.machineOffline
+        offline.status = "Machine offline"
         XCTAssertNil(InfrastructurePage.fenceStatus(of: InfrastructureHost(id: "h", name: "pc", accountID: "pac_owned", kind: "machine")))
         let rows = InfrastructurePage(providers: try page(Self.hostsJSON(fence: nil)).providers, hosts: InfrastructureHosts(hosts: [offline]), now: now)
-        XCTAssertEqual(rows.detail("pac_owned")?.hosts.first?.status, InfrastructurePage.machineOffline)
+        XCTAssertEqual(rows.detail("pac_owned")?.hosts.first?.status, "Machine offline")
 
         XCTAssertFalse(try row(Self.hostsJSON(fence: nil)).jobVMEditable, "a machine that runs no job VMs has no Job VM…")
     }

@@ -43,6 +43,7 @@
         "shop"
       ],
       "status": null,
+      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "new_vm": null,
@@ -93,6 +94,7 @@
         "shop"
       ],
       "status": null,
+      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "new_vm": null,

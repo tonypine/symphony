@@ -38,6 +38,7 @@
         "shop"
       ],
       "status": null,
+      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -85,6 +86,7 @@
       "updated_at": "2026-12-03T06:13:40Z",
       "repositories": [],
       "status": null,
+      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -138,6 +140,7 @@
         "shop"
       ],
       "status": null,
+      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -199,6 +202,7 @@
       "updated_at": "2026-12-03T06:14:50Z",
       "repositories": [],
       "status": null,
+      "silence": null,
       "recreate": null,
       "vm_settings_limits": {
         "cpu_cores": {
@@ -305,6 +309,7 @@
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
       "status": "Restarting host",
+      "silence": null,
       "recreate": {
         "holds": "something",
         "title": "Erase symphony-host on tony-pc?",
