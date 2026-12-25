@@ -195,9 +195,10 @@ defmodule SymphonyElixir.AgentTools.Linear.CommentRegistry do
   @doc """
   Claims the forwarded call `key` of a remote run (`SymphonyElixir.RemoteRuns.ForwardedTools`) before
   it runs: `:new`, or, for a key claimed before, `{:made, result}` with what `keep_call_result/3` kept
-  of it, nil when nothing was. The last #{@calls_kept} keys are kept.
+  of it, nil when nothing was; `{:error, reason}` when a run's registry could not be written, so
+  nothing is claimed. The last #{@calls_kept} keys are kept.
   """
-  @spec claim_call(t(), String.t()) :: :new | {:made, map() | nil}
+  @spec claim_call(t(), String.t()) :: :new | {:made, map() | nil} | {:error, term()}
   def claim_call(registry, key) when is_registry(registry) and is_binary(key) do
     get_and_update(registry, fn state ->
       calls = Map.get(state, :calls, [])
