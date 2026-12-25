@@ -2,7 +2,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, AppServer, GitHubCliHook}
+  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, AppServer, GitHubCliHook, SavedOutputHook}
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.OpenRouter.{Models, Stub}
@@ -924,11 +924,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         assert get_in(contents, ["sandbox", "enabled"]) == true
         refute Map.has_key?(contents, "mcpServers")
 
-        # The hooks that keep Bash from starting a macOS app and answer `gh` sit next to the settings.
+        # The hooks that keep Bash from starting a macOS app, answer `gh` and copy long outputs sit there too.
         settings_dir = Path.dirname(settings_path)
         hooks = [AppLaunchHook, GitHubCliHook]
-        assert contents["hooks"] == %{"PreToolUse" => Enum.flat_map(hooks, & &1.settings(settings_dir)["PreToolUse"])}
-        hook_files = AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir, session.mcp_session.tool_names)
+        assert Map.delete(contents["hooks"], "PostToolBatch") == %{"PreToolUse" => Enum.flat_map(hooks, & &1.settings(settings_dir)["PreToolUse"])}
+        assert Map.take(contents["hooks"], ["PostToolBatch"]) == SavedOutputHook.settings(settings_dir)
+        hook_files = SavedOutputHook.files(settings_dir) ++ AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir, session.mcp_session.tool_names)
         for {hook_path, contents} <- hook_files, do: assert(File.read!(hook_path) == contents)
         assert "github_get_pull_request" in session.mcp_session.tool_names
 
@@ -2802,6 +2803,23 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         refute "--plugin-dir" in argv
         # A Conductor's or a reviewer's session loads no personal auto-memory either.
         assert workspace |> Path.join("auto_memory.trace") |> File.read!() == "1"
+
+        # A coding run's session, and a read-only one (code review, a Conductor's that reads code), get the copies of
+        # their long outputs, and are still refused every session's folder. One with no file tool, or in a host's
+        # sandbox, which lets it read its own folder, needs none.
+        copied = [[], [read_only: true]]
+
+        for opts <- copied ++ [[builtin_tools: false], [sandbox: :host_provided]] do
+          copies? = opts in copied
+          {:ok, started} = AppServer.start_session(workspace, opts)
+          contents = started.settings_path |> File.read!() |> Jason.decode!()
+          settings_dir = Path.dirname(started.settings_path)
+          assert Map.take(contents["hooks"], ["PostToolBatch"]) == if(copies?, do: SavedOutputHook.settings(settings_dir), else: %{})
+          for {script, _contents} <- SavedOutputHook.files(settings_dir), do: assert(File.exists?(script) == copies?)
+          assert "Read(~/.claude/projects)" in contents["permissions"]["deny"] == (opts[:sandbox] != :host_provided)
+          :ok = AppServer.stop_session(started)
+          refute File.exists?(settings_dir)
+        end
 
         {:ok, with_tools} = AppServer.start_session(workspace)
         assert {:ok, _result} = AppServer.run_turn(with_tools, "Work.", %{identifier: "ACME-NO-TOOLS"}, [])

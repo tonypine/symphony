@@ -79,6 +79,12 @@ The sandbox binds only the commands an agent runs. Claude's file tools (`Edit`, 
 an `Edit` rule to all three tools, and still applies it under `--dangerously-skip-permissions`.
 It checks a symlink's real path, which is why the targets need their own rules.
 
+The same rules refuse the file tools what the shell's `denyRead` refuses, all of `~/.claude/projects`
+included, where Claude Code also saves an output too long to show. A `PostToolBatch` hook
+(`priv/claude_hooks/saved_output_hook.pl`) copies the session's own saved outputs, and nothing else of that
+folder, beside the session's `settings.json` and tells the agent where each copy is. The copies go with
+the session. A session in a host's sandbox reads its own folder there and gets no such hook.
+
 Each layer covers a different way to write one of those paths:
 
 | Write | Refused by |

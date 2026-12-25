@@ -8,7 +8,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.{AgentEnv, AgentMcp, AgentPython, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
   alias SymphonyElixir.{AgentPriority, AgentProcesses}
   alias SymphonyElixir.{AgentProviders, Infrastructure}
-  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig}
+  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig, SavedOutputHook}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.{EventStream, ToolSession}
@@ -73,7 +73,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
              settings,
              mcp_session,
              {remote_socket_path, remote_shim_path},
-             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox])
+             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox, :builtin_tools])
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
@@ -807,11 +807,13 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     settings_dir = claude_settings_dir(worker_host, mcp_session)
 
     sandbox = Keyword.get(session_opts, :sandbox)
+    {saved_output_hooks, saved_output_files} = build_saved_output_hook(settings_dir, session_opts)
 
     settings_json =
       network_access
       |> build_claude_settings(allow_read_paths, allow_write_paths, deny_write_paths, session_opts)
       |> Map.put("hooks", Map.merge(AppLaunchHook.settings(settings_dir), GitHubCliHook.settings(settings_dir), fn _event, launch, cli -> launch ++ cli end))
+      |> update_in(["hooks"], &Map.merge(&1, saved_output_hooks))
       |> without_host_sandbox(sandbox)
 
     settings_path = Path.join(settings_dir, "settings.json")
@@ -829,10 +831,20 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
          # SKILL.md bodies are markdown, not JSON, so they bypass the JSON encoder and are written
          # verbatim alongside the encoded settings files.
          runtime_files =
-           encoded_json_files ++ AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir, mcp_session.tool_names) ++ SharedSkills.claude_plugin_files(plugin_dir),
+           encoded_json_files ++
+             AppLaunchHook.files(settings_dir) ++
+             GitHubCliHook.files(settings_dir, mcp_session.tool_names) ++
+             saved_output_files ++ SharedSkills.claude_plugin_files(plugin_dir),
          :ok <- write_runtime_files(settings_dir, runtime_files, worker_host) do
       {:ok, %{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir}}
     end
+  end
+
+  # In a host's sandbox the session reads its own folder, and with no built-in tool it reads no file at all.
+  defp build_saved_output_hook(settings_dir, session_opts) do
+    if Keyword.get(session_opts, :sandbox) != :host_provided and Keyword.get(session_opts, :builtin_tools, true),
+      do: {SavedOutputHook.settings(settings_dir), SavedOutputHook.files(settings_dir)},
+      else: {%{}, []}
   end
 
   # The Mac's sandbox settings are Claude's own (Seatbelt); a sandbox the host provides already
