@@ -2607,6 +2607,19 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert [{"key", %{"key" => "Tab"}}, {"look", %{"target" => "crop", "crop" => ^region, "depth" => 4}}] = fake |> FakeAdapter.calls() |> Enum.take(-2)
   end
 
+  test "a key is taken as an agent writes it and sent by the protocol's name; one that is no key never reaches the adapter", context do
+    {fake, state} = started(context)
+    {_result, true, state} = call!(state, "ui_key", %{"key" => "space", "look" => "window"})
+    assert [{"key", %{"key" => "Space"}}, {"look", _params}] = fake |> FakeAdapter.calls() |> Enum.take(-2)
+    {_result, true, state} = call!(state, "ui_key", %{"key" => "Shift+Tab"})
+    assert List.last(FakeAdapter.calls(fake)) == {"key", %{"key" => "Tab", "modifiers" => ["shift"]}}
+
+    before = methods(fake)
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_key", %{"key" => "escpae"})
+    assert detail =~ "names no key. Nearest: Escape"
+    assert methods(fake) == before
+  end
+
   test "a small crop is asked for with enough pixels a px to be read, and answered as the adapter could draw it", context do
     {fake, state} = started(context)
 

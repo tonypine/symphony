@@ -4,15 +4,23 @@ defmodule SymphonyElixir.ClaudeCode.GitHubCliHookTest do
 
   alias SymphonyElixir.ClaudeCode.GitHubCliHook
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.ToolNames
 
   setup do
     root = Path.join(System.tmp_dir!(), "github-cli-hook-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
     on_exit(fn -> File.rm_rf(root) end)
-    [{script, contents}] = GitHubCliHook.files(root)
-    File.write!(script, contents)
-    {:ok, root: root, script: script}
+    {:ok, root: root, script: write_hook(root, :qa)}
   end
+
+  # The hook of a session that has the tools of `scope`, as `AppServer` writes it.
+  defp write_hook(root, scope) do
+    [{script, _script}, _answers] = files = GitHubCliHook.files(root, for(spec <- DynamicTool.tool_specs(scope), do: spec["name"]))
+    for {path, contents} <- files, do: File.write!(path, contents)
+    script
+  end
+
+  defp tools_named(said), do: for([name] <- Regex.scan(~r/mcp__symphony__github_[a-z_]+[a-z]/, said), do: ToolNames.source_name(name))
 
   defp run(script, root, input) do
     path = Path.join(root, "input.json")
@@ -27,20 +35,47 @@ defmodule SymphonyElixir.ClaudeCode.GitHubCliHookTest do
     assert command == "/usr/bin/perl '#{script}'"
   end
 
-  test "a gh command is refused with the tools that replace it, which exist", %{root: root, script: script} do
-    for command <- [
-          "gh run list",
-          "cd /work; gh run list --workflow e2e.yml --branch main -L 8 2>&1 | head -12; grep -n x y",
-          "true && GH_HOST=x gh api user",
-          "echo $(gh pr view)",
-          "ls | env gh pr list",
-          "ghe status"
-        ] do
+  test "a gh command is refused with the tools that do what its subcommand does", %{root: root, script: script} do
+    for {command, tools} <- %{
+          "gh pr view 24 --json body -q .body" => ~w(github_get_pull_request github_list_pr_comments github_list_pr_reviews),
+          "gh pr checks" => ~w(github_get_pr_checks github_ci_runs github_ci_log),
+          "gh run list" => ~w(github_ci_runs github_ci_log),
+          "cd /work; gh run list --workflow e2e.yml --branch main -L 8 2>&1 | head -12; grep -n x y" => ~w(github_ci_runs github_ci_log),
+          "echo $(gh pr list)" => ~w(github_get_pull_request),
+          "gh -R owner/repo pr view 24" => ~w(github_get_pull_request github_list_pr_comments github_list_pr_reviews),
+          "gh --hostname github.com --repo=owner/repo run view 7 --log" => ~w(github_ci_runs github_ci_log),
+          ~s(gh --repo "$REPO" pr checks) => ~w(github_get_pr_checks github_ci_runs github_ci_log),
+          "gh -Rowner/repo pr list" => ~w(github_get_pull_request),
+          "gh pr -R owner/repo list" => ~w(github_get_pull_request),
+          "gh run list; gh run list && gh pr list" => ~w(github_ci_runs github_ci_log github_get_pull_request)
+        } do
       assert {said, 2} = call(script, root, command), command
-      names = for [name] <- Regex.scan(~r/github_[a-z_]+[a-z]/, said), do: name
-      assert Enum.sort(names) == ["github_ci_log", "github_ci_runs"]
-      assert names -- Enum.map(DynamicTool.tool_specs(:plan_trace), & &1["name"]) == []
+      assert tools_named(said) == tools, command
     end
+  end
+
+  test "a subcommand no tool of the session replaces is answered with every GitHub tool it has, and no other", %{root: root, script: script} do
+    had = for %{"name" => "github_" <> _rest = name} <- DynamicTool.tool_specs(:qa), do: name
+    assert "github_get_pull_request" in had
+    refute "github_create_pull_request" in had
+
+    for command <- ["true && GH_HOST=x gh api user", "ls | env gh", "ghe status", "gh pr create --fill", "gh -R a/b api user", "gh -R", "gh --version", "gh pr diff"] do
+      assert {said, 2} = call(script, root, command), command
+      assert tools_named(said) == had, command
+    end
+
+    script = write_hook(root, :default)
+    assert {said, 2} = call(script, root, "gh pr create --fill")
+    assert tools_named(said) == ["github_create_pull_request"]
+  end
+
+  test "a session with no GitHub tool is told so, and one whose answers cannot be read is sent to its tool list", %{root: root, script: script} do
+    [_script, {answers, contents}] = GitHubCliHook.files(root, ["run_tests"])
+    File.write!(answers, contents)
+    assert {"`gh` is not available in this session. This session has no tool that reads GitHub.\n", 2} = call(script, root, "gh pr view")
+    File.rm!(answers)
+    assert {said, 2} = call(script, root, "gh pr view")
+    assert said =~ "`github_*` tools, in this session's tool list"
   end
 
   test "anything else is left to the permission rules", %{root: root, script: script} do

@@ -108,6 +108,11 @@ type Runs struct {
 	// zero is five minutes.
 	AdapterFetchBound time.Duration
 
+	// restored is closed once Restore is over: no command is carried out before (Handle), as Restore would set up again
+	// the sandbox of a run that started ahead of it. Start makes it with the Runs, before anything can hand it a
+	// command; nil waits for no restore.
+	restored chan struct{}
+
 	mu sync.Mutex
 	// answered are the questions whose answer reached their runner.
 	answered map[string]bool
@@ -204,8 +209,12 @@ type steerCommand struct {
 	Text    string `json:"text"`
 }
 
-// Handle carries out command; a nil error accepts it.
+// Handle carries out command, once the agent's sandboxes are restored; a nil error accepts it. One the agent's own stop
+// cut short while it waited is refused, and comes again at its next start.
 func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
+	if err := r.waitUntilRestored(ctx); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.Sandboxes == nil {
@@ -776,7 +785,7 @@ func (r *Runs) markAnswered(questionID string) {
 	r.answered[questionID] = true
 }
 
-// HoldForUpdate holds the host for an agent.update: declined while a run is starting or a
+// HoldForUpdate holds the host for an agent.update: declined until Restore is over, while a run is starting or a
 // sandbox's runner is running (or its state cannot be read); held, every run.start is refused until
 // ReleaseUpdateHold, and comes again to the new build. A sandbox kept without a runner does not
 // hold the update, nor one whose run is in waiting (its runner waits on a person's answer, which
@@ -784,6 +793,9 @@ func (r *Runs) markAnswered(questionID string) {
 func (r *Runs) HoldForUpdate(ctx context.Context, waiting []string) error {
 	if starting := r.startingRuns(); len(starting) > 0 {
 		return commands.Decline("run " + starting[0] + " is starting")
+	}
+	if !r.isRestored() {
+		return commands.Decline("the host is setting up its sandboxes again")
 	}
 	// A run's command being carried out (a start pulling its image) holds mu: declined, not waited.
 	if !r.mu.TryLock() {
@@ -1060,10 +1072,14 @@ func (r *Runs) wasStopped(runID string) bool {
 
 // Restore sets up again the sandboxes the agent holds, from their latest specs, as
 // the agent starts: their egress lives in the agent's process, and a host's restart stops them. A driver that takes its
-// runners on itself (sandbox.Recovering) does that instead: a sandbox with no run going in it stays off.
+// runners on itself (sandbox.Recovering) does that instead: a sandbox with no run going in it stays off. The commands
+// that came meanwhile are carried out once it is over (restored), whatever could not be restored; it runs once.
 func (r *Runs) Restore(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.isRestored() {
+		defer close(r.restored)
+	}
 	if r.Sandboxes == nil {
 		return
 	}
@@ -1086,6 +1102,32 @@ func (r *Runs) Restore(ctx context.Context) {
 		if err != nil {
 			r.Log.Printf("sandbox %s not restored: %v", key.Name(), err)
 		}
+	}
+}
+
+// waitUntilRestored waits for the end of Restore; an error when ctx ended first.
+func (r *Runs) waitUntilRestored(ctx context.Context) error {
+	if r.isRestored() {
+		return nil
+	}
+	select {
+	case <-r.restored:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// isRestored is whether no restore is left to wait for.
+func (r *Runs) isRestored() bool {
+	if r.restored == nil {
+		return true
+	}
+	select {
+	case <-r.restored:
+		return true
+	default:
+		return false
 	}
 }
 

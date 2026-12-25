@@ -157,6 +157,24 @@ test("typing without replace is refused where no text would land, and types into
   assert.equal((await driver.find({ test_id: "read-only" })).elements[0].value, "kept");
 });
 
+test("a key press reaches the page: a character of no US key as text, a modifier alone, and none held after a refusal", async (t) => {
+  const driver = await started(t);
+  const field = await handleOf(driver, "field");
+  await driver.type({ target: { handle: field }, text: "", replace: true });
+  await driver.key({ key: "é" });
+  await driver.key({ key: "é", modifiers: ["shift"] });
+  await driver.key({ key: "?" });
+  await assert.rejects(driver.key({ key: "é", modifiers: ["control"] }), (error) => error.code === "invalid_params");
+  await assert.rejects(driver.key({ key: "F13" }), (error) => error.code === "invalid_params");
+  await driver.key({ key: "a" });
+  assert.equal((await driver.find({ test_id: "field" })).elements[0].value, "éÉ?a");
+
+  await driver.click({ target: { handle: await handleOf(driver, "keys") } });
+  for (const key of ["Shift", "CapsLock", "MediaPlayPause"]) await driver.key({ key });
+  await driver.key({ key: "?", modifiers: ["shift"] });
+  assert.deepEqual(await seen(driver), ["keys got Shift", "keys got CapsLock", "keys got MediaPlayPause", "keys got Shift", "keys got ?"]);
+});
+
 test("typing at an element that takes no focus is refused, naming the fields in it, and never types into what had the focus", async (t) => {
   const driver = await started(t);
   const valueOf = async (testId) => (await driver.find({ test_id: testId })).elements[0].value;

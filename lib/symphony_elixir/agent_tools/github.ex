@@ -464,10 +464,10 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp view_current_pull_request(context, opts, fields \\ @pr_view_fields) do
     with {:ok, origin_repo} <- origin_repo(context),
-         {:ok, branch} <- pull_request_branch(context, opts),
+         {:ok, selector} <- pull_request_selector(context, opts),
          {:ok, output} <-
            PullRequest.run_gh(
-             ["pr", "view", branch, "--repo", origin_repo, "--json", fields],
+             ["pr", "view", selector, "--repo", origin_repo, "--json", fields],
              github_opts(context, opts)
            ),
          {:ok, pr} when is_map(pr) <- Jason.decode(output) do
@@ -499,6 +499,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
       :missing ->
         current_branch_from_workspace(context, opts)
+    end
+  end
+
+  # What names the session's pull request to `gh`: its address, when the session was given one (a QA run on a
+  # host, whose own branch no pull request has), else its branch.
+  defp pull_request_selector(context, opts) do
+    case Map.get(command_security(context), :pull_request_url) do
+      url when is_binary(url) -> {:ok, url}
+      _none -> pull_request_branch(context, opts)
     end
   end
 

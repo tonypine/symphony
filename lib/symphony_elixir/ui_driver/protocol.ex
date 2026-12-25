@@ -133,6 +133,10 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @spec methods() :: [method()]
   def methods, do: @methods |> Map.keys() |> Enum.sort()
 
+  @doc "The names of the keys that are no one character, as `key` takes them on every platform."
+  @spec key_names() :: [String.t()]
+  def key_names, do: @document["definitions"]["key_name"]["enum"]
+
   @doc "The `ui_*` tool a method serves."
   @spec tool(method()) :: String.t()
   def tool(method), do: @methods |> Map.fetch!(method) |> Map.fetch!("tool")

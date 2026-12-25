@@ -63,8 +63,8 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
 7. Where the walkthrough or the change touches them, also check:
    - back: `{{tool:ui_key}}` `back` leaves the screen or closes the dialog as the ticket says, and does not
      exit the app early;
-   - the keyboard action: `{{tool:ui_key}}` on the keyboard action in a field submits or moves to the next
-     field as the ticket says;
+   - the keyboard action: `{{tool:ui_key}}` `NumpadEnter` in a field is its keyboard action, and
+     submits or moves to the next field as the ticket says;
    - rotation: rotate to landscape with `{{tool:ui_device}}`, settle, judge the screen again (typed text
      and state kept, nothing clipped), then back to portrait.
 8. Call `{{tool:ui_stop_app}}` when you are done.

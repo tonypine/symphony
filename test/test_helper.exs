@@ -148,6 +148,10 @@ Application.put_env(:symphony_elixir, :ticket_pull_request_gh_runner, fn _args, 
 # reads it puts its own runner.
 Application.put_env(:symphony_elixir, :pull_request_run_gh_runner, fn _args, _opts -> {"gh is offline in tests", 1} end)
 
+# The description a QA pass reads of its pull request never reaches GitHub in tests: a test that needs
+# it passes `:gh_runner` itself.
+Application.put_env(:symphony_elixir, :qa_pull_request_gh_runner, fn _args, _opts -> {"gh is offline in tests", 1} end)
+
 # QA passes in tests find no leftover processes; a test that needs the real
 # process table passes `:table` itself.
 Application.put_env(:symphony_elixir, :leftover_process_table, fn -> {:ok, []} end)

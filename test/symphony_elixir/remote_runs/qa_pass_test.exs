@@ -63,7 +63,14 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   describe "the guards before dispatch" do
     test "let a pass go to a host: they read its head in Symphony's clone, and it carries the job's prompt, the pass and its head's branch, and waits for its end" do
       {clone, head} = clone_at_head!()
-      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: ReachPolicy) end)
+      test_pid = self()
+
+      gh_runner = fn args, _opts ->
+        send(test_pid, {:gh, args})
+        {:ok, Jason.encode!(%{"number" => 816, "url" => @pr_url, "title" => "TP-816: A flag", "body" => " "})}
+      end
+
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: ReachPolicy, gh_runner: gh_runner) end)
 
       assert_receive {:qa_head, "auto/TP-816"}, 10_000
       assert_receive {:host_dispatched, run_id, ticket, :qa, opts}, 10_000
@@ -77,6 +84,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert opts[:qa_steps] == []
       assert opts[:prompt] =~ "## This pass runs on a host"
       assert opts[:prompt] =~ "The PR is #{@pr_url}."
+      assert_received {:gh, ["pr", "view", @pr_url | _fields]}
+      assert opts[:prompt] =~ "Title: <github_pr_title>\nTP-816: A flag\n</github_pr_title>\nDescription:\n(empty)"
       # Each tool by its marker, which the runner's harness spells when the pass's session starts.
       assert opts[:prompt] =~ "Drive the products through the `{{tool_family:ui_}}` tools\n(`{{tool:ui_start_app}}` starts a product's app environment"
       assert opts[:prompt] =~ "End the pass with one `{{tool:qa_verdict}}` call."
@@ -104,8 +113,11 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
         assert Task.await(task, 10_000) == {:error, {:host_held, {:start_refused, "mac-vm", why}}}
       end)
 
+      # GitHub is offline here: the pass is sent all the same, and the log says what it goes without.
       HostDispatchDouble.answer({:held, :no_free_slot})
-      assert run_on_host(run_profile: @profile, qa_steps: []) == {:error, {:host_held, :no_free_slot}}
+      held = {:error, {:host_held, :no_free_slot}}
+      log = capture_log(fn -> assert run_on_host(run_profile: @profile, qa_steps: []) == held end)
+      assert log =~ "issue_identifier=TP-816 starts without its pull request's description"
     end
 
     test "send the steps of phases.qa, and no branch when the pull request names none: its head is read on the pull request's own" do

@@ -28,9 +28,17 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     parent = %{identifier: "TP-8", title: "The epic", asks: ["Build it."], plan: nil, checks: []}
 
     assert {:ok, %{job: job, steps: carried, parent: ^parent}} =
-             "macos_app" |> job() |> Map.put(:pr_url, "https://github.com/acme/repo/pull/9") |> SteppedQa.pass(steps, parent) |> SteppedQa.read_pass()
+             "macos_app"
+             |> job()
+             |> Map.merge(%{pr_url: "https://github.com/acme/repo/pull/9", pull_request: %{title: "TP-9: A page", body: "Adds a filter too."}})
+             |> SteppedQa.pass(steps, parent)
+             |> SteppedQa.read_pass()
 
     assert job.prompt_parts.intro =~ "The PR is https://github.com/acme/repo/pull/9."
+    assert job.prompt_parts.intro =~ "`{{tool:github_get_pull_request}}` reads them"
+    # The plan and the review read what the pull request says; a walk's parts leave it out.
+    assert job.prompt_parts.issue =~ "Title: <github_pr_title>\nTP-9: A page\n</github_pr_title>\nDescription:\n<github_pr_body>\nAdds a filter too.\n</github_pr_body>"
+    for {part, text} <- job.prompt_parts, part != :issue, do: refute(text =~ "Adds a filter too.", inspect(part))
     assert job.on_host
     assert job.prompt_parts.issue =~ "TP-9"
     assert job.prompt_parts.issue =~ "TP-8"

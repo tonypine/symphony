@@ -820,6 +820,65 @@ func TestRestoreFindsTheSandboxesOfTheTicketsTheAgentHolds(t *testing.T) {
 	runs.Restore(ctx)
 }
 
+// doneAskedContext tells asked when its Done is first read: whoever holds it has come to wait on it.
+type doneAskedContext struct {
+	context.Context
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (c *doneAskedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}
+
+// The command stream is up before the restore begins: a run.start that came by then waits for the restore's end, and the
+// restore does not set its sandbox up a second time.
+func TestARunStartThatCameBeforeTheRestoreIsCarriedOutAfterIt(t *testing.T) {
+	dir := t.TempDir()
+	earlier, _, _, _ := newRuns(t, dir)
+	_ = earlier.Handle(context.Background(), start(t, "run-1", runSpec))
+
+	runs, driver, _, _ := newRuns(t, dir)
+	runs.restored = make(chan struct{})
+	command := start(t, "run-2", strings.NewReplacer(`"run_id":"run-1"`, `"run_id":"run-2"`, "SY-1", "SY-2").Replace(runSpec))
+	ended, end := context.WithCancel(context.Background())
+	end()
+	// A start whose agent stops while it waits left nothing behind: it did nothing but wait.
+	mustOnlyWait := func(when string) {
+		t.Helper()
+		if err := runs.Handle(ended, command); !errors.Is(err, context.Canceled) || !reflect.DeepEqual(runs.SandboxKeys(), []string{"formbricks-SY-1"}) {
+			t.Fatalf("%s the restore: err %v, sandboxes %v", when, err, runs.SandboxKeys())
+		}
+		if err := runs.HoldForUpdate(context.Background(), nil); !declined(err) {
+			t.Fatalf("an update went ahead %s the restore: %v", when, err)
+		}
+	}
+	mustOnlyWait("before")
+
+	driver.creating, driver.release = make(chan string), make(chan struct{})
+	waiting := &doneAskedContext{Context: context.Background(), asked: make(chan struct{})}
+	handled := make(chan error, 1)
+	go func() { handled <- runs.Handle(waiting, command) }()
+	<-waiting.asked
+	go runs.Restore(context.Background())
+	if first := <-driver.creating; first != "run-1" {
+		t.Fatalf("%s was set up first", first)
+	}
+	mustOnlyWait("during")
+	driver.release <- struct{}{}
+	if next := <-driver.creating; next != "run-2" {
+		t.Fatalf("%s was set up next", next)
+	}
+	driver.release <- struct{}{}
+	if err := <-handled; err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"create formbricks-SY-1", "create formbricks-SY-2", "start formbricks-SY-2"}; !reflect.DeepEqual(driver.calls, want) {
+		t.Fatalf("calls %v", driver.calls)
+	}
+}
+
 var secondRunSpec = strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)
 
 func (s *sandboxes) count(prefix string) int {

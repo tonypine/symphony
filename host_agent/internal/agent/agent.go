@@ -214,7 +214,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.readUsage(ctx)()
 	defer a.recordVMUsage(ctx)()
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
-	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
+	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands, which
+	// the stream may hand over already, wait until it is over (Runs.restored).
 	a.runs.Restore(ctx)
 	if a.VMChecks != nil {
 		var checking sync.WaitGroup
@@ -328,7 +329,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
 		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
-		PinnedClaudeCode: a.claudeCode.Folder, Changed: changed,
+		PinnedClaudeCode: a.claudeCode.Folder, Changed: changed, restored: make(chan struct{}),
 	}
 	if a.GitHubJobs != nil {
 		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}

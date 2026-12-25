@@ -928,7 +928,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         settings_dir = Path.dirname(settings_path)
         hooks = [AppLaunchHook, GitHubCliHook]
         assert contents["hooks"] == %{"PreToolUse" => Enum.flat_map(hooks, & &1.settings(settings_dir)["PreToolUse"])}
-        for hook <- hooks, {hook_path, hook_script} <- hook.files(settings_dir), do: assert(File.read!(hook_path) == hook_script)
+        hook_files = AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir, session.mcp_session.tool_names)
+        for {hook_path, contents} <- hook_files, do: assert(File.read!(hook_path) == contents)
+        assert "github_get_pull_request" in session.mcp_session.tool_names
 
         {:ok, mcp_config} = Jason.decode(File.read!(mcp_config_path))
 
