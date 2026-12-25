@@ -282,7 +282,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   again, or `rework`, the ticket went to Rework with the turn's finding). A turn that watched a
   running run names the junction `during_run`. `conductor.steer` is machine-only too: guidance the
   Conductor's watch gave a running run (`SymphonyElixir.Conductor.Watch`), under that run's
-  `run_id`: its `text` (at most 1,500 characters), when it asked for it (`when`: `next_turn`, `now`
+  `run_id`: its `text` (at most 24,000 characters: what the turn said and, for a plan the run was not told
+  yet, the plan's summary and every check), when it asked for it (`when`: `next_turn`, `now`
   or `stop`), what made it look (`trigger`) and how and when it reached the run (`delivered`: `how`,
   `next_turn`, `now` or `stopped`, and `at`), or why it never did (`undelivered`, at most 500
   characters: a run on a host whose agent declined it, or that ended first).
@@ -302,7 +303,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   (`reason`, at most 1,000) and `by` what (`grooming`, `recalibration`, `parent`, `run`), its
   `shape` (`single` or `split`), the `layers` it touches (none or more of `screen`, `gallery`,
   `api`, `logic`, `config`, `tests`, `tooling`, `docs`, and `engine`, `logic`'s older name), a `summary` for a person (at most 600), the plan's `text` for agents
-  (at most 12,000), its `checks` (at most 30), its `size` (`tokens` and `runs`) and, for a split, its
+  (at most 20,000), its `checks` (at most 30), its `size` (`tokens` and `runs`) and, for a split, its
   `sub_tickets` (at most 12). A check has an `id` that is its alone across versions (`c1`, `c2`; a new check gets one no
   version used, and a check whose `statement` changed starts unproved), a `kind`
   (`outcome` or `evidence`; `qa` in a plan written before checks had types), a `statement` (at most 600), its `type`
@@ -667,7 +668,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     shape: {:enum, ~w(single split)},
     layers: {:list, {:enum, ~w(screen gallery api logic config tests tooling docs engine)}},
     summary: {:string, 600},
-    text: {:string, 12_000},
+    text: {:string, 20_000},
     checks: {:list, @plan_check, 30},
     size: {:map, [tokens: :non_neg_integer, runs: :non_neg_integer]}
   ]
@@ -1427,7 +1428,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "conductor.steer" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [text: {:string, 6_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
+      # Holds the longest steer: its message, a plan's summary and 30 checks (`SymphonyElixir.Conductor.Steer`).
+      required: [text: {:string, 24_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
       optional:
         [
           delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string},

@@ -178,6 +178,7 @@ defmodule SymphonyElixir.Conductor do
     DecisionRequest,
     DirectorMoves,
     Orchestrator,
+    PathUnlock,
     Pauses,
     Playbook,
     PromptBuilder,
@@ -2498,7 +2499,8 @@ defmodule SymphonyElixir.Conductor do
 
     with nil <- Questions.open_stage_question({:ticket, plan.repo_key, plan.issue_id}, issue.state),
          {:ok, options} <- options_with_moves(request.options, plan, issue, run_id) do
-      ask_request(ticket, %{request | options: options}, plan, issue, run_id)
+      # The person reads what an option's `unlocks` allows in plain words, never the path.
+      ask_request(ticket, PathUnlock.describe_unlocks(%{request | options: options}), plan, issue, run_id)
     else
       %{title: title} ->
         tap(:held, fn _held -> Logger.info("Conductor's question was not asked #{context(issue, plan)} run_id=#{run_id}: the ticket already waits on #{inspect(title)}") end)

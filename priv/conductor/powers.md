@@ -157,6 +157,11 @@ them keeps the ones of the version before; when the facts' `plan` shows none, yo
 new QA check names the client it drives (`part`) and its `platform`, or Symphony refuses the plan.
 A run reaches only the facts' `reachable_hosts`, unless its `internet_access` is `open`: never plan work, or steer
 a run to work, that takes something from another host without saying how it gets there.
+No run changes one of the facts' `protected_paths`' `paths`, nor a file a link in one of them points at, unless the
+person allows it: its push is refused. Never plan, steer or route a run to change one while there is another way.
+When there is none, name the path in the plan's `text` and say that the run asks the person to allow it before it
+edits, or ask yourself with an option that `unlocks` it. The ones in `unlocked` are already
+allowed on this ticket, a file whose folder is still in `paths` included.
 {{plan_rule}}
 
 {{plan_form}}
@@ -204,6 +209,9 @@ the person picks it, one of these, and its `effect` says that action in the pers
 An option may also name the open checks of the plan its pick waives (`"waives": ["c2"]`): the
 person's pick records each as waived by them, an outcome included. Use it whenever an option's
 effect is that a check is set aside.
+An option may also name the protected paths its pick lets this ticket change (`"unlocks": [".github/workflows/ci.yml"]`:
+in `.github` just the file, else the entry as `protected_paths` has it). Its label says in plain words what it allows
+("Allow this ticket to change the CI workflow"). Write no path in the question's words: Symphony adds what each file is.
 An option with no action, or one Symphony can't take where the ticket stands, drops the whole
 question: Symphony records your message without it. A ticket waits on one question about its stage
 at a time: when one is already open (yours or Symphony's own), yours is not asked.

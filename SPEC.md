@@ -758,7 +758,9 @@ no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
 `conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
-made it look, the `plan_version` a coding run works from once it read it and how and when it was `delivered`, or why it never was, `undelivered`;
+made it look, the `plan_version` a coding run works from once it read it (a steer that tells a run a new version MUST
+carry its summary and every check uncut, and its text whole or, when it is too long, the words that send the run to
+`ticket_plan` for it) and how and when it was `delivered`, or why it never was, `undelivered`;
 `conductor.watch` in `docs/configuration.md`),
 `ask.recorded` (the machine's or a person's: what a person asked for, word for word and never
 rewritten, with its `source`, `linear`, `message` or `parent`, and the parent ticket or message it
@@ -4426,8 +4428,12 @@ Rules:
   everything of its kind that is wrong. When a later answer still waives such an outcome, the waiver MUST
   be left out and the answer's update, instructions and steer MUST open by saying that the check is
   not waived, so none tells the person or a run of a waiver that did not happen.
-- **Unlocking a protected path for the ticket.** A decision request's option MAY carry `unlocks`, the
-  agent-protected paths picking it grants; `linear_request_human_action` MUST refuse a path outside
+- **Unlocking a protected path for the ticket.** The Conductor's facts and those of a plan's reviewer
+  MUST hold the agent-protected paths and the ones the ticket's grants lift (`protected_paths`), and a
+  coding run's prompt MUST list the protected paths and say to ask before it edits one, so none learns
+  of them from a refused push. A decision request's option MAY carry `unlocks`, the
+  agent-protected paths picking it grants; `linear_request_human_action` and the Conductor's
+  `ask_person` MUST refuse a path outside
   the protected list, naming the list, and MUST keep refusing file names in labels, the question
   and the Why, which names each file by its plain description. The request comment carries the
   paths in a hidden line per option, never in the option's text. A pick of that option in the Inbox MUST record the paths with the decision (its

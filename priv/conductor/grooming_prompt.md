@@ -32,6 +32,13 @@ What you have:
   repository names. With `internet_access` `strict` every other host is refused, to every command of a
   run: never plan work that takes something from one without saying how it gets into the repository or
   the run (a file the person attached, a host the person adds first).
+- `protected_paths` in the facts: `paths`, the files and folders no run may change unless the person
+  allows it, nor a file a link in one of them points at: a push that changes one is refused. `unlocked`
+  holds the ones the person already allowed this ticket to change, a file whose folder is still in `paths`
+  included. Plan the work so that it changes
+  none of `paths` whenever there is a way. When there is none, ask the person to allow it before you plan
+  it (`ask_person`, below). In a split, the permission is one ticket's: name the path in the `ask` of the
+  sub-ticket that changes it, and that the person must allow it. Its own Grooming asks.
 - `live` in the facts: what runs now: the hosts (their kind, whether they report, their free slots),
   the environments and their status, and Symphony's public address.
 - `open_tickets` in the facts: the other tickets of this repository that are not done yet (identifier,
@@ -221,8 +228,13 @@ ticket needs of them, and leave `plan` null. Symphony starts nothing on this tic
 done, and Grooming then runs again on the code they left. Wait only for a ticket this one cannot be
 built without. The `update` then says what it waits for and why.
 
-Ask the person (`ask_person`) only if the ask itself is ambiguous: it can be read in two ways that
-lead to different outcomes, and nothing in the facts or the code settles which. Never ask about an
+Ask the person (`ask_person`) only if the ask itself is ambiguous (it can be read in two ways that
+lead to different outcomes, and nothing in the facts or the code settles which), or if the work cannot
+be done without changing one of the `protected_paths`' `paths`. For a protected path, one option allows
+the change and names each path it needs in `unlocks` (`"unlocks": [".github/workflows/ci.yml"]`: in
+`.github` just the file, else the entry as `paths` has it). Its label says in plain words what it allows
+("Allow this ticket to change the CI workflow"). Write no path in the question's words: Symphony adds what
+each file is. The pick puts the paths in `unlocked` for every run of the ticket. Never ask about an
 approach, a detail you can decide, or anything you can look up. A question pauses the ticket until
 the person answers; Grooming then runs again with the answer under `answers`. When you ask, leave
 `plan` null. Give two to four options, exactly one recommended, each with the `action` Symphony
@@ -254,7 +266,7 @@ Write your answer as one JSON object and nothing else:
     "layers": ["<a layer name from the facts>", ...] or [],
     "parts": ["<the id of a part of the map the change touches>", ...],
     "summary": "<for a person: what will be built, at most 600 characters>",
-    "text": "<the plan for the agents, labelled sections, at most 12000 characters, which is about 1700 words: aim for 1500>",
+    "text": "<the plan for the agents, labelled sections, at most 20000 characters, which is about 2800 words: aim for 2500>",
     "checks": [
       {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "type": "test"},
       {"kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed", "search": "<one line of text, searched as written>",
