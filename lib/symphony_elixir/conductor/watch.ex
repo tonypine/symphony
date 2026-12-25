@@ -34,7 +34,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   watched, what made it look and what it read, so a restart of Symphony changes nothing. A turn that ended without
   answering it is taken again at once, and after two such turns the request gets no answer, so the
   person is asked. A turn stopped from outside (its task killed) says nothing itself: the watch hears of it from
-  the task's exit, records its end with the cause (`Conductor.record_stopped_watch/2`) as a turn not taken, and the
+  the task's exit, records its end with the cause (`Conductor.record_stopped_watch/3`) as a turn not taken, and the
   timer looks again. A turn that asked the person leaves the request waiting until they answer, then
   looks again. Turned off, the watch leaves the requests that wait without an answer. It checks the running runs on a timer and, while it is on, as each
   step of a running run is recorded (it listens to the ticket events only while on). A failed
@@ -110,6 +110,8 @@ defmodule SymphonyElixir.Conductor.Watch do
        runs: %{},
        # The run each turn's task looks at, by the monitor of the task.
        tasks: %{},
+       # What each turn told it used so far, by its run and its prompt, for one stopped from outside.
+       usage: %{},
        tick_ms: tick_ms,
        subscribe: Keyword.get(opts, :subscribe, true),
        subscribed: false,
@@ -150,9 +152,13 @@ defmodule SymphonyElixir.Conductor.Watch do
   # A turn's task that ended without a word was stopped from outside.
   def handle_info({:DOWN, monitor, :process, _pid, reason}, state) when is_map_key(state.tasks, monitor) do
     {run, tasks} = Map.pop!(state.tasks, monitor)
-    Conductor.record_stopped_watch(run, reason)
-    {:noreply, free(%{state | tasks: tasks}, run.run_id)}
+    {usage, left} = Map.pop(state.usage, run.run_id, %{})
+    Conductor.record_stopped_watch(run, reason, usage)
+    {:noreply, free(%{state | tasks: tasks, usage: left}, run.run_id)}
   end
+
+  def handle_info({:turn_usage, run_id, prompt, usage}, state),
+    do: {:noreply, put_in(state, [:usage, Access.key(run_id, %{}), prompt], usage)}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -160,7 +166,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   defp forget_task(state, run_id) do
     {ended, tasks} = Map.split_with(state.tasks, fn {_monitor, run} -> run.run_id == run_id end)
     Enum.each(Map.keys(ended), &Process.demonitor(&1, [:flush]))
-    %{state | tasks: tasks}
+    %{state | tasks: tasks, usage: Map.delete(state.usage, run_id)}
   end
 
   # No turn looks at the run any more; one that ended meanwhile is forgotten already.
@@ -413,7 +419,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   defp start_turn(run, trigger, watch) do
     Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
       try do
-        Conductor.watch(run, trigger, [])
+        Conductor.watch(run, trigger, usage_told: &send(watch, {:turn_usage, run.run_id, &1, &2}))
       catch
         kind, reason ->
           send(watch, {:turn_not_run, run.run_id})

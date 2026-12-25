@@ -2089,5 +2089,9 @@ defmodule SymphonyElixir.ConductorTest do
     assert {:ok, ["{}" | _], 35_000} = Conductor.turn_result({:ok, %{result: "{}"}}, claude)
     assert Conductor.turn_result({:ok, %{result: "{}"}}, [{:turn_completed, %{total_tokens: 7}}]) == {:ok, ["{}"], 7}
     assert Conductor.turn_result({:error, :boom}, [%{"tokenUsage" => %{"total" => %{"total_tokens" => 9}}}]) == {:error, :boom, 9}
+    # The two limits that cut a turn, as the harness names them.
+    cut = {:ok, %{result: "{", answer_cut: true}}
+    assert Conductor.turn_result(cut, [{:turn_completed, %{total_tokens: 7}}]) == {:error, :answer_cut, 7}
+    assert Conductor.turn_result({:error, :turn_timeout}, []) == {:error, :timeout, 0}
   end
 end

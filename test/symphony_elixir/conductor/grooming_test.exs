@@ -537,6 +537,53 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert PlanTrace.next_step(Facts.events(list.issue_id), []) == :trace
     end
 
+    test "a split a limit cut is asked for again without its sub-tickets' plans, and each sub-ticket is then groomed on its own", ctx do
+      own = Map.update!(written(), "checks", &Enum.take(&1, 1))
+      whole = planned(%{"shape" => "split", "sub_tickets" => Enum.map(subs(), &Map.put(&1, "plan", own))})
+      # A first draft with the plans, which its trace finds a gap in: the redraft is the turn that is cut.
+      gap = %{"id" => "x", "segment" => "p1", "missing" => "Who sorts?", "would_cause" => "No sort.", "suggested_fix" => "Say it.", "severity" => "major", "needs_director" => false}
+      assert groom(ctx, whole) == :again
+      found = fn %{junction: "plan_trace"}, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace([gap]))], 1} end
+      assert Conductor.run(plan(ctx), ctx.issue, turn: found, worker_host: "elsewhere") == :again
+
+      test = self()
+
+      reads = fn answered ->
+        fn _plan, _issue, _run_id, prompt ->
+          send(test, {:facts, prompt |> String.split(~r/The facts \(JSON[^\n]*\n/) |> List.last() |> Jason.decode!()})
+          answered.()
+        end
+      end
+
+      never = reads.(fn -> Process.sleep(:infinity) end)
+      capture_log(fn -> assert Conductor.run(plan(ctx, %{timeout_ms: 300}), ctx.issue, turn: never, worker_host: "elsewhere") == :again end)
+      assert_received {:facts, %{"last_draft" => %{"sub_tickets" => [%{"plan" => _api}, _list]}} = facts}
+      refute Map.has_key?(facts, "leave_sub_ticket_plans_out")
+      assert %{payload: %{exit: "timed out", signal_details: %{cut_by: "time_limit"}}} = List.last(events(ctx.issue_id, "run.ended"))
+
+      # The shorter one cut too is the first failure that counts, so the person is not asked yet.
+      cut = reads.(fn -> {:error, :answer_cut, 5} end)
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: cut, worker_host: "elsewhere") == :again end)
+      assert_received {:facts, %{"leave_sub_ticket_plans_out" => true, "earlier_tries" => [%{"reason" => reason}], "last_draft" => %{"sub_tickets" => [api, _list]}}}
+      assert reason =~ "the turn ran past its time limit. The next try leaves the plan of each sub-ticket of a split to that sub-ticket's own Grooming"
+      refute Map.has_key?(api, "plan")
+      assert %{payload: %{signal_details: %{cut_by: "answer_length"}}} = List.last(events(ctx.issue_id, "run.ended"))
+
+      shorter = reads.(fn -> planned(%{"shape" => "split", "sub_tickets" => subs()}) end)
+      assert Conductor.run(plan(ctx), ctx.issue, turn: shorter, worker_host: "elsewhere") == :again
+      assert_received {:facts, %{"earlier_tries" => [_cut, %{"reason" => "Grooming did not finish: its answer ran past the model's length limit."}]}}
+
+      closes = fn
+        _plan, _issue, _run_id, "You check" <> _rest -> {:ok, [Jason.encode!(%{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "It says it."}]})], 1}
+        _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace())], 1}
+      end
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: closes, worker_host: "elsewhere") == :again
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn(), worker_host: "elsewhere") == :again end)
+      records = Enum.map(TicketPlan.current(ctx.issue_id).sub_tickets, &record_of(&1.identifier))
+      assert [:draft, :draft] = for(record <- records, do: PlanTrace.next_step(Facts.events(record.issue_id), []))
+    end
+
     test "a sub-ticket an interrupted split left with no ask is given its ask and its plan", ctx do
       own = Map.update!(written(), "checks", &Enum.take(&1, 1))
       [entry | _rest] = subs()
@@ -645,9 +692,14 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
     capture_log(fn -> assert Conductor.run(plan(ctx, %{timeout_ms: 500}), ctx.issue, turn: said, worker_host: "elsewhere") == :again end)
     assert_received :asked_again
-    assert [%{payload: %{tokens: tokens, signal_details: %{usage: usage}}}] = events(ctx.issue_id, "run.ended")
-    assert is_integer(tokens)
+    assert [%{run_id: run_id, payload: %{tokens: 212, signal_details: details}}] = events(ctx.issue_id, "run.ended")
+    assert %{usage: usage, cut_by: "time_limit"} = details
     assert usage == %{new_input_tokens: 35, cached_input_tokens: 150, output_tokens: 27}
+    assert %{tokens: %{total_tokens: 212}} = Enum.find(RunStore.list_runs(), &(&1.run_id == run_id))
+    # The answer given back and the limit that cut the second one are both why the try failed.
+    assert [note] = status_notes(ctx.issue_id)
+    assert note =~ "unreadable answer: "
+    assert note =~ "; asked again, the turn ran past its time limit. The next try leaves the plan of each sub-ticket"
   end
 
   # The loop of drafts and traces, through the same entry as a dispatch takes (`Conductor.run/3`).
@@ -1089,6 +1141,27 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert Map.delete(marked, :earlier) == Map.delete(read, :earlier)
       assert [%{id: "g1", state: "closed"}] = marked.earlier
       assert groom(ctx, planned()) == :ok
+    end
+
+    test "a redraft a message asks for before the marks are given answers what the stored trace found too", ctx do
+      rounds(ctx, [1])
+      assert step(ctx, 0) == :again
+      flush()
+      unmarked = {:ok, [Jason.encode!(trace([major(1)]))], 1}
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: fn _plan, _issue, _run_id, _prompt -> unmarked end, worker_host: "elsewhere") == :again end)
+      assert [%{payload: %{gaps: [%{id: "g2"}]}}] = events(ctx.issue_id, "plan.trace_read")
+
+      {:ok, _message} = TicketEvents.record("default", ctx.issue_id, "message.sent", %{text: "Only on the list."}, actor: %{kind: :person, name: "Tony"})
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, facts}
+      assert %{"messages" => [%{"text" => "Only on the list."}], "last_trace" => %{"segments" => [_segment], "gaps" => [%{"id" => "g2"}]}} = facts
+      assert ["g1", "g2"] = Enum.map(facts["open_gaps"], & &1["id"])
+
+      # The new draft's reviewer marks both, and its own gap takes the next number.
+      assert step(ctx, 1) == :again
+      assert_received {:earlier, %{"earlier_gaps" => [%{"id" => "g1"}, %{"id" => "g2"}], "trace" => %{"gaps" => [%{"id" => "g3"}]}}}
+      assert %{payload: %{gaps: [%{id: "g3"}], earlier: [%{id: "g1"}, %{id: "g2"}]}} = List.last(events(ctx.issue_id, "plan.traced"))
+      assert ["g3"] = ctx.issue_id |> Facts.events() |> PlanTrace.open_majors() |> Enum.map(& &1.id)
     end
 
     test "marks their provider cannot give now wait, and the trace waits with them", ctx do

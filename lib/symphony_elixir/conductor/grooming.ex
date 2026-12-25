@@ -117,6 +117,21 @@ defmodule SymphonyElixir.Conductor.Grooming do
   defp fit(text), do: String.slice(text, 0, 4_000)
 
   @doc """
+  The ends of the Grooming drafts that a limit cut before they answered, oldest first: the `run.ended` of a
+  turn at `grooming` whose `signal_details.cut_by` names the limit (`time_limit`, `answer_length`). Once there is
+  one, a split's draft leaves its sub-tickets' plans out (`SymphonyElixir.Conductor.Facts`), so it is shorter:
+  each is then drafted by that sub-ticket's own Grooming.
+  """
+  @spec cut_drafts([Event.t()]) :: [Event.t()]
+  def cut_drafts(events) do
+    drafting = for %Event{type: "run.started", run_id: run_id} = started <- events, payload(started, :junction) == "grooming", into: MapSet.new(), do: run_id
+
+    for %Event{type: "run.ended", payload: %{signal_details: %{cut_by: _limit}}} = ended <- events,
+        ended.run_id in drafting and payload(ended, :exit) != "answered",
+        do: ended
+  end
+
+  @doc """
   Records what was asked on `issue`, once: its description (the issue's, else the `record`'s) with
   Symphony's own blocks taken out, or its title when the description is blank, as an `ask.recorded`
   from Linear. Nothing when `events` already hold an ask. The words are never cut. Once the ask is

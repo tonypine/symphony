@@ -432,16 +432,17 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       test = self()
 
       # The turn as its task takes it, stopped by nobody but the test.
-      start_turn = fn run, trigger, _watch ->
+      start_turn = fn run, trigger, watch ->
         Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
           task = self()
 
-          turn = fn _plan, _issue, run_id, _prompt ->
+          turn = fn %{report_usage: report}, _issue, run_id, _prompt ->
+            report.(%{new_input_tokens: 3, cached_input_tokens: 40, output_tokens: 2})
             send(test, {:turn, trigger, run_id, task})
             Process.sleep(:infinity)
           end
 
-          Conductor.watch(run, trigger, turn: turn)
+          Conductor.watch(run, trigger, turn: turn, usage_told: &send(watch, {:turn_usage, run.run_id, &1, &2}))
         end)
       end
 
@@ -459,7 +460,10 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       assert log =~ "Conductor watch turn ended without an answer issue_id=#{issue_id} run_id=#{run.run_id}: its task was stopped: killed"
       assert [%Event{payload: ended}] = for(%Event{type: "run.ended", run_id: ^turn_id} = ended <- Facts.events(issue_id), do: ended)
       assert ended.exit == "its task was stopped: killed"
-      assert ended.signal_details == %{not_taken: "task_stopped"}
+      # With what the turn had used until then.
+      used = %{new_input_tokens: 3, cached_input_tokens: 40, output_tokens: 2}
+      assert ended.signal_details == %{not_taken: "task_stopped", usage: used}
+      assert ended.tokens == 45
       assert %{status: "failed", error: "its task was stopped: killed", run_kind: "conductor"} = Enum.find(RunStore.list_runs(), &(&1.run_id == turn_id))
       assert looked(run).looks == 0
 

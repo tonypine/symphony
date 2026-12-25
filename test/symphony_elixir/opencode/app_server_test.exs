@@ -275,7 +275,7 @@ defmodule SymphonyElixir.Opencode.AppServerTest do
       assert AppServer.parse_event(step_finish("tool-calls", %{"input" => 3, "output" => "x"})) == {:token_usage_delta, usage}
 
       assert AppServer.parse_event(step_finish("length", nil)) ==
-               {:multi, [{:token_usage_delta, %{}}, {:turn_completed, %{}}]}
+               {:multi, [{:token_usage_delta, %{}}, {:answer_cut, "length"}, {:turn_completed, %{}}]}
 
       assert AppServer.parse_event(event("error", %{"error" => %{"message" => "boom"}})) == {:turn_failed, "boom"}
       assert AppServer.parse_event(event("error", %{"error" => "boom"})) == {:turn_failed, ~s("boom")}

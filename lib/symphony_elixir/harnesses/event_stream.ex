@@ -14,6 +14,8 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     * `{:turn_completed, result}` and `{:turn_failed, reason}`, which end the turn, as do
       `{:usage_limited, info}`, `{:api_unreachable, info}`, `{:rate_limited, info, reason}` and
       `{:resume_not_found, info}` (the session the turn was to resume is not on this host);
+    * `{:answer_cut, reason}`: the model reached its limit of output for one answer, which ends short; the
+      turn's result then holds `answer_cut: true`, and a turn that ends on it with no result `{:error, :answer_cut}`;
     * `{:usage_window, message, window}` and `{:rate_limit_info, info}`, each also sent on as a
       `{:usage_reading, reading}` when it is a reading of a usage window
       (`SymphonyElixir.UsageReadings`);
@@ -98,6 +100,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
       usage_limited: nil,
       api_unreachable: nil,
       resume_not_found: nil,
+      answer_cut: false,
       provider: Keyword.get(opts, :provider, "anthropic"),
       usage_windows: %{},
       label: Keyword.get(opts, :label, "Agent")
@@ -379,7 +382,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   defp waiting_on_background?(_loop_state), do: false
 
   defp handle_nonzero_exit(acc, loop_state, status) do
-    if terminal_event_observed?(acc) do
+    if terminal_event_observed?(acc) or acc.answer_cut do
       Logger.info("#{loop_state.label} terminal result before non-zero exit status=#{status} session_id=#{inspect(Map.get(acc, :session_id))}")
 
       finalize_read_result(acc)
@@ -459,6 +462,8 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   defp finalize_read_result(%{api_unreachable: %{} = info}), do: {:error, {:model_api_unreachable, info}}
   defp finalize_read_result(%{resume_not_found: %{} = info}), do: {:error, {:resume_not_found, info}}
 
+  defp finalize_read_result(%{answer_cut: true, turn_completed: false}), do: {:error, :answer_cut}
+
   defp finalize_read_result(%{turn_failed: reason}) when is_binary(reason) do
     {:error, {:turn_failed, reason}}
   end
@@ -470,6 +475,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   defp finalize_read_result(acc) do
     {:ok,
      acc
+     |> Map.reject(&(&1 == {:answer_cut, false}))
      |> Map.delete(:turn_failed)
      |> Map.delete(:turn_completed)
      |> Map.delete(:diagnostic_output_lines)
@@ -660,6 +666,11 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     end
 
     acc
+  end
+
+  defp apply_event({:answer_cut, reason}, _on_message, acc) do
+    Logger.warning("#{acc.label} answer cut at the model's output limit #{issue_log_context(acc.issue)} session_id=#{inspect(acc.session_id)} reason=#{reason}")
+    %{acc | answer_cut: true}
   end
 
   # Claude Code sends one every few seconds while a tool runs. It is forwarded so a long tool

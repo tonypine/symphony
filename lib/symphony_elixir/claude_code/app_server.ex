@@ -272,6 +272,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
            | {:turn_completed, map()}
            | {:token_usage_delta, map()}
            | {:turn_failed, String.t()}
+           | {:answer_cut, String.t()}
            | {:rate_limited, %{retry_after_seconds: nil | non_neg_integer(), message: String.t()}, String.t()}
            | {:usage_limited, usage_limit_info()}
            | {:api_unreachable, api_unreachable_info()}
@@ -350,6 +351,13 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     do: {:notification, "system #{subtype}"}
 
   defp parse_decoded_event(%{"type" => "system"}, _line), do: {:notification, "system event"}
+
+  # An answer cut at the model's output limit (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`) comes as a message whose
+  # `error` names it. A subagent's (`parent_tool_use_id`) is not the turn's answer.
+  defp parse_decoded_event(%{"type" => "assistant", "error" => "max_output_tokens"} = event, line) do
+    said = event |> Map.delete("error") |> parse_decoded_event(line)
+    if is_binary(event["parent_tool_use_id"]), do: said, else: {:multi, [{:answer_cut, "max_output_tokens"}, said]}
+  end
 
   defp parse_decoded_event(%{"type" => "assistant", "message" => message}, _line) do
     events = extract_assistant_events(message) ++ extract_assistant_usage_events(message)

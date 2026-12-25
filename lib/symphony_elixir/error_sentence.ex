@@ -30,6 +30,7 @@ defmodule SymphonyElixir.ErrorSentence do
     turn_timeout: "The agent's turn took longer than its time limit.",
     response_timeout: "The agent stopped answering.",
     turn_failed: "The agent's turn failed.",
+    answer_cut: "The agent's answer ran past the model's length limit.",
     turn_cancelled: "The agent's turn was cancelled.",
     turn_input_required: "The agent asked for input that no one can give during a run.",
     agent_command_not_found: "The agent's command is not installed where the run ran.",
