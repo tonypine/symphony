@@ -619,6 +619,24 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert review.prompt =~ "drawn at the QA target, in dark, 2560 px wide: 1 changed, 1 new, 1 removed, 1 the same."
     end
 
+    test "the step says where the base's pictures came from and what each side took", ctx do
+      said = fn base_pictures ->
+        gallery({:ok, FakeDriver.gallery_changed(%{"change_seconds" => 240, "base_pictures" => base_pictures})})
+        answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+        assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+        List.last(turns()).prompt
+      end
+
+      assert said.(%{"from" => "store", "seconds" => 3}) =~
+               "The change's pictures were drawn in 240 s. The base's pictures came from Symphony's store in 3 s: a QA pass had already drawn the same base."
+
+      assert said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept"}) =~
+               "The base's pictures were drawn in 260 s (none are kept) and kept for the next pass."
+
+      assert said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept", "not_kept" => "too large"}) =~
+               "The base's pictures were drawn in 260 s and not kept for the next pass: too large."
+    end
+
     test "drawn at several sizes, the step and the design check name each, and the pictures say which they are of", ctx do
       sizes = [%{"name" => "desktop", "width" => 1440}, %{"name" => "phone", "width" => 390}]
       gallery({:ok, FakeDriver.gallery_changed(%{"sizes" => sizes, "changed" => ["button-phone-1.png"], "files" => ["gallery/button-phone-1.png"]})})

@@ -218,10 +218,12 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   `wait_ms` is how long it waits for a Symphony out of reach (`unreachable_wait_ms/0` by default).
   """
   @spec put_saved_work(String.t(), Path.t(), String.t(), GenServer.server(), timeout() | nil) :: :ok | {:error, term()}
-  def put_saved_work(name, path, sha256, server, wait_ms \\ nil) do
+  def put_saved_work(name, path, sha256, server, wait_ms \\ nil), do: put_file("/saved_work/" <> name, path, sha256, server, wait_ms)
+
+  defp put_file(address, path, sha256, server, wait_ms) do
     headers = [{"content-type", "application/octet-stream"}, {"content-length", Integer.to_string(File.stat!(path).size)}, {"x-sha256", sha256}]
 
-    case request(server, :put, "/saved_work/" <> name, [body: File.stream!(path, 65_536), headers: headers], wait_ms) do
+    case request(server, :put, address, [body: File.stream!(path, 65_536), headers: headers], wait_ms) do
       {:ok, _answer} -> :ok
       {:error, _reason} = error -> error
     end
@@ -234,6 +236,20 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @doc "Fetches the file of SHA-256 `sha256` attached to the run's ticket into `path` (`SymphonyElixir.Runner.TicketFiles`)."
   @spec get_ticket_file(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
   def get_ticket_file(sha256, path, server), do: fetch("/ticket_files/" <> sha256, path, server)
+
+  @doc "Fetches the pictures of a base's Gallery kept under `key` into `path` (`SymphonyElixir.Runner.GalleryBasePictures`)."
+  @spec get_gallery_base_pictures(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
+  def get_gallery_base_pictures(key, path, server), do: fetch("/gallery_base_pictures/" <> key, path, server)
+
+  @doc "Sends piece `piece`, from 1, of the pictures of a base's Gallery to keep under `key`: its file, with its SHA-256."
+  @spec put_gallery_base_piece(String.t(), pos_integer(), Path.t(), String.t(), GenServer.server()) :: :ok | {:error, term()}
+  def put_gallery_base_piece(key, piece, path, sha256, server), do: put_file("/gallery_base_pictures/#{key}/#{piece}", path, sha256, server, nil)
+
+  @doc "Asks Symphony to keep the `pieces` pieces sent under `key` as the pictures whose SHA-256, joined, is `sha256`."
+  @spec keep_gallery_base_pictures(String.t(), pos_integer(), String.t(), GenServer.server()) :: :ok | {:error, term()}
+  def keep_gallery_base_pictures(key, pieces, sha256, server) do
+    with {:ok, _answer} <- request(server, :post, "/gallery_base_pictures/" <> key, json: %{pieces: pieces, sha256: sha256}), do: :ok
+  end
 
   # The client may be in the middle of sending reports to a Symphony that does not answer, which its
   # own time limit ends.

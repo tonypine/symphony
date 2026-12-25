@@ -25,7 +25,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach, WindowSizes}
-  alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.Runner.{GalleryBasePictures, Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget}
+  alias SymphonyElixir.Runner.{UiSessions, UiTools, Walk}
   alias SymphonyElixir.TicketFiles
   alias SymphonyElixir.TicketPlan.Opening
 
@@ -181,7 +182,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app, the windows its catalog is drawn at (`gallery_windows`, of the same read),
   the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`, on the base's manifest it is given, once the base's checkout has its dependencies: `{:error,
-  {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared, not kept.
+  {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared and are no evidence of the pass,
+  and the store they are read from when a pass drew them before (`base_store`, `SymphonyElixir.Runner.GalleryBasePictures.store/1`).
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
@@ -205,6 +207,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       base_branch: context.base_branch,
       open_base: &open_base(context, &1, &2),
       close_base: &close_base(context, &1),
+      base_store: GalleryBasePictures.store(context),
+      base_store: GalleryBasePictures.store(context),
       agent_socket: context[:agent_socket]
     ]
   end

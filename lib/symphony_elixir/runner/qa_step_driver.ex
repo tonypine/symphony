@@ -48,7 +48,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   gallery is drawn with its own manifest's `draw_args`, so a change of them is compared like any other; a base whose
   manifest declares no gallery for the product, or names no `{list}` in them, is never run, and all the change's pictures are then new, the answer saying why
   (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
-  starts, told to merge the base branch or to change its manifest. The pairs are compared by
+  starts, told to merge the base branch or to change its manifest. A base is drawn once: its pictures are read from
+  `base_store` when a pass drew the same before (the same tree, sizes, appearances and all else they are drawn from,
+  `SymphonyElixir.Runner.GalleryBasePictures`), and with none there, or damaged ones, it is drawn and its pictures are
+  kept there. The answer says which (`base_pictures`: `from`, its `seconds`, and for one drawn why, and why it was not kept
+  if it was not) and how long the change's took (`change_seconds`). The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into the pass's evidence folder (`gallery/`), for the design check.
 
@@ -61,7 +65,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   each with its `launch_settings` and `left_to_app`), `catalog_needs_no_app?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
-  default), and `agent_socket` (the host agent's, which tells whether a person held the desktop).
+  default), `base_store` (`t:SymphonyElixir.Runner.GalleryBasePictures.store/0`, nil for none) and `agent_socket` (the host agent's, which tells whether a person held the desktop).
   """
 
   use Agent
@@ -112,6 +116,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         base_branch: Keyword.get(options, :base_branch, "main"),
         open_base: Keyword.fetch!(options, :open_base),
         close_base: Keyword.get(options, :close_base, &UiSessions.close/1),
+        base_store: Keyword.get(options, :base_store),
         command: Keyword.get(options, :command, &command/3),
         agent_socket: Keyword.get(options, :agent_socket),
         starts: 0,
@@ -160,9 +165,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          :ok <- drawable(windows),
          {:ok, base} <- merge_base(state),
          {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_drawing(state, base),
-         {:ok, head} <- head_pictures(driver, state, windows),
+         {{:ok, head}, change_seconds} <- timed(fn -> head_pictures(driver, state, windows) end),
          :ok <- all_read("change", Map.new(head, fn {name, path} -> {name, File.read(path)} end)),
-         {:ok, base_drawn} <- base_pictures(state, base, base_form, windows),
+         {{:ok, base_drawn, base_pictures}, base_seconds} <-
+           timed(fn -> base_pictures(state, base, base_form, windows) end),
          :ok <- all_read("base", base_drawn),
          compared = compare(head, base_drawn),
          {:ok, files} <- save(state, head, compared.changed ++ compared.new) do
@@ -174,11 +180,22 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         "new" => compared.new,
         "removed" => compared.removed,
         "same" => compared.same,
-        "files" => files
+        "files" => files,
+        "change_seconds" => change_seconds
       }
 
-      {:ok, Map.merge(changes, no_base(base_form))}
+      base_pictures = if base_pictures, do: %{"base_pictures" => Map.put(base_pictures, "seconds", base_seconds)}, else: %{}
+      {:ok, changes |> Map.merge(base_pictures) |> Map.merge(no_base(base_form))}
+    else
+      {{:error, _reason} = error, _seconds} -> error
+      error -> error
     end
+  end
+
+  defp timed(work) do
+    started = System.monotonic_time(:millisecond)
+    result = work.()
+    {result, div(System.monotonic_time(:millisecond) - started, 1_000)}
   end
 
   # -- the tools ------------------------------------------------------------------
@@ -617,11 +634,78 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp slug(text), do: text |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
 
-  # The base's catalog, drawn from its own checkout and build by a pass of sessions of its own,
-  # which is stopped and whose checkout is removed once drawn.
-  defp base_pictures(_state, _base, {:no_list, _why}, _windows), do: {:ok, %{}}
+  # The base's pictures, and where they came from: the store, when a pass drew the same before, else
+  # drawn now and kept there.
+  defp base_pictures(_state, _base, {:no_list, _why}, _windows), do: {:ok, %{}, nil}
 
   defp base_pictures(state, base, {:ok, manifest}, windows) do
+    case base_key(state, base, manifest, windows) do
+      {:ok, key} -> stored_or_drawn(state, base, manifest, windows, key)
+      {:error, why} -> drawn_unkept(state, base, manifest, windows, why)
+    end
+  end
+
+  defp drawn_unkept(state, base, manifest, windows, why) do
+    with {:ok, drawn} <- draw_checked_out_base(state, base, manifest, windows) do
+      {:ok, drawn, %{"from" => "drawn", "not_kept" => why}}
+    end
+  end
+
+  defp stored_or_drawn(state, base, manifest, windows, key) do
+    case state.base_store.fetch.(key) do
+      {:ok, pictures} ->
+        {:ok, Map.new(pictures, fn {name, bytes} -> {name, {:ok, bytes}} end), %{"from" => "store"}}
+
+      {:error, why} ->
+        drawn_and_kept(state, base, manifest, windows, {key, why})
+    end
+  end
+
+  defp drawn_and_kept(state, base, manifest, windows, {key, why}) do
+    with {:ok, drawn} <- draw_checked_out_base(state, base, manifest, windows),
+         :ok <- all_read("base", drawn) do
+      # What they are drawn from may have changed meanwhile, as the day does.
+      same_key? = base_key(state, base, manifest, windows) == {:ok, key}
+      kept = if same_key?, do: keep_base(state, key, drawn), else: {:error, "what they are drawn from changed meanwhile"}
+      not_kept = for {:error, why_not} <- [kept], into: %{}, do: {"not_kept", why_not}
+      {:ok, drawn, Map.merge(%{"from" => "drawn", "why" => why}, not_kept)}
+    end
+  end
+
+  defp keep_base(state, key, drawn) do
+    state.base_store.keep.(key, Map.new(drawn, fn {name, {:ok, bytes}} -> {name, bytes} end))
+  end
+
+  # What the driver itself knows of what the base's pictures are drawn from; the store's key adds the rest.
+  defp base_key(%{base_store: nil}, _base, _manifest, _windows), do: {:error, "this pass has no store of them"}
+  defp base_key(_state, _base, nil, _windows), do: {:error, "the pass drives no product, and those are kept by product"}
+
+  defp base_key(state, base, manifest, windows) do
+    case git(state, ["rev-parse", "--verify", base <> "^{tree}"]) do
+      {tree, 0} ->
+        drawing = %{
+          tree: String.trim(tree),
+          product: state.product,
+          sizes: Enum.map(windows, &{&1[:name], &1.width, &1[:height]}),
+          appearances: state.catalog_appearances,
+          # Settings of an app that is not started draw nothing, and differ by ticket.
+          started_with: base_start_arguments(state, manifest)
+        }
+
+        state.base_store.key.(drawing, manifest)
+
+      {output, _status} ->
+        {:error, "the base's tree could not be read: #{String.trim(output)}"}
+    end
+  end
+
+  defp base_start_arguments(state, manifest) do
+    if UiTools.catalog_needs_no_app?(manifest, state.product), do: nil, else: start_arguments(state)
+  end
+
+  # Drawn from its own checkout and build by a pass of sessions of its own, which is stopped and whose
+  # checkout is removed once drawn.
+  defp draw_checked_out_base(state, base, manifest, windows) do
     checkout = Prepare.beside_workspace(state.workspace, Path.basename(state.workspace) <> ".qa-base")
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
