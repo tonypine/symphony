@@ -333,7 +333,8 @@ defmodule SymphonyElixir.TicketJourneyTest do
                 ]}
 
       tests = [%{"file" => "a.test.ts", "name" => "keeps `a`"}, %{"file" => "b.test.ts"}]
-      assert TicketJourney.check_proofs(@issue_id, [%{"step" => "c1", "tests" => tests}]) == {:ok, [%{check_id: "c1", proof: %{"tests" => tests}}]}
+      by_tests = [%{"step" => "c1", "tests" => tests}]
+      assert TicketJourney.check_proofs(@issue_id, by_tests) == {:ok, [%{check_id: "c1", proof: %{"tests" => tests}}]}
 
       unknown = [%{"check" => "c9", "test" => "x"}]
       assert {:error, {:invalid_walkthrough_proof, message}} = TicketJourney.check_proofs(@issue_id, unknown)
