@@ -3280,7 +3280,9 @@ exactly as before.
 - **A split after Grooming.** Grooming does not run again on a ticket that has a plan, so any later
   turn may split one that has no sub-tickets and no pull request: a `plan` of shape `split` with one
   `add` in `tree` for each part. It is carried out in the turn as Grooming's split is, retries
-  included. A `split` that creates no sub-ticket, or a `single` plan that lists some, goes back to the
+  included. When the plan is already a split whose sub-tickets are not filed yet, the ones the
+  answer gives are the whole split: one under the same `key` replaces the planned one, a planned one
+  left out is dropped, and an answer that gives none keeps them as they are. A `split` that creates no sub-ticket, or a `single` plan that lists some, goes back to the
   Conductor. A ticket can't be moved to `Waiting on sub-tickets` while it has none, or while part of
   its split does not exist yet.
 - **One form on every turn.** Every Conductor turn (a person's
@@ -3303,7 +3305,11 @@ exactly as before.
   `tree`. A plan that lists them anyway is read as the same changes: an entry with an `identifier`
   keeps that sub-ticket (with a new `ask` when it gives one, and the `after` it gives), one without
   is a new sub-ticket and needs a `title` and an `ask`, and the order of the entries is the order
-  wanted. An operation Symphony can't read (it misses a field or its reason) refuses the whole
+  wanted. An `add`, or such an entry, under the `key` of a sub-ticket the plan has filed is a
+  `rewrite` of that one, and refuses the answer when that one ended; under the `key` of one not filed
+  yet (a split that stopped half way) it replaces it, and the ones not filed that an answer with an
+  `add` leaves out are dropped. The facts say of each sub-ticket of the plan whether it is `filed`,
+  with the `ask` of one that is not. An operation Symphony can't read (it misses a field or its reason) refuses the whole
   answer, which goes back to the Conductor in the same turn naming each one, and nothing of it is
   carried out. One that can't be carried out is said on the ticket in a status note, named in the turn's reply, and read by the next
   turn in its facts (`earlier_tries`), as is the reason Symphony refused a whole answer.

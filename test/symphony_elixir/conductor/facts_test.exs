@@ -428,7 +428,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
                  summary: "Two sub-tickets: the API, then the list.",
                  text: "Approach: the API first.",
                  size: %{tokens: 1, runs: 1},
-                 sub_tickets: [%{key: "s1", title: "The API filter"}]
+                 sub_tickets: [%{key: "s1", title: "The API filter", ask: "Add it.", filed: false}]
                },
                notes: [%{event_id: base.id, tag: "base_fault", text: "main fails to build."}]
              }

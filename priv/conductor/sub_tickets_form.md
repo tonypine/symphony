@@ -8,6 +8,10 @@ Symphony creates them all, moves the ticket to wait on them and starts no run on
 `move`. Grooming does not run again on a ticket that has a plan: only these operations create the
 sub-tickets, whatever the plan's text says.
 
+`plan.sub_tickets` in the facts says which are `filed`. One that is not has no ticket yet: an `add`
+with its `key` replaces it, and when you give any `add`, each one not filed that you leave out is
+dropped (with no `add` they stay). Change a filed one with a `rewrite` of its `identifier`.
+
 `tree`: a list of at most 10 operations, carried out in order, each with a `reason` (one or two
 sentences in plain words, at most 1000 characters). Each is recorded on the sub-ticket it touches,
 with your reason, for the person to read, and together they give this ticket's plan a new version.
@@ -43,7 +47,7 @@ that still stands, give a new check no `id`, and change an outcome only with the
 {{plan_rule}}
 If you do list `sub_tickets` in it, Symphony reads them as the same changes: an entry with an
 `identifier` keeps that sub-ticket (with a new `ask` when you give one, and the `after` you give),
-one with no `identifier` is a new sub-ticket and needs a `title` and an `ask`, and the order of the
+one with no `identifier` is an `add` and needs a `title` and an `ask`, and the order of the
 entries is the order you want.
 
 The limits of how many

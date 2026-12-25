@@ -237,6 +237,40 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       refute SubIssueWait.close?(waiting, ["done", "canceled"], Config.settings!())
     end
 
+    # MA-17: a message changed the ask of a groomed split nobody had filed yet. The Conductor wrote its
+    # two sub-tickets again; the old two stayed beside them, and all four were filed.
+    test "a message that changes a split not filed yet files the sub-tickets as the answer writes them, once each", ctx do
+      old = [%{key: "s1", title: "Sign-in", ask: "Build sign-in.", after: []}, %{key: "s2", title: "Drafts", ask: "Build drafts and auto-publish.", after: ["s1"]}]
+      add = fn key, title, ask, waits -> %{"op" => "add", "key" => key, "title" => title, "ask" => ask, "after" => waits, "reason" => "Auto-publish is dropped."} end
+
+      for {suffix, [first, second], plan} <- [
+            {"same", ["s1", "s2"], answered_plan(%{"shape" => "split"})},
+            {"other", ["signin", "drafts"], answered_plan(%{"shape" => "split"})},
+            {"tree", ["s1", "s2"], nil}
+          ] do
+        ticket = ticket!("MSG-#{suffix}-#{ctx.n}", "msg-#{suffix}-#{ctx.n}", %{})
+        plan!(ticket.issue_id, %{shape: "split", sub_tickets: old})
+        message = say!(ticket.issue_id, "Auto-publish is dropped.")
+        tree = [add.(first, "Sign-in", "Build sign-in.", []), add.(second, "Drafts", "Build drafts only.", [first])]
+        answer = reply(%{"ask" => plan != nil, "plan" => plan, "tree" => tree})
+
+        assert answer(ticket, message, opts(%{"message" => answer}, creation: [linear: :later])) == :ok
+
+        # The turn is told what is filed, and reads the asks it may write again.
+        assert_received {:turn, "message", prompt}
+        assert [%{"key" => "s1", "filed" => false, "ask" => "Build sign-in."}, %{"key" => "s2", "filed" => false}] = facts_of(prompt)["plan"]["sub_tickets"]
+
+        filed = sub_tickets(%{record: ticket})
+        assert filed |> Enum.map(&List.last(TicketPlan.ask(&1.issue_id)).text) |> Enum.sort() == ["Build drafts only.", "Build sign-in."]
+        assert %{shape: "split", sub_tickets: written} = TicketPlan.current(ticket.issue_id)
+        assert [%{identifier: sign_in}, %{identifier: drafts}] = written
+        assert Enum.sort([sign_in, drafts]) == filed |> Enum.map(& &1.issue_identifier) |> Enum.sort()
+        assert [%{filed: true, identifier: ^sign_in}, _second] = Facts.build(ticket, "message", token_cap: nil).plan.sub_tickets
+        refute Enum.any?(status_notes(ticket.issue_id), &(&1 =~ "refused"))
+        if plan, do: assert(RunStore.get_ticket_state(ticket.issue_id).phase == "Waiting on sub-tickets")
+      end
+    end
+
     test "a split that names no sub-ticket goes back, and one on a ticket in Backlog waits for its dispatch", ctx do
       :ok = RunStore.update_ticket_state(ctx.issue_id, %{phase: "Backlog"})
       add = %{"op" => "add", "title" => "The tokens", "ask" => "Build them.", "reason" => "One part."}

@@ -104,6 +104,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       `identifier` keeps that sub-ticket, with a new `ask` when it gives one, and the `after` it
       gives; one with no `identifier` is a new sub-ticket and needs a `title` and an `ask` (else the
       answer is refused with what to write instead); the order of the entries is the order wanted.
+      The `key` is only there when the entry gives one: it may be that of a sub-ticket the plan has.
 
     * a turn's that answers a person's message (`message: true`, the `message` junction): `update`
       is the reply and must be there; `ask` is `true` when the message changes what is asked
@@ -1062,7 +1063,7 @@ defmodule SymphonyElixir.Conductor.Answer do
     title = optional_text(entry, "title", @ticket_title_max, where)
 
     with {:ok, ask} <- whole_text(entry, "ask", @sub_ticket_ask_max, where),
-         {:ok, key} <- key(entry, place, where),
+         {:ok, key} <- whole_text(entry, "key", @id_max, where),
          do: kept_entry(entry, where, %{key: key, title: title, ask: ask})
   end
 
@@ -1077,7 +1078,8 @@ defmodule SymphonyElixir.Conductor.Answer do
            "and change the sub-tickets with `tree` operations"}
 
       identifier ->
-        %{key: key}
+        %{}
+        |> put_present(:key, key)
         |> put_present(:identifier, identifier)
         |> put_present(:title, title)
         |> put_present(:ask, ask)

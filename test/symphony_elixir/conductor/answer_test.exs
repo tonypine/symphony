@@ -622,8 +622,8 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
       assert listed == [
                %{key: "front", title: "The engine", ask: "Build the engine."},
-               %{key: "s2", identifier: "TP-1607", title: "Engine and API"},
-               %{key: "s3", identifier: "TP-1609", ask: "Home reads the queue.", after: ["front"]}
+               %{identifier: "TP-1607", title: "Engine and API"},
+               %{identifier: "TP-1609", ask: "Home reads the queue.", after: ["front"]}
              ]
 
       # A new one without a title or an ask is refused, with what to write instead.

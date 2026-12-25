@@ -887,12 +887,17 @@ defmodule SymphonyElixir.Conductor.Facts do
       summary: plan.summary,
       text: cut(plan.text, @plan_text_max),
       size: Map.get(plan, :size),
-      sub_tickets: for(entry <- Map.get(plan, :sub_tickets, []), do: Map.take(entry, [:key, :title, :after, :identifier])),
+      sub_tickets: Enum.map(Map.get(plan, :sub_tickets, []), &planned_sub_ticket/1),
       parts: Map.get(plan, :parts),
       limits: Map.get(plan, :limits)
     }
     |> drop_nil()
   end
+
+  # A sub-ticket of the plan: `filed` once it exists as a ticket, under its `identifier`. The ask of
+  # one not filed yet is only here, so a turn that writes it again reads it.
+  defp planned_sub_ticket(%{identifier: _identifier} = entry), do: entry |> Map.take([:key, :title, :after, :identifier]) |> Map.put(:filed, true)
+  defp planned_sub_ticket(entry), do: entry |> Map.take([:key, :title, :after, :ask]) |> Map.put(:filed, false)
 
   # The parent's other sub-tickets that hold a note a run tagged.
   defp siblings(_record, nil, _records), do: []

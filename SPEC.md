@@ -746,8 +746,10 @@ sub-tickets, whatever its junction, reads one form that adds, rewrites, cancels,
 and sets the dependencies of the sub-tickets that have not ended and writes the parent's plan again
 without listing them; on a ticket with no sub-tickets and no pull request the same form splits it, a
 plan of shape `split` with one `add` for each part, which Symphony MUST carry out in the turn as it
-does Grooming's; an answer with an operation Symphony can't read, or a `split` that creates no
-sub-ticket, MUST go back to the Conductor with no part of it carried out; a ticket MUST NOT be moved
+does Grooming's; a sub-ticket given under the `key` of one the plan holds MUST NOT become a second
+ticket: it replaces one not filed yet, and is a new ask for one that is filed; the sub-tickets not
+filed yet that an answer giving new ones leaves out are dropped; an answer with an operation
+Symphony can't read, or a `split` that creates no sub-ticket, MUST go back to the Conductor with no part of it carried out; a ticket MUST NOT be moved
 to `Waiting on sub-tickets` while it has no sub-ticket or its split is half made, and one there with
 no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused or did not carry out of an answer reaches the next
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
