@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.ReviewAgent.VerdictTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.AgentTools.ArgumentShape
   alias SymphonyElixir.TestSupport.ReviewTrace
 
   alias SymphonyElixir.ReviewAgent.Verdict
@@ -314,7 +315,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
 
   test "the example a refusal shows is a verdict the tool takes, of its schema's shape" do
     assert {:ok, %{"recorded" => true}} = Verdict.record(Verdict.example(), self(), plan_checks: ["c1"])
-    assert SymphonyElixir.AgentTools.ArgumentShape.check(Verdict.tool_spec()["inputSchema"], Verdict.example()) == :ok
+    assert ArgumentShape.check(Verdict.tool_spec()["inputSchema"], Verdict.example()) == :ok
   end
 
   test "describe_error/1 names what to fix for every parser error" do

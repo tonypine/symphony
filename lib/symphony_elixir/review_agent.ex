@@ -1036,7 +1036,7 @@ defmodule SymphonyElixir.ReviewAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title)}
     Description:
-    #{TicketJourney.body(issue, fn -> PromptSafety.linear_issue_body(Decisions.strip(issue.description)) end)}
+    #{TicketJourney.body(issue, fn -> PromptSafety.linear_issue_body(Decisions.strip(issue.description) || "") end)}
     #{acceptance_criteria(issue)}\
     """
   end

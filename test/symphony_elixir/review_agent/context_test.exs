@@ -164,7 +164,7 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert {:ok, source} = Context.build(%{issue() | id: nil}, repo, "origin/main..HEAD", [], git_fun(repo))
 
       assert source.rendered =~ "Validation evidence (the ticket's record):\n(none recorded)"
-      assert length(source.context_pack.validation_evidence.items) == 0
+      assert source.context_pack.validation_evidence.items == []
     end
 
     test "propagates git_fun errors" do
