@@ -770,6 +770,9 @@ is up to date (vX)" or why the check failed, for example GitHub's rate limit.
   newer than the running one, the check counts as failed, never as up to date, and the timer's next check asks for
   the latest. Each reported release starts one check at most, none while a check runs or GitHub's rate limit holds,
   so the timer above is only the safety net for when Symphony doesn't report or that check fails.
+- A release a check found stays available when a later check answers with an older one, as GitHub's
+  `releases/latest` may for a minute after a release: the line under the interval still says the found release is
+  available.
 - A failed check shows no alert. After a check that hit GitHub's rate limit (HTTP 403 or 429), the next one waits
   until GitHub lifts the limit: `Retry-After` seconds, or else the `X-RateLimit-Reset` time, at most an hour, and
   never sooner than the usual interval. Any other failure, such as a check that couldn't reach GitHub, retries at

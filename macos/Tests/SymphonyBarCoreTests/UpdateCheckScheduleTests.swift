@@ -443,7 +443,65 @@ final class UpdateCheckScheduleTests: XCTestCase {
         XCTAssertTrue(schedule.checksAtOnce(for: reported(43), running: running41, now: at(14, 1)))
 
         schedule.finished(.upToDate(release(build: 41)), at: at(14, 2))
+        XCTAssertFalse(schedule.checksAtOnce(for: reported(42), running: running41, now: at(14, 3)), "still found")
+    }
+
+    func testAReleaseNewerThanTheUpToDateOneTheLastCheckFoundStartsACheck() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.upToDate(release(build: 41)), at: at(14, 2))
         XCTAssertTrue(schedule.checksAtOnce(for: reported(42), running: running41, now: at(14, 3)))
+    }
+
+    // MARK: - An older answer after a release was found
+
+    func testAnOlderLatestAnswerDoesNotWithdrawAReleaseFoundByItsTag() async throws {
+        let checker = UpdateChecker(transport: try gitHub())
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(await checker.check(current: running41, reported: reported(42)), at: at(14, 0))
+
+        // The latest is still the previous release, 0.0.1.41.
+        let result = schedule.finished(await checker.check(current: running41), at: at(14, 1))
+
+        guard case let .available(release) = result else { return XCTFail("expected a release, got \(result)") }
+        XCTAssertEqual(release.build, 42)
+        XCTAssertEqual(
+            schedule.settingsLine(now: at(14, 1), calendar: utc),
+            "● Checked just now: v0.0.1.42 is available."
+        )
+        XCTAssertNil(schedule.menuLine(now: at(14, 1)), "not up to date")
+        XCTAssertNil(UpdateMenu.manualResultLine(result))
+    }
+
+    func testAnOlderAnswerAfterAFailedCheckKeepsTheNewestReleaseFound() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.available(release(build: 43)), at: at(14, 0))
+        XCTAssertEqual(schedule.finished(unreachable, at: at(14, 1)), unreachable)
+
+        // Newer than the running build, but not than the release found.
+        let result = schedule.finished(.available(release(build: 42)), at: at(14, 2))
+
+        XCTAssertEqual(result, .available(release(build: 43)))
+        XCTAssertEqual(schedule.last?.result, result)
+    }
+
+    func testTheSameOrANewerAnswerIsTakenAsItIs() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.available(release(build: 42)), at: at(14, 0))
+
+        for build in [42, 43] {
+            let answer = UpdateCheckResult.available(release(build: build))
+            XCTAssertEqual(schedule.finished(answer, at: at(14, 1)), answer)
+            XCTAssertEqual(schedule.last?.result, answer)
+        }
+    }
+
+    func testAnOlderAnswerWithNoReleaseFoundIsUpToDate() {
+        var schedule = UpdateCheckSchedule(mode: .onRelease, releaseCheckMinutes: 5)
+        schedule.finished(.upToDate(release(build: 42)), at: at(14, 0))
+
+        let answer = UpdateCheckResult.upToDate(release(build: 41))
+        XCTAssertEqual(schedule.finished(answer, at: at(14, 1)), answer)
+        XCTAssertEqual(schedule.menuLine(now: at(14, 1)), "Up to date: v0.0.1.41, checked just now")
     }
 
     func testNoReportedCheckWhileGitHubsRateLimitHolds() {

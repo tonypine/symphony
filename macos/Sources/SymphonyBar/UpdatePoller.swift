@@ -5,30 +5,39 @@ import SymphonyBarCore
 /// or Check Now is chosen, and once when Symphony reports a newer release on a status poll.
 @MainActor
 final class UpdatePoller: ObservableObject {
-    /// Called after each check; `manual` is true for a check started from the menu or Settings.
+    /// Called after each check with the result `UpdateCheckSchedule.finished` settled on; `manual` is true for a check started from the menu or Settings.
     var onResult: ((UpdateCheckResult, _ manual: Bool) -> Void)?
 
-    let current = AppBuild(
-        infoDictionary: Bundle.main.infoDictionary,
-        hasEmbeddedSymphony: Bundle.main.url(forResource: "symphony", withExtension: nil) != nil
-    )
+    let current: AppBuild
     /// The interval and the last check, which Settings and the menu show.
     @Published private(set) var schedule: UpdateCheckSchedule
 
     var isChecking: Bool { schedule.isChecking }
 
-    private let checker = UpdateChecker(
-        url: AppStores.current.updateURL,
-        releaseTagsURL: AppStores.current.releaseTagsURL
-    )
+    private let checker: UpdateChecker
     private var timer: Timer?
 
-    init() {
-        let settings = AppStores.current.settingsStore().loadSettings()
-        schedule = UpdateCheckSchedule(
-            mode: settings.updateMode,
-            releaseCheckMinutes: settings.releaseCheckMinutes,
-            override: AppStores.current.updateCheckInterval
+    init(current: AppBuild, checker: UpdateChecker, schedule: UpdateCheckSchedule) {
+        self.current = current
+        self.checker = checker
+        self.schedule = schedule
+    }
+
+    /// The running app's build, with the update URLs and settings of its stores.
+    convenience init() {
+        let stores = AppStores.current
+        let settings = stores.settingsStore().loadSettings()
+        self.init(
+            current: AppBuild(
+                infoDictionary: Bundle.main.infoDictionary,
+                hasEmbeddedSymphony: Bundle.main.url(forResource: "symphony", withExtension: nil) != nil
+            ),
+            checker: UpdateChecker(url: stores.updateURL, releaseTagsURL: stores.releaseTagsURL),
+            schedule: UpdateCheckSchedule(
+                mode: settings.updateMode,
+                releaseCheckMinutes: settings.releaseCheckMinutes,
+                override: stores.updateCheckInterval
+            )
         )
     }
 
@@ -61,8 +70,8 @@ final class UpdatePoller: ObservableObject {
         schedule.began(reported: reported)
         timer?.invalidate()
         Task {
-            let result = await checker.check(current: current, reported: reported)
-            schedule.finished(result, at: Date())
+            let answer = await checker.check(current: current, reported: reported)
+            let result = schedule.finished(answer, at: Date())
             arm()
             onResult?(result, manual)
         }

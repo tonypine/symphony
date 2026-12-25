@@ -19,7 +19,8 @@ public struct QAMode: Equatable {
     /// URL, so a check for a release Symphony reported reads it too, not a URL by tag.
     public static let updateURLKey = "SYMPHONY_BAR_UPDATE_URL"
     /// Seconds between background update checks in every mode, in place of the mode's and the setting's, so a test
-    /// sees a release within seconds. A failed check still backs off to 6 hours.
+    /// sees a release within seconds. A failed check retries at this interval too; one that hit GitHub's rate limit
+    /// waits until the limit lifts, at most an hour, when that is longer.
     public static let updateCheckIntervalKey = "SYMPHONY_BAR_UPDATE_CHECK_INTERVAL"
     /// The API base of the OpenRouter stub QA starts (`symphony openrouter-stub`), such as
     /// `http://127.0.0.1:4100/api`. The Symphony the app runs reads it too, also only in QA mode.
