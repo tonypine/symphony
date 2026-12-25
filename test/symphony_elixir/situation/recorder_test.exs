@@ -122,6 +122,21 @@ defmodule SymphonyElixir.Situation.RecorderTest do
     assert kinds() == ["waiting_for_slot", "working", "waiting_for_slot"]
   end
 
+  test "a Conductor turn outside any dispatch is written as it starts and as it ends" do
+    pid = start()
+    snapshot(pid)
+    turn = %{conductor_turns: [%{issue_id: @id, junction: nil, started_at: @at, continues: false}]}
+
+    # Its run started before the snapshot that holds the turn.
+    {:ok, _started} = TicketEvents.record(@repo, @id, "run.started", %{run_id: "conductor-1", run_kind: "conductor", junction: "grooming"}, run_id: "conductor-1")
+    settle(pid)
+    snapshot(pid, turn)
+    assert kinds() == ["waiting_for_slot", "working"]
+
+    snapshot(pid)
+    assert kinds() == ["waiting_for_slot", "working", "waiting_for_slot"]
+  end
+
   test "a write the ledger refuses is logged and the recorder goes on" do
     pid = start()
     snapshot(pid)

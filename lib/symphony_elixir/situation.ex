@@ -71,7 +71,19 @@ defmodule SymphonyElixir.Situation do
   (`unknown`). A rule stops dispatch and nothing else, so a ticket a run works on is not paused by
   it. A Merging ticket the orchestrator holds until CI settles shows among its slot waits
   (`ci_wait`) and reads `waiting_for_ci`; any other slot wait reads `paused_by_rule` while
-  Symphony's own pause lasts. A ticket paused on a wait for CI on a commit (an epic review held for
+  Symphony's own pause lasts.
+
+  A ticket its Conductor works on outside any dispatch (`conductor_turns` of the snapshot: a message it
+  answers, the Grooming a message started, the look at a sub-ticket that ended, the final check) reads
+  `working`: "Tracing the plan" while the plan is drafted and traced, as at a dispatch, else "With the
+  Conductor". What the last dispatch pass said of the ticket's next run (a rule, a provider, a slot, the
+  turn itself) never reads over it; what its record holds (a question, a pause, a blocker, its
+  sub-tickets, Backlog, CI) does, since the turn does not lift it. The turn counts from its first
+  `run.started`, and all through turns that follow each other at once: a turn no provider can take is none. A ticket
+  owed a turn that does not work yet (the `:conductor_turn` gate) reads `paused_by_rule` "Waiting on the
+  Conductor".
+
+  A ticket paused on a wait for CI on a commit (an epic review held for
   CI on its base branch, `SymphonyElixir.EpicReview.MainCi`) and one whose run ended on CI still
   running and starts again after it read `waiting_for_ci` in the wait's own words: the commit and the
   workflows still running.
@@ -128,6 +140,14 @@ defmodule SymphonyElixir.Situation do
     "epic_review" => "checking the epic"
   }
 
+  # What the Conductor does on a ticket at a junction no dispatch takes it to.
+  @conducting %{
+    "message" => "The Conductor is answering what was written to it.",
+    "child_message" => "The Conductor is reading a message on one of its sub-tickets.",
+    "sub_ticket_ended" => "The Conductor is reading the sub-ticket that ended.",
+    "final_check" => "The Conductor is making the final check of its plan."
+  }
+
   @hand_off %{
     "implementation" => "It hands off to Code Review when it pushes.",
     "rework" => "It hands off to Code Review when it pushes.",
@@ -174,6 +194,7 @@ defmodule SymphonyElixir.Situation do
           retrying: %{optional(String.t()) => map()},
           slot_waiting: %{optional(String.t()) => map()},
           skipped: %{optional(String.t()) => map()},
+          conductor_turns: %{optional(String.t()) => conductor_turn()},
           order: %{optional(String.t()) => place_in_line()},
           limit: pos_integer() | nil,
           waiting_holders: [%{issue_id: String.t(), identifier: String.t()}],
@@ -181,6 +202,13 @@ defmodule SymphonyElixir.Situation do
           max_tries: pos_integer(),
           terminal_states: [String.t()]
         }
+
+  @typedoc """
+  A Conductor turn under way on a ticket outside any dispatch: since when, the junction the
+  orchestrator started it at (nil for what a message or an ask owes), and whether it started as the
+  Conductor's turn before it ended.
+  """
+  @type conductor_turn :: %{started_at: DateTime.t(), junction: String.t() | nil, continues: boolean()}
 
   @typedoc "A ticket's place in the dispatch order while it waits in line."
   @type place_in_line :: %{position: pos_integer(), wait: String.t() | nil, behind: String.t() | nil}
@@ -210,6 +238,7 @@ defmodule SymphonyElixir.Situation do
       retrying: by_issue(snapshot, :retrying, &retry_facts(&1, now)),
       slot_waiting: by_issue(snapshot, :slot_waiting, &Map.take(&1, [:since, :reason, :ci_wait])),
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
+      conductor_turns: by_issue(snapshot, :conductor_turns, &Map.take(&1, [:started_at, :junction, :continues])),
       order: snapshot |> Map.get(:dispatch_order) |> waiting_in_line(),
       limit: snapshot |> Map.get(:concurrency) |> max_total(),
       waiting_holders: snapshot |> Map.get(:dispatch_order) |> waiting_holders(),
@@ -300,7 +329,7 @@ defmodule SymphonyElixir.Situation do
   Whether the situation of `record` (a ticket record, normalized here) with `live` names a wait: one
   of the wait kinds holds (`waiting_on_you`, `retrying`, `blocked_by_ticket`,
   `waiting_on_sub_tickets`, `waiting_for_provider`, `paused_by_rule`, `waiting_for_ci`,
-  `waiting_for_build`, `waiting_for_slot`), or it waits for a slot (`waits_for_slot?/2`). The PR and
+  `waiting_for_build`, `waiting_for_slot`), or it waits for a slot (`waits_for_slot?/2`), or the Conductor works on it, which its next run waits for. The PR and
   CI watcher's silent-wait detector (`SymphonyElixir.PrWatch.SilentWait`) reads this fact, so a
   ticket whose decided run waits on something its situation names (a provider at its reserve, say)
   is never a silent wait. It reads the kinds' conditions only, never the record's silence
@@ -311,8 +340,8 @@ defmodule SymphonyElixir.Situation do
   @spec names_wait?(map() | nil, live_facts(), [map()] | nil) :: boolean()
   def names_wait?(record, live, records \\ nil) do
     record = TicketState.normalize(record)
-    ctx = context(record, [], live, tickets(records))
-    waits_for_slot?(live, record.issue_id) or Enum.any?(@wait_kinds, &holds?(&1, ctx))
+    ctx = context(record, turn_events(record, live), live, tickets(records))
+    waits_for_slot?(live, record.issue_id) or ctx.conductor_turn != nil or Enum.any?(@wait_kinds, &holds?(&1, ctx))
   end
 
   @doc """
@@ -323,15 +352,17 @@ defmodule SymphonyElixir.Situation do
   def live_signature(live) do
     order = Map.get(live, :order, %{})
 
-    [live.running, live.retrying, live.slot_waiting, live.skipped, order]
+    turns = conductor_turns(live)
+
+    [live.running, live.retrying, live.slot_waiting, live.skipped, order, turns]
     |> Enum.flat_map(&Map.keys/1)
     |> Map.new(fn issue_id ->
       slot = slot_signature(Map.get(live.slot_waiting, issue_id), live) || place_signature(Map.get(order, issue_id))
       skip = Map.get(live.skipped, issue_id) || %{}
       retry = Map.get(live.retrying, issue_id)
 
-      # A host run that sets up its sandbox reads otherwise than one whose agent works.
-      running = running_signature(Map.get(live.running, issue_id))
+      # A host run that sets up its sandbox reads otherwise than one whose agent works, and so does a Conductor turn.
+      running = live.running |> Map.get(issue_id) |> running_signature(Map.get(turns, issue_id))
 
       {issue_id, {running, failure_retry?(retry), ci_retry?(retry), slot, skip[:rule], skip[:gate]}}
     end)
@@ -372,7 +403,7 @@ defmodule SymphonyElixir.Situation do
   @spec headline(map() | nil, live_facts(), [map()] | nil) :: headline()
   def headline(record, live, records \\ nil) do
     record = TicketState.normalize(record)
-    ctx = context(record, [], live, tickets(records))
+    ctx = context(record, turn_events(record, live), live, tickets(records))
     kind = Enum.find(@kinds, &holds?(&1, ctx)) || :nothing
     ctx = if ledger_since?(kind, ctx), do: %{ctx | events: ledger(record)}, else: ctx
     situation = situation(kind, ctx)
@@ -381,6 +412,11 @@ defmodule SymphonyElixir.Situation do
 
   defp ledger_since?(:nothing, ctx), do: match?({:wait, %{owner: :agent}}, next_of(ctx))
   defp ledger_since?(kind, _ctx), do: kind in @ledger_kinds
+
+  # Whether a Conductor turn works on the ticket is told from its ledger, read only while one is under way.
+  defp turn_events(record, live), do: if(Map.has_key?(conductor_turns(live), record.issue_id), do: ledger(record), else: [])
+
+  defp conductor_turns(live), do: Map.get(live, :conductor_turns, %{})
 
   defp ledger(%{issue_id: issue_id}) do
     case TicketEvents.query(issue_id, limit: :all) do
@@ -471,13 +507,13 @@ defmodule SymphonyElixir.Situation do
   @doc """
   Whether Symphony can't tell what a normalized `record` of a ticket in a phase waits on with `live`
   (`live_facts/2`): the "Not known" situation `compute/4` gives it, read by the same derivation
-  without its ledger, which only words a situation and never picks one. The Inbox lists such a
+  without its ledger (but for a Conductor turn under way), which only words a situation and never picks one. The Inbox lists such a
   ticket. `records` are the ticket records the caller already read, which say its sub-tickets;
   without them the store is read, once, only when the ticket waits on its sub-tickets.
   """
   @spec not_known?(TicketState.t(), live_facts(), [map()] | nil) :: boolean()
   def not_known?(record, live, records \\ nil) do
-    ctx = context(record, [], live, tickets(records))
+    ctx = context(record, turn_events(record, live), live, tickets(records))
     watched_or_unskipped? = is_nil(ctx.gate_skip) or ctx.gate_skip[:gate] == :watch
     is_binary(record.phase) and watched_or_unskipped? and not Enum.any?(@kinds, &holds?(&1, ctx)) and next_of(ctx) == :unknown
   end
@@ -488,7 +524,8 @@ defmodule SymphonyElixir.Situation do
     running = Map.get(live.running, issue_id)
     # What the last dispatch pass said of a ticket that has ended since was said before its end: it waits on nothing.
     waits? = phase != "done" and phase not in Enum.map(live.terminal_states, &normalized/1)
-    skip = if waits?, do: Map.get(live.skipped, issue_id)
+    conductor_turn = if waits? and is_nil(running), do: working_turn(Map.get(conductor_turns(live), issue_id), events)
+    skip = if waits?, do: live.skipped |> Map.get(issue_id) |> skip_under(conductor_turn)
     tickets = read_once(tickets, phase, skip)
     skip = skip_that_stands(skip, record, tickets)
     gate_skip = gate_skip(skip, running)
@@ -502,15 +539,38 @@ defmodule SymphonyElixir.Situation do
       phase: phase,
       waits?: waits?,
       running: running,
+      conductor_turn: conductor_turn,
       retry: live.retrying |> Map.get(issue_id) |> failure_retry(),
       ci_retry: live.retrying |> Map.get(issue_id) |> ci_retry(),
-      slot: if(waits?, do: Map.get(live.slot_waiting, issue_id)),
+      slot: if(waits?, do: live.slot_waiting |> Map.get(issue_id) |> slot_under(conductor_turn)),
       skipped: rule_skip(skip, running),
       provider_skip: provider_skip(skip) || sign_in_retry(Map.get(live.retrying, issue_id)),
       gate_skip: gate_skip,
       facts: facts(record)
     }
   end
+
+  # The Conductor turn under way, with its newest run (`run`), once it works: a run of it started since the turn
+  # began, or it started as the turn before it ended. One no provider can take starts none.
+  defp working_turn(nil, _events), do: nil
+
+  defp working_turn(%{started_at: started_at} = turn, events) do
+    run = events |> Enum.filter(&(conductor_run?(&1) and DateTime.compare(&1.at, started_at) != :lt)) |> List.last()
+    if run != nil or turn[:continues] == true, do: Map.put(turn, :run, run)
+  end
+
+  defp conductor_run?(%Event{type: "run.started", payload: payload}), do: Map.get(payload, :run_kind) == "conductor"
+  defp conductor_run?(_event), do: false
+
+  # While the Conductor works on the ticket, what the last pass said of its next run is not what is true of it.
+  # What the ticket itself waits on (its dependencies, its sub-tickets, its checks in Merging) stands.
+  defp skip_under(skip, nil), do: skip
+  defp skip_under(%{gate: gate} = skip, _turn) when gate in [:depends_on, :sub_tickets], do: skip
+  defp skip_under(_skip, _turn), do: nil
+
+  defp slot_under(slot, nil), do: slot
+  defp slot_under(%{ci_wait: true} = slot, _turn), do: slot
+  defp slot_under(_slot, _turn), do: nil
 
   # A ticket that waits on its sub-tickets, or that a pass held on its dependencies, asks for them more
   # than once (does it wait, is it closing, how many are done): the store is read once for all of them.
@@ -588,7 +648,7 @@ defmodule SymphonyElixir.Situation do
   defp holds?("waiting_for_ci", ctx), do: ci_wait_reason(ctx) != nil or ctx.ci_retry != nil or waiting_for_ci?(ctx)
   defp holds?("waiting_for_build", ctx), do: reason(ctx, :build) != nil
   defp holds?("waiting_for_slot", ctx), do: ctx.slot != nil
-  defp holds?("working", ctx), do: ctx.running != nil
+  defp holds?("working", ctx), do: ctx.running != nil or ctx.conductor_turn != nil
   defp holds?("done", ctx), do: ctx.phase == "done" or match?(%{pr: :merged}, ctx.facts)
   defp holds?("cancelled", ctx), do: ctx.record.phase != nil and ctx.phase in Enum.map(ctx.live.terminal_states, &normalized/1)
   # Never true of its own: it is what a ticket reads when Symphony can tell nothing (`situation(:nothing, ctx)`).
@@ -787,6 +847,17 @@ defmodule SymphonyElixir.Situation do
     base("waiting_for_slot", "Waiting for a slot", cause, "Starts when a slot frees.", ctx.slot[:since], %{slot: ctx.slot[:reason]})
   end
 
+  defp situation("working", %{running: nil, conductor_turn: %{run: run} = turn} = ctx) do
+    since = if run, do: run.at, else: turn.started_at
+
+    if tracing?(run, ctx.events) do
+      base("working", "Tracing the plan", trace_round(ctx), "The Conductor answers the message once the plan is written.", since)
+    else
+      junction = (run && Map.get(run.payload, :junction)) || turn[:junction]
+      base("working", "With the Conductor", Map.get(@conducting, junction, "The Conductor is working on it."), "It goes on once the Conductor is done.", since)
+    end
+  end
+
   defp situation("working", %{running: running} = ctx) do
     started = open_run(ctx.events)
 
@@ -867,7 +938,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp skipped(:conductor_turn, skip, _ctx) do
-    base("waiting_for_ci", "Waiting on Symphony", skip_cause(skip), "It goes on once the Conductor has read it.", skip[:since])
+    base("paused_by_rule", "Waiting on the Conductor", skip_cause(skip), "It goes on once the Conductor has read it.", skip[:since])
   end
 
   defp skipped(:running, skip, _ctx), do: base("working", "Working", "A run is working on it.", nil, skip[:since])
@@ -1428,10 +1499,11 @@ defmodule SymphonyElixir.Situation do
     end
   end
 
-  defp running_signature(nil), do: false
-  defp running_signature(%{silent_host: host}), do: {:silent_host, host}
-  defp running_signature(%{setting_up: true}), do: :setting_up
-  defp running_signature(_running), do: true
+  defp running_signature(nil, nil), do: false
+  defp running_signature(nil, conductor_turn), do: {:conductor_turn, conductor_turn}
+  defp running_signature(%{silent_host: host}, _conductor_turn), do: {:silent_host, host}
+  defp running_signature(%{setting_up: true}, _conductor_turn), do: :setting_up
+  defp running_signature(_running, _conductor_turn), do: true
 
   # A run whose step paused on a question the Director answered since, and that has not started the
   # step again: the answer is on its way to the run, or the run took it (`question.answer_delivered`).
@@ -1563,7 +1635,7 @@ defmodule SymphonyElixir.Situation do
     }
   end
 
-  # The dispatch takes a step of the loop the ticket's first plan goes through
+  # The dispatch, or the turn a message started, takes a step of the loop the ticket's first plan goes through
   # (`SymphonyElixir.Conductor.PlanTrace`): no run of its own ever started, and the Conductor drafts or
   # traces the plan now, or did before.
   defp tracing?(started, events) do
@@ -1571,9 +1643,10 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp tracing(running, started, ctx) do
-    round = PlanTrace.round(ctx.events, Questions.normalize(ctx.record.questions))
-    base("working", "Tracing the plan", "Round #{round} of the plan's trace.", "The first run starts once the plan is written.", (started && started.at) || running[:started_at])
+    base("working", "Tracing the plan", trace_round(ctx), "The first run starts once the plan is written.", (started && started.at) || running[:started_at])
   end
+
+  defp trace_round(ctx), do: "Round #{PlanTrace.round(ctx.events, Questions.normalize(ctx.record.questions))} of the plan's trace."
 
   defp working_word(%{setting_up: true}, _step), do: "Setting up sandbox"
   defp working_word(_running, nil), do: "Working"

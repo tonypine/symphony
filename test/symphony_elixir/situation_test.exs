@@ -852,6 +852,71 @@ defmodule SymphonyElixir.SituationTest do
       refute compute(record(), [started(1, "implementation")], running).word == "Tracing the plan"
     end
 
+    test "a ticket its Conductor works on outside any dispatch says so, over what the last pass said of its next run" do
+      turn = &live(Map.merge(%{conductor_turns: %{@id => %{started_at: @at, junction: nil, continues: false}}}, &1))
+      conducting = &event("run.started", %{run_id: "conductor-#{&1}", run_kind: "conductor", junction: &1})
+      planned = event("plan.written", %{version: 1})
+
+      for {junction, cause} <- [
+            {"message", "The Conductor is answering what was written to it."},
+            {"child_message", "The Conductor is reading a message on one of its sub-tickets."},
+            {"sub_ticket_ended", "The Conductor is reading the sub-ticket that ended."},
+            {"final_check", "The Conductor is making the final check of its plan."},
+            {"another", "The Conductor is working on it."}
+          ] do
+        assert %{kind: "working", word: "With the Conductor", cause: ^cause, next: "It goes on once the Conductor is done.", since: @at} =
+                 compute(record(), [planned, conducting.(junction)], turn.(%{}))
+      end
+
+      # Grooming and its trace, in the words of a dispatch's.
+      for junction <- ["grooming", "plan_trace"] do
+        assert %{word: "Tracing the plan", next: "The Conductor answers the message once the plan is written."} = compute(record(), [conducting.(junction)], turn.(%{}))
+      end
+
+      held = [
+        %{skipped: %{@id => %{since: @later, reason: "the Conductor reads it", rule: nil, gate: :conductor_turn}}},
+        %{skipped: %{@id => %{since: @later, reason: "low is not in tickets.priorities", rule: :priority, gate: nil}}},
+        %{skipped: %{@id => %{since: @later, reason: "paused", rule: :provider_pause, gate: nil, provider: "anthropic"}}},
+        %{slot_waiting: %{@id => %{since: @later, reason: "every slot is taken"}}}
+      ]
+
+      for facts <- held, do: assert(%{kind: "working"} = compute(record(), [conducting.("grooming")], turn.(facts)))
+      # A ticket's run says what is true of it, whoever else reads its messages.
+      assert compute(record(), [started(1, "implementation"), conducting.("message")], turn.(arrange("working"))).word != "With the Conductor"
+    end
+
+    test "a Conductor turn that lifts no hold of the ticket never reads over it" do
+      turn = %{conductor_turns: %{@id => %{started_at: @at, junction: nil, continues: true}}}
+      skip = &Map.put(turn, :skipped, %{@id => %{since: @later, reason: "held", rule: nil, gate: &1}})
+
+      assert compute(record(%{phase: "Backlog"}), [], live(turn)).kind == "paused_by_rule"
+      assert compute(record(%{questions: [question()]}), [], live(turn)).kind == "waiting_on_you"
+      assert compute(record(), [], live(skip.(:sub_tickets))).kind == "waiting_on_sub_tickets"
+      assert compute(record(%{phase: "Merging"}), [], live(Map.put(turn, :slot_waiting, %{@id => %{since: @later, ci_wait: true}}))).kind == "waiting_for_ci"
+      assert compute(record(%{phase: "Done"}), [], live(turn)).kind == "done"
+    end
+
+    test "a Conductor turn counts once a run of it started, or when it goes on from the turn before" do
+      facts = &live(%{conductor_turns: %{@id => %{started_at: @later, junction: nil, continues: &1}}})
+      # A run an earlier turn left on the ledger is not this one's.
+      earlier = event("run.started", %{run_id: "conductor-1", run_kind: "conductor", junction: "message"})
+
+      assert compute(record(), [earlier], facts.(false)).kind == "waiting_for_slot"
+      assert %{kind: "working", since: @later} = compute(record(), [earlier], facts.(true))
+    end
+
+    test "a list's headline and the watcher's read know a Conductor turn from the ticket's ledger" do
+      :ok = RunStore.put_ticket_state(record())
+      facts = live(%{conductor_turns: %{@id => %{started_at: @at, junction: nil, continues: false}}})
+      refute Situation.names_wait?(record(), facts)
+      {:ok, _started} = TicketEvents.record(@repo, @id, "run.started", %{run_id: "conductor-1", run_kind: "conductor", junction: "message"}, run_id: "conductor-1", at: @later)
+
+      assert Situation.headline(record(), facts) == %{kind: "working", since: @later}
+      # Its next run waits for the turn, so it is no silent wait.
+      assert Situation.names_wait?(record(), facts)
+      refute Situation.not_known?(record(), facts)
+    end
+
     test "a run whose plan's checks step waits for the Conductor says so, and which checks" do
       check = &%{id: &1, kind: "outcome", statement: "#{&1} holds.", proof: "test", type: "test"}
       plan = event("plan.written", %{version: 1, checks: [check.("c1"), check.("c2")]}, %{id: "p1"})

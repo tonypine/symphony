@@ -4,6 +4,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
   alias SymphonyElixir.{
     CiWait,
     Infrastructure,
+    Messages,
     Pauses,
     Questions,
     RunStore,
@@ -14,8 +15,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     TicketState
   }
 
-  alias SymphonyElixir.Conductor.Tree
-  alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Conductor.{Message, Tree}
+  alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.PrWatch.{Competitors, Sweep}
   alias SymphonyElixir.RemoteRuns.HostRun
 
@@ -845,7 +846,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert %{gate: :conductor_turn, reason: "the Conductor reads the sub-ticket that ended before it runs again"} = state.dispatch_skipped[parent.id]
       record = TicketState.normalize(RunStore.get_ticket_state(parent.id))
       live = Situation.live_facts(snapshot_of(state))
-      assert %{kind: "waiting_for_ci", word: "Waiting on Symphony"} = Situation.compute(record, [], live, [%{issue_identifier: "MT-51", phase: "Done"}])
+      assert %{kind: "paused_by_rule", word: "Waiting on the Conductor"} = Situation.compute(record, [], live, [%{issue_identifier: "MT-51", phase: "Done"}])
 
       # The turn read it: the ticket starts again where the turn left it, at the turn's end and not at the next poll.
       :ok = Tree.seen("default", done, ["Done", "Canceled"])
@@ -884,7 +885,119 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert state.next_poll_due_at_ms <= System.monotonic_time(:millisecond)
       assert Orchestrator.should_dispatch_issue_for_test(ticket, state)
     end
+
+    # MA-82: messaged while it waited behind its sibling, it read "Waiting on Symphony" (`waiting_for_ci`) for
+    # the eleven minutes its Conductor groomed it.
+    test "a never-run ticket groomed for a message reads as groomed, from the first turn to the reply, whatever pass goes by" do
+      path = Workflow.symphony_file_path()
+      File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+      on_exit(fn -> RunStore.clear() end)
+
+      sibling = issue("ma-81", "MA-81", "In Progress")
+      ticket = issue("ma-82", "MA-82", "Todo")
+      tracked([sibling, ticket])
+      for issue <- [sibling, ticket], do: record!(issue)
+
+      # One slot, which the sibling's run holds. No provider takes the turns the orchestrator itself starts, so
+      # this test runs each turn in its place.
+      providers = for profile <- Config.runs(Config.settings!(), :conductor), into: MapSet.new(), do: profile.provider
+      state = run(%{orchestrator_state() | max_concurrent_agents: 1, conductor_owed_read: true}, sibling)
+      state = Orchestrator.dispatch_chosen_issues_for_test([ticket], state)
+      assert %{kind: "waiting_for_slot"} = shown(state, ticket)
+
+      {:ok, message} = Messages.send_message("default", ticket.id, "Keep the search text too.")
+      # A pass goes by while the turn is owed.
+      state = Orchestrator.dispatch_chosen_issues_for_test([ticket], %{state | conductor_owed: MapSet.new([ticket.id])})
+      assert %{gate: :conductor_turn, reason: "the Conductor reads what was written to it before its next run"} = state.dispatch_skipped[ticket.id]
+      assert %{kind: "paused_by_rule", word: "Waiting on the Conductor", cause: "The Conductor reads what was written to it before its next run."} = shown(state, ticket)
+
+      # The turn starts, and no run of it works yet.
+      state = %{state | paused_providers: providers}
+      {:noreply, state} = Orchestrator.handle_cast({:conductor_owed, ticket.id}, state)
+      ref = turn_in_flight(state)
+      assert %{word: "Waiting on the Conductor"} = shown(state, ticket)
+
+      # The first draft: that pass's skip still stands, and the ticket reads as one groomed at its dispatch does.
+      assert {:again, [{"grooming", drafting}]} = conduct(state, ticket)
+      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace.", next: "The Conductor answers the message once the plan is written."} = drafting
+
+      # Between two steps, and through the trace.
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :again}}}, state)
+      ref = turn_in_flight(state)
+      assert state.dispatch_skipped[ticket.id].gate == :conductor_turn
+      assert %{kind: "working", word: "Tracing the plan"} = shown(state, ticket)
+      assert {:again, [{"plan_trace", tracing}]} = conduct(state, ticket)
+      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace."} = tracing
+
+      # The plan is written, and the message answered.
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :again}}}, state)
+      ref = turn_in_flight(state)
+      assert {:done, [{"message", answering}]} = conduct(state, ticket)
+      assert %{kind: "working", word: "With the Conductor", cause: "The Conductor is answering what was written to it."} = answering
+      message_id = message.id
+      assert [%{parent: ^message_id}] = TicketEvents.query(ticket.id, types: ["conductor.update"], limit: :all) |> Enum.filter(& &1.parent)
+
+      # The hold ends with the turn, before any pass: the ticket waits for its slot again.
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, state)
+      refute Map.has_key?(state.dispatch_skipped, ticket.id)
+      assert %{kind: "waiting_for_slot"} = shown(state, ticket)
+      state = Orchestrator.dispatch_chosen_issues_for_test([ticket], %{state | paused_providers: MapSet.new()})
+      assert %{kind: "waiting_for_slot"} = shown(state, ticket)
+
+      changes = for %{payload: payload} <- TicketEvents.query(ticket.id, types: ["situation.changed"], limit: :all), do: payload.to
+      assert changes == ["waiting_for_slot", "paused_by_rule", "working", "waiting_for_slot"]
+    end
   end
+
+  # What the ticket reads now, as `/api/v1/state` serves it, and its `situation.changed` as the recorder writes it.
+  defp shown(state, %Issue{id: issue_id}) do
+    live = Situation.live_facts(snapshot_of(state))
+    record = RunStore.get_ticket_state(issue_id)
+    _written_or_unchanged = Situation.sync(record, live)
+    Situation.read(record, live)
+  end
+
+  # The Conductor turn the orchestrator started on the ticket, once its own task (which no provider takes) ended.
+  defp turn_in_flight(state) do
+    assert [{ref, %{kind: :tree_turn}}] = Map.to_list(state.tracker_tasks)
+    assert_receive {^ref, {:tracker_task_result, _owed}}, 5_000
+    ref
+  end
+
+  # Runs the turns the ticket is owed now, and what it read during each, by junction.
+  defp conduct(state, ticket) do
+    test = self()
+
+    turn = fn %{junction: junction}, _issue, _run_id, _prompt ->
+      send(test, {:conducted, junction, shown(state, ticket)})
+      {:ok, [Jason.encode!(turn_answer(junction))], 10}
+    end
+
+    left = Message.tend(ticket.id, settings: %Schema.Conductor{enabled: true}, turn: turn, worker_host: "elsewhere", start: fn task -> task.() end, running: fn _id -> nil end)
+    {left, conducted()}
+  end
+
+  defp conducted do
+    receive do
+      {:conducted, junction, situation} -> [{junction, situation} | conducted()]
+    after
+      0 -> []
+    end
+  end
+
+  defp turn_answer("grooming") do
+    check = %{"kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"}
+    plan = %{"shape" => "single", "layers" => ["logic"], "summary" => "The list keeps its filter.", "text" => "Store it.", "checks" => [check], "size" => %{"tokens" => 1, "runs" => 1}}
+    %{"plan" => plan, "update" => "One small change."}
+  end
+
+  defp turn_answer("plan_trace") do
+    segment = %{"id" => "p1", "name" => "The list", "where" => "the app", "exists" => "yes", "evidence" => "read", "owner" => "c1", "tested_by" => "a test"}
+    %{"segments" => [segment], "gaps" => []}
+  end
+
+  defp turn_answer("message"), do: %{"update" => "The plan holds it already."}
 
   describe "a repository's pause (TP-1237)" do
     @focus "focusing on Symphony this week"

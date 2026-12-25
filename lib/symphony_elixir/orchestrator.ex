@@ -4270,7 +4270,8 @@ defmodule SymphonyElixir.Orchestrator do
       repo_key = hold_repo_key(issue)
 
       turn = tree_turn(issue, junction, repo_key, terminal_states, conducting)
-      start_tracker_task(state, %{kind: :tree_turn, issue_ids: [issue_id], junction: junction}, turn)
+      context = %{kind: :tree_turn, issue_ids: [issue_id], junction: junction, started_at: DateTime.utc_now()}
+      start_tracker_task(state, context, turn)
     else
       _not_owed -> state
     end
@@ -4294,7 +4295,7 @@ defmodule SymphonyElixir.Orchestrator do
   # it reads may send the ticket elsewhere, and a run started beside it would work on what is about to change.
   defp owed_turn_reason(%Issue{id: issue_id}, %State{} = state) do
     if MapSet.member?(state.conductor_owed, issue_id) or tracker_task_in_flight?(state, :tree_turn, issue_id),
-      do: "the Conductor reads what was written to it before it runs again"
+      do: "the Conductor reads what was written to it before its next run"
   end
 
   # A groomed ticket is also owed a turn for a person's message with no reply and for a new ask of
@@ -4310,27 +4311,34 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp tend_owed_turns(%State{} = state), do: Enum.reduce(state.conductor_owed, state, &tend_owed_turn(&2, &1))
 
-  defp tend_owed_turn(%State{} = state, issue_id) do
+  # `continues: true` for a turn that starts as the one before it ended (the next step of a Grooming): the
+  # Conductor works on the ticket all through, between the two turns too (`SymphonyElixir.Situation`).
+  defp tend_owed_turn(%State{} = state, issue_id, opts \\ []) do
     if tracker_task_in_flight?(state, :tree_turn, issue_id) do
       %{state | conductor_owed: MapSet.put(state.conductor_owed, issue_id)}
     else
       conducting = conductor_opts(state, %Issue{id: issue_id})
       state = %{state | conductor_owed: MapSet.delete(state.conductor_owed, issue_id)}
       tend = fn -> {:ok, ConductorMessage.tend(issue_id, conducting)} end
-      start_tracker_task(state, %{kind: :tree_turn, issue_ids: [issue_id]}, tend)
+      context = %{kind: :tree_turn, issue_ids: [issue_id], started_at: DateTime.utc_now(), continues: Keyword.get(opts, :continues, false)}
+      start_tracker_task(state, context, tend)
     end
   end
 
   # A turn on the ticket ended: one asked for meanwhile, or the next step of its Grooming, starts now;
   # one still owed waits for a poll. What the turn decided, or the ticket it held meanwhile
-  # (`blocker_turn_reason/3`, `owed_turn_reason/2`), is dispatched at once.
+  # (`blocker_turn_reason/3`, `owed_turn_reason/2`), is dispatched at once, and what the last pass said of that
+  # hold ends with it.
   defp finish_tree_turn(%State{} = state, issue_id, result) do
     cond do
-      MapSet.member?(state.conductor_owed, issue_id) -> tend_owed_turn(state, issue_id)
-      result == {:ok, :again} -> tend_owed_turn(state, issue_id)
+      MapSet.member?(state.conductor_owed, issue_id) or result == {:ok, :again} -> tend_owed_turn(state, issue_id, continues: true)
       result == {:ok, :owed} -> %{state | conductor_owed: MapSet.put(state.conductor_owed, issue_id)}
-      true -> request_cycle(state)
+      true -> state |> drop_conductor_turn_skip(issue_id) |> request_cycle()
     end
+  end
+
+  defp drop_conductor_turn_skip(%State{dispatch_skipped: skipped} = state, issue_id) do
+    if match?(%{^issue_id => %{gate: :conductor_turn}}, skipped), do: %{state | dispatch_skipped: Map.delete(skipped, issue_id)}, else: state
   end
 
   # A turn no provider can take now is not worth a read of the ticket: it says that it waits.
@@ -10868,6 +10876,7 @@ defmodule SymphonyElixir.Orchestrator do
       landing_waits: landing_waits,
       slot_waiting: slot_waiting_snapshot(state.slot_waiting) ++ merging_ci_waiting_snapshot(state),
       dispatch_skipped: dispatch_skipped_snapshot(state.dispatch_skipped),
+      conductor_turns: conductor_turns_snapshot(state.tracker_tasks),
       dispatch_order: state.dispatch_order,
       # What the update hold knows of the running build, so a reader judges a `:released`
       # dependency as the orchestrator's Start does (`SymphonyElixir.TicketMoves`).
@@ -10900,6 +10909,14 @@ defmodule SymphonyElixir.Orchestrator do
       })
     end)
     |> Enum.sort_by(& &1.since, DateTime)
+  end
+
+  # The Conductor turns under way outside any dispatch, which `running` never lists: a ticket read says that the
+  # Conductor works on the ticket (`SymphonyElixir.Situation`).
+  defp conductor_turns_snapshot(tracker_tasks) do
+    for {_ref, %{kind: :tree_turn, issue_ids: [issue_id], started_at: started_at} = turn} <- tracker_tasks do
+      %{issue_id: issue_id, junction: turn[:junction], started_at: started_at, continues: turn[:continues] == true}
+    end
   end
 
   defp dispatch_skipped_snapshot(dispatch_skipped) do
