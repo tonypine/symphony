@@ -1505,14 +1505,21 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       report!(host, [%{"id" => waiting.id, "state" => "running"}])
       assert [%{state: "waiting"}, %{state: "starting"}] = Runners.list_unended()
 
-      # A fork's job asks for the same runner. Until its code is read it may be anyone's: no runner waits for it either.
-      github!(github, [job(1, "queued"), job(3, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"})])
+      # What GitHub answers is set before the fork's job is recorded: the look the report brought may still be to come,
+      # and reads whose code that job runs as soon as it is.
       Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
-      record!(job(2, "queued", %{"run_id" => 66, "name" => "theirs"}))
       fail!(github, "actions/runs/66", "gh: Server Error (HTTP 500)")
       %{github_runner_id: registration} = row(waiting)
       fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
-      log = capture_log(fn -> look!() end)
+
+      # A fork's job asks for the same runner. Until its code is read it may be anyone's: no runner waits for it either.
+      log =
+        capture_log(fn ->
+          github!(github, [job(1, "queued"), job(3, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"})])
+          record!(job(2, "queued", %{"run_id" => 66, "name" => "theirs"}))
+          look!()
+        end)
+
       assert log =~ "A GitHub runner's registration could not be removed runner_id=#{waiting.id}"
       assert %{last_error: "Its registration could not be removed: GitHub answered: gh: Server Error (HTTP 502)"} = row(waiting)
       assert registered(github) == [waiting.id]
