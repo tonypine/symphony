@@ -33,17 +33,17 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 7 opens what a request names, says what the app says of itself, and whether an action changed
+  # Version 8 takes a scroll's distance in `by`; 7 opens what a request names, says what the app says of itself, and whether an action changed
   # the screen; 6 switches the appearance under the running app and says which it was in, and lists and draws a
   # catalog with no app started; 5 draws a list of catalog entries in one call, where 4 drew one; 4 speaks layout px,
   # density apart, and takes a target on every look; 3 speaks pixels and uploads to
   # Downloads; 2 spoke points and had put_file; 1 had no find limit.
-  test "speaks version 7 and accepts it alone" do
-    assert Protocol.version() == 7
-    assert Protocol.oldest_version() == 7
-    assert Protocol.accepts?(7)
-    refute Protocol.accepts?(6)
-    refute Protocol.accepts?(8)
+  test "speaks version 8 and accepts it alone" do
+    assert Protocol.version() == 8
+    assert Protocol.oldest_version() == 8
+    assert Protocol.accepts?(8)
+    refute Protocol.accepts?(7)
+    refute Protocol.accepts?(9)
     refute Protocol.accepts?("2")
   end
 
@@ -192,7 +192,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
       assert refusal.("open", entry) == ["#: Required property state was not present."]
       assert refusal.("click", %{"target" => %{"point" => 3}}) == ["#/target/point: Type mismatch. Expected Object but got Integer."]
-      assert refusal.("scroll", %{"target" => %{"handle" => "h1"}, "x" => "200"}) == ["#/x: Type mismatch. Expected Number but got String."]
+      assert refusal.("scroll", %{"target" => %{"handle" => "h1"}, "by" => %{"x" => "200"}}) == ["#/by/x: Type mismatch. Expected Number but got String."]
       # As near to one shape as to another: each is said, once.
       assert refusal.("click", %{"target" => 9.51}) == ["#/target: Type mismatch. Expected Object but got Number."]
       assert ["#: Required property location was not present. Or #: Required property request" <> _] = refusal.("open", %{})

@@ -539,11 +539,11 @@ test("revealing an element scrolls its scroll area until it shows", async () => 
 test("a scroll with no target scrolls the area at the middle of the app's window", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
-  await assert.rejects(driver.scroll({ y: 40 }), (error) => error.code === "not_found" && /no scroll area is at 400, 300/.test(error.detail));
+  await assert.rejects(driver.scroll({ by: { y: 40 } }), (error) => error.code === "not_found" && /no scroll area is at 400, 300/.test(error.detail));
 
   world.source = SOURCE.replace('x="120" y="220" width="200" height="100"', 'x="120" y="220" width="500" height="200"');
   world.executed = [];
-  await driver.scroll({ y: 40 });
+  await driver.scroll({ by: { y: 40 } });
   assert.deepEqual(world.executed, [["macos: hover", { x: 400, y: 300 }], ["macos: scroll", { x: 400, y: 300, deltaX: -0, deltaY: -40 }]]);
 
   world.source = SOURCE.replace(/<XCUIElementTypeWindow[\s\S]*<\/XCUIElementTypeWindow>/, "");
@@ -804,7 +804,7 @@ test("a scroll by points or lines answers how far the content moved; an edge scr
     render();
   };
 
-  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 30 }), { moved: { x: 0, y: 30 } });
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, by: { y: 30 } }), { moved: { x: 0, y: 30 } });
   assert.deepEqual(world.executed.findLast(([method]) => method === "macos: scroll")[1], { x: 220, y: 270, deltaX: -0, deltaY: -30 });
   assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, lines: 2 }), { moved: { x: 0, y: 32 } });
 
@@ -829,7 +829,7 @@ test("a scroll and a drag answer once the app has drawn them, and a heading that
   };
   render(0);
   world.answers["macos: scroll"] = () => void setTimeout(() => render(30), 50);
-  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, y: 30 }), { moved: { x: 0, y: 30 } });
+  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, by: { y: 30 } }), { moved: { x: 0, y: 30 } });
 
   world.answers.actions = () => setTimeout(() => render(0), 50);
   await driver.drag({ from: { point: { x: 150, y: 250 } }, to: { point: { x: 150, y: 300 } } });

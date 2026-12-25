@@ -699,7 +699,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     // A swipe of the area by the distance asked, answering how far the content moved: by the texts
     // the app showed once before and once after, as the view stands once two sources agree.
     // With no target, a swipe from the middle of the screen.
-    async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
+    async scroll({ target: scrollTarget, by: { x = 0, y = 0 } = {}, reveal }) {
       if (reveal) {
         await revealElement(reveal);
         return {};

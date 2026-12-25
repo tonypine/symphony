@@ -386,14 +386,14 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
   await driver.start({ target });
   const [items] = (await driver.find({ test_id: "items" })).elements;
-  await driver.scroll({ target: { handle: items.handle }, y: 200 });
+  await driver.scroll({ target: { handle: items.handle }, by: { y: 200 } });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630, speed: 1000 }]);
-  await driver.scroll({ target: { point: { x: 500, y: 500 } }, x: -1000 });
+  await driver.scroll({ target: { point: { x: 500, y: 500 } }, by: { x: -1000 } });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { top: 450, height: 100, left: 500, width: 580, percent: 1, direction: "left", speed: 1000 }], "the finger goes right from the point, to the screen's edge");
   // A scroll down by more than the old 100 px strip: the finger goes up from the point by all of it.
-  await driver.scroll({ target: { point: { x: 500, y: 900 } }, y: 525 });
+  await driver.scroll({ target: { point: { x: 500, y: 900 } }, by: { y: 525 } });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, width: 100, top: 375, height: 525, percent: 1, direction: "down", speed: 1000 }]);
-  await driver.scroll({ y: 200 });
+  await driver.scroll({ by: { y: 200 } });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 490, width: 100, top: 1000, height: 200, percent: 1, direction: "down", speed: 1000 }], "with no target, from the middle of the screen");
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
@@ -684,8 +684,8 @@ test("a scroll answers how far the content moved: the shift of the texts shown b
     world.source = world.source.replace('bounds="[42,400][1038,526]"', 'bounds="[42,300][1038,426]"');
     return true;
   };
-  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 100 } });
-  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 0 } }, "a list at its end moves nothing");
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, by: { y: 100 } }), { moved: { x: 0, y: 100 } });
+  assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, by: { y: 100 } }), { moved: { x: 0, y: 0 } }, "a list at its end moves nothing");
 });
 
 test("a target that names no activity starts the one its launcher opens, and relaunches it", async () => {

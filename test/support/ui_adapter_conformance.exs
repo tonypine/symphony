@@ -440,7 +440,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert end_shows?.(), "the end of the page does not show after a scroll of the page to its bottom"
     call!(session, "scroll", %{"to" => "top"})
     refute end_shows?.(), "the end of the page still shows after a scroll of the page to its top"
-    assert %{"moved" => %{"y" => 100}} = call!(session, "scroll", %{"y" => 100})
+    assert %{"moved" => %{"y" => 100}} = call!(session, "scroll", %{"by" => %{"y" => 100}})
   end
 
   defp fixture_places(context), do: Map.new(context.fixture["places"], fn {name, place} -> {name, Places.from_document(name, place)} end)
@@ -495,7 +495,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       refute :visible in find!(session, %{"name" => "Item 30"}).states, "Item 30, below the list's view, was found visible"
       assert_find_and_look_agree(session, items, "Item 1")
       assert_find_and_look_agree(session, items, "Item 30")
-      scrolled = call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "y" => 200})
+      scrolled = call!(session, "scroll", %{"target" => %{"handle" => items.handle}, "by" => %{"y" => 200}})
       assert get_in(scrolled, ["moved", "y"]) > 0, "a scroll of the list down answered no distance moved: #{inspect(scrolled)}"
       last = find!(session, %{"name" => "Item 30"})
       call!(session, "scroll", %{"reveal" => last.handle})

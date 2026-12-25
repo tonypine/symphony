@@ -1175,7 +1175,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     for {arguments, why} <- [
           {%{"target" => target, "edge" => "bottom"}, "{{tool:ui_scroll}} takes no `edge`."},
           {%{}, "{{tool:ui_scroll}} was not told how far to scroll."},
-          {%{"target" => %{"point" => %{"x" => 1, "y" => 2}}, "x" => 0, "y" => 0}, "{{tool:ui_scroll}} was not told how far to scroll."},
+          {%{"target" => %{"point" => %{"x" => 1, "y" => 2}}, "by" => %{"x" => 0, "y" => 0}}, "{{tool:ui_scroll}} was not told how far to scroll."},
           {%{"target" => target, "lines" => 3, "to" => "top"}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
           {%{"target" => target, "reveal" => "1:save", "lines" => 3}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
@@ -1189,11 +1189,27 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "scroll" in methods(fake)
   end
 
+  test "an x and y of a scroll's own are refused with the calls for both things they can mean, and nothing is sent", context do
+    {fake, state} = started(context, web("Web"))
+    refusal = "{{tool:ui_scroll}} takes no `x` and `y` of its own. "
+    place = ~s(To scroll with the pointer there: `target` {"point":{"x":720,"y":500}}, with `lines`, `by` or `to`. )
+
+    for {arguments, detail} <- [
+          {%{"lines" => 20, "look" => "window", "x" => 720, "y" => 500}, refusal <> place <> ~s(To scroll that far: `by` {"x":720,"y":500}. Nothing was scrolled.)},
+          {%{"y" => 300}, refusal <> ~s(To scroll that far: `by` {"y":300}. Nothing was scrolled.)},
+          {%{"target" => %{"test_id" => "items"}, "x" => 0, "y" => 300}, refusal <> ~s(To scroll that far: `by` {"x":0,"y":300}. Nothing was scrolled.)}
+        ] do
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => ^detail}}, false, _state} = call!(state, "ui_scroll", arguments)
+    end
+
+    refute "scroll" in methods(fake)
+  end
+
   test "a scroll with no target scrolls the page, by its edge, px or lines", context do
     {fake, state} = started(context, web("Web"))
 
     state =
-      for arguments <- [%{"to" => "bottom"}, %{"y" => 300}, %{"lines" => 3}], reduce: state do
+      for arguments <- [%{"to" => "bottom"}, %{"by" => %{"y" => 300}}, %{"lines" => 3}], reduce: state do
         state ->
           {%{}, true, state} = call!(state, "ui_scroll", arguments)
           assert {"scroll", ^arguments} = fake |> FakeAdapter.calls() |> List.last()
@@ -1212,9 +1228,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     _state =
       for {arguments, sent} <- [
-            {%{"reveal" => item["handle"], "x" => 0, "y" => 0}, %{"reveal" => item["handle"]}},
-            {%{"target" => target, "to" => "bottom", "lines" => 0, "y" => 0.0}, %{"target" => target, "to" => "bottom"}},
-            {%{"target" => target, "x" => 0, "y" => 120}, %{"target" => target, "y" => 120}}
+            {%{"reveal" => item["handle"], "by" => %{"x" => 0, "y" => 0}}, %{"reveal" => item["handle"]}},
+            {%{"target" => target, "to" => "bottom", "lines" => 0, "by" => %{"y" => 0.0}}, %{"target" => target, "to" => "bottom"}},
+            {%{"target" => target, "by" => %{"x" => 0, "y" => 120}}, %{"target" => target, "by" => %{"y" => 120}}}
           ],
           reduce: state do
         state ->
@@ -1229,7 +1245,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"elements" => [item | _]}, true, state} = call!(state, "ui_find", %{"test_id" => "item-20"})
     handle = item["handle"]
     not_needed = "`reveal` brings its element into view by itself: `target` was not needed and not used."
-    revealed = "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+    revealed = "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `by` or `to`."
 
     state =
       for {arguments, answer} <- [
@@ -1237,7 +1253,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
             {%{"reveal" => Jason.encode!(%{handle: handle}), "target" => %{"handle" => "1:save"}}, %{"note" => not_needed}},
             {%{"reveal" => handle, "target" => handle}, %{}},
             {%{"target" => %{"test_id" => "item-20"}}, %{"note" => revealed}},
-            {%{"target" => handle, "x" => 0, "y" => 0, "lines" => 0}, %{"note" => revealed}}
+            {%{"target" => handle, "by" => %{"x" => 0, "y" => 0}, "lines" => 0}, %{"note" => revealed}}
           ],
           reduce: state do
         state ->
@@ -2498,7 +2514,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {fake, state} = started(context)
     before = methods(fake)
 
-    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_scroll", %{"target" => 9.51, "x" => 200, "y" => 0})
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_scroll", %{"target" => 9.51, "by" => %{"x" => 200, "y" => 0}})
     assert detail =~ ~s|`target` is a number. A target is one of: {"handle":"9.51"}, a string|
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_look", %{"target" => "window", "within" => 9.51})
     assert detail =~ "`within` is a number. A handle is a string"
@@ -2706,9 +2722,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert detail =~ ~s(For example {{tool:ui_look}} {"target":"window"})
     end
 
-    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "items"}, "y" => 40, "look" => true})
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "items"}, "by" => %{"y" => 40}, "look" => true})
     assert detail =~ "`look` is true, which is not what a picture can show. No picture was taken and nothing was done."
-    assert detail =~ ~s(For example {{tool:ui_scroll}} {"look":"window","target":{"test_id":"items"},"y":40})
+    assert detail =~ ~s(For example {{tool:ui_scroll}} {"by":{"y":40},"look":"window","target":{"test_id":"items"}})
     {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_key", %{"key" => "Tab", "crop" => region})
     assert detail =~ "`look` is missing"
     assert methods(fake) == before, "nothing reached the adapter"

@@ -113,12 +113,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   @target_params ~w(target from to)
   @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
   # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
-  @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
-  @scroll_usage "Give one of: `lines`, a mouse wheel's steps, down when positive; `x` or `y` or both, in px; `to`, top or bottom. " <>
+  @scroll_ways [["by"], ["lines"], ["to"], ["reveal"]]
+  @scroll_usage "Give one of: `lines`, a mouse wheel's steps, down when positive; `by`, a distance {x, y} in px; `to`, top or bottom. " <>
                   "With `target` (a locator, a handle or a point) it scrolls there, with none the page. " <>
                   "Or `target` alone, or `reveal` with a handle, to bring that element into view. " <>
                   ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"to":"bottom"}.|
-  @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
+  @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `by` or `to`."
   @target_not_needed "`reveal` brings its element into view by itself: `target` was not needed and not used."
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
@@ -949,7 +949,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A distance of 0 says nothing of how to scroll: it is as if it was not given.
-  defp without_zero_distances(arguments), do: Map.reject(arguments, fn {field, value} -> field in ~w(x y lines) and value == 0 end)
+  defp without_zero_distances(arguments) do
+    distances = with %{} = by <- arguments["by"], do: Map.reject(by, fn {_way, distance} -> distance == 0 end)
+    Map.reject(put_present(arguments, "by", distances), fn {field, value} -> (field == "lines" and value == 0) or (field == "by" and value == %{}) end)
+  end
 
   # Revealing an element scrolls every container that holds it, so a target beside it adds nothing, and is
   # said to when it is not that same element's handle. A target alone is an element to reveal, which is
@@ -963,7 +966,15 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp with_note(answer, _note), do: answer
 
   # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
-  # (protocol.schema.json, scroll_params).
+  # (protocol.schema.json, scroll_params). An `x` and `y` of their own could be a place or a distance, so neither is taken: both are said, with the
+  # numbers given.
+  defp scroll_problem(arguments) when is_map_key(arguments, "x") or is_map_key(arguments, "y") do
+    given = Map.take(arguments, ~w(x y))
+    pointer = if map_size(given) == 2 and arguments["target"] == nil, do: "To scroll with the pointer there: `target` #{Jason.encode!(%{"point" => given})}, with `lines`, `by` or `to`. "
+
+    "{{tool:ui_scroll}} takes no `x` and `y` of its own. #{pointer}To scroll that far: `by` #{Jason.encode!(given)}. Nothing was scrolled."
+  end
+
   defp scroll_problem(arguments) do
     ways = Enum.filter(@scroll_ways, fn fields -> Enum.any?(fields, &Map.has_key?(arguments, &1)) end)
 
@@ -3240,13 +3251,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target, or the page with none, by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target, or the page with none, by a distance {x, y} in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until an element is shown: `target` alone, or `reveal`, its handle.",
         %{
           "target" => @target,
-          "x" => %{"type" => "number"},
-          "y" => %{"type" => "number"},
+          "by" => %{
+            "type" => "object",
+            "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}},
+            "additionalProperties" => false,
+            "description" => "How far, down and right when positive."
+          },
           "lines" => %{"type" => "integer", "minimum" => -100, "maximum" => 100},
           "to" => %{"type" => "string", "enum" => ["top", "bottom"]},
           "reveal" => @handle

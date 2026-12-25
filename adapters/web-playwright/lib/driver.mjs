@@ -876,7 +876,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // the browser scrolls after the wheel event, and may animate it. Or the area at the target to its
     // edge (`to`). With no target it is the page that scrolls, by its own scroll and not a wheel, which would
     // scroll whatever area the pointer is over.
-    async scroll({ target: scrollTarget, x = 0, y = 0, to, reveal }, { signal } = {}) {
+    async scroll({ target: scrollTarget, by: { x = 0, y = 0 } = {}, to, reveal }, { signal } = {}) {
       if (reveal) {
         await bringIntoView(await element(reveal), reveal, "scrolled");
         return {};

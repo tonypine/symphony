@@ -168,7 +168,7 @@ test("a point outside the window is refused with the window's size, and no mouse
   const driver = await driverWith(fakePlaywright({ evaluate: async () => null }));
   await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1280, height: 800 } });
   const target = { point: { x: 100, y: 1010 } };
-  for (const act of [() => driver.click({ target }), () => driver.hover({ target }), () => driver.context_menu({ target }), () => driver.type({ target, text: "a" }), () => driver.scroll({ target, y: 10 }), () => driver.drag({ from: target, to: { point: { x: 1, y: 1 } } })]) {
+  for (const act of [() => driver.click({ target }), () => driver.hover({ target }), () => driver.context_menu({ target }), () => driver.type({ target, text: "a" }), () => driver.scroll({ target, by: { y: 10 } }), () => driver.drag({ from: target, to: { point: { x: 1, y: 1 } } })]) {
     await assert.rejects(act(), (error) => error.code === "not_shown" && /the point 100, 1010 is outside the window \(1280 by 800 px\), so nothing was done/.test(error.detail));
   }
 });

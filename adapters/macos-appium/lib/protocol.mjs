@@ -9,7 +9,7 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 7;
+export const PROTOCOL = 8;
 
 // The adapter's log, in its evidence directory: Symphony reads it back when the session ends and
 // keeps it on the ticket.

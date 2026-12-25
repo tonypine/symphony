@@ -449,9 +449,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     |> reply(state)
   end
 
-  defp answer("scroll", params, state) when is_map_key(params, "x") or is_map_key(params, "y") do
+  defp answer("scroll", %{"by" => distance} = params, state) do
     with {:ok, _key} <- scrolled_key(params, state) do
-      {{:result, %{"moved" => %{"x" => Map.get(params, "x", 0), "y" => Map.get(params, "y", 0)}}}, state}
+      {{:result, %{"moved" => Map.merge(%{"x" => 0, "y" => 0}, distance)}}, state}
     end
     |> reply(state)
   end

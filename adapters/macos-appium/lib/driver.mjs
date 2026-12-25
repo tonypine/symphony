@@ -977,7 +977,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
     // ends where the scroll bar reads its end, or where the content stops moving when there is no bar.
-    async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
+    async scroll({ target: scrollTarget, by: { x = 0, y = 0 } = {}, lines, to, reveal }) {
       const deadline = Date.now() + callBudgetMs;
       if (reveal) {
         await revealElement(reveal, deadline);

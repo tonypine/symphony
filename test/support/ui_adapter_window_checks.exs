@@ -87,7 +87,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   defp check("scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down", session) do
     point = centre(shown!(session, "List row 1"))
     {_x, before, _width, _height} = shown!(session, "List row 5").frame
-    scrolled = call!(session, "scroll", %{"target" => %{"point" => point}, "y" => 120})
+    scrolled = call!(session, "scroll", %{"target" => %{"point" => point}, "by" => %{"y" => 120}})
     {_x, after_delta, _width, _height} = text_element!(session, "List row 5").frame
     assert (before - after_delta) in 90..150, "List row 5 moved #{before - after_delta} pixels for a 120 pixel scroll"
     assert %{"moved" => %{"y" => moved}} = scrolled, "the delta scroll did not answer how far the List moved: #{inspect(scrolled)}"

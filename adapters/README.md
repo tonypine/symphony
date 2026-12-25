@@ -110,6 +110,7 @@ to `registry.yml`.
 - An element's states say whether it is in view (`visible`) or shown and scrolled out of it (`out_of_view`), where the
   platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
   Android only says it is not displayed, so an element says neither. A wait takes both as shown.
+- `x` and `y` are a position everywhere but in a scroll's `by` and `moved`, its distances.
 - A scroll with no `target` scrolls the page: a web page as a whole or, where the page itself does not
   scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.
 - A key by one set of names on every platform (protocol.schema.json, `key_name`), or one character.
