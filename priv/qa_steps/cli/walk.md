@@ -21,8 +21,8 @@ How to run it:
   ```
 
 Do not edit files in the worktree, do not run the test suite beyond what the playbook's rules
-allow, and do not call `{{tool:qa_verdict}}` or `{{tool:linear_attach_file}}`: Symphony attaches the evidence and
-the review gives the verdict from your answer.
+allow, and do not call `{{tool:qa_verdict}}`: Symphony attaches the evidence and the review gives the
+verdict from your answer.
 
 Answer with:
 

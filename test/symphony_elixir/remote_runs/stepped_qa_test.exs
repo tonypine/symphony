@@ -39,7 +39,6 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
     # The plan and the review read what the pull request says; a walk's parts leave it out.
     assert job.prompt_parts.issue =~ "Title: <github_pr_title>\nTP-9: A page\n</github_pr_title>\nDescription:\n<github_pr_body>\nAdds a filter too.\n</github_pr_body>"
     for {part, text} <- job.prompt_parts, part != :issue, do: refute(text =~ "Adds a filter too.", inspect(part))
-    assert job.on_host
     assert job.prompt_parts.issue =~ "TP-9"
     assert job.prompt_parts.issue =~ "TP-8"
     assert job.design_checks == []

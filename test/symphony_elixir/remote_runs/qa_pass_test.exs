@@ -511,7 +511,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
       assert {:ok, %{steps: [%{id: "review"}], job: job}} = SteppedQa.read_pass(opts[:qa].stepped)
-      assert %{on_host: true, earlier_passes: nil} = job
+      assert %{earlier_passes: nil} = job
       refute opts[:prompt] =~ "had QA passes before"
 
       :ok = HostRun.notify_end(run_id, :decided)

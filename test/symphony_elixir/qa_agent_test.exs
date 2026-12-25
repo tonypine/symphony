@@ -526,7 +526,7 @@ defmodule SymphonyElixir.QaAgentTest do
       steps = for kind <- ["cli" | StepPrompts.app_kinds()], id <- ~w(plan walk design_check review), prompt = StepPrompts.prompt(kind, id), do: {"#{kind} #{id}", prompt}
 
       passes =
-        for {name, attrs} <- [ticket: %{}, host: %{on_host: true}, epic: %{epic_review: true, base_ref: "origin/main"}] do
+        for {name, attrs} <- [ticket: %{}, epic: %{epic_review: true, base_ref: "origin/main"}] do
           {"the #{name} pass", QaAgent.prompt(job(Map.put(attrs, :playbooks, every)), nil)}
         end
 
@@ -1154,47 +1154,11 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "an epic review judges test, coverage and CI criteria by CI's run on the base branch head" do
-      epic = issue(%{id: "issue-epic", identifier: "TP-243", title: "Epic", description: "- [ ] make all is green"})
-      walkthrough = QaAgent.prompt(job(%{issue: epic, epic_review: true, base_ref: "origin/main"}), nil)
-
-      [_intro, rule] = String.split(walkthrough, "Do not run the test suite", parts: 2)
-      [rule, _rest] = String.split(rule, "\nYou are verifying the epic itself", parts: 2)
-
-      assert String.trim_trailing("Do not run the test suite" <> rule) <> "\n" == """
-             Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI runs
-             them on every merge to `origin/main`. Judge a criterion that asks for tests, coverage or CI to
-             pass by CI's runs on `#{@sha}`, the commit you are on:
-
-             - Read the runs with the `{{tool:github_ci_runs}}` tool (`commit`: `#{@sha}`).
-             - Every run completed with conclusion `success`: mark the criterion `pass` and put each run's URL
-               and conclusion in `details`.
-             - A run failed (any conclusion other than `success`, `skipped`, `neutral` or `cancelled`): mark
-               the criterion `fail`, and in `details` and `findings` name the failing workflow and job
-               (`{{tool:github_ci_runs}}` with its `run_id`) with the run URL. A red `origin/main` is a defect.
-               Read the failed job's log with the `{{tool:github_ci_log}}` tool (`run_id`, or `job_id`) before you
-               say why it failed, and quote the lines that name the cause (the failing step's last lines and
-               its annotations): never guess the cause from the job's name or the diff. Symphony quotes the
-               same log in the follow-up it files for the run you name.
-             - A run with conclusion `cancelled` did not run: GitHub cancels a run it can't find a machine
-               for, and Symphony reruns it before your review. It is no defect: never fail the criterion or
-               file a follow-up for it. Judge the criterion by the other runs, and name the cancelled run with
-               its URL in `details`.
-             - Mark it `skipped` only when no run can be read (the tool answers an error, or CI has no run for
-               this commit) or a run is still in progress, and say which in `details`, with the run URL when
-               there is one.
-
-             Build only what you need to use the feature, and judge it by what a user sees.
-             """
-
-      refute QaAgent.prompt(job(), nil) =~ "github_ci_runs"
-    end
-
-    test "an epic review on a host judges CI by the runs Symphony passed in, and names no worktree, gh or Mac QA tool" do
+    test "an epic review judges CI by the runs Symphony passed in, and names no worktree, gh or tool its sandbox lacks" do
       epic = issue(%{id: "issue-epic", identifier: "TP-243", title: "Epic", description: "- [ ] make all is green"})
       red = %{id: "7", workflow_name: "CI", status: "completed", conclusion: "failure", url: "https://ci/7", created_at: nil}
       unnamed = %{id: "8", workflow_name: nil, status: nil, conclusion: nil, url: nil, created_at: nil}
-      on_host = fn runs -> QaAgent.prompt(job(%{issue: epic, epic_review: true, base_ref: "origin/main", on_host: true, ci_runs: runs, playbooks: []}), nil) end
+      on_host = fn runs -> QaAgent.prompt(job(%{issue: epic, epic_review: true, base_ref: "origin/main", ci_runs: runs, playbooks: []}), nil) end
 
       prompt = on_host.([red, unnamed])
       assert prompt =~ "- CI: completed, conclusion `failure`, https://ci/7"
@@ -1202,20 +1166,23 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "the run's fresh, disposable checkout in a sandbox on a host"
       assert prompt =~ "Symphony stops anything still running in the\nsandbox"
 
+      assert prompt =~ "Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI runs\nthem on every merge to `origin/main`."
+      refute QaAgent.prompt(job(), nil) =~ "linear_attach_file"
+
       for text <- ["worktree", "gh run", "api.github.com", "github_ci_log", "linear_attach_file", "qa_android_"] do
         refute prompt =~ text, "the host form names #{text}"
       end
 
       assert on_host.([]) =~ "CI runs: none; CI has no run for this commit."
       assert on_host.(nil) =~ "CI runs: Symphony could not read the runs on this commit."
-      assert QaAgent.prompt(job(%{on_host: true}), nil) =~ "checkout in a sandbox on a host"
+      assert QaAgent.prompt(job(%{}), nil) =~ "checkout in a sandbox on a host"
     end
 
     test "the cli and android_app playbooks say how a host keeps their evidence, through the ui_* tools" do
       android = %{"build" => "./gradlew :app:assembleDebug"}
       [cli, android] = Selection.playbooks(%{playbooks: %{"android_app" => android}})
 
-      prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
+      prompt = String.replace(QaAgent.prompt(job(%{playbooks: [cli, android]}), nil), ~r/\s+/, " ")
       assert prompt =~ "keep it with `{{tool:ui_keep_file}}` and put the path it answers in each step's `evidence` list"
       assert prompt =~ "`{{tool:ui_upload}}` puts a file you wrote into the emulator's `Download/` folder"
       assert prompt =~ "never a `{{evidence_folder}}/` path or a Linear URL"

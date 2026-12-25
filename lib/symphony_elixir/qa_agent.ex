@@ -79,7 +79,6 @@ defmodule SymphonyElixir.QaAgent do
           optional(:epic_review) => boolean(),
           optional(:epic_checks) => [%{id: String.t(), statement: String.t()}],
           optional(:base_ref) => String.t(),
-          optional(:on_host) => boolean(),
           optional(:ci_runs) => [PullRequest.workflow_run()] | nil,
           optional(:journey) => %{
             required(:source) => String.t(),
@@ -197,7 +196,7 @@ defmodule SymphonyElixir.QaAgent do
   Builds the QA prompt for `job`; `parent` is the parent of a sub-ticket as Symphony's record holds
   it (`parent/1`). A job with
   `:epic_review` is the epic review of a plan parent: `job.issue` is the epic
-  itself, its worktree is at the base branch head, and the checks of its current plan in Symphony's
+  itself, its checkout is at the base branch head, and the checks of its current plan in Symphony's
   record (`:epic_checks`) are what the review resolves, each step naming the check it resolves (see
   `SymphonyElixir.EpicReview`).
   """
@@ -217,7 +216,7 @@ defmodule SymphonyElixir.QaAgent do
 
     #{test_suite_rule(job)}
     #{journey_section(job)}
-    #{evidence_and_process_rules(job)}
+    #{process_rules(job)}
 
     Issue:
     Identifier: #{issue.identifier}
@@ -279,7 +278,7 @@ defmodule SymphonyElixir.QaAgent do
 
   @doc """
   The parts of `prompt/2` an agent step of a stepped pass reads (`SymphonyElixir.QaAgent.Steps`),
-  as `parts` names them: `:intro` (the pass, the worktree and what the agent may not do), `:issue`
+  as `parts` names them: `:intro` (the pass, the checkout and what the agent may not do), `:issue`
   (the ticket with its decisions and parent, the pull request's title and description, and the Conductor's instructions written for this pass,
   as the one session's prompt carries them), `:conductor` (those instructions alone, for the design
   check; a walk reads none), `:design` (the design
@@ -525,7 +524,7 @@ defmodule SymphonyElixir.QaAgent do
 
     Every sub-ticket of this epic has merged, and the epic now has to close itself: verify that the
     merged result on `#{Map.get(job, :base_ref)}` delivers what the epic's plan describes, judged
-    from the user's point of view, and report what happened. You are in #{checkout(job)} checked out
+    from the user's point of view, and report what happened. You are in the run's fresh, disposable checkout in a sandbox on a host, checked out
     at `#{job.sha}`, the head of `#{Map.get(job, :base_ref)}`. Do not edit tracked files,
     commit, push, open PRs, move issues, or post comments: Symphony writes the review report from
     your verdict, files every gap as a follow-up sub-ticket in `Todo`, and moves the epic itself.\
@@ -537,7 +536,7 @@ defmodule SymphonyElixir.QaAgent do
     You are the QA agent in Symphony's QA state.
 
     The executor agent opened a PR for this Linear issue and CI is green. Test the change the way a
-    user would and report what happened.#{pull_request_line(job)} You are in #{checkout(job)} checked out at the PR head
+    user would and report what happened.#{pull_request_line(job)} You are in the run's fresh, disposable checkout in a sandbox on a host, checked out at the PR head
     `#{job.sha}`. Do not edit tracked files, commit, push, open PRs, move the issue, or post
     comments: Symphony moves the issue and writes the QA report from your verdict.\
     """
@@ -578,7 +577,7 @@ defmodule SymphonyElixir.QaAgent do
     """
   end
 
-  defp base_head_test_rule(%{on_host: true} = job) do
+  defp base_head_test_rule(job) do
     base_ref = Map.get(job, :base_ref)
 
     """
@@ -606,36 +605,6 @@ defmodule SymphonyElixir.QaAgent do
     """
   end
 
-  defp base_head_test_rule(job) do
-    base_ref = Map.get(job, :base_ref)
-
-    """
-    Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI runs
-    them on every merge to `#{base_ref}`. Judge a criterion that asks for tests, coverage or CI to
-    pass by CI's runs on `#{job.sha}`, the commit you are on:
-
-    - Read the runs with the `{{tool:github_ci_runs}}` tool (`commit`: `#{job.sha}`).
-    - Every run completed with conclusion `success`: mark the criterion `pass` and put each run's URL
-      and conclusion in `details`.
-    - A run failed (any conclusion other than `success`, `skipped`, `neutral` or `cancelled`): mark
-      the criterion `fail`, and in `details` and `findings` name the failing workflow and job
-      (`{{tool:github_ci_runs}}` with its `run_id`) with the run URL. A red `#{base_ref}` is a defect.
-      Read the failed job's log with the `{{tool:github_ci_log}}` tool (`run_id`, or `job_id`) before you
-      say why it failed, and quote the lines that name the cause (the failing step's last lines and
-      its annotations): never guess the cause from the job's name or the diff. Symphony quotes the
-      same log in the follow-up it files for the run you name.
-    - A run with conclusion `cancelled` did not run: GitHub cancels a run it can't find a machine
-      for, and Symphony reruns it before your review. It is no defect: never fail the criterion or
-      file a follow-up for it. Judge the criterion by the other runs, and name the cancelled run with
-      its URL in `details`.
-    - Mark it `skipped` only when no run can be read (the tool answers an error, or CI has no run for
-      this commit) or a run is still in progress, and say which in `details`, with the run URL when
-      there is one.
-
-    Build only what you need to use the feature, and judge it by what a user sees.\
-    """
-  end
-
   # The CI runs on the epic's commit as Symphony read them (`SymphonyElixir.EpicReview`), for a pass
   # on a host, which reads no CI itself.
   defp ci_runs_text(nil), do: "CI runs: Symphony could not read the runs on this commit."
@@ -649,33 +618,11 @@ defmodule SymphonyElixir.QaAgent do
       end)
   end
 
-  # Where the pass runs: a worktree on this Mac, or the run's checkout in a sandbox on a host
-  # (`SymphonyElixir.RemoteRuns.QaPass`).
-  defp checkout(%{on_host: true}), do: "the run's fresh, disposable checkout in a sandbox on a host,"
-  defp checkout(_job), do: "a fresh, disposable worktree"
-
-  # Evidence goes where the pass can keep it: on a host the `ui_*` tools keep it (`QaPass`'s host
-  # section), here the agent writes it under the worktree and attaches it.
-  defp evidence_and_process_rules(%{on_host: true} = job) do
+  # Evidence is what the `ui_*` tools keep (`SymphonyElixir.RemoteRuns.QaPass`'s host section).
+  defp process_rules(job) do
     """
     Stop every process you start before you answer. Symphony stops anything still running in the
     sandbox when the pass ends.
-
-    #{device_rule(job)}\
-    """
-  end
-
-  defp evidence_and_process_rules(job) do
-    """
-    Write every artifact (transcripts, logs, screenshots) under `{{evidence_folder}}/`
-    or under `$TMPDIR`. Attach the files reviewers need with `{{tool:linear_attach_file}}` and list the
-    returned URLs as evidence.
-
-    Stop every process you start before you answer. Where you can, run servers and other
-    long-running commands in the foreground with a time limit (the command's own timeout option, or
-    `timeout` where it is installed) instead of `nohup`, `setsid` or `&`: the sandbox may not let you
-    stop a detached process later. Symphony stops anything still running from this worktree or
-    `$TMPDIR` when the pass ends.
 
     #{device_rule(job)}\
     """
@@ -794,13 +741,8 @@ defmodule SymphonyElixir.QaAgent do
     |> String.replace("{{unprovable_status}}", unprovable_status(job))
     |> String.replace("{{checklist_field}}", checklist_field(job))
     |> String.replace("{{scope_field}}", scope_field(job))
-    |> String.replace("{{evidence_entry}}", evidence_placeholder(job))
+    |> String.replace("{{evidence_entry}}", "<a path a {{tool_family:ui_}} tool answered>")
   end
-
-  # What a step's evidence names: on a host, the paths the `ui_*` tools answered; here, an upload's
-  # URL or a file under the worktree's evidence folder.
-  defp evidence_placeholder(%{on_host: true}), do: "<a path a {{tool_family:ui_}} tool answered>"
-  defp evidence_placeholder(_job), do: "<{{tool:linear_attach_file}} URL or {{evidence_folder}}/ path>"
 
   defp unprovable_cases(unprovable) do
     playbooks =
