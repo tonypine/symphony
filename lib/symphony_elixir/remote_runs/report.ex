@@ -60,6 +60,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec, SavedWork}
+  alias SymphonyElixir.RemoteRuns.SessionTranscripts
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
@@ -388,7 +389,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
     with {:ok, artifacts} <- keep_artifact(context, report),
          opts = [actor: report.actor, run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
-         {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts) do
+         {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts),
+         :ok <- attach_session(progress.issue_id, report) do
       if type in @setup_types, do: HostRun.notify_setup(run_id, type, report.payload)
       if type == "work.saved", do: keep_saved_work(progress, run_id, report.payload)
       :ok
@@ -396,6 +398,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       {:error, reason} -> unavailable(run_id, applied, reason)
     end
   end
+
+  # A session the runner sent whole goes on the end of its runs, when that is written already.
+  defp attach_session(issue_id, %{type: "agent.event", artifact: bytes}) when is_binary(bytes), do: SessionTranscripts.attach_to_ended_runs(issue_id)
+  defp attach_session(_issue_id, _report), do: :ok
 
   # A save that its pieces do not bear out is not kept, and the ticket says why: the work before it stays the
   # one put back.

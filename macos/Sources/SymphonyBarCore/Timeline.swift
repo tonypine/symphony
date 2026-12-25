@@ -613,8 +613,9 @@ public struct TimelineModel: Equatable {
 
     /// Bookkeeping that changes nothing a person reads.
     static let silentTypes: Set<String> = ["note.read", "message.read"]
-    /// Agent events that are only the runner's bookkeeping: the agent's session id, which the session reader uses.
-    static let silentAgentEventKinds: Set<String> = ["session"]
+    /// Agent events that are only the runner's bookkeeping: the agent's session id, which the session reader uses, and
+    /// its whole session, which the run's end carries.
+    static let silentAgentEventKinds: Set<String> = ["session", "transcript"]
 
     /// Whether `event` is bookkeeping no person reads.
     static func silent(_ event: TicketEventsPayload.Event) -> Bool {

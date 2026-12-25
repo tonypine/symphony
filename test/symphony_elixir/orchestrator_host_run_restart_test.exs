@@ -153,7 +153,9 @@ defmodule SymphonyElixir.OrchestratorHostRunRestartTest do
       kept_run!(issue, "run-tokens", host!("linux-vm"), %{tokens: nil, reported_tokens: nil})
 
       told = fn state, usage, series ->
-        update = %{event: :token_count, timestamp: DateTime.utc_now(), usage: usage, usage_series: series, payload: %{method: "token_count", usage: usage}}
+        payload = %{method: "token_count", usage: usage}
+        counted = %{event: :token_count, usage: usage, usage_series: series, payload: payload}
+        update = Map.put(counted, :timestamp, DateTime.utc_now())
         {:noreply, state} = Orchestrator.handle_info({:codex_worker_update, "issue-tokens", update}, state)
         state
       end

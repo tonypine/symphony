@@ -191,6 +191,18 @@ defmodule SymphonyElixir.TicketEvents.RunEndsTest do
       assert [%{payload: %{exit: "handoff"}}] = TicketEvents.query(@issue_id, types: ["run.ended"])
     end
 
+    test "a host run closed at boot ends with the session its runner sent" do
+      session = %{"session_id" => "s-1"}
+      record!(@issue_id, 0, "run.started", started("run-1", "implementation", 1))
+      record!(@issue_id, 1, "agent.event", %{run_id: "run-1", kind: "session", data: session})
+      sha = String.duplicate("c", 64)
+      sent = %{run_id: "run-1", kind: "transcript", data: Map.put(session, "run_ids", ["run-1"])}
+      {:ok, _event} = TicketEvents.record("default", @issue_id, "agent.event", sent, run_id: "run-1", artifacts: [sha])
+
+      capture_log(fn -> assert RunEnds.close_unended() == 1 end)
+      assert [%{artifacts: [^sha]}] = TicketEvents.query(@issue_id, types: ["run.ended"])
+    end
+
     test "specs that can't be read close none" do
       record!(@issue_id, 0, "run.started", started("run-1", "qa", 1))
       unreadable = fn -> {:error, :unavailable} end

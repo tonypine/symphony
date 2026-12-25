@@ -6,6 +6,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Inbox.Item
   alias SymphonyElixir.{Pauses, Questions, TicketEvents, TicketSignals, TicketState}
+  alias SymphonyElixir.PhaseSteps.LocalSink
 
   @repo_key "loop-repo"
   @issue_id "issue-dispatch-loop"
@@ -802,6 +803,20 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       end
 
       assert Artifacts.list() == []
+    end
+
+    test "a run on a host ends with the session its runner sent, on this Mac or not" do
+      run = %{repo_key: @repo_key, issue_id: @issue_id, run_id: "run-1"}
+      {:ok, [id]} = LocalSink.ingest_artifact(run, @transcript, %{kind: "transcript", label: "Session", extension: ".jsonl"})
+      session = %{"session_id" => @session}
+      reported = &TicketEvents.record(@repo_key, @issue_id, "agent.event", %{run_id: "run-1", kind: &1, data: &2}, [run_id: "run-1"] ++ &3)
+      {:ok, _event} = reported.("session", session, [])
+      {:ok, _event} = reported.("transcript", Map.put(session, "run_ids", ["run-1"]), artifacts: [id])
+      pid = start_orchestrator(:TranscriptSent)
+
+      send_down(pid, "run-1", "In Progress", :normal, Keyword.put(claude_run(), :worker_host, "linux-vm"))
+
+      assert [%{artifacts: [^id]}] = run_ended()
     end
 
     test "a reported path outside Claude Code's projects folder, or not .jsonl, is not ingested", %{root: root} do

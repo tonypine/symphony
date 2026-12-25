@@ -105,7 +105,7 @@ final class RunBlockTests: XCTestCase {
     }
 }
 
-/// The runner's session id is bookkeeping: no entry of the timeline says "Agent event · session".
+/// The runner's session id and the session it sent whole are bookkeeping: no entry of the timeline says "Agent event · session".
 final class RunBlockTimelineTests: XCTestCase {
     func testTheAgentsSessionEventIsNoEntry() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -114,6 +114,10 @@ final class RunBlockTimelineTests: XCTestCase {
         XCTAssertTrue(history.events.contains { $0.type == "agent.event" && $0.payload.kind == "session" })
         let entries = TimelineModel.entries(history, reference: Date())
         XCTAssertFalse(entries.contains { $0.title.contains("Agent event") })
+        let sent = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: #""kind": "session""#, with: #""kind": "transcript""#)
+        let withSessions = try XCTUnwrap(TicketEventsPayload.decode(Data(sent.utf8)))
+        XCTAssertTrue(withSessions.events.contains { $0.type == "agent.event" && $0.payload.kind == "transcript" })
+        XCTAssertEqual(TimelineModel.entries(withSessions, reference: Date()).map(\.id), entries.map(\.id))
         let refusals = Set(history.events.filter { $0.type == "git.push_failed" }.map(\.id))
         XCTAssertFalse(refusals.isEmpty)
         XCTAssertFalse(entries.contains { refusals.contains($0.id) }, "a refused push is a row of its run")

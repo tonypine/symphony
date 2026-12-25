@@ -252,6 +252,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "session_not_resumed"} = payload, _event), do: {"Started a new session", [text(payload, :text)]}
+  defp summary("agent.event", %{kind: "transcript"}, _event), do: {"Agent's session kept", []}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}

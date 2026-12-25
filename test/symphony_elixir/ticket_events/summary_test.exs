@@ -353,6 +353,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "a run that started a new session because its saved one could not be resumed says so, naming the session and why" do
     text = "Started a new session: saved session s-0 could not be resumed (No conversation found with session ID: s-0)."
+    assert render("agent.event", %{run_id: "run-1", kind: "transcript"}) == %{title: "Agent's session kept", detail: nil}
     assert render("agent.event", %{run_id: "run-1", kind: "session_not_resumed", text: text}) == %{title: "Started a new session", detail: text}
   end
 

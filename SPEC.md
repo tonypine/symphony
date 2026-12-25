@@ -1111,10 +1111,20 @@ letter or a digit as "-">/<session id>.jsonl`, when that file exists, else the o
 A Code Review or QA run, which starts its agent itself, has one when its run profile's harness is
 `claude`. That folder is a sensitive
 path, so only a `.jsonl` file under it is ingested; a reported path anywhere else is ignored and
-logged. A Codex run, a run on a remote worker and a run with no session id have none. The copy is
+logged. A Codex run, a run on an SSH worker and a run with no session id have none. The copy is
 made in a task the orchestrator does not wait for, and the event keeps the time the run ended. A
 transcript the store refuses (over the size cap, not JSON lines, gone) leaves the event without
 one, logged once; the run still records exactly one `run.ended`.
+
+A run on a host has the same, whatever its kind and however it ended: its runner sends each session the run
+was in, whole, before it reports the run's end, as an `agent.event` of kind `transcript` whose artifact is the
+session file (`data`: `session_id`, `run_ids`, `part`, `parts`), the run's secrets taken out of it as out of
+any report. Symphony puts those artifacts on the `run.ended` of the runs the event names that reported
+that session themselves, whichever of the two is written first; `payload.transcript` stays empty for them. A
+session over 90% of the size cap goes in several artifacts, cut between entries; an entry too large for one
+by itself is replaced by an entry that says its size and why it is left out. A session that cannot be sent is a
+note on the ticket with why. The sessions of a run whose runner was gone before it could send them are sent
+by the ticket's next run in the sandbox that holds them (`unsent_sessions` of the run spec's context).
 
 On a host a pass works in the ticket's own clone, and writes nothing there. Every file of it (the
 pictures and reports of the QA tools, the Gallery pictures to judge, what its agents write, the files
@@ -5749,7 +5759,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   failing the save, named), each sent with its SHA-256 to
   Symphony, which keeps them outside every clone (a run's pieces together at most 8 GB; a piece whose upload was cut off
   is removed), then `work.saved` (or `work.save_failed` with why). Only the ticket's last save is kept, and the ticket's
-  end or Start over removes it. A run placed on a host of the same system that does not hold the ticket's sandbox puts
+  end or Start over removes it (each run's session stays on its `run.ended`). A run placed on a host of the same system that does not hold the ticket's sandbox puts
   the last save back in a clone made new; one placed on a host whose sandbox of the ticket is older than the last save
   (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
   whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
@@ -8481,7 +8491,10 @@ Minimum endpoints:
     transcript buffer, in chronological order where possible.
   - `GET /api/v1/issues/<issue_identifier>/transcript` MAY be supported as a current/default-repository
     shortcut.
-  - If no matching issue/transcript is known to the current state, return `404` with an error response.
+  - An issue that is not in the current state (a finished one) MUST be answered from its record: `events` of
+    the newest run that kept a transcript, its `run_id`, and `runs`, every ended run that kept one, newest
+    first, each with its `transcripts`' artifacts.
+  - If neither the current state nor the issue's record holds a transcript, return `404` with an error response.
 
 - `POST /api/v1/refresh`
   - Queues an immediate tracker poll + reconciliation cycle (best-effort trigger; implementations

@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   alias SymphonyElixir.{Artifacts, Paths, PhaseSteps, RepoManifest, StepList, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, RefusedReports, Report, RunToken, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RefusedReports, Report, RunToken, SessionTranscripts, TicketContext}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
   @repo_key "symphony"
@@ -44,6 +44,60 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert Report.apply(@run_id, [report(2), report(3), report(4)]) == {:ok, 4}
 
     assert texts() == ["seq 1", "seq 2", "seq 3", "seq 4"]
+  end
+
+  describe "an agent's session a runner sent whole" do
+    @session ~s({"type":"user"}\n)
+
+    defp session_reports(run_id, seq, run_ids, contents) do
+      sent = %{"run_id" => run_id, "kind" => "transcript", "data" => %{"session_id" => "s-1", "run_ids" => run_ids, "part" => 1, "parts" => 1}}
+      artifact = %{"artifact" => Base.encode64(contents), "artifact_meta" => %{"kind" => "transcript", "label" => "Agent session s-1", "extension" => ".jsonl"}}
+
+      [
+        report(seq, "agent.event", %{"run_id" => run_id, "kind" => "session", "data" => %{"session_id" => "s-1"}}),
+        report(seq + 1, "agent.event", sent, artifact)
+      ]
+    end
+
+    defp ended!(run_id) do
+      {:ok, event} = TicketEvents.record(@repo_key, @issue_id, "run.ended", %{run_id: run_id, exit: "ended"}, run_id: run_id)
+      event
+    end
+
+    defp kept(run_id) do
+      [%{artifacts: artifacts}] = TicketEvents.query(@issue_id, types: ["run.ended"], run_id: run_id, limit: :all)
+
+      for id <- artifacts do
+        {:ok, path} = Artifacts.path(id)
+        File.read!(path)
+      end
+    end
+
+    test "is on its run's end, though a stopped run ended before its runner's last reports came" do
+      ended!(@run_id)
+      assert Report.apply(@run_id, session_reports(@run_id, 1, [@run_id], @session)) == {:ok, 2}
+      assert kept(@run_id) == [@session]
+    end
+
+    test "is on the end of an earlier run lost before its runner sent it, and on no run that did not report it" do
+      run = %{repo_key: @repo_key, run_id: "run-0", issue_id: @issue_id, issue_identifier: "SY-9"}
+      :ok = RunStore.put_run(Map.put(run, :started_at, DateTime.utc_now()))
+      assert Report.apply("run-0", Enum.take(session_reports("run-0", 1, [], @session), 1)) == {:ok, 1}
+      Enum.each(["run-0", "run-other"], &ended!/1)
+      assert [%{session_id: "s-1", run_ids: ["run-0"]}] = SessionTranscripts.unsent_sessions(@issue_id)
+
+      assert Report.apply(@run_id, session_reports(@run_id, 1, ["run-0", "run-other"], @session)) == {:ok, 2}
+
+      assert kept("run-0") == [@session]
+      assert kept("run-other") == []
+      assert SessionTranscripts.unsent_sessions(@issue_id) == []
+    end
+  end
+
+  test "a ticket whose record cannot be read keeps a run's end: its sessions are not put on it, and the log says why" do
+    log = capture_log(fn -> assert SessionTranscripts.attach_after_run_ended(nil) == :ok end)
+    assert log =~ "Agent sessions not put on the run.ended events of issue_id=nil: :invalid_issue_id"
+    assert SessionTranscripts.unsent_sessions(nil) == []
   end
 
   test "a batch is applied in seq order whatever order it arrives in, and a repeated seq once" do

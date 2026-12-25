@@ -336,7 +336,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
     # Its work is saved before its end is reported: all of it was pushed, so the session file alone, sent
     # with its SHA-256.
     assert_receive {:saved_piece, "session.jsonl", sha256, ~s({"type":"user"}\n)}
-    assert [_saved, %{"type" => "run.finished"}] = Enum.take(journal, -2)
+    # Then the session goes whole, for the ticket to keep once the saved work is gone.
+    assert [%{"type" => "work.saved"}, %{"type" => "agent.event", "artifact" => session} = sent, %{"type" => "run.finished"}] = Enum.take(journal, -3)
+    assert %{"kind" => "transcript", "data" => %{"session_id" => "session-1", "run_ids" => ["run-1"], "part" => 1, "parts" => 1}} = sent["payload"]
+    assert Base.decode64!(session) == ~s({"type":"user"}\n)
 
     assert %{"payload" => %{"head" => ^head, "session_id" => "session-1", "pieces" => [%{"name" => "session.jsonl", "sha256" => ^sha256}]}} =
              Enum.find(journal, &(&1["type"] == "work.saved"))

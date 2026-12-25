@@ -787,6 +787,12 @@ that walks no steps. It is JSON lines (`text/x-ndjson`), one object a line:
 | `duration_ms` | On a result, how long its call took. |
 | `failed` | `true` on a result whose call failed. |
 
+`GET /api/v1/issues/:identifier/transcript` (and under `/api/v1/repos/:repo_key`) answers the whole session's own
+entries as `events`. For a ticket Symphony no longer runs or watches they are the newest run's that kept a
+session (`run_id`), and `runs` lists every ended run that did, newest first: `run_id`, `run_kind`, `run_number`,
+`ended_at` and `transcripts`, its artifacts (`id`, `kind`, `mime`, `label`, `available`, `url`). A session too large for
+one artifact has several, in order.
+
 A step's slice holds the lines of every turn it ran (a retry adds to them), cut only at whole entries, so a
 session's slices concatenated are the lines of its whole transcript. A machine step has no slice, a turn that
 said nothing leaves none, and a session Symphony reads no transcript of (Codex's, or one on another host)

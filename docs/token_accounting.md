@@ -308,6 +308,7 @@ That is a strong signal for Symphony:
 If Symphony documents token reporting externally, the contract should be:
 
 - Live token totals come from Codex thread-scoped cumulative usage.
+- What the next cumulative report is measured against is kept with the run's totals (`reported_tokens` on its row), so a run on a host taken back after a restart adds only what came since.
 - Incremental usage may also be emitted, but Symphony does not use it for totals.
 - Turn-completed usage is event-specific and should not be assumed to be a fresh additive increment.
 - Reporting is thread-based, and multiple turns can occur on one thread.

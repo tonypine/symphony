@@ -2208,7 +2208,53 @@ defmodule SymphonyElixirWeb.Presenter do
       {:running, running} -> {:ok, running_transcript_payload(running, repo_key)}
       {:watching, watching} -> {:ok, watching_transcript_payload(watching, repo_key)}
       {:retry, retry} -> {:ok, retry_transcript_payload(retry, repo_key)}
-      nil -> {:error, :issue_not_found}
+      nil -> ended_runs_transcript_payload(repo_key, issue_identifier)
+    end
+  end
+
+  # A ticket Symphony no longer runs or watches answers what its runs kept on its record: the newest run's
+  # session, and where each run's is.
+  defp ended_runs_transcript_payload(repo_key, issue_identifier) do
+    with %{} = record <- ticket_state_by_identifier(issue_identifier),
+         true <- repo_key_matches?(record, repo_key),
+         [newest | _rest] = runs <- kept_transcripts(record) do
+      {:ok,
+       %{
+         repo_key: record.repo_key,
+         issue_id: record.issue_id,
+         issue_identifier: issue_identifier,
+         state: record.phase,
+         run_id: newest.run_id,
+         events: Enum.flat_map(newest.transcripts, &kept_transcript_events/1),
+         runs: runs
+       }}
+    else
+      _no_transcript -> {:error, :issue_not_found}
+    end
+  end
+
+  # The ticket's ended runs that kept a session, newest first, each with its transcripts' artifacts.
+  defp kept_transcripts(%{repo_key: repo_key, issue_id: issue_id}) do
+    ended = issue_id |> RunStore.list_ticket_events(types: ["run.ended"]) |> List.wrap() |> Enum.filter(&match?(%Event{}, &1))
+    artifacts = ticket_artifacts(repo_key, issue_id, ended)
+
+    for event <- Enum.reverse(ended),
+        transcripts = event.artifacts |> Enum.map(&ticket_artifact_json(&1, artifacts)) |> Enum.filter(&(&1.kind == "transcript")),
+        transcripts != [] do
+      %{
+        run_id: event.payload.run_id,
+        run_kind: Map.get(event.payload, :run_kind),
+        run_number: Map.get(event.payload, :run_number),
+        ended_at: iso8601(event.at),
+        transcripts: transcripts
+      }
+    end
+  end
+
+  defp kept_transcript_events(%{id: id}) do
+    case Artifacts.path(id) do
+      {:ok, path} -> Quality.transcript_file_events(path)
+      {:error, _expired} -> []
     end
   end
 

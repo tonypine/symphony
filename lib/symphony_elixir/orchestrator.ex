@@ -91,7 +91,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss, SetupSteps}
-  alias SymphonyElixir.RemoteRuns.SandboxRemoval
+  alias SymphonyElixir.RemoteRuns.{SandboxRemoval, SessionTranscripts}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -6607,8 +6607,14 @@ defmodule SymphonyElixir.Orchestrator do
 
     case run_transcript(issue_id, run_id, running_entry) do
       {:ok, path} -> record_run_ended_with_transcript(repo_key, issue_id, path, payload, opts)
-      :none -> TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+      :none -> record_run_ended_without_transcript(repo_key, issue_id, payload, opts)
     end
+  end
+
+  # A run on a host had its runner send its sessions, before its end or, a stopped one, after it.
+  defp record_run_ended_without_transcript(repo_key, issue_id, payload, opts) do
+    TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+    SessionTranscripts.attach_after_run_ended(issue_id)
   end
 
   # What a run that changed code changed, as its `run.changed` event, read from git alone
