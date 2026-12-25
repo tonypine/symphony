@@ -100,7 +100,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Notes"}, linear_client: client)
 
       assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-2", "linear_update_comment", arguments, linear_client: refused)
-      assert %{"error" => %{"code" => ":comment_not_owned_by_run"}} = output(result)
+      assert %{"error" => %{"code" => "comment_not_owned_by_run"}} = output(result)
       assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-2", "linear_delete_comment", %{"comment_id" => "note"}, linear_client: refused)
 
       assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_delete_comment", %{"comment_id" => "note"}, linear_client: client)
@@ -539,7 +539,8 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
 
       assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
-      assert %{"error" => %{"code" => "run_branch_unavailable"}} = output(result)
+      assert %{"error" => %{"code" => "branch_not_on_github", "branch" => "auto/SY-1", "message" => message}} = output(result)
+      assert message =~ "Symphony pushes the branch itself when the run reaches its `handoff` step"
       refute_received {:gh, _args, _cwd}
     end
 

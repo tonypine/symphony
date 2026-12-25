@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.ToolErrorSentenceTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.{ErrorSentence, ToolErrorSentence}
 
   defp symphony_error(error), do: Jason.encode!(%{"error" => error}, pretty: true)
@@ -27,14 +28,14 @@ defmodule SymphonyElixir.ToolErrorSentenceTest do
              "path is required"
   end
 
-  test "an error with no message reads as its code's sentence, a branch with no pull request as that" do
-    no_pr = ~s({:gh_failed, ["pr", "view", "auto/SY-11"], 1, "no pull requests found for branch \\"auto/SY-11\\""})
+  test "a failed GitHub command reads as what GitHub said" do
+    answer = &symphony_error(FailureAnswer.answer({:gh_failed, ["pr", "view", "auto/SY-11"], 1, &1}))
 
-    assert ToolErrorSentence.describe("mcp__symphony__github_get_pull_request", symphony_error(%{"code" => no_pr, "message" => "Dynamic tool execution failed."})) ==
-             "No pull request for this branch yet."
+    assert ToolErrorSentence.describe("mcp__symphony__github_get_pr_checks", answer.("HTTP 502")) == "GitHub answered: HTTP 502 (gh ended with status 1)."
+    assert ToolErrorSentence.describe("mcp__symphony__github_merge_pull_request", answer.("no pull requests found for branch \"auto/SY-11\"")) == "No pull request for this branch yet."
+  end
 
-    gh = ~s({:gh_failed, ["pr", "view"], 1, "HTTP 502"})
-    assert ToolErrorSentence.describe("mcp__symphony__github_get_pr_checks", symphony_error(%{"code" => gh})) == "A GitHub command failed."
+  test "an error with no message reads as its code's sentence" do
     assert ToolErrorSentence.describe("x", symphony_error(%{"code" => "missing_linear_api_token"})) == "Symphony has no Linear API token."
     assert ToolErrorSentence.describe("x", symphony_error(%{"code" => "qa_never_heard_of_it_zz"})) == ToolErrorSentence.unknown_sentence()
     assert ToolErrorSentence.describe("x", symphony_error(%{"code" => "closed_door_q"})) == ToolErrorSentence.unknown_sentence()

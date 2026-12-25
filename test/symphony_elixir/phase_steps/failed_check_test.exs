@@ -437,7 +437,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       refused = fn _repo, _target, _opts -> {:error, {:ci_log_unavailable, "8", {:gh_failed, ["api"], 1, "gh: Gone (HTTP 410)"}}} end
       lint_failure = failure([%{name: "lint", job_id: "8"}])
       assert %{failed_checks: [%{error: error}]} = FailedCheck.read_for_host(lint_failure, read.pr_url, refused)
-      assert error =~ "from GitHub. The log of job 8 could not be read. gh ended with status 1. GitHub answered: gh: Gone (HTTP 410)"
+      assert error =~ "from GitHub. The log of job 8 could not be read. GitHub answered: gh: Gone (HTTP 410) (gh ended with status 1)."
       assert dialyzer.error == "Symphony could not read the failed job from GitHub. The check runs only in CI."
       assert audit.error == "Symphony could not read the failed job from GitHub. The check has no job to read."
 

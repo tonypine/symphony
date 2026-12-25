@@ -317,7 +317,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert attrs.description =~
              "* Run: not known\n* Commit: `9f54098b`\n* Job “release gate”, GitHub does not say which step ([log](#{@url}/job/7001#step:3:1))\n" <>
                "* The log of job “release gate”, step “Test the update” could not be read, so what it says is not here " <>
-               "(Symphony's `github_ci_log` tool tries again with `job_id` 7001). gh ended with status 1. GitHub answered: HTTP 502\n\n## Goal"
+               "(Symphony's `github_ci_log` tool tries again with `job_id` 7001). GitHub answered: HTTP 502 (gh ended with status 1).\n\n## Goal"
 
     refute attrs.description =~ "Read the whole log"
     assert fix_of("symphony", "release").job_id == "7001"
@@ -345,7 +345,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, unlisted)) end)
     assert_received {:create, attrs, _opts}
     refute attrs.description =~ "## The failed step's log"
-    assert attrs.description =~ "* GitHub did not give the run's jobs, so the failed step and its log are not here. gh ended with status 1. GitHub answered: HTTP 502\n"
+    assert attrs.description =~ "* GitHub did not give the run's jobs, so the failed step and its log are not here. GitHub answered: HTTP 502 (gh ended with status 1).\n"
     assert MainWorkflows.failed(build(%{repo: nil}), opts) == {:error, {:unknown_repo, nil}}
   end
 

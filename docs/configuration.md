@@ -4445,6 +4445,14 @@ others to the implementation runs.
 | `github_push_branch` | Pushes the branch (see [Push check](#push-check)). |
 | `github_merge_pull_request` | Squash-merges it, only in `Merging` with every check green. |
 
+A tool that fails answers a short `code` and a `message` in plain words. When a `gh` or git command
+failed, the message is what GitHub or git said and how the command ended (`github_refused`,
+`git_failed`), never the command or the text the agent sent. When GitHub refuses to open a pull
+request, Symphony looks up why and says what to do: the branch is not on GitHub yet
+(`branch_not_on_github`, with who pushes it: Symphony at the `handoff` step for a run on a host), its
+pull request is already open (`pull_request_already_open`, with its `url`), or it has no commits of its
+own (`no_commits_for_pull_request`).
+
 The epic review uses `github_ci_log` to name why CI failed on the commit it reviews (on a host,
 where the sandbox has no GitHub tools, its prompt lists the CI runs Symphony read instead), and Symphony
 quotes the same log (failed steps, annotations, the last 60 lines of each failed job) in the

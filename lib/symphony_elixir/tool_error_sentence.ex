@@ -23,7 +23,6 @@ defmodule SymphonyElixir.ToolErrorSentence do
   alias SymphonyElixir.Runner.SecretRedaction
 
   @unknown_sentence "The tool failed."
-  @no_pull_request "No pull request for this branch yet."
   @own_code "Symphony's tool hit an error in its own code."
   @commands ~w(bash shell)
   @short_line_chars 80
@@ -102,23 +101,11 @@ defmodule SymphonyElixir.ToolErrorSentence do
   defp error_sentence(%{"message" => message}) when is_binary(message) and message not in @empty_messages and message != "",
     do: first_sentence(message)
 
-  defp error_sentence(%{"code" => code} = error) when is_binary(code) do
-    cond do
-      Enum.any?([code, Map.get(error, "reason")], &(is_binary(&1) and &1 =~ "no pull requests found")) -> @no_pull_request
-      tag = tag(code) -> known(ErrorSentence.describe(tag))
-      true -> nil
-    end
+  defp error_sentence(%{"code" => code}) when is_binary(code) do
+    if tag = existing_atom(code), do: tag |> ErrorSentence.describe() |> known()
   end
 
   defp error_sentence(_error), do: nil
-
-  # The atom a code names, as itself ("gh_failed") or as an inspected term ("{:gh_failed, …}").
-  defp tag(code) do
-    case Regex.run(~r/\A\{?:?([a-z_][a-zA-Z0-9_]*)/, code) do
-      [_whole, name] -> existing_atom(name)
-      nil -> nil
-    end
-  end
 
   defp existing_atom(name) do
     String.to_existing_atom(name)

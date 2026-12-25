@@ -1287,7 +1287,7 @@ defmodule SymphonyElixir.EpicReviewTest do
 
       assert [ci] = created_subissues()
       assert ci["description"] =~ "printf: write error: Broken pipe"
-      assert ci["description"] =~ "This job's log could not be read. gh ended with status 1. GitHub answered: gh: Not Found (HTTP 404)\n\nThe last 0 lines of the whole job's log"
+      assert ci["description"] =~ "This job's log could not be read. GitHub answered: gh: Not Found (HTTP 404) (gh ended with status 1).\n\nThe last 0 lines of the whole job's log"
     end
 
     test "a log Symphony cannot read is named in the follow-up, and the follow-up is still filed" do
@@ -1297,7 +1297,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: red_gh(overrides)) end)
 
       assert [ci] = created_subissues()
-      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log. gh ended with status 1. GitHub answered: HTTP 404: Not Found\n"
+      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log. GitHub answered: HTTP 404: Not Found (gh ended with status 1).\n"
       assert log =~ "Epic review could not read the failed log of run 501"
     end
 
@@ -1307,7 +1307,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: gh_runner({"HTTP 502", 1})) end)
 
       assert [ci] = created_subissues()
-      assert ci["description"] =~ "## CI log\n\nSymphony could not read the CI runs of `c0ffee001122`. gh ended with status 1. GitHub answered: HTTP 502"
+      assert ci["description"] =~ "## CI log\n\nSymphony could not read the CI runs of `c0ffee001122`. GitHub answered: HTTP 502 (gh ended with status 1)."
       assert log =~ "Epic review could not read CI on c0ffee001122 for its follow-up"
     end
 

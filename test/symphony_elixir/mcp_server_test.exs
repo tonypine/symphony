@@ -949,7 +949,8 @@ defmodule SymphonyElixir.McpServerTest do
       decoded = Jason.decode!(content["text"])
       assert decoded["error"]["code"] == "dependency_audit_failed"
       assert decoded["error"]["message"] =~ "dependency audit failed"
-      assert decoded["error"]["reason"] =~ "git_failed"
+      assert decoded["error"]["reason"] =~ "git "
+      refute decoded["error"]["reason"] =~ "{:"
 
       assert_receive {:audit_called, ^workspace, audit_opts}
       assert audit_opts[:repo_key] == "default"
