@@ -6093,8 +6093,14 @@ A machine step that fails goes back to its agent step. When that step then chang
 step reads (the same files, uncommitted ones included, and the same services started; or, from one clean
 head to the next, no file among its inputs) and it fails again, the run MUST end `failed` there, its error
 naming the step, how it failed and the reason the agent recorded, and the ticket goes where a failed run
-goes. A step that reads the ticket's state rather than files (the findings, the plan's checks) is not held
-to this, and a person's answer starts the count again.
+goes. A person's answer starts the count again. Two kinds of step are not held to this. The findings step and
+the plan's checks step read the ticket, not files: the agent settles them with a record (a finding resolved, a check
+proved or its waiver asked for) and no file changed, so unchanged files say nothing of them; refused checks have a
+limit of their own, which asks the person. An agent step that records `failed` and returns to an earlier step
+(`returns_to`) is that agent's own decision, read no inputs, and has no limit.
+
+A command of a static check that ends non-zero MUST fail its step, also when it printed nothing: its finding then
+says "`<name>` ended with status <n> and printed nothing".
 
 A machine step whose last run in the same run, of the same commands, passed on an earlier clean
 head MUST NOT run again when none of the files changed since that head is one of its inputs: it is

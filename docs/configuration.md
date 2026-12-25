@@ -3865,6 +3865,12 @@ reads and it fails again, one more round would only say the same: the run on a h
 `The "<step>" step failed twice on the same inputs: the "<agent step>" step changed nothing it reads`, with
 how it failed and what the agent recorded, and the Conductor reads it as any failed run. The agent may
 still try anything, a service or a tool outside the workspace included: the second try shows whether it helped.
+Two kinds of step are not covered:
+
+- The findings step and the plan's checks step: they read the ticket, which the agent settles by a record with
+  no file changed, so unchanged files say nothing of them. Refused checks have their own limit, which asks you.
+- An agent step that records `failed` and returns to an earlier step: that is the agent's own decision, not a
+  machine's answer on some inputs, and nothing limits how often it does.
 
 **A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
@@ -4751,7 +4757,7 @@ It returns `formatted`, the files a fix rewrote (the changed files whose content
 and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
 `checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
 findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
-when nothing reads), `not_run` when its checks checked nothing, or `empty` when the manifest has
+when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
 nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
 its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
 finding.

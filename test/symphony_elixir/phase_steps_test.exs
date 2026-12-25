@@ -535,6 +535,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert detail =~ "  mix format: lib/a.ex: not formatted\n"
     end
 
+    test "a check that fails and prints nothing fails its step, and its reason says so", ctx do
+      context = box_context(ctx, fn command -> {:ok, {"", if(command =~ "go vet", do: 3, else: 0)}} end)
+
+      assert {:failed, output} = run_box(context, "fast_checks")
+      assert output =~ "  go vet: `go vet` ended with status 3 and printed nothing\n"
+      assert [%{payload: %{outcome: "failed", reason: "`go vet` ended with status 3 and printed nothing"}}] = events("step.completed")
+    end
+
     test "with no finding, a check that did not run ends the step with no result, not a failure of the code", ctx do
       context = box_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
 
