@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
   plan (`SymphonyElixir.TicketPlan`); this module holds what Symphony does around it.
 
   It is due (`due?/2`) when the run about to start is a ticket's first (an implementation run), the
-  ticket holds no `plan.written` and no run
+  ticket holds no `plan.written` (a sub-ticket holds a first draft from its birth when the turn that split its
+  parent wrote its plan, and its first step is then the trace) and no run
   other than the Conductor's ever started or ended on it. A ticket
   that has a run or a plan is never groomed, so one in flight keeps the behaviour it had. The same
   turn also runs before any dispatch, as soon as a person writes a message on a ticket it is due
@@ -225,7 +226,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   @spec publish(String.t(), Issue.t(), Event.t(), keyword()) ::
           {:ok, Event.t()} | {:error, {:refused | :unrecorded, String.t()}}
   def publish(repo_key, %Issue{} = issue, %Event{type: "plan.drafted", payload: draft, id: id}, opts),
-    do: record_plan(&TicketPlan.write/4, repo_key, issue, Map.drop(draft, @draft_fields), [idempotency: "plan.written:#{id}", ids_kept: true] ++ opts)
+    do: record_plan(&TicketPlan.write/4, repo_key, issue, draft |> Map.drop(@draft_fields) |> TicketPlan.without_sub_ticket_plans(), [idempotency: "plan.written:#{id}", ids_kept: true] ++ opts)
 
   defp record_plan(record, repo_key, %Issue{id: issue_id} = issue, plan, opts) do
     {split_opts, opts} = Keyword.split(opts, [:repo])

@@ -504,6 +504,57 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert [%{identifier: ^api}, %{identifier: ^list}] = TicketPlan.current(ctx.issue_id).sub_tickets
     end
 
+    test "a sub-ticket whose plan the split wrote starts with its trace, and a message to it has its own Conductor change that plan first", ctx do
+      Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
+      own = Map.update!(written(), "checks", &Enum.take(&1, 1))
+      entries = Enum.map(subs(), &Map.put(&1, "plan", own))
+      split = planned(%{"shape" => "split", "sub_tickets" => entries})
+      capture_log(fn -> assert groom_through(ctx, split) == :again end)
+
+      [api, list] = Enum.map(TicketPlan.current(ctx.issue_id).sub_tickets, &record_of(&1.identifier))
+      child = fn record -> %{ctx | issue_id: record.issue_id, issue: %{ctx.issue | id: record.issue_id, identifier: record.issue_identifier, title: record.title}} end
+      assert PlanTrace.next_step(Facts.events(api.issue_id), []) == :trace
+      only_traced = fn %{junction: "plan_trace"}, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace())], 500} end
+      assert Conductor.run(plan(child.(api)), child.(api).issue, turn: only_traced, worker_host: "elsewhere") == :again
+      assert Conductor.run(plan(child.(api)), child.(api).issue, turn: no_turn(), worker_host: "elsewhere") == :ok
+      assert %{version: 1, text: "Approach: store the filter with the view state."} = TicketPlan.current(api.issue_id)
+
+      # The second has not started: a person's message to it is newer than the plan it was given.
+      {:ok, _message} = TicketEvents.record("default", list.issue_id, "message.sent", %{text: "Per window, please."}, actor: {:person, "Tony"})
+      assert PlanTrace.next_step(Facts.events(list.issue_id), []) == :draft
+      test = self()
+
+      redraft = fn %{junction: "grooming"}, _issue, _run_id, prompt ->
+        [_instructions, facts] = String.split(prompt, ~r/The facts \(JSON[^\n]*\n/, parts: 2)
+        send(test, {:facts, Jason.decode!(facts)})
+        change = %{"text_edits" => [%{"find" => "the view state", "replace" => "each window's view state"}]}
+        {:ok, [answer(%{"plan_change" => change, "update" => "Per window.\n\nNext: one run."})], 1}
+      end
+
+      assert Conductor.run(plan(child.(list)), child.(list).issue, turn: redraft, worker_host: "elsewhere") == :again
+      assert_received {:facts, %{"last_draft" => %{"text" => "Approach: store the filter with the view state."}, "messages" => [%{"text" => "Per window, please."}]}}
+      assert %{payload: %{text: "Approach: store the filter with each window's view state."}} = PlanTrace.draft(Facts.events(list.issue_id))
+      assert PlanTrace.next_step(Facts.events(list.issue_id), []) == :trace
+    end
+
+    test "a sub-ticket an interrupted split left with no ask is given its ask and its plan", ctx do
+      own = Map.update!(written(), "checks", &Enum.take(&1, 1))
+      [entry | _rest] = subs()
+      split = planned(%{"shape" => "split", "sub_tickets" => [Map.put(entry, "plan", own)]})
+      no_team = [routed_teams: fn _repo -> [] end]
+      capture_log(fn -> assert groom_through(%{ctx | issue: %{ctx.issue | team: nil}}, split, no_team) == :again end)
+
+      # Created under the ticket, and the process stopped before anything more was written.
+      left = "left-behind-#{System.unique_integer([:positive])}"
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: left, issue_identifier: "LEFT-1", phase: "Todo", title: "The API", parent: %{identifier: ctx.issue.identifier}})
+      {:ok, _filed} = TicketEvents.record("default", ctx.issue_id, "ticket.filed", %{identifier: "LEFT-1", title: "The API", kind: "split_off", by: "conductor"}, [])
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn()) == :again end)
+      assert [%{identifier: "LEFT-1"}] = TicketPlan.current(ctx.issue_id).sub_tickets
+      assert [%{text: "Add the filter."}] = TicketPlan.ask(left)
+      assert PlanTrace.next_step(Facts.events(left), []) == :trace
+    end
+
     test "a ticket labelled plan is split too, and its label is taken off", ctx do
       labelled = %{ctx.issue | labels: ["plan"]}
       :ok = RunStore.put_ticket_state(Map.put(ctx.record, :labels, labelled.labels))
@@ -576,6 +627,29 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
   end
 
+  # What a run used, by kind, on its `run.ended`: each prompt's last report, one cut at the time limit too.
+  test "a run's tokens are recorded by kind over every prompt of it", ctx do
+    test = self()
+
+    said = fn
+      %{resume_session_id: "s1", report_usage: report}, _issue, _run_id, _prompt ->
+        report.(%{new_input_tokens: 5, cached_input_tokens: 50, output_tokens: 7})
+        send(test, :asked_again)
+        Process.sleep(:infinity)
+
+      %{report_usage: report}, _issue, _run_id, _prompt ->
+        report.(%{new_input_tokens: 10, cached_input_tokens: 0, output_tokens: 1})
+        report.(%{new_input_tokens: 30, cached_input_tokens: 100, output_tokens: 20})
+        {:ok, ["no plan"], 150, "s1"}
+    end
+
+    capture_log(fn -> assert Conductor.run(plan(ctx, %{timeout_ms: 500}), ctx.issue, turn: said, worker_host: "elsewhere") == :again end)
+    assert_received :asked_again
+    assert [%{payload: %{tokens: tokens, signal_details: %{usage: usage}}}] = events(ctx.issue_id, "run.ended")
+    assert is_integer(tokens)
+    assert usage == %{new_input_tokens: 35, cached_input_tokens: 150, output_tokens: 27}
+  end
+
   # The loop of drafts and traces, through the same entry as a dispatch takes (`Conductor.run/3`).
   describe "the plan's loop of drafts and traces" do
     # One step: a reviewer who finds `majors` major gaps in the draft and says every earlier one is closed.
@@ -638,7 +712,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
     defp answer!(ctx, question, answer), do: assert({:ok, _answered} = Questions.answer({:ticket, "default", ctx.issue_id}, question.id, answer))
 
-    test "a draft reads the gaps of the one before it, its reviewer nothing of them, and a second session marks each", ctx do
+    test "a draft reads the gaps of the one before it, and its reviewer nothing of them until its trace is written", ctx do
       rounds(ctx, [2])
       assert_received {:drafting, first}
       refute Map.has_key?(first, "open_gaps")
@@ -658,6 +732,94 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert step(ctx, 0) == :ok
       refute_received {:drafting, _facts}
       assert TicketPlan.groomed?(ctx.issue_id)
+    end
+
+    # One gap raised, answered by a redraft given as a change, and closed by the one turn that traces it.
+    # `sessions` says what a prompt of the reviewer's may be asked in: `:resumed` or `:lost`, a session
+    # its provider no longer has.
+    defp redrafted_and_traced(ctx, change, sessions) do
+      test = self()
+      assert groom(ctx, planned()) == :again
+      assert step(ctx, 1) == :again
+      flush()
+
+      script = fn
+        %{junction: "grooming"}, _issue, _run_id, _prompt ->
+          {:ok, [answer(%{"plan" => nil, "plan_change" => change, "update" => "One change.", "answers" => [%{"gap" => "g1", "answer" => "Named."}]})], 1}
+
+        %{resume_session_id: "sess-trace"} = plan, _issue, run_id, prompt ->
+          send(test, {:asked_in_session, run_id, prompt, plan.timeout_ms})
+          marks = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "Named."}]}
+          if sessions == :resumed, do: {:ok, [Jason.encode!(marks)], 20, "sess-trace"}, else: {:error, {:resume_not_found, %{}}, 0}
+
+        _plan, _issue, run_id, "You check" <> _rest = prompt ->
+          send(test, {:asked_whole, run_id, prompt_facts(prompt)})
+          {:ok, [Jason.encode!(%{"earlier" => [%{"id" => "g1", "state" => "partly", "proof" => "Half."}]})], 3}
+
+        _plan, _issue, run_id, prompt ->
+          send(test, {:traced, run_id, prompt})
+          {:ok, [Jason.encode!(trace())], 100, "sess-trace"}
+      end
+
+      step = fn -> Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere", surroundings: fn -> %{} end) end
+      assert step.() == :again
+      runs = length(events(ctx.issue_id, "run.started"))
+      assert step.() == :again
+      assert length(events(ctx.issue_id, "run.started")) == runs + 1
+      step
+    end
+
+    @named %{"text_edits" => [%{"find" => "the view state", "replace" => "the view state, in ViewState.swift"}]}
+
+    test "a gap is answered by a change of the draft and closed in the turn that traces it, in its own session", ctx do
+      publish = redrafted_and_traced(ctx, @named, :resumed)
+
+      # The draft is stored whole, as one written whole is: every reader sees a plan, its checks under their ids.
+      assert [%{payload: whole}, %{payload: changed}] = events(ctx.issue_id, "plan.drafted")
+      assert changed.text == "Approach: store the filter with the view state, in ViewState.swift."
+      assert Map.drop(changed, [:text, :version, :began_at, :answers, :update]) == Map.drop(whole, [:text, :version, :began_at, :answers, :update])
+      assert Map.keys(changed) -- Map.keys(whole) == [:answers]
+
+      # One run traced and marked: the gap reached it only after its trace, without the facts it already had.
+      assert_received {:traced, run_id, review}
+      refute review =~ "Nobody stores"
+      assert_received {:asked_in_session, ^run_id, marking, timeout_ms}
+      assert marking =~ "Nobody stores part 1."
+      refute marking =~ "ViewState.swift"
+      assert timeout_ms <= 5_000
+      assert [_first, %{run_id: ^run_id, payload: traced}] = events(ctx.issue_id, "plan.traced")
+      assert [%{run_id: ^run_id, payload: %{earlier: []}}] = events(ctx.issue_id, "plan.trace_read")
+      assert %{gaps: [], earlier: [%{id: "g1", state: "closed"}]} = traced
+      assert %{payload: %{tokens: 120}} = List.last(events(ctx.issue_id, "run.ended"))
+
+      assert publish.() == :ok
+      assert TicketPlan.current(ctx.issue_id).text == changed.text
+    end
+
+    test "the marks are asked of a fresh session, with all the facts, when the one that traced is gone", ctx do
+      _publish = redrafted_and_traced(ctx, @named, :lost)
+      assert_received {:asked_in_session, run_id, _prompt, _timeout_ms}
+      assert_received {:asked_whole, ^run_id, %{"plan" => %{"text" => "Approach: " <> _rest}} = facts}
+      assert %{"trace" => %{"segments" => [_segment]}, "earlier_gaps" => [%{"id" => "g1"}]} = facts
+      assert [_first, %{payload: %{earlier: [%{id: "g1", state: "partly"}]}}] = events(ctx.issue_id, "plan.traced")
+    end
+
+    test "a change that cannot be made goes back in the same turn, with why", ctx do
+      rounds(ctx, [1])
+      test = self()
+
+      script = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked, prompt})
+        edit = if prompt =~ "Symphony refused your answer", do: @named, else: %{"text_edits" => [%{"find" => "the store", "replace" => "x"}]}
+        {:ok, [answer(%{"plan_change" => edit, "update" => "One change."})], 1}
+      end
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere") == :again
+      assert_received {:asked, _first}
+      assert_received {:asked, again}
+      assert again =~ ~s(`plan_change.text_edits[1]` finds "the store" nowhere)
+      assert [_first, %{payload: %{text: "Approach: store the filter with the view state, in ViewState.swift."}}] = events(ctx.issue_id, "plan.drafted")
+      assert status_notes(ctx.issue_id) == []
     end
 
     test "traces that stop converging close the loop: the gaps go into one more draft, published with no trace and no question", ctx do
@@ -906,13 +1068,125 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert String.length(missing) == 5_000
     end
 
-    test "a session on the earlier gaps that marks none is a step that failed", ctx do
+    test "marks that fail lose no trace: it is stored before they are asked for, and they are asked again alone", ctx do
       rounds(ctx, [1])
       assert step(ctx, 0) == :again
+      flush()
       # The reviewer's own answer again, which marks nothing.
       log = capture_log(fn -> assert groom(ctx, planned()) == :again end)
       assert log =~ "the answer holds no `earlier`"
       assert [_first] = events(ctx.issue_id, "plan.traced")
+      assert [%{run_id: traced_by, payload: read}] = events(ctx.issue_id, "plan.trace_read")
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "the gaps found in its plan before were not marked: unreadable answer: the answer holds no `earlier`"
+
+      # The next step reads no plan again: a fresh session gives the marks, beside the trace that was stored.
+      assert step(ctx, 1) == :again
+      refute_received {:review, _facts}
+      assert_received {:earlier, %{"trace" => %{"segments" => [_segment], "gaps" => []}, "earlier_gaps" => [%{"id" => "g1"}], "plan" => _plan}}
+      assert [_first, %{run_id: marked_by, payload: marked}] = events(ctx.issue_id, "plan.traced")
+      assert marked_by != traced_by
+      assert Map.delete(marked, :earlier) == Map.delete(read, :earlier)
+      assert [%{id: "g1", state: "closed"}] = marked.earlier
+      assert groom(ctx, planned()) == :ok
+    end
+
+    test "marks their provider cannot give now wait, and the trace waits with them", ctx do
+      rounds(ctx, [1])
+      assert step(ctx, 0) == :again
+
+      limited = fn
+        _plan, _issue, _run_id, "You check" <> _rest -> {:error, {:usage_limited, %{}}, 0}
+        _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace())], 7}
+      end
+
+      assert {:wait, "the Conductor's provider is at its usage limit"} =
+               Conductor.run(plan(ctx), ctx.issue, turn: limited, worker_host: "elsewhere", usage_limit_seen: fn _info, _identifier -> :ok end)
+
+      assert status_notes(ctx.issue_id) == []
+      assert %{payload: %{tokens: 7}} = List.last(events(ctx.issue_id, "run.ended"))
+      assert [_read] = events(ctx.issue_id, "plan.trace_read")
+      assert step(ctx, 1) == :again
+      assert [_first, %{payload: %{gaps: [], earlier: [%{state: "closed"}]}}] = events(ctx.issue_id, "plan.traced")
+    end
+
+    test "a trace that cannot be stored asks for no marks, and its turn's tokens still count", ctx do
+      rounds(ctx, [1])
+      assert step(ctx, 0) == :again
+      test = self()
+
+      refusing = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked, prompt})
+        {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
+        {:ok, [Jason.encode!(trace())], 7}
+      end
+
+      on_exit(fn -> :mnesia.change_table_access_mode(@events_table, :read_write) end)
+      traced = fn -> Conductor.run(plan(ctx), ctx.issue, turn: refusing, worker_host: "elsewhere") end
+      log = capture_log(fn -> assert {:wait, "a failed step of Grooming could not be counted" <> _why} = traced.() end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_write)
+      assert log =~ "its plan was not traced: the trace of its plan could not be recorded"
+      assert_received {:asked, _review}
+      refute_received {:asked, _marks}
+      assert events(ctx.issue_id, "plan.trace_read") == []
+    end
+
+    # One trace of a first draft whose answers are `answers`, one per prompt: what each prompt was asked with.
+    defp traced_with(ctx, answers) do
+      assert step(ctx, 0) == :again
+      test = self()
+      {:ok, left} = Agent.start_link(fn -> answers end)
+
+      script = fn plan, _issue, run_id, prompt ->
+        send(test, {:asked, run_id, plan[:resume_session_id], prompt})
+        Agent.get_and_update(left, fn [answer | rest] -> {answer, rest} end)
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere") == :again end)
+      assert Agent.get(left, & &1) == []
+    end
+
+    test "a trace that cannot be read goes back to its session once, with why, in the same run", ctx do
+      unread = Jason.encode!(%{trace() | "segments" => []})
+      traced_with(ctx, [{:ok, [unread], 5, "sess-trace"}, {:ok, [Jason.encode!(trace())], 6, "sess-trace"}])
+
+      assert_received {:asked, run_id, nil, _review}
+      assert_received {:asked, ^run_id, "sess-trace", given_back}
+      assert given_back =~ "Symphony refused your answer to this turn, and nothing of it was recorded or sent: `segments` must hold at least one entry"
+      assert [%{run_id: ^run_id, payload: %{segments: [%{id: "p1"}]}}] = events(ctx.issue_id, "plan.traced")
+      assert %{payload: %{tokens: 11}} = List.last(events(ctx.issue_id, "run.ended"))
+      assert status_notes(ctx.issue_id) == []
+    end
+
+    test "a second trace that cannot be read is a step that failed, with why on the ticket", ctx do
+      # A harness that resumes no session is asked with the whole prompt and the answer it gave.
+      traced_with(ctx, [{:ok, ["I read it all."], 5}, {:ok, [Jason.encode!(%{trace() | "segments" => []})], 6}])
+      assert_received {:asked, run_id, nil, review}
+      assert_received {:asked, ^run_id, nil, again}
+      assert String.starts_with?(again, review)
+      assert again =~ "I read it all."
+      assert again =~ "the answer holds no JSON object"
+      assert events(ctx.issue_id, "plan.traced") == []
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "its plan was not traced: unreadable answer: `segments` must hold at least one entry"
+      assert %{payload: %{tokens: 11}} = List.last(events(ctx.issue_id, "run.ended"))
+    end
+
+    test "a second try that ends with no answer tells both: what could not be read, and how it ended", ctx do
+      traced_with(ctx, [{:ok, ["I read it all."], 5}, {:error, :timeout, 0}])
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "the answer holds no JSON object; asked again, the turn ran past its time limit"
+    end
+
+    test "a second try its provider cannot take now waits", ctx do
+      assert step(ctx, 0) == :again
+
+      limited = fn _plan, _issue, _run_id, prompt ->
+        if prompt =~ "Symphony refused your answer", do: {:error, {:usage_limited, %{}}, 0}, else: {:ok, ["I read it all."], 5}
+      end
+
+      assert {:wait, "the Conductor's provider is at its usage limit"} =
+               Conductor.run(plan(ctx), ctx.issue, turn: limited, worker_host: "elsewhere", usage_limit_seen: fn _info, _identifier -> :ok end)
     end
 
     test "a trace that leaves a segment's evidence out is read, as what could not be read", ctx do

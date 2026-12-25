@@ -18,6 +18,9 @@ A gap about the pipeline itself is `closed`, whether the plan leaves it out or s
 `main` is green, that the next run there passes, that a build was published, that the pull request's own
 CI passes. Symphony watches each from GitHub and acts on it by itself, so no plan has to prove one.
 
+When you have just traced this plan in this conversation, `plan` and the other facts are the ones you were
+given there, and what you read then still holds: open only what a mark needs and you have not read.
+
 The suggested fix is one way; a plan that closes the gap another way has closed it. `trace` is a
 fresh reading of this same plan. When it lists the same gap itself, that one counts from now on:
 mark yours `closed`, with "it is gap" and that one's id as the proof.

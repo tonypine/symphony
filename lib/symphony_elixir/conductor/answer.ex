@@ -84,6 +84,9 @@ defmodule SymphonyElixir.Conductor.Answer do
       `s<its place>`. With a question (`ask_person`) the plan is left unread: the person answers
       first. A Grooming answer holds a plan or a question; one with neither is refused, and so is
       a plan that misses this shape. Its `instructions` may be null.
+    * `plan_change` (`last_draft:`, a Grooming turn's), in place of `plan`: what changes in the last draft
+      (`SymphonyElixir.Conductor.PlanChange`). The whole plan it makes is read as a `plan` is and is
+      the answer's `plan`; one that cannot be made, or that comes beside a `plan`, is refused.
 
     * `done` and `tree` (a turn's on a ticket with sub-tickets, `tree: true`: every turn on such a
       ticket but Grooming, whatever its junction, `SymphonyElixir.Conductor.Tree`): `done` is `true`
@@ -192,6 +195,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.CheckType
   alias SymphonyElixir.Conductor.Facts
+  alias SymphonyElixir.Conductor.PlanChange
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
@@ -387,7 +391,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept`, `qa_setting: true` and `last_draft: <the draft a `plan_change` changes, as decoded JSON, nil for
+  none>` (Grooming's), `new_ticket: true`, `waive: true`, `refuse_waiver: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -440,8 +445,21 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp answered_plan(answer, {:ok, ask_person}, opts) do
     asks? = Keyword.get(opts, :message, false) == true and Map.get(answer, "ask") == true and is_nil(ask_person)
     read_plan = {Keyword.get(opts, :sub_tickets, :required), Keyword.get(opts, :qa_setting, false)}
-    plan(Map.get(answer, "plan"), plan_read(Keyword.get(opts, :plan, false), asks?, answer), ask_person, read_plan)
+
+    with {:ok, plan} <- whole_plan(answer, ask_person, opts),
+         do: plan(plan, plan_read(Keyword.get(opts, :plan, false), asks?, answer), ask_person, read_plan)
   end
+
+  # The plan the answer gives, or the one its `plan_change` makes of the last draft.
+  defp whole_plan(%{"plan_change" => %{} = change} = answer, nil, opts) do
+    cond do
+      not Keyword.has_key?(opts, :last_draft) -> {:ok, Map.get(answer, "plan")}
+      is_map(Map.get(answer, "plan")) -> {:error, "the answer holds a `plan` and a `plan_change`: give one of them"}
+      true -> PlanChange.apply_to(change, Keyword.fetch!(opts, :last_draft))
+    end
+  end
+
+  defp whole_plan(answer, _ask_person, _opts), do: {:ok, Map.get(answer, "plan")}
 
   # What only some turns' answers are read for: the final check's `done`, the waivers, the hold.
   defp extras(answer, opts) do
@@ -720,7 +738,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       limits: limits(Map.get(plan, "limits")),
       outcome: with_outcome(Map.get(plan, "checks")),
       parts: plan_parts(Map.get(plan, "parts")),
-      sub_tickets: sub_tickets(Map.get(plan, "sub_tickets"), plan_shape(plan), mode)
+      sub_tickets: sub_tickets(Map.get(plan, "sub_tickets"), plan_shape(plan), mode, qa_setting?)
     ]
 
     with {:ok, read} <- all_read(reads) do
@@ -1056,10 +1074,10 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   # Outside Grooming the sub-tickets are Symphony's to keep: none need be listed, and the ones
   # listed are read as what the turn wants of them (`kept_entry/2`).
-  defp sub_tickets(entries, _shape, :kept) when entries in [nil, []], do: {:ok, nil}
-  defp sub_tickets(entries, _shape, :kept), do: entries(entries, "plan.sub_tickets", TicketPlan.max_sub_tickets(), &kept_entry/2)
-  defp sub_tickets(_entries, "single", :required), do: {:ok, nil}
-  defp sub_tickets(entries, "split", :required), do: entries(entries, "plan.sub_tickets", TicketPlan.max_sub_tickets(), &sub_ticket/2)
+  defp sub_tickets(entries, _shape, :kept, _qa_setting?) when entries in [nil, []], do: {:ok, nil}
+  defp sub_tickets(entries, _shape, :kept, _qa_setting?), do: entries(entries, "plan.sub_tickets", TicketPlan.max_sub_tickets(), &kept_entry/2)
+  defp sub_tickets(_entries, "single", :required, _qa_setting?), do: {:ok, nil}
+  defp sub_tickets(entries, "split", :required, qa_setting?), do: entries(entries, "plan.sub_tickets", TicketPlan.max_sub_tickets(), &sub_ticket(&1, &2, qa_setting?))
 
   # An entry that names a sub-ticket the ticket has keeps it (with a new `ask` when it gives one);
   # one that names none is a new sub-ticket, which needs a title and an ask.
@@ -1094,20 +1112,38 @@ defmodule SymphonyElixir.Conductor.Answer do
     end
   end
 
-  defp sub_ticket(%{} = entry, place) do
+  defp sub_ticket(%{} = entry, place, qa_setting?) do
     where = "plan.sub_tickets[#{place}]"
 
     with {:ok, title} <- required_text(entry, "title", @ticket_title_max, where),
          {:ok, ask} <- required_whole(entry, "ask", @sub_ticket_ask_max, where),
-         {:ok, key} <- key(entry, place, where) do
+         {:ok, key} <- key(entry, place, where),
+         {:ok, plan} <- sub_ticket_plan(entry, where, qa_setting?) do
       %{key: key, title: title, ask: ask, after: names(Map.get(entry, "after"))}
+      |> put_present(:plan, plan)
       |> put_text(:repo, entry, 200, where)
       |> put_text(:identifier, entry, 50, where)
       |> then(&{:ok, &1})
     end
   end
 
-  defp sub_ticket(_entry, place), do: {:error, "`plan.sub_tickets[#{place}]` must be an object"}
+  defp sub_ticket(_entry, place, _qa_setting?), do: {:error, "`plan.sub_tickets[#{place}]` must be an object"}
+
+  # The plan of a new sub-ticket, read as the ticket's own is; one that is adopted keeps what it has.
+  defp sub_ticket_plan(%{"plan" => %{"shape" => "split"}}, where, _qa_setting?),
+    do: {:error, "`#{where}.plan` is a split: leave the `plan` of a sub-ticket that must be split out, and its own Grooming splits it"}
+
+  defp sub_ticket_plan(%{"plan" => %{} = plan} = entry, where, qa_setting?) do
+    case {optional_text(entry, "identifier", 50, where), plan |> Map.put("shape", "single") |> plan(true, nil, {:required, qa_setting?})} do
+      {identifier, _plan} when is_binary(identifier) -> {:ok, nil}
+      {nil, {:ok, read}} -> {:ok, read |> put_present(:services, services(Map.get(plan, "services"))) |> Map.reject(fn {name, value} -> name == :reason or is_nil(value) end)}
+      {nil, {:error, why}} -> {:error, "in `#{where}.plan`: #{why}"}
+    end
+  end
+
+  defp sub_ticket_plan(entry, where, _qa_setting?) do
+    if is_nil(Map.get(entry, "plan")), do: {:ok, nil}, else: {:error, "`#{where}.plan` must be an object"}
+  end
 
   # A list of 1 to `max` entries whose every entry reads (`read.(entry, its place)`), else the first refusal.
   defp entries([_ | _] = entries, where, max, _read) when length(entries) > max,

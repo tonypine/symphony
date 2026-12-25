@@ -26,6 +26,7 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
   defp event({:draft, began: began}, minute), do: draft(minute, began)
   defp event({:trace, majors}, minute), do: trace(minute, majors, [])
   defp event({:trace, majors, earlier}, minute), do: trace(minute, majors, earlier)
+  defp event({:trace_read, majors}, minute), do: %{trace(minute, majors, []) | type: "plan.trace_read"}
   defp event({:refused, draft_minute}, minute), do: event("plan.publish_refused", %{draft_id: "e#{draft_minute}", reason: "its split leaves out MT-2"}, minute)
   defp event(:failed, minute), do: %{event("note", %{text: "Grooming did not finish: the turn failed.", status: true}, minute) | idempotency: "grooming.try:#{minute}"}
   defp event(:main_run, minute), do: %{event("note", %{text: "The workflow failed again."}, minute) | idempotency: "main_run:#{minute}:1:failed"}
@@ -122,6 +123,20 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       assert next([:ask, :draft]) == :trace
       assert next([:ask, :draft, {:trace, 1}, :draft]) == :trace
       assert next([:ask, :draft, {:trace, 1}, :answer], [answered(@trace_again, 3)]) == :trace
+    end
+
+    test "a trace that was read and never marked is marked, not made again" do
+      unmarked = [:ask, :draft, {:trace, 1}, :draft, {:trace_read, 0}]
+      assert next(unmarked) == :mark
+      assert %{state: "tracing", round: 2, majors_by_round: [1]} = PlanTrace.view(events(unmarked), [])
+      # The trace that was read is a step that worked: its marks have two tries of their own.
+      assert next([:ask, :draft, {:trace, 1}, :draft, :failed, {:trace_read, 0}, :failed]) == :mark
+      assert next(unmarked ++ [:failed, :failed]) == {:ask, :failing}
+      assert next(unmarked ++ [:failed, :failed, :answer], [answered(@try_again, 7)]) == :mark
+
+      assert next(unmarked ++ [{:trace, 0, [{"g1", "closed"}]}]) == :publish
+      assert next(unmarked ++ [:message]) == :draft
+      assert next(unmarked ++ [:message, :draft]) == :trace
     end
 
     test "publishes a draft its newest trace left no open major on" do
@@ -286,7 +301,7 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       trace = File.read!("priv/conductor/plan_trace_prompt.md")
       [_before, rounds] = String.split(trace, "- `earlier_round`, sometimes:", parts: 2)
       refute String.replace(rounds, ~r/`earlier_round`|an earlier trace of this plan/, "") =~ ~r/\bround \d|earlier|revis|again since|previous/i
-      for words <- ["`flagged`", "re-check only the segments the plan's `changed` fields and checks"], do: assert(trace =~ words)
+      for words <- ["`flagged`", "re-check only the segments the plan's `changed` fields and checks", ~s("stands": true)], do: assert(trace =~ words)
     end
 
     test "take a plan that changes a protected path as a gap, unless it says the person must allow it" do

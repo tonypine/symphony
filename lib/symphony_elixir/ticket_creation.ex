@@ -94,6 +94,7 @@ defmodule SymphonyElixir.TicketCreation do
     project: nil,
     ask_opts: [source: "control"],
     filed_from: nil,
+    draft: nil,
     attachments: []
   }
 
@@ -129,7 +130,9 @@ defmodule SymphonyElixir.TicketCreation do
   stored on the record so it and its Linear copy agree), `ask_opts` (how the ask is recorded,
   `SymphonyElixir.TicketPlan.record_ask/4`'s options, `[source: "control"]` by default; nil records
   none) and `filed_from` (`{payload, opts}`: the new ticket's `ticket.filed_from`, recorded on it
-  before its Linear issue is created, so the copy can link a follow-up to the ticket it came from)
+  before its Linear issue is created, so the copy can link a follow-up to the ticket it came from),
+  `draft` (`{plan, run_id}`: the first draft of its plan, written by the turn that split its parent,
+  `SymphonyElixir.TicketPlan.draft_split_off/4`; it follows the ask, which it answers)
   and `attachments` (`SymphonyElixir.TicketFiles.check/1`'s, written with the record;
   one that could not be kept is said in a note on the ticket).
   Every ticket filed starts in `Todo`, whatever ticket files it: none starts in `Backlog`, and a
@@ -150,6 +153,7 @@ defmodule SymphonyElixir.TicketCreation do
       Enum.each(unkept, &note_unkept(repo, issue_id, &1))
       recorded_ask(request, issue_id, opts)
       recorded_filed_from(request, issue_id)
+      with {plan, run_id} <- request.draft, do: TicketPlan.draft_split_off(repo, issue_id, plan, run_id)
       :ok = TicketSignals.announce_parent(issue_id)
       changed = [:phase, :title, :description, :priority, :parent]
       :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo, issue_id, changed)

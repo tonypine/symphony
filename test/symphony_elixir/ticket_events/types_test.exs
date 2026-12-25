@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.waiver_requested check.waiver_refused check.waiver_unanswered check.reopened
+    ask.recorded plan.written plan.drafted plan.traced plan.trace_read reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.waiver_requested check.waiver_refused check.waiver_unanswered check.reopened
     item.recorded item.answered
     design.stored files.attached
     run.dispatched run.placed_on_old_agent run.removed run.prepared run.setup_step runtime.added runtime.not_added service.started work.save_asked desktop.control_taken desktop.control_released work.saved work.save_failed tool.crashed work.restored heavy_step.waiting heavy_step.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
@@ -622,14 +622,26 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "It is lost.", suggested_fix: "Add it.", severity: "major", needs_director: false}
       traced = %{draft_id: "evt-1", segments: [segment], gaps: [gap], earlier: [Map.merge(gap, %{state: "open", proof: "Nothing says it."})]}
       assert {:ok, _traced} = Types.validate("plan.traced", traced, :machine, nil)
+      assert {:ok, _read} = Types.validate("plan.trace_read", %{traced | earlier: []}, :machine, nil)
       assert {:error, {:invalid_payload, [:draft_id]}} = Types.validate("plan.traced", Map.delete(traced, :draft_id), :machine, nil)
       huge = %{traced | gaps: [%{gap | severity: "huge"}]}
       assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.traced", huge, :machine, nil)
 
+      # The commit it read the code at, and the files each segment rests on, are new: older traces hold neither.
+      read_at = %{traced | segments: [Map.merge(segment, %{owner: "c1", files: ["lib/list.ex"]})]} |> Map.put(:commit, String.duplicate("a", 40))
+      assert {:ok, ^read_at} = Types.validate("plan.traced", read_at, :machine, nil)
+
+      # A split's draft holds each sub-ticket's own plan; the plan it becomes holds none.
+      own = @plan |> Map.drop([:version, :reason, :by, :sub_tickets]) |> Map.merge(%{shape: "single", services: ["redis"]})
+      entry = %{key: "s1", title: "The API", ask: "Add it."}
+      split = Map.merge(@plan, %{shape: "split", sub_tickets: [Map.put(entry, :plan, own)]})
+      assert {:ok, %{sub_tickets: [%{plan: ^own}]}} = Types.validate("plan.drafted", Map.put(split, :began_at, began), :machine, nil)
+      assert {:error, {:invalid_payload, [:sub_tickets]}} = Types.validate("plan.written", split, :machine, nil)
+
       refused = %{draft_id: "evt-1", reason: "its split leaves out MT-2"}
       assert {:ok, ^refused} = Types.validate("plan.publish_refused", refused, :machine, nil)
 
-      for {type, payload} <- [{"plan.drafted", drafted}, {"plan.traced", traced}, {"plan.publish_refused", refused}],
+      for {type, payload} <- [{"plan.drafted", drafted}, {"plan.traced", traced}, {"plan.trace_read", traced}, {"plan.publish_refused", refused}],
           do: assert({:error, {:not_allowed, _why}} = Types.validate(type, payload, :agent, "conductor"))
     end
 
