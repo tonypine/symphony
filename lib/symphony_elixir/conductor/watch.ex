@@ -33,7 +33,9 @@ defmodule SymphonyElixir.Conductor.Watch do
   What was looked at is read from the ticket's record (`looked/2`): each turn's `run.started` says the run it
   watched, what made it look and what it read, so a restart of Symphony changes nothing. A turn that ended without
   answering it is taken again at once, and after two such turns the request gets no answer, so the
-  person is asked. A turn that asked the person leaves the request waiting until they answer, then
+  person is asked. A turn stopped from outside (its task killed) says nothing itself: the watch hears of it from
+  the task's exit, records its end with the cause (`Conductor.record_stopped_watch/2`) as a turn not taken, and the
+  timer looks again. A turn that asked the person leaves the request waiting until they answer, then
   looks again. Turned off, the watch leaves the requests that wait without an answer. It checks the running runs on a timer and, while it is on, as each
   step of a running run is recorded (it listens to the ticket events only while on). A failed
   watch turn changes nothing for the run. It owns the steer table;
@@ -106,6 +108,8 @@ defmodule SymphonyElixir.Conductor.Watch do
     {:ok,
      %{
        runs: %{},
+       # The run each turn's task looks at, by the monitor of the task.
+       tasks: %{},
        tick_ms: tick_ms,
        subscribe: Keyword.get(opts, :subscribe, true),
        subscribed: false,
@@ -129,6 +133,8 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   # What came while the turn ran is taken up now.
   def handle_info({:watch_done, run_id}, state) do
+    state = forget_task(state, run_id)
+
     case state.runs do
       %{^run_id => %{busy: true} = run_watch} ->
         {:noreply, look(put_in(state, [:runs, run_id], %{run_watch | busy: false}), run_watch.issue_id, :request)}
@@ -139,17 +145,31 @@ defmodule SymphonyElixir.Conductor.Watch do
   end
 
   # The turn looked at nothing (no provider took it to its end, or it could not be planned): the timer looks again.
-  def handle_info({:turn_not_run, run_id}, state) do
-    case state.runs do
-      %{^run_id => %{busy: true} = run_watch} ->
-        {:noreply, put_in(state, [:runs, run_id], %{run_watch | busy: false})}
+  def handle_info({:turn_not_run, run_id}, state), do: {:noreply, state |> forget_task(run_id) |> free(run_id)}
 
-      _forgotten ->
-        {:noreply, state}
-    end
+  # A turn's task that ended without a word was stopped from outside.
+  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) when is_map_key(state.tasks, monitor) do
+    {run, tasks} = Map.pop!(state.tasks, monitor)
+    Conductor.record_stopped_watch(run, reason)
+    {:noreply, free(%{state | tasks: tasks}, run.run_id)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # The task said how its turn ended, so its exit says nothing more.
+  defp forget_task(state, run_id) do
+    {ended, tasks} = Map.split_with(state.tasks, fn {_monitor, run} -> run.run_id == run_id end)
+    Enum.each(Map.keys(ended), &Process.demonitor(&1, [:flush]))
+    %{state | tasks: tasks}
+  end
+
+  # No turn looks at the run any more; one that ended meanwhile is forgotten already.
+  defp free(state, run_id) do
+    case state.runs do
+      %{^run_id => run_watch} -> put_in(state, [:runs, run_id], %{run_watch | busy: false})
+      _forgotten -> state
+    end
+  end
 
   @doc "Whether the Conductor watches running runs (`conductor.enabled` and `conductor.watch.enabled`)."
   @spec on?() :: boolean()
@@ -227,9 +247,12 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   defp start_turn(state, run, trigger, run_watch) do
     Logger.info("Conductor watch looks at issue_id=#{run.issue_id} run_id=#{run.run_id} trigger=#{trigger}")
-    state.start_turn.(run, trigger, self())
+    state = watch_task(state, run, state.start_turn.(run, trigger, self()))
     put_in(state, [:runs, run.run_id], %{run_watch | busy: true})
   end
+
+  defp watch_task(state, run, {:ok, pid}) when is_pid(pid), do: put_in(state, [:tasks, Process.monitor(pid)], run)
+  defp watch_task(state, _run, _started), do: state
 
   @doc """
   The look at `run` a turn that `trigger` started takes, for its record: every reason that stands in `events`
@@ -246,8 +269,8 @@ defmodule SymphonyElixir.Conductor.Watch do
   @doc """
   What the Conductor's turns on the run `run_id` looked at, read from the ticket's `events` (oldest first): a
   turn's look is on its `run.started` (`signal_details.watch`). A turn is a look once it ended, however it did;
-  one its provider did not take to its end (`signal_details.not_taken` on its `run.ended`), or that stopped
-  with Symphony, is none.
+  one its provider did not take to its end or whose task was stopped (`signal_details.not_taken` on its
+  `run.ended`), or that stopped with Symphony, is none.
   """
   @spec looked([Event.t()], String.t()) :: looked()
   def looked(events, run_id) do
@@ -385,7 +408,8 @@ defmodule SymphonyElixir.Conductor.Watch do
   def running_in(%{running: running}) when is_list(running), do: running
   def running_in(_unavailable), do: []
 
-  # The turn runs on its own: whatever it does, it tells the watch it is over.
+  # The turn runs on its own: whatever it does, it tells the watch it is over. One stopped from outside can't,
+  # and the watch hears its task's exit.
   defp start_turn(run, trigger, watch) do
     Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
       try do

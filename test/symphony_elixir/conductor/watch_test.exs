@@ -427,6 +427,58 @@ defmodule SymphonyElixir.Conductor.WatchTest do
 
     defp unanswered!(ctx, cause), do: WaiverRequests.record_unanswered(ctx.issue_id, ctx.run.run_id, WaiverRequests.waiting(Facts.events(ctx.issue_id), ctx.run.run_id), cause)
 
+    test "a turn whose task is killed ends on the record with the cause, looked at nothing, and the timer looks again", %{run: run, issue_id: issue_id} = ctx do
+      watch_on!()
+      test = self()
+
+      # The turn as its task takes it, stopped by nobody but the test.
+      start_turn = fn run, trigger, _watch ->
+        Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
+          task = self()
+
+          turn = fn _plan, _issue, run_id, _prompt ->
+            send(test, {:turn, trigger, run_id, task})
+            Process.sleep(:infinity)
+          end
+
+          Conductor.watch(run, trigger, turn: turn)
+        end)
+      end
+
+      %{pid: pid} = start_watch!(running: fn -> [qa_run(run)] end, start_turn: start_turn)
+      record_step!(ctx, "tests", "failed", %{returns_to: "tests"})
+      send(pid, :tick)
+      assert_receive {:turn, "step_failed", turn_id, task}, 5_000
+
+      log =
+        capture_log(fn ->
+          Process.exit(task, :kill)
+          eventually(fn -> match?(%{busy: false}, :sys.get_state(pid).runs[run.run_id]) end)
+        end)
+
+      assert log =~ "Conductor watch turn ended without an answer issue_id=#{issue_id} run_id=#{run.run_id}: its task was stopped: killed"
+      assert [%Event{payload: ended}] = for(%Event{type: "run.ended", run_id: ^turn_id} = ended <- Facts.events(issue_id), do: ended)
+      assert ended.exit == "its task was stopped: killed"
+      assert ended.signal_details == %{not_taken: "task_stopped"}
+      assert %{status: "failed", error: "its task was stopped: killed", run_kind: "conductor"} = Enum.find(RunStore.list_runs(), &(&1.run_id == turn_id))
+      assert looked(run).looks == 0
+
+      send(pid, :tick)
+      assert_receive {:turn, "step_failed", again_id, again}, 5_000
+      assert again_id != turn_id
+
+      # A run that ended meanwhile is forgotten, and its killed turn still ends on the record.
+      :sys.replace_state(pid, &%{&1 | runs: %{}})
+
+      capture_log(fn ->
+        Process.exit(again, :kill)
+        eventually(fn -> :sys.get_state(pid).tasks == %{} end)
+      end)
+
+      assert Enum.any?(Facts.events(issue_id), &(&1.type == "run.ended" and &1.run_id == again_id))
+      assert :sys.get_state(pid).runs == %{}
+    end
+
     test "a request to waive a check is looked at past the run's limits, and one that came during a turn as it ends", %{run: run, issue_id: issue_id} = ctx do
       watch_on!(max_turns_per_run: 1)
       planned!(issue_id)

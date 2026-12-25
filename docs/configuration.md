@@ -3608,7 +3608,7 @@ stands: a step that passed since is no reason. `min_interval_minutes` holds only
 same reason (the same step failing again and again); a different one is never held. `max_turns_per_run`
 is how many looks at failures and QA answers a run gets, one turn at a time. A look at the run's minutes or tokens
 is not counted: their doubling bounds them. A turn that no provider could take, or that its provider's
-usage limit cut, is no look, and its reason is looked at again within 30 seconds. What was looked at is read from
+usage limit cut, or whose task was stopped from outside (its `run.ended` says how), is no look, and its reason is looked at again within 30 seconds. What was looked at is read from
 the ticket's record (each turn's `run.started` holds it), so a restart of Symphony changes nothing. The Conductor also looks at once when the run asked to
 waive a check of the plan (`waiver_requested`), which neither limit holds nor counts; one that came
 during a turn is looked at as that turn ends, and one that waited over a restart after it. The turn reads the facts at the junction

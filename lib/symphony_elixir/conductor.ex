@@ -2469,6 +2469,32 @@ defmodule SymphonyElixir.Conductor do
     if Watch.looked(Facts.events(issue_id), run_id).looks > Watch.looked(events, run_id).looks, do: :ok, else: :not_run
   end
 
+  @doc """
+  Records the end of the watch turn on `run` whose task was stopped from outside with `reason`, which it could not
+  record itself: a `run.ended` that names the cause and says the turn was not taken, so it is no look
+  (`SymphonyElixir.Conductor.Watch.looked/2`). A turn stopped before its `run.started` leaves nothing to end.
+  """
+  @spec record_stopped_watch(map(), term()) :: :ok
+  def record_stopped_watch(%{issue_id: issue_id, run_id: run_id} = run, reason) do
+    cause = "its task was stopped: " <> Exception.format_exit(reason)
+    Logger.error("Conductor watch turn ended without an answer issue_id=#{issue_id} run_id=#{run_id}: #{cause}")
+    events = Facts.events(issue_id)
+    # The newest turn on the run: one a restart of Symphony cut before it ended of that.
+    started = for %Event{type: "run.started", payload: %{signal_details: %{watch: %{run_id: ^run_id}}}} = started <- events, do: started
+    started = List.last(started)
+
+    if started && not Enum.any?(events, &(&1.type == "run.ended" and &1.run_id == started.run_id)) do
+      record = record(issue_id, [])
+      run_profile = %{model: payload(started, :model), effort: payload(started, :effort), provider: nil}
+      plan = %{issue_id: issue_id, repo_key: Map.get(run, :repo_key) || record.repo_key, run_profile: run_profile, watch: %{}}
+      issue = %Issue{id: issue_id, identifier: record.issue_identifier, title: record.title}
+      how = %{exit: cause, tokens: 0, details: %{not_taken: "task_stopped"}, started_at: started.at, phase: payload(started, :state)}
+      record_run_ended(plan, issue, started.run_id, how)
+    end
+
+    :ok
+  end
+
   # The failed step a turn looks at the run for: the one its facts show it (`live.failed_step`).
   defp answered_failure(trigger, %{failed_step: %{step_id: step_id}}) when trigger in ["step_failed", "step_failed_twice"], do: step_id
   defp answered_failure(_trigger, _live), do: nil
