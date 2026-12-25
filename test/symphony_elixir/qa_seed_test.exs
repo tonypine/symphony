@@ -6,9 +6,10 @@ defmodule SymphonyElixir.QaSeedTest do
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Infrastructure, Orchestrator, Paths, Pauses}
   alias SymphonyElixir.Conductor.PlanTrace
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload, VmUsage}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload, Registry, Versions, VmUsage}
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, TicketEvents, Tracker, UsageLimit}
+  alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.TicketEvents.Journal
   alias SymphonyElixir.Workflow
   alias SymphonyElixirWeb.ControlApiController
@@ -36,9 +37,12 @@ defmodule SymphonyElixir.QaSeedTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_kind: "memory",
       tracker_memory_issues_file: issues_file,
-      tracker_team: "QA"
+      tracker_team: "QA",
+      workspace_repo: Path.join(Path.dirname(issues_file), "repository")
     )
 
+    # What the seed says of images is said for the whole application.
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :image_registry) end)
     :ok = RunStore.clear()
     # The seed keeps QA-105's step outputs in the artifact store.
     on_exit(fn -> File.rm_rf(Paths.artifacts_dir()) end)
@@ -420,6 +424,45 @@ defmodule SymphonyElixir.QaSeedTest do
     # A row the tables can't take stops the load with the reason.
     bad_rows = &Map.put(&1, "infrastructure", %{"hosts" => ["not a row"]})
     assert {:error, {:infrastructure, _reason}} = QaSeed.load(seed_copy(repo_key, bad_rows))
+  end
+
+  test "the Releases page of the live environment shows a version in each state, and asks no registry and no GitHub for it", %{repo_key: repo_key} do
+    of_the_repository = fn rows -> Enum.map(rows, &Map.put(&1, "repository_id", repo_key)) end
+    dir = seed_copy(repo_key, &update_in(&1, ["infrastructure", "environments"], of_the_repository))
+    assert QaSeed.load(dir, now: DateTime.utc_now()) == :ok
+
+    said = fn ->
+      {:ok, view} = Infrastructure.environment("env_qa_production")
+      for version <- Versions.list(repo_key, view.deploys, view.revision).list, into: %{}, do: {version.title, version}
+    end
+
+    assert Enum.any?(1..300, fn _try -> Enum.all?(said.(), fn {_title, version} -> version.status != "reading" end) or Process.sleep(10) == :never end)
+    versions = said.()
+
+    assert versions |> Map.values() |> Enum.sort_by(& &1.committed_at, :desc) |> Enum.map(& &1.status) ==
+             ~w(building never_built not_published build_failed build_failed published deploy_failed build_cancelled live published)
+
+    # The lint that failed on it is not what builds its images.
+    assert versions["Search filters by price"].build.workflow == "images"
+    assert %{build: %{refusal: "GitHub refused: Must have admin" <> _}, rerun: true, migrations: ["0008_stock.sql"]} = versions["Stock is counted when an order is paid"]
+    assert versions["Order emails carry the invoice"].build.checks == ["build api", "build site"]
+    # Nobody is reached: the images are those the seed states, and the clone's origin takes no connection.
+    assert Registry.stated?()
+    assert {:error, %{error: refused}} = RepoClone.fetch_newest(Path.join(Path.dirname(Workflow.symphony_file_path()), "repository"), "main")
+    assert refused =~ "not allowed"
+  end
+
+  test "versions need a clone to be made in", %{repo_key: repo_key, dir: dir} do
+    issues_file = Path.join(Path.dirname(Workflow.symphony_file_path()), "issues.json")
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "memory",
+      tracker_memory_issues_file: issues_file,
+      tracker_team: "QA"
+    )
+
+    assert {:error, {:versions, "the repository's settings name no clone" <> _}} = QaSeed.load(dir, now: @now)
+    assert QaSeed.load(seed_copy(repo_key, &Map.drop(&1, ["versions", "infrastructure", "usage"])), now: @now) == :ok
   end
 
   test "the Journal has GitHub runners that keep failing on a host, and a job not run again", %{dir: dir} do

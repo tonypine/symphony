@@ -1,5 +1,5 @@
 defmodule SymphonyElixir.Infrastructure.RegistryTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.Registry
@@ -111,6 +111,17 @@ defmodule SymphonyElixir.Infrastructure.RegistryTest do
       assert digest() == {:error, :unreadable}
       refute_received {:asked, "evil.test", _path, _query, _authorization}
     end
+  end
+
+  test "images that were stated are the only ones there are, and nobody is asked for them" do
+    refute Registry.stated?()
+    ghcr(%{})
+    Application.put_env(:symphony_elixir, :image_registry, published: [{@image, @commit}])
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :image_registry) end)
+    assert Registry.stated?()
+    assert {:ok, "sha256:" <> _digest} = digest()
+    assert Registry.digest(@image, "other", "linux-amd64", @credential) == {:error, :not_published}
+    refute_received {:asked, _host, _path, _query, _authorization}
   end
 
   defp message(reason), do: Registry.reason_message(reason, %{services: ["api"], commit: @commit, platform: "linux-amd64"})

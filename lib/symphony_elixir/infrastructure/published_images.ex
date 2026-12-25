@@ -158,7 +158,7 @@ defmodule SymphonyElixir.Infrastructure.PublishedImages do
   end
 
   defp look_up({image, commit}) do
-    with {:ok, credential} <- Infrastructure.stored_image_pull_credential(),
+    with {:ok, credential} <- credential(),
          {:ok, published?} <- published?(image, commit, credential) do
       keep(image, commit, published?)
     else
@@ -166,6 +166,8 @@ defmodule SymphonyElixir.Infrastructure.PublishedImages do
       {:error, reason} -> {:error, Infrastructure.refusal_message(reason)}
     end
   end
+
+  defp credential, do: if(Registry.stated?(), do: {:ok, %{}}, else: Infrastructure.stored_image_pull_credential())
 
   # Which platforms it is built for is the deploy's question: the list says only that there is one.
   defp published?(image, commit, credential) do

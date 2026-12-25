@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Infrastructure.Registry do
 
   The registry is the app's configuration at start (`config :symphony_elixir, :image_registry,
   host: "ghcr.io", url: "https://ghcr.io"`), never set through the API or the app: the end-to-end
-  test points it at a stand-in.
+  test points it at a stand-in. With `published: [{image, tag}]` those are the images there are, whatever the host, and nobody is
+  asked nor given a credential: a QA server's seed states them (`SymphonyElixir.QaSeed`).
   """
 
   alias SymphonyElixir.Infrastructure.Drivers.Driver
@@ -40,18 +41,31 @@ defmodule SymphonyElixir.Infrastructure.Registry do
   @spec host() :: String.t()
   def host, do: config()[:host] || @host
 
+  @doc "Whether the images there are were stated (`published`), so that no registry is asked for them."
+  @spec stated?() :: boolean()
+  def stated?, do: config()[:published] != nil
+
   @doc """
   The digest (`sha256:…`) of `image` (a name without a tag) at `tag`, a tag or a digest, when it was built for
   `platform` (`linux-amd64`), asked with `credential`.
   """
   @spec digest(String.t(), String.t(), String.t(), credential()) :: {:ok, String.t()} | {:error, reason()}
   def digest(image, tag, platform, credential) when is_binary(image) and is_binary(tag) and is_binary(platform) and is_map(credential) do
+    case config()[:published] do
+      nil -> asked_digest(image, tag, platform, credential)
+      published -> if {image, tag} in published, do: {:ok, sha256(image <> ":" <> tag)}, else: {:error, :not_published}
+    end
+  end
+
+  defp sha256(content), do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
+  defp asked_digest(image, tag, platform, credential) do
     with {:ok, name} <- name(image),
          {:ok, headers, body} <- manifest(name, tag, credential),
          {:ok, document} <- decode(body),
          {:ok, platforms} <- platforms(name, document, headers) do
       cond do
-        platform in platforms -> {:ok, "sha256:" <> Base.encode16(:crypto.hash(:sha256, body), case: :lower)}
+        platform in platforms -> {:ok, sha256(body)}
         platforms == [] -> {:error, :unreadable}
         true -> {:error, {:other_platforms, platforms}}
       end

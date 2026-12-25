@@ -36,6 +36,10 @@ defmodule SymphonyElixir.QaServerScriptsTest do
     gh pr view https://github.com/symphony-qa/seed/pull/450 --json id,number,state > "$out/gh-seed" 2>&1; echo "status:$?" >> "$out/gh-seed"
     gh api repos/symphony-qa/seed/pulls/450 --method PATCH -f state=closed > "$out/gh-close" 2>&1; echo "status:$?" >> "$out/gh-close"
     gh api repos/symphony-qa/seed/pulls/450/comments > "$out/gh-comments" 2>&1
+    gh api "repos/symphony-qa/seed/actions/runs?head_sha=abc&per_page=100" > "$out/gh-runs" 2>&1
+    gh api repos/symphony-qa/seed/actions/runs/9105/attempts/1/jobs > "$out/gh-jobs" 2>&1
+    gh api repos/symphony-qa/seed/actions/runs/9105/rerun-failed-jobs --method POST > "$out/gh-rerun" 2>&1; echo "status:$?" >> "$out/gh-rerun"
+    gh api repos/symphony-qa/seed/actions/runs/9104/rerun-failed-jobs --method POST > "$out/gh-refused" 2>&1; echo "status:$?" >> "$out/gh-refused"
     gh pr view https://github.com/tonypine/symphony/pull/1 > "$out/gh-other" 2>&1; echo "status:$?" >> "$out/gh-other"
     """)
 
@@ -74,6 +78,7 @@ defmodule SymphonyElixir.QaServerScriptsTest do
     assert config_text =~ "provider: memory"
     assert config_text =~ "issues_file: #{root}/issues.json"
     assert config_text =~ ~s(command: "false")
+    assert config_text =~ "repo: #{root}/repository"
     refute config_text =~ "webhooks"
     assert File.read!(Path.join(root, "issues.json")) == File.read!(Path.join(ctx.checkout, "priv/qa_seed/symphony/issues.json"))
     assert File.read!(Path.join(root, "state/control_token")) == "pass-token"
@@ -93,6 +98,11 @@ defmodule SymphonyElixir.QaServerScriptsTest do
     assert lines(ctx.out, "gh-seed") |> List.last() == "status:0"
     assert lines(ctx.out, "gh-close") == ["{}", "status:0"]
     assert lines(ctx.out, "gh-comments") == ["[]"]
+    # It lists no workflow run beyond the seed's, runs one again, and refuses the one the seed has refused.
+    assert lines(ctx.out, "gh-runs") == [~s({"total_count":0,"workflow_runs":[]})]
+    assert lines(ctx.out, "gh-jobs") == [~s({"total_count":0,"jobs":[]})]
+    assert lines(ctx.out, "gh-rerun") == ["{}", "status:0"]
+    assert ["gh: Must have admin rights to Repository. (HTTP 403)", "status:1"] = ctx.out |> lines("gh-refused") |> Enum.take(-2)
     assert lines(ctx.out, "gh-other") == ["gh: the QA server reaches no GitHub", "status:1"]
   end
 
