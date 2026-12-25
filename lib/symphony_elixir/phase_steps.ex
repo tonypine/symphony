@@ -203,7 +203,8 @@ defmodule SymphonyElixir.PhaseSteps do
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
   the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
-  (`heavy_steps`, given the step's name and what runs it) and its pull request (`pr_url`), which the
+  (`heavy_steps`, given the step's name and what runs it), what starts the services a test runner needs
+  (`start_test_services`; a run on a host has one) and its pull request (`pr_url`), which the
   failed-check step reads. A caller keeps keys of its own in it too (the runner's walk does).
   """
   @type context :: %{
@@ -231,6 +232,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:manifest) => RepoManifest.t() | nil,
           optional(:host) => MachinePlatform.t(),
           optional(:last_failures) => [String.t()],
+          optional(:start_test_services) => TestRunner.service_starter(),
           optional(:heavy_steps) => (String.t(), (-> term()) -> term()),
           optional(:harness_id) => ToolNames.harness(),
           optional(atom()) => term()
@@ -721,7 +723,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # failing test fails the step; a check that did not run (the host lacks its tool, the time ran
   # out) with no finding ends it with no result: the code is not at fault.
   defp run_box(%ListStep{box: box, tier: tier} = step, context, env, deadline_ms) when box in [:tests, :wider] do
-    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, box_opts(step, context, env, deadline_ms))
+    opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(step, context, env, deadline_ms)
+    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, opts)
     tests_result(outcome)
   end
 

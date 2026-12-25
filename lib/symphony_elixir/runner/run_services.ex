@@ -6,7 +6,8 @@ defmodule SymphonyElixir.Runner.RunServices do
   A service starts for a run only when it is asked for. The manifest's `services` are the
   catalogue of what the repository knows (each one's image, version and port): a name such as
   `redis` is resolved from it (`SymphonyElixir.Runner.AppServices.named/3`), and nothing of it
-  starts by itself in a code run. Two kinds are started before the walk
+  starts by itself in a code run but what its tests need: a test runner's services are started as it
+  is run, by `run_tests` or a tests step, unless they run already (`start_for_tests/6`). Two kinds are started before the walk
   (`SymphonyElixir.Runner.Walk`): a QA run's products' services, and the ones the Conductor
   attached to the ticket's runs at planning (`spec.services`, `attached/1`,
   `SymphonyElixir.TicketServices`), so the agent finds them running.
@@ -21,7 +22,7 @@ defmodule SymphonyElixir.Runner.RunServices do
 
   The services started for a run before its walk are made known with `provisioned/3`. Each service
   started is recorded on the ticket (`service.started`, with who asked for it: `manifest` for a QA
-  run's, `conductor` for an attached one, `agent` for the tool's), and the runner keeps the run's list (`running/1`, a file beside
+  run's and a test runner's, `conductor` for an attached one, `agent` for the tool's), and the runner keeps the run's list (`running/1`, a file beside
   the agent's env file), which each run starts anew.
 
   The variables of the running services reach every command of the run: the agent's shell through
@@ -127,6 +128,47 @@ defmodule SymphonyElixir.Runner.RunServices do
       {:error, refusal} -> answer(false, %{"error" => error(refusal)})
     end
   end
+
+  @doc """
+  Starts the services the test runner `runner` (its entry of the manifest) needs for `files`
+  (`SymphonyElixir.Runner.AppServices.list_needed_for_tests/3`) and that do not run yet, beside the ones
+  that do, each until the run ends, as `start_service` does; they are recorded as the manifest's.
+  Answers the variables of all it needs, or why the first one that did not start did not, naming it.
+  They all start within `timeout_ms`. `options` as `call/5`'s.
+  """
+  @spec start_for_tests(Path.t() | nil, String.t(), map(), [String.t()], pos_integer(), keyword()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, String.t()}
+  def start_for_tests(socket, run_id, runner, files, timeout_ms, options) do
+    needed = options |> catalogue() |> AppServices.list_needed_for_tests(runner, files)
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    Enum.reduce_while(needed, {:ok, %{}}, fn service, {:ok, variables} ->
+      case start_unless_running(socket, run_id, service, deadline, options) do
+        {:ok, running} -> {:cont, {:ok, Map.merge(variables, AppServices.connection_env(running))}}
+        {:error, refusal} -> {:halt, {:error, "the service #{service.name}, which these tests need, did not start, so none of them ran: #{join_lines(error(refusal)["detail"])}"}}
+      end
+    end)
+  end
+
+  defp start_unless_running(socket, run_id, service, deadline, options) do
+    running = listed(options)
+
+    case Enum.find(running, &(&1.service.name == service.name)) do
+      nil ->
+        Keyword.get(options, :on_asked, fn -> :ok end).()
+
+        with :ok <- Keyword.get(options, :app_services, AppServices).add(socket, [service], run_id, max(deadline - System.monotonic_time(:millisecond), 1)) do
+          export(keep(running, service, "manifest"), options)
+          report(service, "manifest", Keyword.get(options, :report_buffer))
+          {:ok, service}
+        end
+
+      %{service: started} ->
+        {:ok, started}
+    end
+  end
+
+  defp join_lines(text), do: text |> String.split() |> Enum.join(" ")
 
   # The services the workspace's manifest declares now, under the rules of the run's own
   # (`RepoManifest.with_software_of/2`), so one the change declares starts as it is declared. A manifest

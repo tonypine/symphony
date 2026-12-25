@@ -882,6 +882,7 @@ defmodule SymphonyElixir.Runner.Walk do
       Map.merge(context, %{
         changes: PhaseSteps.changes(context),
         on_step: &machine_notice(context, &1),
+        start_test_services: &start_test_services(context, &1, &2, &3),
         manifest: PlaywrightBrowser.without_left_to_ci(context.manifest, browser)
       })
 
@@ -898,6 +899,13 @@ defmodule SymphonyElixir.Runner.Walk do
       {:end, %{step: failed, output: output}} ->
         {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
+  end
+
+  # With the options the `start_service` tool of the run's agent has (`Mcp.session_options/3`).
+  defp start_test_services(context, runner, files, timeout_ms) do
+    own = [manifest: context.manifest, workspace: context.workspace, on_asked: context.services_asked]
+    options = Keyword.merge(own, context.run_services)
+    RunServices.start_for_tests(context.agent_socket, context.run_id, runner, files, timeout_ms, options)
   end
 
   # Tests the change did not write may fail for a fault the base branch has fixed since this run took it in: the

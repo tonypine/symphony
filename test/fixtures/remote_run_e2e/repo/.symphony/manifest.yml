@@ -31,7 +31,9 @@ products:
 services:
   - name: postgres
     version: "17-alpine"
+    # Symphony starts it before the tests too: the page tests read what their `before` step put in it.
     required_by:
+      - stage: tests
       - stage: qa
         products: [Page]
     source: "site/database.mjs"
@@ -48,6 +50,9 @@ toolchain:
       source: "README.md"
     - name: page tests
       test_files: ["e2e/*.spec.mjs"]
+      before:
+        - run: node site/migrate.mjs
+          source: "site/migrate.mjs"
       run: npx playwright test {files}
       tool: other
       source: "package.json"

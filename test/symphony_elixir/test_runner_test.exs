@@ -328,6 +328,46 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert ran() == []
   end
 
+  describe "a runner's services" do
+    @site %{
+      "name" => "site",
+      "test_files" => ["test/*_test.exs"],
+      "run" => "site-tests",
+      "before" => [%{"run" => "migrate", "source" => "s"}],
+      "env" => %{"REDIS_URL" => "redis://its-own"},
+      "tool" => "other",
+      "source" => "s"
+    }
+
+    defp run_site(ctx, start_services) do
+      runner = recording(fn _command -> {:ok, {"", 0}} end)
+      opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, start_services: start_services]
+      TestRunner.run(toolchain(tests: [@site]), :changed, ["test/a_test.exs"], opts)
+    end
+
+    test "start before its before steps, which have their variables as its command has, under its own env", ctx do
+      parent = self()
+
+      assert {:ok, %{errors: []}} =
+               run_site(ctx, fn entry, files, timeout_ms ->
+                 send(parent, {:asked, entry["name"], files, timeout_ms, ran()})
+                 {:ok, %{"DATABASE_URL" => "postgres://postgres", "REDIS_URL" => "redis://redis"}}
+               end)
+
+      assert_received {:asked, "site", ["test/a_test.exs"], timeout_ms, []}
+      assert timeout_ms > 0
+      env = %{"DATABASE_URL" => "postgres://postgres", "REDIS_URL" => "redis://its-own"}
+      assert [{"migrate", _dir, ^env}, {"site-tests", _tests_dir, ^env}] = ran()
+    end
+
+    test "that do not start leave the tests with no result, never a failed one, and run nothing", ctx do
+      assert {:ok, outcome} = run_site(ctx, fn _entry, _files, _timeout_ms -> {:error, "the service postgres did not start: no such image"} end)
+      assert [%{runner: "site", ended: :no_result, reason: "the service postgres did not start: no such image"}] = outcome.errors
+      assert outcome.counts in [nil, %{passed: 0, failed: 0, skipped: 0, excluded: 0}]
+      assert ran() == []
+    end
+  end
+
   describe "what a tier picks" do
     @linux %{os: "linux", architecture: "amd64"}
     @go %{"name" => "go tests", "test_files" => ["tools/**/*_test.go"], "run" => "go test -run ^({test_names/|})$ ./...", "dir" => "tools", "tool" => "go", "source" => "s"}

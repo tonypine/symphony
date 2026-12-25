@@ -80,8 +80,9 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       :secrets,
       # ... and its `run_tests` and `run_checks` run their commands with the run's runtimes, naming
       # the ones the manifest does not declare or that were not installed, and `run_e2e_tests` its
-      # tests as the host's desktop jobs.
+      # tests as the host's desktop jobs; `run_tests` starts the services its runner needs.
       :test_command_runner,
+      :start_test_services,
       :checks_command_runner,
       :runtime_notes,
       :desktop_jobs

@@ -1326,6 +1326,18 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
     end
 
+    test "a service its runner needed, started by the call itself, is part of the state it ran in: the same call again is refused", ctx do
+      start_services = fn %{"name" => _runner}, ["test/a_test.exs"], timeout_ms when timeout_ms > 0 ->
+        ReportBuffer.append("service.started", %{service: "postgres", image: "postgres:16", by: "manifest"}, nil, server: ctx.buffer)
+        {:ok, %{"DATABASE_URL" => "postgres://postgres"}}
+      end
+
+      opts = [start_test_services: start_services] ++ ctx.remote
+      assert {true, %{"passed" => 3}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, opts))
+      assert_received {:ran, "mix test test/a_test.exs" <> _flags, %{"DATABASE_URL" => "postgres://postgres"}}
+      assert {false, %{"error" => %{"reason" => "nothing_changed"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, opts))
+    end
+
     test "the code step's end is held on the run's own reports, a coverage gap included", ctx do
       gap = %{passed: 3, failed: 0, files: ["test/a_test.exs"], failed_files: [], coverage_gap: ["cover.changed: App 50.00%, uncovered: lib/app.ex:2"]}
       ReportBuffer.append("tests.ran", gap, nil, server: ctx.buffer)

@@ -98,6 +98,15 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert refused(Map.put(@map, "services", [service])) == "#/services/0/required_by/0/parts: gone is no part's id"
     end
 
+    test "a test runner's service that services does not declare" do
+      runner = %{"name" => "site e2e", "test_files" => ["e2e/*.ts"], "run" => "playwright test", "tool" => "playwright", "services" => ["postgres"], "source" => "package.json"}
+      map = Map.put(@map, "toolchain", %{"host" => "linux", "tests" => [runner]})
+      redis = %{"name" => "redis", "required_by" => [%{"stage" => "tests"}], "source" => "compose.yaml"}
+
+      assert refused(Map.delete(map, "services")) =~ "#/toolchain/tests/0/services: the test runner site e2e needs postgres, which `services` does not declare (none is declared)"
+      assert refused(Map.put(map, "services", [redis])) =~ "(the ones declared: redis)"
+    end
+
     test "a scenario covering no part, or a connection the map does not have" do
       assert refused(Map.update!(@map, "scenarios", fn [web | rest] -> [%{web | "covers" => ["web>postgres"]} | rest] end)) ==
                "#/scenarios/0/covers: web-e2e covers web>postgres, which is no connection"

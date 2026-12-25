@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Runner.AppServices do
   before the walk (`POST /run/app-services` on the agent socket, `SymphonyElixir.Runner.AgentSocket`)
   and `stop/2` removes them after it (`DELETE`). `add/3` starts more beside them while the run
   works, the ones its agent asks for (`SymphonyElixir.Runner.RunServices`): the running ones keep
-  running, and one that runs already is left as it is. An added service is one the manifest
+  running, and one that runs already is left as it is. The ones a test runner needs
+  (`list_needed_for_tests/3`) are added so too, before it runs. An added service is one the manifest
   declares, one of the names below or any image of Docker Hub (`named/3`); the host refuses an
   image on another registry unless a product of the manifest names it.
 
@@ -36,7 +37,7 @@ defmodule SymphonyElixir.Runner.AppServices do
   """
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Product}
   alias SymphonyElixir.Runner.AgentSocket
 
   @path "/run/app-services"
@@ -166,6 +167,33 @@ defmodule SymphonyElixir.Runner.AppServices do
   def declared(nil), do: []
 
   @doc """
+  The services a test runner of `manifest` needs: the ones its entry (`runner`, of `toolchain.tests`)
+  names in its own `services`, none for an empty list; for an entry that names none, every service
+  the manifest says the tests need (`required_by` with `stage: tests`). A need that names `parts` counts
+  only for a run on `files` (paths from the repository's root) one of those parts owns, or on
+  everything (no `files`). `sqlite` is a file, so never among them.
+  """
+  @spec list_needed_for_tests(RepoManifest.t(), map(), [String.t()]) :: [service()]
+  def list_needed_for_tests(%RepoManifest{raw: raw}, runner, files) do
+    entries = raw |> Map.get("services", []) |> List.wrap()
+    needed? = needed_by(runner, raw, files)
+
+    for %{"name" => name} = entry <- entries, name not in @fileless, needed?.(entry), do: service(name, entry)
+  end
+
+  defp needed_by(%{"services" => names}, _raw, _files), do: &(&1["name"] in names)
+  defp needed_by(_runner, raw, files), do: &required_by_tests?(&1, raw, files)
+
+  defp required_by_tests?(entry, raw, files) do
+    Enum.any?(entry["required_by"] || [], fn
+      %{"stage" => "tests", "parts" => parts} -> files == [] or Enum.any?(files, &owned_by_any?(&1, parts, raw))
+      need -> need["stage"] == "tests"
+    end)
+  end
+
+  defp owned_by_any?(file, parts, raw), do: raw |> MapRules.claims() |> Ownership.find_owners(file) |> Enum.any?(&(&1 in Enum.map(parts, fn id -> {:part, id} end)))
+
+  @doc """
   The service asked for as `name` (`start_service`'s `service`): one `manifest` declares, as it
   declares it; else one of the names the manifest schema knows (`redis`, `postgres`, ...), or an
   image of any other (`valkey/valkey:8`, `axllent/mailpit`). `options` are the tool's other
@@ -264,13 +292,15 @@ defmodule SymphonyElixir.Runner.AppServices do
   @doc """
   Asks the host agent at `socket` to start `services` beside the ones the run `pass_id` has
   running, which keep running: one that runs already with the same image is left as it is. `:ok`
-  once every one is ready.
+  once every one is ready. The answer is waited for `timeout_ms` at most, and never longer than the
+  agent's own bounds.
   """
-  @spec add(Path.t() | nil, [service()], String.t()) :: :ok | {:error, refusal()}
-  def add(socket, services, pass_id), do: request(socket, %{services: services, pass_id: pass_id, add: true})
+  @spec add(Path.t() | nil, [service()], String.t(), pos_integer()) :: :ok | {:error, refusal()}
+  def add(socket, services, pass_id, timeout_ms \\ @start_timeout_ms),
+    do: request(socket, %{services: services, pass_id: pass_id, add: true}, min(timeout_ms, @start_timeout_ms))
 
-  defp request(socket, body) do
-    case AgentSocket.request(socket, "POST", @path, body, timeout_ms: @start_timeout_ms) do
+  defp request(socket, body, timeout_ms \\ @start_timeout_ms) do
+    case AgentSocket.request(socket, "POST", @path, body, timeout_ms: timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, {:refused, status, String.trim(body)}}
       {:error, reason} -> {:error, {:unreachable, describe(reason)}}
@@ -292,5 +322,6 @@ defmodule SymphonyElixir.Runner.AppServices do
   defp names(services), do: Enum.map_join(services, ", ", & &1.name)
 
   defp describe({:agent_unreachable, detail}), do: detail
+  defp describe({:relay_unanswered, :timeout}), do: "it gave no answer in the time it had"
   defp describe(reason), do: inspect(reason)
 end

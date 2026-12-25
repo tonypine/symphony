@@ -60,6 +60,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   Each failure of the answer whose test the results name for certain carries its `file` and `name`, as
   `tests` takes them.
 
+  On a host, the services a file's runner needs (its own `services`, else the ones the manifest says the
+  tests need) are started before it when they do not run yet, and stay for the run
+  (`SymphonyElixir.Runner.RunServices.start_for_tests/6`). One that does not start is an error naming it,
+  with its own cause: the files got no result, never a failed test.
+
   A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.
 
   A file of an end-to-end suite (`scenarios[].test_files`) is no runner's: it is refused, naming
@@ -114,6 +119,12 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       "source" => %{"type" => "string", "description" => "The repository's file that shows the command, then the key or line in it: package.json scripts.e2e."},
       "dir" => %{"type" => "string", "description" => "Where the command runs, relative to the workspace. Default its root."},
       "before" => %{"type" => "array", "items" => %{"type" => "object"}, "description" => "Commands to run each time before it: [{run, source}], each from the workspace's root, or its own `dir`."},
+      "services" => %{
+        "type" => "array",
+        "items" => %{"type" => "string"},
+        "description" =>
+          "The services of the manifest it needs (`services[].name`: postgres), started before it, with their variables (DATABASE_URL). Left out: every service `required_by` the stage tests. []: none."
+      },
       "env" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}},
       "hosts" => %{"type" => "array", "items" => %{"enum" => ["linux", "macos"]}, "description" => "Only when it does not run on both."},
       "when" => Map.put(@globs, "description", "Other files whose change runs it too."),
@@ -179,6 +190,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   @doc """
   Runs `args`' `files` and `tests` for the session `context` (see the moduledoc). `opts`:
   `:test_command_runner` replaces the command runner (`t:SymphonyElixir.TestRunner.command_runner/0`);
+  `:start_test_services` starts the services a runner needs before it runs (`t:SymphonyElixir.TestRunner.service_starter/0`);
   `:runtime_notes` (`(-> map)`) gives what the answer adds about the run's runtimes: the ones its
   manifest does not declare, which it asks the agent to declare, and the ones not installed
   (`SymphonyElixir.Runner.MissingRuntimes.notes/3`).
@@ -199,9 +211,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          :ok <- not_left_to_ci(toolchain, all_files),
          {:ok, picked} <- picked_tests(named, toolchain, workspace),
          :ok <- run_alone(picked, toolchain, runner_opts(workspace, context, opts)),
-         state = WorkspaceState.read(workspace, length(CodeStep.round_events(context, ticket, "service.started"))),
+         tree = WorkspaceState.tree(workspace),
+         state = read_state(tree, context, ticket),
          {:ok, round} <- round_plan(CodeStep.round_events(context, ticket, "tests.ran"), files, picked, state, repeat) do
-      call = %{context: context, ticket: ticket, toolchain: toolchain, workspace: workspace, state: state, opts: opts}
+      call = %{context: context, ticket: ticket, toolchain: toolchain, workspace: workspace, tree: tree, opts: opts}
       run_round(round, repeat, Map.put(call, :given, given))
     end
   end
@@ -490,6 +503,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       workspace: workspace,
       host: Map.fetch!(context, :host),
       command_runner: Keyword.get(opts, :test_command_runner),
+      start_services: Keyword.get(opts, :start_test_services),
       report_dir: Map.get(context, :agent_tmp_dir),
       secrets: Map.get(context, :secrets),
       e2e_test_files: StepList.e2e_test_files(context.manifest),
@@ -937,12 +951,17 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp counts_payload(outcome, repeats, call) do
     counts = outcome.counts || %{passed: 0, failed: 0, skipped: 0, excluded: 0}
     errors = Enum.reject(outcome.errors, &Map.get(&1, :coverage_gap, false))
+    state = read_state(call.tree, call.context, call.ticket)
 
     %{passed: counts.passed, failed: counts.failed, skipped: counts.skipped + counts.excluded, duration_ms: outcome.duration_ms}
     |> Map.merge(repeats)
     |> put_when(errors != [], :command_errors, CodeStep.command_errors(errors))
-    |> put_when(call.state != nil, :workspace_state, call.state)
+    |> put_when(state != nil, :workspace_state, state)
   end
+
+  # The files as they were when the call began, with the services the run has started by now: the ones a test
+  # runner of the call started are what its result rests on too, and never a change since.
+  defp read_state(tree, context, ticket), do: WorkspaceState.digest_tree(tree, length(CodeStep.round_events(context, ticket, "service.started")))
 
   defp with_coverage_gap(payload, outcome) do
     case TestRunner.coverage_gap_lines(outcome, @coverage_gap_lines) do
