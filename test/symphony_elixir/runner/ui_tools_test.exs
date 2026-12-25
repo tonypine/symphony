@@ -497,7 +497,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert starts(fake) == 1
     end
 
-    test "are refused before anything opens when the name, a param or the call is wrong, and need an app started", context do
+    test "are refused before anything opens when the name, a param or the call is wrong, and one opens only in an app started", context do
       {fake, state, _app} = placed(context)
       opens = fn -> Enum.count(methods(fake), &(&1 == "open")) end
       before = opens.()
@@ -510,10 +510,22 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert opens.() == before
 
       stopped = new_state(context, [placed_app()], %{"Web" => fake})
+      assert {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, "ui_open", %{"place" => "home"})
+    end
 
-      for {tool, arguments} <- [{"ui_open", %{"place" => "home"}}, {"ui_places", %{}}] do
-        assert {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, tool, arguments)
-      end
+    test "are listed before any app starts, for each product the pass drives, as the workspace's manifest names them now", context do
+      other = web("Other", ui: %Ui{target: %{base_url: "http://other.test"}})
+      stopped = new_state(context, [placed_app(), other], %{}, subjects: ["Web"])
+      assert {%{"products" => [%{"product" => "Web", "places" => places}], "app" => "not started", "next" => next}, true, _state} = call!(stopped, "ui_places")
+      assert Enum.map(places, & &1["place"]) == ["busy", "home", "nowhere", "other"]
+      assert next =~ "{{tool:ui_start_app}}"
+
+      # A coding run's agent added a product; a manifest that is refused is the answer.
+      added = fn _workspace -> {:ok, %{manifest: manifest([placed_app(), other]), subjects: ["Web", "Other"]}} end
+      coding = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: added)
+      assert {%{"products" => [%{"product" => "Web"}, %{"product" => "Other", "places" => []}]}, true, _state} = call!(coding, "ui_places")
+      refused = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: fn _workspace -> {:error, "parts is missing"} end)
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => "parts is missing"}}, false, _state} = call!(refused, "ui_places")
     end
 
     test "one that needs a launch setting the app runs without starts it again in it, and says so, once", context do
