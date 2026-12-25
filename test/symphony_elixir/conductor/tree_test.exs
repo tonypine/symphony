@@ -10,7 +10,6 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     TicketChecks,
     TicketEvents,
     TicketIssuer,
-    TicketObservation,
     TicketPlan,
     TicketRecord,
     UsageLimit
