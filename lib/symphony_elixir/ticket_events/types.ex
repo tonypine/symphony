@@ -142,7 +142,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`), which the next pass runs first. An event from before 2026-12-24, or from a runner of before it, also
+  the central list names the test files that failed (`failed_files`), which the next pass runs first. The plan's checks step, passed, names the plan
+  version whose checks it read (`plan_version`). An event from before 2026-12-24, or from a runner of before it, also
   names what the step ran (`test_files`, `files_without_result`, `coverage_gap`, `tests_skipped`, `tests_not_run`), which nothing reads. The outcome's fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
@@ -534,7 +535,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @note_machine_fields @machine_fields ++ Keyword.keys(@status)
   # What a test step ran, which a runner of before 2026-12-24 still reports and nothing reads.
   @earlier_test_run_fields [:files_without_result, :coverage_gap, :test_files, :tests_skipped, :tests_not_run]
-  @step_machine_fields @machine_fields ++ @earlier_test_run_fields
+  @step_machine_fields [:plan_version | @machine_fields] ++ @earlier_test_run_fields
   # The model and effort the run profile resolved at dispatch (`run.started`, copied onto `run.ended`).
   @run_profile [model: :string, effort: :string]
   @drift [record_phase: :string, linear_phase: :string]
@@ -1133,6 +1134,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           reason: {:string, 300},
           reason_detail: {:string, 4_000},
           duration_ms: :non_neg_integer,
+          plan_version: :non_neg_integer,
           failed_files: {:list, {:string, 500}, 100},
           files_without_result: {:list, {:string, 500}, 100},
           coverage_gap: {:list, {:string, 500}, 20},

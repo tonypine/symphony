@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.RunApiController do
                                          -> {"question_id", "answer"}
       POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}, or 202 {"call_id"}
       GET  /run-api/:run_id/tool_calls/:call_id  -> the MCP result, or 202 {"call_id"} again
-      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims", "waiver_requests"}
+      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims", "waiver_requests", "plan_version"}
       POST /run-api/:run_id/waiver_answers {check_ids} -> {"refused", "unanswered"}, or 202 {"call_id"}
       PUT  /run-api/:run_id/saved_work/:piece  the piece's bytes, `x-sha256` -> {"kept": true}
       GET  /run-api/:run_id/saved_work/:piece  -> the bytes of the piece of the saved work the run's spec puts back
@@ -131,13 +131,15 @@ defmodule SymphonyElixirWeb.RunApiController do
     case RunSpec.stored(run_id) do
       {:ok, %{ticket: ticket} = spec} ->
         events = with {:error, _reason} <- RunStore.list_ticket_events(ticket.issue_id, []), do: []
+        # Read before the checks, so a version written in between is never named for them.
+        version = LocalSink.plan_version(%{issue_id: ticket.issue_id})
         checks = LocalSink.unproved_checks(%{issue_id: ticket.issue_id})
         answer = ChecksHold.refusal_answer(events, run_id, to_string(spec.kind))
         claims = TicketContext.encode_checks(LocalSink.proof_claims(%{issue_id: ticket.issue_id}))
         open = TicketContext.encode_checks(checks)
         requests = for request <- WaiverRequests.list(events, run_id), do: Map.take(request, [:check_id, :refusal])
         answered = %{unproved_checks: open, refused_checks_answer: answer, proof_claims: claims}
-        json(conn, Map.put(answered, :waiver_requests, requests))
+        json(conn, Map.merge(answered, %{waiver_requests: requests, plan_version: version}))
 
       {:error, :unknown_run} ->
         refuse(conn, 404, "not_found", "No such run")

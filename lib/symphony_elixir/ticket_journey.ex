@@ -57,9 +57,10 @@ defmodule SymphonyElixir.TicketJourney do
   @code_check_fields [:id, :kind, :statement, :proof, :expect, :search, :path]
   # The runs that write the code a pull request carries.
   @coding_kinds ["implementation", "rework", "review_feedback"]
-  # What can leave the code on a pull request behind its plan: a run that writes it, a plan version,
-  # and the Conductor's hold (its instructions routed `hold`).
-  @outdating_types ["run.started", "plan.written", "conductor.instructions", "conductor.steer"]
+  # What says whether the code on a pull request is behind its plan: a run that writes it, a plan
+  # version, the Conductor's hold (its instructions routed `hold`), a version told to the run (a
+  # steer) and one its code was checked against (a step's end with a `plan_version`).
+  @outdating_types ["run.started", "plan.written", "conductor.instructions", "conductor.steer", "step.completed"]
   # Room left for the section headings and for what escaping untrusted text adds.
   @plan_text_margin 2_000
   @cut "\n\n[Cut here to fit the prompt. The tool that reads the ticket's plan gives it whole.]"
@@ -550,7 +551,9 @@ defmodule SymphonyElixir.TicketJourney do
   `:rewritten` when a plan version was written since then (but for one Symphony's QA state check
   wrote, which only corrects where a check is walked, and one a steer delivered to that run, which then
   worked from it: a `conductor.steer` of the run with a `delivered` and a `plan_version` at or after
-  the version), nil otherwise. A rewrite that leaves the code checks as they were (the checks
+  the version, or the plan's checks step of the run passed on such a version, `plan_version` on its
+  `step.completed`, which has every check the version the run was told has: a pass proves what a version asks, never that
+  what it dropped is gone), nil otherwise. A rewrite that leaves the code checks as they were (the checks
   QA alone proves, `owed_by_qa/1`, are not the code's, nor is one handed to QA in the same words)
   outdates nothing. A plan written before any
   coding run started is the one the code was written from; a hold counts with no coding run too.
@@ -560,11 +563,11 @@ defmodule SymphonyElixir.TicketJourney do
   def outdated(events) when is_list(events) do
     newest = newest_coding_start(events)
     since = if newest, do: newest.seq, else: -1
-    delivered = delivered_version(events, newest && newest.run_id)
+    covered = covered_version(events, newest)
 
     cond do
       Enum.any?(events, &(hold?(&1) and later?(&1, since))) -> :held
-      since >= 0 and Enum.any?(events, &rewritten_since?(&1, since, delivered)) and code_checks_changed?(events, since, delivered) -> :rewritten
+      since >= 0 and Enum.any?(events, &rewritten_since?(&1, since, covered)) and code_checks_changed?(events, since, covered) -> :rewritten
       true -> nil
     end
   end
@@ -574,6 +577,21 @@ defmodule SymphonyElixir.TicketJourney do
       nil -> nil
       # A store that can't be read holds no event, so it outdates nothing.
       id -> id |> RunStore.list_ticket_events(types: @outdating_types) |> List.wrap() |> Enum.filter(&is_struct(&1, Event)) |> outdated()
+    end
+  end
+
+  @doc """
+  The version of the ticket's plan the coding run `run_id` was told: the newest written before it
+  started, or the newest a steer delivered to it, whichever is later. Nil when it was told none.
+  """
+  @spec told_version(String.t(), String.t()) :: non_neg_integer() | nil
+  def told_version(issue_id, run_id) do
+    events = issue_id |> RunStore.list_ticket_events(types: @outdating_types) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
+    started = Enum.find(events, &(coding_start?(&1) and &1.run_id == run_id and is_integer(&1.seq)))
+
+    case started && told_plan(events, started.seq, delivered_version(events, run_id)) do
+      nil -> nil
+      plan -> field(plan.payload, :version)
     end
   end
 
@@ -600,21 +618,53 @@ defmodule SymphonyElixir.TicketJourney do
 
   defp delivered_version(_events, _run_id), do: -1
 
-  defp rewritten_since?(event, since, delivered), do: rewrite?(event) and later?(event, since) and not delivered?(event, delivered)
+  # The newest plan version the code of the run `started` opens stands for: one a steer delivered to it, or one the
+  # plan's checks step passed on.
+  defp covered_version(_events, nil), do: -1
 
-  defp delivered?(%Event{payload: payload}, delivered), do: is_integer(field(payload, :version)) and field(payload, :version) <= delivered
+  defp covered_version(events, %Event{run_id: run_id, seq: since}) do
+    delivered = delivered_version(events, run_id)
+    told = told_plan(events, since, delivered)
+
+    for %Event{type: "step.completed", run_id: ^run_id, payload: payload} when is_binary(run_id) <- events,
+        field(payload, :outcome) == "passed",
+        version = field(payload, :plan_version),
+        is_integer(version) and keeps_checks?(events, told, version),
+        reduce: delivered do
+      newest -> max(newest, version)
+    end
+  end
+
+  # Whether the plan version `version` still has every code check of the plan the run was told (`told`).
+  defp keeps_checks?(_events, nil, _version), do: true
+
+  defp keeps_checks?(events, told, version) do
+    passed_on = Enum.find(events, &(&1.type == "plan.written" and field(&1.payload, :version) == version))
+    kept = if passed_on, do: for(check <- List.wrap(field(passed_on.payload, :checks)), do: field(check, :id)), else: []
+    Enum.all?(code_checks(told), &(&1.id in kept))
+  end
+
+  # The plan the run that started at `since` was told: the newest written by then, or delivered to it (`covered`).
+  defp told_plan(events, since, covered) do
+    events
+    |> Enum.filter(&(&1.type == "plan.written" and is_integer(&1.seq) and (not later?(&1, since) or covered?(&1, covered))))
+    |> Enum.max_by(& &1.seq, fn -> nil end)
+  end
+
+  defp rewritten_since?(event, since, covered), do: rewrite?(event) and later?(event, since) and not covered?(event, covered)
+
+  defp covered?(%Event{payload: payload}, covered), do: is_integer(field(payload, :version)) and field(payload, :version) <= covered
 
   # Whether the code checks of the newest plan differ from those of the version the code was written
-  # from: the newest version at or before the newest coding run's start, or the one a steer delivered
-  # to it, whichever is later (by order, `seq`). A check QA alone proves (`qa`, `design`) is no check the code step
-  # owes, so a rewrite of it leaves the code standing, and so does one that hands a check the code owed
-  # to QA in the same words. With no version before the run, the code was written from none, and any
-  # plan is a change.
-  defp code_checks_changed?(events, since, delivered) do
+  # from: the newest version at or before the newest coding run's start, or the one it covers
+  # (`covered_version/2`), whichever is later (by order, `seq`). A check QA alone proves (`qa`,
+  # `design`) is no check the code step owes, so a rewrite of it leaves the code standing, and so
+  # does one that hands a check the code owed to QA in the same words. With no version before the
+  # run, the code was written from none, and any plan is a change.
+  defp code_checks_changed?(events, since, covered) do
     plans = for %Event{type: "plan.written", seq: seq} = event <- events, is_integer(seq), do: event
-    based = Enum.filter(plans, &(not later?(&1, since) or delivered?(&1, delivered)))
 
-    case {Enum.max_by(based, & &1.seq, fn -> nil end), Enum.max_by(plans, & &1.seq)} do
+    case {told_plan(plans, since, covered), Enum.max_by(plans, & &1.seq)} do
       {nil, _newest} -> true
       {base, newest} -> Enum.reject(code_checks(base), &handed_to_qa?(&1, newest)) != code_checks(newest)
     end

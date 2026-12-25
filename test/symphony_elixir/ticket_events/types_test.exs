@@ -785,6 +785,12 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       completed = %{step_id: "tests", title: "Tests", mode: "orchestrated", outcome: "passed"}
       assert {:error, {:not_allowed, _reason}} = Types.validate("step.completed", completed, :agent, "rework")
       assert {:ok, _payload} = Types.validate("step.completed", completed, :machine, nil)
+
+      # The plan version a step's checks were read from is Symphony's own word.
+      delegated = %{step_id: "note", title: "Note", mode: "delegated", outcome: "passed"}
+      assert {:ok, _payload} = Types.validate("step.completed", delegated, :agent, "rework")
+      assert {:error, _reason} = Types.validate("step.completed", Map.put(delegated, :plan_version, 2), :agent, "rework")
+      assert {:ok, %{plan_version: 2}} = Types.validate("step.completed", Map.put(delegated, :plan_version, 2), :machine, nil)
     end
 
     test "a failed step names the step it returns to, a paused one the Question it waits on, a skipped one why" do

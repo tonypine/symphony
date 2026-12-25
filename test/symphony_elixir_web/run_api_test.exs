@@ -1048,7 +1048,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/run-api/#{run_id}/unproved_checks") end
 
-      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry", "proof_claims" => []} =
+      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry", "proof_claims" => [], "plan_version" => 1} =
                read.("run-1", token) |> json_response(200)
 
       # A proof by a test is a claim the runner's checks step judges: what it rests on rides along.

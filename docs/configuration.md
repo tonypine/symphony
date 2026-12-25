@@ -3547,7 +3547,9 @@ A QA step blocked for a cause earlier passes already reported gets no steer to t
 leaves it, and the turn after the pass (`after_qa_blocked`) routes the ticket.
 
 Each steer is recorded as it reaches the run, a `conductor.steer` event under the run's `run_id` with
-its text, `when`, `trigger` and how and when it was delivered; one the run never reached is recorded
+its text, `when`, `trigger` and how and when it was delivered. A steer to a coding run names the version of the ticket's
+plan the run works from (`plan_version`), whatever made the turn, and carries that plan when the run was not told it yet:
+a plan written while the run works is delivered whoever asked for it. One the run never reached is recorded
 without `delivered` once the run ends, and with why (`undelivered`) for a run on a host. The Mac app shows it inside the run's group as "Conductor
 steered" with the message. A watch turn's update is never empty: one plain sentence of at most 140
 characters when it neither steers nor stops, a short markdown message when it does. Its

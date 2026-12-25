@@ -753,7 +753,7 @@ no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
 `conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
-made it look and how and when it was `delivered`, or why it never was, `undelivered`;
+made it look, the `plan_version` a coding run works from once it read it and how and when it was `delivered`, or why it never was, `undelivered`;
 `conductor.watch` in `docs/configuration.md`),
 `ask.recorded` (the machine's or a person's: what a person asked for, word for word and never
 rewritten, with its `source`, `linear`, `message` or `parent`, and the parent ticket or message it

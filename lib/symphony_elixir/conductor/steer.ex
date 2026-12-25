@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Conductor.Steer do
   or between turns) is never interrupted: the steer waits for the next turn. Each steer is recorded
   as it reaches the run, a `conductor.steer` event under the run's `run_id` saying how (`now` or
   `next_turn`) and when; one the run never reached is recorded with no `delivered` once the run ends
-  (`drop/1`). A steer that delivers a version of the ticket's plan names it (`plan_version`): once
+  (`drop/1`). Every steer to a coding run names the version of the ticket's plan the run works from
+  once it read it (`plan_version`), and carries that plan when the run was not told it yet: once
   delivered, that version is one the run's code is written from (`SymphonyElixir.TicketJourney.outdated/1`).
 
   A run on a host (`SymphonyElixir.RunKind.host_kinds/0`) has no queue here: `deliver/2` sends its
@@ -30,7 +31,7 @@ defmodule SymphonyElixir.Conductor.Steer do
   require Logger
 
   alias SymphonyElixir.Conductor.{Facts, Tree}
-  alias SymphonyElixir.{Config, PromptBuilder, PromptSafety, RunKind, RunStore, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Config, PromptBuilder, PromptSafety, RunKind, RunStore, TicketEvents, TicketJourney, TicketPlan}
   alias SymphonyElixir.RemoteRuns.Control
 
   @table :symphony_conductor_steer
@@ -46,8 +47,8 @@ defmodule SymphonyElixir.Conductor.Steer do
   @plan_changed "The ticket's plan changed while you work. The plan below replaces the one you were working from: work from this version, and its checks, from now on."
 
   @typedoc """
-  A queued steer: its text, when it was asked for, what made the watch look, and the ticket. A steer
-  that carries a plan version (`plan_version`) delivers that version of the ticket's plan to the run.
+  A queued steer: its text, when it was asked for, what made the watch look, and the ticket. The run
+  that reads it works from the version `plan_version` of the ticket's plan.
   `asked_by` names the Conductor turn that asked for it (its junction and the run id its not-done
   notes are keyed by), where a steer a run on a host never takes is said as not done.
   """
@@ -78,9 +79,10 @@ defmodule SymphonyElixir.Conductor.Steer do
   @doc """
   The steer a Conductor's turn sends to its ticket's working `run`, or nil when it has nothing to say. `asked` is the
   steer the turn's answer carries (nil: none) and `version` the plan version the turn wrote (nil: it wrote none). A
-  coding run always gets the new version of its plan, whether or not the answer carries a steer: the steer's text ends
-  with the plan and names its version (`plan_version`), so the run's code is written from it once it is delivered. A run
-  that writes no code gets only what was asked.
+  coding run always gets the new version of its plan, whether or not the answer carries a steer. Every steer to one names
+  the plan's current version (`plan_version`), whatever made the turn, and its text ends with the plan when the run was
+  not told that version yet (`TicketJourney.told_version/2`), an earlier turn's among them: so the run's code is written
+  from it once the steer is delivered. A run that writes no code gets only what was asked.
   """
   @spec with_plan(%{message: String.t(), when: String.t()} | nil, non_neg_integer() | nil, map(), %{
           trigger: String.t(),
@@ -88,20 +90,28 @@ defmodule SymphonyElixir.Conductor.Steer do
           issue_id: String.t()
         }) :: steer() | nil
   def with_plan(asked, version, run, %{issue_id: issue_id} = ticket) do
-    case {asked, is_integer(version) and coding_run?(run)} do
-      {nil, false} -> nil
-      {nil, true} -> carry_plan(Map.merge(ticket, %{text: @plan_changed, when: "next_turn"}), issue_id, version)
-      {%{message: text, when: moment}, false} -> Map.merge(ticket, %{text: text, when: moment})
-      {%{message: text, when: moment}, true} -> carry_plan(Map.merge(ticket, %{text: text, when: moment}), issue_id, version)
+    plan = if coding_run?(run), do: TicketPlan.current(issue_id)
+
+    case {asked, plan} do
+      {nil, plan} when is_nil(plan) or is_nil(version) -> nil
+      {nil, plan} -> carry_plan(Map.merge(ticket, %{text: @plan_changed, when: "next_turn"}), plan)
+      {%{message: text, when: moment}, nil} -> Map.merge(ticket, %{text: text, when: moment})
+      {%{message: text, when: moment}, plan} -> ticket |> Map.merge(%{text: text, when: moment}) |> name_plan(plan, run)
     end
   end
 
+  # The run works from the plan's version once it read the steer: it was told it, or the steer tells it.
+  defp name_plan(steer, plan, run) do
+    if TicketJourney.told_version(steer.issue_id, run.run_id) == plan.version,
+      do: Map.put(steer, :plan_version, plan.version),
+      else: carry_plan(steer, plan)
+  end
+
   # The plan as the run is told it: its summary, checks and text, as the version it must work from.
-  defp carry_plan(steer, issue_id, version) do
-    plan = TicketPlan.current(issue_id)
+  defp carry_plan(steer, plan) do
     checks = Enum.map_join(Map.get(plan, :checks, []), "\n", &"- [#{&1.id}] #{&1.statement}")
     text = "#{steer.text}\n\nPlan version #{plan.version}: #{plan.summary}\n\nChecks:\n#{checks}\n\n#{plan.text}"
-    Map.merge(steer, %{text: Facts.fit(text, @plan_steer_max), plan_version: version})
+    Map.merge(steer, %{text: Facts.fit(text, @plan_steer_max), plan_version: plan.version})
   end
 
   defp coding_run?(%{run_profile: %{kind: kind}}), do: to_string(kind) in @coding_kinds

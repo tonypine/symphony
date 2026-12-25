@@ -35,7 +35,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   (`GET <api_url>/unproved_checks`), and from what dispatch foresaw (`TicketContext`'s
   `unproved_checks` and `refused_checks_answer`) when it cannot be reached. The same answer names
   the proofs the step judges (`proof_claims`) and the checks the run asked the Conductor to waive
-  (`waiver_requests`); none are judged or waited for when Symphony cannot be reached. The wait for
+  (`waiver_requests`), and the plan version they are of (`plan_version`); none are judged, waited for or named when Symphony
+  cannot be reached. The wait for
   the Conductor's answers (`await_waiver_answers/2`) is a call to the Run API that lasts until they come.
 
   The walker's context carries `ticket_context`, `run_id` and, optionally, `report_buffer` (the
@@ -167,6 +168,9 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   def read_ticket_events(context), do: {:ok, step_events(context)}
 
   @impl true
+  def plan_version(context), do: context |> read_checks() |> elem(4)
+
+  @impl true
   def unproved_checks(context), do: context |> read_checks() |> elem(0)
 
   @impl true
@@ -283,16 +287,16 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     case RunApiClient.unproved_checks(Map.get(context, :run_api, RunApiClient)) do
       {:ok, %{"unproved_checks" => checks, "refused_checks_answer" => answer} = body} when is_list(checks) ->
         claims = body |> Map.get("proof_claims") |> List.wrap() |> TicketContext.decode_checks()
-        {TicketContext.decode_checks(checks), if(answer == "ask", do: :ask, else: :retry), claims, List.wrap(body["waiver_requests"])}
+        {TicketContext.decode_checks(checks), if(answer == "ask", do: :ask, else: :retry), claims, List.wrap(body["waiver_requests"]), body["plan_version"]}
 
       other ->
         Logger.warning("Runner read the plan's open checks from its spec: the Run API could not answer (#{inspect(other)})")
-        {context.ticket_context.unproved_checks, context.ticket_context.refused_checks_answer, [], []}
+        {context.ticket_context.unproved_checks, context.ticket_context.refused_checks_answer, [], [], nil}
     end
   catch
     :exit, reason ->
       Logger.warning("Runner read the plan's open checks from its spec: its Run API client is not running (#{inspect(reason)})")
-      {context.ticket_context.unproved_checks, context.ticket_context.refused_checks_answer, [], []}
+      {context.ticket_context.unproved_checks, context.ticket_context.refused_checks_answer, [], [], nil}
   end
 
   defp head(%{changes: %{head: head}}) when is_binary(head), do: head
