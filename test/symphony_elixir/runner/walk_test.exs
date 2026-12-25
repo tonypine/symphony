@@ -1807,11 +1807,83 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert git!(context.origin, ["show", "tp-1-change:test/env.test.ts"]) =~ "placeholder"
 
       assert note_texts(context) == [
-               "tp-1-change can't be pushed as it is: it adds a line that looks like a secret: test/env.test.ts line 2. This run's agent takes it out before the checks run."
+               "tp-1-change can't be pushed as it is: it adds a line that looks like a secret: test/env.test.ts line 2. This run's agent settles that before the checks run."
              ]
 
       refute told =~ context.key
       refute inspect(ReportBuffer.journal(context.names.buffer), limit: :infinity, printable_limit: :infinity) =~ context.key
+    end
+
+    test "a protected path nobody allowed goes back to it before a check runs; its question's pick lets the change through", context do
+      allowed = %{"id" => "q-1:.github/workflows/ci.yml", "decision" => "question", "path" => ".github/workflows/ci.yml", "answer" => "Allow"}
+
+      script = fn
+        "code", prompt, session, _turn_options ->
+          cond do
+            prompt =~ "Answer: Allow" -> record_step(session, "code", %{outcome: "passed"})
+            prompt =~ "would be refused" -> {:ok, session.options[:forward_tool].("linear_request_human_action", question_arguments())}
+            true -> write_and_commit!(session.workspace, ".github/workflows/ci.yml", "on: push\n") && record_step(session, "code", %{outcome: "passed"})
+          end
+
+        step, _prompt, session, _turn_options ->
+          record_step(session, step, %{outcome: "passed"})
+      end
+
+      task = start_walk(context, script)
+      assert_receive {:question, _asked}, 5_000
+      assert ran(context) == ["install"]
+      answer = %{text: "Allow", option: 1, label: "Allow", path_unlocks: [allowed]}
+      send_line(context.control, %{type: "answer", question_id: "q-1", answer: answer})
+      assert Task.await(task, 20_000) == {:done, :handed_off}
+
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "Symphony's push of the branch to GitHub would be refused: it changes protected paths (.github/workflows/ci.yml)."
+      # The words of a push refused at the handoff: another way first, then the question.
+      assert told =~ "do the work without changing any of them when there is a way, and drop those changes."
+      assert told =~ "When there is none, ask the Director with your question tool, an option whose `unlocks` names them"
+      assert note_texts(context) == ["tp-1-change can't be pushed as it is: .github/workflows/ci.yml is protected. This run's agent settles that before the checks run."]
+      assert ran(context) == ["install", "format", "types"]
+      assert git!(context.origin, ["show", "tp-1-change:.github/workflows/ci.yml"]) == "on: push\n"
+    end
+
+    test "a protected path allowed while it worked is not refused, and one allowed no more is", context do
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :walk_test_grants) end)
+      allowed = %{"id" => "D1:WORKFLOW.md", "decision" => "D1", "path" => "WORKFLOW.md", "answer" => "Allow"}
+
+      change = fn grants ->
+        fn workspace ->
+          write_and_commit!(workspace, "WORKFLOW.md", "changed\n")
+          Application.put_env(:symphony_elixir, :walk_test_grants, grants)
+        end
+      end
+
+      assert run_walk(context, code_turns([change.([allowed])])) == {:done, :handed_off}
+      assert note_texts(context) == []
+
+      File.rm_rf!(context.workspace)
+      git!(context.origin, ["branch", "-D", "tp-1-change"])
+      spec = Map.put(context.spec, "path_unlocks", [allowed])
+      assert {:failed, "fast_checks", reason} = run_walk(%{context | spec: spec}, code_turns([change.([])]))
+      assert reason =~ "The branch could not be pushed: it changes protected paths (WORKFLOW.md)"
+    end
+
+    test "a manifest Symphony does not take goes back to it with the loader's problems before a check runs", context do
+      break = &write_and_commit!(&1, ".symphony/manifest.yml", "version: 6\nstatus: mapped\nservices: {}\n")
+      fix = &write_and_commit!(&1, ".symphony/manifest.yml", "version: 6\nstatus: empty\n")
+      assert run_walk(context, code_turns([break, fix])) == {:done, :handed_off}
+
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      refute_received {:turn, "code", _session, _third}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "Symphony does not take its .symphony/manifest.yml"
+      assert told =~ "#/services: Type mismatch. Expected Array but got Object."
+      assert told =~ "Fix the manifest with a new commit"
+      assert ran(context) == ["install", "format", "types"]
+      assert [note] = note_texts(context)
+      assert note =~ "tp-1-change can't be pushed as it is: Symphony does not take its .symphony/manifest.yml"
     end
 
     test "a line taken out and not committed is told so; one left as it is ends the run, as the refused push would", context do

@@ -3964,10 +3964,13 @@ its agent turn then opens the pull request.
 
 **Two things are settled before the checks run.** On a host, as the agent's step ends and before the first check:
 
-- **A line that looks like a secret.** The push refuses a branch that adds one, so the same scan runs here first. The
-  agent is told the file and the line, never the value, and fixes it before minutes of checks run on work that could
-  not be pushed. A `note` on the ticket says so. It counts as a refused push: a third one, or the same one with nothing
-  changed, fails the run. The push keeps its own scan.
+- **What the push would refuse.** The push refuses a branch that changes a protected path nobody allowed the ticket to
+  change, adds a line that looks like a secret, or leaves a `.symphony/manifest.yml` Symphony does not take. The same
+  check runs here first, so the agent settles it before minutes of checks run on work that could not be pushed. It is
+  told the protected files, the file and line of a secret (never the value), or the manifest's problems. A protected
+  path you already allowed is not refused; for one the work needs, the agent asks you, as after a refused push. A
+  `note` on the ticket says what is refused. It counts as a refused push: a third one, or the same one with nothing
+  changed, fails the run. The push keeps its own check.
 - **Dependencies that changed.** When a package manager's file (`package.json`, `pnpm-lock.yaml`, `mix.exs`, `mix.lock`,
   `Package.resolved`, `go.mod` and the like, anywhere but in what the toolchain ignores) is not what it was as the run
   last installed, the manifest's `install` and `prepare` commands run again, shown as another "Install dependencies" step.

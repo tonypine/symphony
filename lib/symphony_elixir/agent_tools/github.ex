@@ -9,7 +9,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{AddedSecrets, Linear, ProtectedPaths, PushCheck, SecretScanner, TicketRepo}
+  alias SymphonyElixir.AgentTools.{Linear, ProtectedPaths, PushCheck, PushContents, SecretScanner, TicketRepo}
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.CiPoller
   alias SymphonyElixir.Config
@@ -17,14 +17,11 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.GitHub.{CiLog, CiRefusal, CiRuns, CommentMarker, PullRequest}
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
-  alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.MapRules
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.Workspace
 
   @merging_state "Merging"
-  @manifest_path ".symphony/manifest.yml"
   @pr_view_fields "number,state,title,body,url,headRefName,baseRefName"
   @pr_head_fields "state,url,headRefOid"
   @failed_conclusions MapSet.new(["ACTION_REQUIRED", "CANCELLED", "FAILURE", "STARTUP_FAILURE", "TIMED_OUT"])
@@ -305,8 +302,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @doc """
   Pushes `branch` of the repository at `workspace` to its `origin` with Symphony's own git
   credentials, once the push guards pass: `origin` and every push URL are the session's
-  (`context.command_security.origin_url`); the branch changes no protected path but those a
-  person's decision unlocked (`opts[:unlocked_paths]`), since the remote's base branch and the branch's
+  (`context.command_security.origin_url`); the branch carries nothing a push may
+  not (`PushContents`): it changes no protected path but those a person's decision unlocked
+  (`opts[:unlocked_paths]`), since the remote's base branch and the branch's
   remote copy, and adds no line matching a secret pattern since it left the base branch (`AddedSecrets`), else
   `{:secret_lines_added, lines}`, which names each by file and number, never by what it holds; a
   `.symphony/manifest.yml` the branch changes since the base branch is one Symphony's loader takes
@@ -696,11 +694,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   defp verify_push_contents(context, workspace, branch, opts) do
     case remote_heads(context, workspace, branch, opts) do
       {:ok, heads} ->
-        with {:ok, _output} <- run_fetch_origin(workspace, opts),
-             :ok <-
-               ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts)),
-             :ok <- verify_push_secrets(context, workspace, branch, heads, opts) do
-          verify_manifest(workspace, branch, heads, opts)
+        with {:ok, _output} <- run_fetch_origin(workspace, opts) do
+          pushed = %{base: heads.base_sha, head: "refs/heads/#{branch}", pushed: heads.branch_sha, unlocked_paths: unlocked_paths(opts)}
+          (&run_git(&1, workspace, opts)) |> PushContents.verify(pushed) |> audit_secret_lines(context, opts)
         end
 
       {:error, {:base_branch_not_found, _base_ref}} ->
@@ -711,80 +707,12 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  defp verify_push_secrets(context, workspace, branch, %{base_sha: base_sha}, opts) do
-    case AddedSecrets.find(&run_git(&1, workspace, opts), base_sha, "refs/heads/#{branch}") do
-      {:ok, []} ->
-        :ok
-
-      {:ok, [%{pattern: pattern} | _more] = secret_lines} ->
-        SecretScanner.audit_rejection(pattern, context, "github_push_branch", "diff", opts)
-        {:error, {:secret_lines_added, secret_lines}}
-
-      {:error, _reason} = error ->
-        error
-    end
+  defp audit_secret_lines({:error, {:secret_lines_added, [%{pattern: pattern} | _more]}} = refused, context, opts) do
+    SecretScanner.audit_rejection(pattern, context, "github_push_branch", "diff", opts)
+    refused
   end
 
-  # A branch that changes the repository's manifest since the base branch pushes one Symphony's
-  # loader takes (`RepoManifest.parse/2`, the read a run's dispatch makes of it): a refused one on
-  # the base branch would hold every run of the repository. Its map, changed or not, is checked
-  # against the branch's files (`RepoManifest.tree_findings/3`: files the map owns, workflows it
-  # lists), so a file no entry owns is refused at the push that adds or changes it, and QA never meets
-  # it. Any other finding is refused only when the branch adds it: one the tree it forked from (the
-  # merge-base with the base branch) already had, compared file by file, is not the branch's to fix.
-  # A branch that removes the manifest, or whose unchanged manifest Symphony does not take, is not
-  # this guard's.
-  defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
-    ref = "refs/heads/#{branch}"
-
-    with {:ok, listed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}"], workspace, opts),
-         changed = String.split(listed, "\n", trim: true),
-         {:ok, findings} <- branch_findings(@manifest_path in changed, tree_read(workspace, ref, opts)) do
-      forked = fork_findings(workspace, base_sha, ref, opts)
-
-      case Enum.reject(findings, &(&1 in forked and not unowned_change?(&1, changed))) do
-        [] -> :ok
-        added -> {:error, {:manifest_invalid, MapRules.render(added)}}
-      end
-    else
-      {:error, {:manifest_invalid, _problems}} = refused -> refused
-      _removed_or_unreadable -> :ok
-    end
-  end
-
-  defp unowned_change?({:unowned, file}, changed), do: file in changed
-  defp unowned_change?(_finding, _changed), do: false
-
-  # The manifest, the files and a file reader of the tree at `ref`.
-  defp tree_read(workspace, ref, opts) do
-    with {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
-         {:ok, listed} <- run_git(["ls-tree", "-r", "--name-only", ref], workspace, opts) do
-      {:ok, yaml, String.split(listed, "\n", trim: true), fn file -> run_git(["show", "#{ref}:#{file}"], workspace, opts) end}
-    end
-  end
-
-  # A changed manifest the loader refuses is refused whole; an unchanged one is not this guard's.
-  defp branch_findings(changed?, {:ok, yaml, files, read_file}) do
-    case {RepoManifest.parse(yaml), changed?} do
-      {{:ok, manifest}, _changed} -> {:ok, RepoManifest.tree_findings(manifest, files, read_file)}
-      {{:error, {:invalid, problems}}, true} -> {:error, {:manifest_invalid, problems}}
-      {{:error, _refused}, false} -> :not_this_guards
-    end
-  end
-
-  defp branch_findings(_changed, _removed), do: :removed
-
-  # The findings of the tree the branch forked from: none when it cannot be read or holds no map
-  # Symphony takes.
-  defp fork_findings(workspace, base_sha, ref, opts) do
-    with {:ok, output} <- run_git(["merge-base", base_sha, ref], workspace, opts),
-         {:ok, yaml, files, read_file} <- tree_read(workspace, String.trim(output), opts),
-         {:ok, manifest} <- RepoManifest.parse(yaml) do
-      RepoManifest.tree_findings(manifest, files, read_file)
-    else
-      _none -> []
-    end
-  end
+  defp audit_secret_lines(verified, _context, _opts), do: verified
 
   # Read from the remote itself: the agent can rewrite its own `refs/remotes/origin/*`.
   defp remote_heads(context, workspace, branch, opts) do

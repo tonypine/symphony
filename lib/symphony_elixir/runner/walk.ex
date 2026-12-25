@@ -35,9 +35,11 @@ defmodule SymphonyElixir.Runner.Walk do
       for ends `{:interrupted, step_id, why}`, reported as `stopped` with `ended_because`
       `symphony_unreachable`, its work kept for the ticket's next run.
     * Before a step that checks the agent's work runs, the walk settles two things the checks would else meet late:
-        * a line the branch adds that looks like a secret goes back to the agent, by its file and number and never
-          by what it holds: the push at the handoff refuses it all the same (`SymphonyElixir.AgentTools.AddedSecrets`,
-          one reading for both), after minutes of checks;
+        * what the push at the handoff would refuse of the branch goes back to the agent, not after minutes of checks: a
+          protected path the ticket's grants of this moment do not let it change, a line that looks like a secret (by its
+          file and number, never by what it holds), a manifest Symphony does not take. It is the push's own reading
+          (`SymphonyElixir.AgentTools.PushContents`), which the push still makes, and the agent settles it as it settles a
+          refused push: a protected path it cannot do without, by its question to the Director;
         * the dependencies are installed again when the files an install reads are not what they were as the last
           one ran (`SymphonyElixir.Runner.Prepare.dependency_files/2`), so the checks run on what the branch
           depends on now. Why they did not install goes to the agent.
@@ -90,7 +92,7 @@ defmodule SymphonyElixir.Runner.Walk do
   require Logger
 
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
-  alias SymphonyElixir.AgentTools.{AddedSecrets, ToolCrash, WorkspaceState}
+  alias SymphonyElixir.AgentTools.{PushContents, ToolCrash, WorkspaceState}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.FailureCause
@@ -121,6 +123,11 @@ defmodule SymphonyElixir.Runner.Walk do
   # The runs that write code, which may look at a web product's pages with the web adapter.
   @coding_kinds ~w(implementation rework)
   @handoff_step "handoff"
+  # What a push may not carry (`SymphonyElixir.AgentTools.PushContents`).
+  @content_refusals [:protected_paths_changed, :secret_lines_added, :manifest_invalid]
+  @protected_paths_words "When it changes protected paths, do the work without changing any of them when there is a way, and drop those " <>
+                           "changes. When there is none, ask the Director with your question tool, an option whose `unlocks` names them; " <>
+                           "the Director's pick lets the push through. Never leave it only said in the step's summary."
   @push_refusals_max 2
   # How often a run's handoffs take in a base branch that moved, or ask the agent about one that conflicts: a base
   # that moves faster than the steps run is left to GitHub, and a conflict it brings to the watcher's fix run (R14).
@@ -965,15 +972,15 @@ defmodule SymphonyElixir.Runner.Walk do
     do: PhaseSteps.machine?(step) and steps |> Enum.take_while(&(&1.id != step.id)) |> Enum.any?(&(&1.id == on_fail))
 
   defp check_work(steps, step, context) do
-    case added_secrets(context) do
-      [] ->
+    case refused_contents(context) do
+      {nil, context} ->
         case install_changed_dependencies(context) do
           {context, ""} -> walk_machine(steps, step, context)
           {context, failure} -> hold_step(steps, step, String.trim(failure), context)
         end
 
-      secret_lines ->
-        push_would_be_refused(steps, step, AddedSecrets.refusal(secret_lines), context)
+      {refusal, context} ->
+        push_would_be_refused(steps, step, refusal, context)
     end
   end
 
@@ -983,39 +990,78 @@ defmodule SymphonyElixir.Runner.Walk do
     walk(steps, back, %{step: step, output: output, held: true}, %{}, context)
   end
 
-  # What the push would refuse of the branch as it is committed now. A branch git cannot compare is left to the push.
-  defp added_secrets(context) do
-    case AddedSecrets.find(&Git.run(&1, context.workspace, nil), "refs/remotes/origin/#{context.base_branch}", "HEAD") do
-      {:ok, secret_lines} -> secret_lines
-      {:error, _not_compared} -> []
+  # What the push would refuse of the branch as it is committed now, nil for nothing. The push reads the
+  # ticket's grants as it is made, so a branch that changes a protected path is judged by the grants of
+  # this moment; one that changes none needs no grant, and Symphony is not asked.
+  defp refused_contents(context) do
+    case verify_contents(context, []) do
+      {:protected_paths_changed, _files} ->
+        context = live_grants(context)
+        {verify_contents(context, PathUnlock.paths(context.path_unlocks)), context}
+
+      refusal ->
+        {refusal, context}
+    end
+  end
+
+  # A branch git cannot compare is left to the push.
+  defp verify_contents(%{workspace: workspace} = context, unlocked_paths) do
+    branch = %{
+      base: "refs/remotes/origin/#{context.base_branch}",
+      head: "HEAD",
+      pushed: pushed_head(context),
+      unlocked_paths: unlocked_paths
+    }
+
+    case PushContents.verify(&Git.run(&1, workspace, nil), branch) do
+      {:error, {kind, _found} = refusal} when kind in @content_refusals -> refusal
+      _accepted_or_not_compared -> nil
+    end
+  end
+
+  # The branch's copy on GitHub, as the workspace last fetched it.
+  defp pushed_head(context) do
+    case Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/#{context.branch}"], context.workspace, nil) do
+      {:ok, sha} -> String.trim(sha)
+      {:error, _not_pushed} -> nil
     end
   end
 
   # It counts as the refusal the push would have been. Files left uncommitted are named with it: the agent may have
-  # taken the line out and not committed that.
+  # taken out what is refused and not committed that.
   defp push_would_be_refused(steps, step, refusal, context) do
+    refused = PushContents.refusal(refusal)
+
     output =
       case committed(context) do
-        :ok -> refusal
-        {:refused, uncommitted} -> "#{refusal}\n#{uncommitted}"
+        :ok -> refused
+        {:refused, uncommitted} -> "#{refused}\n#{uncommitted}"
       end
 
     case count_push_refusal(output, context) do
       {:ok, context} ->
-        text = "#{context.branch} can't be pushed as it is: #{refusal}. This run's agent takes it out before the checks run."
+        text = "#{context.branch} can't be pushed as it is: #{PushContents.reason(refusal)}. This run's agent settles that before the checks run."
         RemoteSink.record_event(context, "note", %{text: SecretRedaction.first_characters(text, @activity_text_max)}, [])
-        hold_step(steps, step, would_be_refused_words(output), context)
+        hold_step(steps, step, would_be_refused_words(refusal, output), context)
 
       :spent ->
         {:failed, step.id, "The branch could not be pushed: #{output}"}
     end
   end
 
-  defp would_be_refused_words(output),
+  defp would_be_refused_words(refusal, output),
+    do: "Symphony's push of the branch to GitHub would be refused: #{output}\n" <> settling_words(refusal)
+
+  defp settling_words({:protected_paths_changed, _files}),
+    do: "Change the branch so the push is accepted, with a new commit (never rewrite the branch's history). " <> @protected_paths_words
+
+  defp settling_words({:secret_lines_added, _secret_lines}),
     do:
-      "Symphony's push of the branch to GitHub would be refused: #{output}\n" <>
-        "Take what looks like a secret out with a new commit (never rewrite the branch's history). In a test, a value that " <>
+      "Take what looks like a secret out with a new commit (never rewrite the branch's history). In a test, a value that " <>
         "does not have the shape of a real key serves as well."
+
+  defp settling_words({:manifest_invalid, _problems}),
+    do: "Fix the manifest with a new commit (never rewrite the branch's history)."
 
   defp walk_machine(steps, step, context) do
     # The test steps run without the Playwright tests the run's browser cannot serve (`PlaywrightBrowser`).
@@ -1437,10 +1483,7 @@ defmodule SymphonyElixir.Runner.Walk do
   defp refused_words(output),
     do:
       "Symphony's push of the branch to GitHub was refused, so nothing was pushed. Change the branch so the push is accepted, " <>
-        "with a new commit (never rewrite the branch's history). When it changes protected paths, do the work without changing any " <>
-        "of them when there is a way, and drop those changes. When there is none, ask the Director with your question tool, an option " <>
-        "whose `unlocks` names them; the Director's pick lets the push through. Never leave it only said in the step's summary. " <>
-        "The refusal:\n#{output}"
+        "with a new commit (never rewrite the branch's history). " <> @protected_paths_words <> " The refusal:\n#{output}"
 
   # The agent's shell has no way to push, and needs none: the walk pushed the branch before the turn.
   defp pushed_words(context),

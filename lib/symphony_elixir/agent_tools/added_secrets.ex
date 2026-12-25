@@ -1,12 +1,7 @@
 defmodule SymphonyElixir.AgentTools.AddedSecrets do
   @moduledoc """
   The lines a branch adds that look like secrets (`SymphonyElixir.AgentTools.SecretScanner`), which no
-  push of Symphony's sends to GitHub.
-
-  One reading, used twice: by the push itself, its guard
-  (`SymphonyElixir.AgentTools.GitHub.push_branch_to_origin/4`), and by a run on a host as soon as its
-  agent's step ends (`SymphonyElixir.Runner.Walk`), so the agent hears of it before the checks run and
-  not after them.
+  push of Symphony's sends to GitHub (`SymphonyElixir.AgentTools.PushContents`).
 
   The lines are the ones the branch adds, all its commits together, since it left the base branch: a
   secret a later commit takes out again is not among them. Not the ones since its copy on GitHub: a merge

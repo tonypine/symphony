@@ -5,10 +5,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
   # repository has a push check, as Symphony's own has, and the sandbox is kept between runs.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Questions, TicketEvents, WorkflowSource}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RunQuestions}
   alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient, Steers, Walk}
   alias SymphonyElixirWeb.Endpoint
 
@@ -302,6 +302,23 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     assert checked == ["passed"]
   end
 
+  test "a protected path goes to the agent before a check runs, and the Director's pick lets both the checks and the push through", context do
+    script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "mise.toml")), do: allow_path!("run-1", "mise.toml"), else: commit!(workspace, "mise.toml", "[tools]\n")
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-1", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert "mise.toml" in files(context)
+    assert [_first, told] = turns("code")
+    assert told =~ "it changes protected paths (mise.toml)"
+    assert refusals() == []
+  end
+
   test "a push GitHub itself refuses fails the run with GitHub's reason, once the agent changed nothing", context do
     _hook = refuse_pushes!(context, "this repository is read only")
 
@@ -381,6 +398,24 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
 
     _delivered = RunApiClient.await_delivered(names.client, 10_000)
     result
+  end
+
+  # The agent's question and the Director's pick of the option that unlocks `path`.
+  defp allow_path!(run_id, path) do
+    options = [%{"label" => "Allow the change", "effect" => "The file is changed.", "recommended" => true, "unlocks" => [path]}, %{"label" => "Leave it out", "effect" => "The file stays."}]
+
+    body = %{
+      "step_id" => "code",
+      "title" => "Change the tool versions",
+      "question" => "May this ticket change the versions of the tools the repository builds with?",
+      "why" => "The ticket asks for a newer version of a tool, and the versions are set in one file.",
+      "if_unanswered" => "SY-1 waits on this step and the run keeps its session open.",
+      "recommendation_reason" => "The newer version is what the ticket asks for.",
+      "options" => options
+    }
+
+    {:ok, %{id: question_id}} = RunQuestions.ask(run_id, body)
+    {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow the change")
   end
 
   defp assert_pushed(context), do: assert(rev!(context.github, "refs/heads/#{@branch}") == rev!(context.workspace, "HEAD"))

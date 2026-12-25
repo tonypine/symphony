@@ -65,7 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   require Logger
 
   alias Plug.Conn
-  alias SymphonyElixir.AgentTools.{AddedSecrets, GitHub}
+  alias SymphonyElixir.AgentTools.{GitHub, PushContents}
   alias SymphonyElixir.{Config, PathUnlock, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.RemoteRuns.{RepoClone, TransferLimits}
 
@@ -82,6 +82,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # Protocol v2 lets a fetch ask for any object by id, past `transfer.hideRefs`; v0 and v1 only.
   @protocol ~r/\Aversion=[01]\z/
   @check_steps ["fast_checks", "types"]
+  # What a push may not carry (`SymphonyElixir.AgentTools.PushContents`).
+  @content_refusals [:protected_paths_changed, :secret_lines_added, :manifest_invalid]
   @parts "refs/symphony/parts/"
   # An empty packet on side band 1: git's own keep-alive (`receive.keepAlive`).
   @keep_alive "0005\x01"
@@ -577,22 +579,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   # The refusal as the ticket's timeline says it.
-  defp refused_reason({:protected_paths_changed, files}) when is_list(files),
-    do: "Push refused: #{Enum.join(files, ", ")} #{if match?([_one], files), do: "is", else: "are"} protected"
-
+  defp refused_reason({kind, _found} = reason) when kind in @content_refusals, do: "Push refused: " <> PushContents.reason(reason)
   defp refused_reason(reason), do: "Push refused: " <> describe_refusal(reason)
 
-  defp describe_refusal({:protected_paths_changed, files}),
-    do:
-      "it changes protected paths (#{Enum.join(files, ", ")}). Drop those changes, or ask the Director with " <>
-        "your question tool, an option whose `unlocks` names them; the Director's pick lets the push through"
-
-  defp describe_refusal({:manifest_invalid, problems}),
-    do:
-      "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: " <>
-        "#{Enum.join(problems, "; ")}. Fix each, check the file with your manifest check tool, commit and push again"
-
-  defp describe_refusal({:secret_lines_added, secret_lines}), do: AddedSecrets.refusal(secret_lines)
+  defp describe_refusal({kind, _found} = reason) when kind in @content_refusals, do: PushContents.refusal(reason)
 
   defp describe_refusal({:push_check_required, _why, %{"head" => head}}),
     do: "the push check is not proved: the run's #{Enum.join(@check_steps, " and ")} steps have not passed at #{head}"
