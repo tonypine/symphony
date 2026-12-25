@@ -169,6 +169,47 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:empty, :last_failures} = TestRunner.run(toolchain([]), :last_failures, ["test/a_test.exs"], opts)
   end
 
+  describe "the last failures' tier with the failed tests named" do
+    defp rerun(ctx, names, answer, extra \\ []) do
+      runner = recording(answer)
+      opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, last_failures: Enum.uniq(Enum.map(names, &elem(&1, 0))), failed_tests: names]
+      {:ok, outcome} = TestRunner.run(toolchain(extra), :last_failures, [], opts)
+      {outcome, Enum.map(ran(), &elem(&1, 0))}
+    end
+
+    defp two_tests!(ctx, file) do
+      path = Path.join(ctx.workspace, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "defmodule T do\n  test \"fails\" do\n  end\n  test \"holds\" do\n  end\nend\n")
+      file
+    end
+
+    test "only those run, and the file whole when one is gone, its command finds none, or the runners or files are many", ctx do
+      file = two_tests!(ctx, "test/two_test.exs")
+      passing = fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end
+
+      assert {%{counts: %{passed: 1}, failed_files: []}, ["mix test test/two_test.exs:2"]} = rerun(ctx, [{file, "fails"}], passing)
+      assert {_outcome, ["mix test test/two_test.exs"]} = rerun(ctx, [{file, "gone"}], passing)
+      assert {_outcome, ["mix test test/two_test.exs", "mix test test/two_test.exs"]} = rerun(ctx, [{file, "fails"}], passing, tests: [@exunit, Map.put(@exunit, "name", "again")])
+
+      finds_none = fn command -> if command =~ ":2", do: {:ok, {"no tests\n", 1}}, else: passing.(command) end
+      assert {%{failed_files: [], errors: []}, ["mix test test/two_test.exs:2", "mix test test/two_test.exs"]} = rerun(ctx, [{file, "fails"}], finds_none)
+
+      many = for n <- 1..6, do: {two_tests!(ctx, "test/many#{n}_test.exs"), "fails"}
+      assert {_outcome, ["mix test test/many1_test.exs " <> _whole_files]} = rerun(ctx, many, passing)
+    end
+
+    test "they are named only when the results tell every one of them for certain", ctx do
+      file = two_tests!(ctx, "test/two_test.exs")
+      failure = %{test: "test fails (T)", location: "#{file}:2", lines: [], file: file}
+      outcome = %{failures: [failure], ran: [file], broken: []}
+      assert TestRunner.failed_tests(toolchain([]), outcome, ctx.workspace) == [{file, "fails"}]
+      assert TestRunner.failed_tests(toolchain([]), %{outcome | broken: [file]}, ctx.workspace) == []
+      unsure = %{outcome | failures: [failure, %{test: "x", location: nil, lines: []}]}
+      assert TestRunner.failed_tests(toolchain([]), unsure, ctx.workspace) == []
+    end
+  end
+
   test "a runner whose coverage check fails with every test passing says the coverage check failed", ctx do
     covered = Map.put(@exunit, "coverage", true)
     runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"Coverage below 100%\n2 tests, 0 failures\n", 1}} end

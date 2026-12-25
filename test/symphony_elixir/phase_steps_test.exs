@@ -7,6 +7,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
+  alias SymphonyElixir.PlaywrightRun
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.StepList
@@ -666,6 +667,41 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       # Once a tier passed after it, nothing failed last: the tier is skipped again.
       assert run_box(context, "tests_last_failures") == :skipped
+    end
+
+    test "a Playwright file's failed tests are named to the agent, and only they run first on the next pass", ctx do
+      file = write_file!(ctx, "a11y/stories.spec.ts", PlaywrightRun.source())
+      gallery = %{"name" => "gallery", "test_files" => ["a11y/**/*.spec.ts"], "run" => "pnpm exec playwright test {files}", "tool" => "playwright", "source" => "s"}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [gallery]}]}
+      parent = self()
+
+      box = fn mended ->
+        runner = fn command, env, timeout_ms ->
+          send(parent, {:ran, command, env, timeout_ms})
+          if command =~ "merge-base", do: {:ok, {"A\t#{file}\n", 0}}, else: {:ok, PlaywrightRun.run(command, Path.expand(ctx.workspace), env, mended)}
+        end
+
+        box_context(ctx, nil, %{command_runner: runner, manifest: manifest, steps: box_steps(manifest)})
+      end
+
+      assert {:failed, output} = run_box(box.([]), "tests_changed")
+      assert output =~ "18 passed, 6 failed, 2 skipped\n"
+      assert output =~ "- [desktop] › a11y/stories.spec.ts › button--default in dark renders and passes axe (a11y/story.ts:3)\n    Error: button, desktop: axe violations\n"
+      failed = List.last(events("step.completed")).payload
+      assert failed.reason == "6 tests failed: [desktop] › a11y/stories.spec.ts › button--default in dark renders and passes axe and 5 more"
+      assert failed.failed_files == [file]
+      assert length(failed.signal_details.failed_tests) == 6
+
+      # Those of the ones that still fail are the next pass's; the pass after runs those alone.
+      assert {:failed, output} = run_box(box.(["button--default"]), "tests_last_failures")
+      assert output =~ "2 passed, 4 failed, 0 skipped\n"
+      assert [_whole, {alone, _env}] = box_runs()
+      assert alone =~ "pnpm exec playwright test a11y/stories.spec.ts '--grep=/^(?: ?desktop "
+
+      assert :passed = run_box(box.(["opens", "times out"]), "tests_last_failures")
+      assert [{alone, _env}] = box_runs()
+      refute alone =~ "button--default"
+      assert run_box(box.([]), "tests_last_failures") == :skipped
     end
 
     test "prepare runs the manifest's install commands in the workspace", ctx do

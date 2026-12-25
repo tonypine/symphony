@@ -3,6 +3,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.PlaywrightRun
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Part, Scenario, Toolchain}
   alias SymphonyElixir.Runner.ReportBuffer
@@ -892,6 +893,43 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"passed" => 2, "ran_tests" => [%{"name" => "more"}], "tests_run" => ["more", "adds more"]}} = call(named(["more"], "web/a.test.js"), session)
     end
 
+    test "a Playwright test runs alone by the name its failure gave, and a flaky one is named and fails a repeat", ctx do
+      file = "a11y/stories.spec.ts"
+      write!(ctx.workspace, file)
+      File.write!(Path.join(ctx.workspace, file), PlaywrightRun.source())
+      gallery = %{"name" => "gallery", "test_files" => ["a11y/**/*.spec.ts"], "run" => "pnpm exec playwright test {files}", "tool" => "playwright", "source" => "s"}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [gallery]}]}
+      test = self()
+
+      run = fn mended ->
+        runner = fn command, dir, env, _timeout ->
+          send(test, {:ran, command})
+          {:ok, PlaywrightRun.run(command, dir, env, mended)}
+        end
+
+        session(ctx, manifest: manifest, test_command_runner: runner)
+      end
+
+      assert {true, whole} = call(%{"files" => [file]}, run.([]))
+      assert %{"passed" => 18, "failed" => 6, "failures" => [failure | _rest], "flaky" => [%{"name" => "[desktop] › states › now and then"}, _phone]} = whole
+      assert %{"file" => ^file, "name" => "[desktop] › button--default in dark renders and passes axe" = name, "location" => "a11y/story.ts:3"} = failure
+      assert_received {:ran, "pnpm exec playwright test a11y/stories.spec.ts --reporter=list,json"}
+      assert %{failed: 6, failed_files: [^file], failed_tests: [first | _others]} = List.last(recorded())
+      assert first == "#{file}: #{name}"
+
+      # Two by the names given back, then one by its title alone, which runs in both projects.
+      both = named([name, "[phone] › states › opens"], file)
+      assert {true, %{"passed" => 1, "failed" => 1, "failures" => [%{"name" => "[phone] › states › opens"}]}} = call(both, run.(["button--default"]))
+      assert %{tests: [_story, opens], failed_tests: [opens]} = List.last(recorded())
+      assert {:refused, message} = handoff(run.([]))
+      assert message =~ file
+      assert {true, %{"failed" => 2}} = call(named(["opens"], file), run.([]))
+      assert %{failed_tests: ["a11y/stories.spec.ts: opens"]} = List.last(recorded())
+
+      assert {true, %{"failed_repeat" => 1, "passed" => 1, "flaky" => [_flaky]}} = call(Map.put(named(["[desktop] › states › now and then"], file), "repeat", 2), run.([]))
+      assert {false, %{"error" => %{"reason" => "unknown_test"}}} = call(named(["closes"], file), run.([]))
+    end
+
     test "the two kinds share the time of one call, also when the first ran out of it", ctx do
       test = self()
 
@@ -1184,7 +1222,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
                  call(@new_kind, session(ctx))
 
         assert passed == 1 - status
-        assert_received {:ran, "pnpm exec playwright test gallery/states.spec.ts"}
+        assert_received {:ran, "pnpm exec playwright test gallery/states.spec.ts --reporter=list,json"}
         assert [%{files: [@spec_file]}] = recorded()
         assert %{"written" => true, "path" => ".symphony/manifest.yml", "entry" => "- name: gallery\n" <> _fields, "message" => message} = written
         assert message =~ "is part of this ticket's change: commit it with the change and name it in the pull request."

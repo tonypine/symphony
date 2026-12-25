@@ -6704,7 +6704,10 @@ Scoped GitHub tool extension contract:
   refused with the ones the file holds, and a test its runner cannot run alone with why. It MUST bound
   the files and tests of a call (20) and say so. It MUST find each file's test framework from the
   repository's manifest and MUST return the counts and the failures, bounded, and name a file the agent can read
-  that holds all a command with a failure printed. A runner whose results the service cannot read gives the start and the end of its output. Each failure comes with the file and name the tool takes back when the results name the test for certain.
+  that holds all a command with a failure printed. A runner whose results the service cannot read gives the start and the end of its output. Each failure comes with the file and name the tool takes back when the results name the test for certain; a
+  name the results give (a project, a title made as the tests run) MUST be taken as one the service lists. A test
+  that failed and passed when its framework itself ran it again counts as passed, MUST be named in the answer and
+  MUST fail a repeat.
   A file or a test MUST run again when a file of the workspace (uncommitted and untracked ones included,
   ignored ones not) or the run's services changed since its last run in the round of the run's `code`
   step (from the latest `step.started` of `code`, else the run's `run.started`), and an identical rerun

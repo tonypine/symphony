@@ -1,0 +1,363 @@
+{
+ "config": {
+  "configFile": "/private/work/site/playwright.gallery.config.ts",
+  "rootDir": "/private/work/site/a11y",
+  "failOnFlakyTests": false,
+  "version": "1.66.1"
+ },
+ "suites": [
+  {
+   "title": "stories.spec.ts",
+   "file": "stories.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "the gallery has stories",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 2,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:14.282Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-9292579fb06478b34de2",
+     "file": "stories.spec.ts",
+     "line": 4,
+     "column": 1
+    },
+    {
+     "title": "button--default in light renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 1,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:14.301Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-09085f3dcaa4c4d67d50",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "button--default in dark renders and passes axe",
+     "ok": false,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 0,
+         "status": "failed",
+         "duration": 2,
+         "errors": [
+          {
+           "location": {
+            "file": "/private/work/site/a11y/story.ts",
+            "column": 132,
+            "line": 3
+           },
+           "message": "Error: button, desktop: axe violations\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious): Elements must meet minimum color contrast\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at story.ts:3\n\n  1 | import { expect } from \"@playwright/test\";\n  2 | export function check(passes: boolean, size: string) {\n> 3 |   expect(passes ? [] : [\"color-contrast (serious): Elements must meet minimum color contrast\"], `button, ${size}: axe violations`).toEqual([]);\n    |                                                                                                                                    ^\n  4 | }\n  5 |\n    at check (/private/work/site/a11y/story.ts:3:132)\n    at /private/work/site/a11y/stories.spec.ts:9:7"
+          }
+         ],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:14.304Z",
+         "errorLocation": {
+          "file": "/private/work/site/a11y/story.ts",
+          "column": 132,
+          "line": 3
+         }
+        }
+       ],
+       "status": "unexpected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-bca52b06fccf60f2a362",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "button--default-wide in light renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-92495bf98ceb026b0fd7",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "button--default-wide in dark renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-4aa51e89fd3497ebd0fa",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "header--phone (400px) in light renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-939f5b2f9bf5b8d1500d",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "header--phone (400px) in dark renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-c7911504ff35460c47df",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    }
+   ],
+   "suites": [
+    {
+     "title": "states",
+     "file": "stories.spec.ts",
+     "line": 14,
+     "column": 6,
+     "specs": [
+      {
+       "title": "opens",
+       "ok": true,
+       "tags": [
+        "slow"
+       ],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-b454d190c8414681feba",
+       "file": "stories.spec.ts",
+       "line": 15,
+       "column": 3
+      },
+      {
+       "title": "now and then",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-7e1515c3ee6394112a6c",
+       "file": "stories.spec.ts",
+       "line": 16,
+       "column": 3
+      },
+      {
+       "title": "left out",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [
+          {
+           "type": "skip",
+           "location": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "line": 17,
+            "column": 8
+           }
+          }
+         ],
+         "expectedStatus": "skipped",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-70856d87c457be1761f0",
+       "file": "stories.spec.ts",
+       "line": 17,
+       "column": 8
+      },
+      {
+       "title": "times out",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-0e18f54aa1eb1d207b24",
+       "file": "stories.spec.ts",
+       "line": 18,
+       "column": 3
+      },
+      {
+       "title": "known fault",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-0a2755e1024ba6c05dfc",
+       "file": "stories.spec.ts",
+       "line": 19,
+       "column": 3
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "sub/opens.spec.ts",
+   "file": "sub/opens.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "opens",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "a63899f49f166d09b10c-b7fa048b85852abb4770",
+     "file": "sub/opens.spec.ts",
+     "line": 2,
+     "column": 1
+    }
+   ]
+  }
+ ],
+ "errors": [
+  {
+   "message": "Testing stopped early after 1 maximum allowed failures."
+  }
+ ],
+ "stats": {
+  "duration": 277.12399999999997,
+  "expected": 2,
+  "skipped": 10,
+  "unexpected": 1,
+  "flaky": 0
+ }
+}

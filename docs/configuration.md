@@ -4576,7 +4576,11 @@ Any other is not reached, as after a crash: the answer names it in `no_result`, 
 status and the first and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
 on the `tests.ran` keeps why, with the start and the end of what the command printed. When anything failed, the answer's `whole_output` names the
 file that holds all the commands printed, which the agent reads when the lines do not say enough. A test step of the step list
-that fails keeps its `failed_files` on its `step.completed`, which the next pass runs first.
+that fails keeps its `failed_files` on its `step.completed`, which the next pass runs first. When the results name
+every failed test for certain, it keeps them too (`signal_details.failed_tests`, each `file: name`, at most 100),
+and the next pass runs only those of a file whose runner can run them alone, then the changed files whole as
+always. A file runs whole when one of its tests is gone or its command finds none of them, and all do when more
+than 5 files have failed tests.
 
 A runner whose `coverage` is on leaves a coverage gap (`coverage_gap`) only when its output names one (`mix
 cover.changed`'s uncovered lines, "coverage below", a "coverage threshold" not met) after every test of whole
@@ -4646,8 +4650,20 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
 | `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
+| `playwright` | the JSON report, its path given in `PLAYWRIGHT_JSON_OUTPUT_FILE` (and `PLAYWRIGHT_JSON_OUTPUT_NAME`, which older versions read); the exit status when the command wrote none | `--reporter=list,json` |
 | `unittest` | the text output; no test by name in `{test_names}` | nothing |
 | any other | the exit status: one passed or one failed test named after the runner | nothing |
+
+A Playwright test is named as its report names it, `[desktop] › a11y/stories.spec.ts › states › opens`: its
+project, its file, its describes and its title. Each failure has the message and the place Playwright gives,
+which may be a helper's, so a step's reason names such a failure by its title. A failure's `name`,
+`[desktop] › states › opens`, runs that one test; a title alone, as `list_tests` reads it in the file, runs
+every test with it, in each project and describe, and a title with values in it (`${story.id} in ${theme}`)
+every test it makes. Symphony runs them with the file and an exact `--grep`, not `file:line`, since every test
+made in a loop has the same line. A test that failed and passed on Playwright's own second try (`retries`)
+counts as passed: the answer of `run_tests` lists it in `flaky`, the step's reason names it, and with `repeat` it
+fails the repeat. With Playwright's `failOnFlakyTests` it is a failure. The agent's shell still runs
+`npx playwright test`.
 
 Symphony picks the tests of the files it is given. A runner whose command
 names `{files}` runs them by path. For one whose command names `{test_names}`, it reads the names in

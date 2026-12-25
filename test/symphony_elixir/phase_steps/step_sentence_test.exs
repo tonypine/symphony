@@ -24,6 +24,16 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
     assert StepSentence.tests(%{failures: [unsteady, failure("test/b_test.exs:1")], errors: []}) == "2 tests failed: test/linear/audit_test.exs:416 and 1 more"
   end
 
+  test "a failure whose place other tests share is told by its title, and a passed tier names its flaky tests" do
+    stories = for theme <- ["dark", "light"], do: failure("a11y/story.ts:3", %{test: "[desktop] › a11y/stories.spec.ts › button in #{theme}", place_shared: true})
+    assert StepSentence.tests(%{failures: stories, errors: []}) == "2 tests failed: [desktop] › a11y/stories.spec.ts › button in dark and 1 more"
+
+    outcome = %{counts: %{passed: 3}, notes: [], not_built_here: [], maybe_not_built: [], flaky: stories}
+
+    assert StepSentence.tests_passed(outcome) ==
+             "2 flaky tests failed, then passed when the runner ran it again: [desktop] › a11y/stories.spec.ts › button in dark and 1 more"
+  end
+
   test "a coverage gap names its module and percentage; a runner error says what it says" do
     gap = error("every test passed, and the runner's coverage check of what changed failed (exit status 1)", ["cover.changed: SymphonyElixir.MainWorkflows 99.58%, uncovered: lib/x.ex:3"])
     assert StepSentence.tests(%{failures: [], errors: [gap]}) == "MainWorkflows is below 100% coverage (99.58%)"

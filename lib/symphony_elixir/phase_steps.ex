@@ -134,6 +134,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
   @reason_detail_max_bytes 4_000
   @failed_files_max 100
+  @failed_tests_max 100
+  @failed_test_max 500
   @ended "end"
   @ended_title "the end of the run"
   @go_on "Go on past it"
@@ -645,7 +647,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
   defp manifest_skip_reason(_step, _context), do: nil
 
-  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [last_failures: last_failures(context)] ++ manifest_opts(nil, context)
+  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: last_failures(context) ++ manifest_opts(nil, context)
   # Called only with the run's manifest; its end-to-end suites' files are no source of the related tier.
   defp manifest_opts(_step, %{manifest: %RepoManifest{} = manifest} = context),
     do: [host: Map.fetch!(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
@@ -654,8 +656,9 @@ defmodule SymphonyElixir.PhaseSteps do
 
   # The test files the last pass through the tests failed: the `failed_files` of the newest test
   # tier that failed on a test, else none once a tier passed after it. A tier that ended with no
-  # result, or was skipped, says nothing of them. A context may give them (`:last_failures`).
-  defp last_failures(%{last_failures: files}) when is_list(files), do: files
+  # result, or was skipped, says nothing of them. A context may give them (`:last_failures`). With them, the failed
+  # tests that step named (`:failed_tests`, `put_failed_tests/3`), of the files that can run only those.
+  defp last_failures(%{last_failures: files}) when is_list(files), do: [last_failures: files]
 
   defp last_failures(context) do
     context
@@ -663,8 +666,15 @@ defmodule SymphonyElixir.PhaseSteps do
     |> Enum.filter(&(&1.type == "step.completed" and &1.payload.step_id in @test_steps and said_failures?(&1.payload)))
     |> Enum.max_by(&{DateTime.to_unix(&1.at, :microsecond), &1.seq}, fn -> nil end)
     |> case do
-      %{payload: %{failed_files: files}} -> files
-      _passed_or_none -> []
+      %{payload: %{failed_files: files} = payload} -> [last_failures: files, failed_tests: last_failed_tests(payload)]
+      _passed_or_none -> [last_failures: []]
+    end
+  end
+
+  defp last_failed_tests(payload) do
+    case TicketContext.with_atom_keys(Map.get(payload, :signal_details) || %{}) do
+      %{failed_tests: tests} -> for test <- tests, [file, name] <- [String.split(test, ": ", parts: 2)], do: {file, name}
+      _none_named -> []
     end
   end
 
@@ -806,7 +816,9 @@ defmodule SymphonyElixir.PhaseSteps do
   defp run_box(%ListStep{box: box, tier: tier} = step, context, env, deadline_ms) when box in [:tests, :wider] do
     opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(step, context, env, deadline_ms)
     {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, opts)
-    tests_result(outcome)
+
+    with {:failed, report, %{failed_files: _files} = details} <- tests_result(outcome),
+         do: {:failed, report, put_failed_tests(details, outcome, context)}
   end
 
   defp run_box(%ListStep{} = step, context, env, deadline_ms) do
@@ -860,6 +872,20 @@ defmodule SymphonyElixir.PhaseSteps do
       true ->
         {:passed, report, passed_reason(StepSentence.tests_passed(outcome))}
     end
+  end
+
+  # The failed tests of a tier, as `run_tests` writes a test (`file: name`), for the next last failures' tier. They
+  # ride in the event's free map: a Symphony of the build before refuses a field it does not know. A file all of
+  # whose names do not fit has none, since it must then run whole.
+  defp put_failed_tests(details, outcome, context) do
+    by_file = context |> toolchain() |> TestRunner.failed_tests(outcome, Path.expand(context.workspace)) |> Enum.group_by(&elem(&1, 0), fn {file, name} -> "#{file}: #{name}" end)
+
+    kept =
+      Enum.reduce(by_file, [], fn {_file, tests}, kept ->
+        if length(kept) + length(tests) <= @failed_tests_max and Enum.all?(tests, &(String.length(&1) <= @failed_test_max)), do: kept ++ tests, else: kept
+      end)
+
+    if kept == [], do: details, else: Map.put(details, :signal_details, %{failed_tests: kept})
   end
 
   defp passed_reason(nil), do: %{}
