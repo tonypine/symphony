@@ -274,7 +274,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
           {:unknown_field, "the verdict names a field the tool does not take; use only the fields of the valid shape."},
           {:invalid_step_field, "a step names a field the tool does not take; a step takes name, status, details, evidence, environment, check, gap, blocked_by and defect."},
           {:invalid_finding_field, "a finding names a field the tool does not take; a finding takes summary, step, viewport, expected, actual and evidence."},
-          {:invalid_step_environment, "a step's `environment` must be fixture or live."},
+          {:invalid_step_environment, "a step's `environment` must be the word this pass's instructions give for its product, or `host`."},
           {:invalid_evidence, "`evidence` and `blocked_by` must be lists of strings."},
           {:invalid_scope, "`scope` must be none, or left out."},
           {:invalid_covered_by, "`covered_by` must be a ticket identifier such as TP-12, or left out."},

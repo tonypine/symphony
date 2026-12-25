@@ -2272,7 +2272,8 @@ the app and the single session's prompt list the launch settings the app declare
 is made for (`window_sizes`). An app that declares no launch settings is said to have none: its briefs name
 none, and it is started without `settings`. The fixtures in the checkout, whether the pass runs the live
 server, and the check's `source` are said only of an app that has the choice: one that declares
-`environment`, or a setting that takes a folder. The instructions the QA steps read (`priv/qa_steps/`) name no
+`environment`, or a setting that takes a folder. A verdict's step names `fixture` or `live` as its `environment` for
+such an app, and `host` for any other. The instructions the QA steps read (`priv/qa_steps/`) name no
 product's settings.
 
 The Director's **Settings → Project server** shows the project's server as one group: a control for each

@@ -74,6 +74,25 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert web =~ "  - Gap: `{{tool:ui_look}}.app_report` unsupported:", "a tool the adapter does not offer stays a gap"
   end
 
+  test "the environment a verdict's step names is a fixture or the live server only for a product whose launch settings choose its data" do
+    manifest =
+      manifest!("""
+        - {name: Plain, kind: frontend, platform: web, path: plain, source: package.json, app: {foreground: true}}
+        - {name: Seeded, kind: frontend, platform: web, path: seeded, source: package.json, app: {foreground: true}}
+      """)
+
+    data = %{description: "The data it opens on", values: %{"fixture" => [], "live" => []}, pattern: nil, directory: nil, effect: nil}
+    [plain, seeded] = manifest.products
+    seeded = %{seeded | ui: %RepoManifest.Product.Ui{launch_settings: %{"environment" => data}}}
+
+    [plain, seeded] = %{manifest | products: [plain, seeded]} |> QaProducts.prompt_section() |> String.split(~r/^- \*\*/m, trim: true) |> Enum.drop(1)
+
+    assert plain =~ "  - `environment` of a verdict's step walked on it: `host`, the app this pass started in its sandbox.\n"
+    refute plain =~ ~r/fixture|live server/
+
+    assert seeded =~ "  - `environment` of a verdict's step walked on it: `fixture` when its app was started on a fixture, `live` when it ran on the live server.\n"
+  end
+
   test "a product with no adapter, a catalog of its own and a product with no app environment" do
     manifest =
       manifest!("""
@@ -94,7 +113,9 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
 
     [web | _rest] = Enum.filter(manifest.products, & &1.app)
     unknown = %{manifest | products: [%{web | name: "Kiosk", ui: %RepoManifest.Product.Ui{adapter: "kiosk-unknown"}, catalogs: []}]}
-    assert QaProducts.prompt_section(unknown) =~ "- **Kiosk**, driven by `kiosk-unknown`:\n  - Launch settings: none. Start it without `settings`.\n  - Gaps: none.\n  - Catalog: none.\n"
+
+    assert QaProducts.prompt_section(unknown) =~
+             "- **Kiosk**, driven by `kiosk-unknown`:\n  - Launch settings: none. Start it without `settings`.\n  - `environment` of a verdict's step walked on it: `host`, the app this pass started in its sandbox.\n  - Gaps: none.\n  - Catalog: none.\n"
 
     # A Storybook served by an app of its own is used with the site not started.
     refute section =~ "with no app started"

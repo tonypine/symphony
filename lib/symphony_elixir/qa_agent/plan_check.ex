@@ -9,7 +9,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
     * `settings/2`, before the QA plan session: a step whose plan check's `setting` is the live
       server, on a pass that has none, or names a fixture directory the worktree does not hold;
     * `briefs/3`, once the QA plan answered and before the first walk session: each brief's
-      `needs` (`needs_shape/1`), a list of objects in a fixed shape: `{"kind": "tool", "name":
+      `needs` (`needs_shape/2`), a list of objects in a fixed shape: `{"kind": "tool", "name":
       "qa_drag"}` for a QA driver tool, `{"kind": "fixture_page", "fixture": "<directory>",
       "page": "<page>"}` for a page of a committed fixture (the directory by its path in the
       checkout, or by its name in a folder the app declares for fixtures), `{"kind": "server"}` for the live
@@ -24,6 +24,9 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
   `unprovable`, its `details` what it needed, and `needs` set, so `SymphonyElixir.QaVerification`
   tells it apart from a step an agent called unprovable.
   """
+
+  alias SymphonyElixir.QaAgent.PlanFacts
+  alias SymphonyElixir.RepoManifest.LaunchSettings
 
   @status "unprovable"
   @kinds ~w(tool fixture_page server)
@@ -61,23 +64,23 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
   @doc """
   Whether a brief's `needs` is in the fixed shape: absent, or a list of objects each naming a kind
   of `kinds/0` with its fields (`name` for a tool, `fixture` for a fixture page). The error says
-  what to fix, for the plan session to answer again.
+  what to fix, for the plan session to answer again: the shapes the plan was told of, those about the app's data only for an
+  app whose launch `settings` choose it (`PlanFacts.needs/1`).
   """
-  @spec needs_shape(map()) :: :ok | {:error, String.t()}
-  def needs_shape(brief) when is_map(brief) do
+  @spec needs_shape(map(), LaunchSettings.declared()) :: :ok | {:error, String.t()}
+  def needs_shape(brief, settings) when is_map(brief) do
     case Map.fetch(brief, "needs") do
       :error -> :ok
-      {:ok, needs} when is_list(needs) -> if Enum.all?(needs, &need?/1), do: :ok, else: {:error, shape_error()}
-      {:ok, _other} -> {:error, shape_error()}
+      {:ok, needs} when is_list(needs) -> if Enum.all?(needs, &need?/1), do: :ok, else: {:error, shape_error(settings)}
+      {:ok, _other} -> {:error, shape_error(settings)}
     end
   end
 
-  def needs_shape(_brief), do: {:error, shape_error()}
+  def needs_shape(_brief, settings), do: {:error, shape_error(settings)}
 
-  defp shape_error do
-    ~s(each brief's `needs` must be a list of objects: {"kind": "tool", "name": "<qa_ tool>"}, ) <>
-      ~s({"kind": "fixture_page", "fixture": "<directory: its path in the checkout or its name>", "page": "<page>"} ) <>
-      ~s(or {"kind": "server"})
+  defp shape_error(settings) do
+    tool = ~s(each brief's `needs` must be a list of objects, such as {"kind": "tool", "name": "<qa_ tool>"} for a QA tool.)
+    settings |> PlanFacts.needs() |> String.replace_prefix("- ", tool <> " ") |> then(&if(&1 == "", do: tool, else: &1))
   end
 
   defp need?(%{"kind" => "tool", "name" => name}), do: text?(name)

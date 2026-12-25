@@ -140,8 +140,8 @@ defmodule SymphonyElixir.QaAgent do
 
                    Record what you proved on the ticket's history before the verdict, with the `{{tool:ticket_record}}`
                    tool: one `evidence` event for each walkthrough step you walked, whose `caption` names the step
-                   (its number and a few words), what you saw, and the environment you proved it in (the committed
-                   fixtures or the live server, and the appearance and window size when they matter), with the
+                   (its number and a few words), what you saw, and the environment you proved it in
+                   (and how the app was opened, when it matters), with the
                    step's logs and other files as the tool's top-level `artifacts` list, beside `type` and
                    `payload`: never inside `payload`, which refuses a field its type lacks. A picture a `{{tool:ui_look}}`
                    call took is on the ticket's history already (the tool's `recorded` names its event and artifact): never pass it in `artifacts` or record it again;
@@ -150,8 +150,9 @@ defmodule SymphonyElixir.QaAgent do
                    and each measured value in `measures`: one object per value, with what was measured (`name`),
                    the number (`value`), its `unit` and the number expected (`expected`) when there is one. The
                    tool's description lists every payload's shape. The Director's timeline shows each step's evidence.
-                   Name the same environment on the verdict's step (`environment`: `fixture` for the committed
-                   fixtures, `live` for the live server, `host` for the app you drove in the host's sandbox); the QA report shows it beside the step.
+                   Name the same environment on the verdict's step (`environment`): the word its product's
+                   entry gives under "The products this pass drives", or `host` when no entry gives one. The QA report shows it
+                   beside the step.
                    The verdict is not an event you record: the `{{tool:qa_verdict}}` tool records it, and `{{tool:ticket_record}}`
                    refuses one.
 
@@ -167,7 +168,7 @@ defmodule SymphonyElixir.QaAgent do
                          "name": "<what you checked>",
                          "status": "pass" | "fail" | "blocked" | "skipped"{{unprovable_status}},
                          "details": "<command and the relevant output, or what you saw>",
-                         "environment": "fixture" | "live" | "host",
+                         "environment": "<the word for its product>",
                          "evidence": ["{{evidence_entry}}"]{{checklist_field}}
                        }
                      ],
@@ -255,8 +256,8 @@ defmodule SymphonyElixir.QaAgent do
     Never stand in for the system under test: the project's own server, API or CLI, and the
     database it stores in, are what the change runs on, and a stub you write of them judges the
     stub, not the PR. Servers the app talks to are parts of the repository's manifest it connects
-    to (`connections`); `{{tool:ui_start_app}}` starts them in order. Otherwise use only the fixtures the playbook
-    names. When one cannot build or start (a missing toolchain, a database that refuses to start),
+    to (`connections`); `{{tool:ui_start_app}}` starts them in order. For data, use only what the playbook
+    names. When a server cannot build or start (a missing toolchain, a database that refuses to start),
     mark each step that needs it `blocked` with the error in `details`: that is never a reason to
     write a stub of it.
 

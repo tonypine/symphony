@@ -892,7 +892,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert prompts["plan"] =~ "Setting: none in the plan; work out where it starts and how to launch the app for it."
       assert prompts["walk_1"] =~ "in this step's setting, on its first page: the setting names no page"
       assert prompts["design_check"] =~ "- The QA target, for every start no check names it for: 1440×900 px (`desktop`).\n"
-      assert prompts["review"] =~ "Each step of the verdict names `host` as its `environment`"
+      assert prompts["review"] =~ "Each step of the verdict names its `environment`: `host`, the app this pass started in its sandbox."
     end
 
     test "is told each launch setting it declares, with its description and values, and the data it can be started on", ctx do

@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.QaAgent.PlanFacts do
   @moduledoc """
-  The facts of the app a stepped QA pass hands its plan session (TP-1687), each read from its
+  The facts of the app a QA pass hands its sessions (TP-1687), each read from its
   one source when the prompt is built, so the plan never searches the code for them:
 
   - `fixtures/2`: the committed fixture directories under the folders the app's launch settings take
@@ -9,6 +9,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   - `opening/1`: the launch settings the app declares, each with what it chooses and the values it
     takes, and the sizes its window is made for;
   - `needs/1`: the shapes of a brief's `needs` that are about the app's data, for an app that has a choice of it;
+  - `environment/1`: the word a verdict's step names for where it was proved;
   - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
   - `gallery/1`: the Component Gallery's entries, as the built app's gallery lists them
     (`qa_gallery` with no entry).
@@ -74,6 +75,17 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
         ~S|- A brief's `needs` may also name data: `{"kind": "fixture_page", "fixture": "<directory>", "page": "<page>"}` for a page of a committed fixture | <>
           ~S|(the directory by its path in the checkout or by its name), and `{"kind": "server"}` for the live server.|,
       else: ""
+  end
+
+  @doc """
+  The word a verdict's step names as its `environment`, for an app that declares `settings`: the data its app was started on
+  when the pass picks it, else the host.
+  """
+  @spec environment(LaunchSettings.declared()) :: String.t()
+  def environment(settings) do
+    if LaunchSettings.chooses_data?(settings),
+      do: "`fixture` when its app was started on a fixture, `live` when it ran on the live server",
+      else: "`host`, the app this pass started in its sandbox"
   end
 
   @doc "The pages the app opens on at launch, and the ticket page."

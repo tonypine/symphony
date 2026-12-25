@@ -1709,7 +1709,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     briefed = for brief <- List.wrap(answer["walk"]), number = brief_number(brief), into: MapSet.new(), do: number
 
     with [] <- Enum.reject(state.targets, &MapSet.member?(briefed, &1.number)),
-         :ok <- needs_shapes(answer["walk"]),
+         :ok <- needs_shapes(answer["walk"], declared_settings(state.job)),
          :ok <- products_known(state, answer["walk"]) do
       {:ok, answer}
     else
@@ -1725,10 +1725,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # Each brief's `needs` in the fixed shape (`PlanCheck.needs_shape/1`), else the plan is asked again.
-  defp needs_shapes(walk) do
+  # Each brief's `needs` in the fixed shape (`PlanCheck.needs_shape/2`), else the plan is asked again.
+  defp needs_shapes(walk, settings) do
     Enum.find_value(List.wrap(walk), :ok, fn brief ->
-      case is_map(brief) && PlanCheck.needs_shape(brief) do
+      case is_map(brief) && PlanCheck.needs_shape(brief, settings) do
         {:error, _why} = error -> error
         _ok -> nil
       end
@@ -2443,11 +2443,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp chooses_data?(state), do: state.job |> declared_settings() |> LaunchSettings.chooses_data?()
 
   # The `environment` each step of the verdict names: the data its app was started on, for one that has the choice.
-  defp environment_rule(state) do
-    if chooses_data?(state),
-      do: "Each step of the verdict names its `environment`: `fixture` when its app was started on a fixture, `live` when it ran on the live server.",
-      else: "Each step of the verdict names `host` as its `environment`: the app this pass started in its sandbox."
-  end
+  defp environment_rule(state), do: "Each step of the verdict names its `environment`: #{state.job |> declared_settings() |> PlanFacts.environment()}."
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
   # validates), given as facts the plan's briefs use as they are.

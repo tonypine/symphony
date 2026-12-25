@@ -90,6 +90,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert opts[:prompt] =~ "Drive the products through the `{{tool_family:ui_}}` tools\n(`{{tool:ui_start_app}}` starts a product's app environment"
       assert opts[:prompt] =~ "End the pass with one `{{tool:qa_verdict}}` call."
       assert SymphonyElixir.ToolNames.fill_markers!(opts[:prompt], "claude") =~ "End the pass with one `mcp__symphony__qa_verdict` call."
+      # Which word a step's `environment` takes is its product's, which the dispatcher adds from the manifest.
+      refute opts[:prompt] =~ ~r/`(fixture|live)`|live server/
       refute opts[:workspace]
       assert File.ls!(clone) == [".git"]
 
