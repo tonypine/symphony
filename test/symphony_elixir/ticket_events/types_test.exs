@@ -627,6 +627,17 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       huge = %{traced | gaps: [%{gap | severity: "huge"}]}
       assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.traced", huge, :machine, nil)
 
+      # The commit it read the code at, and the files each segment rests on, are new: older traces hold neither.
+      read_at = %{traced | segments: [Map.merge(segment, %{owner: "c1", files: ["lib/list.ex"]})]} |> Map.put(:commit, String.duplicate("a", 40))
+      assert {:ok, ^read_at} = Types.validate("plan.traced", read_at, :machine, nil)
+
+      # A split's draft holds each sub-ticket's own plan; the plan it becomes holds none.
+      own = @plan |> Map.drop([:version, :reason, :by, :sub_tickets]) |> Map.merge(%{shape: "single", services: ["redis"]})
+      entry = %{key: "s1", title: "The API", ask: "Add it."}
+      split = Map.merge(@plan, %{shape: "split", sub_tickets: [Map.put(entry, :plan, own)]})
+      assert {:ok, %{sub_tickets: [%{plan: ^own}]}} = Types.validate("plan.drafted", Map.put(split, :began_at, began), :machine, nil)
+      assert {:error, {:invalid_payload, [:sub_tickets]}} = Types.validate("plan.written", split, :machine, nil)
+
       refused = %{draft_id: "evt-1", reason: "its split leaves out MT-2"}
       assert {:ok, ^refused} = Types.validate("plan.publish_refused", refused, :machine, nil)
 

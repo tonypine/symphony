@@ -60,6 +60,25 @@ defmodule SymphonyElixir.TraceRecordTest do
     assert {:ok, %{gaps: [%{severity: "major", segment: "p1"}]}} = TraceRecord.parse(%{"segments" => [%{"id" => "p1", "stands" => true}]}, unmade)
   end
 
+  test "a segment that stands takes the fields given beside it, and one to be read again cannot stand" do
+    read = segment(%{"id" => "p1", "owner" => "s2", "files" => ["web/page.ex"], "read_again" => false})
+    opts = [earlier_segments: [read, segment(%{"id" => "p2", "read_again" => true})]]
+    stands = %{"id" => "p1", "stands" => true, "owner" => "c1", "tested_by" => "the reload test"}
+
+    assert {:ok, %{segments: [%{evidence: "web/page.ex:3", owner: "c1", tested_by: "the reload test", files: ["web/page.ex"]}]}} =
+             TraceRecord.parse(answer(%{"segments" => [stands], "gaps" => []}), opts)
+
+    assert {:error, "an entry of `segments` says that \"p2\" `stands`, and that one is to be read again"} =
+             TraceRecord.parse(answer(%{"segments" => [%{"id" => "p2", "stands" => true}], "gaps" => []}), opts)
+  end
+
+  test "the files a segment rests on are read when they are a list of paths, and left out otherwise" do
+    for files <- [nil, [], "web", [" "], [3], List.duplicate("web", 61), [String.duplicate("x", 5_000)]] do
+      assert {:ok, %{segments: [segment]}} = TraceRecord.parse(answer(%{"segments" => [segment(%{"files" => files})]}))
+      refute Map.has_key?(segment, :files)
+    end
+  end
+
   describe "a segment nobody owns" do
     test "is a major gap when it does not exist or only in part, whatever the reviewer called it" do
       segments = [

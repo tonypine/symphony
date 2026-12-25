@@ -727,7 +727,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
-      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits]),
+      plan: draft |> TicketPlan.without_sub_ticket_plans() |> Map.take([:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits]),
       protected_paths: protected_paths(record)
     }
     |> put_present(:main_runs, main_runs(events))
@@ -749,8 +749,10 @@ defmodule SymphonyElixir.Conductor.Facts do
     traced = Enum.find(Enum.reverse(events), &(&1.type == "plan.traced"))
     earlier = traced && Enum.find(events, &(&1.type == "plan.drafted" and &1.id == payload(traced, :draft_id)))
 
-    if slice && earlier && earlier.id != id && slice(map, earlier.payload) == slice,
-      do: %{segments: flagged_segments(traced.payload), changed: changed(earlier.payload, drafted.payload)}
+    if slice && earlier && earlier.id != id && slice(map, earlier.payload) == slice do
+      [before, now] = for draft <- [earlier, drafted], do: TicketPlan.without_sub_ticket_plans(draft.payload)
+      %{segments: flagged_segments(traced.payload), changed: changed(before, now)}
+    end
   end
 
   defp flagged_segments(traced) do
@@ -878,6 +880,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     draft
     |> Map.take([:shape, :layers, :parts, :summary, :text, :checks, :limits, :size, :sub_tickets, :answers])
     |> Map.replace_lazy(:checks, &draft_checks/1)
+    |> Map.replace_lazy(:sub_tickets, fn entries -> Enum.map(entries, &Map.replace_lazy(&1, :plan, fn plan -> %{plan | checks: draft_checks(plan.checks)} end)) end)
   end
 
   # A draft's checks in the words an answer gives them in: the app state a check needs is its `needs`.
@@ -890,16 +893,38 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The parts of the parent's traced plan this ticket owns, with the segments beside them.
   defp parent_trace(parent, record) do
-    events = events(parent.issue_id)
-    traced = PlanTrace.trace(events)
-
-    with %Event{payload: %{segments: segments}} <- traced,
-         key when is_binary(key) <- events |> TicketPlan.current() |> entry_key(record) |> traced_key(traced, events),
+    with {%Event{payload: %{segments: segments}}, key} <- traced_for(parent, record),
          [_ | _] = owned <- beside(segments, key) do
       %{segments: owned}
     else
       _none -> %{}
     end
+  end
+
+  @doc """
+  The segments of its parent's newest trace that the sub-ticket `record` owns, with the `commit` that trace
+  read the code at (nil for an older one), the repository it is of and the ids a gap was `flagged` on;
+  nil when it owns none (`SymphonyElixir.Conductor.InheritedTrace`).
+  """
+  @spec inherited(map()) ::
+          %{segments: [map()], flagged: [String.t()], commit: String.t() | nil, repo_key: String.t()} | nil
+  def inherited(record) do
+    with %{} = parent <- parent_record(record, records()),
+         {%Event{payload: %{segments: segments} = traced}, key} <- traced_for(parent, record),
+         [_ | _] = owned <- Enum.filter(segments, &owned?(&1, key)) do
+      %{segments: owned, flagged: Enum.map(traced.gaps, & &1.segment), commit: traced[:commit], repo_key: parent.repo_key}
+    else
+      _none -> nil
+    end
+  end
+
+  # The parent's newest trace, with the key it knows the sub-ticket `record` by.
+  defp traced_for(parent, record) do
+    events = events(parent.issue_id)
+
+    with %Event{} = traced <- PlanTrace.trace(events),
+         key when is_binary(key) <- events |> TicketPlan.current() |> entry_key(record) |> traced_key(traced, events),
+         do: {traced, key}
   end
 
   # The key the parent's plan gives this ticket: its entry names it, or has its title.
@@ -930,9 +955,11 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The segments `key` owns, each with the one before and the one after it, in the path's order.
   defp beside(segments, key) do
-    owned = for {segment, at} <- Enum.with_index(segments), key in String.split(segment[:owner] || "", ~r/\W+/), near <- [at - 1, at, at + 1], into: MapSet.new(), do: near
+    owned = for {segment, at} <- Enum.with_index(segments), owned?(segment, key), near <- [at - 1, at, at + 1], into: MapSet.new(), do: near
     for {segment, at} <- Enum.with_index(segments), MapSet.member?(owned, at), do: segment
   end
+
+  defp owned?(segment, key), do: key in String.split(segment[:owner] || "", ~r/\W+/)
 
   # The Grooming tries that wrote no plan, each with the note that says why: the next try reads the
   # reason, so it does not give the answer Symphony refused again.

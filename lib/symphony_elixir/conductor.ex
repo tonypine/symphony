@@ -207,7 +207,7 @@ defmodule SymphonyElixir.Conductor do
   alias SymphonyElixir.FailureCause
 
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
-  alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, Message, PlanTrace, Steer}
+  alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, InheritedTrace, Message, PlanTrace, Steer}
   alias SymphonyElixir.Conductor.{Surroundings, Tree, WaitFor, Watch}
   alias SymphonyElixir.Config.Runs.Run
   alias SymphonyElixir.Config.Schema
@@ -1171,18 +1171,37 @@ defmodule SymphonyElixir.Conductor do
   defp trace(plan, issue, events, opts) do
     first_gap = PlanTrace.next_gap(events)
 
-    reviewed(plan, issue, events, opts, fn %{facts: facts, gaps: gaps} = review ->
-      standing = get_in(facts, [:earlier_round, :segments]) || []
+    reviewed(plan, issue, events, opts, fn %{gaps: gaps} = review ->
+      workspace = review.plan[:workspace]
+      facts = with_parent_segments(review.facts, workspace, events, record(plan.issue_id, opts))
+      standing = get_in(facts, [:earlier_round, :segments]) || Map.get(facts, :parent_segments, [])
       prompt = review.prompt.(with_what_gets_tested(@plan_trace_prompt), facts)
 
       reading = [first_gap: first_gap, earlier: [], earlier_segments: standing]
 
       case read_trace(review, prompt, &TraceRecord.parse(&1, reading)) do
-        {:ok, traced, tokens, _session_id} when gaps == [] -> {:ok, traced, tokens}
-        {:ok, traced, tokens, session_id} -> stored_and_marked(review, traced, tokens, session_id)
+        {:ok, traced, tokens, _session_id} when gaps == [] -> {:ok, at_commit(traced, workspace), tokens}
+        {:ok, traced, tokens, session_id} -> stored_and_marked(review, at_commit(traced, workspace), tokens, session_id)
         failed -> failed
       end
     end)
+  end
+
+  # The first trace of a sub-ticket takes its parent's trace of its part as read (`InheritedTrace`).
+  defp with_parent_segments(facts, workspace, events, record) do
+    with nil <- PlanTrace.trace(events), [_ | _] = segments <- InheritedTrace.segments(record, workspace) do
+      Map.put(facts, :parent_segments, segments)
+    else
+      _none -> facts
+    end
+  end
+
+  # With the commit the code was read at, which says later what of it still stands.
+  defp at_commit(traced, workspace) do
+    case InheritedTrace.commit(workspace) do
+      nil -> traced
+      commit -> Map.put(traced, :commit, commit)
+    end
   end
 
   defp stored_and_marked(review, traced, tokens, session_id) do
@@ -1947,6 +1966,8 @@ defmodule SymphonyElixir.Conductor do
   # How one prompt of the turn ended, with what the Conductor said (`answer`) and the session that can
   # be gone on with (`session_id`, nil for none), for an answer that goes back to it.
   defp bounded_texts(plan, issue, run_id, prompt, turn) do
+    {run, reading} = {self(), make_ref()}
+    plan = Map.put(plan, :report_usage, &send(run, {:conductor_usage, run_id, reading, &1}))
     task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> turn.(plan, issue, run_id, prompt) end)
 
     case Task.yield(task, plan.timeout_ms) || Task.shutdown(task, :brutal_kill) do
@@ -2769,7 +2790,7 @@ defmodule SymphonyElixir.Conductor do
 
     payload =
       %{run_id: run_id, exit: exit, run_kind: "conductor", model: profile.model, effort: profile.effort, duration_ms: duration_ms, tokens: tokens, counted: false}
-      |> Map.put(:signal_details, ended[:details])
+      |> Map.put(:signal_details, ended |> Map.get(:details) |> with_usage(reported_usage(run_id, %{})))
       |> compact()
 
     record_event(plan, "run.ended", payload, run_id)
@@ -2800,6 +2821,21 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
+  # The run's tokens by kind, in the event's free map as the look of a watch is: `tokens` stays the one
+  # number an older build reads. Absent when no harness said them.
+  defp with_usage(details, usage) when usage == %{}, do: details
+  defp with_usage(details, usage), do: Map.put(details || %{}, :usage, usage)
+
+  # What the run's prompts used: each reports its session's total so far (`:report_usage`), a prompt cut at
+  # the time limit too, so its last report counts.
+  defp reported_usage(run_id, by_prompt) do
+    receive do
+      {:conductor_usage, ^run_id, prompt, usage} -> reported_usage(run_id, Map.put(by_prompt, prompt, usage))
+    after
+      0 -> by_prompt |> Map.values() |> Enum.reduce(%{}, &Map.merge(&1, &2, fn _kind, one, other -> one + other end))
+    end
+  end
+
   defp head(plan), do: with(%{commit_sha: head} <- CiPoller.observed_head(plan.issue_id, repo_key: plan.repo_key), do: head)
 
   # One turn in a harness session of `runs.conductor`'s profile, in an empty folder under the
@@ -2825,7 +2861,14 @@ defmodule SymphonyElixir.Conductor do
     owner = self()
     # A usage reading of the turn goes to the history with the Conductor's run (`UsageReadings`).
     reading_run = UsageReadings.run(%{run_id: run_id, issue: issue, run_profile: Map.put(plan.run_profile, :kind, "conductor")})
-    on_message = UsageReadings.recording(fn message -> send(owner, {:conductor_message, message}) end, reading_run)
+    report_usage = Map.get(plan, :report_usage, fn _usage -> :ok end)
+
+    to_owner = fn message ->
+      send(owner, {:conductor_message, message})
+      with [_ | _] = counts <- token_counts([message]), do: report_usage.(usage_by_kind(counts))
+    end
+
+    on_message = UsageReadings.recording(to_owner, reading_run)
     scope = if plan.junction == @plan_trace, do: :plan_trace, else: :conductor
     common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: scope]
     tools = [read_only: true, builtin_tools: reads_code?]
@@ -2837,7 +2880,7 @@ defmodule SymphonyElixir.Conductor do
 
     try do
       case agent_module.start_session(folder, session_opts) do
-        {:ok, session} -> session_turn(agent_module, session, prompt, issue, turn_opts)
+        {:ok, session} -> session_turn(agent_module, session, prompt, issue, {turn_opts, report_usage})
         {:error, reason} -> {:error, {:session_failed, reason}, 0}
       end
     after
@@ -2848,9 +2891,10 @@ defmodule SymphonyElixir.Conductor do
   # The folder of the turn `run_id` alone, removed when it ends.
   defp scratch_folder(settings, run_id), do: Path.join([Path.expand(settings.workspace.root), ".conductor", run_id])
 
-  defp session_turn(agent_module, session, prompt, issue, turn_opts) do
+  defp session_turn(agent_module, session, prompt, issue, {turn_opts, report_usage}) do
     result = agent_module.run_turn(session, PromptBuilder.for_harness(agent_module, prompt), issue, turn_opts)
     messages = drain_messages([])
+    report_usage.(messages |> usage_updates() |> usage_by_kind())
     with {:ok, texts, tokens} <- turn_result(result, messages), do: {:ok, texts, tokens, resumable_session(messages)}
   after
     agent_module.stop_session(session)
@@ -2883,12 +2927,34 @@ defmodule SymphonyElixir.Conductor do
   # path reads (as `AgentRunner` does); its `token_count` totals already count each model message once
   # (`SymphonyElixir.Harnesses.EventStream`) and win over the turn result's own usage line.
   defp turn_tokens(messages) do
-    updates = Enum.map(messages, &(ClaudeAppServer.event_to_update(&1) || &1))
-    counts = Enum.filter(updates, &(is_map(&1) and Map.get(&1, :event) == :token_count))
-    totals = Enum.map(if(counts == [], do: updates, else: counts), &(&1 |> AgentTelemetry.extract_token_usage() |> AgentTelemetry.get_token_usage(:total)))
-
-    totals |> Enum.filter(&is_integer/1) |> Enum.max(fn -> 0 end)
+    messages |> usage_updates() |> Enum.map(&used(&1, :total)) |> Enum.max(fn -> 0 end)
   end
+
+  defp usage_updates(messages) do
+    counts = token_counts(messages)
+    if counts == [], do: Enum.map(messages, &update/1), else: counts
+  end
+
+  defp token_counts(messages), do: messages |> Enum.map(&update/1) |> Enum.filter(&(is_map(&1) and Map.get(&1, :event) == :token_count))
+  defp update(message), do: ClaudeAppServer.event_to_update(message) || message
+
+  # The same total by kind: the input the model read anew (written to its cache or not), the input it read
+  # from its cache, and what it wrote.
+  defp usage_by_kind(updates) do
+    case Enum.max_by(updates, &used(&1, :total), fn -> nil end) do
+      nil ->
+        %{}
+
+      largest ->
+        %{
+          new_input_tokens: used(largest, :uncached_input) + used(largest, :cache_creation_input),
+          cached_input_tokens: used(largest, :cached_input),
+          output_tokens: used(largest, :output)
+        }
+    end
+  end
+
+  defp used(update, kind), do: update |> AgentTelemetry.extract_token_usage() |> AgentTelemetry.get_token_usage(kind) || 0
 
   @doc """
   The section the next run's prompt carries, to append as it is: the newest

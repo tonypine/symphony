@@ -322,8 +322,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   Four types, all machine-only, are the loop a first plan goes through before it is written
   (`SymphonyElixir.Conductor.PlanTrace`): `plan.drafted` (what `plan.written` holds, when the turn
   that wrote it `began_at`, its `answers` to the gaps of the last trace, and the `update` and
-  `services` its publishing carries out), `plan.traced` (a reviewer's trace of the draft `draft_id`,
-  `SymphonyElixir.TraceRecord`), `plan.trace_read` (that trace as soon as it is read, when it still has
+  `services` its publishing carries out; each new sub-ticket of a split with its own `plan`, which becomes
+  that ticket's first draft), `plan.traced` (a reviewer's trace of the draft `draft_id`,
+  `SymphonyElixir.TraceRecord`, with the `commit` it read the code at), `plan.trace_read` (that trace as soon as it is read, when it still has
   the gaps of the trace before to mark: the `plan.traced` that follows holds it whole) and `plan.publish_refused` (the draft Symphony could not publish,
   with the `reason`).
 
@@ -657,21 +658,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
     parts: {:list, {:string, 100}, 30},
     limits: {:list, {:map, [statement: {:string, 600}, because: {:string, 600}]}, 10}
   ]
-  @plan_sub_ticket {:map,
-                    [
-                      key: {:string, 20},
-                      title: {:string, 120},
-                      ask: {:string, 20_000},
-                      after: {:optional, {:list, {:string, 20}}},
-                      repo: {:optional, {:string, 200}},
-                      identifier: {:optional, {:string, 50}}
-                    ]}
+  @sub_ticket_fields [
+    key: {:string, 20},
+    title: {:string, 120},
+    ask: {:string, 20_000},
+    after: {:optional, {:list, {:string, 20}}},
+    repo: {:optional, {:string, 200}},
+    identifier: {:optional, {:string, 50}}
+  ]
+  @plan_sub_ticket {:map, @sub_ticket_fields}
 
-  # What a version of the ticket's plan holds, and a draft of it.
-  @plan [
-    version: :non_neg_integer,
-    reason: {:string, 1_000},
-    by: {:enum, ~w(grooming recalibration parent run)},
+  # What is planned, whoever wrote it.
+  @planned [
     shape: {:enum, ~w(single split)},
     layers: {:list, {:enum, ~w(screen gallery api logic config tests tooling docs engine)}},
     summary: {:string, 600},
@@ -679,6 +677,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
     checks: {:list, @plan_check, 30},
     size: {:map, [tokens: :non_neg_integer, runs: :non_neg_integer]}
   ]
+
+  # What a version of the ticket's plan holds, and a draft of it.
+  @plan [version: :non_neg_integer, reason: {:string, 1_000}, by: {:enum, ~w(grooming recalibration parent run)}] ++ @planned
+
+  # A drafted split holds the plan of each sub-ticket too, which becomes that ticket's own first draft.
+  @plan_reach @plan_mapped ++ [services: {:list, {:string, 100}, 8}]
+  @sub_ticket_plan {:map, @planned ++ for({name, spec} <- @plan_reach, do: {name, {:optional, spec}})}
+  @drafted_sub_ticket {:map, @sub_ticket_fields ++ [plan: {:optional, @sub_ticket_plan}]}
 
   @legacy_types ["hold.set", "hold.cleared", "decision.requested", "decision.recorded", "decision.withdrawn"]
 
@@ -2094,7 +2100,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: @plan ++ [began_at: {:string, 40}],
       optional:
         [
-          sub_tickets: {:list, @plan_sub_ticket, 12},
+          sub_tickets: {:list, @drafted_sub_ticket, 12},
           answers: {:list, {:map, [gap: {:string, 20}, answer: {:string, 3_000}]}, 100},
           update: {:string, 1_200},
           services: {:list, {:string, 100}, 8}
@@ -2127,7 +2133,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [draft_id: {:string, 40}] ++ TraceRecord.event_fields(),
-      optional: @signal,
+      optional: [commit: {:string, 64}] ++ @signal,
       idempotency: :writer
     },
     # A trace whose turn has yet to mark the earlier gaps, kept so that a turn that ends there loses none of it.
@@ -2135,7 +2141,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [draft_id: {:string, 40}] ++ TraceRecord.event_fields(),
-      optional: @signal,
+      optional: [commit: {:string, 64}] ++ @signal,
       idempotency: :writer
     },
     # A draft Symphony refused to publish, with why: the next draft answers it.

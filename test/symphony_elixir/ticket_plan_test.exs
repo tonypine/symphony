@@ -630,6 +630,66 @@ defmodule SymphonyElixir.TicketPlanTest do
     end
   end
 
+  describe "the plan a split's draft holds for a sub-ticket" do
+    @own %{shape: "single", layers: [], summary: "The API filters.", text: "Add it.", checks: [Map.delete(@check, :id)], size: %{tokens: 1, runs: 1}}
+
+    defp draft_split(plans, opts \\ []) do
+      entries = for {plan, n} <- Enum.with_index(plans, 1), do: Map.merge(%{key: "s#{n}", title: "Part #{n}", ask: "Build it."}, plan)
+      TicketPlan.draft(@repo_key, @issue_id, Map.merge(@plan, %{shape: "split", sub_tickets: entries, began_at: "2026-12-25T09:00:00Z"}), opts)
+    end
+
+    test "has its checks named, and a redraft of the same sub-ticket keeps them" do
+      assert {:ok, %{payload: %{sub_tickets: [%{plan: planned}, bare]}}} = draft_split([%{plan: @own}, %{}])
+      assert [%{id: "c1"}] = planned.checks
+      refute Map.has_key?(bare, :plan)
+
+      kept = %{@own | checks: [Map.put(@check, :id, "c1"), %{kind: "evidence", statement: "It reads.", proof: "test"}]}
+      assert {:ok, %{payload: %{sub_tickets: [%{plan: redrafted}]}} = event} = draft_split([%{plan: kept}])
+      assert [%{id: "c1"}, %{id: "c2"}] = redrafted.checks
+      assert [entry] = TicketPlan.draft_read(event).sub_tickets
+      refute Map.has_key?(entry, :plan)
+    end
+
+    test "is refused as the ticket's own is, each reason with the sub-ticket's key" do
+      {:ok, map} = SymphonyElixir.RepoManifest.parse(File.read!(".symphony/manifest.yml"))
+      many = %{@own | checks: List.duplicate(%{kind: "outcome", statement: "x", proof: "test"}, 31)}
+      unstated = %{@own | checks: [%{kind: "outcome", statement: "It reads.", type: "qa_step", proof: "qa", expect: "It reads"}]}
+      assert draft_split([%{plan: many}]) == {:error, {:invalid_plan, ["in the `plan` of sub-ticket s1, a plan holds at most 30 checks, and this one holds 31"]}}
+      assert draft_split([%{plan: @own}, %{plan: unstated}]) == {:error, {:invalid_plan, ["in the `plan` of sub-ticket s2, QA check c1 has no action"]}}
+
+      # Against the map of its own repository: this ticket's, or the one it names, which has none here.
+      assert {:error, {:invalid_plan, reasons}} = draft_split([%{plan: @own}, %{plan: @own, repo: "another"}], map: map)
+      assert "in the `plan` of sub-ticket s1, the plan names no `parts`: name the parts of the repository's map it touches" in reasons
+      refute Enum.any?(reasons, &(&1 =~ "sub-ticket s2"))
+    end
+
+    test "becomes that ticket's first draft, or a note there says why it could not" do
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: "sub-1", issue_identifier: "PLN-3"})
+      own = %{@own | checks: [Map.put(@check, :id, "c4")]}
+      assert TicketPlan.draft_split_off(@repo_key, "sub-1", own, "conductor-1") == :ok
+      # The parent's turn that wrote it, and the ids its text may name.
+      assert [%{run_id: "conductor-1", payload: %{checks: [%{id: "c4"}], by: "grooming"}}] = RunStore.list_ticket_events("sub-1", types: ["plan.drafted"])
+
+      # Once only: a split carried out again adds none.
+      assert TicketPlan.draft_split_off(@repo_key, "sub-1", own, "conductor-1") == :ok
+      assert [_one] = RunStore.list_ticket_events("sub-1", types: ["plan.drafted"])
+
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: "sub-2", issue_identifier: "PLN-4"})
+
+      unstated = %{own | checks: [%{id: "c1", kind: "outcome", statement: "x", type: "qa_step", proof: "qa"}]}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert TicketPlan.draft_split_off(@repo_key, "sub-2", unstated, "conductor-1") == :ok
+          assert TicketPlan.draft_split_off(@repo_key, "sub-2", %{own | size: nil}, "conductor-1") == :ok
+        end)
+
+      assert log =~ "issue_id=sub-2"
+      assert RunStore.list_ticket_events("sub-2", types: ["plan.drafted"]) == []
+      assert [%{payload: %{status: true, text: "The plan written for this ticket when its parent was split could not be taken" <> _why}}] = RunStore.list_ticket_events("sub-2", types: ["note"])
+    end
+  end
+
   describe "the ask" do
     test "every ask, oldest first, with where it came from" do
       {:ok, first} = TicketPlan.record_ask(@repo_key, @issue_id, "Show the plan.", at: at(0))

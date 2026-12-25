@@ -752,7 +752,15 @@ dispatch with that reason in its facts, and after 2 in a row Symphony asks the p
 usage limit (which the dispatch gate reads), an unreachable model API, a record that cannot be read and a
 Symphony about to restart are waited for and counted as nothing. Only an ask too long to record starts a
 run without a plan; a plan of shape `split` is carried out
-instead of a first run: its sub-tickets are created under the ticket, which then waits on them; on
+instead of a first run: its sub-tickets are created under the ticket, which then waits on them. The
+draft of a split may hold each new sub-ticket's own `plan` (left out of `plan.written` and of what the parent's
+trace reads), recorded on the sub-ticket as its first `plan.drafted` when it is created, so its loop starts with the
+trace, at the dispatch it starts at; an ask or a message that comes after makes it drafted again as any
+draft, and a sub-ticket with no plan, or whose plan is refused by then (said in a note on it), is drafted from
+its ask. The first trace of a sub-ticket reads its parent's segments that it owns (`parent_segments`) as read:
+one with no gap stands when the parent's trace read the code at the commit the sub-ticket's workspace is at, or when it
+names its `files` and git lists none of them as changed since that commit; any other is marked
+`read_again`, and a trace that says it stands is refused. On
 such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch (and
 `sub_ticket_ended` on any ticket a sub-ticket that blocked it ended on, whatever its state and
 while a question is open on it, which no run on the ticket precedes; its answer may `settle` the

@@ -66,6 +66,26 @@ defmodule SymphonyElixir.Conductor.PlanChangeTest do
     assert {:ok, %{"sub_tickets" => [_a, _b, %{"key" => "s1"}]}} = PlanChange.apply_to(%{"sub_tickets" => [%{"title" => "C", "ask" => "c"}]}, own_keys)
   end
 
+  test "a sub-ticket's own plan changes in the same form, its services too, and one with none takes a whole one" do
+    own = %{"shape" => "single", "text" => "Read it somewhere.", "checks" => [%{"id" => "c1", "type" => "test", "statement" => "It reads."}], "services" => ["redis"]}
+    draft = update_in(@last_draft["sub_tickets"], fn [api, list] -> [api, Map.put(list, "plan", own)] end)
+    entry = fn entry -> PlanChange.apply_to(%{"sub_tickets" => [entry]}, draft) end
+    edit = %{"text_edits" => [%{"find" => "somewhere", "replace" => "from the API"}]}
+
+    assert {:ok, %{"sub_tickets" => [_api, list]}} = entry.(%{"key" => "s2", "plan_change" => Map.put(edit, "services", ["postgres"])})
+    assert list["plan"] == %{own | "text" => "Read it from the API.", "services" => ["postgres"]}
+    assert list["ask"] == "Read it."
+    refute Map.has_key?(list, "plan_change")
+
+    assert {:ok, %{"sub_tickets" => [%{"plan" => ^own}, _list]}} = entry.(%{"key" => "s1", "plan" => own})
+    assert {:ok, %{"sub_tickets" => [_api, %{"plan" => nil}]}} = entry.(%{"key" => "s2", "plan" => nil})
+
+    assert {:error, why} = entry.(%{"key" => "s2", "plan_change" => %{"text_edits" => [%{"find" => "nowhere", "replace" => ""}]}})
+    assert why =~ "in `plan_change.sub_tickets.s2`, `plan_change.text_edits[1]` finds \"nowhere\" nowhere"
+    assert {:error, why} = entry.(%{"key" => "s1", "plan_change" => edit})
+    assert why =~ "`plan_change.sub_tickets.s1.plan_change` must be an object, and that sub-ticket must have a `plan` to change"
+  end
+
   test "a plan made single holds no sub-tickets, and one made a split takes the new ones" do
     assert {:ok, single} = changed(%{"shape" => "single"})
     refute Map.has_key?(single, "sub_tickets")

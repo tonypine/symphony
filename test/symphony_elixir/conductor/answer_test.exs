@@ -391,6 +391,27 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       refute Map.has_key?(plan, :sub_tickets)
     end
 
+    test "a split may hold each new sub-ticket's plan, read as the ticket's own is" do
+      sub = %{"title" => "The API", "ask" => "Add the filter."}
+      own = Map.merge(@plan, %{"shape" => nil, "services" => ["redis", 3]})
+      split = fn entry -> plan(%{"shape" => "split", "sub_tickets" => [Map.merge(sub, entry)]}) end
+
+      {:ok, %{plan: single}} = plan(%{})
+      assert {:ok, %{plan: %{sub_tickets: [%{key: "s1", plan: read}]}}} = split.(%{"plan" => own})
+      assert Map.delete(read, :services) == Map.delete(single, :reason)
+      assert read.services == ["redis"]
+
+      # One it already has keeps the plan it has.
+      assert {:ok, %{plan: %{sub_tickets: [adopted]}}} = split.(%{"plan" => own, "identifier" => "TP-12"})
+      refute Map.has_key?(adopted, :plan)
+
+      assert {:error, why} = split.(%{"plan" => %{own | "shape" => "split"}})
+      assert why =~ "`plan.sub_tickets[1].plan` is a split: leave the `plan`"
+      assert {:error, "`plan.sub_tickets[1].plan` must be an object"} = split.(%{"plan" => "the same"})
+      assert {:error, why} = split.(%{"plan" => %{own | "text" => " "}})
+      assert why =~ "in `plan.sub_tickets[1].plan`: `plan.text`"
+    end
+
     test "an over-long text for the person is cut; one an agent builds from refuses the plan" do
       long = String.duplicate("word ", 5_000)
 

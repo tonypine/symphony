@@ -38,7 +38,8 @@ What you have:
   included. Plan the work so that it changes
   none of `paths` whenever there is a way. When there is none, ask the person to allow it before you plan
   it (`ask_person`, below). In a split, the permission is one ticket's: name the path in the `ask` of the
-  sub-ticket that changes it, and that the person must allow it. Its own Grooming asks.
+  sub-ticket that changes it, and that the person must allow it, and leave its `plan` out: its own
+  Grooming asks.
 - `live` in the facts: what runs now: the hosts (their kind, whether they report, their free slots),
   the environments and their status, and Symphony's public address.
 - `open_tickets` in the facts: the other tickets of this repository that are not done yet (identifier,
@@ -100,8 +101,13 @@ How to groom, in order:
    the ask holds several independent behaviours, or layers that can land separately (an API, then
    the screen that uses it). Do not split one behaviour only because it is large. In a split:
    - keep the sub-tickets few;
-   - write each `ask` as a complete request, for someone who has read nothing else: it gets its
-     own Grooming;
+   - write each `ask` as a complete request, for someone who has read nothing else;
+   - write each new sub-ticket's `plan` with it: the whole plan of that ticket, by the steps below, with
+     its own checks, tests and size, for a run that reads its ask and its plan and no more. Decide in it
+     every detail its run would otherwise decide alone, and the same way in both when two of them meet.
+     It is traced when that sub-ticket is about to start, on the code the ones before it merged, and a plan with
+     a gap is changed there. Leave `plan` out for one that must itself be split, that must ask the person
+     first, or that the ticket already has: its own Grooming plans it;
    - use `after` only where a sub-ticket builds on another's merged code. That is also the only
      way to plan a product outcome that needs an earlier merge to exist: split it into
      sub-tickets in sequence, so the following one uses what the previous one merged and proves
@@ -288,13 +294,14 @@ Write your answer as one JSON object and nothing else:
     "limits": [{"statement": "<what cannot be proved before the delivery>", "because": "<the delivery that makes it so>"}],
     "size": {"tokens": <whole number>, "runs": <whole number>},
     "sub_tickets": [{"title": "<at most 120 characters>", "ask": "<the complete request>", "after": ["s1"], "repo": "<optional repo key>",
+                     "plan": null or {<its own plan: every field of `plan` above but `shape` and `sub_tickets`, and `services` as below>},
                      "identifier": "<only to adopt a sub-ticket the ticket already has>"}]
   },
   "plan_change": null or {
     "text_edits": [{"find": "<words of the last draft's `text`, copied exactly, that stand in it once>", "through": "<optional: the last words of a longer passage that `find` opens>", "replace": "<the words in their place>"}],
     "checks": [{"id": "<a check of the last draft>", <only the fields you change>}, {<a new check, whole, with no `id`>}],
     "removed_checks": ["<the id of a check that goes>"],
-    "sub_tickets": [{"key": "<a sub-ticket of the last draft>", "ask_edits": [{"find": "...", "replace": "..."}], <and only the other fields you change>},
+    "sub_tickets": [{"key": "<a sub-ticket of the last draft>", "ask_edits": [{"find": "...", "replace": "..."}], "plan_change": {<of its own `plan`, in this same form>}, <and only the other fields you change>},
                     {<a new sub-ticket, whole, with no `key`>}],
     "removed_sub_tickets": ["<the key of a sub-ticket that goes>"],
     <and any of `shape`, `layers`, `parts`, `summary`, `text`, `limits` and `size` that changes, each whole>
@@ -314,8 +321,8 @@ is left out, or `[]`, when everything can be proved before the merge.
 `plan_change` is given only when the facts hold `last_draft`, in place of `plan`: Symphony makes the whole
 plan of the two, and refuses a change it cannot make, saying which. To add words, `find` the few before
 them and `replace` those with themselves and the new ones; to replace a long passage, `find` its first
-words and give its last ones in `through`. A sub-ticket is built from its `ask` alone:
-what you change in the plan's `text` for one, change in its `ask` too.
+words and give its last ones in `through`. A sub-ticket is built from its own `ask` and `plan` alone:
+what you change in the plan's `text` for one, change in its `ask` and its `plan` too.
 `answers` is given only when the facts hold `open_gaps`. `sub_tickets` is given only with `"shape": "split"`. Symphony names them `s1`, `s2`, ... in the
 order you list them, and the checks `c1`, `c2`, ...; `after` refers to those names. A plan holds at
 most 30 checks and 12 sub-tickets: Symphony refuses a longer one.

@@ -504,6 +504,57 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert [%{identifier: ^api}, %{identifier: ^list}] = TicketPlan.current(ctx.issue_id).sub_tickets
     end
 
+    test "a sub-ticket whose plan the split wrote starts with its trace, and a message to it has its own Conductor change that plan first", ctx do
+      Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
+      own = Map.update!(written(), "checks", &Enum.take(&1, 1))
+      entries = Enum.map(subs(), &Map.put(&1, "plan", own))
+      split = planned(%{"shape" => "split", "sub_tickets" => entries})
+      capture_log(fn -> assert groom_through(ctx, split) == :again end)
+
+      [api, list] = Enum.map(TicketPlan.current(ctx.issue_id).sub_tickets, &record_of(&1.identifier))
+      child = fn record -> %{ctx | issue_id: record.issue_id, issue: %{ctx.issue | id: record.issue_id, identifier: record.issue_identifier, title: record.title}} end
+      assert PlanTrace.next_step(Facts.events(api.issue_id), []) == :trace
+      only_traced = fn %{junction: "plan_trace"}, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace())], 500} end
+      assert Conductor.run(plan(child.(api)), child.(api).issue, turn: only_traced, worker_host: "elsewhere") == :again
+      assert Conductor.run(plan(child.(api)), child.(api).issue, turn: no_turn(), worker_host: "elsewhere") == :ok
+      assert %{version: 1, text: "Approach: store the filter with the view state."} = TicketPlan.current(api.issue_id)
+
+      # The second has not started: a person's message to it is newer than the plan it was given.
+      {:ok, _message} = TicketEvents.record("default", list.issue_id, "message.sent", %{text: "Per window, please."}, actor: {:person, "Tony"})
+      assert PlanTrace.next_step(Facts.events(list.issue_id), []) == :draft
+      test = self()
+
+      redraft = fn %{junction: "grooming"}, _issue, _run_id, prompt ->
+        [_instructions, facts] = String.split(prompt, ~r/The facts \(JSON[^\n]*\n/, parts: 2)
+        send(test, {:facts, Jason.decode!(facts)})
+        change = %{"text_edits" => [%{"find" => "the view state", "replace" => "each window's view state"}]}
+        {:ok, [answer(%{"plan_change" => change, "update" => "Per window.\n\nNext: one run."})], 1}
+      end
+
+      assert Conductor.run(plan(child.(list)), child.(list).issue, turn: redraft, worker_host: "elsewhere") == :again
+      assert_received {:facts, %{"last_draft" => %{"text" => "Approach: store the filter with the view state."}, "messages" => [%{"text" => "Per window, please."}]}}
+      assert %{payload: %{text: "Approach: store the filter with each window's view state."}} = PlanTrace.draft(Facts.events(list.issue_id))
+      assert PlanTrace.next_step(Facts.events(list.issue_id), []) == :trace
+    end
+
+    test "a sub-ticket an interrupted split left with no ask is given its ask and its plan", ctx do
+      own = Map.update!(written(), "checks", &Enum.take(&1, 1))
+      [entry | _rest] = subs()
+      split = planned(%{"shape" => "split", "sub_tickets" => [Map.put(entry, "plan", own)]})
+      no_team = [routed_teams: fn _repo -> [] end]
+      capture_log(fn -> assert groom_through(%{ctx | issue: %{ctx.issue | team: nil}}, split, no_team) == :again end)
+
+      # Created under the ticket, and the process stopped before anything more was written.
+      left = "left-behind-#{System.unique_integer([:positive])}"
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: left, issue_identifier: "LEFT-1", phase: "Todo", title: "The API", parent: %{identifier: ctx.issue.identifier}})
+      {:ok, _filed} = TicketEvents.record("default", ctx.issue_id, "ticket.filed", %{identifier: "LEFT-1", title: "The API", kind: "split_off", by: "conductor"}, [])
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn()) == :again end)
+      assert [%{identifier: "LEFT-1"}] = TicketPlan.current(ctx.issue_id).sub_tickets
+      assert [%{text: "Add the filter."}] = TicketPlan.ask(left)
+      assert PlanTrace.next_step(Facts.events(left), []) == :trace
+    end
+
     test "a ticket labelled plan is split too, and its label is taken off", ctx do
       labelled = %{ctx.issue | labels: ["plan"]}
       :ok = RunStore.put_ticket_state(Map.put(ctx.record, :labels, labelled.labels))
@@ -574,6 +625,29 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert {:ok, _event} = Grooming.write_plan("default", ctx.issue, plan.(named))
       assert {:ok, _event} = Grooming.write_plan("default", ctx.issue, %{base | shape: "single"}, new_ask: true)
     end
+  end
+
+  # What a run used, by kind, on its `run.ended`: each prompt's last report, one cut at the time limit too.
+  test "a run's tokens are recorded by kind over every prompt of it", ctx do
+    test = self()
+
+    said = fn
+      %{resume_session_id: "s1", report_usage: report}, _issue, _run_id, _prompt ->
+        report.(%{new_input_tokens: 5, cached_input_tokens: 50, output_tokens: 7})
+        send(test, :asked_again)
+        Process.sleep(:infinity)
+
+      %{report_usage: report}, _issue, _run_id, _prompt ->
+        report.(%{new_input_tokens: 10, cached_input_tokens: 0, output_tokens: 1})
+        report.(%{new_input_tokens: 30, cached_input_tokens: 100, output_tokens: 20})
+        {:ok, ["no plan"], 150, "s1"}
+    end
+
+    capture_log(fn -> assert Conductor.run(plan(ctx, %{timeout_ms: 500}), ctx.issue, turn: said, worker_host: "elsewhere") == :again end)
+    assert_received :asked_again
+    assert [%{payload: %{tokens: tokens, signal_details: %{usage: usage}}}] = events(ctx.issue_id, "run.ended")
+    assert is_integer(tokens)
+    assert usage == %{new_input_tokens: 35, cached_input_tokens: 150, output_tokens: 27}
   end
 
   # The loop of drafts and traces, through the same entry as a dispatch takes (`Conductor.run/3`).

@@ -22,7 +22,9 @@ defmodule SymphonyElixir.TicketPlan do
   reads the store no more.
   """
 
-  alias SymphonyElixir.{CheckType, PrWatch, RepoManifest, RunStore, TicketEvents, TicketProjection}
+  require Logger
+
+  alias SymphonyElixir.{CheckType, FailureCause, PrWatch, RepoManifest, RunStore, TicketEvents, TicketProjection}
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.RepoManifest.{Part, Reach}
   alias SymphonyElixir.TicketEvents.{Event, Types}
@@ -78,7 +80,11 @@ defmodule SymphonyElixir.TicketPlan do
 
   @doc "The draft of a plan that `event` (a `plan.drafted`) holds, as `current/1` gives a plan."
   @spec draft_read(Event.t()) :: map()
-  def draft_read(%Event{type: "plan.drafted"} = event), do: event |> version_read() |> Map.drop([:began_at, :answers, :update, :services])
+  def draft_read(%Event{type: "plan.drafted"} = event), do: event |> version_read() |> Map.drop([:began_at, :answers, :update, :services]) |> without_sub_ticket_plans()
+
+  @doc "The `draft` of a split without the plans it holds for its sub-tickets: those are their tickets' own."
+  @spec without_sub_ticket_plans(map()) :: map()
+  def without_sub_ticket_plans(draft), do: Map.replace_lazy(draft, :sub_tickets, fn entries -> Enum.map(entries, &Map.delete(&1, :plan)) end)
 
   defp version_read(event), do: event.payload |> Map.drop(@machine_fields) |> Map.merge(%{event_id: event.id, at: event.at}) |> typed()
 
@@ -191,22 +197,104 @@ defmodule SymphonyElixir.TicketPlan do
   an earlier draft binds. `plan` also holds the draft's own fields (`began_at`, `answers`, `update`,
   `services`). A draft is no plan: only `write/4` makes one. With `opts[:map]` it is checked against
   the map as `write/4` checks a plan.
+
+  The `plan` a split's draft holds for a sub-ticket is checked and its checks named the same way, against
+  the map of that sub-ticket's repository, and the reasons it is refused for name the sub-ticket. With
+  `ids_kept: true` the checks keep the ids they come with (such a plan, drafted on its own ticket:
+  `draft_split_off/4`).
   """
   @spec draft(String.t(), String.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, term()}
   def draft(repo_key, issue_id, plan, opts) when is_binary(issue_id) and is_map(plan) do
     earlier = for %Event{payload: payload} <- events(issue_id, "plan.drafted"), do: payload
-    payload = versioned(plan, earlier, false)
+    {ids_kept?, opts} = Keyword.pop(opts, :ids_kept, false)
+    payload = versioned(plan, earlier, ids_kept?)
     {map, opts} = Keyword.pop(opts, :map)
     {folders, opts} = Keyword.pop(opts, :folders, &RepoManifest.folders_at_base(repo_key, &1))
     {payload, unstated} = stated(payload, plan, earlier)
+    {payload, sub_unstated} = with_sub_ticket_plans(payload, earlier)
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
+         {valid, sub_faults} = checked_sub_ticket_plans(valid, earlier, sub_unstated, {repo_key, map, folders}),
          unreachable = unmapped(valid, earlier, map) ++ unopened(valid, earlier, map, folders),
-         :ok <- coherent(valid, reasons(unstated) ++ unreachable),
+         :ok <- coherent(valid, reasons(unstated) ++ unreachable ++ sub_faults),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
+
+  @doc """
+  Records the `plan` a split wrote for a sub-ticket as the first draft of that ticket, `issue_id` of
+  `repo_key`, its checks under the ids they have. `run_id` is the parent's Grooming turn that wrote it. The
+  ticket's loop then starts with the trace, when the ticket is about to start
+  (`SymphonyElixir.Conductor.PlanTrace`). A plan refused by now is said in a note on the ticket, which is groomed from its ask.
+  """
+  @spec draft_split_off(String.t(), String.t(), map(), String.t() | nil) :: :ok
+  def draft_split_off(repo_key, issue_id, plan, run_id) do
+    drafted = Map.merge(plan, %{reason: "Grooming", by: "grooming", began_at: DateTime.to_iso8601(DateTime.utc_now())})
+    opts = [ids_kept: true, map: RepoManifest.read_at_base(repo_key), run_id: run_id, idempotency: "plan.drafted:split"]
+
+    with {:error, reason} <- draft(repo_key, issue_id, drafted, opts) do
+      why = refusal_text(reason)
+
+      Logger.warning("The plan a split wrote was not drafted on its sub-ticket issue_id=#{issue_id} repo_key=#{repo_key} run_id=#{run_id}: #{why}")
+      text = "The plan written for this ticket when its parent was split could not be taken, so it gets one of its own: #{why}."
+      _noted = TicketEvents.record(repo_key, issue_id, "note", %{text: String.slice(text, 0, 4_000), status: true}, idempotency: "grooming.split_plan")
+    end
+
+    :ok
+  end
+
+  defp refusal_text({:invalid_plan, reasons}), do: Enum.join(reasons, "; ")
+  defp refusal_text(reason), do: FailureCause.describe(reason)
+
+  # Each sub-ticket's plan with its checks named, against the plans earlier drafts held under its key,
+  # and what its checks leave unsaid, by that key.
+  defp with_sub_ticket_plans(%{sub_tickets: [_ | _] = entries} = plan, earlier) do
+    {entries, unstated} =
+      Enum.map_reduce(entries, %{}, fn
+        %{key: key, plan: %{} = given} = entry, unstated ->
+          before = sub_ticket_plans(earlier, key)
+          {named, missing} = given |> versioned(before, false) |> Map.delete(:version) |> stated(given, before)
+          {%{entry | plan: named}, Map.put(unstated, key, reasons(missing))}
+
+        entry, unstated ->
+          {entry, unstated}
+      end)
+
+    {%{plan | sub_tickets: entries}, unstated}
+  end
+
+  defp with_sub_ticket_plans(plan, _earlier), do: {plan, %{}}
+
+  defp sub_ticket_plans(drafts, key), do: for(draft <- drafts, %{key: ^key, plan: %{} = plan} <- field(draft, :sub_tickets) || [], do: plan)
+
+  # Each sub-ticket's plan read as a plan of its own ticket's is, with the reasons it is refused for.
+  defp checked_sub_ticket_plans(plan, earlier, unstated, own) do
+    {entries, faults} =
+      plan
+      |> Map.get(:sub_tickets, [])
+      |> Enum.map(fn
+        %{key: key, plan: %{} = given} = entry ->
+          {map, folders} = map_of(entry, own)
+          given = Opening.with_window_names(given, map)
+          before = sub_ticket_plans(earlier, key)
+          unreachable = unmapped(given, before, map) ++ unopened(given, before, map, folders)
+          {%{entry | plan: given}, in_sub_ticket(unstated[key] ++ incoherent(given) ++ unreachable, key)}
+
+        entry ->
+          {entry, []}
+      end)
+      |> Enum.unzip()
+
+    {if(entries == [], do: plan, else: %{plan | sub_tickets: entries}), List.flatten(faults)}
+  end
+
+  defp in_sub_ticket(faults, key), do: Enum.map(faults, &"in the `plan` of sub-ticket #{key}, #{&1}")
+
+  defp map_of(%{repo: repo}, {repo_key, _map, _folders}) when is_binary(repo) and repo != repo_key,
+    do: {RepoManifest.read_at_base(repo), &RepoManifest.folders_at_base(repo, &1)}
+
+  defp map_of(_entry, {_repo_key, map, folders}), do: {map, folders}
 
   # The plan with the version after `earlier`, and its checks' ids: the ones it comes with, or the
   # ones the earlier versions leave it.
@@ -328,13 +416,16 @@ defmodule SymphonyElixir.TicketPlan do
 
   # A plan a person can read: no more checks or sub-tickets than the limits.
   defp sized(plan) do
-    reasons =
-      for {key, max, what} <- @limits,
-          entries = field(plan, key),
-          is_list(entries) and length(entries) > max,
-          do: "a plan holds at most #{max} #{what}, and this one holds #{length(entries)}"
-
+    own = for %{key: key, plan: %{} = given} <- List.wrap(field(plan, :sub_tickets)), fault <- in_sub_ticket(oversized(given), key), do: fault
+    reasons = oversized(plan) ++ own
     if reasons == [], do: :ok, else: {:error, {:invalid_plan, reasons}}
+  end
+
+  defp oversized(plan) do
+    for {key, max, what} <- @limits,
+        entries = field(plan, key),
+        is_list(entries) and length(entries) > max,
+        do: "a plan holds at most #{max} #{what}, and this one holds #{length(entries)}"
   end
 
   # Each check under an id of its own: the one it kept from an earlier version, else a new one no
@@ -483,20 +574,21 @@ defmodule SymphonyElixir.TicketPlan do
     end
   end
 
-  defp coherent(plan, outcome_changes) do
+  defp coherent(plan, refused) do
+    reasons = refused ++ incoherent(plan)
+    if reasons == [], do: :ok, else: {:error, {:invalid_plan, reasons}}
+  end
+
+  defp incoherent(plan) do
     checks = plan.checks
     sub_tickets = Map.get(plan, :sub_tickets, [])
     keys = Enum.map(sub_tickets, & &1.key)
 
-    reasons =
-      outcome_changes ++
-        repeated("check id", Enum.map(checks, & &1.id)) ++
-        for(check <- checks, CheckType.walked?(check), field <- [:action, :expect], not Map.has_key?(check, field), do: "QA check #{check.id} has no #{field}") ++
-        for(%{type: "removed"} = check <- checks, not Map.has_key?(check, :search), do: "check #{check.id} is of type `removed` and names no `search`") ++
-        repeated("sub-ticket key", keys) ++
-        for(%{key: key} = entry <- sub_tickets, after_key <- Map.get(entry, :after, []), after_key == key or after_key not in keys, do: "sub-ticket #{key} waits after #{after_key}")
-
-    if reasons == [], do: :ok, else: {:error, {:invalid_plan, reasons}}
+    repeated("check id", Enum.map(checks, & &1.id)) ++
+      for(check <- checks, CheckType.walked?(check), field <- [:action, :expect], not Map.has_key?(check, field), do: "QA check #{check.id} has no #{field}") ++
+      for(%{type: "removed"} = check <- checks, not Map.has_key?(check, :search), do: "check #{check.id} is of type `removed` and names no `search`") ++
+      repeated("sub-ticket key", keys) ++
+      for(%{key: key} = entry <- sub_tickets, after_key <- Map.get(entry, :after, []), after_key == key or after_key not in keys, do: "sub-ticket #{key} waits after #{after_key}")
   end
 
   defp repeated(what, values), do: for(value <- Enum.uniq(values -- Enum.uniq(values)), do: "#{what} #{value} is used twice")

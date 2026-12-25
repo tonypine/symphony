@@ -16,7 +16,8 @@ defmodule SymphonyElixir.Conductor.PlanChange do
     * `checks`: a check of the last draft by its `id`, with only the fields that change, or a new one
       whole, with no `id`; and `removed_checks`, the ids of the ones that go;
     * `sub_tickets`: a sub-ticket of the last draft by its `key`, with only the fields that change (its
-      `ask` whole, or `ask_edits` as the text's), or a new one whole; and `removed_sub_tickets`, keys;
+      `ask` whole, or `ask_edits` as the text's; its `plan` whole, or a `plan_change` of its own in this same
+      form), or a new one whole; and `removed_sub_tickets`, keys;
     * `shape`, `layers`, `parts`, `summary`, `text`, `limits` and `size`, each given whole.
 
   Anything it cannot do as given refuses the whole change, with every reason.
@@ -82,10 +83,26 @@ defmodule SymphonyElixir.Conductor.PlanChange do
   defp changed_sub_ticket(sub_ticket, nil), do: {sub_ticket, []}
 
   defp changed_sub_ticket(sub_ticket, change) do
-    changed = Map.merge(sub_ticket, Map.delete(change, "ask_edits"))
-    {ask, faults} = edited(changed["ask"], change["ask_edits"], "sub_tickets.#{sub_ticket["key"]}.ask_edits")
-    {Map.put(changed, "ask", ask), faults}
+    changed = Map.merge(sub_ticket, Map.drop(change, ["ask_edits", "plan_change"]))
+    where = "sub_tickets.#{sub_ticket["key"]}"
+    {ask, faults} = edited(changed["ask"], change["ask_edits"], where <> ".ask_edits")
+    {changed, plan_faults} = with_plan_change(%{changed | "ask" => ask}, change["plan_change"], where)
+    {changed, faults ++ plan_faults}
   end
+
+  defp with_plan_change(sub_ticket, nil, _where), do: {sub_ticket, []}
+
+  defp with_plan_change(%{"plan" => %{} = plan} = sub_ticket, %{} = change, where) do
+    # The services a sub-ticket's runs start with are named in its plan; the ticket's own are the answer's.
+    {services, change} = Map.split(change, ["services"])
+
+    case apply_to(change, Map.merge(plan, services)) do
+      {:ok, plan} -> {%{sub_ticket | "plan" => plan}, []}
+      {:error, why} -> {sub_ticket, ["in `plan_change.#{where}`, #{why}"]}
+    end
+  end
+
+  defp with_plan_change(sub_ticket, _change, where), do: {sub_ticket, ["`plan_change.#{where}.plan_change` must be an object, and that sub-ticket must have a `plan` to change: give its `plan` whole"]}
 
   # A new sub-ticket takes the first key after the ones the last draft gave: its place may be another's key.
   defp keyed(new, keys) do
