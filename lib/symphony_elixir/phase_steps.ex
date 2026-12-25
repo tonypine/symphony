@@ -1054,7 +1054,10 @@ defmodule SymphonyElixir.PhaseSteps do
   # A failed step's `step.completed`: where it returns to and why, from its output, or as the command
   # said it (`details`, which may carry more, such as the End-to-end tests step's failing suites).
   defp failed_payload(timed, context, step, output, details) do
-    timed |> Map.merge(failed_to(context, step)) |> Map.put(:reason, failure_reason(output)) |> Map.merge(details)
+    timed
+    |> Map.merge(failed_to(context, step))
+    |> Map.put(:reason, failure_reason(output))
+    |> Map.merge(details, fn key, ours, theirs -> if key == :signal_details, do: Map.merge(ours, theirs), else: theirs end)
   end
 
   @doc """
@@ -1094,10 +1097,12 @@ defmodule SymphonyElixir.PhaseSteps do
     ends_run? = Map.get(context, :failure_ends_run?, fn _step -> false end)
 
     with %_{id: id, title: title} <- Enum.find(Map.get(context, :steps, []), &(&1.id == on_fail)),
-         false <- ends_run?.(step) do
+         {:ends_run, false} <- {:ends_run, ends_run?.(step)} do
       %{outcome: "failed", returns_to: id, returns_to_title: title}
     else
-      _no_step_or_ended -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
+      # Why it ends rides in the event's free map: a Symphony of the build before refuses a field it does not know.
+      {:ends_run, true} -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title, signal_details: %{failed_on_same_inputs: true}}
+      _no_step -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
     end
   end
 

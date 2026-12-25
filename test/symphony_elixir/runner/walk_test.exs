@@ -1307,6 +1307,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert {{:failed, "types", why}, [{"failed", "code"}, {"failed", "end"}], 1} = walk_notes_check(context, turns)
     assert why =~ ~r/^The "Types and slow checks" step failed twice on the same inputs: the "Write the code" step changed nothing it reads\. How it failed: .+ What the agent said: /
     assert why =~ "What the agent said: No change: the sandbox lacks a browser."
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types"} = ended} <- ReportBuffer.journal(context.names.buffer), do: ended["signal_details"]
+    assert ends == [nil, %{"failed_on_same_inputs" => true}]
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => ^why}} = List.last(ReportBuffer.journal(context.names.buffer))
   end
 

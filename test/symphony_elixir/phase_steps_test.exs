@@ -1689,6 +1689,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "could not run: no such file or directory"
       assert [%{payload: %{outcome: "failed", returns_to: "end", returns_to_title: "the end of the run"} = payload}] = events("step.completed")
       assert payload.reason == "`lint` could not run: no such file or directory"
+      refute Map.has_key?(payload, :signal_details)
     end
 
     test "a failed step's reason names the command that ended it, how it ended and the last line it printed" do

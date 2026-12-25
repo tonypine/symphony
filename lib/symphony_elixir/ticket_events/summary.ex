@@ -47,6 +47,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   }
   # The step modes whose title is Symphony's words (the step list's), so a title may say it.
   @symphony_steps ["machine", "orchestrated"]
+  # Where a failed step's `returns_to` says the run ends there (`SymphonyElixir.PhaseSteps`).
+  @run_ends "end"
   @github_job_state_words %{"queued" => "queued", "in_progress" => "running", "completed" => "finished"}
   @step_types ["step.started", "step.completed"]
   # The phases a review sends a ticket back from, and where it sends it.
@@ -696,7 +698,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     end
   end
 
-  # A step's outcome: "Build failed after 4 min: back to writing the code", "Tests passed in 2 min",
+  # A step's outcome: "Build failed after 4 min: back to writing the code", "Build failed after 4 min:
+  # the run ends here", "Tests passed in 2 min",
   # "Paused on your answer", "Checks skipped: no Elixir changed". A delegated step's title, reason
   # and the step it returns to are the agent's words, so they go in the detail and the title says
   # "Step".
@@ -708,13 +711,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp step_outcome("failed", payload) do
     {name, detail} = step_name(payload, "", "Step")
-    back = text(payload, :returns_to_title) || prefixed_text("step", words(text(payload, :returns_to)))
     failed = name <> " failed" <> suffix(" after ", duration(count(payload, :duration_ms)))
+
+    why = [failed_again(payload), text(payload, :reason)]
 
     # The step it returns to is the agent's words for a delegated step, so it joins the detail.
     if text(payload, :mode) in @symphony_steps,
-      do: {failed <> suffix(": back to ", back), detail ++ [text(payload, :reason)]},
-      else: {failed, detail ++ [prefixed_text("back to", back), text(payload, :reason)]}
+      do: {failed <> suffix(": ", goes_on(payload)), detail ++ why},
+      else: {failed, detail ++ [goes_on(payload) | why]}
   end
 
   defp step_outcome("paused", payload), do: {"Paused on your answer", [text(payload, :title)]}
@@ -735,6 +739,18 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp step_outcome(_outcome, payload) do
     {name, detail} = step_name(payload, "", "Step")
     {name <> " completed", detail}
+  end
+
+  # Where the run goes after a step that failed.
+  defp goes_on(payload) do
+    if text(payload, :returns_to) == @run_ends,
+      do: "the run ends here",
+      else: prefixed_text("back to", text(payload, :returns_to_title) || prefixed_text("step", words(text(payload, :returns_to))))
+  end
+
+  defp failed_again(payload) do
+    details = field(payload, :signal_details) || %{}
+    if field(details, :failed_on_same_inputs) == true, do: "it failed twice on the same inputs"
   end
 
   # What the step answered, on its own `step.completed`: a QA check's result, a step's `answer` entries

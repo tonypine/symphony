@@ -927,6 +927,14 @@ public struct RunGroupModel: Equatable, Identifiable {
     static let setupCurrentStepID = "setup"
     static let cachedReason = "Cached"
 
+    /// Where a failed step's `returns_to` says the run ends there.
+    public static let runEnds = "end"
+
+    /// What the row of a failed step that ends the run says.
+    public static func endsTheRun(reason: String? = nil) -> String {
+        "the run ends here" + (reason.map { ": \($0)" } ?? "")
+    }
+
     /// A `step.completed`'s state and its reason. A step that ran to an answer and judged it (a QA check's
     /// `result.status`) is drawn with what it judged; "the step ran" is not what the row says.
     static func completion(_ payload: TicketEventsPayload.Payload) -> (RunStep.State, String?) {
@@ -935,8 +943,10 @@ public struct RunGroupModel: Equatable, Identifiable {
             // A check that judged its step not a pass says why in one sentence: that is its row's reason.
             return (payload.answer?.judgement ?? .done, payload.reason?.trimmingWhitespace().nonEmpty ?? payload.answer?.result?.why)
         case "failed":
+            let reason = payload.reason?.trimmingWhitespace().nonEmpty
+            if payload.returnsTo?.trimmingWhitespace() == runEnds { return (.failed, endsTheRun(reason: reason)) }
             let back = payload.returnsToTitle?.trimmingWhitespace().nonEmpty ?? payload.returnsTo?.trimmingWhitespace().nonEmpty
-            return (.failed, back.map { "back to \($0)" } ?? payload.reason?.trimmingWhitespace().nonEmpty)
+            return (.failed, back.map { "back to \($0)" } ?? reason)
         case "paused": return (.paused, "waiting on your answer")
         case "skipped": return (.skipped, payload.reason?.trimmingWhitespace().nonEmpty)
         // A step of the central list whose box the repository's manifest leaves empty: it ran nothing.
