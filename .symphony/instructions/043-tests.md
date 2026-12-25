@@ -3,8 +3,10 @@
 {% if run.step_runner %}- This run follows a step list. When a step comes back with failures, fix every
   one it returned in one pass.
 - While you work, run the tests of what you change with `{{ "run_tests" | tool_name }}`: whole files, or
-  single tests by name where the file's runner can pick them (a runner Symphony has no reader for, a shell
-  script or Playwright's, runs the whole file, and the tool says so). They run again whenever something changed since their last run.
+  single tests by name where the file's runner can pick them (one Symphony has no reader for, such as a shell
+  script, runs the whole file, and the tool says so). A Playwright test runs by its title, in every project and
+  describe that has it, or alone by the `name` a failure gave (`[desktop] › states › opens`): after a failure,
+  give back the failures' `file` and `name` while you fix them. They run again whenever something changed since their last run.
   Before you end the step, run each test file you changed or that failed, whole. The step
   list then runs the build, the checks and the full test and coverage pass.
 - To try an idea or prove that a test fails, write a throwaway test file or break the

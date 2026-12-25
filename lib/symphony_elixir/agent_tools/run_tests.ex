@@ -59,7 +59,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   single tests, each event says how its own went.
 
   Each failure of the answer whose test the results name for certain carries its `file` and `name`, as
-  `tests` takes them.
+  `tests` takes them. A test that failed and passed when its runner itself ran it again (Playwright's `retries`)
+  counts as passed and is named, with why it failed, in the answer's `flaky`; with `repeat` it fails the repeat.
 
   On a host, the services a file's runner needs (its own `services`, else the ones the manifest says the
   tests need) are started before it when they do not run yet, and stay for the run
@@ -145,7 +146,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       "description" =>
         "Run tests of the repo: whole test `files`, or single `tests` by the name `{{tool:list_tests}}` gives them. " <>
           "Run them again as often as you need while you work: they run whenever the code, a test or a fixture changed since their last run. With nothing changed the result would be the same, so the call is refused with that result. " <>
-          "Returns the counts and the failures only (test, file:line and the lines that say why), and `whole_output` names the file that holds all it printed: read it when the lines do not say enough. A failure's `file` and `name` can be given back in `tests`. " <>
+          "Returns the counts and the failures only (test, file:line and the lines that say why), and `whole_output` names the file that holds all it printed: read it when the lines do not say enough. A failure's `file` and `name` can be given back in `tests`. `flaky` names a test that failed and passed when its runner ran it again: it counts as passed. " <>
           "A new test file runs like any other, also before you commit it. A test that passes alone does not count as its file's pass: run the whole file before you end the step. " <>
           "For a new kind of test file, which no test runner of the repository's manifest takes yet, give `runner` too: Symphony runs the file with it and, once a test passed or failed, writes it to .symphony/manifest.yml for later calls and runs. " <>
           "To prove a flaky test fixed, give `repeat`: it stops at the first repeat that fails and names it. " <>
@@ -323,6 +324,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       whole
       | counts: counts,
         failures: whole.failures ++ single.failures,
+        flaky: whole.flaky ++ single.flaky,
         errors: whole.errors ++ single.errors,
         broken: whole.broken ++ single.broken,
         files_without_result: whole.files_without_result ++ single.files_without_result,
@@ -367,8 +369,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   end
 
   # A failure the runner's own second try got past (`unsteady`) fails the repeat: it is what a repeat looks
-  # for. A coverage gap alone does not: it is the same in each. One in which nothing passed proves nothing.
+  # for, and so does one it named flaky. A coverage gap alone does not: it is the same in each. One in which
+  # nothing passed proves nothing.
   defp repeat_result(%{failures: [_ | _]}), do: :failed
+  defp repeat_result(%{flaky: [_ | _]}), do: :failed
 
   defp repeat_result(%{errors: errors, counts: counts}) do
     errors = Enum.reject(errors, &Map.get(&1, :coverage_gap, false))
@@ -435,7 +439,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       TestRunner.counts_as_run?(toolchain, file, opts)
     else
       with {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace),
-           %{} = test <- Enum.find(tests, &(key({file, &1}) == key)) do
+           [_file, name] = String.split(key, ": ", parts: 2),
+           %{} = test <- Enum.find(tests, &(key({file, &1}) == key)) || TestRunner.named_test(toolchain, file, name, tests) do
         TestRunner.pick_fault(toolchain, [{file, [test]}], opts) == nil
       else
         _not_declared -> false
@@ -548,22 +553,22 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # Each named test as Symphony lists it in its file.
   defp picked_tests(named, toolchain, workspace) do
     Enum.reduce_while(named, {:ok, []}, fn {file, name}, {:ok, picked} ->
-      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name) do
+      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name, toolchain) do
         {:ok, test} -> {:cont, {:ok, picked ++ [{file, test}]}}
         refused -> {:halt, refused}
       end
     end)
   end
 
-  defp picked_test({:ok, %{tests: tests} = read}, file, name) do
-    case Enum.find(tests, &(&1.name == name)) do
+  defp picked_test({:ok, %{tests: tests} = read}, file, name, toolchain) do
+    case TestRunner.named_test(toolchain, file, name, tests) do
       nil -> refusal("unknown_test", "Symphony lists no test named #{inspect(name)} in #{file}. " <> names_listed(tests) <> left_out(read))
       test -> {:ok, test}
     end
   end
 
-  defp picked_test(:whole_file, file, _name), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
-  defp picked_test(_unread, file, _name), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
+  defp picked_test(:whole_file, file, _name, _toolchain), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
+  defp picked_test(_unread, file, _name, _toolchain), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
 
   defp names_listed([]), do: "It lists none there."
 
@@ -948,8 +953,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp failed_one(_failure, [only], _call), do: only
 
   defp failed_one(failure, ran, call) do
-    named = TestRunner.failed_test(call.toolchain, failure, ran |> Enum.map(&elem(&1, 0)) |> Enum.uniq(), call.workspace)
-    Enum.find(ran, &(&1 == named))
+    with {file, %{name: name}} <- TestRunner.failed_test(call.toolchain, failure, ran |> Enum.map(&elem(&1, 0)) |> Enum.uniq(), call.workspace),
+         do: Enum.find(ran, fn {ran_file, test} -> ran_file == file and TestRunner.named_test(call.toolchain, file, name, [test]) != nil end)
   end
 
   defp counts_payload(outcome, repeats, call) do
@@ -984,6 +989,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     |> put_when(ran_tests != [], "ran_tests", Enum.map(ran_tests, fn {file, test} -> %{"file" => file, "name" => test.name} end))
     |> put_when(outcome.tests_run != [], "tests_run", Enum.take(outcome.tests_run, @names_limit))
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
+    |> put_when(outcome.flaky != [], "flaky", outcome.flaky |> Enum.take(@failure_limit) |> Enum.map(&failure_json(&1, files, call)))
     |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
     |> put_when(outcome.maybe_not_built != [], "not_counted_as_run", outcome.maybe_not_built)
     |> put_when(outcome.errors != [], "errors", Enum.map(outcome.errors, &error_json/1))

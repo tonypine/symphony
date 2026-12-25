@@ -6,17 +6,18 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   `tool`, and `SymphonyElixir.TestRunner.ExitStatus` reads any other by its exit status.
 
   An adapter whose reader needs a report the tool does not write by default names the arguments
-  that ask for it (`c:report_arguments/1`): Symphony adds them to the manifest's command. One that
+  that ask for it (`c:report_arguments/1`), and the variables (`c:report_environment/1`): Symphony adds
+  them to the manifest's command. One that
   can list the tests a test file declares (`c:tests_in/2`) gives the `list_tests` tool its answer
   and the manifest's `{test_names}` placeholder its value; one that can also run some of them
   (`c:pick/3`) says which of them a failure is (`c:failed_test/3`), for `run_tests`' `tests`.
 
   The adapters are siblings: `SymphonyElixir.TestRunner.ExUnit`, `SymphonyElixir.TestRunner.Gradle`,
   `SymphonyElixir.TestRunner.SwiftPackage`, `SymphonyElixir.TestRunner.GoTest`,
-  `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest`,
+  `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest`, `SymphonyElixir.TestRunner.Playwright`,
   `SymphonyElixir.TestRunner.PythonUnittest` and `SymphonyElixir.TestRunner.ExitStatus`. Gradle, Swift and Vitest write a JUnit XML report
-  (`SymphonyElixir.TestRunner.JUnitReport`); ExUnit's text, `go test -json` and Jest's JSON have
-  readers of their own.
+  (`SymphonyElixir.TestRunner.JUnitReport`); ExUnit's text, `go test -json`, and Jest's and Playwright's JSON
+  have readers of their own.
   """
 
   alias SymphonyElixir.ProjectFiles
@@ -31,14 +32,16 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   @typedoc """
   One failed test: its name, its `file:line` (nil when the results name none; it may be a helper's, in another
-  file), the lines that say why, `unsteady` when its command still passed, and `file`, the test file it is of
-  (relative to the project directory), when the results say it for certain.
+  file), the lines that say why, `unsteady` when its command still passed, `file`, the test file it is of
+  (relative to the project directory), when the results say it for certain, and `place_shared` when other tests
+  may fail at the same `file:line`, as tests made in a loop do: only its name tells it from them.
   """
   @type failure :: %{
           required(:test) => String.t(),
           required(:location) => String.t() | nil,
           required(:lines) => [String.t()],
           optional(:unsteady) => true,
+          optional(:place_shared) => true,
           optional(:file) => String.t()
         }
 
@@ -114,6 +117,9 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @doc "The arguments added to the manifest's command so the framework writes what `c:read_results/1` reads."
   @callback report_arguments(setup()) :: [String.t()]
 
+  @doc "The variables the manifest's command runs with beside `c:report_arguments/1`, for a framework that takes the report's path only from its environment."
+  @callback report_environment(setup()) :: %{String.t() => String.t()}
+
   @doc """
   The tests the test file `file` (relative to the project directory) declares, read from its
   `source` with no test run; `:unknown` when the file could not be read at all (it does not parse).
@@ -130,6 +136,26 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   @doc "The one of the `tests` of `file` (relative to the workspace) that `failure` is, or nil when the results do not say for certain."
   @callback failed_test(failure(), file :: String.t(), [test()]) :: test() | nil
+
+  @doc """
+  The name to run the `failure`'s test alone by, for a framework whose results name a test closer than its
+  file does: the project it ran in, or a title made as the tests run. Without it, a failed test is run by
+  the name `c:failed_test/3` finds.
+  """
+  @callback reported_name(failure()) :: String.t()
+
+  @doc """
+  The test that `name` names, of the ones its file declares (`tests`), when a framework's results give names the
+  file does not write out (`c:reported_name/1`); nil when none of them can have it. Without it, a name is one of
+  the file's own.
+  """
+  @callback named_test(name :: String.t(), [test()]) :: test() | nil
+
+  @doc """
+  The tests that failed and then passed when the framework itself ran them again in the same command, each with
+  why it failed. They count as passed (`c:read_results/1`).
+  """
+  @callback flaky_tests(finished_command()) :: [failure()]
 
   @doc """
   Whether the `failure`'s name says it is of the test file `file` (relative to the workspace), whose tests are
@@ -190,6 +216,7 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @callback reached(finished_command(), file :: String.t()) :: reached()
 
   @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, test_of?: 3, tests_run: 1, reached: 2
+  @optional_callbacks report_environment: 1, reported_name: 1, named_test: 2, flaky_tests: 1
   @optional_callbacks report_arguments: 1,
                       tests_in: 2,
                       built_source: 3,
