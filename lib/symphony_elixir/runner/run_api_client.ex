@@ -121,7 +121,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   @doc "Whether a call gave up on reaching Symphony at or after `since` (`System.monotonic_time/0`)."
   @spec gave_up_since?(integer(), GenServer.server()) :: boolean()
-  def gave_up_since?(since, server \\ __MODULE__) when is_integer(since) do
+  def gave_up_since?(since, server) when is_integer(since) do
     gave_up_at = connection(server).gave_up_at
     is_integer(gave_up_at) and gave_up_at >= since
   end
@@ -180,9 +180,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   @doc """
   Waits for the Conductor's answers to the run's requests to waive `check_ids` (`refused`,
-  `unanswered`), however long they take. A wait Symphony cannot be reached for, or no longer knows
-  of because it restarted, is asked again after the backoff the reports wait; any other refusal is
-  the answer.
+  `unanswered`), however long they take. A wait Symphony no longer knows of because it restarted is
+  asked again after the backoff the reports wait; any other refusal is the answer, and so is a Symphony
+  that could not be reached for as long as every call waits.
   """
   @spec await_waiver_answers([String.t()], GenServer.server()) :: {:ok, map()} | {:error, term()}
   def await_waiver_answers(check_ids, server) when is_list(check_ids) do
@@ -206,7 +206,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   defp lost_wait?({:error, {:status, 404, %{"error" => %{"code" => "unknown_call"}}}}), do: true
   defp lost_wait?({:error, {:status, _status, %{"error" => %{"code" => "tool_failed"}}}}), do: false
   defp lost_wait?({:error, {:status, status, _body}}), do: status >= 500
-  defp lost_wait?({:error, _unreached}), do: true
+  defp lost_wait?({:error, _unreachable}), do: false
   defp lost_wait?({:ok, _answers}), do: false
 
   @doc "The ticket's grants of protected paths now (`path_unlocks`), as each turn starts."

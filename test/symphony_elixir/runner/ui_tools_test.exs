@@ -3059,6 +3059,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert log =~ "runner.ui_tool_crashed tool=ui_start_app reference=#{reference} ** ("
     assert_received {:crashed, "ui_start_app", ^reference, "** (RuntimeError) relay broke\n" <> _trace}
 
+    # A pass nobody told where a crash goes answers the same.
+    untold = %{new_state(context, [web("Web")], %{"Web" => fixture(context)}) | open_session: raising.open_session}
+    capture_log(fn -> assert {%{"error" => %{"code" => "tool_failed"}}, false, _state} = call!(untold, "ui_start_app") end)
+
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
 
     {%{"elements" => [_save]}, true, _state} = call!(state, "ui_find", %{"test_id" => "save"})

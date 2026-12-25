@@ -6055,7 +6055,7 @@ once Symphony answers. Past the five minutes:
 
 - a turn that recorded no end is not counted as one that recorded none: the step's turn runs again once
   Symphony answers, and its prompt says why;
-- when Symphony still does not answer, or a step failed meanwhile, the run ends interrupted, never
+- when Symphony still does not answer, as a turn or the run's own steps end, or a step failed meanwhile, the run ends interrupted, never
   `failed`: its work is committed in its clone and saved once Symphony is back, and `run.finished` is
   `stopped` with `ended_because: "symphony_unreachable"` (the one cause a runner itself writes) and an
   `error` that says Symphony could not be reached and the agent did not fail. It counts as a run its

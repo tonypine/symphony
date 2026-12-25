@@ -523,6 +523,30 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert git!(context.workspace, ["status", "--porcelain"]) == ""
     end
 
+    test "past the wait in the run's own steps ends interrupted, with no agent's turn on what they could not read", context do
+      restart_client(context, unreachable_wait_ms: 0)
+
+      script = fn "code", _prompt, session, turn_options ->
+        open_session(session, turn_options)
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        answer = record_step(session, "code", %{outcome: "passed"})
+        set_symphony(context, :away)
+        answer
+      end
+
+      capture_log(fn ->
+        walk = start_walk(context, script)
+        assert_receive {:met_tunnel, "/run-api/run-1/unproved_checks"}, 10_000
+        # The end's own wait, to save the work.
+        assert_receive {:met_tunnel, "/run-api/run-1/path_unlocks"}, 10_000
+        set_symphony(context, :there)
+        assert {:interrupted, _step, why} = Task.await(walk, 20_000)
+        assert why =~ "could not reach Symphony"
+      end)
+
+      assert %{"payload" => %{"ended_because" => "symphony_unreachable"}} = List.last(ReportBuffer.journal(context.names.buffer))
+    end
+
     test "as a step fails ends interrupted too, and a stop then ends the wait for Symphony", context do
       restart_client(context, unreachable_wait_ms: 0)
 
@@ -1720,6 +1744,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(ReportBuffer.journal(context.names.buffer))
     end
 
+    test "a UI tool that crashes has its error on the ticket, under the reference its answer gives", context do
+      script = fn "code", _prompt, session, _turn_options ->
+        assert crashed_reference(session) == ticket_crash_reference(context)
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      capture_log(fn -> assert Walk.run(app_spec(context), with_raising_sessions(app_options(context, script))) == {:done, :handed_off} end)
+    end
+
     test "a stopped walk has stopped every app its pass started by the time it reports run.finished", context do
       test = self()
 
@@ -2582,6 +2615,21 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert Enum.any?(notes, &String.starts_with?(&1, "Coding run picture: "))
       refute Enum.any?(notes, &(&1 =~ "QA"))
       assert [{"postgres", "manifest"}] = for(%{"type" => "service.started", "payload" => p} <- journal, p["service"] == "postgres", do: {p["service"], p["by"]})
+    end
+
+    test "a UI tool that crashes has its error on the ticket, under the reference its answer gives", context do
+      Process.register(self(), :walk_test)
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          assert crashed_reference(session) == ticket_crash_reference(context)
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      capture_log(fn -> assert Walk.run(coding_spec(context), with_raising_sessions(coding_options(context, script))) == {:done, :handed_off} end)
     end
 
     test "a build that fails is the tool's answer, with its output, and the run goes on with no fault reported", context do
@@ -3631,6 +3679,23 @@ defmodule SymphonyElixir.Runner.WalkTest do
     task = Task.async(fn -> Walk.run(context.spec, options) end)
     Agent.update(context.walker, fn _old -> task.pid end)
     task
+  end
+
+  # UI sessions whose adapter can't be opened: the tool that needs one raises.
+  defp with_raising_sessions(options),
+    do: Keyword.update!(options, :ui_sessions_options, &Keyword.put(&1, :open_session, fn _product -> raise "relay broke" end))
+
+  defp crashed_reference(session) do
+    %{"success" => false, "output" => output} = session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+    [_whole, reference] = Regex.run(~r/reference ([0-9A-F]{8})/, output)
+    reference
+  end
+
+  defp ticket_crash_reference(context) do
+    [%{"tool" => "ui_start_app", "error" => "** (RuntimeError) relay broke" <> _trace, "reference" => reference}] =
+      for %{"type" => "tool.crashed", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload
+
+    reference
   end
 
   defp run_walk(context, script), do: context |> start_walk(script) |> Task.await(20_000)

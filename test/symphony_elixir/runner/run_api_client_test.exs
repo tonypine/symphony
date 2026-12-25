@@ -434,6 +434,14 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert Agent.get(answers, & &1) == []
   end
 
+  test "a wait for the Conductor's answers gives up on a Symphony out of reach, as every call does", context do
+    context = answer_calls(context, [:refused])
+    start_client(context, unreachable_wait_ms: 0)
+
+    assert {:error, {:symphony_unreachable, %Req.TransportError{}}} = RunApiClient.await_waiver_answers(["c1"], context.client)
+    assert RunApiClient.away?(context.client)
+  end
+
   test "a client with nothing to send sends nothing", context do
     context = answer_with(context, [{200, %{"applied_through" => 0}}])
     start_buffer(context)

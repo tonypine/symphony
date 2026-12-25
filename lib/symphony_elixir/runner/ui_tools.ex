@@ -321,7 +321,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         start: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end
       },
       head_tree: head_tree,
-      on_crash: Keyword.get(options, :on_crash, fn _tool, _reference, _error -> :ok end),
+      on_crash: options[:on_crash] || (&unrecorded_crash/3),
       rebuild: rebuild(options),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
       timeouts: %{
@@ -565,6 +565,8 @@ defmodule SymphonyElixir.Runner.UiTools do
      "Symphony itself failed while it ran `#{ui_tool_name(name)}`. Check that the arguments have the shape the tool describes; " <>
        "when they do, the fault is in Symphony's code: the ticket holds the error under the reference #{reference}, to quote if you report this."}
   end
+
+  defp unrecorded_crash(_tool, _reference, _error), do: :ok
 
   defp ui_tool_name(name) when is_binary(name), do: ToolNames.marker_or_given(name)
   defp ui_tool_name(name), do: to_string(name)

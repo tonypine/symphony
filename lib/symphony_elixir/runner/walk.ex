@@ -927,7 +927,10 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
       {:turn, next_step, carry} ->
-        after_machine_steps(steps, next_step, carry, context)
+        # What a step read while Symphony was out of reach past its wait is no answer to send an agent back with.
+        if symphony_away?(context),
+          do: {:interrupted, step.id, unreachable_words()},
+          else: after_machine_steps(steps, next_step, carry, context)
 
       {:paused, paused, question_id} ->
         with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), record_pending(&2)))
