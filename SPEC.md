@@ -297,6 +297,12 @@ Fields:
 - `last_reported_cache_creation_input_tokens` (integer)
 - `last_reported_output_tokens` (integer)
 - `last_reported_total_tokens` (integer)
+- `usage_series` (integer or null)
+  - The count the `last_reported_*` figures belong to. A report of the same count adds what it gained
+    since them; a report of another count starts from zero.
+  - The run's durable record MUST keep `usage_series` and the `last_reported_*` figures
+    (`reported_tokens`) in the same write as the run's totals, and a run taken back after a restart
+    MUST start from all of them, so the next report adds only what came since.
 - `codex_*_tokens` compatibility aliases for older callers
 - `turn_count` (integer)
   - Number of coding-agent turns started within the current worker lifetime.

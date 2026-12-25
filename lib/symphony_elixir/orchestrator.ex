@@ -8961,7 +8961,12 @@ defmodule SymphonyElixir.Orchestrator do
       transcript_buffer_size: length(lines)
     }
     |> Map.merge(kept_run_tokens(Map.get(record, :tokens)))
+    |> Map.merge(kept_reported_tokens(Map.get(record, :reported_tokens)))
   end
+
+  # A row an earlier build wrote says nothing of how far the count was read.
+  defp kept_reported_tokens(%{usage_series: series} = reported), do: reported |> last_reported_fields() |> Map.put(:usage_series, series)
+  defp kept_reported_tokens(_none), do: %{}
 
   defp kept_run_tokens(%{} = tokens) do
     count = fn key -> if is_integer(tokens[key]) and tokens[key] > 0, do: tokens[key], else: 0 end
@@ -9276,6 +9281,7 @@ defmodule SymphonyElixir.Orchestrator do
       codex_app_server_pid: Map.get(running_entry, :codex_app_server_pid),
       turn_count: Map.get(running_entry, :turn_count, 0),
       tokens: run_tokens(running_entry),
+      reported_tokens: reported_tokens(running_entry),
       reviewer_tokens: reviewer_tokens(running_entry),
       transcript_buffer: transcript_buffer_list(running_entry),
       transcript_buffer_size: transcript_buffer_size(running_entry),
@@ -9308,6 +9314,7 @@ defmodule SymphonyElixir.Orchestrator do
       codex_app_server_pid: Map.get(running_entry, :codex_app_server_pid),
       turn_count: Map.get(running_entry, :turn_count, 0),
       tokens: run_tokens(running_entry),
+      reported_tokens: reported_tokens(running_entry),
       reviewer_tokens: reviewer_tokens(running_entry),
       transcript_buffer: transcript_buffer_list(running_entry),
       transcript_buffer_size: transcript_buffer_size(running_entry),
@@ -9327,6 +9334,20 @@ defmodule SymphonyElixir.Orchestrator do
       cache_creation_input_tokens: entry_cache_creation_input_tokens(running_entry),
       output_tokens: entry_output_tokens(running_entry),
       total_tokens: entry_total_tokens(running_entry)
+    }
+  end
+
+  # How far the run's current count was read (`usage_series` names it, `start_usage_series/2`): what the
+  # next report of that count is measured against. It is written with the totals it is part of
+  # (`run_tokens/1`), so a run taken back adds only what came since (`kept_reported_tokens/1`).
+  defp reported_tokens(running_entry) when is_map(running_entry) do
+    %{
+      usage_series: Map.get(running_entry, :usage_series),
+      uncached_input_tokens: last_reported_token(running_entry, :uncached_input),
+      cached_input_tokens: last_reported_token(running_entry, :cached_input),
+      cache_creation_input_tokens: last_reported_token(running_entry, :cache_creation_input),
+      output_tokens: last_reported_token(running_entry, :output),
+      total_tokens: last_reported_token(running_entry, :total)
     }
   end
 
@@ -10998,22 +11019,26 @@ defmodule SymphonyElixir.Orchestrator do
     else
       running_entry
       |> Map.put(:usage_series, series)
-      |> Map.merge(%{
-        last_reported_uncached_input_tokens: 0,
-        last_reported_cached_input_tokens: 0,
-        last_reported_cache_creation_input_tokens: 0,
-        last_reported_output_tokens: 0,
-        last_reported_total_tokens: 0,
-        codex_last_reported_input_tokens: 0,
-        codex_last_reported_cached_input_tokens: 0,
-        codex_last_reported_cache_creation_input_tokens: 0,
-        codex_last_reported_output_tokens: 0,
-        codex_last_reported_total_tokens: 0
-      })
+      |> Map.merge(last_reported_fields(%{uncached_input_tokens: 0, cached_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, total_tokens: 0}))
     end
   end
 
   defp start_usage_series(running_entry, _update), do: running_entry
+
+  defp last_reported_fields(reported) do
+    %{
+      last_reported_uncached_input_tokens: reported.uncached_input_tokens,
+      last_reported_cached_input_tokens: reported.cached_input_tokens,
+      last_reported_cache_creation_input_tokens: reported.cache_creation_input_tokens,
+      last_reported_output_tokens: reported.output_tokens,
+      last_reported_total_tokens: reported.total_tokens,
+      codex_last_reported_input_tokens: reported.uncached_input_tokens,
+      codex_last_reported_cached_input_tokens: reported.cached_input_tokens,
+      codex_last_reported_cache_creation_input_tokens: reported.cache_creation_input_tokens,
+      codex_last_reported_output_tokens: reported.output_tokens,
+      codex_last_reported_total_tokens: reported.total_tokens
+    }
+  end
 
   defp last_reported_token(running_entry, :uncached_input) do
     case Map.get(running_entry, :last_reported_uncached_input_tokens) do
