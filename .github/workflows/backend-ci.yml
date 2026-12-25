@@ -249,6 +249,9 @@ jobs:
       - name: Build the host agent
         run: time make host-agent
 
+      - name: Test that the same source builds the same agent in every release
+        run: time bash scripts/ci/host-agent-build-test.sh
+
   # The host agent on Windows: vetted whole (its Windows-only tests compile nowhere else), and the
   # tests of what runs on a Windows machine (the installer's, the hidden console windows', a
   # machine's CPU and memory figures, its status and setup pages) run. The other packages' tests

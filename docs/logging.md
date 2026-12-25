@@ -53,6 +53,10 @@ When logging Codex execution lifecycle events, include:
   warning), `host_id=`, `from=` and `to=` (the agent's build before and after, SHA-256) and `reason=` (why it
   failed or was refused, `none` otherwise). The host agent logs its side as `agent.update ... outcome=`
   (`declined`, `installed`, `committed`, `rolled_back`) with `from=` and `to=`.
+- `GitHubRunners` (GitHub's jobs on Symphony's hosts), at info: `A GitHub runner started` with `runner_id=`, `host_id=`,
+  `repository=` and `labels=`, and `A GitHub job waits for a runner` with `github_job_id=`, `job=`, `repository=` and `reason=`
+  (each host that could have taken it and why it did not), once when a queued job starts to wait and once per change of
+  the reason, never at each look nor as a host's free memory moves.
 - `Infrastructure.RunnerBuild` (Symphony's build of a runner it lacks): `runner_build.started` and
   `runner_build.done` at info, `runner_build.failed` at warning with `cause=` (`dirty_checkout`,
   `docker_unavailable`, `timeout` or `failed`), `exit_status=` and `output_tail=` (the build's last

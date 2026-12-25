@@ -174,7 +174,11 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     }
 
     runner = Entity.new(Runner, fields, now)
-    with {:ok, _runner} <- Store.write_with_notices(fn -> insert(runner, now) end), do: send_start(runner)
+
+    with {:ok, _runner} <- Store.write_with_notices(fn -> insert(runner, now) end) do
+      Logger.info("A GitHub runner started runner_id=#{runner.id} host_id=#{host_id} repository=#{runner.github} labels=#{Enum.join(labels, ",")}")
+      send_start(runner)
+    end
   end
 
   defp insert(runner, now), do: with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, [build_changed_event(runner, now)]})

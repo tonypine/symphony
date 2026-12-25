@@ -49,11 +49,16 @@ The release notes list the commit subjects since the previous `v*` tag, headed
 [`scripts/release/package.sh`](../scripts/release/package.sh), which you can run
 locally on a built app.
 
+The host agent in the release changes only with its source, so hosts update theirs only then: `make host-agent`
+builds with one exact Go (`HOST_AGENT_GO` in the `Makefile`, which `go` fetches when another is installed) and puts no
+build number, commit or time in it. Raising that version makes every host update once.
+
 ## Signing
 
 The workflow signs every Mach-O in the embedded release first (ERTS's executables,
 NIFs and port programs), then the app bundle, without the hardened runtime, and
-checks the app with `codesign --verify --strict --deep`. Two sets of repository secrets are
+checks the app with `codesign --verify --strict --deep`. The host agent for Macs is signed without
+the time of signing, which would make it another program in every release. Two sets of repository secrets are
 optional; without them the release still publishes:
 
 - `MACOS_SIGNING_P12_BASE64`, `MACOS_SIGNING_P12_PASSWORD`, `MACOS_SIGNING_IDENTITY`:

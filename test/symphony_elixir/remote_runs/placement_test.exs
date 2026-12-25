@@ -254,7 +254,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, behind, %{vm_limits: limits}, DateTime.utc_now()), do: {:ok, host, []}) end)
       agent!(behind, @old_build, github_runner: %{"ready" => true}, memory_available_mb: 16_000)
 
-      assert Placement.place_github_job(:linux) == {:error, "behind is updating its agent."}
+      assert Placement.place_github_job(:linux) == {:no_room, "behind is updating its agent.", ["behind is updating its agent."]}
 
       agent!(behind, served, github_runner: %{"ready" => true}, memory_available_mb: 16_000)
       assert Placement.place_github_job(:linux) == {:ok, behind}

@@ -74,8 +74,22 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
 
-// version is set at build time: -ldflags "-X main.version=...".
-var version = "dev"
+// version is what the agent says it is: the start of its own program's SHA-256 (programVersion), so
+// the same source is the same agent in every release. A build made to differ from its source's own
+// (scripts/ci/linux-host-e2e.sh) is given a name instead: -ldflags "-X main.version=...".
+var version string
+
+// programVersion is the name a build was given, else the first 12 digits of its program's digest,
+// which Symphony's agent_update events and logs name the build by; "unknown" for a program that could not be read.
+func programVersion(name, digest string) string {
+	if name != "" {
+		return name
+	}
+	if len(digest) < 12 {
+		return "unknown"
+	}
+	return digest[:12]
+}
 
 func main() {
 	if filepath.Base(os.Args[0]) == jobStarterName {
@@ -178,6 +192,7 @@ func main() {
 		os.Exit(2)
 	}
 
+	version = programVersion(version, status.ExecutableDigest())
 	if *printVersion {
 		os.Stdout.WriteString(version + "\n")
 		return

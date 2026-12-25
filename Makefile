@@ -38,21 +38,33 @@ smoke: build
 # (scripts/build-agent-installer.sh).
 HOST_AGENT_ARCHES := amd64 arm64
 HOST_AGENT_DARWIN_ARCHES := arm64
-HOST_AGENT_VERSION ?= $(or $(SYMPHONY_BUILD_NUMBER),dev)
+# Symphony has a host update its agent when the program's SHA-256 differs from the served one's, and a host that waits
+# for its update takes no new work. So the same source makes the same bytes in every release, on every machine: no
+# build number, commit or time in them (-buildvcs=false), no path (-trimpath), nothing of the machine's own Go
+# settings, and one exact Go, which `go` fetches when it is another. scripts/ci/host-agent-build-test.sh proves it.
+HOST_AGENT_GO ?= go1.26.12
+HOST_AGENT_BUILD := go build -trimpath -buildvcs=false
 
+host-agent: export GOTOOLCHAIN := $(HOST_AGENT_GO)
+host-agent: export GOENV := off
+host-agent: export GOFLAGS :=
+host-agent: export GOEXPERIMENT :=
+host-agent: export GOWORK := off
+host-agent: export GOAMD64 := v1
+host-agent: export GOARM64 := v8.0
 host-agent:
 	cd host_agent && for arch in $(HOST_AGENT_ARCHES); do \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath \
-			-ldflags "-s -w -X main.version=$(HOST_AGENT_VERSION)" \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(HOST_AGENT_BUILD) \
+			-ldflags "-s -w" \
 			-o dist/symphony-agent-linux-$$arch ./cmd/symphony-agent || exit 1; \
 	done
 	cd host_agent && for arch in $(HOST_AGENT_DARWIN_ARCHES); do \
-		CGO_ENABLED=0 GOOS=darwin GOARCH=$$arch go build -trimpath \
-			-ldflags "-s -w -X main.version=$(HOST_AGENT_VERSION)" \
+		CGO_ENABLED=0 GOOS=darwin GOARCH=$$arch $(HOST_AGENT_BUILD) \
+			-ldflags "-s -w" \
 			-o dist/symphony-agent-darwin-$$arch ./cmd/symphony-agent || exit 1; \
 	done
-	cd host_agent && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
-		-ldflags "-s -w -H windowsgui -X main.version=$(HOST_AGENT_VERSION)" \
+	cd host_agent && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(HOST_AGENT_BUILD) \
+		-ldflags "-s -w -H windowsgui" \
 		-o dist/symphony-agent-windows-amd64.exe ./cmd/symphony-agent
 	scripts/build-agent-installer.sh
 
