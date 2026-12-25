@@ -79,6 +79,15 @@ defmodule SymphonyElixir.Runner.Git do
     System.cmd("git", GitConfigCommands.subcommand_args(header ++ args), cd: directory, stderr_to_stdout: true, env: [{"GIT_TERMINAL_PROMPT", "0"}])
   end
 
+  @doc "The files of the repository checked out in `directory`, those git does not hold yet among them and none of what it ignores; none when it is no checkout."
+  @spec files(Path.t()) :: [String.t()]
+  def files(directory) do
+    case run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], directory, nil) do
+      {:ok, listed} -> String.split(listed, <<0>>, trim: true)
+      {:error, _not_a_checkout} -> []
+    end
+  end
+
   @doc """
   Pushes `HEAD` of `directory` to `branch` on Symphony (`origin`), with no hook of the repository's,
   in parts when it is larger than one request (see the moduledoc). `opts`: `:max_bytes`, the most

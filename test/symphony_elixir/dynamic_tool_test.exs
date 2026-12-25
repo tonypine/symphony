@@ -2645,6 +2645,39 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
+  test "github.push_branch refuses a line that looks like a secret, naming its file and line and never what it holds" do
+    workspace = tmp_workspace!("github-push-branch-secret")
+    base = String.duplicate("c", 40)
+    key = "ghp_" <> String.duplicate("A", 36)
+    diff = "diff --git a/lib/a.ex b/lib/a.ex\n--- a/lib/a.ex\n+++ b/lib/a.ex\n@@ -3,0 +4,2 @@ defmodule A do\n+plain\n+#{key}\n"
+
+    try do
+      git_runner = fn
+        ["branch", "--show-current"], _opts -> {"auto/ACME-3051\n", 0}
+        ["remote" | _rest], _opts -> {"git@github.com:acme/symphony.git\n", 0}
+        ["config" | _rest], _opts -> {"", 1}
+        ["ls-remote", "--symref", "origin", "HEAD"], _opts -> {"ref: refs/heads/main\tHEAD\n", 0}
+        ["ls-remote" | _rest], _opts -> {"#{base}\trefs/heads/main\n", 0}
+        ["fetch" | _rest], _opts -> {"", 0}
+        ["ls-tree" | _rest], _opts -> {"", 0}
+        ["merge-base" | _rest], _opts -> {base <> "\n", 0}
+        ["diff", "--no-color" | _rest], _opts -> {diff, 0}
+        ["diff" | _rest], _opts -> {"", 0}
+        ["push" | _rest], _opts -> flunk("the push should be refused")
+      end
+
+      response = DynamicTool.execute("github_push_branch", %{}, github_tool_opts(workspace, git_runner: git_runner))
+
+      assert response["success"] == false
+      assert %{"error" => %{"code" => "secret_pattern_detected", "message" => message, "lines" => lines}} = Jason.decode!(response["output"])
+      assert lines == [%{"file" => "lib/a.ex", "line" => 5}]
+      assert message =~ "Push refused: it adds a line that looks like a secret: lib/a.ex line 5."
+      refute response["output"] =~ key
+    after
+      File.rm_rf(workspace)
+    end
+  end
+
   test "github.push_branch refusals name the push check command and the recorded failures" do
     workspace = tmp_workspace!("github-push-branch-push-check")
     head = String.duplicate("a", 40)

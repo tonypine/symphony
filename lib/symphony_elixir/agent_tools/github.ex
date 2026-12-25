@@ -9,7 +9,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{Linear, ProtectedPaths, PushCheck, SecretScanner, TicketRepo}
+  alias SymphonyElixir.AgentTools.{AddedSecrets, Linear, ProtectedPaths, PushCheck, SecretScanner, TicketRepo}
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.CiPoller
   alias SymphonyElixir.Config
@@ -306,8 +306,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   Pushes `branch` of the repository at `workspace` to its `origin` with Symphony's own git
   credentials, once the push guards pass: `origin` and every push URL are the session's
   (`context.command_security.origin_url`); the branch changes no protected path but those a
-  person's decision unlocked (`opts[:unlocked_paths]`) and adds no line matching a secret pattern
-  (`SecretScanner`), both since the remote's base branch and the branch's remote copy; a
+  person's decision unlocked (`opts[:unlocked_paths]`), since the remote's base branch and the branch's
+  remote copy, and adds no line matching a secret pattern since it left the base branch (`AddedSecrets`), else
+  `{:secret_lines_added, lines}`, which names each by file and number, never by what it holds; a
   `.symphony/manifest.yml` the branch changes since the base branch is one Symphony's loader takes
   (`RepoManifest.parse/2`, its map checked against the branch's files), and one it leaves as it was
   still owns every file of the branch and lists its workflows (`RepoManifest.check_tree/2`), else
@@ -710,18 +711,18 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  # The lines the branch adds since it left the base branch hold no secret pattern. Not since its
-  # remote copy: a merge of the base would bring in every line the base gained meanwhile, which
-  # GitHub already has, and scanning those can take longer than the push may wait.
-  defp verify_push_secrets(context, workspace, branch, heads, opts) do
-    with {:ok, from} <- secret_scan_start(workspace, branch, heads, opts),
-         {:ok, diff} <- run_git(["diff", "--no-color", "--no-ext-diff", "--unified=0", from, "refs/heads/#{branch}"], workspace, opts) do
-      SecretScanner.reject_if_secret_pattern(added_lines(diff), context, "github_push_branch", "diff", opts)
-    end
-  end
+  defp verify_push_secrets(context, workspace, branch, %{base_sha: base_sha}, opts) do
+    case AddedSecrets.find(&run_git(&1, workspace, opts), base_sha, "refs/heads/#{branch}") do
+      {:ok, []} ->
+        :ok
 
-  defp secret_scan_start(workspace, branch, %{base_sha: base_sha}, opts) do
-    with {:ok, output} <- run_git(["merge-base", base_sha, "refs/heads/#{branch}"], workspace, opts), do: {:ok, String.trim(output)}
+      {:ok, [%{pattern: pattern} | _more] = secret_lines} ->
+        SecretScanner.audit_rejection(pattern, context, "github_push_branch", "diff", opts)
+        {:error, {:secret_lines_added, secret_lines}}
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   # A branch that changes the repository's manifest since the base branch pushes one Symphony's
@@ -783,21 +784,6 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     else
       _none -> []
     end
-  end
-
-  # The `+` lines of a diff's hunks; a file's `+++ ` header comes before its first hunk.
-  defp added_lines(diff) do
-    diff
-    |> String.split("\n")
-    |> Enum.reduce({:header, []}, fn
-      "diff --git " <> _rest, {_state, added} -> {:header, added}
-      "@@" <> _rest, {_state, added} -> {:hunk, added}
-      "+" <> line, {:hunk, added} -> {:hunk, [line | added]}
-      _line, acc -> acc
-    end)
-    |> elem(1)
-    |> Enum.reverse()
-    |> Enum.join("\n")
   end
 
   # Read from the remote itself: the agent can rewrite its own `refs/remotes/origin/*`.

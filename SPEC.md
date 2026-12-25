@@ -6156,6 +6156,15 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   dependencies again and give the failure to the agent with the files the merge brought in, before any step
   runs again, with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
   failure. A failure on a base that did not move goes to the agent.
+- Before a step that checks the agent's work runs, the runner MUST settle two things, before any check:
+  - A line the branch adds that looks like a secret MUST go back to the agent at once, named by its file and
+    number and never by what it holds, with a note on the ticket. It is the push's own scan
+    (`SymphonyElixir.AgentTools.AddedSecrets`), and the push still makes it. It counts as a refused push does: a
+    third refusal, or the same one of the same head, ends the run failed.
+  - The dependencies MUST be installed again when a file the install reads (a package manager's manifest or
+    lockfile, but those the toolchain ignores) is not what it was as the run's last install ran, committed or not,
+    and not otherwise (a merge of the base installs by itself, above). It is the setup step "Install dependencies" again. A failure goes to the agent with the
+    end of its output, and the install is not tried again on the same files.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
@@ -6744,9 +6753,9 @@ Scoped GitHub tool extension contract:
 - `github_push_branch`, if exposed, MUST refuse a push whose branch changes a
   write-protected workspace path itself, except files identical to the
   branch's `origin` copy.
-  It MUST also refuse a push that adds a line matching a secret pattern to
-  what the remote already has (the branch's `origin` copy, else where the
-  branch left the base branch). A remote run's push through Symphony's git
+  It MUST also refuse a push whose branch adds a line matching a secret pattern
+  since it left the base branch, and name each such line by its file and number,
+  never by what it holds. A remote run's push through Symphony's git
   endpoint passes the same guards before Symphony pushes it to GitHub, except
   that its push check is proved from the run's recorded check steps
   (`fast_checks`, and `types` when the run has it, passed at the pushed head),

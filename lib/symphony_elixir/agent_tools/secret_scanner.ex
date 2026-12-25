@@ -49,6 +49,10 @@ defmodule SymphonyElixir.AgentTools.SecretScanner do
     {:stripe_secret_key, "rk_live_"}
   ]
 
+  # The line of a pattern's match a person looks for, when it is not the match's first: the match opens at
+  # whichever `{` comes first.
+  @telling_parts %{gcp_service_account_key: ~r/"private_key"\s*:/}
+
   @spec reject_if_secret_pattern(term(), map(), String.t(), String.t()) :: :ok | {:error, :secret_pattern_detected}
   def reject_if_secret_pattern(content, context, tool, field) do
     reject_if_secret_pattern(content, context, tool, field, [])
@@ -62,7 +66,7 @@ defmodule SymphonyElixir.AgentTools.SecretScanner do
         :ok
 
       pattern ->
-        audit_secret_pattern_rejection(context, tool, field, pattern, opts)
+        audit_rejection(pattern, context, tool, field, opts)
         {:error, :secret_pattern_detected}
     end
   end
@@ -86,6 +90,23 @@ defmodule SymphonyElixir.AgentTools.SecretScanner do
   end
 
   def detect(_content), do: nil
+
+  @doc "Where `content` holds a secret pattern: each pattern found with the byte its match is at; none exactly when `detect/1` finds none."
+  @spec locate(binary()) :: [{atom(), non_neg_integer()}]
+  def locate(content) when is_binary(content) do
+    if String.valid?(content) do
+      for {name, pattern} <- @patterns, [{start, length} | _groups] <- Regex.scan(pattern, content, return: :index), do: {name, start + telling_offset(name, binary_part(content, start, length))}
+    else
+      for {name, prefix} <- @binary_prefixes, {start, _length} <- :binary.matches(content, prefix), do: {name, start}
+    end
+  end
+
+  defp telling_offset(name, match) do
+    case @telling_parts do
+      %{^name => part} -> part |> Regex.run(match, return: :index) |> hd() |> elem(0)
+      _first -> 0
+    end
+  end
 
   @spec redact(term()) :: {term(), [atom()]}
   def redact(content) when is_binary(content) do
@@ -150,7 +171,9 @@ defmodule SymphonyElixir.AgentTools.SecretScanner do
     end)
   end
 
-  defp audit_secret_pattern_rejection(context, tool, field, pattern, opts) do
+  @doc "Records in the audit log that `tool` refused its `field` for holding the secret `pattern`; never what it held."
+  @spec audit_rejection(atom(), map(), String.t(), String.t(), keyword()) :: :ok
+  def audit_rejection(pattern, context, tool, field, opts) do
     attrs = %{
       action: "rejected",
       reason: "secret_pattern_detected",

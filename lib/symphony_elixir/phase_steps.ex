@@ -267,7 +267,8 @@ defmodule SymphonyElixir.PhaseSteps do
   its commands printed (`output_path`), and what the base branch brought when it was merged in after
   the failure (`merged_base`). `base_conflict` is a base branch the handoff could not merge in: no step
   failed, and the output is empty. `paused: true` is a step that ended on a Question instead, whose answer
-  sends it to the agent.
+  sends it to the agent. `held: true` is a step that has not run: the work it would check has what the
+  output says, to fix first.
   """
   @type carry ::
           %{
@@ -277,7 +278,8 @@ defmodule SymphonyElixir.PhaseSteps do
             optional(:output_path) => Path.t() | nil,
             optional(:merged_base) => merged_base(),
             optional(:base_conflict) => base_conflict(),
-            optional(:paused) => true
+            optional(:paused) => true,
+            optional(:held) => true
           }
           | nil
 
@@ -1512,6 +1514,10 @@ defmodule SymphonyElixir.PhaseSteps do
       "- #{branch} changed #{changed}. `git diff HEAD...origin/#{branch} -- #{Enum.join(files, " ")}` shows its side of the conflict.",
       "- After this turn Symphony runs again the steps that read what changed, then pushes the branch."
     ]
+  end
+
+  defp failure(%{held: true, step: %_{} = step, output: output}) do
+    ["- The `#{step.id}` step (#{step.title}) has not run on your work yet: fix what is below first. Symphony runs it after this turn.", "", output_block(output, "step_output")]
   end
 
   defp failure(%{step: %_{} = step, output: output} = carry) do

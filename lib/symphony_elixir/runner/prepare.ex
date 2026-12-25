@@ -47,6 +47,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.Runner.{Git, MemoryKills, PackageCache, ReportBuffer, RunApiClient, Runtimes, SavedWork}
   alias SymphonyElixir.Runner.{SecretRedaction, TicketFiles}
+  alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.Workspace
 
   @command_timeout_ms 1_800_000
@@ -90,14 +91,30 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   @doc """
   Runs the manifest's `install` and `prepare` commands in `workspace`, reported as the setup step
-  "Install dependencies": as a run is prepared, and once the run took the base branch in, which may
-  have changed what they read (`SymphonyElixir.Runner.Walk`).
+  "Install dependencies": as a run is prepared, once the run took the base branch in, which may
+  have changed what they read, and before the steps that check work which changed it (`dependency_files/2`,
+  `SymphonyElixir.Runner.Walk`).
   """
   @spec install_dependencies(map(), Path.t(), keyword()) :: :ok | failure()
   def install_dependencies(spec, workspace, options) do
     toolchain = toolchain(spec["manifest"])
     buffer = Keyword.get(options, :report_buffer, ReportBuffer)
     setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end)
+  end
+
+  @typedoc "What an install reads: each dependency manifest and lockfile of the workspace, with its content's digest."
+  @type dependency_files :: %{optional(String.t()) => binary()}
+
+  @doc """
+  What an install in `workspace` reads now (`SymphonyElixir.StepList.Inputs.dependency_files/2`), committed or not.
+  Two of them that differ are two installs.
+  """
+  @spec dependency_files(RepoManifest.t(), Path.t()) :: dependency_files()
+  def dependency_files(manifest, workspace) do
+    for file <- Inputs.dependency_files(manifest, Git.files(workspace)),
+        {:ok, content} <- [File.read(Path.join(workspace, file))],
+        into: %{},
+        do: {file, :crypto.hash(:sha256, content)}
   end
 
   @doc """

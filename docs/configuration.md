@@ -3943,6 +3943,17 @@ box applies to the changed files; a box the manifest leaves empty keeps its step
 empty, never as passed or skipped. As the handoff starts the runner pushes the branch through Symphony;
 its agent turn then opens the pull request.
 
+**Two things are settled before the checks run.** On a host, as the agent's step ends and before the first check:
+
+- **A line that looks like a secret.** The push refuses a branch that adds one, so the same scan runs here first. The
+  agent is told the file and the line, never the value, and fixes it before minutes of checks run on work that could
+  not be pushed. A `note` on the ticket says so. It counts as a refused push: a third one, or the same one with nothing
+  changed, fails the run. The push keeps its own scan.
+- **Dependencies that changed.** When a package manager's file (`package.json`, `pnpm-lock.yaml`, `mix.exs`, `mix.lock`,
+  `Package.resolved`, `go.mod` and the like, anywhere but in what the toolchain ignores) is not what it was as the run
+  last installed, the manifest's `install` and `prepare` commands run again, shown as another "Install dependencies" step.
+  Otherwise nothing is installed again. When it fails, the agent gets the end of its output before any check runs.
+
 **A base branch that moved goes in before the push.** As the handoff of a run with something to push starts,
 the runner fetches the base branch, which Symphony reads from GitHub for it:
 

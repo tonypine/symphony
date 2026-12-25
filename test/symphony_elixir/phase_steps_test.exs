@@ -1725,6 +1725,15 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert prompt.(for n <- 1..32, do: "f#{n}") =~ "f30 and 2 more (`git diff --name-only HEAD...origin/main` lists them)."
     end
 
+    test "a step held for what the work has says it has not run, never that it failed" do
+      steps = steps()
+      held = %{step: step(steps, "tests"), output: "it adds a line that looks like a secret: a.ex line 3", held: true}
+      prompt = PhaseSteps.prompt_section(step(steps, "code"), held, %{}, nil)
+      assert prompt =~ "- The `tests` step (Tests) has not run on your work yet: fix what is below first. Symphony runs it after this turn."
+      assert prompt =~ "a.ex line 3"
+      refute prompt =~ "step (Tests) failed"
+    end
+
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do
       steps = steps([%{"id" => "code", "mode" => "delegated"}, %{"id" => "lint", "title" => "Lint", "mode" => "machine", "command" => "lint"}])
 

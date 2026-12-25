@@ -35,13 +35,50 @@ defmodule SymphonyElixir.StepList.Inputs do
   alias SymphonyElixir.StepList.Step
 
   @manifest_path ".symphony/manifest.yml"
-  @lockfile_names ~w(pnpm-lock.yaml package-lock.json yarn.lock bun.lockb bun.lock mix.lock Cargo.lock go.sum Gemfile.lock poetry.lock uv.lock Pipfile.lock composer.lock Package.resolved Podfile.lock gradle.lockfile)
+  # Each package manager's files: the ones that say what a repository depends on, and the lockfiles it resolves them to.
+  @package_managers [
+    # npm, pnpm, yarn and bun
+    %{
+      manifests: ~w(package.json pnpm-workspace.yaml .npmrc .yarnrc .yarnrc.yml bunfig.toml),
+      lockfiles: ~w(pnpm-lock.yaml package-lock.json yarn.lock bun.lockb bun.lock)
+    },
+    # Mix
+    %{manifests: ~w(mix.exs), lockfiles: ~w(mix.lock)},
+    # Swift Package Manager and CocoaPods
+    %{manifests: ~w(Package.swift Podfile), lockfiles: ~w(Package.resolved Podfile.lock)},
+    # Go
+    %{manifests: ~w(go.mod go.work), lockfiles: ~w(go.sum)},
+    # Cargo
+    %{manifests: ~w(Cargo.toml), lockfiles: ~w(Cargo.lock)},
+    # Bundler
+    %{manifests: ~w(Gemfile), lockfiles: ~w(Gemfile.lock)},
+    # pip, Poetry, uv and Pipenv
+    %{manifests: ~w(pyproject.toml requirements.txt Pipfile), lockfiles: ~w(poetry.lock uv.lock Pipfile.lock)},
+    # Composer
+    %{manifests: ~w(composer.json), lockfiles: ~w(composer.lock)},
+    # Gradle
+    %{
+      manifests: ~w(build.gradle build.gradle.kts settings.gradle settings.gradle.kts libs.versions.toml),
+      lockfiles: ~w(gradle.lockfile)
+    }
+  ]
+  @lockfile_names Enum.flat_map(@package_managers, & &1.lockfiles)
+  @dependency_file_names Enum.flat_map(@package_managers, &(&1.manifests ++ &1.lockfiles))
   # The files that pin the versions of the tools a step runs with.
   @tool_versions_files ~w(mise.toml .mise.toml .tool-versions .xcode-version .nvmrc .node-version .python-version .ruby-version .java-version)
 
   @doc "The names of the package managers' lockfiles."
   @spec lockfile_names() :: [String.t()]
   def lockfile_names, do: @lockfile_names
+
+  @doc """
+  The ones of `files` (relative to the workspace) that the manifest's `install` commands read: each package
+  manager's dependency manifests and lockfiles, anywhere, but those the toolchain ignores. The repository's
+  manifest has no place to state what an install reads, so its package manager's own files stand for it.
+  """
+  @spec dependency_files(RepoManifest.t(), [String.t()]) :: [String.t()]
+  def dependency_files(%RepoManifest{} = manifest, files),
+    do: Enum.filter(files, &(Path.basename(&1) in @dependency_file_names and not matches?(&1, ignored(manifest))))
 
   @doc """
   Whether the manifest states what `step` reads, so that a change can be told to miss it: the

@@ -65,7 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   require Logger
 
   alias Plug.Conn
-  alias SymphonyElixir.AgentTools.GitHub
+  alias SymphonyElixir.AgentTools.{AddedSecrets, GitHub}
   alias SymphonyElixir.{Config, PathUnlock, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.RemoteRuns.{RepoClone, TransferLimits}
 
@@ -592,7 +592,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: " <>
         "#{Enum.join(problems, "; ")}. Fix each, check the file with your manifest check tool, commit and push again"
 
-  defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
+  defp describe_refusal({:secret_lines_added, secret_lines}), do: AddedSecrets.refusal(secret_lines)
 
   defp describe_refusal({:push_check_required, _why, %{"head" => head}}),
     do: "the push check is not proved: the run's #{Enum.join(@check_steps, " and ")} steps have not passed at #{head}"

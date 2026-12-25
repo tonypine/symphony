@@ -6,6 +6,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   require Logger
 
   alias SymphonyElixir.AgentTools.{
+    AddedSecrets,
     ArgumentShape,
     CodeLookup,
     FailureAnswer,
@@ -2005,6 +2006,18 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with {{tool:manifest_check}}, " <>
             "commit, then call {{tool:github_push_branch}} again.",
         "problems" => problems
+      }
+    }
+  end
+
+  defp tool_error_payload({:secret_lines_added, secret_lines}) do
+    %{
+      "error" => %{
+        "code" => "secret_pattern_detected",
+        "message" =>
+          "Push refused: #{AddedSecrets.refusal(secret_lines)}. Take it out of the branch with a new commit, then call " <>
+            "{{tool:github_push_branch}} again.",
+        "lines" => Enum.map(secret_lines, &%{"file" => &1.file, "line" => &1.line})
       }
     }
   end

@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   # One test puts the run's tokens in this process's environment, which every test shares.
   use ExUnit.Case, async: false
 
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Git, Prepare, ReportBuffer, SavedWork}
 
   @run_token "run-token-for-tests"
@@ -703,6 +704,32 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.beside_workspace(Path.join(root, "work"), "qa") == Path.join(root, "qa")
     File.chmod!(root, 0o555)
     assert Prepare.beside_workspace(Path.join(root, "work"), "qa") == Path.join(System.get_env("HOME"), "qa")
+  end
+
+  test "what an install reads differs once a dependency file is changed, added or gone, committed or not, and not for any other file", %{seed: seed, spec: spec} do
+    {:ok, manifest} = RepoManifest.from_document(spec["manifest"])
+    read = fn -> Prepare.dependency_files(manifest, seed) end
+    File.write!(Path.join(seed, ".gitignore"), "deps/\n")
+    File.write!(Path.join(seed, "mix.lock"), "one")
+    commit!(seed, "lock")
+    first = read.()
+    assert Map.keys(first) == ["mix.lock"]
+
+    File.mkdir_p!(Path.join(seed, "deps/jason"))
+    File.write!(Path.join(seed, "deps/jason/mix.exs"), "a dependency's own")
+    File.write!(Path.join(seed, "README.md"), "changed\n")
+    assert read.() == first
+
+    File.write!(Path.join(seed, "mix.lock"), "two")
+    assert read.() != first
+    File.write!(Path.join(seed, "mix.lock"), "one")
+    assert read.() == first
+
+    File.write!(Path.join(seed, "mix.exs"), "new")
+    assert Map.keys(read.()) == ["mix.exs", "mix.lock"]
+    File.rm!(Path.join(seed, "mix.lock"))
+    assert Map.keys(read.()) == ["mix.exs"]
+    assert Prepare.dependency_files(manifest, System.tmp_dir!()) == %{}
   end
 
   defp manifest(options) do

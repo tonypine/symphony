@@ -44,6 +44,20 @@ defmodule SymphonyElixir.AgentTools.SecretScannerTest do
     end
   end
 
+  test "locate gives the byte each match is at, and finds something exactly when detect does" do
+    key = "sk-ant-" <> String.duplicate("a", 24)
+    assert SecretScanner.locate("é #{key}\n#{key}") == [anthropic_api_key: 3, anthropic_api_key: 4 + byte_size(key)]
+    assert SecretScanner.locate("normal code review text") == []
+
+    account = gcp_service_account_fixture()
+    assert {:gcp_service_account_key, at} = List.keyfind(SecretScanner.locate("{}\n" <> account), :gcp_service_account_key, 0)
+    assert binary_part("{}\n" <> account, at, 13) == ~s("private_key")
+
+    # Content that is no text is searched for the prefixes alone, as detect does.
+    assert SecretScanner.locate(<<0xFF, "lin_api_x">>) == [linear_api_key: 1]
+    assert SecretScanner.locate(<<0xFF, "plain">>) == []
+  end
+
   test "expanded credential patterns reject similar-looking non-credentials" do
     refute SecretScanner.detect("lin_api_documentation")
     refute SecretScanner.detect("npm_documentation")

@@ -1715,6 +1715,125 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
   end
 
+  describe "what the agent's step leaves for the checks:" do
+    setup context do
+      # Each command leaves its name in `ran`.
+      for name <- ~w(install format types), do: File.write!(Path.join(context.root, "#{name}.sh"), "echo #{name} >> #{Path.join(context.root, "ran")}\n")
+      script = &"sh #{Path.join(context.root, &1 <> ".sh")}"
+
+      toolchain = %{
+        "host" => "linux",
+        "install" => [%{"run" => script.("install"), "source" => "test"}],
+        "format" => [%{"name" => "format", "check" => script.("format"), "cost" => "fast", "tool" => "other", "source" => "test"}],
+        "types" => [%{"name" => "types", "check" => script.("types"), "cost" => "fast", "tool" => "other", "source" => "test"}]
+      }
+
+      %{spec: with_toolchain(context.spec, toolchain), key: "sk-ant-" <> String.duplicate("a", 24)}
+    end
+
+    defp ran(context), do: context.root |> Path.join("ran") |> File.read!() |> String.split("\n", trim: true)
+
+    # The agent's code turns, one after another; a turn past the last does nothing.
+    defp code_turns(turns) do
+      {:ok, left} = Agent.start_link(fn -> turns end)
+
+      fn
+        "code", _prompt, session, _turn_options ->
+          turn = Agent.get_and_update(left, &{List.first(&1, fn _workspace -> :ok end), Enum.drop(&1, 1)})
+          turn.(session.workspace)
+          record_step(session, "code", %{outcome: "passed"})
+
+        step, _prompt, session, _turn_options ->
+          record_step(session, step, %{outcome: "passed"})
+      end
+    end
+
+    defp setup_states(context),
+      do: for(%{"type" => "run.setup_step", "payload" => %{"step" => "Install dependencies", "state" => state}} <- ReportBuffer.journal(context.names.buffer), do: state)
+
+    defp note_texts(context), do: for(%{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text)
+
+    test "a dependency file it changed, committed or not, is installed from before the first check, once", context do
+      for change <- [&write_and_commit!(&1, "apps/api/package.json", "{}"), &File.write!(Path.join(&1, "pnpm-lock.yaml"), "changed")] do
+        File.rm_rf!(context.workspace)
+        File.rm_rf!(Path.join(context.root, "ran"))
+        commit_left = &if(File.exists?(Path.join(&1, "pnpm-lock.yaml")), do: commit!(&1, "lockfile"))
+        assert run_walk(context, code_turns([change, commit_left])) == {:done, :handed_off}
+        assert Enum.take(ran(context), 4) == ["install", "install", "format", "types"]
+        assert Enum.count(ran(context), &(&1 == "install")) == 2
+      end
+
+      assert setup_states(context) == List.duplicate(["running", "done"], 4) |> List.flatten()
+    end
+
+    test "no dependency file changed installs nothing again", context do
+      assert run_walk(context, code_turns([&write_and_commit!(&1, "src/a.ts", "a\n")])) == {:done, :handed_off}
+      assert ran(context) == ["install", "format", "types"]
+    end
+
+    test "dependencies that don't install go to the agent with why, before a check runs, and are not tried again on the same files", context do
+      install = "echo install >> #{Path.join(context.root, "ran")}; test ! -e package.json || { echo the lockfile is out of date; exit 1; }\n"
+      File.write!(Path.join(context.root, "install.sh"), install)
+
+      assert run_walk(context, code_turns([&write_and_commit!(&1, "package.json", "{}")])) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      refute_received {:turn, "code", _session, _third}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "After package.json changed, installing the repository's dependencies failed, so they may be missing. Run the repository's own install command until it passes."
+      assert told =~ "the lockfile is out of date"
+      assert ran(context) == ["install", "install", "format", "types"]
+      assert setup_states(context) == ["running", "done", "running", "failed"]
+    end
+
+    test "a merge that changed the dependency files too is installed from once", context do
+      script = code_turns([fn workspace -> write_and_commit!(workspace, "src/a.ts", "a\n") && move_main!(context, "package.json", "{}") end])
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert pushed_with_main?(context)
+      assert Enum.count(ran(context), &(&1 == "install")) == 2
+    end
+
+    test "a line that looks like a secret goes back to it by file and line before a check runs, and the fix is checked once and pushed", context do
+      add = &write_and_commit!(&1, "test/env.test.ts", "one\nkey = #{context.key}\n")
+      fix = &write_and_commit!(&1, "test/env.test.ts", "one\nkey = placeholder\n")
+      assert run_walk(context, code_turns([add, fix])) == {:done, :handed_off}
+
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      refute_received {:turn, "code", _session, _third}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "Symphony's push of the branch to GitHub would be refused: it adds a line that looks like a secret: test/env.test.ts line 2"
+      assert ran(context) == ["install", "format", "types"]
+      assert git!(context.origin, ["show", "tp-1-change:test/env.test.ts"]) =~ "placeholder"
+
+      assert note_texts(context) == [
+               "tp-1-change can't be pushed as it is: it adds a line that looks like a secret: test/env.test.ts line 2. This run's agent takes it out before the checks run."
+             ]
+
+      refute told =~ context.key
+      refute inspect(ReportBuffer.journal(context.names.buffer), limit: :infinity, printable_limit: :infinity) =~ context.key
+    end
+
+    test "a line taken out and not committed is told so; one left as it is ends the run, as the refused push would", context do
+      add = &write_and_commit!(&1, "env.ts", context.key)
+      take_out = &File.write!(Path.join(&1, "env.ts"), "placeholder")
+      assert run_walk(context, code_turns([add, take_out, &commit!(&1, "taken out")])) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, _told}
+      assert_received {:turn, "code", _session, uncommitted}
+      assert uncommitted =~ "it adds a line that looks like a secret: env.ts line 1\nThese files are not committed"
+
+      File.rm_rf!(context.workspace)
+      git!(context.origin, ["branch", "-D", "tp-1-change"])
+      File.rm_rf!(Path.join(context.root, "ran"))
+
+      assert run_walk(context, code_turns([add])) ==
+               {:failed, "fast_checks", "The branch could not be pushed: it adds a line that looks like a secret: env.ts line 1"}
+
+      assert ran(context) == ["install"]
+    end
+  end
+
   test "dependencies that don't install are the agent's to fix in a coding run; a QA run ends", context do
     toolchain = %{"host" => "linux", "install" => [%{"run" => "test -e lockfile || { echo the lockfile is out of date; exit 1; }", "source" => "test"}]}
     context = put_in(context.spec["manifest"]["toolchain"], toolchain)

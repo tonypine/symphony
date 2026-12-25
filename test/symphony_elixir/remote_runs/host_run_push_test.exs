@@ -283,6 +283,25 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     refute told =~ "push check"
   end
 
+  test "a line that looks like a secret goes to the agent before a check runs, and its fix is checked once and pushed", context do
+    key = "sk-ant-" <> String.duplicate("a", 24)
+
+    script = fn
+      "code", workspace -> commit!(workspace, "notes.ex", if(File.exists?(Path.join(workspace, "notes.ex")), do: "a placeholder\n", else: "x\nkey = #{key}\n"))
+      _step, _workspace -> :ok
+    end
+
+    assert run!(context, "run-1", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert [_first, told] = turns("code")
+    assert told =~ "it adds a line that looks like a secret: notes.ex line 2"
+    refute told =~ key
+    # The push had nothing to refuse, and the lint step ran on the fix alone.
+    assert refusals() == []
+    checked = for %{payload: %{step_id: "fast_checks", outcome: outcome}} <- TicketEvents.query(@issue_id, types: ["step.completed"], limit: :all), do: outcome
+    assert checked == ["passed"]
+  end
+
   test "a push GitHub itself refuses fails the run with GitHub's reason, once the agent changed nothing", context do
     _hook = refuse_pushes!(context, "this repository is read only")
 

@@ -470,10 +470,14 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       capture_log(fn ->
         assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
         assert status != 0
-        assert output =~ "it adds a line that looks like a secret"
+        assert output =~ "it adds a line that looks like a secret: config.txt line 1"
+        refute output =~ "ghp_"
       end)
 
       refute_received {:github_push, _args, _cd}
+      assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert payload.reason == "Push refused: it adds a line that looks like a secret: config.txt line 1"
+      refute inspect(payload) =~ "ghp_"
     end
 
     test "an added line that starts with ++ is scanned too", %{root: root, url: url, token: token} do
@@ -485,7 +489,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       capture_log(fn ->
         assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
         assert status != 0
-        assert output =~ "it adds a line that looks like a secret"
+        assert output =~ "it adds a line that looks like a secret: notes.txt line 1"
       end)
     end
 

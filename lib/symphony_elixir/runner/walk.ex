@@ -34,6 +34,13 @@ defmodule SymphonyElixir.Runner.Walk do
       for it): a turn whose record could not reach it is run again, not counted, and a run it stays away
       for ends `{:interrupted, step_id, why}`, reported as `stopped` with `ended_because`
       `symphony_unreachable`, its work kept for the ticket's next run.
+    * Before a step that checks the agent's work runs, the walk settles two things the checks would else meet late:
+        * a line the branch adds that looks like a secret goes back to the agent, by its file and number and never
+          by what it holds: the push at the handoff refuses it all the same (`SymphonyElixir.AgentTools.AddedSecrets`,
+          one reading for both), after minutes of checks;
+        * the dependencies are installed again when the files an install reads are not what they were as the last
+          one ran (`SymphonyElixir.Runner.Prepare.dependency_files/2`), so the checks run on what the branch
+          depends on now. Why they did not install goes to the agent.
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
@@ -83,7 +90,7 @@ defmodule SymphonyElixir.Runner.Walk do
   require Logger
 
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
-  alias SymphonyElixir.AgentTools.{ToolCrash, WorkspaceState}
+  alias SymphonyElixir.AgentTools.{AddedSecrets, ToolCrash, WorkspaceState}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.FailureCause
@@ -126,7 +133,7 @@ defmodule SymphonyElixir.Runner.Walk do
   @tests_beyond_the_change ~w(tests_last_failures tests_related tests_wider e2e_tests)
   # The files of a base branch a note about it names.
   @base_files_named_max 30
-  # The most uncommitted files a refusal names.
+  # The most files, uncommitted or changed, the agent is named.
   @files_named_max 10
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
   @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
@@ -211,6 +218,7 @@ defmodule SymphonyElixir.Runner.Walk do
           context =
             context
             |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)})
+            |> with_installed_files()
             |> with_app_services_starter()
             |> start_services()
             |> start_ui_sessions()
@@ -927,6 +935,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     cond do
       code_step = step_guidance_waits_for(steps, step, context) -> walk(steps, code_step, carry, %{}, context)
+      checks_work?(steps, step, context) -> check_work(steps, step, context)
       PhaseSteps.machine?(step) -> walk_machine(steps, step, context)
       true -> walk_agent(steps, step, carry, notes, context)
     end
@@ -948,6 +957,65 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp answers_passed_step?(%{failed_step: step_id}, context), do: last_end(step_id, context).payload[:outcome] in ["passed", "skipped"]
+
+  # A machine step that goes back, when it fails, to an agent step before it. A QA run pushes no work of its own.
+  defp checks_work?(_steps, _step, %{kind: "qa"}), do: false
+
+  defp checks_work?(steps, %{on_fail: on_fail} = step, _context),
+    do: PhaseSteps.machine?(step) and steps |> Enum.take_while(&(&1.id != step.id)) |> Enum.any?(&(&1.id == on_fail))
+
+  defp check_work(steps, step, context) do
+    case added_secrets(context) do
+      [] ->
+        case install_changed_dependencies(context) do
+          {context, ""} -> walk_machine(steps, step, context)
+          {context, failure} -> hold_step(steps, step, String.trim(failure), context)
+        end
+
+      secret_lines ->
+        push_would_be_refused(steps, step, AddedSecrets.refusal(secret_lines), context)
+    end
+  end
+
+  # The step waits until the agent has settled what its work has.
+  defp hold_step(steps, step, output, context) do
+    {:ok, back} = PhaseSteps.next(steps, step, :failed)
+    walk(steps, back, %{step: step, output: output, held: true}, %{}, context)
+  end
+
+  # What the push would refuse of the branch as it is committed now. A branch git cannot compare is left to the push.
+  defp added_secrets(context) do
+    case AddedSecrets.find(&Git.run(&1, context.workspace, nil), "refs/remotes/origin/#{context.base_branch}", "HEAD") do
+      {:ok, secret_lines} -> secret_lines
+      {:error, _not_compared} -> []
+    end
+  end
+
+  # It counts as the refusal the push would have been. Files left uncommitted are named with it: the agent may have
+  # taken the line out and not committed that.
+  defp push_would_be_refused(steps, step, refusal, context) do
+    output =
+      case committed(context) do
+        :ok -> refusal
+        {:refused, uncommitted} -> "#{refusal}\n#{uncommitted}"
+      end
+
+    case count_push_refusal(output, context) do
+      {:ok, context} ->
+        text = "#{context.branch} can't be pushed as it is: #{refusal}. This run's agent takes it out before the checks run."
+        RemoteSink.record_event(context, "note", %{text: SecretRedaction.first_characters(text, @activity_text_max)}, [])
+        hold_step(steps, step, would_be_refused_words(output), context)
+
+      :spent ->
+        {:failed, step.id, "The branch could not be pushed: #{output}"}
+    end
+  end
+
+  defp would_be_refused_words(output),
+    do:
+      "Symphony's push of the branch to GitHub would be refused: #{output}\n" <>
+        "Take what looks like a secret out with a new commit (never rewrite the branch's history). In a test, a value that " <>
+        "does not have the shape of a real key serves as well."
 
   defp walk_machine(steps, step, context) do
     # The test steps run without the Playwright tests the run's browser cannot serve (`PlaywrightBrowser`).
@@ -1034,7 +1102,8 @@ defmodule SymphonyElixir.Runner.Walk do
         files = files_changed_since(head_before, context)
         merge = %{branch: context.base_branch, files: files, head_before: head_before}
         merged = PhaseSteps.record_base_merged(failed, merge, text, context)
-        carry = carry |> Map.put(:merged_base, merged) |> Map.update!(:output, &(&1 <> install_after_merge(context)))
+        {context, install_failure} = install_after_merge(context)
+        carry = carry |> Map.put(:merged_base, merged) |> Map.update!(:output, &(&1 <> install_failure))
         walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
 
       {:conflict, [_ | _] = files} ->
@@ -1054,19 +1123,39 @@ defmodule SymphonyElixir.Runner.Walk do
     if read == :ok, do: String.split(files, "\n", trim: true), else: []
   end
 
-  # What the merge brought in may need other dependencies. Why they did not install, as the agent is told it.
-  defp install_after_merge(context) do
-    case Prepare.install_dependencies(context.spec, context.workspace, context.prepare_options) do
-      :ok ->
-        ""
+  # What the merge brought in may need other dependencies.
+  defp install_after_merge(context), do: install_again(context, "#{context.base_branch} was merged in")
 
-      {:error, _step, output} ->
-        "\n\nAfter #{context.base_branch} was merged in, installing the repository's dependencies " <>
-          "failed, so they may be missing. Run the repository's own install command until it passes. " <>
-          "The end of its output:\n" <>
-          SecretRedaction.last_characters(output, @install_output_max)
+  # What the last install read is what it installed from. An agent that added a dependency may have linked it into one
+  # package while the lockfile it wrote moved the others too (MA-58, 2026-12-25: 30 type errors not in the code).
+  defp install_changed_dependencies(%{installed_files: installed_files} = context) do
+    files = Prepare.dependency_files(context.manifest, context.workspace)
+
+    case for({file, _digest} <- Map.merge(installed_files, files), files[file] != installed_files[file], do: file) do
+      [] -> {context, ""}
+      changed -> install_again(context, "#{changed |> Enum.sort() |> named_files()} changed")
     end
   end
+
+  # The run's context after the install, and why the dependencies did not install, as the agent is told it: `""` when
+  # they did. One that failed is not tried again on the same files: the agent settles it with the repository's command.
+  defp install_again(context, occasion) do
+    failure =
+      case Prepare.install_dependencies(context.spec, context.workspace, context.prepare_options) do
+        :ok ->
+          ""
+
+        {:error, _step, output} ->
+          "\n\nAfter #{occasion}, installing the repository's dependencies " <>
+            "failed, so they may be missing. Run the repository's own install command until it passes. " <>
+            "The end of its output:\n" <>
+            SecretRedaction.last_characters(output, @install_output_max)
+      end
+
+    {with_installed_files(context), failure}
+  end
+
+  defp with_installed_files(context), do: Map.put(context, :installed_files, Prepare.dependency_files(context.manifest, context.workspace))
 
   # What a step failed on: the workspace's files and the services started (`WorkspaceState`), and its head
   # when nothing was uncommitted. None for a step that reads the ticket's state, or files git cannot read.
@@ -1169,12 +1258,16 @@ defmodule SymphonyElixir.Runner.Walk do
     with true <- Map.get(context, :push_refusals, 0) < @push_refusals_max,
          {:ok, status} <- Git.run(["status", "--porcelain=v1", "--untracked-files=all"], context.workspace, nil),
          [_ | _] = lines <- String.split(status, "\n", trim: true) do
-      files = Enum.map_join(Enum.take(lines, @files_named_max), ", ", &String.slice(&1, 3..-1//1))
-      more = if length(lines) > @files_named_max, do: " and #{length(lines) - @files_named_max} more", else: ""
-      {:refused, "These files are not committed, so the checks did not run on what would be pushed: #{files}#{more}. Commit the ones that are part of the change, and delete or ignore the rest."}
+      files = lines |> Enum.map(&String.slice(&1, 3..-1//1)) |> named_files()
+      {:refused, "These files are not committed, so the checks did not run on what would be pushed: #{files}. Commit the ones that are part of the change, and delete or ignore the rest."}
     else
       _clean_or_told -> :ok
     end
+  end
+
+  defp named_files(files) do
+    more = if length(files) > @files_named_max, do: " and #{length(files) - @files_named_max} more", else: ""
+    (files |> Enum.take(@files_named_max) |> Enum.join(", ")) <> more
   end
 
   defp take_github_branch(context) do
@@ -1226,10 +1319,10 @@ defmodule SymphonyElixir.Runner.Walk do
 
     note_base(@base_merged_signal, text, merge, step, context)
     check_step = first_check_step(steps) || step
-    context = Map.put(context, :checked_again_at, head(context))
+    {context, install_failure} = context |> Map.put(:checked_again_at, head(context)) |> install_after_merge()
 
-    case {install_after_merge(context), PhaseSteps.next(steps, step, :failed)} do
-      {install_failure, {:ok, back}} when install_failure != "" -> walk(steps, back, %{step: step, output: String.trim(install_failure)}, %{}, context)
+    case {install_failure, PhaseSteps.next(steps, step, :failed)} do
+      {failure, {:ok, back}} when failure != "" -> walk(steps, back, %{step: step, output: String.trim(failure)}, %{}, context)
       _installed -> walk(steps, check_step, nil, %{}, context)
     end
   end
@@ -1323,17 +1416,21 @@ defmodule SymphonyElixir.Runner.Walk do
   # the handoff's output, up to twice; the next refusal fails the run. So does the same refusal of the
   # same head: the agent had nothing to change, and nothing would be different a third time.
   defp push_refused(steps, step, output, context) do
+    with {:ok, back} <- PhaseSteps.next(steps, step, :failed),
+         {:ok, context} <- count_push_refusal(output, context) do
+      walk(steps, back, %{step: step, output: refused_words(output)}, %{}, context)
+    else
+      _end -> {:failed, step.id, "The branch could not be pushed: #{output}"}
+    end
+  end
+
+  defp count_push_refusal(output, context) do
     refusals = Map.get(context, :push_refusals, 0)
-    last_refused = Map.get(context, :push_refused)
     refused = {head(context), output}
 
-    case PhaseSteps.next(steps, step, :failed) do
-      {:ok, back} when refusals < @push_refusals_max and last_refused != refused ->
-        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.merge(context, %{push_refusals: refusals + 1, push_refused: refused}))
-
-      _end ->
-        {:failed, step.id, "The branch could not be pushed: #{output}"}
-    end
+    if refusals < @push_refusals_max and Map.get(context, :push_refused) != refused,
+      do: {:ok, Map.merge(context, %{push_refusals: refusals + 1, push_refused: refused})},
+      else: :spent
   end
 
   # Of a protected path, as the refusal itself says it (`SymphonyElixir.RemoteRuns.GitEndpoint`).
