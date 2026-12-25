@@ -5976,7 +5976,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
   step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `runtime.not_added`, `service.started`,
-  `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `tool.crashed`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
   texts at most 4,000 characters) are no ticket events: Symphony hands them to the run's entry as
@@ -5988,8 +5988,10 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
-- An argument of an agent's tool call of another shape than the tool's schema gives (text where an object or a list
-  goes) MUST be refused in words that name the argument and the shape wanted, before anything reads it.
+- An agent's tool whose own code fails MUST record it on the ticket (`tool.crashed`: the tool, the `reference` its
+  answer gives the agent, the error with its stack trace, secrets taken out), wherever the tool ran. An argument of
+  another shape than the tool's schema gives (text where an object or a list goes) MUST be refused in words that name
+  the argument and the shape wanted, before anything reads it.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
   the question already has comes back with it, and the step resumes on it at once; a machine

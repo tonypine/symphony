@@ -43,7 +43,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.AgentTools.{FailureAnswer, ToolCrash}
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.{Config, McpServer}
@@ -205,13 +205,15 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
         "run_id=#{run_id} tool=#{name} reference=#{reference} reason=#{reason}"
     )
 
+    said = if failure, do: reason, else: "Symphony ran out of time for the call, and stopped it."
+    ToolCrash.record(%{issue_id: ticket.issue_id, repo_key: ticket.repo_key, run_id: run_id}, name, reference, said)
     error = if failure, do: answer, else: timed_out(name, reference)
     mcp_result(%{"output" => Jason.encode!(%{"error" => error}), "success" => false})
   end
 
   defp timed_out(name, reference) do
     message =
-      "Symphony ran out of time for `#{ToolNames.marker_or_given(name)}`, so what it did is not known: read it before you call it again. Symphony's log has it under the reference #{reference}."
+      "Symphony ran out of time for `#{ToolNames.marker_or_given(name)}`, so what it did is not known: read it before you call it again. The ticket has it under the reference #{reference}."
 
     %{"code" => "tool_timeout", "message" => message, "reference" => reference}
   end

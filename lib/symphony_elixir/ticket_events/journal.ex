@@ -69,6 +69,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "desktop.control_released" => "run",
     "work.saved" => "run",
     "work.save_failed" => "run",
+    "tool.crashed" => "run",
     "work.restored" => "run",
     "heavy_step.waiting" => "run",
     "heavy_step.started" => "run",

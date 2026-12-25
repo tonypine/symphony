@@ -82,7 +82,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.AgentTools.{ArgumentShape, FailureAnswer}
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
@@ -230,11 +230,15 @@ defmodule SymphonyElixir.Runner.UiTools do
             # `start`: what starts the ones an app needs.
             services: %{faults: %{}, start: nil},
             head_tree: nil,
+            # Told a tool whose own code failed: its name, the reference its answer gives, and the error.
+            on_crash: nil,
             # A coding run's: the tree its app started from, the arguments it started with, and what reads the
             # workspace's own manifest as it is now (nil: a QA pass's).
             rebuild: nil,
-            call_timeout_ms: @call_timeout_ms,
-            catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
+            timeouts: %{
+              call_ms: @call_timeout_ms,
+              catalog_draw_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}
+            },
             # How often a wait looks, and how long a window has to open, a switched appearance to be drawn
             # and a place's proof to show.
             waits: %{
@@ -271,7 +275,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
+  default), `on_crash` (told a tool whose own code failed: its name, the reference its answer gives and the error), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
   started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
   `services_faults` (why each of the run's services the host could not start did not, by its name on the
@@ -317,10 +321,13 @@ defmodule SymphonyElixir.Runner.UiTools do
         start: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end
       },
       head_tree: head_tree,
+      on_crash: Keyword.get(options, :on_crash, fn _tool, _reference, _error -> :ok end),
       rebuild: rebuild(options),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
-      call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
-      catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
+      timeouts: %{
+        call_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
+        catalog_draw_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms})
+      },
       waits: %{
         poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
         window_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
@@ -532,19 +539,31 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
     end
   rescue
-    exception -> {crashed(name, Exception.format(:error, exception, __STACKTRACE__)), state}
+    exception -> {crashed(name, arguments, Exception.format(:error, exception, __STACKTRACE__), state), state}
   catch
-    :exit, reason -> {crashed(name, Exception.format(:exit, reason, __STACKTRACE__)), state}
+    :exit, reason -> {crashed(name, arguments, Exception.format(:exit, reason, __STACKTRACE__), state), state}
+  end
+
+  # Each tool refuses in its own words what it knows to be wrong. An argument of a shape none foresaw is
+  # refused here, never told as Symphony's fault.
+  defp crashed(name, arguments, error, state) do
+    schema = if name in @tool_names, do: tool_spec(name)["inputSchema"], else: %{}
+
+    case ArgumentShape.check(schema, arguments) do
+      {:error, {:argument_shape, detail}} -> {:error, "invalid_params", detail}
+      :ok -> crashed(name, error, state)
+    end
   end
 
   # The arguments may be the cause, so the agent is told to look at them too.
-  defp crashed(name, error) do
+  defp crashed(name, error, state) do
     %{"code" => code, "reference" => reference} = FailureAnswer.crashed(ui_tool_name(name))
     Logger.error("runner.ui_tool_crashed tool=#{name} reference=#{reference} #{error}")
+    state.on_crash.(to_string(name), reference, error)
 
     {:error, code,
      "Symphony itself failed while it ran `#{ui_tool_name(name)}`. Check that the arguments have the shape the tool describes; " <>
-       "when they do, the fault is in Symphony's code: its log holds the error under the reference #{reference}, to quote if you report this."}
+       "when they do, the fault is in Symphony's code: the ticket holds the error under the reference #{reference}, to quote if you report this."}
   end
 
   defp ui_tool_name(name) when is_binary(name), do: ToolNames.marker_or_given(name)
@@ -612,7 +631,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc "Stops every app and closes every session of the pass: what did not stop is `settle_end/2`'s to say."
   @spec close(t()) :: t()
   def close(state) do
-    {_stopped, _unstopped, state} = stop_everything(state, min(state.call_timeout_ms, @close_stop_timeout_ms))
+    {_stopped, _unstopped, state} = stop_everything(state, min(state.timeouts.call_ms, @close_stop_timeout_ms))
     state
   end
 
@@ -751,7 +770,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run(:start_app, arguments, state), do: start_app(arguments, state, &opening_left_to_app/3)
 
   defp run("ui_stop_app", _arguments, state) do
-    case stop_everything(state, state.call_timeout_ms) do
+    case stop_everything(state, state.timeouts.call_ms) do
       {stopped, [], state} -> {{:ok, stopped}, state}
       {_stopped, unstopped, state} -> {{:error, "app_not_stopped", Enum.map_join(unstopped, "; ", &"#{&1.product}: #{&1.detail}")}, state}
     end
@@ -1778,7 +1797,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A call's bound: the pass's, or the longest one call takes when the adapter declares the tool
   # slower than that (its max_ms), so the runner waits as long as conformance holds it to.
-  defp call_timeout_ms(state, entry, method), do: max(state.call_timeout_ms, Capabilities.max_ms(entry.capabilities, Protocol.tool(method)) || 0)
+  defp call_timeout_ms(state, entry, method), do: max(state.timeouts.call_ms, Capabilities.max_ms(entry.capabilities, Protocol.tool(method)) || 0)
 
   defp add_gap(state, gap) do
     if gap in state.gaps do
@@ -2238,7 +2257,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The catalog a product draws itself, when its catalog names no other product.
   defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(state, method, params)) |> keep_pictures(entry)
 
-  defp catalog_timeout(%{catalog_draw_timeout_ms: {base, per_entry}}, "catalog_draw", %{"entries" => entries}), do: base + per_entry * length(entries)
+  defp catalog_timeout(%{timeouts: %{catalog_draw_ms: {base, per_entry}}}, "catalog_draw", %{"entries" => entries}), do: base + per_entry * length(entries)
   defp catalog_timeout(_state, _method, _params), do: nil
 
   # The catalog that opens in `product`: the one it draws itself, or the one it serves for another product.
@@ -2898,7 +2917,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       waited_in_vain = {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
       if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition)
     else
-      {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
+      {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.timeouts.call_ms))
 
       case wait_outcome(answer, condition) do
         :again -> wait_again(state, entry, %{condition | left: []}, deadline)
@@ -2916,7 +2935,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp in_any_role(state, entry, condition, deadline) do
     with %{} = locator <- unkinded(condition.locator),
          timeout_ms = max(deadline - System.monotonic_time(:millisecond), 1),
-         {answer, state} = request(state, entry, "find", locator, min(timeout_ms, state.call_timeout_ms)),
+         {answer, state} = request(state, entry, "find", locator, min(timeout_ms, state.timeouts.call_ms)),
          {:done, {:ok, %{"element" => element}}} <- wait_outcome(answer, condition) do
       {{:ok, %{"element" => element, "note" => "Its role is #{element["role"]}, not #{condition.locator["role"]}."}}, state}
     else

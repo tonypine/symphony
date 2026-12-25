@@ -5,7 +5,7 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{ArgumentShape, FailureAnswer, RunEndToEndTests}
+  alias SymphonyElixir.AgentTools.{ArgumentShape, FailureAnswer, RunEndToEndTests, ToolCrash}
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
@@ -788,6 +788,7 @@ defmodule SymphonyElixir.McpServer do
         format_exception_fields(kind, reason, stacktrace)
     )
 
+    if tool = mcp_tool_name(payload), do: ToolCrash.record(context, tool, reference, Exception.format(kind, reason, stacktrace))
     crash_response(payload, answer)
   end
 

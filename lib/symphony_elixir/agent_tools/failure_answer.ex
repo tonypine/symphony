@@ -17,7 +17,8 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
       logged whole.
 
   A tool that says what failed itself takes why from `SymphonyElixir.FailureCause`, the reason
-  inside its own sentence, or from `words/1`. One whose own code failed answers `crashed/1`, with the reference its log line carries.
+  inside its own sentence, or from `words/1`. One whose own code failed answers `crashed/1`, with
+  the reference its log line and the ticket's `tool.crashed` carry.
   """
 
   require Logger
@@ -90,7 +91,8 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
 
   @doc """
   The answer for a tool whose own code in Symphony failed: `tool` as the agent calls it, that the fault is
-  Symphony's, and a `reference` to quote. The caller logs the error with its stacktrace and that `reference`.
+  Symphony's, and a `reference` to quote. The caller logs the error with its stacktrace and that
+  `reference`, and records it on the ticket under it (`SymphonyElixir.AgentTools.ToolCrash`).
   """
   @spec crashed(String.t()) :: %{String.t() => String.t()}
   def crashed(tool) do
@@ -100,7 +102,7 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
       "code" => @unnamed_code,
       "message" =>
         "Symphony itself failed while it ran `#{tool}`: the fault is in Symphony's code, not in what you sent. " <>
-          "Its log holds the error under the reference #{reference}: quote it if you report this. The same call will most likely fail again.",
+          "The ticket holds the error under the reference #{reference}: quote it if you report this. The same call will most likely fail again.",
       "reference" => reference
     }
   end

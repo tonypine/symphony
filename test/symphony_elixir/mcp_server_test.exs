@@ -5,6 +5,7 @@ defmodule SymphonyElixir.McpServerTest do
   alias SymphonyElixir.DependencyGate
   alias SymphonyElixir.McpServer
   alias SymphonyElixir.Questions
+  alias SymphonyElixir.Runner.ReportBuffer
 
   defmodule AllowAudit do
     @moduledoc false
@@ -1551,7 +1552,12 @@ defmodule SymphonyElixir.McpServerTest do
     start_supervised!({McpServer, name: server})
 
     linear_client = fn _query, _variables, _opts -> exit(:linear_gone) end
-    context = %{issue_id: "issue-1", workspace: System.tmp_dir!(), tool_opts: [linear_client: linear_client]}
+    buffer = :"mcp_crash_buffer_#{System.unique_integer([:positive])}"
+    folder = Path.join(System.tmp_dir!(), Atom.to_string(buffer))
+    on_exit(fn -> File.rm_rf(folder) end)
+    start_supervised!({ReportBuffer, directory: folder, name: buffer})
+    run = %{issue_id: "issue-1", run_id: "run-1", report_buffer: buffer}
+    context = Map.merge(run, %{workspace: System.tmp_dir!(), tool_opts: [linear_client: linear_client]})
     session = start_transport_session!(context, server)
     socket = connect_session!(session)
 
@@ -1569,6 +1575,11 @@ defmodule SymphonyElixir.McpServerTest do
       assert_received {:reference, reference}
       assert log =~ "MCP handler exited reference=#{reference} "
       assert log =~ "exception_message=\":linear_gone\""
+
+      # The reference leads to the error on the ticket, stack trace and all.
+      assert [%{"type" => "tool.crashed", "payload" => crash}] = ReportBuffer.journal(buffer)
+      assert %{"tool" => "linear_get_document", "reference" => ^reference, "run_id" => "run-1", "error" => "** (exit) :linear_gone\n" <> trace} = crash
+      assert trace =~ "mcp_server_test.exs"
       assert log =~ ~s(tool="linear_get_document")
     after
       close_socket(socket)

@@ -3039,11 +3039,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   end
 
   test "a tool that raises or exits answers a failed call, and the pass goes on", context do
-    state = new_state(context, [web("Web")], %{"Web" => fixture(context)})
+    test = self()
+    on_crash = fn tool, reference, error -> send(test, {:crashed, tool, reference, error}) end
+    state = new_state(context, [web("Web")], %{"Web" => fixture(context)}, on_crash: on_crash)
+
+    {%{"error" => refused}, false, _state} = call!(state, "ui_start_app", %{"product" => %{}})
+    assert refused == %{"code" => "invalid_params", "detail" => "`product` must be one string, and you sent an object."}
+    raising = %{state | open_session: fn _product -> raise "relay broke" end}
 
     log =
       capture_log(fn ->
-        {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, _state} = call!(state, "ui_start_app", %{"product" => %{}})
+        {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, _state} = call!(raising, "ui_start_app")
         assert detail =~ "Symphony itself failed while it ran `{{tool:ui_start_app}}`. Check that the arguments have the shape"
         assert [_whole, reference] = Regex.run(~r/reference ([0-9A-F]{8})/, detail)
         send(self(), {:reference, reference})
@@ -3051,6 +3057,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     assert_received {:reference, reference}
     assert log =~ "runner.ui_tool_crashed tool=ui_start_app reference=#{reference} ** ("
+    assert_received {:crashed, "ui_start_app", ^reference, "** (RuntimeError) relay broke\n" <> _trace}
 
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
 

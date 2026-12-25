@@ -427,6 +427,12 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert log =~ "remote_runs.forwarded_tool_failed issue_id=issue-1 issue_identifier=SY-1 run_id=run-1 tool=linear_add_comment reference="
     assert log =~ ~r/tool=linear_add_comment reference=[0-9A-F]{8} reason=an exception was raised/
     assert log =~ ~r/tool=linear_add_comment reference=[0-9A-F]{8} reason=timeout/
+
+    # Each is on the ticket under its reference, with the error.
+    events = SymphonyElixir.TicketEvents.query("issue-1", types: ["tool.crashed"], run_id: "run-1")
+    assert [crash, timeout] = Enum.map(events, & &1.payload) |> Enum.take(-2)
+    assert %{tool: "linear_add_comment", reference: <<_reference::binary-size(8)>>, error: "an exception was raised" <> _trace} = crash
+    assert timeout.error == "Symphony ran out of time for the call, and stopped it."
   end
 
   test "a run whose ticket's repository is not configured has no GitHub repository: a GitHub read refuses" do

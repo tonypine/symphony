@@ -77,7 +77,7 @@ defmodule SymphonyElixir.Runner.Walk do
   require Logger
 
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
-  alias SymphonyElixir.AgentTools.WorkspaceState
+  alias SymphonyElixir.AgentTools.{ToolCrash, WorkspaceState}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.FailureCause
@@ -681,7 +681,8 @@ defmodule SymphonyElixir.Runner.Walk do
             services_faults: services_faults,
             service_env: service_env,
             start_services: context.start_app_services,
-            heavy_asker: context.heavy_asker
+            heavy_asker: context.heavy_asker,
+            on_crash: &ToolCrash.record(context, &1, &2, &3)
           ] ++ pass_end(context)
       )
 
@@ -726,7 +727,8 @@ defmodule SymphonyElixir.Runner.Walk do
             read_software: &read_software(context, &1),
             verdict: false,
             start_services: context.start_app_services,
-            heavy_asker: context.heavy_asker
+            heavy_asker: context.heavy_asker,
+            on_crash: &ToolCrash.record(context, &1, &2, &3)
           ] ++ pass_end(context)
       )
 

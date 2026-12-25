@@ -4463,8 +4463,9 @@ request, Symphony looks up why and says what to do: the branch is not on GitHub 
 (`branch_not_on_github`, with who pushes it: Symphony at the `handoff` step for a run on a host), its
 pull request is already open (`pull_request_already_open`, with its `url`), it has no commits of its
 own (`no_commits_for_pull_request`), or it is the base branch itself (`branch_is_base`). When Symphony's own code failed, the answer is `tool_failed`: it
-names the tool, says the fault is Symphony's and gives a `reference`. The log line with the same
-`reference=` holds the error and its stacktrace. An argument of another shape than the tool takes (text where
+names the tool, says the fault is Symphony's and gives a `reference`. The ticket's `tool.crashed` event with
+that `reference` holds the error and its stacktrace, wherever the tool ran, as does the log line with the
+same `reference=` of the machine that ran it. An argument of another shape than the tool takes (text where
 a list goes) is `argument_shape`, with the argument and the shape wanted.
 
 The epic review uses `github_ci_log` to name why CI failed on the commit it reviews (on a host,
