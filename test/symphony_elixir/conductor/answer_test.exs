@@ -402,7 +402,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
             {%{"shape" => "split", "sub_tickets" => [Map.put(sub, "key", over.(20))]}, "plan.sub_tickets[1].key", 20}
           ] do
         assert {:error, why} = plan(attrs)
-        assert why =~ ~r/^`#{Regex.escape(field)}` holds \d+ characters, and it may hold at most #{max}/
+        assert why =~ ~r/^`#{Regex.escape(field)}` holds \d+ characters, and it may hold at most #{max} \(\d+ too many\)/
       end
     end
 

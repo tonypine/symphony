@@ -1349,6 +1349,7 @@ defmodule SymphonyElixir.ConductorTest do
         answer(%{"update" => "I waived c1.", "waive" => [%{"check_id" => "c1", "reason" => "Only CI shows it."}]}),
         "not an answer at all",
         "not an answer either",
+        "still not an answer",
         answer(%{"update" => "c1 stays: the run proves it with a test.", "instructions" => "Write the test for c1."})
       ]
 
@@ -1365,19 +1366,22 @@ defmodule SymphonyElixir.ConductorTest do
 
       assert second ==
                first <>
+                 "\n\n## Your answer\n\nYour answer to this turn was:\n\n#{hd(answers)}\n" <>
                  "\n\n## Symphony refused your answer\n\nSymphony refused your answer to this turn, and nothing of it was recorded or sent: " <>
                  "the waiver of check c1 was refused: it is an outcome of the plan, which only the person waives. Ask the person with an option that `waives` it, " <>
-                 "or write the plan again when it is proved another way.\n\nAnswer again, whole, as one JSON object in the same form.\n"
+                 "or write the plan again when it is proved another way.\n\nAnswer again, whole, as one JSON object in the same form: change what the refusal names, and keep\n" <>
+                 "the rest of your answer as it was.\n"
 
       assert_received {:asked, ^run_id, _third}
+      assert_received {:asked, ^run_id, _fourth}
 
       # No answer after it could be read: the first is carried out without its waiver, and says so.
       assert [%{payload: %{text: "Symphony did not waive check c1:" <> _rest}}] = events(ctx.issue_id, "conductor.update")
-      assert [%{payload: %{tokens: 30}}] = events(ctx.issue_id, "run.ended")
+      assert [%{payload: %{tokens: 40}}] = events(ctx.issue_id, "run.ended")
       assert [%{id: "c1", state: :open}, _c2] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
 
       # An answer that cannot be read goes back the same way, and the answer that follows is carried out whole.
-      Agent.update(asked, fn _count -> 2 end)
+      Agent.update(asked, fn _count -> 3 end)
       capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn) == :ok end)
       assert_received {:asked, again_id, _first}
       assert_received {:asked, ^again_id, given_back}
@@ -1426,20 +1430,21 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{id: "c1", state: :open}, _c2] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
     end
 
-    test "an answer refused twice ends the turn on why the second was refused; one that never came, on why the first was", ctx do
+    test "an answer refused each time it went back ends the turn on why the last was refused; one that never came, on why the first was", ctx do
       check = %{kind: "outcome", statement: "It builds.", type: "test"}
       plan = %{shape: "single", summary: "s", text: "t", checks: [check], size: %{tokens: 1, runs: 1}}
       first = answer(%{"plan" => %{plan | shape: "both"}})
 
       refused = {:ok, [answer(%{"plan" => %{plan | summary: " "}})], 10}
 
-      for {second, why} <- [{refused, "`plan.summary`"}, {{:error, :timeout, 5}, "`plan.shape`"}] do
-        {:ok, answers} = Agent.start_link(fn -> [{:ok, [first], 10}, second] end)
+      for {later, why} <- [{[{:ok, [first], 10}, refused], "`plan.summary`"}, {[{:error, :timeout, 5}], "`plan.shape`"}] do
+        {:ok, answers} = Agent.start_link(fn -> [{:ok, [first], 10} | later] end)
         turn = fn _plan, _issue, _run_id, _prompt -> Agent.get_and_update(answers, &{hd(&1), tl(&1)}) end
 
         capture_log(fn -> Conductor.run(plan(ctx), ctx.issue, turn: turn) end)
         assert %{payload: %{exit: "unreadable answer: " <> said}} = List.last(events(ctx.issue_id, "run.ended"))
         assert said =~ why
+        assert Agent.get(answers, & &1) == []
       end
     end
 

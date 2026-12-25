@@ -4414,7 +4414,10 @@ Rules:
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
   person's to waive), it MUST ask the same turn again, with the reason, before anything of the
-  answer is recorded or sent: once for each of the three kinds of refusal. A refusal MUST name
+  answer is recorded or sent: once for each kind of refusal, and twice for an answer that cannot be
+  read, which includes a text over its limit (the refusal says by how much, and nothing is cut). It
+  MUST ask in the session that wrote the answer when the harness can resume it; otherwise the prompt
+  MUST hold the refused answer. A refusal MUST name
   everything of its kind that is wrong. When a later answer still waives such an outcome, the waiver MUST
   be left out and the answer's update, instructions and steer MUST open by saying that the check is
   not waived, so none tells the person or a run of a waiver that did not happen.

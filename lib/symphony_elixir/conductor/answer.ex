@@ -1162,7 +1162,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
     cond do
       not is_binary(text) or text == "" -> {:ok, nil}
-      String.length(text) > max -> {:error, "`#{where}.#{field}` holds #{String.length(text)} characters, and it may hold at most #{max}: nothing of it is cut"}
+      String.length(text) > max -> {:error, "`#{where}.#{field}` holds #{String.length(text)} characters, and it may hold at most #{max} (#{String.length(text) - max} too many): nothing of it is cut"}
       true -> {:ok, text}
     end
   end

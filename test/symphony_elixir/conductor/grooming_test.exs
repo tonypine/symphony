@@ -819,7 +819,58 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, split) end)
     end
 
-    test "a draft whose text is too long goes back to its turn with the field and the limit, and nothing of it is cut", ctx do
+    # MA-33: a plan of 13,515 characters came back as 12,206, both written from nothing, and the run was lost.
+    test "a plan whose text is too long is put right in the session that wrote it, told by how much, and twice when it still is", ctx do
+      test = self()
+      text = fn length -> String.duplicate("a", length) end
+
+      turn = fn plan, _issue, run_id, prompt ->
+        send(test, {:asked, run_id, plan[:resume_session_id], prompt})
+        lengths = %{nil => 13_515, "session-1" => 12_206, "session-2" => 12_000}
+        {:ok, [answer], tokens} = planned(%{"text" => text.(lengths[plan[:resume_session_id]])})
+        {:ok, [answer], tokens, %{nil => "session-1", "session-1" => "session-2", "session-2" => "session-3"}[plan[:resume_session_id]]}
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again end)
+      assert_received {:asked, run_id, nil, first}
+      assert_received {:asked, ^run_id, "session-1", second}
+      assert_received {:asked, ^run_id, "session-2", third}
+      assert first =~ "this turn is Grooming"
+      # The session holds its prompt and its answer: it is told the refusal alone.
+      refute second =~ "this turn is Grooming"
+      assert second =~ "`plan.text` holds 13515 characters, and it may hold at most 12000 (1515 too many): nothing of it is cut"
+      assert third =~ "(206 too many)"
+
+      assert [%{payload: %{text: written}}] = events(ctx.issue_id, "plan.drafted")
+      assert String.length(written) == 12_000
+      assert [%{payload: %{exit: "answered", tokens: 27_000}}] = events(ctx.issue_id, "run.ended")
+      assert status_notes(ctx.issue_id) == []
+    end
+
+    test "a refused answer whose session can't be resumed goes back with the whole prompt and the answer in it", ctx do
+      test = self()
+
+      turn = fn plan, _issue, _run_id, prompt ->
+        send(test, {:asked, plan[:resume_session_id], prompt})
+
+        cond do
+          plan[:resume_session_id] -> {:error, {:resume_not_found, %{session_id: "session-1", message: "No conversation found"}}, 0}
+          prompt =~ "Symphony refused your answer" -> planned()
+          true -> planned(%{"shape" => "both"}) |> Tuple.insert_at(3, "session-1")
+        end
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again end)
+      assert_received {:asked, nil, first}
+      assert_received {:asked, "session-1", _refusal}
+      assert_received {:asked, nil, whole}
+      assert String.starts_with?(whole, first <> "\n\n## Your answer")
+      assert whole =~ ~s("shape":"both")
+      assert whole =~ "`plan.shape` must be one of"
+      assert [_draft] = events(ctx.issue_id, "plan.drafted")
+    end
+
+    test "a draft with a check that is too long goes back to its turn with the field and the limit, and nothing of it is cut", ctx do
       test = self()
       removed = %{"kind" => "evidence", "statement" => "The old call is gone.", "type" => "removed", "search" => String.duplicate("x", 201)}
       checks = written()["checks"]
