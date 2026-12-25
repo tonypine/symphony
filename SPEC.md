@@ -775,7 +775,7 @@ statement changed says again what proves it, its `action` and `expect` or its `s
 `type` alone keep it whole), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
 `proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes and Symphony can read: a refused manifest holds the repository's runs at the dispatch gate, never its plans) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
-(any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
+(any run's, or the machine's: a check of the current plan proved by one test or several (`tests`, each a `file` and a `name`, the first of them also as `test`), QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
 `check.reopened` (machine only: a proved check whose proof Symphony found not to hold, with the
 `reason`, `test_not_found`, `attachment_removed`,
@@ -2708,8 +2708,12 @@ The QA agent:
   before the handoff against the run's checkout, never from what a run wrote: a proof by a test
   counts while the checkout holds the test file and the test it names. Whether a step, a tool or CI
   ran that test, passed it or skipped it MUST NOT be asked: a failing test step returns the run to
-  the code, and a red check on the pull request goes to CI Fix. A `test` that names no file, or one
-  the checkout does not hold, is not found. A proof by
+  the code, and a red check on the pull request goes to CI Fix. A proof by tests names one or
+  several, each by its file and, unless the whole file is the proof, its name as the file writes it,
+  and counts while the checkout holds all of them; one that names no file, or that
+  the checkout does not hold, is not found. The call that records a proof MUST judge it as this step does and refuse, with
+  the same words and nothing recorded, one the step would refuse; in a run on a host the runner looks for
+  the tests in its checkout before it sends the call. A proof by
   an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
   holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
   `check.reopened`, so the check reads open. While every check still open has a request of the run to
@@ -6081,7 +6085,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against its checkout; its `checks.refused` report names the attached files the checkout lost
   (`missing_files`), the checks whose proof names a test the checkout does not hold
-  (`missing_tests`) and the proved `removed` checks whose text its search found again
+  (`missing_tests`, and what is missing by check id, `test_faults`) and the proved `removed` checks whose text its search found again
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
   nothing, which Symphony records as proved, and Symphony judges the proofs again on those names when it
   applies the report.
@@ -6572,10 +6576,10 @@ Scoped Linear tool extension contract:
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
   proof; it MUST refuse a check the plan lacks or proves by QA (a `qa_step` or `design_match` check) or by Symphony's own search (a `removed` check).
-  Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and a test; it
+  Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and its `tests` (each a `file` and a `name`) or one `test` as a text; it
   MUST read the description, check each proof against its `## User walkthrough`, and record one
-  `evidence` event per step on the ticket's history with `proof` (the step and the test), leaving the
-  description unchanged. It MUST refuse, with nothing recorded, a test holding a ` › ` or ` > `
+  `evidence` event per step on the ticket's history with `proof` (the step and its tests), leaving the
+  description unchanged. It MUST refuse, with nothing recorded, a `test` holding a ` › ` or ` > `
   separator (a check name), `QA`, a step the walkthrough lacks, a step its author ended with
   `Proved by: QA`, and a test that fails the comments' secret scan; the read-only reviewer and QA
   scopes MUST NOT advertise or execute it. The QA journey, the proved steps a QA pass hands on and

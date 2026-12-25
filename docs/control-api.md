@@ -692,7 +692,7 @@ and the asks it has, if any.
 | `checks` | The plan's checks, in its order: `id` (the same across plan versions), `kind` (`outcome`, `evidence`, and `qa` in a plan written before checks had types), `statement`, `type` (`test`, `qa_step`, `design_match`, `removed`; a stored check of an older plan that fits none of them is not listed), `proof` (`test`, `qa`, `design`, `search`), for a `removed` check the `search` text and its optional `path`, and for a `qa_step` check `needs` (the app state it needs), `action`, `expect`, `size` and `story`. |
 | `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head, and no `check.reopened` came after it) or `waived` (no proof names it and a `check.waived` does). |
 | `checks[].reopened` | For an open check whose proof Symphony found not to hold: the `reason` (`test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`; `skipped`, `never_ran` and `failed` only in events from before 2026-12-24), its `text`, the `event_id` and `at`. Null otherwise. |
-| `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
+| `checks[].proved_by` | The newest proof: `by`, `test` (every test that proves it, as one text), `tests` (each with its `file` and `name`; null when the proof names one test as a text), `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
 | `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
 
@@ -757,7 +757,8 @@ searched the code for `queue`" or "The Conductor read `lib/queue.ex`", with the 
 `summary.detail`.
 
 The check a test proves is the `check.proved` the feed already carries: with `by: "test"`, its
-`check_id` (the plan's check) and the `test` the run named. The Director reads both events into typed
+`check_id` (the plan's check) and the `tests` the run named (each a `file` and a `name`), the first of
+them as `test`; a proof that named one test as a text has `test` alone. The Director reads both events into typed
 values from these fields only.
 
 ## `running`

@@ -22,7 +22,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       repository its checkout no longer holds): the refusal `SymphonyElixir.ChecksHold.refused/4`
       records, on the checks of those ids that are still open and on those whose proof Symphony
       finds not to hold (`SymphonyElixir.CheckProof.unproved/4`), with `missing_tests`, the ids of
-      the checks whose proof names a test its checkout does not hold, and `found_again`, the ids of the proved `removed` checks whose
+      the checks whose proof names a test its checkout does not hold (and `test_faults`, what is missing by check id), and `found_again`, the ids of the proved `removed` checks whose
       search finds their text in the checkout again;
     * `checks.searched` (`check_ids`, the open `removed` checks of the plan whose search found
       nothing in the run's checkout, and the `head`): each is recorded as proved by the search
@@ -57,7 +57,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, RunStore, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, CodeSpan, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec, SavedWork}
   alias SymphonyElixir.TicketEvents.Types
@@ -316,8 +316,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     # The proofs are judged here again from the ticket's record: only what the checkout holds is on
     # the runner's word, so a runner of before that refused a proof because its test never ran reopens nothing.
     searched = fn claim -> if claim.id in payload.found_again, do: "the search for `#{claim.search}` finds it in the run's checkout again." end
-    missing_test = fn claim -> if claim.id in payload.missing_tests, do: "the run's checkout does not hold `#{claim.proved_by.test}`" end
-    failing = CheckProof.unproved(claims, &(&1 not in payload.missing_files), searched, missing_test)
+    # A runner of before 2026-12-26 does not say what is missing (`test_faults`).
+    unsaid = &"test not found: the run's checkout does not hold #{CodeSpan.of(&1.proved_by.test)}."
+    test_fault = fn claim -> if claim.id in payload.missing_tests, do: Map.get(payload.test_faults, claim.id) || unsaid.(claim) end
+    failing = CheckProof.unproved(claims, &(&1 not in payload.missing_files), searched, test_fault)
     open = Enum.filter(TicketJourney.unproved(progress.issue_id), &(&1.id in payload.check_ids))
 
     # What follows a refusal (`:retry` or `:ask`) the runner reads from `GET unproved_checks`.
@@ -486,13 +488,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   defp check_payload(_run_id, "checks.refused", %{"check_ids" => [_ | _] = ids} = payload, _actor) do
     head = Map.get(payload, "head")
+    # A runner of before 2026-12-10 does not say `missing_tests`, nor one of before 2026-12-26 `test_faults`.
+    [missing, missing_tests, found_again] = Enum.map(["missing_files", "missing_tests", "found_again"], &(Map.get(payload, &1) || []))
+    test_faults = Map.get(payload, "test_faults") || %{}
 
-    missing = Map.get(payload, "missing_files") || []
-    # A runner of before 2026-12-10 does not say it.
-    missing_tests = Map.get(payload, "missing_tests") || []
-    found_again = Map.get(payload, "found_again") || []
-
-    if strings?(ids) and head?(head) and strings?(missing) and strings?(missing_tests) and strings?(found_again),
+    if head?(head) and is_map(test_faults) and Enum.all?([ids, missing, missing_tests, Map.values(test_faults), found_again], &strings?/1),
       do:
         {:ok,
          %{
@@ -500,9 +500,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
            head: head,
            missing_files: missing,
            missing_tests: missing_tests,
+           test_faults: test_faults,
            found_again: found_again
          }},
-      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files, missing_tests and found_again as strings or nothing"]}
+      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files, missing_tests, the texts of test_faults and found_again as strings or nothing"]}
   end
 
   defp check_payload(_run_id, "checks.searched", %{"check_ids" => [_ | _] = ids} = payload, _actor) do

@@ -67,6 +67,7 @@ defmodule SymphonyElixir.TicketChecksTest do
     assert proved_by == %{
              by: "test",
              test: "plan_test.exs › shows the plan",
+             tests: nil,
              evidence: nil,
              details: "Green.",
              event_id: proved.id,

@@ -244,8 +244,35 @@ defmodule SymphonyElixir.QaPreCheckTest do
       assert missing("`check_test.exs`", context, git: git) == "`check_test.exs` is not in the checkout (#{@tried})"
     end
 
-    test "the test name forms a refusal names" do
-      assert QaPreCheck.test_name_forms() =~ "a Swift class plus method"
+    test "a test given by its file and name is found by the name as it is, whatever characters it holds", context do
+      File.mkdir_p!(Path.join(context.workspace, "apps/api/test"))
+
+      File.write!(Path.join(context.workspace, "apps/api/test/hook.test.ts"), """
+      describe("the hook", () => {
+        it("refuses `kind`: a > b, once", () => {})
+        it(`keeps \\`id\\``, () => {})
+        it("/entrar", () => {})
+      })
+      """)
+
+      gone = &QaPreCheck.missing_test(%{file: &1, name: &2}, context.workspace)
+      file = "apps/api/test/hook.test.ts"
+
+      for name <- [nil, "refuses `kind`: a > b, once", "keeps `id`", "/entrar", "the hook > /entrar", "\"/entrar\""], do: assert(gone.(file, name) == nil, inspect(name))
+      assert gone.("test/hook.test.ts", "/entrar") == nil
+
+      assert gone.(file, "keeps `no`") == "`` keeps `no` `` is not in `#{file}` (#{@tried})"
+      assert gone.(file, "the hook > nothing") =~ "is not in `#{file}`"
+      assert gone.("apps/api/test", "/entrar") == "`apps/api/test` is not in the checkout"
+      assert gone.("test/symphony_elixir/check_test.exs", "/entrar") =~ "is not in"
+    end
+
+    test "test_fault/3 judges what a proof names alone where there is no checkout to search", context do
+      gone = [%{file: "test/gone_test.exs", name: nil}]
+      assert QaPreCheck.test_fault(gone, context.workspace) =~ "test not found: `test/gone_test.exs` is not in the checkout."
+      for nowhere <- [nil, Path.join(context.workspace, "test")], do: assert(QaPreCheck.test_fault(gone, nowhere) == nil)
+      assert QaPreCheck.test_fault(["shows it"], nil) =~ "the proof names no test file"
+      assert QaPreCheck.test_fault(["shows it"], nil, file: :optional) == nil
     end
   end
 

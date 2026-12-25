@@ -1646,7 +1646,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
       refute implementation =~ "format, specs or lint checks"
       assert implementation =~ "The `handoff` step pushes."
       assert implementation =~ "`step.completed` for each delegated step of the step list when you end it"
-      assert implementation =~ "It records each proof as an `evidence` event with `proof` (the step and the test) on the ticket's history and leaves the description as it is."
+      assert implementation =~ "It records each proof as an `evidence` event with `proof` (the step and its tests) on the ticket's history and leaves the description as it is."
 
       rework = repo_prompt("rework")
       assert rework =~ "Leave the build and the full passes to the step list."

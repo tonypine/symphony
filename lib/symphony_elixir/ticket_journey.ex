@@ -45,7 +45,7 @@ defmodule SymphonyElixir.TicketJourney do
   @how_proved [
     {"test",
      "A `test` check: write the test in this PR, then record it (`{{tool:linear_record_walkthrough_proofs}}` with the check's id as `step` " <>
-       "and the test, named `<test file>: <test name>` as `{{tool:list_tests}}` names it); it counts while this checkout holds the test."},
+       "and every test that proves it in `tests`, by its `file` and its `name` as `{{tool:list_tests}}` gives it); it counts while this checkout holds each of them."},
     {"removed",
      "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
        "text is gone, so remove what the search still finds; you record nothing."}
@@ -71,8 +71,8 @@ defmodule SymphonyElixir.TicketJourney do
   @typedoc "A step QA walks or links, as `SymphonyElixir.Walkthrough` gives one; a groomed ticket's names its check."
   @type step :: Walkthrough.step()
 
-  @typedoc "A proof the implementer names for a check: the check's id and the test."
-  @type check_proof :: %{check_id: String.t(), test: String.t()}
+  @typedoc "A proof the implementer names for a check: the check's id and what the proof names, its `tests` or a `test` alone, as given."
+  @type check_proof :: %{check_id: String.t(), proof: map()}
 
   @doc "Whether the ticket is groomed: its history holds a plan."
   @spec groomed?(ticket()) :: boolean()
@@ -309,11 +309,12 @@ defmodule SymphonyElixir.TicketJourney do
 
   @doc """
   Checks the tests an implementer names for checks of the plan of the ticket `issue_id`: `proofs`
-  is a non-empty list of `%{"step" => id, "test" => test}`, the check's id where a walkthrough's
+  is a non-empty list of `%{"step" => id, "tests" => [%{"file" => file, "name" => name}]}` (or with one
+  `"test"` as text), the check's id where a walkthrough's
   proof has its step's number (`"check"` names it too). A check the plan does not hold is
-  refused, naming the plan's checks, as is one the plan gives to QA (`proof: qa` or `design`), a
-  `removed` check, which Symphony's own search proves, and
-  a test that is blank, holds a backtick or runs over one line.
+  refused, naming the plan's checks, as is one the plan gives to QA (`proof: qa` or `design`), and a
+  `removed` check, which Symphony's own search proves. The tests themselves are judged by
+  `SymphonyElixir.AgentTools.TicketLedger.check_proofs/3`.
   """
   @spec check_proofs(String.t(), term()) :: {:ok, [check_proof()]} | {:error, {:invalid_walkthrough_proof, String.t()}}
   def check_proofs(issue_id, [_proof | _rest] = proofs) when is_binary(issue_id) do
@@ -327,20 +328,19 @@ defmodule SymphonyElixir.TicketJourney do
     end)
   end
 
-  def check_proofs(_issue_id, _proofs), do: invalid("`proofs` must be a non-empty list of objects, each with a check's id as `step` and a `test`")
+  def check_proofs(_issue_id, _proofs), do: invalid("`proofs` must be a non-empty list of objects, each with a check's id as `step` and its `tests`")
 
-  defp check_proof(%{"test" => test} = proof, checks) when is_binary(test) do
-    case Map.get(proof, "check", Map.get(proof, "step")) do
-      id when is_binary(id) -> check_proof(String.trim(id), String.trim(test), checks)
-      _other -> not_a_check()
-    end
+  defp check_proof(%{} = proof, checks) do
+    id = Map.get(proof, "check", Map.get(proof, "step"))
+    named = Map.take(proof, ["tests", "test"])
+    if is_binary(id) and named != %{}, do: check_proof(String.trim(id), named, checks), else: not_a_check()
   end
 
   defp check_proof(_proof, _checks), do: not_a_check()
 
-  defp not_a_check, do: invalid("this ticket has a plan: each proof needs the id of the check it proves as `step` (`c1`) and a string `test`")
+  defp not_a_check, do: invalid("this ticket has a plan: each proof needs the id of the check it proves as `step` (`c1`) and its `tests`, each with a `file` and a `name`")
 
-  defp check_proof(id, test, checks) do
+  defp check_proof(id, named, checks) do
     case Enum.find(checks, &(&1.id == id)) do
       nil ->
         invalid("`#{id}` is not a check of this ticket's plan. Its checks are: #{Enum.map_join(checks, ", ", & &1.id)}")
@@ -352,9 +352,7 @@ defmodule SymphonyElixir.TicketJourney do
         invalid("check #{id} is proved by Symphony's own search (a `removed` check in the plan): leave it out")
 
       _check ->
-        if test == "" or String.contains?(test, ["`", "\n"]),
-          do: invalid("check #{id}: the test must be one non-blank line without backticks"),
-          else: {:ok, %{check_id: id, test: test}}
+        {:ok, %{check_id: id, proof: named}}
     end
   end
 

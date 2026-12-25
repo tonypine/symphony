@@ -357,8 +357,13 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert Report.apply(@run_id, [%{refused | "seq" => 1}]) == {:ok, 1}
 
       assert [%{payload: %{check_id: "c1", reason: "test_not_found", text: text}}] = events(["check.reopened"])
-      assert text =~ "the run's checkout does not hold `test/it_test.exs: it works`"
+      assert text =~ "test not found: `it works` is not in `test/it_test.exs`"
       assert [%{state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+
+      # A runner of before 2026-12-26 names the check alone.
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}, actor: {:agent, @run_id, "implementation"})
+      assert Report.apply(@run_id, [report(2, "checks.refused", %{"check_ids" => ["c1"], "missing_tests" => ["c1"]})]) == {:ok, 2}
+      assert %{payload: %{text: "test not found: the run's checkout does not hold `test/it_test.exs: it works`."}} = List.last(events(["check.reopened"]))
     end
 
     test "a proof by a test `list_tests` names holds on a host, whatever its language" do
@@ -437,6 +442,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "head" => "main"})])
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => [1]})])
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "missing_tests" => [1]})])
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "test_faults" => %{"c1" => 1}})])
     end
   end
 

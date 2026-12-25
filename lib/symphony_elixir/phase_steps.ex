@@ -977,14 +977,11 @@ defmodule SymphonyElixir.PhaseSteps do
   defp failed_proofs(context) do
     case sink(context).proof_claims(context) do
       [] -> []
-      claims -> CheckProof.unproved(claims, &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1), &missing_test(context, &1.proved_by.test))
+      claims -> CheckProof.unproved(claims, &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1), &test_fault(context, &1.rests_on.tests))
     end
   end
 
-  defp missing_test(context, test) do
-    workspace = Path.expand(context.workspace)
-    if File.exists?(Path.join(workspace, ".git")), do: QaPreCheck.missing_test(test, workspace, manifest: Map.get(context, :manifest))
-  end
+  defp test_fault(context, tests), do: QaPreCheck.test_fault(tests, Path.expand(context.workspace), manifest: Map.get(context, :manifest))
 
   defp in_checkout?(context, path), do: File.regular?(Path.join(Path.expand(context.workspace), path))
 

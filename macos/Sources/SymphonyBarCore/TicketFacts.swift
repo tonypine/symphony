@@ -226,8 +226,14 @@ public struct TicketProvedCheck: Equatable, Hashable {
     /// The check a payload proves and by what; nil when it names no check, or says neither the test nor another way.
     init?(fields: BlockFields?) {
         guard let fields, let checkID = fields.text("checkId"), let by = fields.text("by") else { return nil }
-        guard let proof = by == "test" ? fields.text("test") : Self.ways[by] ?? by.replacingOccurrences(of: "_", with: " ") else { return nil }
+        guard let proof = by == "test" ? Self.tests(fields) : Self.ways[by] ?? by.replacingOccurrences(of: "_", with: " ") else { return nil }
         self.init(checkID: checkID, proof: proof)
+    }
+
+    /// Every test that proves it (`tests`, each by its file and name), else the one a proof names as a text (`test`).
+    private static func tests(_ fields: BlockFields) -> String? {
+        let tests = fields.list("tests").compactMap { test in test.text("file").map { file in [file, test.text("name")].compactMap { $0 }.joined(separator: ": ") } }
+        return tests.isEmpty ? fields.text("test") : tests.joined(separator: "; ")
     }
 
     /// The ways other than a test, as Symphony records them (`by`).

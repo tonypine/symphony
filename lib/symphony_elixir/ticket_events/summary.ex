@@ -19,7 +19,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   never crashes on a stored event.
   """
 
-  alias SymphonyElixir.{ModelNames, TicketSignals, TraceRecord}
+  alias SymphonyElixir.{CheckProof, ModelNames, TicketSignals, TraceRecord}
   alias SymphonyElixir.TicketEvents.Event
 
   @title_max 120
@@ -624,7 +624,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("plan.publish_refused", payload, _event), do: {"Plan not published", [text(payload, :reason)]}
 
   defp summary("check.proved", payload, _event) do
-    {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), text(payload, :test), text(payload, :details)]}
+    {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), CheckProof.text(payload), text(payload, :details)]}
   end
 
   defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}

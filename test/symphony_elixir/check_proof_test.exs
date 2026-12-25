@@ -4,6 +4,8 @@ defmodule SymphonyElixir.CheckProofTest do
   alias SymphonyElixir.CheckProof
   alias SymphonyElixir.TicketEvents.Types
 
+  @accepted "Name each test in `tests`, by its `file` and its `name` as the file writes it."
+
   defp check(id, proved_by, state \\ :proved),
     do: %{id: id, kind: "outcome", statement: "It works.", proof: "test", state: state, proved_by: proved_by, waived: nil, reopened: nil}
 
@@ -12,7 +14,7 @@ defmodule SymphonyElixir.CheckProofTest do
 
   defp unproved(claims, checkout \\ []) do
     file? = Keyword.get(checkout, :file?, fn _path -> true end)
-    CheckProof.unproved(claims, file?, Keyword.get(checkout, :searched, fn _claim -> nil end), Keyword.get(checkout, :missing_test, fn _claim -> nil end))
+    CheckProof.unproved(claims, file?, Keyword.get(checkout, :searched, fn _claim -> nil end), Keyword.get(checkout, :test_fault, fn _claim -> nil end))
   end
 
   test "the reasons a proof does not hold are ones a check.reopened takes, and so are those of an older ledger" do
@@ -62,7 +64,7 @@ defmodule SymphonyElixir.CheckProofTest do
     claims = CheckProof.claims(checks, [%{id: "event-1", type: "evidence", payload: %{caption: "x"}}])
 
     assert Enum.map(claims, &{&1.id, &1.rests_on}) == [
-             {"c1", %{test: "test/a_test.exs"}},
+             {"c1", %{test: "test/a_test.exs", tests: ["test/a_test.exs: works"]}},
              {"c2", %{unproved: "test_not_found"}},
              {"c4", %{file: ".github/workflows/ci.yml"}},
              {"c5", %{unproved: "nothing_attached"}},
@@ -73,12 +75,12 @@ defmodule SymphonyElixir.CheckProofTest do
   test "a proof by a test holds while the checkout holds the test, whatever ran it: a test no step of a run can run too" do
     linux_host = "scripts/ci/linux-host-e2e.sh: the answer taken back"
     claims = CheckProof.claims([by_test("c1", "test/a_test.exs: adds"), by_test("c2", linux_host), by_test("c3", "test/a_test.exs: works")], [])
-    missing = fn claim -> if claim.id == "c1", do: "`adds` is not in `test/a_test.exs`" end
+    fault = fn claim -> CheckProof.test_fault(claim.rests_on.tests, &if(&1 == "test/a_test.exs: adds", do: "`adds` is not in `test/a_test.exs`")) end
 
     assert unproved(claims) == []
 
-    assert [%{id: "c1", unproved: %{reason: "test_not_found", text: "test not found: `adds` is not in `test/a_test.exs`."}}] =
-             unproved(claims, missing_test: missing)
+    assert [%{id: "c1", unproved: %{reason: "test_not_found", text: "test not found: `adds` is not in `test/a_test.exs`. " <> @accepted}}] =
+             unproved(claims, test_fault: fault)
   end
 
   test "a test that names no file and an attachment that names nothing are unproved with their reason" do
@@ -89,7 +91,49 @@ defmodule SymphonyElixir.CheckProofTest do
              %{id: "c3", unproved: %{reason: "nothing_attached", text: "nothing is attached:" <> _rest}}
            ] = unproved(claims)
 
-    assert not_found =~ "test not found: the proof names no test file (`Describe the test`)"
+    assert not_found == "test not found: the proof names no test file (`Describe the test`). " <> @accepted
+  end
+
+  test "a proof names one test or several, by file and name, or one as a text, as a run or the ledger writes it" do
+    assert CheckProof.tests(%{tests: [%{file: "./test/a_test.exs", name: " adds\n   two "}, %{file: "b.test.ts"}]}) ==
+             [%{file: "test/a_test.exs", name: "adds two"}, %{file: "b.test.ts", name: nil}]
+
+    assert CheckProof.tests(%{"tests" => [%{"file" => "b.test.ts", "name" => "keeps `a`"}, %{"name" => "no file"}, %{"file" => " "}, "b.test.ts"]}) ==
+             [%{file: "b.test.ts", name: "keeps `a`"}]
+
+    assert CheckProof.tests(%{"test" => " a_test.exs: adds\n two "}) == ["a_test.exs: adds two"]
+    assert CheckProof.tests(%{tests: [], test: "a_test.exs"}) == ["a_test.exs"]
+    for none <- [%{}, %{test: nil}, %{test: " "}, %{tests: []}], do: assert({CheckProof.tests(none), CheckProof.text(none)} == {[], nil})
+  end
+
+  test "an event keeps the tests, and the first of them as the one test an older build reads" do
+    tests = [%{file: "./a.test.ts", name: "opens; closes"}, %{file: "b.test.ts"}]
+    recorded = CheckProof.recorded(%{check_id: "c1", by: "test", tests: tests})
+    assert recorded == %{check_id: "c1", by: "test", test: "a.test.ts: opens; closes", tests: [%{file: "a.test.ts", name: "opens; closes"}, %{file: "b.test.ts"}]}
+    assert CheckProof.text(recorded) == "a.test.ts: opens; closes; b.test.ts"
+    assert {:ok, ^recorded} = Types.validate("check.proved", recorded, :agent, "implementation")
+    assert CheckProof.test_file(recorded.test) == "a.test.ts"
+
+    # A name too long for the one test leaves its file, which proves by itself.
+    long = String.duplicate("x", 495)
+    assert %{test: "a.test.ts", tests: [%{name: ^long}]} = CheckProof.recorded(%{tests: [%{file: "a.test.ts", name: long}]})
+
+    assert CheckProof.recorded(%{by: "test", test: " a_test.exs ", tests: []}) == %{by: "test", test: "a_test.exs"}
+    assert CheckProof.recorded(%{by: "test", tests: []}) == %{by: "test"}
+  end
+
+  test "a proof by several tests holds when each is there, and says every one that is not" do
+    tests = [%{file: "a.test.ts", name: "adds"}, %{file: "b.test.ts", name: nil}, "c_test.exs: works"]
+    assert CheckProof.test_fault(tests, fn _test -> nil end) == nil
+
+    assert CheckProof.test_fault(tests, &if(&1 != hd(tests), do: "`it` is gone")) == "test not found: `it` is gone; `it` is gone. " <> @accepted
+    assert CheckProof.test_fault([], fn _test -> nil end) == "test not found: the proof names no test. " <> @accepted
+    assert CheckProof.test_fault(["adds"], fn _test -> nil end) =~ "names no test file (`adds`)"
+    assert CheckProof.test_fault(["adds"], fn _test -> nil end, file: :optional) == nil
+
+    # Several files in one text are no test's name.
+    assert [%{unproved: %{text: text}}] = [by_test("c2", "a.test.ts; b.test.ts")] |> CheckProof.claims([]) |> unproved()
+    assert text == "test not found: the proof names no test file (`a.test.ts; b.test.ts`). " <> @accepted
   end
 
   test "an attached file of the repository holds while the checkout has it" do

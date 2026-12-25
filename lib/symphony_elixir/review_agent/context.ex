@@ -10,8 +10,8 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   require Logger
 
+  alias SymphonyElixir.{CheckProof, PromptSafety, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{PromptSafety, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.TicketEvents.Event
 
   @context_radius 6
@@ -961,7 +961,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   defp evidence_text("evidence", payload) do
     proof =
       case field(payload, :proof) do
-        proof when is_map(proof) -> " (proves step #{field(proof, :step)} with #{field(proof, :test)})"
+        proof when is_map(proof) -> " (proves step #{field(proof, :step)} with #{CheckProof.text(proof)})"
         _none -> ""
       end
 
@@ -974,7 +974,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   end
 
   defp evidence_text("check.proved", payload) do
-    how = [field(payload, :test), field(payload, :details)] |> Enum.filter(&is_binary/1) |> Enum.map_join("", &(": " <> &1))
+    how = [CheckProof.text(payload), field(payload, :details)] |> Enum.filter(&is_binary/1) |> Enum.map_join("", &(": " <> &1))
     "Check #{field(payload, :check_id)} proved by #{field(payload, :by)}#{how}"
   end
 

@@ -4,6 +4,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{Artifacts, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
@@ -1047,17 +1048,17 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %Step{id: "code"} = code, %{output: output} = carry} = refused.("claude")
 
       assert output =~
-               "A `test` check: write the test in this PR, then record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, " <>
-                 "named `<test file>: <test name>` as `mcp__symphony__list_tests` names it); it counts while this checkout holds the test"
+               "A `test` check: write the test in this PR, then record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and every test that proves it in `tests`, " <>
+                 "by its `file` and its `name` as `mcp__symphony__list_tests` gives it); it counts while this checkout holds each of them"
 
       # The step's section of a Claude run's prompt, with the refusal in it, holds no name the agent cannot call.
       section = PhaseSteps.prompt_section(code, carry, %{}, "claude")
       assert section =~ "- The `plan_checks` step"
-      assert section =~ "as `mcp__symphony__list_tests` names it"
+      assert section =~ "as `mcp__symphony__list_tests` gives it"
       assert SymphonyElixir.BareToolNames.in_text(section) == []
 
       assert {:turn, %Step{id: "code"}, %{output: for_codex}} = refused.("codex")
-      assert for_codex =~ "as `list_tests` names it"
+      assert for_codex =~ "as `list_tests` gives it"
       refute for_codex =~ "mcp__"
 
       # A context that does not say whose run it is has no name to give.
@@ -1121,6 +1122,37 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert guard_states() == %{"c1" => :proved, "c2" => :open, "c3" => :proved}
       assert [_one] = events("check.reopened")
       assert events("tests.ran") == []
+    end
+
+    # MA-39 (2026-12-25): five checks each proved by several tests were taken, then refused here 19 minutes later.
+    test "a check several tests prove, as the tool records them, passes here at the first try; one of them gone, the check says which", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
+      write_guard_file!(ctx, "api/test/gate.test.ts", ~s|it("answers `401`; and 503", () => {})\n|)
+      write_guard_file!(ctx, "site/test/page.test.ts", ~s|it("is noindex", () => {})\n|)
+
+      record = fn proof ->
+        opts = [issue: %Issue{id: @issue_id}, repo_key: @repo_key, workspace: ctx.workspace, run_id: "run-steps", run_kind: "implementation"]
+        "linear_record_walkthrough_proofs" |> DynamicTool.execute(%{"proofs" => [Map.put(proof, "step", "c1")]}, opts) |> Map.fetch!("output") |> Jason.decode!()
+      end
+
+      # What this step would refuse, the recording call refuses with the same words, and records nothing.
+      joined = "api/test/gate.test.ts; site/test/page.test.ts"
+      said = "test not found: the proof names no test file (`#{joined}`). Name each test in `tests`, by its `file` and its `name` as the file writes it."
+      assert %{"error" => %{"reason" => "test_not_found", "message" => "check c1: " <> ^said}} = record.(%{"test" => joined})
+      assert %{"c1" => :open} = guard_states()
+
+      prove_guard!(%{check_id: "c1", by: "test", test: joined})
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
+      assert output =~ said
+
+      tests = [%{"file" => "api/test/gate.test.ts", "name" => "answers `401`; and 503"}, %{"file" => "site/test/page.test.ts"}]
+      assert %{"checks" => ["c1"]} = record.(%{"tests" => tests})
+      assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+
+      File.rm!(Path.join(ctx.workspace, "site/test/page.test.ts"))
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
+      assert output =~ "test not found: `site/test/page.test.ts` is not in the checkout."
     end
 
     test "a check an older Symphony reopened because its test never ran is proved by recording its proof again", ctx do
