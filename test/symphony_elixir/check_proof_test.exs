@@ -58,7 +58,8 @@ defmodule SymphonyElixir.CheckProofTest do
       by_attached("c5", nil),
       by_attached("c6", "../outside"),
       check("c7", %{by: "qa", test: nil, evidence: nil}),
-      check("c8", nil, :open)
+      check("c8", nil, :open),
+      check("c9", %{by: "test", test: nil, evidence: nil})
     ]
 
     claims = CheckProof.claims(checks, [%{id: "event-1", type: "evidence", payload: %{caption: "x"}}])
@@ -68,7 +69,8 @@ defmodule SymphonyElixir.CheckProofTest do
              {"c2", %{unproved: "test_not_found"}},
              {"c4", %{file: ".github/workflows/ci.yml"}},
              {"c5", %{unproved: "nothing_attached"}},
-             {"c6", %{unproved: "nothing_attached"}}
+             {"c6", %{unproved: "nothing_attached"}},
+             {"c9", %{unproved: "test_not_found"}}
            ]
   end
 

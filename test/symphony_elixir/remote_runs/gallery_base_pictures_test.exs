@@ -141,6 +141,15 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePicturesTest do
     assert keep("qa-1", @key, "unwritten") == {:error, {:unwritten, :eacces}}
   end
 
+  test "pieces that can't be joined are refused with the cause", %{root: root} do
+    {:ok, _received} = put_piece("qa-1", @key, "1", "bytes")
+    receiving = Path.join(root, ".receiving")
+    File.chmod!(receiving, 0o500)
+    on_exit(fn -> File.chmod(receiving, 0o700) end)
+
+    assert GalleryBasePictures.keep("qa-1", @key, 1, digest("bytes")) == {:error, {:unwritten, :eacces}}
+  end
+
   test "they are kept in Symphony's state folder" do
     Application.delete_env(:symphony_elixir, :gallery_base_pictures_root)
     assert GalleryBasePictures.root() == Path.join(SymphonyElixir.Paths.state_root(), "gallery-bases")
