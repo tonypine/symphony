@@ -143,9 +143,9 @@ closest one:
 - A ticket its Conductor works on outside any run (a message it answers, the Grooming a message on a
   never-run ticket starts, a sub-ticket that ended, the final check) reads `working`: "Tracing the plan"
   with the round while its plan is drafted and traced, else "With the Conductor". A rule, a provider or a
-  slot its next run waits for never reads over that; a question, a pause, a blocker, open sub-tickets,
-  `Backlog` or CI does.
-- A ticket in `Backlog` reads `paused_by_rule`.
+  slot its next run waits for, or `Backlog`, never reads over that; a question, a pause, a blocker, open
+  sub-tickets or CI does.
+- A ticket in `Backlog` reads `paused_by_rule` while its Conductor does not work on it.
 - A ticket the dispatch pass held because the Director paused its run's provider
   (`POST /api/v1/control/providers/<provider>/pause`) and no fallback of its run can take it reads
   `waiting_for_provider`: "Waiting: you paused Anthropic", "Starts when you resume Anthropic.". It
@@ -630,7 +630,8 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
 - The answer may split a ticket that has no pull request into sub-tickets and change the ones it has
   (the tree operations), and it may waive a check nobody can prove (`check.waived`).
 - A turn that fails, times out or answers something Symphony cannot read is counted on the message
-  in a status note, and the message stays owed its turn: the next poll tries again. After 3 failed
+  in a status note, and the message stays owed its turn: the next poll tries again. A turn whose task
+  stopped (an error, a kill) is counted the same way, with what stopped it, and its run ends with that cause. After 3 failed
   tries Symphony leaves its own reply under the message: "The Conductor could not read this message
   (…), 3 times, so nothing was done with it. It stays in the ticket's history. Send it again to have
   it read."

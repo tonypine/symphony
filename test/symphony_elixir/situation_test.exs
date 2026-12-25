@@ -889,7 +889,9 @@ defmodule SymphonyElixir.SituationTest do
       turn = %{conductor_turns: %{@id => %{started_at: @at, junction: nil, continues: true}}}
       skip = &Map.put(turn, :skipped, %{@id => %{since: @later, reason: "held", rule: nil, gate: &1}})
 
-      assert compute(record(%{phase: "Backlog"}), [], live(turn)).kind == "paused_by_rule"
+      # Backlog is no wait of the turn: the ticket reads what works on it, and Backlog again after.
+      assert compute(record(%{phase: "Backlog"}), [], live(turn)).kind == "working"
+      assert %{kind: "paused_by_rule", cause: "It is in Backlog."} = compute(record(%{phase: "Backlog"}), [], live())
       assert compute(record(%{questions: [question()]}), [], live(turn)).kind == "waiting_on_you"
       assert compute(record(), [], live(skip.(:sub_tickets))).kind == "waiting_on_sub_tickets"
       assert compute(record(%{phase: "Merging"}), [], live(Map.put(turn, :slot_waiting, %{@id => %{since: @later, ci_wait: true}}))).kind == "waiting_for_ci"

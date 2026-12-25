@@ -917,7 +917,7 @@ defmodule SymphonyElixir.Conductor do
   rescue
     error ->
       Logger.warning("Conductor turn failed #{context(issue, plan)} junction=#{plan.junction}: #{Exception.message(error)}")
-      Message.unanswered(plan, nil, "the turn failed")
+      Message.unanswered(plan, nil, "the turn failed (#{stop_cause(error)})")
   end
 
   @doc """
@@ -946,7 +946,7 @@ defmodule SymphonyElixir.Conductor do
   rescue
     error ->
       Logger.warning("Conductor turn failed #{context(issue, plan)}: #{Exception.message(error)}; the next run waits")
-      refused(plan, "crashed-" <> Event.ulid(DateTime.utc_now()), "the turn failed")
+      refused(plan, "crashed-" <> Event.ulid(DateTime.utc_now()), "the turn failed (#{stop_cause(error)})")
       {:wait, "the Conductor's turn failed"}
   end
 
@@ -959,7 +959,7 @@ defmodule SymphonyElixir.Conductor do
     error ->
       Logger.warning("Grooming failed #{context(issue, plan)}: #{Exception.message(error)}")
       # Counted, and tried later: what raised may raise again at once.
-      with :again <- step_failed(plan, issue, "Symphony could not run the turn"), do: {:wait, "Symphony could not run the Grooming turn"}
+      with :again <- step_failed(plan, issue, "Symphony could not run the turn (#{stop_cause(error)})"), do: {:wait, "Symphony could not run the Grooming turn"}
   end
 
   def run(%{} = plan, %Issue{} = issue, opts) do
@@ -1106,7 +1106,7 @@ defmodule SymphonyElixir.Conductor do
   rescue
     error ->
       Logger.warning("Grooming failed #{context(issue, %{issue_id: issue_id, repo_key: repo_key})}: #{Exception.message(error)}")
-      _counted = step_failed(%{issue_id: issue_id, repo_key: repo_key}, issue, "Symphony could not run the turn")
+      _counted = step_failed(%{issue_id: issue_id, repo_key: repo_key}, issue, "Symphony could not run the turn (#{stop_cause(error)})")
       :ok
   end
 
@@ -1385,7 +1385,7 @@ defmodule SymphonyElixir.Conductor do
 
   defp why_ungroomed(@answered), do: "its question could not be asked, or the tickets it wanted to wait for could not be waited for"
   defp why_ungroomed("timed out"), do: "the turn ran past its time limit"
-  defp why_ungroomed("failed"), do: "the turn failed"
+  defp why_ungroomed("failed" <> cause), do: "the turn failed" <> cause
   defp why_ungroomed(exit), do: exit
 
   # The turn, recorded: whether it asked the person (`:held`) or moved the ticket (`:moved`), and the
@@ -2143,6 +2143,7 @@ defmodule SymphonyElixir.Conductor do
   defp why_unanswered(:answer_cut = reason), do: exit_text(reason)
   defp why_unanswered({:unreadable_answer, why}), do: "Symphony refused its answer: #{why}"
   defp why_unanswered({:plan_refused, why}), do: why
+  defp why_unanswered({:crashed, _reason} = reason), do: reason |> exit_text() |> why_ungroomed()
   defp why_unanswered(_reason), do: "the turn failed"
 
   # A plan the turn wrote again for a reason of its own is always said to the person, with that
@@ -2480,6 +2481,7 @@ defmodule SymphonyElixir.Conductor do
   defp exit_text({:unreadable_answer, why}), do: "unreadable answer: " <> why
   defp exit_text({:plan_refused, why}), do: why
   defp exit_text({:unrecorded_trace, why}), do: "the trace of its plan could not be recorded: " <> why
+  defp exit_text({:crashed, reason}), do: "failed (#{stop_cause(reason)})"
   defp exit_text(_reason), do: "failed"
 
   defp record_update(%{update: nil}, _plan, _run_id, _context), do: :ok
@@ -2618,17 +2620,91 @@ defmodule SymphonyElixir.Conductor do
     # The newest turn on the run: one a restart of Symphony cut before it ended of that.
     started = events |> Enum.filter(&match?(%Event{type: "run.started", payload: %{signal_details: %{watch: %{run_id: ^run_id}}}}, &1)) |> List.last()
 
-    if started && not Enum.any?(events, &(&1.type == "run.ended" and &1.run_id == started.run_id)) do
+    if started && not ended?(events, started) do
       record = record(issue_id, [])
-      run_profile = %{model: payload(started, :model), effort: payload(started, :effort), provider: nil}
-      plan = %{issue_id: issue_id, repo_key: Map.get(run, :repo_key) || record.repo_key, run_profile: run_profile, watch: %{}}
-      issue = %Issue{id: issue_id, identifier: record.issue_identifier, title: record.title}
-      how = %{exit: cause, tokens: 0, usage: usage, details: %{not_taken: "task_stopped"}, started_at: started.at, phase: payload(started, :state)}
-      record_run_ended(plan, issue, started.run_id, how)
+      record_stopped_run(%{record | repo_key: Map.get(run, :repo_key) || record.repo_key}, started, cause, %{usage: usage, details: %{not_taken: "task_stopped"}})
     end
 
     :ok
   end
+
+  @doc """
+  What a turn outside any dispatch leaves on the ticket `issue_id` when its task stopped with `reason`, which it
+  could not record itself: the end of the run it had started (since `since`), with the cause, and one failed try of
+  what it was at, so a turn that stops every time is bounded as one that fails is. At `final_check` the check is
+  counted (`SymphonyElixir.Conductor.Tree.checked/3`); with no `junction` what the ticket is owed is
+  (`SymphonyElixir.Conductor.Message.stopped/4`); any other turn is made once whatever it left. `:owed` when the
+  ticket is still owed a turn, `:done` when not, `{:error, why}` when the try could not be counted. It waits for
+  the ticket's lock, so it never ends the run of another turn. `opts`: `due?/2`'s of the message.
+  """
+  @spec record_stopped_turn(String.t(), String.t() | nil, term(), DateTime.t(), keyword()) ::
+          :owed | :done | {:error, term()}
+  def record_stopped_turn(issue_id, junction, reason, since, opts \\ []) do
+    stopped = %{issue_id: issue_id, junction: junction, cause: stop_cause(reason), since: since}
+    {:ok, left} = exclusive(issue_id, :wait, fn -> count_stopped_turn(stopped, opts) end)
+    left
+  end
+
+  defp count_stopped_turn(%{issue_id: issue_id, junction: junction, cause: cause} = stopped, opts) do
+    label = junction || @message
+    Logger.error("Conductor turn ended without an answer issue_id=#{issue_id} junction=#{label}: #{cause}")
+    run_id = end_stopped_run(stopped)
+    why = "the turn stopped before it ended: #{cause}"
+
+    case junction do
+      nil -> Message.stopped(issue_id, run_id, why, opts)
+      @final_check -> count_stopped_check(stopped, why)
+      _made_once -> :done
+    end
+  end
+
+  # The run the stopped turn had started, ended with the cause: its id, nil when it had started none.
+  defp end_stopped_run(%{issue_id: issue_id, cause: cause, since: since}) do
+    events = Facts.events(issue_id)
+
+    case events |> Enum.filter(&stopped_start?(&1, since)) |> List.last() do
+      nil ->
+        nil
+
+      started ->
+        record = record(issue_id, [])
+        if not ended?(events, started), do: record_stopped_run(record, started, "failed (#{cause})", %{})
+        started.run_id
+    end
+  end
+
+  defp stopped_start?(event, since) do
+    conductor_started?(event) and DateTime.compare(event.at, since) != :lt and not watch_started?(event)
+  end
+
+  defp count_stopped_check(%{issue_id: issue_id, since: since}, why) do
+    record = record(issue_id, [])
+    repo_key = record.repo_key
+    identifier = record.issue_identifier
+    issue = %Issue{id: issue_id, identifier: identifier, title: record.title, state: record.phase, repo_key: repo_key}
+    left = %{held: nil, rounds: issue_id |> Facts.events() |> Tree.rounds(), exit: why, at: since}
+    plan = %{junction: @final_check, issue_id: issue_id, repo_key: repo_key}
+    ask_about(Tree.checked(repo_key, issue, left), plan, issue)
+    :done
+  end
+
+  defp watch_started?(event), do: match?(%Event{payload: %{signal_details: %{watch: _look}}}, event)
+
+  defp ended?(events, started), do: Enum.any?(events, &(&1.type == "run.ended" and &1.run_id == started.run_id))
+
+  defp record_stopped_run(record, started, cause, how) do
+    run_profile = %{model: payload(started, :model), effort: payload(started, :effort), provider: nil}
+    plan = %{issue_id: record.issue_id, repo_key: record.repo_key, run_profile: run_profile}
+    issue = %Issue{id: record.issue_id, identifier: record.issue_identifier, title: record.title}
+    record_run_ended(plan, issue, started.run_id, Map.merge(%{exit: cause, tokens: 0, started_at: started.at, phase: payload(started, :state)}, how))
+  end
+
+  # Why a task stopped, on one line: the error's own message, or how it exited, never a stack trace.
+  defp stop_cause({reason, stacktrace}) when is_list(stacktrace), do: stop_cause(reason)
+  defp stop_cause(%{__exception__: true} = error), do: error |> Exception.message() |> one_line()
+  defp stop_cause(reason), do: reason |> Exception.format_exit() |> one_line()
+
+  defp one_line(text), do: text |> String.split() |> Enum.join(" ") |> String.slice(0, 500) |> String.trim_trailing(".")
 
   # The failed step a turn looks at the run for: the one its facts show it (`live.failed_step`).
   defp answered_failure(trigger, %{failed_step: %{step_id: step_id}}) when trigger in ["step_failed", "step_failed_twice"], do: step_id

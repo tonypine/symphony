@@ -685,7 +685,7 @@ defmodule SymphonyElixir.ConductorTest do
       cases = [
         {turn({:error, :usage_limited, 5}), %{}, "failed"},
         {turn({:ok, ["no answer here"], 7}), %{}, "unreadable answer: the answer holds no JSON object"},
-        {fn _plan, _issue, _run_id, _prompt -> raise "boom" end, %{}, "failed"},
+        {fn _plan, _issue, _run_id, _prompt -> raise "boom" end, %{}, "failed (boom)"},
         {fn _plan, _issue, _run_id, _prompt -> Process.sleep(1_000) end, %{timeout_ms: 20}, "timed out"}
       ]
 

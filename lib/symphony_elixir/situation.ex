@@ -77,8 +77,8 @@ defmodule SymphonyElixir.Situation do
   answers, the Grooming a message started, the look at a sub-ticket that ended, the final check) reads
   `working`: "Tracing the plan" while the plan is drafted and traced, as at a dispatch, else "With the
   Conductor". What the last dispatch pass said of the ticket's next run (a rule, a provider, a slot, the
-  turn itself) never reads over it; what its record holds (a question, a pause, a blocker, its
-  sub-tickets, Backlog, CI) does, since the turn does not lift it. The turn counts from its first
+  turn itself) never reads over it, nor does Backlog; what else its record holds (a question, a pause, a blocker, its
+  sub-tickets, CI) does, since the turn does not lift it. The turn counts from its first
   `run.started`, and all through turns that follow each other at once: a turn no provider can take is none. A ticket
   owed a turn that does not work yet (the `:conductor_turn` gate) reads `paused_by_rule` "Waiting on the
   Conductor".
@@ -644,7 +644,7 @@ defmodule SymphonyElixir.Situation do
   defp holds?("blocked_by_ticket", ctx), do: reason(ctx, :ticket) != nil or depends_on_skip?(ctx) or waits_on_dependency?(ctx)
   defp holds?("waiting_on_sub_tickets", ctx), do: waits_on_sub_tickets?(ctx)
   defp holds?("waiting_for_provider", ctx), do: ctx.provider_skip != nil
-  defp holds?("paused_by_rule", ctx), do: rule_reason(ctx) != nil or ctx.phase == "backlog" or ctx.skipped != nil or pause_holds_slot?(ctx)
+  defp holds?("paused_by_rule", ctx), do: rule_reason(ctx) != nil or backlog?(ctx) or ctx.skipped != nil or pause_holds_slot?(ctx)
   defp holds?("waiting_for_ci", ctx), do: ci_wait_reason(ctx) != nil or ctx.ci_retry != nil or waiting_for_ci?(ctx)
   defp holds?("waiting_for_build", ctx), do: reason(ctx, :build) != nil
   defp holds?("waiting_for_slot", ctx), do: ctx.slot != nil
@@ -653,6 +653,10 @@ defmodule SymphonyElixir.Situation do
   defp holds?("cancelled", ctx), do: ctx.record.phase != nil and ctx.phase in Enum.map(ctx.live.terminal_states, &normalized/1)
   # Never true of its own: it is what a ticket reads when Symphony can tell nothing (`situation(:nothing, ctx)`).
   defp holds?("unknown", _ctx), do: false
+
+  # The Conductor works on a ticket in Backlog too (a message it answers, which may groom it): meanwhile that is
+  # what is true of it.
+  defp backlog?(ctx), do: ctx.phase == "backlog" and ctx.conductor_turn == nil
 
   defp open_questions(ctx), do: Enum.filter(ctx.record.questions, &(&1.state == :open))
 
