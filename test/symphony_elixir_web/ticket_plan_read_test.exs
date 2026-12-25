@@ -123,6 +123,7 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
                by: "test",
                test: "plan_test.exs › shows it",
                evidence: nil,
+               tests: nil,
                details: nil,
                event_id: proof.id,
                at: DateTime.to_iso8601(at(2)),
