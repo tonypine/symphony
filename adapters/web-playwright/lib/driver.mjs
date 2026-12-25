@@ -30,7 +30,7 @@ import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
-import { inPageScrollToEdge } from "./scroll_edge.mjs";
+import { inPageScrollBy, inPageScrollToEdge, inPageWindowScrollArea } from "./scroll_edge.mjs";
 import { TEXT_ENGINE_NAME, textEngine } from "./text_engine.mjs";
 
 // The colour scheme Playwright gives a context that names none.
@@ -579,14 +579,18 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     }
   }
 
-  // The scroll area at the target, at its edge for good, or as near as it got before the call's budget
+  const windowScrollArea = async (sideways) => (await answered(running().evaluateHandle(inPageWindowScrollArea, { sideways }))).asElement();
+
+  // The scroll area at the target, or the page with none, at its edge for good, or as near as it got before the call's budget
   // passed or Symphony gave up on it.
   async function scrollToEdge(scrollTarget, edge, signal) {
     const until = Date.now() + callBudgetMs;
-    const turn = { point: scrollTarget.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
+    const turn = { point: scrollTarget?.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
     let rounds = 0;
     for (;;) {
-      const node = scrollTarget.handle ? await element(scrollTarget.handle) : null;
+      let node = null;
+      if (!scrollTarget) node = await windowScrollArea(false);
+      else if (scrollTarget.handle) node = await element(scrollTarget.handle);
       const reached = await answered(node ? node.evaluate(inPageScrollToEdge, turn) : running().evaluate(`(${inPageScrollToEdge})(null, ${JSON.stringify(turn)})`));
       rounds += reached.rounds;
       if (reached.rested || signal?.aborted || Date.now() >= until) return { at_edge: reached.rested, rounds, scroll_area: reached.scroll_area, visible: reached.visible };
@@ -821,13 +825,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:
     // the browser scrolls after the wheel event, and may animate it. Or the area at the target to its
-    // edge (`to`).
+    // edge (`to`). With no target it is the page that scrolls, by its own scroll and not a wheel, which would
+    // scroll whatever area the pointer is over.
     async scroll({ target: scrollTarget, x = 0, y = 0, to, reveal }, { signal } = {}) {
       if (reveal) {
         await bringIntoView(await element(reveal), reveal, "scrolled");
         return {};
       }
       if (to) return scrollToEdge(scrollTarget, to, signal);
+      if (!scrollTarget) return { moved: await answered((await windowScrollArea(y === 0)).evaluate(inPageScrollBy, { x, y })) };
       const point = await center(scrollTarget);
       const before = await scrollOffsetAt(point);
       await page.mouse.move(point.x, point.y);

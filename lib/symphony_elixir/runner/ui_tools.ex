@@ -114,9 +114,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
   # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
   @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
-  @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
-                  "`x` or `y` or both, in px; `to`, top or bottom. Or `target` alone, or `reveal` with a handle, to bring that element into view. " <>
-                  ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"target":{"test_id":"items"},"to":"bottom"}.|
+  @scroll_usage "Give one of: `lines`, a mouse wheel's steps, down when positive; `x` or `y` or both, in px; `to`, top or bottom. " <>
+                  "With `target` (a locator, a handle or a point) it scrolls there, with none the page. " <>
+                  "Or `target` alone, or `reveal` with a handle, to bring that element into view. " <>
+                  ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"to":"bottom"}.|
   @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `x`, `y` or `to`."
   @target_not_needed "`reveal` brings its element into view by itself: `target` was not needed and not used."
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
@@ -980,10 +981,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp unscrolled_problem(%{} = target) when not is_map_key(target, "point"), do: nil
   defp unscrolled_problem(_point_or_none), do: "{{tool:ui_scroll}} was not told how far to scroll."
 
-  defp scroll_way_problem(["reveal"], _arguments), do: nil
   defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
-  defp scroll_way_problem(_way, %{"target" => _target}), do: nil
-  defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
+  defp scroll_way_problem(_way, _arguments), do: nil
 
   # `opening` reads what the app is opened in from the product, the arguments and the settings picked.
   defp start_app(arguments, state, opening) do
@@ -3209,7 +3208,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target, or the page with none, by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until an element is shown: `target` alone, or `reveal`, its handle.",
         %{

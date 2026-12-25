@@ -48,6 +48,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   what it `says` of the element model's optional fields (`url`, `opens_new_tab`, `placeholder`), none of
   the others.
 
+  A fixture whose app has a page longer than its window names it, `long_page`: its `location`, and the test
+  id of the text at its `end`.
+
   Every fixture names `places`, as a product's manifest does (`ui.<platform>.places`): `home`, `other`
   proved by what only it shows, and `saved`, recorded steps that open `home` and click Save. A fixture
   whose app reads its requests from a file (`target.qa_root.open_request`) names two it knows: an
@@ -384,6 +387,24 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
         for {answered_by, element} <- [find: found, read: read, look: looked],
             do: assert(Map.take(element, ~w(url opens_new_tab placeholder)) == said, "#{answered_by} describes #{inspect(locator)} as #{inspect(element)}")
+      end
+    end)
+
+    :ok
+  end
+
+  @doc "A scroll with no target scrolls the page: to its bottom, where the end of the fixture's `long_page` shows, to its top, and by px."
+  def page_scroll(context) do
+    with_app(context, fn session ->
+      if long_page = context.fixture["long_page"] do
+        call!(session, "open", %{"location" => long_page["location"]})
+        end_shows? = fn -> :visible in find!(session, %{"test_id" => long_page["end"]}).states end
+        refute end_shows?.(), "the end of the long page shows before any scroll"
+        assert %{"at_edge" => true} = call!(session, "scroll", %{"to" => "bottom"})
+        assert end_shows?.(), "the end of the page does not show after a scroll of the page to its bottom"
+        call!(session, "scroll", %{"to" => "top"})
+        refute end_shows?.(), "the end of the page still shows after a scroll of the page to its top"
+        assert %{"moved" => %{"y" => 100}} = call!(session, "scroll", %{"y" => 100})
       end
     end)
 

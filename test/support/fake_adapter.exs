@@ -165,7 +165,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   The app says its path and title in `status` (`report`), reads a request for `home` or `other`
   (`open` with a request of `view`), and tells whether an action changed it.
 
-  Options: `tells_changes` (false leaves out whether an action changed the app), `link_fields` (what its link says besides its name), `capabilities` (a document; a tool declared unsupported answers `gap`),
+  Options: `tells_changes` (false leaves out whether an action changed the app), `link_fields` (what its link says besides its name), `scrolls_page` (false answers a scroll with no target and shows nothing more), `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
   `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
@@ -213,6 +213,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
       "choices" => [%{"control" => %{"test_id" => "size"}, "shows" => "Small", "select" => "Large", "then" => "Large"}],
       "tab_link" => "other-tab",
+      "long_page" => %{"location" => "/other", "end" => "end"},
       "optional_fields" => [
         %{"element" => %{"test_id" => "other-tab"}, "says" => %{"url" => "http://app.test/other", "opens_new_tab" => true}},
         %{"element" => %{"test_id" => "save"}, "says" => %{}}
@@ -247,6 +248,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       follows_appearance: Keyword.get(opts, :follows_appearance, true),
       clicks_rebuilt: Keyword.get(opts, :clicks_rebuilt, true),
       tells_changes: Keyword.get(opts, :tells_changes, true),
+      scrolls_page: Keyword.get(opts, :scrolls_page, true),
       link_fields: Keyword.get(opts, :link_fields, %{"url" => "http://app.test/other", "opens_new_tab" => true}),
       desktop: Keyword.get(opts, :desktop, own_desktop),
       drawn_appearance: "light",
@@ -410,9 +412,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("scroll", %{"to" => edge} = params, state) do
-    with {:ok, _key} <- target_key(params["target"], state) do
+    with {:ok, _key} <- scrolled_key(params, state) do
       {first, last} = if edge == "bottom", do: {"Item 21", "Item 30"}, else: {"Item 1", "Item 10"}
       revealed = Enum.reduce(21..30, state.revealed, &MapSet.put(&2, "item-#{&1}"))
+      # The page's end, which a scroll of the page alone reaches.
+      revealed = if edge == "bottom" and state.scrolls_page and not is_map_key(params, "target"), do: MapSet.put(revealed, "end"), else: MapSet.delete(revealed, "end")
       area = %{"x" => 0, "y" => 0, "width" => 100, "height" => 200}
       {{:result, %{"at_edge" => true, "rounds" => 2, "scroll_area" => area, "visible" => %{"first" => first, "last" => last}}}, %{state | revealed: revealed}}
     end
@@ -420,14 +424,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("scroll", %{"lines" => lines} = params, state) do
-    with {:ok, _key} <- target_key(params["target"], state) do
+    with {:ok, _key} <- scrolled_key(params, state) do
       {{:result, %{"moved" => %{"x" => 0, "y" => lines * 16}}}, state}
     end
     |> reply(state)
   end
 
-  defp answer("scroll", %{"target" => target} = params, state) when is_map_key(params, "x") or is_map_key(params, "y") do
-    with {:ok, _key} <- target_key(target, state) do
+  defp answer("scroll", params, state) when is_map_key(params, "x") or is_map_key(params, "y") do
+    with {:ok, _key} <- scrolled_key(params, state) do
       {{:result, %{"moved" => %{"x" => Map.get(params, "x", 0), "y" => Map.get(params, "y", 0)}}}, state}
     end
     |> reply(state)
@@ -661,6 +665,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp subtree(_params, state), do: {:ok, Map.put(element(state, "window", "window", "Fixture"), "children", elements(state))}
 
+  # A scroll with no target is the page's.
+  defp scrolled_key(%{"target" => target}, state), do: target_key(target, state)
+  defp scrolled_key(_params, _state), do: {:ok, nil}
+
   defp target_key(%{"handle" => handle}, state), do: handle_key(handle, state)
   # A point on Save's frame is Save; any other point, no element of the fixture's.
   defp target_key(%{"point" => %{"x" => x, "y" => y}}, _state) do
@@ -715,7 +723,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     ] ++ opened_elements(state) ++ updater_elements(state)
   end
 
-  defp elements(state), do: [element(state, "title", "heading", state.view)]
+  defp elements(state) do
+    [
+      element(state, "title", "heading", state.view),
+      element(state, "end", "text", nil, text: "The end", visible: MapSet.member?(state.revealed, "end"))
+    ]
+  end
 
   defp opened_elements(%{opened: :menu} = state), do: [element(state, "large", "menuitem", "Large")]
   defp opened_elements(%{opened: :modal} = state), do: [element(state, "ok", "button", "OK")]

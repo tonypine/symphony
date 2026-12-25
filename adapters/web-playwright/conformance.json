@@ -24,6 +24,7 @@
       ],
       "unsaid": ["canvas", "shadow"],
       "tab_link": "other-tab",
+      "long_page": {"location": "/other", "end": "end"},
       "optional_fields": [
         {"element": {"test_id": "other-tab"}, "says": {"url": "http://127.0.0.1:4173/other", "opens_new_tab": true}},
         {"element": {"test_id": "contact"}, "says": {"url": "mailto:qa@example.test"}},

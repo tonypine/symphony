@@ -1104,7 +1104,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
           {%{"target" => target, "lines" => 3, "to" => "top"}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
           {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
           {%{"target" => target, "reveal" => "1:save", "lines" => 3}, "{{tool:ui_scroll}} takes one way to scroll a call, and was given 2."},
-          {%{"lines" => 3}, "`target` is missing: it is where to scroll."}
+          {%{"to" => "end"}, "`to` is \"end\", not top or bottom."}
         ] do
       assert {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_scroll", arguments)
       assert String.starts_with?(detail, why), detail
@@ -1112,6 +1112,22 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     refute "scroll" in methods(fake)
+  end
+
+  test "a scroll with no target scrolls the page, by its edge, px or lines", context do
+    {fake, state} = started(context, web("Web"))
+
+    state =
+      for arguments <- [%{"to" => "bottom"}, %{"y" => 300}, %{"lines" => 3}], reduce: state do
+        state ->
+          {%{}, true, state} = call!(state, "ui_scroll", arguments)
+          assert {"scroll", ^arguments} = fake |> FakeAdapter.calls() |> List.last()
+          state
+      end
+
+    # A target given as null is none.
+    {%{"at_edge" => true}, true, _state} = call!(state, "ui_scroll", %{"to" => "top", "target" => nil})
+    assert {"scroll", %{"to" => "top"}} == fake |> FakeAdapter.calls() |> List.last()
   end
 
   test "a scroll's `x`, `y` or `lines` of 0 is no way to scroll: it is neither counted nor sent", context do

@@ -698,16 +698,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
     // A swipe of the area by the distance asked, answering how far the content moved: by the texts
     // the app showed once before and once after, as the view stands once two sources agree.
+    // With no target, a swipe from the middle of the screen.
     async scroll({ target: scrollTarget, x = 0, y = 0, reveal }) {
       if (reveal) {
         await revealElement(reveal);
         return {};
       }
-      const where = await located(scrollTarget);
-      const frame = where.elementId ? await rectOf(where.elementId) : null;
+      const named = scrollTarget ? await located(scrollTarget) : null;
+      const frame = named?.elementId ? await rectOf(named.elementId) : null;
       const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size, 1)));
       const before = await source();
       const screen = flatten(before).map(frameOf).reduce((most, each) => ({ width: Math.max(most.width, each.x + each.width), height: Math.max(most.height, each.y + each.height) }), { width: 0, height: 0 });
+      const where = named ?? center(frameOf(before));
       const along = (distance, size) => (frame ? { elementId: where.elementId, percent: percent(distance, frame[size]) } : { ...fingerPath(where, distance, size, screen), percent: 1 });
       if (y !== 0) await execute("mobile: scrollGesture", { ...along(y, "height"), direction: y > 0 ? "down" : "up", speed: SWIPE_SPEED });
       if (x !== 0) await execute("mobile: scrollGesture", { ...along(x, "width"), direction: x > 0 ? "right" : "left", speed: SWIPE_SPEED });

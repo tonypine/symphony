@@ -428,26 +428,26 @@
     },
     "key_result": { "$ref": "#/definitions/acted" },
     "scroll_params": {
+      "description": "With no target, the page: a web page as a whole, or, where the page itself does not scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.",
       "oneOf": [
         {
           "type": "object",
-          "required": ["target"],
           "anyOf": [{ "required": ["x"] }, { "required": ["y"] }],
           "additionalProperties": false,
           "properties": { "target": { "$ref": "#/definitions/target" }, "x": { "type": "number" }, "y": { "type": "number" } }
         },
         {
           "type": "object",
-          "required": ["target", "lines"],
+          "required": ["lines"],
           "additionalProperties": false,
           "description": "Lines down (positive) or up (negative), as a mouse wheel's line steps scroll.",
           "properties": { "target": { "$ref": "#/definitions/target" }, "lines": { "type": "integer", "minimum": -100, "maximum": 100, "not": { "const": 0 } } }
         },
         {
           "type": "object",
-          "required": ["target", "to"],
+          "required": ["to"],
           "additionalProperties": false,
-          "description": "The scroll area at the target, scrolled to its edge, past every page it loads there.",
+          "description": "The scroll area at the target, or the page, scrolled to its edge, past every page it loads there.",
           "properties": { "target": { "$ref": "#/definitions/target" }, "to": { "enum": ["top", "bottom"] } }
         },
         {

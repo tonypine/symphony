@@ -393,6 +393,8 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   // A scroll down by more than the old 100 px strip: the finger goes up from the point by all of it.
   await driver.scroll({ target: { point: { x: 500, y: 900 } }, y: 525 });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, width: 100, top: 375, height: 525, percent: 1, direction: "down", speed: 1000 }]);
+  await driver.scroll({ y: 200 });
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 490, width: 100, top: 1000, height: 200, percent: 1, direction: "down", speed: 1000 }], "with no target, from the middle of the screen");
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));

@@ -536,6 +536,20 @@ test("revealing an element scrolls its scroll area until it shows", async () => 
   assert.ok((await driver.read({ handle: last.handle })).element.states.includes("visible"));
 });
 
+test("a scroll with no target scrolls the area at the middle of the app's window", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  await assert.rejects(driver.scroll({ y: 40 }), (error) => error.code === "not_found" && /no scroll area is at 400, 300/.test(error.detail));
+
+  world.source = SOURCE.replace('x="120" y="220" width="200" height="100"', 'x="120" y="220" width="500" height="200"');
+  world.executed = [];
+  await driver.scroll({ y: 40 });
+  assert.deepEqual(world.executed, [["macos: hover", { x: 400, y: 300 }], ["macos: scroll", { x: 400, y: 300, deltaX: -0, deltaY: -40 }]]);
+
+  world.source = SOURCE.replace(/<XCUIElementTypeWindow[\s\S]*<\/XCUIElementTypeWindow>/, "");
+  await assert.rejects(driver.scroll({ to: "bottom" }), (error) => error.code === "not_found" && /shows no window/.test(error.detail));
+});
+
 test("look keeps the screen under the evidence directory and merges the app's report when asked", async () => {
   const { driver, world, evidenceDirectory } = await fixture();
   await driver.start({ target: reportingTarget });

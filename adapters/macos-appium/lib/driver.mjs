@@ -518,6 +518,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // from page sources taken before and after: XCTest reports no scroll area's offset, nor which
   // element is under a point, nor an element's parent.
   //
+  // Where a scroll with no target acts: the middle of the app's window, as a wheel over it would.
+  async function windowMiddle() {
+    const view = windowView(await source());
+    if (!view) throw new AdapterError("not_found", "the app shows no window to scroll");
+    return { point: center(view.frame) };
+  }
+
   // The scroll area a scroll acts on: the element's own, or the innermost one under the point.
   async function scrollAreaAt(where, root) {
     if (where.handle) {
@@ -531,7 +538,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const frame = frameOf(node);
       return CLIPPING_TYPES.has(node.type) && isVisible(node) && x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
     });
-    if (under.length === 0) throw new AdapterError("not_found", "no scroll area is under the point given");
+    if (under.length === 0) throw new AdapterError("not_found", `no scroll area is at ${x}, ${y}: name one with target`);
     return under[under.length - 1];
   }
 
@@ -973,8 +980,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         await revealElement(reveal, deadline);
         return {};
       }
-      if (to) return scrollToEdge(scrollTarget, to, deadline);
-      return lines === undefined ? scrollDelta(scrollTarget, x, y) : scrollDelta(scrollTarget, 0, lines * LINE_POINTS);
+      const where = scrollTarget ?? (await windowMiddle());
+      if (to) return scrollToEdge(where, to, deadline);
+      return lines === undefined ? scrollDelta(where, x, y) : scrollDelta(where, 0, lines * LINE_POINTS);
     },
 
     // One mouse drag as W3C pointer actions, which XCTest posts as HID events: pressed at from,
