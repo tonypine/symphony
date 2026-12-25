@@ -218,15 +218,6 @@ public struct InfrastructureHost: Equatable, Identifiable {
         }
     }
 
-    /// What a silent machine leaves to know: its VMs that still report, by name, none when nothing on it is heard.
-    public struct Silence: Equatable {
-        public var reportingVMs: [String]
-
-        public init(reportingVMs: [String] = []) {
-            self.reportingVMs = reportingVMs
-        }
-    }
-
     public var id: String
     public var name: String
     public var accountID: String
@@ -249,12 +240,9 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var kind: String
     /// The machine a host VM runs on; nil for any other host.
     public var machineID: String?
-    /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline", "Agent not reporting", "Takes no work: "
+    /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline", "Takes no work: "
     /// and what to do about it, "Takes no macOS job: " and why; nil when none.
     public var status: String?
-    /// The machine, or a host VM with its machine, is not heard, as the engine says it beside the words of `status`; nil
-    /// while it is.
-    public var silence: Silence?
     /// A machine's first host VM as Hyper-V or tart showed it in the machine's last report ("Running", "Off", "Missing").
     public var hostVMState: String?
     /// A host VM's settings, or those a machine with no host VM yet makes its first with: the ones it has, a change
@@ -316,7 +304,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
         lastReportedAt: Date? = nil, machine: Machine? = nil, repositories: [String] = [], agentVersion: String? = nil,
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
-        machineID: String? = nil, status: String? = nil, silence: Silence? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
+        machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: HostSystem? = nil,
         takesRuns: Bool = false, vmName: String? = nil,
@@ -343,7 +331,6 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.kind = kind
         self.machineID = machineID
         self.status = status
-        self.silence = silence
         self.hostVMState = hostVMState
         self.vmSettings = vmSettings
         self.vmSettingsWanted = vmSettingsWanted
@@ -420,8 +407,7 @@ public struct InfrastructureHosts: Equatable {
                 },
                 repositories: host.repositories ?? [], agentVersion: host.agentVersion, ramUsedMB: host.lastReport?.ramUsedMb,
                 diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
-                machineID: host.machineId, status: host.status,
-                silence: host.silence.map { InfrastructureHost.Silence(reportingVMs: $0.reportingVms ?? []) }, hostVMState: host.lastReport?.hostVm?.state,
+                machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state,
                 vmSettings: (host.vmSize ?? host.vmSettings)?.settings,
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
@@ -455,10 +441,6 @@ public struct InfrastructureHosts: Equatable {
 
         struct Capacity: Decodable {
             let hostKind: String?
-        }
-
-        struct Silence: Decodable {
-            let reportingVms: [String]?
         }
 
         struct HostVM: Decodable {
@@ -518,7 +500,6 @@ public struct InfrastructureHosts: Equatable {
             let kind: String?
             let machineId: String?
             let status: String?
-            let silence: Silence?
             let system: String?
             let vmName: String?
             let vmSettings: Settings?

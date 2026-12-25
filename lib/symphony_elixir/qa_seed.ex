@@ -47,9 +47,7 @@ defmodule SymphonyElixir.QaSeed do
     host, a domain account with a zone, and the repository's environments, one live with a newer
     deploy that failed and one never deployed. No provider is called and no secret is stored, so
     nothing can be deployed or given an address on the QA server: the Mac app's API fixtures hold
-    those states. `{version:<name>}` in a row is the commit of one of the `versions`. A host's `minutes_ago` holds
-    its times that go by the load's: no agent reports to a QA server, so one that is to be seen reporting last
-    reported in the minutes to come (a negative number). The machine is silent while its VM reports;
+    those states. `{version:<name>}` in a row is the commit of one of the `versions`;
   - `versions`: the repository's versions, made as commits of the clone its settings name, with whether
     each has its images published and how GitHub's workflow runs on it went
     (`SymphonyElixir.QaSeed.Versions`), so the Releases page shows one being built, failed, refused a
@@ -164,7 +162,7 @@ defmodule SymphonyElixir.QaSeed do
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
          :ok <- usage_limits(Map.get(seed, "usage_limits", []), now),
          {:ok, versions} <- Versions.write(dir, repo_key, Map.get(seed, "versions", []), now),
-         :ok <- infrastructure(now, Map.get(seed, "infrastructure", %{}), versions),
+         :ok <- infrastructure(Map.get(seed, "infrastructure", %{}), versions),
          :ok <- each(Map.get(seed, "usage", []), &usage(now, &1)),
          :ok <- each(Map.get(seed, "questions", []), &question(repo_key, tracker, &1)),
          :ok <- each(Map.get(seed, "runs", []), &run(dir, repo_key, tracker, now, &1)),
@@ -269,21 +267,12 @@ defmodule SymphonyElixir.QaSeed do
   end
 
   # The holds go in as the orchestrator keeps them, so it restores them at its start.
-  defp infrastructure(now, rows, %{commits: commits, workflow_runs: workflow_runs}) do
-    rows = if is_list(rows["hosts"]), do: Map.update!(rows, "hosts", &Enum.map(&1, fn host -> put_times(host, now) end)), else: rows
-
+  defp infrastructure(rows, %{commits: commits, workflow_runs: workflow_runs}) do
     case rows |> Versions.name_commits(commits) |> Map.put("workflow_runs", workflow_runs) |> Infrastructure.seed() do
       :ok -> :ok
       {:error, reason} -> {:error, {:infrastructure, reason}}
     end
   end
-
-  defp put_times(%{"minutes_ago" => minutes_ago} = host, now) do
-    times = Map.new(minutes_ago, fn {field, minutes} -> {field, now |> DateTime.add(-minutes, :minute) |> DateTime.to_iso8601()} end)
-    host |> Map.delete("minutes_ago") |> Map.merge(times)
-  end
-
-  defp put_times(host, _now), do: host
 
   defp usage(now, %{"host" => host_id, "minute" => minute, "minutes" => minutes, "minutes_ago" => minutes_ago}) do
     case Enum.find(Infrastructure.list_hosts(), &(&1.id == host_id)) do

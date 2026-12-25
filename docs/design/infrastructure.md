@@ -292,7 +292,7 @@ Symphony's yes right before it removes a VM, whoever asked for the recreate, and
 disk it noted it was making. Each step is on the
 host's ledger, a step the machine could not carry out comes back with its next report and is recorded there
 too, and the host reads `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed` or
-`Machine offline` (`Agent not reporting` while a VM of the machine reports). The Director's Restart and Recreate are Director moves (audit record and `person.action`).
+`Machine offline`. The Director's Restart and Recreate are Director moves (audit record and `person.action`).
 The VM's folder is locked down to SYSTEM and administrators, and its cloud-init seed (enrolment token,
 tailnet key) is deleted once the host has reported. A tray icon and a
 read-only status page on 127.0.0.1 show the machine's own view, Symphony unreachable included.

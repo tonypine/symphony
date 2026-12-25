@@ -484,7 +484,7 @@ defmodule SymphonyElixir.Infrastructure do
   def start_host_vm(host_id, by, events \\ []) when is_binary(host_id) and is_binary(by), do: HostVm.start(host_id, by, now(), events)
 
   @doc """
-  The status a person reads for `host` beside its heartbeat: "Machine offline", "Agent not reporting", "Restart failed",
+  The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
   "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who,
   "Takes no work: " and what to do about it for a Mac's VM that keeps its Mac from making a job VM,
   "Takes no macOS job: " and why for a Mac that can make no job VM (`SymphonyElixir.Infrastructure.HostVm.status/1`),
@@ -492,10 +492,6 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host) || AgentUpdate.status(host)
-
-  @doc "What is silent of `host`, for a program to read beside `host_status/1`'s words (`SymphonyElixir.Infrastructure.HostVm.silence/4`), or nil."
-  @spec host_silence(record()) :: %{String.t() => String.t() | [String.t()]} | nil
-  def host_silence(host) when is_map(host), do: HostVm.silence(host)
 
   @doc """
   The system `host` runs: `macos`, `windows` or `linux`, nil while nothing says it. `hosts` is every host there is. Its
@@ -751,7 +747,12 @@ defmodule SymphonyElixir.Infrastructure do
     event("infrastructure.host_silent", if(reporting_vms == [], do: payload, else: Map.put(payload, :reporting_vms, reporting_vms)), now)
   end
 
-  defp reporting_vms(%{kind: "machine", id: machine_id}, now), do: HostVm.reporting_vms(machine_id, now)
+  # The names of a silent machine's host VMs that report: with one, the machine is on and reaches Symphony, and only its
+  # agent does not.
+  defp reporting_vms(%{kind: "machine", id: machine_id}, now) do
+    for %{machine_id: ^machine_id, name: name, last_reported_at: reported_at} when is_binary(reported_at) <- Store.all(Host), not silent_past_window?(reported_at, now), do: name
+  end
+
   defp reporting_vms(_host, _now), do: []
 
   # A host's last_reported_at is the time Symphony itself wrote, as Placement reads it.

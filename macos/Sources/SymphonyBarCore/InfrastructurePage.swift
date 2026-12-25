@@ -72,8 +72,7 @@ public struct InfrastructurePage: Equatable {
 
     /// A VM's dot in the Runs tab: as its row's on the Machines tab.
     static func runsDot(_ host: InfrastructureHost) -> DesignTokens.Status {
-        if host.silence != nil { return .problem }
-        return switch host.status {
+        switch host.status {
         case let status? where status.hasPrefix(stoppedByPrefix): .idle
         case let status? where isProblem(status): .problem
         case .some: .working
@@ -138,8 +137,6 @@ public struct InfrastructurePage: Equatable {
         public let reporting: Bool
         /// The engine's status beside the heartbeat ("Restarting host", "Machine offline"), nil when none.
         public var status: String? = nil
-        /// The engine does not hear it: a problem, whatever words `status` says it in.
-        public var isSilent: Bool = false
         /// Why the status says failed, on the line under the host; nil when nothing did.
         public var failure: String? = nil
         /// A machine's host VM: drawn under its machine, with Restart, Stop or Start, and Recreate.
@@ -204,13 +201,12 @@ public struct InfrastructurePage: Equatable {
         /// Stop asks first, unless nothing goes offline.
         public var stopAsks: Bool { stop.map { $0.holds != "nothing" } ?? false }
 
-        /// A problem while its machine is not heard or a step failed, idle once a person stopped it or while it takes no work
+        /// A problem while its machine is offline or a step failed, idle once a person stopped it or while it takes no work
         /// (it runs, and nothing is wrong with it), working while the engine
         /// restarts, stops, recreates or applies settings to it, done while it reports, else idle. A Mac whose fence waits to
         /// be installed, or that takes no macOS job, is itself fine: its dot is its heartbeat's.
         public var dot: DesignTokens.Status {
-            if isSilent { return .problem }
-            return switch status {
+            switch status {
             case InfrastructurePage.fenceNotInstalled?: reporting ? .done : .idle
             case let status? where status.hasPrefix(InfrastructurePage.takesNoMacOSJobPrefix): reporting ? .done : .idle
             case let status? where status.hasPrefix(InfrastructurePage.stoppedByPrefix): .idle
@@ -238,8 +234,7 @@ public struct InfrastructurePage: Equatable {
     }
 
     public static let desktopTitle = "Desktop"
-    /// What the line under a silent machine's row starts with, its VMs that report after it.
-    static let reportingVMsPrefix = "Its VMs still report: "
+    public static let machineOffline = "Machine offline"
     public static let restartFailed = "Restart failed"
     public static let recreateFailed = "Recreate failed"
     public static let settingsFailed = "Settings failed"
@@ -270,7 +265,7 @@ public struct InfrastructurePage: Equatable {
     private static let silentStatuses: Set<String> = [makingVM, makingFailed, deletingVM, deleteFailed]
     /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
     public static let problemStatuses: Set<String> = [
-        restartFailed, recreateFailed, settingsFailed, stopFailed, startFailed, makingFailed, deleteFailed, silentAfterRestart, fenceFailed,
+        machineOffline, restartFailed, recreateFailed, settingsFailed, stopFailed, startFailed, makingFailed, deleteFailed, silentAfterRestart, fenceFailed,
     ]
     /// What the engine's status of a new VM that failed its checks starts with, the check after it.
     static let checkFailedPrefix = checkFailed + ": "
@@ -462,7 +457,7 @@ public struct InfrastructurePage: Equatable {
             return ProvidersPage.State(status: .idle, word: "No machine yet", cause: "", waits: nil, short: "No machine yet", live: false)
         }
         let word = Self.count(hosts.filter { $0.machineID == nil }.count, "machine") ?? ""
-        let cause = hosts.allSatisfy { $0.lastReportedAt != nil && $0.silence == nil } ? "every one with a heartbeat" : ""
+        let cause = hosts.allSatisfy { $0.lastReportedAt != nil } ? "every one with a heartbeat" : ""
         return ProvidersPage.State(status: .done, word: word, cause: cause, waits: nil, short: word, live: true)
     }
 
@@ -487,7 +482,7 @@ public struct InfrastructurePage: Equatable {
             id: host.id, label: hosts.label(of: host), spec: Self.spec(of: host),
             repositories: host.repositories.isEmpty || !host.sites.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, state, Self.shortStatus(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
-            reporting: host.lastReportedAt != nil && !silent, status: host.status, isSilent: host.silence != nil, failure: Self.failure(of: host), hostVM: hostVM,
+            reporting: host.lastReportedAt != nil && !silent, status: host.status, failure: Self.failure(of: host), hostVM: hostVM,
             vmSettings: hostVM ? nil : vmsLine(of: host, vms: vms),
             vmSettingsEditable: (hostVM || makesFirstVM) && host.vmSettingsLimits != nil && !host.isStopped,
             workLimitsEditable: hostVM && host.workLimits != nil, renameable: owned, jobVMEditable: host.runsJobVMs && macVMs?.ciJobsVM == nil,
@@ -566,9 +561,8 @@ public struct InfrastructurePage: Equatable {
     }
 
     /// Why the host's status says failed: what its machine's agent answered, or the check that did not pass. Of a VM that
-    /// takes no work, what a person does about it; of a Mac that takes no macOS job, why; of a silent machine, its VMs that report.
+    /// takes no work, what a person does about it; of a Mac that takes no macOS job, why.
     static func failure(of host: InfrastructureHost) -> String? {
-        if let reporting = host.silence?.reportingVMs, !reporting.isEmpty { return reportingVMsPrefix + reporting.joined(separator: ", ") }
         guard let status = host.status else { return nil }
         if status.hasPrefix(takesNoWorkPrefix) { return String(status.dropFirst(takesNoWorkPrefix.count)) }
         if status.hasPrefix(takesNoMacOSJobPrefix) { return String(status.dropFirst(takesNoMacOSJobPrefix.count)) }

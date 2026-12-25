@@ -50,7 +50,6 @@
         "shop"
       ],
       "status": null,
-      "silence": null,
       "recreate": null,
       "stop": null,
       "vm_settings_limits": null,
@@ -115,7 +114,6 @@
         "shop"
       ],
       "status": null,
-      "silence": null,
       "recreate": null,
       "stop": null,
       "vm_settings_limits": null,

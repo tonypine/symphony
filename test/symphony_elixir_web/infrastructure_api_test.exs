@@ -226,7 +226,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert actions == ["restart_host", "recreate_host"]
 
       # The machine never reported: nothing can act yet, and the host says so.
-      assert %{"status" => "Machine offline", "silence" => %{"state" => "machine_offline", "reporting_vms" => []}} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
     end
 
     test "a person replaces a host VM once they confirmed what Replace does, a Director move" do

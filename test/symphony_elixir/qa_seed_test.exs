@@ -6,7 +6,7 @@ defmodule SymphonyElixir.QaSeedTest do
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Infrastructure, Orchestrator, Paths, Pauses}
   alias SymphonyElixir.Conductor.PlanTrace
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, HostVm, Payload, Registry, Versions, VmUsage}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload, Registry, Versions, VmUsage}
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.RemoteRuns.RepoClone
@@ -400,10 +400,10 @@ defmodule SymphonyElixir.QaSeedTest do
              Enum.find(Infrastructure.list_provider_accounts(), &(&1.id == "pac_qa_magalu"))
 
     assert [%{name: "Cloudflare · qa", zones: ["symphony-qa.dev"]}] = Infrastructure.list_domain_provider_accounts()
-    assert [%{id: "hst_qa_br_se1", provider_account_id: "pac_qa_magalu"}, _machine, _vm] = Enum.sort_by(Infrastructure.list_hosts(), & &1.id)
+    assert [%{id: "hst_qa_br_se1", provider_account_id: "pac_qa_magalu"}] = Infrastructure.list_hosts()
     # A second load changes nothing.
     assert QaSeed.load(dir, now: @now) == :ok
-    assert [host, machine, vm] = Enum.sort_by(Infrastructure.list_hosts(), & &1.id)
+    assert [host] = Infrastructure.list_hosts()
 
     assert [preview, production] = "symphony" |> Infrastructure.environments() |> Enum.sort_by(& &1.environment.name)
     assert %{"status" => "draft", "live" => nil, "current_revision" => %{"addresses" => %{"site" => %{"name" => "preview.symphony-qa.dev"}}}, "memory_mb" => 2048} = Payload.environment(preview)
@@ -414,11 +414,6 @@ defmodule SymphonyElixir.QaSeedTest do
     AddressKeeper.keep("hst_qa_br_se1", @now)
     DeployRunner.handle_info(:run, :sys.get_state(DeployRunner))
     assert {:ok, %{live: %{id: "dep_qa_1_live"}}} = Infrastructure.environment("env_qa_production")
-
-    # A machine whose agent is silent while its VM reports.
-    assert HostVm.status(machine, nil, @now, [vm.name]) == "Agent not reporting"
-    assert HostVm.silence(vm, machine, @now, [vm.name]) == nil
-    assert {vm.name, vm.machine_id} == {"android-qa", machine.id}
 
     # What the host used comes with a warning that stands.
     assert [%{warning: "other_busy", process: "apt-check"}] = VmUsage.warnings("hst_qa_br_se1")

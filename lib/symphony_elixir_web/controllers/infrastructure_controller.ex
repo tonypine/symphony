@@ -169,7 +169,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
           "fewer_places_reason" => Places.describe_fewer_places(host),
           "job_vm" => Infrastructure.job_vm_settings(host.id),
           "ticket_vm" => Infrastructure.ticket_vm_settings(host.id),
-          silence: Infrastructure.host_silence(host),
           system: Infrastructure.host_system(host, listed),
           macos_vms: MacosVms.views(host),
           macos_image: MacosVms.image(host),

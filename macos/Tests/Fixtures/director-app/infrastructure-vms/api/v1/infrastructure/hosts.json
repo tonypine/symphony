@@ -38,7 +38,6 @@
         "mayor-profile"
       ],
       "status": null,
-      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -86,7 +85,6 @@
       "updated_at": "2026-12-03T06:13:40Z",
       "repositories": [],
       "status": null,
-      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -140,7 +138,6 @@
         "mayor-profile"
       ],
       "status": null,
-      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -202,7 +199,6 @@
       "updated_at": "2026-12-03T06:14:50Z",
       "repositories": [],
       "status": null,
-      "silence": null,
       "recreate": null,
       "vm_settings_limits": {
         "cpu_cores": {
@@ -309,7 +305,6 @@
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
       "status": null,
-      "silence": null,
       "recreate": {
         "holds": "something",
         "title": "Erase symphony-host on tony-pc?",
@@ -489,7 +484,6 @@
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
       "status": null,
-      "silence": null,
       "recreate": {
         "holds": "nothing",
         "title": "Erase android on tony-pc?",
@@ -607,7 +601,6 @@
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
       "status": "Stopped by tonypine",
-      "silence": null,
       "recreate": {
         "holds": "nothing",
         "title": "Erase android on tony-pc?",
@@ -710,7 +703,6 @@
       "updated_at": "2026-12-03T06:14:50Z",
       "repositories": [],
       "status": null,
-      "silence": null,
       "recreate": null,
       "vm_settings_limits": null,
       "vm_name": null,
@@ -996,7 +988,6 @@
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
       "status": "Stopped by tonypine",
-      "silence": null,
       "recreate": {
         "holds": "nothing",
         "title": "Erase symphony-host on studio-mac?",

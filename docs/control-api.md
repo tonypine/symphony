@@ -1499,9 +1499,7 @@ An id no host has is `422` `unknown_host`. A change records `person.action` (`re
 
 # A Mac's VMs, and deleting a VM
 
-`GET /api/v1/infrastructure/hosts` lists the machines and their host VMs. `silence` says in a row what its `status` says in words
-of one that is not heard: `state` is `machine_offline`, or `agent_not_reporting` while VMs of the machine report, which
-`reporting_vms` names in the machine's own row; null otherwise. A Mac's machine row (`kind` `machine`) also says:
+`GET /api/v1/infrastructure/hosts` lists the machines and their host VMs. A Mac's machine row (`kind` `machine`) also says:
 
 | Field | What it is |
 | --- | --- |

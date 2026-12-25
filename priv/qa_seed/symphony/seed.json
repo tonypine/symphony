@@ -125,27 +125,6 @@
           "ram_used_mb": 410,
           "disk_used_gb": 2.1
         }
-      },
-      {
-        "id": "hst_qa_pc",
-        "name": "pc-qa",
-        "kind": "machine",
-        "provider_account_id": "pac_owned",
-        "created_by": "person",
-        "agent_version": "0.1.4",
-        "minutes_ago": {"enrolled_at": 4320, "last_reported_at": 125},
-        "last_report": {"vcpu": 16, "ram_gb": 32, "disk_gb": 930, "ram_used_mb": 14200, "disk_used_gb": 310}
-      },
-      {
-        "id": "hst_qa_pc_android",
-        "name": "android-qa",
-        "machine_id": "hst_qa_pc",
-        "vm_name": "android",
-        "provider_account_id": "pac_owned",
-        "created_by": "person",
-        "agent_version": "0.1.4",
-        "minutes_ago": {"enrolled_at": 4300, "last_reported_at": -1440},
-        "last_report": {"vcpu": 8, "ram_gb": 12, "disk_gb": 120, "ram_used_mb": 3100, "disk_used_gb": 38}
       }
     ],
     "environments": [
