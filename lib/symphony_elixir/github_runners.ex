@@ -10,7 +10,7 @@ defmodule SymphonyElixir.GitHubRunners do
   (`SymphonyElixir.GitHubRunners.Demand`), the releases' first, and has the jobs of broken VMs run again
   (`SymphonyElixir.GitHubRunners.Reruns`). GitHub itself is asked for its jobs at the first look and every five minutes, since a delivery may be lost,
   and at once for a repository whose runner took or ended a job that GitHub's deliveries say nothing of
-  (`SymphonyElixir.GitHubRunners.Runners.list_unsettled/1`): what waits next starts in the same look.
+  (`SymphonyElixir.GitHubRunners.Runners.fetch_unsettled/1`): what waits next starts in the same look.
 
   Nothing of GitHub is asked while no VM takes GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`). Pauses of Symphony's queue
   hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
@@ -170,12 +170,20 @@ defmodule SymphonyElixir.GitHubRunners do
     state = state |> looked() |> tell_kept_job_vms()
     notify_waits(waits, state.waits)
     # Against the runners the last look left: a report ends one between two looks (`after_report/3`).
-    runners = Enum.map(Runners.list_unended(), & &1.id)
+    runners = list_unended_ids(state)
     freed = (jobs_waiting -- waiting_for_mac(table(state))) ++ (state.runners -- runners)
     if freed != [], do: Orchestrator.place_freed()
-    busy? = runners != [] or Jobs.list("queued") != [] or Runners.list_unsettled(DateTime.utc_now()) != []
+    busy? = runners != [] or Jobs.list("queued") != [] or Runners.fetch_unsettled(DateTime.utc_now()) != {:ok, []}
     interval_ms = if busy?, do: @busy_interval_ms, else: @idle_interval_ms
     %{state | runners: runners, timer: Process.send_after(self(), :look, interval_ms)}
+  end
+
+  # While they can't be read they are those of the last look: counted as none, each would look ended and its place free.
+  defp list_unended_ids(state) do
+    case Runners.fetch_unended() do
+      {:ok, unended} -> Enum.map(unended, & &1.id)
+      {:error, _reason} -> state.runners
+    end
   end
 
   defp table(state), do: :ets.info(state.refusals, :name)
@@ -187,9 +195,9 @@ defmodule SymphonyElixir.GitHubRunners do
 
     if Enum.any?(Infrastructure.list_hosts(), &Placement.takes_github_jobs?/1) do
       repositories = Enum.filter(state.repositories.(), & &1.github)
-      state = state |> refresh(repositories, now) |> settle(repositories, now)
+      {settled, state} = state |> refresh(repositories, now) |> settle(repositories, now)
       :ok = Reruns.look(repositories, state.gh_opts)
-      start_missing(state, repositories, now)
+      start_missing(state, repositories, settled, now)
     else
       :ets.insert(state.refusals, {:waiting_for_mac, []})
       %{state | waits: %{}}
@@ -203,17 +211,21 @@ defmodule SymphonyElixir.GitHubRunners do
 
   # Each Mac that runs job VMs is told which repository's it keeps the moment that changes, as a look follows whatever
   # changes it (GitHub's word of a job, a report of a runner): an idle job VM whose repository has no job left goes at
-  # once, at no report's time. The answer to each report says it too (`Runners.list_kept_job_vms/1`), for a Mac whose
-  # stream was down.
+  # once, at no report's time. The answer to each report says it too (`Runners.fetch_kept_job_vms/1`), for a Mac whose
+  # stream was down. While the rows can't be read none is told anything: a Mac told that it keeps none deletes its
+  # job VM.
   defp tell_kept_job_vms(state) do
-    macs = for %{kind: "machine"} = host <- Infrastructure.list_hosts(), Placement.takes_github_jobs?(host), do: host.id
-    kept = Map.new(macs, &{&1, Runners.list_kept_job_vms(&1)})
+    with hosts when is_list(hosts) <- Infrastructure.list_hosts(),
+         macs = for(%{kind: "machine"} = host <- hosts, Placement.takes_github_jobs?(host), do: host.id),
+         {:ok, kept} <- Runners.fetch_kept_job_vms(macs) do
+      for {mac_id, repositories} <- kept, state.kept[mac_id] != repositories do
+        {:ok, _id} = CommandStream.send(mac_id, %{type: "job_vm.keep", host_id: mac_id, repositories: repositories})
+      end
 
-    for {mac_id, repositories} <- kept, state.kept[mac_id] != repositories do
-      {:ok, _id} = CommandStream.send(mac_id, %{type: "job_vm.keep", host_id: mac_id, repositories: repositories})
+      %{state | kept: kept}
+    else
+      {:error, _reason} -> state
     end
-
-    %{state | kept: kept}
   end
 
   # The Runs tab shows why each queued job waits: a job whose wait changed is told.
@@ -222,7 +234,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp notify_waits(before, waits) do
     changed = for id <- Map.keys(Map.merge(before, waits)), before[id] != waits[id], do: id
     now = DateTime.utc_now()
-    for job <- Jobs.list(), job.id in changed, do: TicketEvents.notify(Jobs.build_changed_event(job, now))
+    with {:ok, jobs} <- Jobs.fetch(), do: for(job <- jobs, job.id in changed, do: TicketEvents.notify(Jobs.build_changed_event(job, now)))
     :ok
   end
 
@@ -250,17 +262,24 @@ defmodule SymphonyElixir.GitHubRunners do
   end
 
   # Asks GitHub for the jobs of the repositories whose runners took or ended one it has not said: the next may start
-  # once a job is over, and one that looks queued would get another runner.
+  # once a job is over, and one that looks queued would get another runner: none starts at this
+  # look when the rows could not be read for it.
   defp settle(state, repositories, now) do
+    case Runners.fetch_unsettled(now) do
+      {:ok, unsettled} -> settle_each(state, unsettled, repositories, now)
+      {:error, _reason} = unread -> {unread, state}
+    end
+  end
+
+  defp settle_each(state, unsettled, repositories, now) do
     monotonic = System.monotonic_time(:millisecond)
-    unsettled = Runners.list_unsettled(now)
     asked_lately? = &(is_map_key(state.settle_asked, &1) and monotonic - state.settle_asked[&1] < @settle_interval_ms)
     due = Enum.reject(unsettled, &asked_lately?.({&1.id, &1.state}))
     keys = Enum.map(due, & &1.repository_id)
     for repository <- repositories, repository.key in keys, do: repository |> Jobs.refresh(now, state.gh_opts) |> log_unread(repository, "jobs")
-    if due != [], do: :ok = Runners.take_jobs(now, Jobs.list())
+    settled = if due == [], do: :ok, else: Runners.take_jobs(now, Jobs.list())
     asked = Map.merge(state.settle_asked, Map.new(due, &{{&1.id, &1.state}, monotonic}))
-    %{state | settle_asked: Map.take(asked, Enum.map(unsettled, &{&1.id, &1.state}))}
+    {settled, %{state | settle_asked: Map.take(asked, Enum.map(unsettled, &{&1.id, &1.state}))}}
   end
 
   defp refusal(repository, state) do
@@ -273,7 +292,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp log_unread(:ok, _repository, _what), do: :ok
   defp log_unread({:error, reason}, repository, what), do: Logger.warning("GitHub's #{what} could not be read repository=#{repository.github} reason=#{Api.sentence(reason)}")
 
-  defp start_missing(state, repositories, now) do
+  defp start_missing(state, repositories, settled, now) do
     for repository <- repositories, do: repository |> Jobs.read_heads(state.gh_opts) |> log_unread(repository, "workflow runs")
     jobs = Jobs.list("queued")
     githubs = Map.new(repositories, &{&1.key, &1.github})
@@ -288,8 +307,9 @@ defmodule SymphonyElixir.GitHubRunners do
       Runners.withdraw_free_runners(repository, labels, why, now, state.gh_opts)
     end
 
-    case Runners.fetch_unended() do
-      {:ok, unended} -> place_missing(state, Demand.missing(jobs, unended, githubs), jobs, held, by_key, now)
+    with :ok <- settled, {:ok, unended} <- Runners.fetch_unended() do
+      place_missing(state, Demand.missing(jobs, unended, githubs), jobs, held, by_key, now)
+    else
       # Counted as none, each queued job would get a second runner: the next look starts what is missing.
       {:error, _reason} -> %{state | waits: Map.merge(state.waits, held)}
     end

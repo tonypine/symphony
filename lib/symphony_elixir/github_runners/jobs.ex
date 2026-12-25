@@ -172,6 +172,15 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   @spec list(String.t() | nil) :: [Entity.record()]
   def list(state \\ nil), do: Store.read(fn -> if(state, do: Store.where(GitHubJob, :state, state), else: Store.all(GitHubJob)) end)
 
+  @doc "Every job kept, oldest first, or why they could not be read: what acts on them holds while it can't."
+  @spec fetch() :: {:ok, [Entity.record()]} | {:error, term()}
+  def fetch do
+    with {:error, reason} = unread <- Store.read(fn -> {:ok, Store.all(GitHubJob)} end) do
+      Logger.warning("The GitHub jobs could not be read reason=#{inspect(reason)}")
+      unread
+    end
+  end
+
   @doc """
   Asks GitHub for the jobs of `repository` (its `key` and `github` name) that wait or run now, and keeps what it says;
   one Symphony has as not finished and GitHub no longer lists is asked for by itself. `opts` go to

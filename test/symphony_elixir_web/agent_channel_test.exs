@@ -470,6 +470,19 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       :ok = Runners.start(machine_id, %{key: "web", github: "acme/web"}, ["self-hosted", "symphony-macos"], DateTime.utc_now())
       assert %{"job_vm_keep" => ["web"]} = "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(200)
 
+      # An answer that named none would have the Mac delete that job VM: while the runners can't be read the report
+      # is refused.
+      ask = fn ->
+        refused = "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(503)
+        configuration = "/agent/github_runners/rnr_1/configuration" |> agent_get(credential) |> json_response(503)
+        send(self(), {:refused, refused, configuration})
+      end
+
+      ExUnit.CaptureLog.capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, ask) end)
+      unread = %{"error" => %{"code" => "github_runners_unreadable", "message" => "Symphony could not read its GitHub runners."}}
+      assert_received {:refused, ^unread, ^unread}
+      assert %{"job_vm_keep" => ["web"]} = "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(200)
+
       # A host's answer has no job VM, and Symphony reads none of a host or of one it does not know.
       %{"host_id" => host_id, "agent_credential" => host_credential} = enrolled!()
       refute "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), host_credential) |> json_response(200) |> Map.has_key?("job_vm")

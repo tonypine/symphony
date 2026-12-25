@@ -174,10 +174,19 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     case Infrastructure.report_host(conn.assigns.host.id, params, conn.assigns.host.agent_credential_id) do
       {:ok, host} ->
         if was_held -- run_holds(host, Infrastructure.host_capacity(host.id)) != [], do: Orchestrator.queue_changed()
-        json(conn, Map.merge(run_host_answer(host), machine_answer(host)))
+        answer_report(conn, host)
 
       {:error, reason} ->
         refuse(conn, 422, reason)
+    end
+  end
+
+  # An answer Symphony can't give whole is refused, and the agent goes on as it was: it reads one with no `job_vm_keep`
+  # as that the Mac keeps no job VM, and deletes its idle one. Its next report reads it again.
+  defp answer_report(conn, host) do
+    case machine_answer(host) do
+      {:ok, answer} -> json(conn, Map.merge(run_host_answer(host), answer))
+      {:error, reason} -> refuse(conn, 503, {:github_runners_unreadable, reason})
     end
   end
 
@@ -189,6 +198,12 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   # What a machine is told besides: of its VMs, its job VM and its installer.
   defp machine_answer(%{kind: "machine"} = host) do
+    with {:ok, kept} <- Runners.fetch_kept_job_vms([host.id]), do: {:ok, build_machine_answer(host, kept[host.id])}
+  end
+
+  defp machine_answer(_host), do: {:ok, %{}}
+
+  defp build_machine_answer(host, kept_job_vms) do
     %{
       host_vm: Infrastructure.host_vm_summary(host.id),
       host_vms: Infrastructure.host_vm_views(host.id),
@@ -196,12 +211,10 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       first_vm_deleted: HostVm.first_vm_deleted?(host),
       job_vm: Infrastructure.job_vm_settings(host.id),
       ticket_vm: Infrastructure.ticket_vm_settings(host.id),
-      job_vm_keep: Runners.list_kept_job_vms(host.id),
+      job_vm_keep: kept_job_vms,
       installer_sha256: installer_sha256(host)
     }
   end
-
-  defp machine_answer(_host), do: %{}
 
   # What keeps runs from the host that its next report may end: a run held for one of them starts then.
   defp run_holds(host, capacity) do
@@ -309,6 +322,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       {:ok, configuration} -> json(conn, %{configuration: configuration})
       {:error, :not_found} -> refuse(conn, 404, :not_found)
       {:error, {:registration, _sentence} = reason} -> refuse(conn, 502, reason)
+      {:error, {:github_runners_unreadable, _why} = reason} -> refuse(conn, 503, reason)
     end
   end
 

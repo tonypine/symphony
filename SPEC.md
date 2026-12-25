@@ -5869,6 +5869,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   have not ended, else the repository of its runner that ended last while a macOS job of that repository's own code waits or
   runs. It tells the Mac the moment that changes (`job_vm.keep` on its command stream, at the look that follows GitHub's word
   of a job or a report of a runner), and again in the answer to each report (`job_vm_keep`), for a Mac whose stream was down.
+  While Symphony can't read its runners or their jobs it tells no Mac anything: it sends no `job_vm.keep`, refuses the report
+  (`503` `github_runners_unreadable`), which leaves the agent as it was, and starts no runner.
   The agent deletes a job VM with no runner left when it is told one that does not name its repository, never before it was
   told once since its start, and after ten minutes of hearing nothing. A job VM whose guest
   stays silent is lost (its runners end, with why) and deleted. One in which a runner's removal failed or found a process of
