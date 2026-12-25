@@ -2115,7 +2115,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         for _switch <- 1..2, reduce: state do
           state ->
             {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
-            assert detail =~ "keeps another. It was put back to light."
+
+            assert detail =~
+                     "keeps another. If its own theme switch was used, {{tool:ui_relaunch}} opens the app with nothing stored (signed out too), and it can be switched then. It was put back to light."
+
             state
         end
 

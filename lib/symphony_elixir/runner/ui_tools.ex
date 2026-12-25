@@ -1246,10 +1246,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     what =
       if redrawn?,
         do: "its window was still changing",
-        else: "its window looks as it did in #{was}: it does not follow the system's appearance while it runs, or something in it (a setting it stored, its launch) keeps another"
+        else:
+          "its window looks as it did in #{was}: it does not follow the system's appearance while it runs, or something in it (a setting it stored, its launch) keeps another#{stored_theme_way_out(entry.product)}"
 
     "#{entry.product.name} was switched to #{mode}, and #{state.waits.redraw_ms} ms later #{what}."
   end
+
+  # A page may keep the theme its own switch stored. Only a relaunch, in a new browser context, has nothing stored.
+  defp stored_theme_way_out(%{platform: :web}),
+    do: ". If its own theme switch was used, {{tool:ui_relaunch}} opens the app with nothing stored (signed out too), and it can be switched then"
+
+  defp stored_theme_way_out(_product), do: ""
 
   # The route is the primary app's. Coming back to it from another product's catalog, which the same
   # platform may show in another appearance, it is brought forward and put in its own first. Failing
