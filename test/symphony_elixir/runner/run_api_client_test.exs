@@ -86,11 +86,11 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
     context = Map.put(context, :plug, plug)
     start_buffer(context)
-    start_client(context)
+    start_client(context, unreachable_wait_ms: 0)
 
     assert RunApiClient.put_saved_work("commits.bundle", file, "abc", context.client) == :ok
     assert_receive {"PUT", _path, ["abc"], "bundle bytes"}
-    assert {:error, %Req.TransportError{}} = RunApiClient.put_saved_work("changes.patch", file, "abc", context.client)
+    assert {:error, {:symphony_unreachable, %Req.TransportError{}}} = RunApiClient.put_saved_work("changes.patch", file, "abc", context.client)
 
     into = Path.join(context.directory, "fetched")
     assert RunApiClient.get_saved_work("commits.bundle", into, context.client) == :ok
@@ -98,7 +98,8 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert RunApiClient.get_ticket_file("abc123", into, context.client) == :ok
     assert File.read!(into) == "<html>"
     assert RunApiClient.get_saved_work("refused", into, context.client) == {:error, {:status, 404}}
-    assert {:error, %Req.TransportError{}} = RunApiClient.get_saved_work("other", into, context.client)
+    assert {:error, {:symphony_unreachable, %Req.TransportError{}}} = RunApiClient.get_saved_work("other", into, context.client)
+    refute File.exists?(into)
   end
 
   test "a refused connection then 200 delivers the reports once and acks them", context do
@@ -286,12 +287,96 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert RunApiClient.await_delivered(stopping.client, 5_000) == {:error, :unknown_run}
   end
 
-  test "a request Symphony cannot be reached for answers the transport's error", context do
-    context = answer_with(context, [:refused])
+  # A plug answering each request but the reports with `answers` in turn, telling the test its path and tool call key.
+  defp answer_calls(context, answers) do
+    test = self()
+    {:ok, left} = Agent.start_link(fn -> answers end)
+
+    plug = fn conn ->
+      send(test, {:called, conn.method, conn.request_path, Plug.Conn.get_req_header(conn, "symphony-tool-call-key")})
+
+      case Agent.get_and_update(left, &next_answer/1) do
+        :refused -> Req.Test.transport_error(conn, :econnrefused)
+        {status, body} when is_binary(body) -> Plug.Conn.send_resp(conn, status, body)
+        {status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+      end
+    end
+
+    context = Map.put(context, :plug, plug)
     start_buffer(context)
+    context
+  end
+
+  defp called_keys(keys \\ []) do
+    receive do
+      {:called, "POST", _path, [key]} -> called_keys([key | keys])
+      {:called, _method, _path, _none} -> called_keys(keys)
+    after
+      0 -> keys
+    end
+  end
+
+  @done %{"content" => [], "isError" => false}
+
+  test "a call Symphony is out of reach for is sent again until it answers, a tool call with the one key it has", context do
+    context = answer_calls(context, [:refused, {530, "error code: 1033"}, {502, "bad gateway"}, {503, %{"error" => %{"code" => "unavailable"}}}, {200, @done}])
     start_client(context)
 
-    assert {:error, %Req.TransportError{reason: :econnrefused}} = RunApiClient.call_tool("linear_add_comment", %{"body" => "hi"}, context.client)
+    log = capture_log(fn -> assert RunApiClient.call_tool("ticket_record", %{}, context.client) == {:ok, @done} end)
+    assert log =~ "could not reach Symphony"
+    assert log =~ "it answered HTTP 530"
+
+    assert [key, key, key, key, key] = called_keys()
+    refute RunApiClient.away?(context.client)
+
+    assert RunApiClient.call_tool("ticket_record", %{}, context.client) == {:ok, @done}
+    assert [other] = called_keys()
+    assert other != key
+  end
+
+  test "a crash inside Symphony is its answer, not sent again", context do
+    context = answer_calls(context, [{500, %{"error" => %{"code" => "tool_failed"}}}, {502, %{"error" => %{"code" => "tool_failed"}}}])
+    start_client(context)
+
+    assert {:error, {:status, 500, _body}} = RunApiClient.call_tool("ticket_record", %{}, context.client)
+    assert {:error, {:status, 502, _body}} = RunApiClient.call_tool("ticket_record", %{}, context.client)
+    assert length(called_keys()) == 2
+  end
+
+  test "a call past its wait ends as Symphony unreachable, which the client keeps until Symphony answers", context do
+    context = answer_calls(context, [{530, "error code: 1033"}, :refused, :refused, {404, %{}}, {200, @done}])
+    start_client(context, unreachable_wait_ms: 0)
+    before = System.monotonic_time()
+    refute RunApiClient.gave_up_since?(before, context.client)
+
+    assert RunApiClient.call_tool("ticket_record", %{}, context.client) == {:error, {:symphony_unreachable, {:status, 530}}}
+    assert RunApiClient.away?(context.client)
+    assert RunApiClient.gave_up_since?(before, context.client)
+    refute RunApiClient.gave_up_since?(System.monotonic_time(), context.client)
+
+    assert {:error, {:symphony_unreachable, %Req.TransportError{}}} = RunApiClient.await_reachable(context.client)
+    assert RunApiClient.away?(context.client)
+
+    # A refusal is an answer: Symphony is back.
+    assert RunApiClient.await_reachable(context.client) == {:ok, :at_once}
+    refute RunApiClient.away?(context.client)
+    assert RunApiClient.unreachable_wait_ms() > 0
+  end
+
+  test "waiting for Symphony alone goes on for as long as it is told to", context do
+    context = answer_calls(context, List.duplicate(:refused, 6) ++ [{200, %{}}])
+    start_client(context, unreachable_wait_ms: 0)
+
+    capture_log(fn -> assert RunApiClient.await_reachable(context.client, :infinity) == {:ok, :waited} end)
+  end
+
+  test "a call a restarted Symphony no longer knows is sent again with its key", context do
+    unknown = {404, %{"error" => %{"code" => "unknown_call"}}}
+    context = answer_calls(context, [{202, %{"call_id" => "c1"}}, :refused, unknown, {200, @done}])
+    start_client(context)
+
+    capture_log(fn -> assert RunApiClient.call_tool("ticket_record", %{}, context.client) == {:ok, @done} end)
+    assert [key, key] = called_keys()
   end
 
   test "a tool call that outlasts one request is waited on again until its result; a lost wait is sent again", context do
@@ -315,24 +400,6 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert RunApiClient.call_tool("linear_add_comment", %{"body" => "hi"}, context.client) == {:ok, %{"content" => [], "isError" => false}}
     assert_received {:tool_request, "POST", "/run-api/run-1/tools/linear_add_comment", ["continue"]}
     for _wait <- 1..3, do: assert_received({:tool_request, "GET", "/run-api/run-1/tool_calls/c%2F1", []})
-  end
-
-  test "waits on a tool call whose answers keep being lost end with the transport's error", context do
-    {:ok, answers} = Agent.start_link(fn -> [{202, %{"call_id" => "c1"}} | List.duplicate(:refused, 6)] end)
-
-    plug = fn conn ->
-      case Agent.get_and_update(answers, fn [next | rest] -> {next, rest} end) do
-        :refused -> Req.Test.transport_error(conn, :closed)
-        {status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
-      end
-    end
-
-    context = Map.put(context, :plug, plug)
-    start_buffer(context)
-    start_client(context)
-
-    assert {:error, %Req.TransportError{reason: :closed}} = RunApiClient.call_tool("linear_add_comment", %{}, context.client)
-    assert Agent.get(answers, & &1) == []
   end
 
   test "a wait for the Conductor's answers is asked again when it is lost, and ends on an answer or a refusal", context do
@@ -365,6 +432,14 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     end)
 
     assert Agent.get(answers, & &1) == []
+  end
+
+  test "a wait for the Conductor's answers gives up on a Symphony out of reach, as every call does", context do
+    context = answer_calls(context, [:refused])
+    start_client(context, unreachable_wait_ms: 0)
+
+    assert {:error, {:symphony_unreachable, %Req.TransportError{}}} = RunApiClient.await_waiver_answers(["c1"], context.client)
+    assert RunApiClient.away?(context.client)
   end
 
   test "a client with nothing to send sends nothing", context do

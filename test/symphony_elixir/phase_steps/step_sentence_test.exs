@@ -54,6 +54,12 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
     assert StepSentence.checks([%{box: :lint, findings: [%{file: nil, line: nil, message: "m"}], unrun: []}]) == "1 lint issue"
     assert StepSentence.checks([%{box: :lint, findings: [], unrun: [%{check: "gofmt", reason: "not installed on this host"}]}]) == "gofmt did not run: not installed on this host"
     assert StepSentence.checks([%{box: :lint, findings: [], unrun: []}]) == nil
+
+    # A command that failed and printed nothing says so, whatever its box finds.
+    silent = %{check: "tsc", file: nil, line: nil, message: "`tsc` ended with status 2 and printed nothing", silent: true}
+    assert StepSentence.checks([%{box: :types, findings: [silent], unrun: []}]) == "`tsc` ended with status 2 and printed nothing"
+    warning = %{check: "tsc", file: "a.ts", line: 1, message: "m"}
+    assert StepSentence.checks([%{box: :types, findings: [warning, silent], unrun: []}]) == "1 type warning in a.ts; `tsc` ended with status 2 and printed nothing"
   end
 
   test "a passed test tier says what it did not run, and nothing when it ran what it was given" do

@@ -13,14 +13,25 @@ defmodule SymphonyElixir.Runner.Git do
   GitHub), then the next, each sending only the objects Symphony doesn't hold yet, until the branch's
   own push fits. A single commit whose objects alone don't fit is refused with why.
 
+  A clone, a fetch or a push that failed because Symphony was out of reach (its app restarts, its
+  tunnel is down) is run again once Symphony answers (`RunApiClient.await_reachable/2`, which bounds
+  the wait). Symphony is asked, git's words are not read: one it was out of reach for after the
+  command failed is run again, and so is, once, one git ended with no answer about any ref (exit
+  status 128) while Symphony answers again already.
+
   The token is held as a function that reads it (`t:run_token/0`) and called only here, so it is in
   no map, option list or exit reason a crash could print.
   """
 
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, TransferLimits}
+  alias SymphonyElixir.Runner.RunApiClient
 
   @run_token_variable "SYMPHONY_RUN_TOKEN"
+  # The commands that reach Symphony.
+  @remote_commands ~w(clone fetch push)
+  # How git ends a command that got no answer to it.
+  @unanswered_status 128
 
   @typedoc "Reads the run token when a git command needs it (nil for none), or nil for a command that takes none."
   @type run_token :: (-> String.t() | nil) | nil
@@ -33,12 +44,39 @@ defmodule SymphonyElixir.Runner.Git do
   @spec run([String.t()], Path.t(), run_token()) :: {:ok, String.t()} | {:error, String.t()}
   def run(args, directory, read_run_token) when is_function(read_run_token, 0) or is_nil(read_run_token) do
     run_token = if read_run_token, do: read_run_token.()
-    header = if run_token, do: ["-c", "http.extraHeader=Authorization: Bearer #{run_token}"], else: []
 
-    case System.cmd("git", GitConfigCommands.subcommand_args(header ++ args), cd: directory, stderr_to_stdout: true, env: [{"GIT_TERMINAL_PROMPT", "0"}]) do
+    case run_until_answered(args, directory, run_token, true) do
       {output, 0} -> {:ok, hide(output, run_token)}
       {output, _status} -> {:error, hide(output, run_token)}
     end
+  end
+
+  defp run_until_answered([command | _rest] = args, directory, run_token, once_more?) do
+    {_output, status} = ended = run_once(args, directory, run_token)
+
+    if status == 0 or run_token == nil or command not in @remote_commands do
+      ended
+    else
+      case symphony_reachable() do
+        {:ok, :waited} ->
+          run_until_answered(args, directory, run_token, true)
+
+        {:ok, :at_once} when once_more? and status == @unanswered_status ->
+          run_until_answered(args, directory, run_token, false)
+
+        _refused_or_away ->
+          ended
+      end
+    end
+  end
+
+  # With no client running (a command outside a run) there is nobody to ask.
+  defp symphony_reachable, do: if(Process.whereis(RunApiClient), do: RunApiClient.await_reachable(), else: :no_client)
+
+  defp run_once(args, directory, run_token) do
+    header = if run_token, do: ["-c", "http.extraHeader=Authorization: Bearer #{run_token}"], else: []
+
+    System.cmd("git", GitConfigCommands.subcommand_args(header ++ args), cd: directory, stderr_to_stdout: true, env: [{"GIT_TERMINAL_PROMPT", "0"}])
   end
 
   @doc """

@@ -818,6 +818,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A tool of the run's agent whose own code failed (`SymphonyElixir.AgentTools.ToolCrash`): the tool, the
+    # `reference` the agent was told, and the error with its stack trace.
+    "tool.crashed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [tool: {:string, 200}, reference: {:string, 20}, error: {:string, 6_000}],
+      optional: [run_id: :string] ++ @signal,
+      idempotency: {:fields, [:reference]}
+    },
     # A person took the desktop of the VM a run of the ticket uses, from its Watch window
     # (`SymphonyElixir.Infrastructure.VmSession`), and gave it back: why (`person`, `closed`, `connection`, `ended`, or
     # `refused`: the VM could not give it).

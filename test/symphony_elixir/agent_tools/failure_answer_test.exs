@@ -103,7 +103,7 @@ defmodule SymphonyElixir.AgentTools.FailureAnswerTest do
 
     assert message ==
              "Symphony itself failed while it ran `run_tests`: the fault is in Symphony's code, not in what you sent. " <>
-               "Its log holds the error under the reference #{reference}: quote it if you report this. The same call will most likely fail again."
+               "The ticket holds the error under the reference #{reference}: quote it if you report this. The same call will most likely fail again."
 
     refute FailureAnswer.crashed("run_tests")["reference"] == reference
   end

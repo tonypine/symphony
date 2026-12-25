@@ -78,12 +78,18 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   defp unrun([]), do: nil
   defp unrun([%{check: check, reason: reason} | _rest]), do: StepAnswer.reason("#{check} did not run: #{reason}")
 
-  defp box_sentence(%{findings: []}), do: []
-  defp box_sentence(%{box: :format, findings: findings}), do: ["#{counted(files(findings), "file")} not formatted"]
-  defp box_sentence(%{box: :generated, findings: findings}), do: ["#{counted(files(findings), "generated file")} out of date"]
-  defp box_sentence(%{box: :types, findings: findings}), do: ["#{counted(length(findings), "type warning")}#{in_file(findings)}"]
+  # A command that failed and printed nothing is told in its own words, not counted as what its box finds.
+  defp box_sentence(%{findings: findings} = outcome) do
+    {silent, found} = Enum.split_with(findings, &Map.get(&1, :silent, false))
+    found_sentence(%{outcome | findings: found}) ++ Enum.map(silent, & &1.message)
+  end
 
-  defp box_sentence(%{findings: findings}) do
+  defp found_sentence(%{findings: []}), do: []
+  defp found_sentence(%{box: :format, findings: findings}), do: ["#{counted(files(findings), "file")} not formatted"]
+  defp found_sentence(%{box: :generated, findings: findings}), do: ["#{counted(files(findings), "generated file")} out of date"]
+  defp found_sentence(%{box: :types, findings: findings}), do: ["#{counted(length(findings), "type warning")}#{in_file(findings)}"]
+
+  defp found_sentence(%{findings: findings}) do
     for {check, found} <- Enum.group_by(findings, &(Map.get(&1, :check) || "lint")), do: "#{counted(length(found), "#{check} issue")}#{in_file(found)}"
   end
 

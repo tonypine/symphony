@@ -473,7 +473,6 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     descriptions = inspect(UiSessions.tools(pass), limit: :infinity, printable_limit: :infinity)
     refute descriptions =~ "{{evidence_folder}}"
     assert descriptions =~ "Write a file in #{context.evidence}/"
-    assert descriptions =~ "URLs or #{context.evidence}/ paths."
     GenServer.stop(pass)
   end
 

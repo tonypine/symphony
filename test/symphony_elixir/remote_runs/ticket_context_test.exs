@@ -157,6 +157,10 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     record!(issue_id, "run.finished", %{run_id: "run-cut", outcome: "lost", ended_because: "host_restarted"}, run_id: "run-cut")
     assert gather.("hst_pc") == %{run_id: "run-cut", session_id: "sess-2", state: "In Progress"}
 
+    # So does one its runner interrupted as Symphony stayed out of reach.
+    record!(issue_id, "run.finished", %{run_id: "run-cut", outcome: "stopped", ended_because: "symphony_unreachable"}, run_id: "run-cut")
+    assert %{run_id: "run-cut", session_id: "sess-2"} = gather.("hst_pc")
+
     # Its sandbox and its session are on that host alone.
     assert gather.("hst_other") == nil
     assert gather.(nil) == nil

@@ -916,8 +916,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {false, %{"error" => %{"reason" => "no_single_tests"}}} = call(args, Keyword.put(ctx.picks, :manifest, both))
       refute_received {:ran, _command}
 
-      for bad <- ["adds", %{"file" => "test/a_test.exs"}, %{"file" => "", "name" => "x"}], do: assert({"invalid_tests", _message} = refused.(%{"tests" => [bad]}))
-      assert {"invalid_files", _message} = refused.(%{"tests" => "adds"})
+      for bad <- [%{"file" => "test/a_test.exs"}, %{"file" => "", "name" => "x"}], do: assert({"invalid_tests", _message} = refused.(%{"tests" => [bad]}))
+      for tests <- ["adds", ["adds"]], do: assert({false, %{"error" => %{"code" => "argument_shape"}}} = call(%{"tests" => tests}, ctx.picks))
     end
 
     test "a file of many tests names the first hundred", ctx do
@@ -1228,7 +1228,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert %{"reason" => "invalid_runner", "message" => message} = refused.(%{@gallery | "test_files" => ["other/**"]}, [@spec_file])
       assert message =~ ~s|`test_files` (other/**) do not match "gallery/states.spec.ts"|
       assert %{"reason" => "invalid_runner"} = refused.(Map.delete(@gallery, "name"), [@spec_file])
-      assert %{"reason" => "invalid_runner"} = refused.("playwright", [@spec_file])
+      assert %{"code" => "argument_shape", "message" => "`runner` must be an object" <> _wanted} = refused.("playwright", [@spec_file])
 
       # An end-to-end suite's file stays the suite's.
       suite = %Scenario{id: "gallery", covers: ["app"], tool: "playwright", run: "pnpm e2e", test_files: ["gallery/**"]}

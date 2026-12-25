@@ -28,6 +28,10 @@ defmodule SymphonyElixir.Runner.Walk do
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
       Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`). Work whose code turn ended with one still
       waiting goes back to that step before it is checked or handed off.
+    * Symphony being out of reach is never the agent's failure (`SymphonyElixir.Runner.RunApiClient` waits
+      for it): a turn whose record could not reach it is run again, not counted, and a run it stays away
+      for ends `{:interrupted, step_id, why}`, reported as `stopped` with `ended_because`
+      `symphony_unreachable`, its work kept for the ticket's next run.
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
@@ -52,9 +56,11 @@ defmodule SymphonyElixir.Runner.Walk do
   The services a QA run's products name (`app.services`), and the ones the Conductor attached to
   the ticket's runs (`spec.services`), are started by the host agent beside the sandbox before the
   walk (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves a QA run's
-  products that need them an environment fault. Any run's agent reads its services and
-  starts the one its work needs with the runner's tools (`services`, `start_service`,
-  `SymphonyElixir.Runner.RunServices`): no service starts in a code run unasked. A run's services
+  products that need them an environment fault. An app started in any run brings up the services
+  the manifest of the checkout says it needs and that do not run yet (`with_app_services_starter/1`), as a
+  test runner does its own; no other service starts in a code run unasked. Any run's agent reads its
+  services and starts the one its work needs with the runner's tools (`services`, `start_service`,
+  `SymphonyElixir.Runner.RunServices`). A run's services
   are removed once it ends, stopped or not, and each run starts with its own list.
 
   A turn the provider's usage limit ended, or one whose agent could not reach the model API, ends
@@ -71,7 +77,7 @@ defmodule SymphonyElixir.Runner.Walk do
   require Logger
 
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
-  alias SymphonyElixir.AgentTools.WorkspaceState
+  alias SymphonyElixir.AgentTools.{ToolCrash, WorkspaceState}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.FailureCause
@@ -114,7 +120,11 @@ defmodule SymphonyElixir.Runner.Walk do
   @error_max 2_000
 
   @typedoc "How a walk ends."
-  @type result :: {:done, :handed_off} | {:stopped, String.t()} | {:failed, String.t(), String.t()}
+  @type result ::
+          {:done, :handed_off}
+          | {:stopped, String.t()}
+          | {:failed, String.t(), String.t()}
+          | {:interrupted, String.t(), String.t()}
 
   @doc """
   Prepares and walks `spec` (the run spec as the runner reads it, string keys) and answers how it
@@ -156,7 +166,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # the clone is as the ticket's last run left it, and the save's own report says how it went.
   defp walk(%{"kind" => "save_work"} = spec, options) do
     context = context(spec, options)
-    :ok = save_work(context)
+    :ok = save_work(context, "passed")
     _seq = ReportBuffer.append("run.finished", %{run_id: context.run_id, outcome: "passed"}, nil, server: context.report_buffer)
     {:done, :handed_off}
   end
@@ -180,7 +190,13 @@ defmodule SymphonyElixir.Runner.Walk do
           manifest = driven_manifest(manifest, context.kind, spec)
 
           context =
-            context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions() |> start_commit_builds() |> tell_conflict()
+            context
+            |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)})
+            |> with_app_services_starter()
+            |> start_services()
+            |> start_ui_sessions()
+            |> start_commit_builds()
+            |> tell_conflict()
 
           walk_run(context, steps)
         end
@@ -297,16 +313,35 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp finish(result, context) do
-    {outcome, error} =
-      case result do
-        {:done, :handed_off} -> {"passed", nil}
-        {:failed, _step_id, reason} -> {"failed", reason}
-      end
+  # A step that failed while Symphony was out of reach met that, not a fault of its own: the run is
+  # interrupted, and its next run goes on from here.
+  defp finish({:failed, step_id, reason}, context) do
+    if symphony_away?(context) do
+      why = unreachable_words() <> " What the #{step_id} step ended on meanwhile: #{reason}"
+      report_finished(context, "interrupted", why)
+      {:interrupted, step_id, why}
+    else
+      report_finished(context, "failed", reason)
+      {:failed, step_id, reason}
+    end
+  end
 
-    report_finished(context, outcome, error)
+  defp finish({:interrupted, _step_id, why} = result, context) do
+    report_finished(context, "interrupted", why)
     result
   end
+
+  defp finish({:done, :handed_off} = result, context) do
+    report_finished(context, "passed", nil)
+    result
+  end
+
+  defp unreachable_words do
+    minutes = div(RunApiClient.unreachable_wait_ms(), 60_000)
+    "The run's host could not reach Symphony for more than #{minutes} minutes, so the run was interrupted. The agent did not fail: its work is kept, and the ticket's next run goes on from it."
+  end
+
+  defp symphony_away?(context), do: RunApiClient.away?(context.run_api)
 
   # A run ends once: its clone is left as the outcome asks (`WorkspaceFacts`), and `run.finished`
   # carries the facts Symphony decides from. A run whose end is already reported reports nothing more.
@@ -315,10 +350,11 @@ defmodule SymphonyElixir.Runner.Walk do
       :ok
     else
       facts = end_facts(context, outcome)
-      save_work(context)
+      save_work(context, outcome)
 
       payload =
-        %{run_id: context.run_id, outcome: outcome, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}
+        %{run_id: context.run_id, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}
+        |> Map.merge(outcome_facts(outcome))
         |> Map.merge(facts)
 
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
@@ -326,28 +362,60 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # An interrupted run stopped where it was, as one a person stops; why it did tells the two apart.
+  defp outcome_facts("interrupted"), do: %{outcome: "stopped", ended_because: "symphony_unreachable"}
+  defp outcome_facts(outcome), do: %{outcome: outcome}
+
   # A ticket's run saves its work once its clone is left as its outcome asks, before its end is reported, so
   # a VM that is replaced loses none of it (`SavedWork`). A QA run changes nothing to save, and a pull
-  # request's run has no ticket to go on.
-  defp save_work(%{kind: kind, spec: %{"subject" => %{"type" => "ticket"}}} = context) when kind != "qa" do
-    clone = %{workspace: context.workspace, branch: context.branch, base: context.base_branch, session_id: Map.get(context, :session_id)}
-    upload = Map.get(context, :save_upload) || fn name, path, sha256 -> RunApiClient.put_saved_work(name, path, sha256, context.run_api) end
+  # request's run has no ticket to go on. A save Symphony was out of reach for waits for it to come back,
+  # as the run's end does after it (`SymphonyElixir.Runner`): the clone holds the work meanwhile. A run
+  # a person or its host stopped waits for nothing.
+  defp save_work(%{kind: kind, spec: %{"subject" => %{"type" => "ticket"}}} = context, outcome) when kind != "qa" do
+    waited = if outcome == "interrupted", do: await_symphony(context)
+    stopped? = outcome == "stopped" or waited == :stopped
+    saved = save_clone(context, if(stopped?, do: 0))
+    lost? = match?({"work.save_failed", _why}, saved) and not stopped? and symphony_away?(context)
 
-    {type, payload} =
-      case SavedWork.save(clone, upload) do
-        {:ok, saved} -> {"work.saved", Map.put(saved, :run_id, context.run_id)}
-        {:error, why} -> {"work.save_failed", %{run_id: context.run_id, error: SecretRedaction.first_characters(why, @error_max)}}
-      end
+    {type, payload} = if lost? and await_symphony(context) == :back, do: save_clone(context, nil), else: saved
 
     _seq = ReportBuffer.append(type, Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
     :ok
   end
 
-  defp save_work(_context), do: :ok
+  defp save_work(_context, _outcome), do: :ok
+
+  defp save_clone(context, wait_ms) do
+    clone = %{workspace: context.workspace, branch: context.branch, base: context.base_branch, session_id: Map.get(context, :session_id)}
+    upload = Map.get(context, :save_upload) || fn name, path, sha256 -> RunApiClient.put_saved_work(name, path, sha256, context.run_api, wait_ms) end
+
+    case SavedWork.save(clone, upload) do
+      {:ok, saved} -> {"work.saved", Map.put(saved, :run_id, context.run_id)}
+      {:error, why} -> {"work.save_failed", %{run_id: context.run_id, error: SecretRedaction.first_characters(why, @error_max)}}
+    end
+  end
+
+  # For as long as Symphony is out of reach; a stop of the run ends the wait.
+  defp await_symphony(context) do
+    {waiting, monitor} = spawn_monitor(fn -> RunApiClient.await_reachable(context.run_api, :infinity) end)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^waiting, _reason} ->
+        :back
+
+      {__MODULE__, :stop} ->
+        Process.demonitor(monitor, [:flush])
+        Process.exit(waiting, :kill)
+        :stopped
+    end
+  end
 
   # A QA run's clone is left as it is (it commits and pushes nothing), and its end carries the pass;
   # any other run's clone is saved as its outcome asks (`WorkspaceFacts`).
   defp end_facts(%{kind: "qa"} = context, _outcome), do: %{head: head(context), qa: qa_facts(context)}
+
+  # An interrupted run pushes nothing: it goes on from its clone, or from its saved work.
+  defp end_facts(context, "interrupted"), do: end_facts(context, "stopped")
 
   defp end_facts(context, outcome) do
     clone = Map.take(context, [:workspace, :branch, :base_branch, :run_token])
@@ -521,6 +589,8 @@ defmodule SymphonyElixir.Runner.Walk do
       report_buffer: report_buffer,
       run_api: Keyword.get(options, :run_api, RunApiClient),
       answers: Keyword.get(options, :answers, Answers),
+      # What each machine step that went back to the agent failed on (`back_to_agent/4`), by its id.
+      failed_inputs: %{},
       steers: Keyword.get(options, :steers, Steers),
       harness: Keyword.get(options, :harness, AppServer),
       agent_processes: Keyword.get(options, :agent_processes, AgentProcesses),
@@ -591,7 +661,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. The walker is
   # told of them, and closes them, every app they started stopped, before the walk reports its end
   # (`close_passes/1`).
-  defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, service_env: service_env, walker: walker} = context) do
+  defp start_ui_sessions(%{kind: "qa", services_faults: services_faults, service_env: service_env, walker: walker} = context) do
     context = Map.put(context, :heavy_asker, heavy_asker(context, hold_turn_clock(self(), context.run_id)))
 
     {:ok, ui_sessions} =
@@ -608,9 +678,11 @@ defmodule SymphonyElixir.Runner.Walk do
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
-            services_fault: services_fault,
+            services_faults: services_faults,
             service_env: service_env,
-            heavy_asker: context.heavy_asker
+            start_services: context.start_app_services,
+            heavy_asker: context.heavy_asker,
+            on_crash: &ToolCrash.record(context, &1, &2, &3)
           ] ++ pass_end(context)
       )
 
@@ -619,7 +691,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # A coding run of a web product looks at its pages with the same tools: one set of UI sessions for
   # the whole walk, which drives the manifest's web products alone, named. Nothing starts before the
-  # agent's first ask: its services then (`add_app_services/2`), and the app, built from the workspace
+  # agent's first ask: its services then (`with_app_services_starter/1`), and the app, built from the workspace
   # as it is and built again once it changed. What its tools could not start is the agent's to fix,
   # never the host's fault: its end reports no pass.
   defp start_ui_sessions(%{kind: kind, walker: walker} = context) when kind in @coding_kinds do
@@ -654,8 +726,9 @@ defmodule SymphonyElixir.Runner.Walk do
             rebuild_on_change: true,
             read_software: &read_software(context, &1),
             verdict: false,
-            start_services: fn -> add_app_services(context, subjects) end,
-            heavy_asker: context.heavy_asker
+            start_services: context.start_app_services,
+            heavy_asker: context.heavy_asker,
+            on_crash: &ToolCrash.record(context, &1, &2, &3)
           ] ++ pass_end(context)
       )
 
@@ -685,37 +758,12 @@ defmodule SymphonyElixir.Runner.Walk do
       else: []
   end
 
-  # The services a coding run's web products need (theirs and those of what they connect to), added
-  # beside those already running, which keep running: the walker is told first, so the run's end
-  # removes them. Answers why the host could not start them (nil when it did) and the connection
-  # variables of every service the run has.
-  defp add_app_services(context, subjects) do
-    running = RunServices.listed(context.run_services)
-    missing = context.manifest |> AppServices.needed(subjects) |> Enum.reject(fn service -> Enum.any?(running, &(&1.service.name == service.name)) end)
-    fault = add_missing_services(context, missing)
-    running = if fault, do: running, else: running ++ Enum.map(missing, &%{service: &1, by: "manifest"})
-    if fault == nil and missing != [], do: RunServices.provisioned(running, context.run_services)
-    {fault, Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))}
+  # What an app needs starts as the app does: the services the manifest it is started from says, beside those
+  # already running. The walker is told first, so the run's end removes them.
+  defp with_app_services_starter(context) do
+    options = Keyword.merge([on_asked: context.services_asked, app_services: context.app_services], context.run_services)
+    Map.put(context, :start_app_services, &RunServices.start_for_app(context.agent_socket, context.run_id, &1, &2, options))
   end
-
-  defp add_missing_services(_context, []), do: nil
-
-  defp add_missing_services(context, services) do
-    context.services_asked.()
-
-    case context.app_services.add(context.agent_socket, services, context.run_id) do
-      :ok ->
-        nil
-
-      {:error, refusal} ->
-        detail = services_refusal(services, refusal)
-        Logger.warning("Runner walk of run #{context.run_id} could not add its app services: #{detail}")
-        detail
-    end
-  end
-
-  defp services_refusal(services, {:refused, status, body}), do: "the host could not start the app services #{Enum.map_join(services, ", ", & &1.name)} (#{status}): #{body}"
-  defp services_refusal(services, {:unreachable, detail}), do: "the app services #{Enum.map_join(services, ", ", & &1.name)} could not be asked for: #{detail}"
 
   # A run that writes code has each commit's builds made while it goes on, for the QA pass after it.
   defp start_commit_builds(%{kind: "qa"} = context), do: context
@@ -741,35 +789,25 @@ defmodule SymphonyElixir.Runner.Walk do
   # manifest's when the spec names no pass), and the ones attached to the ticket's runs, are started before
   # the walk; a code run with none attached starts with none. Either way the run's list of
   # services is its own, never an earlier run's. The connection variables of the ones that started
-  # (none on a fault) go to a QA run's UI sessions, so every command of a product's app gets them.
+  # go to a QA run's UI sessions, so every command of a product's app gets them.
   defp start_services(context) do
     declared = if context.kind == "qa", do: AppServices.needed(context.manifest, QaSteps.subjects(QaSteps.passes(context.spec))), else: []
     attached = Enum.reject(RunServices.attached(context.spec), fn service -> Enum.any?(declared, &(&1.name == service.name)) end)
-    started = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
-    fault = start_app_services(context, Enum.map(started, & &1.service))
-    running = if(fault, do: [], else: started)
+    wanted = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
+    options = [on_asked: context.services_asked, app_services: context.app_services]
+    {running, faults} = RunServices.start_before_walk(context.agent_socket, context.run_id, wanted, options)
+    Enum.each(faults, &tell_unstarted_service(&1, context))
     RunServices.provisioned(running, context.run_services)
-    service_env = Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
-    Map.merge(context, %{services_fault: fault, service_env: service_env})
+    Map.merge(context, %{services_faults: faults, service_env: RunServices.variables(running)})
   end
 
   # Tells the walker a service was asked of the host, so the run's end removes what started.
   defp services_asked(walker), do: fn -> send(walker, {__MODULE__, :app_services_asked}) end
 
-  defp start_app_services(_context, []), do: nil
-
-  # The walker is told before the host is asked, so a stop during the start removes what started.
-  defp start_app_services(context, services) do
-    context.services_asked.()
-
-    case context.app_services.start(context.agent_socket, services, context.run_id) do
-      :ok ->
-        nil
-
-      {:error, detail} ->
-        Logger.warning("Runner walk of run #{context.run_id} could not start its app services: #{detail}")
-        detail
-    end
+  # The run goes on without it: what needs it says so when it is asked for, and the ticket says why now.
+  defp tell_unstarted_service({name, why}, context) do
+    Logger.warning("Runner walk of run #{context.run_id} could not start its service #{name}: #{why}")
+    RemoteSink.record_event(context, "note", %{text: "The service #{name} did not start for this run, which goes on without it: #{why}"}, [])
   end
 
   defp stop_app_services(%{app_services_asked: true} = context) do
@@ -889,7 +927,10 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
       {:turn, next_step, carry} ->
-        after_machine_steps(steps, next_step, carry, context)
+        # What a step read while Symphony was out of reach past its wait is no answer to send an agent back with.
+        if symphony_away?(context),
+          do: {:interrupted, step.id, unreachable_words()},
+          else: after_machine_steps(steps, next_step, carry, context)
 
       {:paused, paused, question_id} ->
         with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), record_pending(&2)))
@@ -923,14 +964,62 @@ defmodule SymphonyElixir.Runner.Walk do
         walk(steps, first_check_step(steps) || next_step, nil, %{}, context)
 
       {:conflict, [_ | _] = files} ->
-        walk(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, %{}, context)
+        back_to_agent(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, context)
 
       _current_or_not_taken ->
-        walk(steps, next_step, carry, %{}, context)
+        back_to_agent(steps, next_step, carry, context)
     end
   end
 
+  defp after_machine_steps(steps, next_step, %{step: _failed} = carry, context) when not is_map_key(carry, :asked_by_review),
+    do: back_to_agent(steps, next_step, carry, context)
+
   defp after_machine_steps(steps, next_step, carry, context), do: walk(steps, next_step, carry, %{}, context)
+
+  # A failed step goes back to the agent, once on the same inputs: when the agent's step changed nothing
+  # the step reads and it failed again, one more round would only say it a third time, so the run ends
+  # with both, for whoever can act on what the agent cannot. The second try is what tells a failure that
+  # comes and goes, or that the agent settled outside the workspace, from one that stays.
+  defp back_to_agent(steps, next_step, %{step: failed} = carry, context) do
+    context = Map.put(context, :changes, PhaseSteps.changes(context))
+    inputs = failed_inputs(failed, context)
+
+    if inputs && same_inputs?(context.failed_inputs[failed.id], inputs, failed, context) do
+      {:failed, failed.id, same_failure_words(failed, next_step, context)}
+    else
+      walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
+    end
+  end
+
+  # What a step failed on: the workspace's files and the services started (`WorkspaceState`), and its head
+  # when nothing was uncommitted. None for a step that reads the ticket's state, or files git cannot read.
+  defp failed_inputs(step, context) do
+    started? = &(&1.type == "service.started" and &1.run_id == context.run_id)
+    services = context |> RemoteSink.step_events() |> Enum.count(started?)
+    clean_head = if context.changes[:clean], do: context.changes[:head]
+    state = if PhaseSteps.rests_on_workspace?(step, context), do: WorkspaceState.read(context.workspace, services)
+    if state, do: %{state: state, services: services, clean_head: clean_head}
+  end
+
+  defp same_inputs?(nil, _inputs, _step, _context), do: false
+  defp same_inputs?(%{state: state}, %{state: state}, _step, _context), do: true
+
+  defp same_inputs?(%{services: services, clean_head: head}, %{services: services}, step, context) when is_binary(head),
+    do: PhaseSteps.reads_nothing_changed_since?(step, head, context)
+
+  defp same_inputs?(_earlier, _inputs, _step, _context), do: false
+
+  defp same_failure_words(failed, agent_step, context) do
+    ~s(The "#{failed.title}" step failed twice on the same inputs: the "#{agent_step.title}" step changed nothing it reads. ) <>
+      "How it failed: #{recorded_reason(failed, context)} What the agent said: #{recorded_reason(agent_step, context)}"
+  end
+
+  # Why the step's last end in this run says it ended so.
+  defp recorded_reason(step, context) do
+    ends = Enum.filter(RemoteSink.step_events(context), &(&1.type == "step.completed" and &1.run_id == context.run_id and &1.payload.step_id == step.id))
+    reason = ends |> List.last(%{payload: %{}}) |> Map.get(:payload) |> Map.get(:reason) || "nothing"
+    String.trim_trailing(reason, ".") <> "."
+  end
 
   defp machine_notice(context, {:started, step, _deadline}), do: at_step(context, step.id)
   defp machine_notice(_context, _notice), do: :ok
@@ -1091,12 +1180,14 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp agent_turn(steps, step, carry, notes, context) do
     started_at = DateTime.utc_now()
+    turn_began = System.monotonic_time()
     :ok = PhaseSteps.record_turn_started(step, context)
 
     case run_turn(step, carry, notes, context) do
       {:ok, context, asked} ->
         context = with_turn_lines(context, step)
-        outcome = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
+        recorded = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
+        outcome = or_unreached(recorded, turn_began, context)
         :ok = PhaseSteps.keep_agent_transcript(step, context, started_at)
         outcome |> paused_on(asked, step, context, started_at) |> after_agent(steps, step, notes, context)
 
@@ -1135,6 +1226,11 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp with_qa_verdict(outcome, _context), do: outcome
 
+  # A turn that recorded no end while a call of its agent's gave up on reaching Symphony is not a turn
+  # without one: the record may be what was lost.
+  defp or_unreached(:none, turn_began, context), do: if(RunApiClient.gave_up_since?(turn_began, context.run_api), do: :unreached, else: :none)
+  defp or_unreached(outcome, _turn_began, _context), do: outcome
+
   # The questions a step waits on are the ones the runner saw the agent ask in the turn (`asked`, the
   # question tool's results, oldest first), never an id the agent typed. A turn that asked any pauses
   # its step on all of them, as on the Mac, recording the paused end when the agent's own names none
@@ -1171,6 +1267,14 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp after_agent({:paused_on, question_ids}, steps, step, _notes, context),
     do: with_answers(step, question_ids, context, &walk(steps, step, nil, %{resume: resume_note(step, &1)}, &2))
+
+  # The step's turn runs again once Symphony answers, not counted as one that recorded nothing.
+  defp after_agent(:unreached, steps, step, notes, context) do
+    case RunApiClient.await_reachable(context.run_api) do
+      {:ok, _reached} -> walk(steps, step, nil, Map.put(notes, :unreached, true), context)
+      {:error, _away} -> {:interrupted, step.id, unreachable_words()}
+    end
+  end
 
   defp after_agent(:none, steps, step, notes, context) when not is_map_key(notes, :reminder),
     do: walk(steps, step, nil, %{reminder: true}, context)
@@ -1499,7 +1603,8 @@ defmodule SymphonyElixir.Runner.Walk do
             {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
 
           {:ok, answers} ->
-            go_on.(answers, context |> granted(answers) |> Map.put(:taken_pending, answers -- known))
+            # What the person did or said may be what a failed step lacked.
+            go_on.(answers, context |> granted(answers) |> Map.merge(%{taken_pending: answers -- known, failed_inputs: %{}}))
         end
     end
   end

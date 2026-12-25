@@ -146,7 +146,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureSaveTest do
     assert %{"site" => %{"memory_mb" => 1024}, "api" => %{"memory_mb" => 512}, "postgres" => %{"memory_mb" => 1024}, "redis" => %{"memory_mb" => 384}} = services
     assert {true, %{"revision" => %{"number" => 2}}} = save.(%{args | "services" => %{"site" => %{}}})
     assert {false, %{"error" => %{"reason" => "cannot_save"}}} = save.(%{args | "host_id" => "hst_nothing"})
-    assert {false, %{"error" => %{"reason" => "invalid_services"}}} = save.(%{args | "services" => ["site"]})
+    assert {false, %{"error" => %{"code" => "argument_shape"}}} = save.(%{args | "services" => ["site"]})
     assert [%{revision: %{number: 1}}, %{revision: %{number: 2}}] = Infrastructure.environments("shop")
   end
 end

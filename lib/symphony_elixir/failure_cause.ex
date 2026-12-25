@@ -45,6 +45,7 @@ defmodule SymphonyElixir.FailureCause do
   defp words({:relay_unanswered, :closed}), do: "it closed the connection before it answered"
   defp words({:relay_unanswered, reason}), do: "it gave no answer (#{words(reason)})"
   defp words({:relay_refused, status, body}) when is_binary(body), do: "it answered HTTP #{status}: #{body}"
+  defp words({:symphony_unreachable, last_answer}), do: "Symphony could not be reached, and the wait for it ran out (last: #{words(last_answer)})"
   defp words({:status, status}), do: "it answered HTTP #{status}"
   defp words({:status, status, %{"error" => %{"message" => message}}}) when is_binary(message), do: "it answered HTTP #{status}: #{describe(message)}"
   defp words({:status, status, _body}), do: "it answered HTTP #{status}"

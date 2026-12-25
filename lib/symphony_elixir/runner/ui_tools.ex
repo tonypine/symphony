@@ -62,8 +62,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   (`tool_failed`); it never ends the run.
 
   A product the pass cannot give what it declares is refused with an `environment_fault` naming
-  why, before anything starts: `app.services` the host could not start (`services_fault`, the
-  words `SymphonyElixir.Runner.AppServices.start/3` answered), or `app.secrets` on a desktop app
+  why, before anything starts: one of its `app.services` the host could not start (`services_faults`, why
+  each did not, `SymphonyElixir.Runner.RunServices.start_before_walk/4`, or what `start_services`
+  answers as the app starts, which names the service), or `app.secrets` on a desktop app
   (`symphony-desktop` holds no secret). Services the host started are on the sandbox's network,
   each at its name, and every command of a product's app gets their connection variables
   (`service_env`: `DATABASE_URL`, `REDIS_URL`, ...).
@@ -81,12 +82,12 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.AgentTools.{ArgumentShape, FailureAnswer}
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction}
+  alias SymphonyElixir.Runner.{AppEnvironment, AppServices, QaEvidence, SecretRedaction}
   alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, Element, KeyPress, NearestNames}
@@ -225,14 +226,19 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
-            # Why the host could not start the run's services; `{:start, starter}` until a coding run starts them.
-            services_fault: nil,
+            # `faults`: why each of a QA run's services the host could not start before its walk did not;
+            # `start`: what starts the ones an app needs.
+            services: %{faults: %{}, start: nil},
             head_tree: nil,
+            # Told a tool whose own code failed: its name, the reference its answer gives, and the error.
+            on_crash: nil,
             # A coding run's: the tree its app started from, the arguments it started with, and what reads the
             # workspace's own manifest as it is now (nil: a QA pass's).
             rebuild: nil,
-            call_timeout_ms: @call_timeout_ms,
-            catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
+            timeouts: %{
+              call_ms: @call_timeout_ms,
+              catalog_draw_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}
+            },
             # How often a wait looks, and how long a window has to open, a switched appearance to be drawn
             # and a place's proof to show.
             waits: %{
@@ -269,13 +275,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
+  default), `on_crash` (told a tool whose own code failed: its name, the reference its answer gives and the error), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
   started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
-  `services_fault` (why the host could not start the run's
-  `app.services`, nil when it did or there were none), `start_services` (a coding run's: called once,
-  before the first app environment starts, it starts the services and answers `{services_fault,
-  service_env}`, which stand in for those two options), `read_software` (a coding run's: answers the
+  `services_faults` (why each of the run's services the host could not start did not, by its name on the
+  network; none by default), `start_services` (given the pass's manifest and the
+  name of the product whose app environment is about to start, it starts the services they need that do not
+  run yet and answers `{:ok, service_env}`, which stands in for that option, or `{:error, why}`,
+  `SymphonyElixir.Runner.RunServices.start_for_app/5`; without it none is started), `read_software` (a coding run's: answers the
   workspace's own `%{manifest:, subjects:}` as it is now, `:unchanged` to keep the pass's, or
   `{:error, detail}` when its manifest is refused), `rebuild_on_change` (a coding run's: the app
   is stopped and started again, built from the workspace as it is, when `ui_start_app` or `ui_open`
@@ -309,12 +316,18 @@ defmodule SymphonyElixir.Runner.UiTools do
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
-      services_fault: services_fault(options),
+      services: %{
+        faults: Keyword.get(options, :services_faults, %{}),
+        start: Keyword.get(options, :start_services) || fn _manifest, _product -> {:ok, app_options[:service_env]} end
+      },
       head_tree: head_tree,
+      on_crash: options[:on_crash] || (&unrecorded_crash/3),
       rebuild: rebuild(options),
       built: already_built(Keyword.get(options, :built, []), head_tree, workspace),
-      call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
-      catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
+      timeouts: %{
+        call_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
+        catalog_draw_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms})
+      },
       waits: %{
         poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
         window_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
@@ -327,13 +340,6 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp rebuild(options) do
     if Keyword.get(options, :rebuild_on_change, false),
       do: %{tree: nil, start: nil, read_software: Keyword.get(options, :read_software, fn _workspace -> :unchanged end)}
-  end
-
-  defp services_fault(options) do
-    case Keyword.get(options, :start_services) do
-      start when is_function(start, 0) -> {:start, start}
-      nil -> Keyword.get(options, :services_fault)
-    end
   end
 
   # A tree that can't be read has nothing made from it: the build says so when it is asked for.
@@ -533,20 +539,34 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
     end
   rescue
-    exception -> {crashed(name, Exception.format(:error, exception, __STACKTRACE__)), state}
+    exception -> {crashed(name, arguments, Exception.format(:error, exception, __STACKTRACE__), state), state}
   catch
-    :exit, reason -> {crashed(name, Exception.format(:exit, reason, __STACKTRACE__)), state}
+    :exit, reason -> {crashed(name, arguments, Exception.format(:exit, reason, __STACKTRACE__), state), state}
+  end
+
+  # Each tool refuses in its own words what it knows to be wrong. An argument of a shape none foresaw is
+  # refused here, never told as Symphony's fault.
+  defp crashed(name, arguments, error, state) do
+    schema = if name in @tool_names, do: tool_spec(name)["inputSchema"], else: %{}
+
+    case ArgumentShape.check(schema, arguments) do
+      {:error, {:argument_shape, detail}} -> {:error, "invalid_params", detail}
+      :ok -> crashed(name, error, state)
+    end
   end
 
   # The arguments may be the cause, so the agent is told to look at them too.
-  defp crashed(name, error) do
+  defp crashed(name, error, state) do
     %{"code" => code, "reference" => reference} = FailureAnswer.crashed(ui_tool_name(name))
     Logger.error("runner.ui_tool_crashed tool=#{name} reference=#{reference} #{error}")
+    state.on_crash.(to_string(name), reference, error)
 
     {:error, code,
      "Symphony itself failed while it ran `#{ui_tool_name(name)}`. Check that the arguments have the shape the tool describes; " <>
-       "when they do, the fault is in Symphony's code: its log holds the error under the reference #{reference}, to quote if you report this."}
+       "when they do, the fault is in Symphony's code: the ticket holds the error under the reference #{reference}, to quote if you report this."}
   end
+
+  defp unrecorded_crash(_tool, _reference, _error), do: :ok
 
   defp ui_tool_name(name) when is_binary(name), do: ToolNames.marker_or_given(name)
   defp ui_tool_name(name), do: to_string(name)
@@ -613,7 +633,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc "Stops every app and closes every session of the pass: what did not stop is `settle_end/2`'s to say."
   @spec close(t()) :: t()
   def close(state) do
-    {_stopped, _unstopped, state} = stop_everything(state, min(state.call_timeout_ms, @close_stop_timeout_ms))
+    {_stopped, _unstopped, state} = stop_everything(state, min(state.timeouts.call_ms, @close_stop_timeout_ms))
     state
   end
 
@@ -752,7 +772,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run(:start_app, arguments, state), do: start_app(arguments, state, &opening_left_to_app/3)
 
   defp run("ui_stop_app", _arguments, state) do
-    case stop_everything(state, state.call_timeout_ms) do
+    case stop_everything(state, state.timeouts.call_ms) do
       {stopped, [], state} -> {{:ok, stopped}, state}
       {_stopped, unstopped, state} -> {{:error, "app_not_stopped", Enum.map_join(unstopped, "; ", &"#{&1.product}: #{&1.detail}")}, state}
     end
@@ -1779,7 +1799,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A call's bound: the pass's, or the longest one call takes when the adapter declares the tool
   # slower than that (its max_ms), so the runner waits as long as conformance holds it to.
-  defp call_timeout_ms(state, entry, method), do: max(state.call_timeout_ms, Capabilities.max_ms(entry.capabilities, Protocol.tool(method)) || 0)
+  defp call_timeout_ms(state, entry, method), do: max(state.timeouts.call_ms, Capabilities.max_ms(entry.capabilities, Protocol.tool(method)) || 0)
 
   defp add_gap(state, gap) do
     if gap in state.gaps do
@@ -2046,11 +2066,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:environment, nil} <- {:environment, state.environments[product.name]},
          {:ok, products} <- RepoManifest.app_order(state.manifest, product.name),
-         state = services_started(state),
-         :ok <- refusal(product, products, state.services_fault),
+         :ok <- refusal(product, products, state.services.faults),
+         {:ok, state} <- with_services(state, product),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       app_failures = Map.delete(state.app_failures, product.name)
-      faults = cleared_port_fault(state.faults, product.name)
+      faults = cleared_start_faults(state.faults, product.name)
       {:ok, %{state | environments: Map.put(state.environments, product.name, environment), app_failures: app_failures, faults: faults}}
     else
       {:environment, _started} ->
@@ -2076,18 +2096,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A coding run's services start at its first app environment, once: what they answer stands in for
-  # the services a QA run starts before its walk.
-  defp services_started(%{services_fault: {:start, start}} = state) do
-    {fault, service_env} = start.()
-    %{state | services_fault: fault, app_options: Keyword.put(state.app_options, :service_env, service_env)}
+  # The services the product's app and those it connects to need, as the pass's manifest says them now, run
+  # before any of them starts, and every command of theirs has the variables of all the run has.
+  defp with_services(state, product) do
+    case state.services.start.(state.manifest, product.name) do
+      {:ok, service_env} -> {:ok, %{state | app_options: Keyword.put(state.app_options, :service_env, service_env)}}
+      {:error, why} -> {:refused, "services", why}
+    end
   end
 
-  defp services_started(state), do: state
-
-  # A port held at an earlier start is cleared once the product starts cleanly.
-  defp cleared_port_fault(faults, product) do
-    case faults |> Map.get(product, []) |> Enum.reject(&(&1["kind"] == "port")) do
+  # A port held, or a service that did not start, at an earlier start is cleared once the product starts cleanly.
+  defp cleared_start_faults(faults, product) do
+    case faults |> Map.get(product, []) |> Enum.reject(&(&1["kind"] in ["port", "services"])) do
       [] -> Map.delete(faults, product)
       kept -> Map.put(faults, product, kept)
     end
@@ -2112,13 +2132,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # What the pass cannot give a product, asked of the product and of those its app needs.
-  defp refusal(product, products, services_fault) do
-    with_services = Enum.filter(products, &(&1.app && &1.app.services != []))
+  defp refusal(product, products, services_faults) do
+    unstarted =
+      for %{app: %{services: services}} = needing <- products,
+          name <- services,
+          why = services_faults[AppServices.network_name(name)],
+          do: "#{needing.name} needs the service #{name}, which the host did not start: #{why}"
 
     cond do
-      with_services != [] and services_fault != nil ->
-        names = Enum.map_join(with_services, ", ", &"#{&1.name} (#{Enum.join(&1.app.services, ", ")})")
-        {:refused, "services", "#{names} need app.services the host did not start: #{services_fault}"}
+      unstarted != [] ->
+        {:refused, "services", Enum.join(unstarted, "; ")}
 
       (AppEnvironment.desktop_app?(product) and product.app) && product.app.secrets != [] ->
         {:refused, "host", "#{product.name} declares app.secrets (#{Enum.join(product.app.secrets, ", ")}), and a desktop app gets none: symphony-desktop holds no secret"}
@@ -2236,7 +2259,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The catalog a product draws itself, when its catalog names no other product.
   defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(state, method, params)) |> keep_pictures(entry)
 
-  defp catalog_timeout(%{catalog_draw_timeout_ms: {base, per_entry}}, "catalog_draw", %{"entries" => entries}), do: base + per_entry * length(entries)
+  defp catalog_timeout(%{timeouts: %{catalog_draw_ms: {base, per_entry}}}, "catalog_draw", %{"entries" => entries}), do: base + per_entry * length(entries)
   defp catalog_timeout(_state, _method, _params), do: nil
 
   # The catalog that opens in `product`: the one it draws itself, or the one it serves for another product.
@@ -2896,10 +2919,11 @@ defmodule SymphonyElixir.Runner.UiTools do
       waited_in_vain = {{:error, "timeout", "nothing matching #{Jason.encode!(condition.locator)} was #{expected} within #{condition.timeout_ms} ms"}, state}
       if condition.absent, do: with_names_left(waited_in_vain, condition), else: with_names_after_wait(waited_in_vain, entry, condition)
     else
-      {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.call_timeout_ms))
+      {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.timeouts.call_ms))
 
       case wait_outcome(answer, condition) do
-        :again -> wait_again(state, entry, %{condition | left: []}, deadline)
+        # A find that gave no answer says nothing of what is left: what the last one read stands.
+        :again -> wait_again(state, entry, condition, deadline)
         {:shown, element} -> wait_again(state, entry, %{condition | left: {:shown, element}}, deadline)
         :unmatched -> gone_unless_named(state, entry, condition, deadline)
         :missing -> in_any_role(state, entry, condition, deadline)
@@ -2914,7 +2938,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp in_any_role(state, entry, condition, deadline) do
     with %{} = locator <- unkinded(condition.locator),
          timeout_ms = max(deadline - System.monotonic_time(:millisecond), 1),
-         {answer, state} = request(state, entry, "find", locator, min(timeout_ms, state.call_timeout_ms)),
+         {answer, state} = request(state, entry, "find", locator, min(timeout_ms, state.timeouts.call_ms)),
          {:done, {:ok, %{"element" => element}}} <- wait_outcome(answer, condition) do
       {{:ok, %{"element" => element, "note" => "Its role is #{element["role"]}, not #{condition.locator["role"]}."}}, state}
     else

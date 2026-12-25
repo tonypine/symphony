@@ -307,6 +307,17 @@ defmodule SymphonyElixir.PlaybookTest do
     assert String.replace(review_brief, ~r/\s+/, " ") =~ "Write it with `linear_write_review_brief(body)`, at every handoff."
   end
 
+  test "scoped_tools says how the base branch comes in, in a run with the tools for it and in one without" do
+    assert {:ok, body} = fetch("scoped_tools")
+    flat = String.replace(body, ~r/\s+/, " ")
+
+    assert flat =~ "To merge the base branch into your branch, use `github_sync_base()`"
+
+    assert flat =~
+             "A run without these two tools (a run on a host) fetches nothing itself: Symphony fetched `origin` when the run started, and merged the base branch in where it merges cleanly. " <>
+               "Where it does not, merge the fetched copy in your shell (`git merge origin/<base branch>`), resolve the conflicts and commit the merge."
+  end
+
   test "scoped_tools lists the document tools for a ticket's long-lived artifacts" do
     assert {:ok, body} = fetch("scoped_tools")
     flat = String.replace(body, ~r/\s+/, " ")

@@ -214,13 +214,18 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       end
 
       open = fn context, state ->
-        opts = [git_runner: branch_runner(workspace), gh_runner: github.(state)]
+        git = fn
+          ["ls-remote", "--symref", "origin", "HEAD"], _opts -> {"ref: refs/heads/#{state.default_branch}\tHEAD\n", 0}
+          args, git_opts -> branch_runner(workspace).(args, git_opts)
+        end
+
+        opts = [git_runner: git, gh_runner: github.(state)]
         GitHub.create_pull_request(context, "Title", "Body", false, opts)
       end
 
       context = scoped_context(workspace)
       on_host = context |> Map.put(:workspace, nil) |> update_in([:command_security], &Map.merge(&1, %{current_branch: "auto/ACME-3051", base_branch: "develop"}))
-      %{open: open, context: context, on_host: on_host}
+      %{workspace: workspace, open: open, context: context, on_host: on_host}
     end
 
     # GitHub's refusal says "No commits between" too: the answer comes from what GitHub has, not from these words.
@@ -242,6 +247,18 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       on_base = update_in(on_host.command_security, &Map.merge(&1, %{current_branch: "main", base_branch: "main"}))
 
       assert open.(on_base, %{refusal: "head branch \"main\" is the same as base branch \"main\", cannot create a pull request\n"}) == {:error, {:branch_is_base, "main"}}
+    end
+
+    test "judges the base branch by the one the ticket's repository names, never by GitHub's words", %{workspace: workspace, open: open, context: context, on_host: on_host} do
+      own = "auto/ACME-3051"
+      # The words GitHub answers a branch opened into itself with.
+      same = %{refusal: "head branch \"#{own}\" is the same as base branch \"#{own}\", cannot create a pull request\n", ahead: 0}
+
+      # A session on this machine reads it as its repository's sync does: the remote's own, with none set.
+      File.mkdir_p!(workspace)
+      assert open.(context, Map.merge(same, %{default_branch: own})) == {:error, {:branch_is_base, own}}
+      assert open.(context, Map.merge(same, %{default_branch: "develop"})) == {:error, {:no_commits_for_pull_request, own, "develop", :push_tool}}
+      assert open.(on_host, same) == {:error, {:no_commits_for_pull_request, own, "develop", :handoff_step}}
     end
 
     test "names the pull request that is open already, and records no handoff", %{open: open, context: context} do

@@ -6,8 +6,9 @@ defmodule SymphonyElixir.Runner.RunServices do
   A service starts for a run only when it is asked for. The manifest's `services` are the
   catalogue of what the repository knows (each one's image, version and port): a name such as
   `redis` is resolved from it (`SymphonyElixir.Runner.AppServices.named/3`), and nothing of it
-  starts by itself in a code run but what its tests need: a test runner's services are started as it
-  is run, by `run_tests` or a tests step, unless they run already (`start_for_tests/6`). Two kinds are started before the walk
+  starts by itself but what the manifest says the run's apps and tests need, each unless it runs
+  already: an app's services as the app is started (`start_for_app/5`), and a test runner's as it is
+  run, by `run_tests` or a tests step (`start_for_tests/6`). Two kinds are started before the walk
   (`SymphonyElixir.Runner.Walk`): a QA run's products' services, and the ones the Conductor
   attached to the ticket's runs at planning (`spec.services`, `attached/1`,
   `SymphonyElixir.TicketServices`), so the agent finds them running.
@@ -21,8 +22,8 @@ defmodule SymphonyElixir.Runner.RunServices do
       details. Asked for one that runs, it answers the same again.
 
   The services started for a run before its walk are made known with `provisioned/3`. Each service
-  started is recorded on the ticket (`service.started`, with who asked for it: `manifest` for a QA
-  run's and a test runner's, `conductor` for an attached one, `agent` for the tool's), and the runner keeps the run's list (`running/1`, a file beside
+  started is recorded on the ticket (`service.started`, with who asked for it: `manifest` for an
+  app's and a test runner's, `conductor` for an attached one, `agent` for the tool's), and the runner keeps the run's list (`running/1`, a file beside
   the agent's env file), which each run starts anew.
 
   The variables of the running services reach every command of the run: the agent's shell through
@@ -130,7 +131,8 @@ defmodule SymphonyElixir.Runner.RunServices do
   end
 
   @doc """
-  Starts the services the test runner `runner` (its entry of the manifest) needs for `files`
+  Starts the services the test runner `runner` (its entry of the run's manifest, with those the
+  workspace's manifest adds to it now) needs for `files`
   (`SymphonyElixir.Runner.AppServices.list_needed_for_tests/3`) and that do not run yet, beside the ones
   that do, each until the run ends, as `start_service` does; they are recorded as the manifest's.
   Answers the variables of all it needs, or why the first one that did not start did not, naming it.
@@ -139,13 +141,40 @@ defmodule SymphonyElixir.Runner.RunServices do
   @spec start_for_tests(Path.t() | nil, String.t(), map(), [String.t()], pos_integer(), keyword()) ::
           {:ok, %{String.t() => String.t()}} | {:error, String.t()}
   def start_for_tests(socket, run_id, runner, files, timeout_ms, options) do
-    needed = options |> catalogue() |> AppServices.list_needed_for_tests(runner, files)
+    manifest = catalogue(options)
+    needed = AppServices.list_needed_for_tests(manifest, runner_now(runner, manifest), files)
+
+    with {:error, {service, why}} <- start_needed(needed, socket, run_id, timeout_ms, options),
+         do: {:error, "the service #{service.name}, which these tests need, did not start, so none of them ran: #{why}"}
+  end
+
+  @doc """
+  Starts the services the app of `product` and the apps it connects to need, as `manifest` (the one
+  of the checkout the run works in) says (`SymphonyElixir.Runner.AppServices.needed/2`), and that do
+  not run yet, as `start_for_tests/6` does a test runner's. Answers the variables of every service
+  the run has, the ones attached to it or that its agent started among them, or why the first one
+  that did not start did not, naming it. They all start within the host agent's own bounds. `options` as `call/5`'s.
+  """
+  @spec start_for_app(Path.t() | nil, String.t(), RepoManifest.t(), String.t(), keyword()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, String.t()}
+  def start_for_app(socket, run_id, manifest, product, options) do
+    case manifest |> AppServices.needed([product]) |> start_needed(socket, run_id, AppServices.start_timeout_ms(), options) do
+      {:ok, variables} -> {:ok, options |> listed() |> variables() |> Map.merge(variables)}
+      {:error, {service, why}} -> {:error, "the service #{service.name}, which the app of #{product} needs, did not start, so #{product} was not started: #{why}"}
+    end
+  end
+
+  # A change that makes the tests need another service names it in its own manifest.
+  defp runner_now(%{"services" => names} = runner, manifest), do: %{runner | "services" => Enum.uniq(names ++ RepoManifest.test_services(manifest.raw, runner))}
+  defp runner_now(runner, _manifest), do: runner
+
+  defp start_needed(needed, socket, run_id, timeout_ms, options) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
     Enum.reduce_while(needed, {:ok, %{}}, fn service, {:ok, variables} ->
       case start_unless_running(socket, run_id, service, deadline, options) do
         {:ok, running} -> {:cont, {:ok, Map.merge(variables, AppServices.connection_env(running))}}
-        {:error, refusal} -> {:halt, {:error, "the service #{service.name}, which these tests need, did not start, so none of them ran: #{join_lines(error(refusal)["detail"])}"}}
+        {:error, refusal} -> {:halt, {:error, {service, join_lines(error(refusal)["detail"])}}}
       end
     end)
   end
@@ -232,6 +261,39 @@ defmodule SymphonyElixir.Runner.RunServices do
   defp error({:unreachable, detail}), do: %{"code" => "host_agent_unreachable", "detail" => "The host agent could not be asked: #{detail}"}
 
   @doc """
+  Starts the services `wanted` before the walk of run `run_id`, in place of an earlier run's: the ones
+  that started, and why each other one did not, by its name. The host starts them all at once; when
+  it could not, each is asked for alone, so one that does not start keeps none of the others from it.
+  `options` as `call/5`'s.
+  """
+  @spec start_before_walk(Path.t() | nil, String.t(), [running()], keyword()) ::
+          {[running()], %{String.t() => String.t()}}
+  def start_before_walk(_socket, _run_id, [], _options), do: {[], %{}}
+
+  def start_before_walk(socket, run_id, wanted, options) do
+    app_services = Keyword.get(options, :app_services, AppServices)
+    # Told before the host is asked, so a stop during the start removes what started.
+    Keyword.get(options, :on_asked, fn -> :ok end).()
+
+    case {app_services.start(socket, Enum.map(wanted, & &1.service), run_id), wanted} do
+      {:ok, _all} -> {wanted, %{}}
+      {{:error, why}, [%{service: only}]} -> {[], %{only.name => why}}
+      {{:error, _why_one_did_not}, _several} -> start_each(app_services, socket, run_id, wanted)
+    end
+  end
+
+  defp start_each(app_services, socket, run_id, wanted) do
+    asked = Enum.map(wanted, &{&1, app_services.add(socket, [&1.service], run_id)})
+
+    faults =
+      for {%{service: service}, {:error, refusal}} <- asked, into: %{} do
+        {service.name, join_lines(error(refusal)["detail"])}
+      end
+
+    {for({one, :ok} <- asked, do: one), faults}
+  end
+
+  @doc """
   Makes the services started for a run before its walk known (see the moduledoc): they become the
   run's list, in place of an earlier run's, with their variables, and each is reported as
   `service.started` by who asked for it (`"manifest"`: the repository's manifest names it for a QA
@@ -280,7 +342,7 @@ defmodule SymphonyElixir.Runner.RunServices do
   # one with none, writes nothing.
   defp export(running, options) do
     home = home(options)
-    variables = Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
+    variables = variables(running)
 
     with true <- running(home) != running,
          :ok <- File.mkdir_p(Path.dirname(list_file(home))),
@@ -294,6 +356,10 @@ defmodule SymphonyElixir.Runner.RunServices do
 
     Keyword.get(options, :set_env, &set_runner_env/1).(variables)
   end
+
+  @doc "The variables the clients of the `running` services read (`AppServices.connection_env/1`)."
+  @spec variables([running()]) :: %{String.t() => String.t()}
+  def variables(running), do: Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
 
   defp set_runner_env(variables) do
     System.put_env(variables)

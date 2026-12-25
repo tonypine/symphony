@@ -130,6 +130,25 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert [%Toolchain{tests: [%{"services" => ["redis"]}]}] = manifest.toolchains
     end
 
+    test "a base's test runner also needs the services the branch's entry of it adds, and the branch changes nothing else of it" do
+      map = fn runners ->
+        "version: 7\nstatus: empty\ntoolchain:\n  host: linux\n  tests:\n#{runners}services:\n" <>
+          Enum.map_join(~w(postgres redis), &"  - {name: #{&1}, required_by: [{stage: tests}], source: compose.yml}\n")
+      end
+
+      runner = fn name, run, services -> "    - {#{name}test_files: ['a/*.ts'], run: '#{run}', tool: vitest, #{services}source: package.json}\n" end
+      base = runner.("name: api, ", "vitest run", "services: [postgres], ") <> runner.("name: all, ", "vitest all", "") <> runner.("", "vitest tool", "services: [], ")
+
+      branch =
+        runner.("name: api, ", "true", "services: [redis], ") <>
+          runner.("name: all, ", "true", "services: [redis], ") <> runner.("", "true", "services: [redis], ") <> runner.("name: new, ", "true", "services: [redis], ")
+
+      {:ok, manifest} = RepoManifest.with_software_of(parsed!(map.(base)), parsed!(map.(branch)))
+
+      # One that names none needs every service of the tests already.
+      assert Enum.map(manifest.raw["toolchain"]["tests"], &{&1["run"], &1["services"]}) == [{"vitest run", ["postgres", "redis"]}, {"vitest all", nil}, {"vitest tool", ["redis"]}]
+    end
+
     test "a base scenario covers the parts the branch says it does once one it covered is gone, and goes with the last of them" do
       scenario = fn id, covers -> "  - {id: #{id}, covers: [#{covers}], tool: playwright, run: pnpm e2e, test_files: ['e2e/#{id}/**'], source: package.json}\n" end
       part = &"  - {id: #{&1}, kind: service, paths: [#{&1}], delivery: deploy, source: package.json}\n"

@@ -21,7 +21,8 @@ defmodule SymphonyElixir.StaticChecks do
   `{files}` the changed files in its scope, `{sources}` those that are no test runner's test files,
   both relative to its `dir`. The reader's report arguments are added after it. A command that
   fails is read by its adapter; one that prints nothing the adapter reads keeps its last
-  #{30} lines. An entry that checked nothing is `unrun`, with why, never a finding: the host lacks
+  #{30} lines, and one that printed nothing at all is a finding that says so, with its exit status
+  (`silent`): a failure is never a pass. An entry that checked nothing is `unrun`, with why, never a finding: the host lacks
   its tool (exit status 127, or a package manager that finds no such command), it timed out, could
   not start or its placeholders have no value, or the deadline passed before it started (it is not
   reached).
@@ -54,13 +55,14 @@ defmodule SymphonyElixir.StaticChecks do
   @typedoc """
   One thing a check found: the `file` (relative to the workspace when the tool named one under it,
   nil when it named none), its `line` (nil when none) and what it says; in an outcome, with the
-  `check` that found it.
+  `check` that found it. A `silent` one is a command that failed and printed nothing: its message says so.
   """
   @type finding :: %{
           required(:file) => String.t() | nil,
           required(:line) => pos_integer() | nil,
           required(:message) => String.t(),
-          optional(:check) => String.t()
+          optional(:check) => String.t(),
+          optional(:silent) => true
         }
 
   @typedoc """
@@ -244,6 +246,12 @@ defmodule SymphonyElixir.StaticChecks do
   end
 
   defp entry_result(name, {:ran, findings}, rewritten), do: %{name: name, findings: Enum.map(findings, &Map.put(&1, :check, name)), unrun: nil, rewritten: rewritten}
+
+  defp entry_result(name, {:silent, status}, rewritten) do
+    finding = %{file: nil, line: nil, message: "`#{name}` ended with status #{status} and printed nothing", silent: true}
+    entry_result(name, {:ran, [finding]}, rewritten)
+  end
+
   defp entry_result(name, {:unrun, reason}, rewritten), do: %{name: name, findings: [], unrun: reason, rewritten: rewritten}
 
   defp with_rewritten_findings(%{name: name, rewritten: rewritten} = result, what_to_do) do
@@ -257,8 +265,9 @@ defmodule SymphonyElixir.StaticChecks do
     Map.new(dirty_files(setup, command), &{&1, digest(setup.workspace, &1)})
   end
 
-  # How a command ended: `{:ran, findings}`, or `{:unrun, reason}` when it checked nothing (the
-  # time was up before it started, it timed out, could not start, or the host lacks the tool).
+  # How a command ended: `{:ran, findings}`; `{:silent, status}` when it failed and printed nothing; or
+  # `{:unrun, reason}` when it checked nothing (the time was up before it started, it timed out, could
+  # not start, or the host lacks the tool).
   defp command_result(argv, dir, entry, adapter, setup) do
     remaining_ms = setup.deadline - System.monotonic_time(:millisecond)
 
@@ -287,9 +296,12 @@ defmodule SymphonyElixir.StaticChecks do
       status == 127 -> missing_tool(status)
       (read = adapter.read(output, status)) != [] -> {:ran, read |> Enum.map(&in_workspace(&1, dirs)) |> Enum.uniq()}
       ProjectFiles.tool_missing?(output, status) -> missing_tool(status)
-      true -> {:ran, output |> TestRunner.error_lines() |> Enum.take(-@fallback_lines) |> Enum.map(&%{file: nil, line: nil, message: &1})}
+      true -> unparsed(TestRunner.error_lines(output), status)
     end
   end
+
+  defp unparsed([], status), do: {:silent, status}
+  defp unparsed(lines, _status), do: {:ran, lines |> Enum.take(-@fallback_lines) |> Enum.map(&%{file: nil, line: nil, message: &1})}
 
   defp missing_tool(status), do: {:unrun, "not installed on this host (exit status #{status})"}
 

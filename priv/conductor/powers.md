@@ -166,12 +166,14 @@ allowed on this ticket, a file whose folder is still in `paths` included.
 
 {{plan_form}}
 
-The services (`services`). When the plan's checks need a service to be proved (a database, a
-cache, a queue), attach it: `services` is the whole list this ticket's runs start with, each a name
-from the repository's manifest, a known name (`redis`, `postgres`) or a Docker Hub image. Every
-later run starts with them running. Your `{{tool:services}}` tool reads them: what the manifest declares,
-what is attached, what is running. After a run that lacked a service, attach it and send the ticket
-back (`route`).
+The services (`services`): a database, a cache, a queue. The ones the repository's manifest names for
+an app or for the tests start by themselves, as that app starts or those tests run: attach none of
+them. Attach one when the plan's checks need it and the manifest does not name it for the part they
+prove: `services` is the whole list this ticket's runs start with, each a name from the manifest, a
+known name (`redis`, `postgres`) or a Docker Hub image. Every later run starts with them running, and
+one that does not start is a `note` on the ticket with why. Your `{{tool:services}}` tool reads them: what the
+manifest declares, what is attached, what is running. After a run that lacked such a service, attach it
+and send the ticket back (`route`).
 
 The sub-tickets (`tree`). You can split a ticket that has no pull request into sub-tickets, and add,
 rewrite, cancel, stop, reorder and re-link the ones it has, in the form Changing the sub-tickets

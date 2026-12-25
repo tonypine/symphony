@@ -535,6 +535,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert detail =~ "  mix format: lib/a.ex: not formatted\n"
     end
 
+    test "a check that fails and prints nothing fails its step, and its reason says so", ctx do
+      context = box_context(ctx, fn command -> {:ok, {"", if(command =~ "go vet", do: 3, else: 0)}} end)
+
+      assert {:failed, output} = run_box(context, "fast_checks")
+      assert output =~ "  go vet: `go vet` ended with status 3 and printed nothing\n"
+      assert [%{payload: %{outcome: "failed", reason: "`go vet` ended with status 3 and printed nothing"}}] = events("step.completed")
+    end
+
     test "with no finding, a check that did not run ends the step with no result, not a failure of the code", ctx do
       context = box_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
 
@@ -1448,6 +1456,22 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert %{payload: %{outcome: "skipped", reason: reason}} = List.last(events("step.completed"))
       assert reason =~ ~r/^passed on these inputs at 11111111 \(.* UTC\); nothing it reads changed since$/
 
+      # The same question, of a step that failed at that head: never answered with files uncommitted now.
+      diffed = fn changed, clean? ->
+        runner = fn "git diff --name-only" <> _rest, _env, _timeout -> {:ok, {changed, 0}} end
+        changes = %{@clean | clean: clean?}
+        context(ctx, %{}, %{manifest: manifest, steps: steps, changes: changes, command_runner: runner})
+      end
+
+      assert PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", true))
+      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("mix.lock\n", true))
+      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", false))
+      # What failed in CI is the run's own; what the ticket holds changes with no file changed.
+      failed_check = %ListStep{id: "failed_check", title: "The failed check", mode: "machine"}
+      assert PhaseSteps.rests_on_workspace?(failed_check, diffed.("", true))
+      assert PhaseSteps.rests_on_workspace?(step(steps, "fast_checks"), diffed.("", true))
+      refute PhaseSteps.rests_on_workspace?(step(steps, "plan_checks"), diffed.("", true))
+
       # Another run, a diff git can't read, a lockfile or one of the step's files: it runs again.
       assert inputs_run.("run-2", "5555555566666666", ["docs/notes.md"]) == :passed
       assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
@@ -1723,6 +1747,11 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert PhaseSteps.prompt_section(code, nil, %{reminder: true}, nil) =~
                "Reminder: the last turn ended without recording `step.completed` for the `code` step."
+
+      # An outage is not the agent's, also after a reminder.
+      unreached = PhaseSteps.prompt_section(code, nil, %{reminder: true, unreached: true}, nil)
+      assert unreached =~ "Symphony could not be reached in the last turn, and holds no record of how the `code` step ended."
+      refute unreached =~ "Reminder:"
     end
 
     test "the agent's own end of a delegated step, read from the ledger for this run since the step started", ctx do

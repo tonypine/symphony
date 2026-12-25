@@ -115,7 +115,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
   test "an app's secret is redacted from the error that names its failure", context do
     leaky = product("Leaky", %App{start: step("echo key=$KEY; exit 5"), foreground: true, ready: "false", secrets: ["KEY"]})
-    assert {:error, "Leaky: exited with status 5 before `false` answered: key=[redac\n"} = AppEnvironment.start([leaky], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
+    assert {:error, "Leaky: exited with status 5 before `false` answered: key=[redac"} = AppEnvironment.start([leaky], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
   end
 
   test "a failing prepare, a missing secret and a start that exits stop the start, naming why", context do
@@ -131,15 +131,38 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     assert {:error, "Quitter: start `exit 4` exited with status 4: "} = AppEnvironment.start([product("Quitter", %App{start: step("exit 4")})], context.options)
 
-    assert {:error, "Crasher: exited with status 5 before `false` answered: dying\n"} =
+    assert {:error, "Crasher: exited with status 5 before `false` answered: dying"} =
              AppEnvironment.start([product("Crasher", %App{start: step("echo dying; exit 5"), foreground: true, ready: "false"})], context.options)
+  end
+
+  test "a part that dies says its own last lines, never what its build or a part before it printed", context do
+    # A build prints more than an error carries, as a site's list of routes does.
+    routes = step("i=0; while [ $i -lt 400 ]; do echo route-$i /some/page/of/the/site; i=$((i+1)); done")
+    api = &product("api", %App{prepare: [routes], start: step(&1), foreground: true, ready: "false"})
+    options = Keyword.put(context.options, :ready_timeout_ms, 5_000)
+
+    assert {:error, "api: exited with status 1 before `false` answered: connect ECONNREFUSED 127.0.0.1:6379"} =
+             AppEnvironment.start([api.("echo connect ECONNREFUSED 127.0.0.1:6379 >&2; exit 1")], options)
+
+    assert {:error, "api: exited with status 1 before `false` answered: it printed nothing"} = AppEnvironment.start([api.("exit 1")], options)
+
+    # Of a long output, its end; and one still going at the bound says what it printed so far.
+    assert {:error, "api: exited with status 1 before `false` answered: …" <> tail} = AppEnvironment.start([api.(routes["run"] <> "; echo the reason; exit 1")], options)
+    assert String.ends_with?(tail, "route-399 /some/page/of/the/site\nthe reason")
+
+    assert {:error, "api: was not ready: `false` did not answer within 1000 ms: waiting for redis"} =
+             AppEnvironment.start([api.("echo waiting for redis; sleep 30")], Keyword.put(options, :ready_timeout_ms, 1_000))
+
+    # So do a build's steps, each its own.
+    broken = product("site", %App{prepare: [routes, step("echo no such module; exit 2")]})
+    assert {:error, {:build_failed, "site", %{output: "no such module\n"}}} = AppEnvironment.start([broken], options)
   end
 
   test "an app that never gets ready is stopped at the bound, and the products started before it are stopped too", context do
     first = product("First", %App{start: step("sleep 30"), foreground: true, stop: step("echo stopped > first-stopped")})
     never = product("Never", %App{start: step("sleep 30"), foreground: true, ready: "http://127.0.0.1:1/health"})
 
-    assert {:error, "Never: was not ready: `http://127.0.0.1:1/health` did not answer within 600 ms"} =
+    assert {:error, "Never: was not ready: `http://127.0.0.1:1/health` did not answer within 600 ms: it printed nothing"} =
              AppEnvironment.start([first, never], Keyword.put(context.options, :ready_timeout_ms, 600))
 
     assert File.read!(Path.join(context.workspace, "first-stopped")) == "stopped\n"

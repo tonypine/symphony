@@ -146,7 +146,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   @doc """
   Opens the pull request of the session's branch and records it, with the handoff, on the run's
-  ticket. When GitHub refuses it, Symphony tells why from what it reads there, never from the refusal's
+  ticket, into the base branch the ticket's repository names, else the remote's default branch. When
+  GitHub refuses it, Symphony tells why from what it reads there, never from the refusal's
   words, which name several causes at once: the base branch itself (`:branch_is_base`), a pull request that is open already
   (`{:pull_request_already_open, url}`, which records no handoff: the push into it is the handoff), a
   branch that is not on GitHub yet (`:branch_not_on_github`) or one with no commits of its own
@@ -168,6 +169,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, draft?} <- resolve_draft(draft, opts),
          {:ok, origin_repo} <- origin_repo(context),
          {:ok, branch} <- current_branch(context, opts),
+         context = with_base_branch(context, opts),
          create =
            ["pr", "create", "--repo", origin_repo, "--head", branch] ++
              base_args(context) ++ ["--title", title, "--body", body] ++ draft_args(draft?),
@@ -180,6 +182,17 @@ defmodule SymphonyElixir.AgentTools.GitHub do
            :ok <- record_handoff(context, opts, %{branch: branch, pr_url: pr_url}) do
         {:ok, %{"url" => pr_url, "number" => pull_request_number(pr_url), "repo" => origin_repo, "head" => branch, "draft" => draft?}}
       end
+    end
+  end
+
+  # A run on a host records its base; a session on this machine reads it as `sync_base/2` does.
+  defp with_base_branch(context, opts) do
+    with nil <- Map.get(command_security(context), :base_branch),
+         {:ok, workspace} <- workspace(context),
+         {:ok, base} <- base_branch(context, workspace, opts) do
+      Map.put(context, :command_security, Map.put(command_security(context), :base_branch, base))
+    else
+      _recorded_or_unread -> context
     end
   end
 
@@ -216,7 +229,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  # `HEAD` is the repository's default branch, which `gh` opens a pull request into when the session names no base.
+  # `HEAD` is the repository's default branch, which `gh` opens a pull request into when its base could not be read.
   defp no_commits(repo, branch, context, opts) do
     base = Map.get(command_security(context), :base_branch)
     base_ref = URI.encode(base || "HEAD", &URI.char_unreserved?/1)

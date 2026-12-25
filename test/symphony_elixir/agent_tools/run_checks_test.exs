@@ -166,6 +166,9 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
   test "a finding with no line names its file alone; one with no file is its message", ctx do
     Process.put(:credo, {:ok, {"** (Mix) The task \"credo\" could not be found\n", 1}})
     assert {true, %{"checks" => [_format, %{"findings" => ["credo: ** (Mix) The task \"credo\" could not be found"]}, _types]}} = call(session(ctx))
+
+    Process.put(:credo, {:ok, {"", 2}})
+    assert {true, %{"checks" => [_format, %{"result" => "findings", "findings" => ["credo: `credo` ended with status 2 and printed nothing"]}, _types]}} = call(session(ctx))
     Process.delete(:credo)
 
     Process.put(:format, {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/new.ex\n", 1}})

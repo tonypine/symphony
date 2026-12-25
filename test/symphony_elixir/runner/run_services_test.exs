@@ -4,6 +4,8 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{AgentEnv, RepoManifest}
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner.{ReportBuffer, RunServices, Runtimes}
 
   # The host agent's services, as the tool asks for them: each call told to the test, refused as the test says.
@@ -175,6 +177,30 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
       assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => []}, [], 5_000, options) == {:ok, %{}}
     end
 
+    test "starts the ones the workspace's manifest adds to the runner too, though the run began with another manifest", %{options: options, root: root} do
+      manifest = fn services ->
+        """
+        version: 7
+        status: empty
+        toolchain:
+          host: linux
+          tests:
+            - {name: api, test_files: ["a/*.ts"], run: vitest run, tool: vitest, services: [#{services}], source: package.json}
+        services:
+          - {name: postgres, version: "16", required_by: [{stage: tests}], source: compose.yml}
+          - {name: redis, version: "7", required_by: [{stage: tests}], source: compose.yml}
+        """
+      end
+
+      {:ok, started_with} = RepoManifest.parse(manifest.("postgres"))
+      File.mkdir_p!(Path.join(root, ".symphony"))
+      File.write!(Path.join(root, ".symphony/manifest.yml"), manifest.("postgres, redis"))
+      [runner] = started_with.raw["toolchain"]["tests"]
+      options = Keyword.merge(options, manifest: started_with, workspace: root)
+
+      assert {:ok, %{"DATABASE_URL" => _postgres, "REDIS_URL" => _redis}} = RunServices.start_for_tests("/agent.sock", "run-1", runner, ["a/a.ts"], 5_000, options)
+    end
+
     test "names the service that did not start with its own error, and starts none after it", %{options: options, home: home} do
       Process.put(:refusal, {:error, {:refused, 503, "postgres exited:\n  no space left"}})
       assert {:error, reason} = RunServices.start_for_tests("/agent.sock", "run-1", %{}, [], 5_000, options)
@@ -182,6 +208,48 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
       assert_received {:added, _socket, [%{name: "postgres"}], _run_id}
       refute_received {:added, _socket, _services, _run_id}
       assert RunServices.running(home) == []
+    end
+  end
+
+  describe "start_for_app/5" do
+    setup %{options: options, root: root} do
+      buffer = :"run_services_buffer_#{System.unique_integer([:positive])}"
+      start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: buffer})
+      api = %Product{name: "api", kind: :backend, platform: :web, app: %App{services: ["postgres", "redis"]}}
+      site = %Product{name: "site", kind: :frontend, platform: :web, app: %App{needs: ["api"]}}
+      docs = %Product{name: "docs", kind: :frontend, platform: :web, app: %App{}}
+      manifest = %{options[:manifest] | products: [site, api, docs]}
+      %{options: Keyword.merge(options, report_buffer: buffer, on_asked: fn -> send(self(), :asked) end), buffer: buffer, manifest: manifest}
+    end
+
+    test "starts what the app and the ones it connects to need and lacks, and answers the variables of all the run has",
+         %{options: options, buffer: buffer, manifest: manifest} do
+      database = %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}
+      both = Map.put(database, "REDIS_URL", "redis://redis:6379")
+
+      # An app that needs none starts none.
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "docs", options) == {:ok, %{}}
+      refute_received :asked
+
+      # One the agent started is left as it is.
+      assert %{"success" => true} = RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "postgres"}, options)
+      assert_received {:added, _socket, [%{name: "postgres"}], _run_id}
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "site", options) == {:ok, both}
+      assert_received {:added, "/agent.sock", [%{name: "redis", image: "redis:7"}], "run-1"}
+      assert_received {:set_env, ^both}
+
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "site", options) == {:ok, both}
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "docs", options) == {:ok, both}
+      refute_received {:added, _socket, _services, _run_id}
+      recorded = for %{"type" => "service.started", "payload" => payload} <- ReportBuffer.journal(buffer), do: {payload["service"], payload["by"]}
+      assert recorded == [{"postgres", "agent"}, {"redis", "manifest"}]
+    end
+
+    test "names the service that did not start, the app and why", %{options: options, manifest: manifest} do
+      Process.put(:refusal, {:error, {:refused, 502, "app service postgres (postgres:16) was not ready\nwithin 3m0s"}})
+
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "site", options) ==
+               {:error, "the service postgres, which the app of site needs, did not start, so site was not started: app service postgres (postgres:16) was not ready within 3m0s"}
     end
   end
 

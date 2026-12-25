@@ -190,8 +190,9 @@ How to groom, in order:
    A feature that needs state the seed or the fixtures do not hold yet adds that state to the seed
    (`priv/qa_seed/`) and to the fixtures in the same pull request, and its QA checks mark those
    paths `added`. Say so under `State needed:`.
-   When a check needs a service to be proved (a database, a cache, a queue), attach it with
-   `services`: the ticket's runs start with it running. A ticket that introduces a service declares
+   The services the manifest names for an app or for the tests start by themselves, as that app
+   starts or those tests run. When a check needs one the manifest does not name for the part it
+   proves (a database, a cache, a queue), attach it with `services`: the ticket's runs start with it running. A ticket that introduces a service declares
    it in `.symphony/manifest.yml`; say so in the plan `text`.
    When the repository's manifest is the empty starter (`status: empty`, no toolchain), the first
    ticket that adds code writes the real manifest (toolchain, check and test commands), and later

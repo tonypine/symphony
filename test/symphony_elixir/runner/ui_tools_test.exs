@@ -404,6 +404,27 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"element" => %{"handle" => "1:ready"}}, true, _state} = call!(state, "ui_wait_for", %{"name" => "Ready"})
   end
 
+  test "ui_wait_for names what was still on the screen when its last finds gave no answer", context do
+    fake =
+      FakeAdapter.start(
+        fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "resize", size, state -> {{:result, size}, state}
+          "find", _params, 0 -> {{:result, %{"elements" => [element("1:save")]}}, 1}
+          "find", _params, 1 -> {{:error, :timeout, "busy"}, 1}
+          "status", _params, state -> {{:result, %{"state" => "running"}}, state}
+        end,
+        0
+      )
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    wait = %{"test_id" => "save", "absent" => true, "timeout_ms" => 60}
+    {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(put_in(state.waits.poll_ms, 1), "ui_wait_for", wait)
+    assert detail =~ "was gone within 60 ms. Still on the screen: "
+  end
+
   defp element(handle), do: %{"role" => "button", "states" => ["visible"], "frame" => %{"x" => 0, "y" => 0, "width" => 1, "height" => 1}, "handle" => handle}
 
   test "ui_open {component, state} opens on the catalog's product and ui_open {route} returns to the primary", context do
@@ -3039,11 +3060,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   end
 
   test "a tool that raises or exits answers a failed call, and the pass goes on", context do
-    state = new_state(context, [web("Web")], %{"Web" => fixture(context)})
+    test = self()
+    on_crash = fn tool, reference, error -> send(test, {:crashed, tool, reference, error}) end
+    state = new_state(context, [web("Web")], %{"Web" => fixture(context)}, on_crash: on_crash)
+
+    {%{"error" => refused}, false, _state} = call!(state, "ui_start_app", %{"product" => %{}})
+    assert refused == %{"code" => "invalid_params", "detail" => "`product` must be one string, and you sent an object."}
+    raising = %{state | open_session: fn _product -> raise "relay broke" end}
 
     log =
       capture_log(fn ->
-        {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, _state} = call!(state, "ui_start_app", %{"product" => %{}})
+        {%{"error" => %{"code" => "tool_failed", "detail" => detail}}, false, _state} = call!(raising, "ui_start_app")
         assert detail =~ "Symphony itself failed while it ran `{{tool:ui_start_app}}`. Check that the arguments have the shape"
         assert [_whole, reference] = Regex.run(~r/reference ([0-9A-F]{8})/, detail)
         send(self(), {:reference, reference})
@@ -3051,6 +3078,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     assert_received {:reference, reference}
     assert log =~ "runner.ui_tool_crashed tool=ui_start_app reference=#{reference} ** ("
+    assert_received {:crashed, "ui_start_app", ^reference, "** (RuntimeError) relay broke\n" <> _trace}
+
+    # A pass nobody told where a crash goes answers the same.
+    untold = %{new_state(context, [web("Web")], %{"Web" => fixture(context)}) | open_session: raising.open_session}
+    capture_log(fn -> assert {%{"error" => %{"code" => "tool_failed"}}, false, _state} = call!(untold, "ui_start_app") end)
 
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
 
@@ -3085,12 +3117,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
     assert_received {:opened, "Web"}
 
-    state = new_state(context, products, %{"Web" => fixture(context)}, services_fault: "app.services need a Linux host")
-    fault = %{"environment_fault" => %{"detail" => "Database (postgres) need app.services the host did not start: app.services need a Linux host"}}
+    state = new_state(context, products, %{"Web" => fixture(context)}, services_faults: %{"postgres" => "no such image", "redis" => "no Linux host"})
+    fault = %{"environment_fault" => %{"detail" => "Database needs the service postgres, which the host did not start: no such image"}}
     {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     {^fault, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     refute_received {:opened, "Web"}
     assert [%{kind: "services", product: "Web"}] = UiTools.faults(state)
+
+    # A service none of its products needs keeps no product from starting.
+    state = new_state(context, products, %{"Web" => fixture(context)}, services_faults: %{"redis" => "no Linux host"})
+    {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    assert_received {:opened, "Web"}
 
     keyed = desktop("Symphony.app", app: %App{secrets: ["API_KEY"]})
     state = new_state(context, [keyed], %{"Symphony.app" => fixture(context)}, secrets: fn "API_KEY" -> "k" end)
@@ -3183,32 +3220,33 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       new_state(context, [product], %{"Web" => fixture(context)}, options)
     end
 
-    test "starts its services at the first app start only, and builds the app again once the workspace changed since it started", context do
+    test "starts the services its manifest says before each app start, and builds the app again once the workspace changed since it started", context do
       test = self()
 
-      start_services = fn ->
-        send(test, :services_started)
-        {nil, %{"WHO" => "service-env"}}
+      start_services = fn manifest, product ->
+        send(test, {:services_started, Enum.map(manifest.products, & &1.name), product})
+        {:ok, %{"WHO" => "service-env"}}
       end
 
       state = coding_state(context, coding_app(context), rebuild_on_change: true, start_services: start_services)
-      refute_received :services_started
+      refute_received {:services_started, _products, _product}
 
       {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
-      assert_received :services_started
+      assert_received {:services_started, ["Web"], "Web"}
       assert prepares(context) == ["run:service-env"]
 
       # Nothing changed: the running app is used as it is.
       {opened, true, state} = call!(state, "ui_open", %{"route" => "/"})
       refute Map.has_key?(opened, "rebuilt")
       assert prepares(context) == ["run:service-env"]
+      refute_received {:services_started, _products, _product}
 
       # An edit: the next open stops the app and its environment, builds and starts it again, then opens.
       Agent.update(context.tree, fn _tree -> "tree-2" end)
       {%{"rebuilt" => rebuilt}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
       assert rebuilt =~ "the workspace changed since the app started"
       assert prepares(context) == ["run:service-env", "run:service-env"]
-      refute_received :services_started
+      assert_received {:services_started, ["Web"], "Web"}
 
       {%{"state" => "running", "reused" => true}, true, state} = call!(state, "ui_start_app")
       assert length(prepares(context)) == 2
@@ -3300,11 +3338,20 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       UiTools.close(state)
     end
 
-    test "a services fault is the answer of the products that need them, with the host's words", context do
+    test "a service that did not start is the answer, in its own words, until a start brings it up", context do
+      why = "the service postgres, which the app of Web needs, did not start, so Web was not started: no runtime"
+      {:ok, host} = Agent.start_link(fn -> {:error, why} end)
       product = coding_app(context, services: ["postgres"])
-      state = coding_state(context, product, rebuild_on_change: true, start_services: fn -> {"the host could not start the app services postgres (501): no runtime", %{}} end)
-      {%{"environment_fault" => %{"detail" => detail}}, true, _state} = call!(state, "ui_start_app")
-      assert detail =~ "need app.services the host did not start: the host could not start the app services postgres (501): no runtime"
+      state = coding_state(context, product, rebuild_on_change: true, start_services: fn _manifest, "Web" -> Agent.get(host, & &1) end)
+      {%{"environment_fault" => %{"detail" => ^why}}, true, state} = call!(state, "ui_start_app")
+      assert [%{kind: "services", product: "Web"}] = UiTools.faults(state)
+      refute File.exists?(context.prepares)
+
+      Agent.update(host, fn _refused -> {:ok, %{"WHO" => "postgres"}} end)
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+      assert prepares(context) == ["run:postgres"]
+      assert UiTools.faults(state) == []
+      UiTools.close(state)
     end
 
     test "a QA pass's app is used as it is after the workspace changed", context do

@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
-  of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`, `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, and `agent.activity`, what its agent said and did, which are no ticket events: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3` and `HostRun.notify_activity/2`); the payload must pass the
+  of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`, `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `tool.crashed`, `run.finished`; and `agent.usage`, its agent's token counts, and `agent.activity`, what its agent said and did, which are no ticket events: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3` and `HostRun.notify_activity/2`); the payload must pass the
   ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
   the events that name one set to the run's own, never the body's. Two more are the agent's: what
   its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
@@ -65,13 +65,13 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran work.saved work.save_failed)
+  @reportable_types ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran work.saved work.save_failed tool.crashed)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
   @sink_actions ~w(checks.refused checks.searched step.transcript agent.usage agent.activity)
   # The reportable types whose payload names the run: set from the path, never from the body.
-  @run_types ~w(question.answer_delivered question.answer_corrected run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event run.finished work.saved work.save_failed)
+  @run_types ~w(question.answer_delivered question.answer_corrected run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event run.finished work.saved work.save_failed tool.crashed)
   # The reportable types of the run's setup, which its waiting task follows (`HostRun.notify_setup/3`).
   @setup_types ~w(run.prepared run.setup_step)
   # The token counts a runner reports of its agent's turns (`SymphonyElixir.Runner.Walk`).
@@ -467,7 +467,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp check_writer(:runner, "run.finished", %{"start_refused" => _marker}),
     do: {:error, ["start_refused is Symphony's to record, never a runner's"]}
 
-  # Why Symphony ended a run its runner could not end is Symphony's, as `start_refused` is.
+  # Its runner alone knows it interrupted the run as Symphony stayed out of reach (`SymphonyElixir.Runner.Walk`).
+  defp check_writer(:runner, "run.finished", %{"outcome" => "stopped", "ended_because" => "symphony_unreachable"}), do: :ok
+
+  # Why Symphony ended a run its runner could not end is Symphony's to say, as `start_refused` is.
   defp check_writer(:runner, "run.finished", %{"ended_because" => _kind}),
     do: {:error, ["ended_because is Symphony's to record, never a runner's"]}
 

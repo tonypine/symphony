@@ -235,6 +235,7 @@ defmodule SymphonyElixir.RunnerTest do
       capture_log(fn ->
         task = Task.async(fn -> Runner.run(argv(context), runner_options) end)
         assert_receive :refused, 2_000
+        await_walk_ended()
         send_line(context.socket, unquote(line))
         assert Task.await(task, 2_000) == {:ended, {:walked, {:done, :handed_off}}}
       end)
@@ -257,10 +258,15 @@ defmodule SymphonyElixir.RunnerTest do
     capture_log(fn ->
       task = Task.async(fn -> Runner.run(argv(context), Keyword.put(options(context, refusing), :walk, walk)) end)
       assert_receive :refused, 2_000
+      await_walk_ended()
       Process.exit(Process.whereis(RunApiClient), :kill)
       assert Task.await(task, 2_000) == {:ended, {:walked, {:done, :handed_off}}}
     end)
   end
+
+  # The runner asks for the delivery of the last reports only once its walk has ended: what a test
+  # does to it "after the walk" waits for that, not for the first report Symphony refused.
+  defp await_walk_ended, do: SymphonyElixir.TestSupport.eventually(fn -> :sys.get_state(RunApiClient).waiting != [] end)
 
   test "a walk that failed exits 1 and names its step; a walk that crashed ends the run as crashed", context do
     test = self()

@@ -40,6 +40,9 @@ description:
      Use that branch name in place of `main` in the commands below.
 4. Fetch latest refs:
    - `git fetch origin`
+   - A run on a host fetches nothing itself: Symphony fetched `origin` when the
+     run started, and merged the base branch in where it merges cleanly. Skip
+     steps 4 and 5 there, and merge the fetched copy in step 6.
 5. Sync the remote feature branch first:
    - `git pull --ff-only origin $(git branch --show-current)`
    - This pulls branch updates made remotely (for example, a GitHub auto-commit)

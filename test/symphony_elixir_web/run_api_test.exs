@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.Conductor.{Facts, Message}
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, RunStore, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, SavedWork, ToolCalls, TransferLimits}
@@ -98,6 +98,12 @@ defmodule SymphonyElixirWeb.RunApiTest do
     RunToken.revoke("run-1")
     assert %{"error" => %{"code" => "unauthorized"}} = post_reports(batch([1]), token) |> json_response(401)
     assert applied() == 0
+  end
+
+  test "a token the store cannot be read for is 503, to be asked again, never 401", %{token: token} do
+    refused = fn -> post_reports(batch([1]), token) |> json_response(503) end
+    assert %{"error" => %{"code" => "unavailable"}} = run_store_table_unreadable(:symphony_run_store_totals, refused)
+    assert post_reports(batch([1]), token) |> json_response(200)
   end
 
   test "a type a runner may not report is 422 with the seq and the reason, and none of the batch is applied", %{token: token} do
@@ -1008,6 +1014,26 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"isError" => false} = post_continue.("/tools/ticket_repo", %{}) |> json_response(200)
       assert %{"error" => %{"code" => "not_forwarded"}} = post_continue.("/tools/nope", %{}) |> json_response(404)
 
+      # A call sent again with its key is the same call, also once Symphony forgot it in a restart;
+      # a key of another shape is none.
+      record = fn key ->
+        build_conn()
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("symphony-tool-call-key", key)
+        |> continue.()
+        |> post("/run-api/run-1/tools/ticket_record", Jason.encode!(%{"type" => "note", "payload" => %{"text" => "Once"}}))
+        |> json_response(200)
+      end
+
+      assert %{"isError" => false} = once = record.("key-of-the-runner-1")
+      assert record.("key-of-the-runner-1") == once
+      :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, ToolCalls)
+      {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, ToolCalls)
+      assert record.("key-of-the-runner-1") == once
+      assert length(TicketEvents.query(@issue_id, types: ["note"])) == 1
+      assert %{"isError" => false} = record.("short")
+      assert length(TicketEvents.query(@issue_id, types: ["note"])) == 2
+
       # A call still going when the wait ends: 202 with its id, then its result.
       previous = Application.get_env(:symphony_elixir, :run_api_response_wait_ms)
       Application.put_env(:symphony_elixir, :run_api_response_wait_ms, 20)
@@ -1046,7 +1072,10 @@ defmodule SymphonyElixirWeb.RunApiTest do
           refute message =~ "boom"
         end)
 
-      assert log =~ ~r/run_api.tool_call_crashed run_id=run-1 tool= reference=[0-9A-F]{8} reason=:boom/
+      assert [_line, reference] = Regex.run(~r/run_api.tool_call_crashed run_id=run-1 tool= reference=([0-9A-F]{8}) reason=:boom/, log)
+      # The ticket holds the error under the reference the answer gave.
+      events = RunStore.list_ticket_events(@issue_id, [])
+      assert %{payload: %{tool: "unknown", error: ":boom"}, run_id: "run-1"} = Enum.find(events, &(&1.type == "tool.crashed" and &1.payload.reference == reference))
     end
 
     test "the plan's open checks are read now, with what a refusal of them answers; a run with no spec is 404", %{token: token, repo_key: repo_key} do

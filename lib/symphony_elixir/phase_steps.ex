@@ -536,6 +536,22 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp passed_at(pass), do: Calendar.strftime(pass.at, "%Y-%m-%d %H:%M")
 
+  @doc """
+  Whether what the machine `step` answers rests on the workspace alone: it reads neither the ticket's
+  findings nor its plan's checks, which change with no file changed. What failed in CI is the run's own,
+  the same from its start to its end.
+  """
+  @spec rests_on_workspace?(step(), context()) :: boolean()
+  def rests_on_workspace?(step, context), do: step |> commands(context) |> Enum.all?(&(&1 not in [Phases.findings_command(), Phases.checks_command()]))
+
+  @doc """
+  Whether the workspace is clean now, as it was at the commit `earlier_head`, and none of the files
+  changed since is one the machine `step` reads (`SymphonyElixir.StepList.Inputs`). `context` needs
+  `changes` (`changes/1`).
+  """
+  @spec reads_nothing_changed_since?(step(), String.t(), context()) :: boolean()
+  def reads_nothing_changed_since?(step, earlier_head, context), do: clean_head(context) != nil and inputs_unchanged?(step, earlier_head, context)
+
   # Whether none of the files changed since `passed_head` is an input of the step; an input that
   # can't be read (a step the manifest states none for, a head git no longer has) never is.
   defp inputs_unchanged?(%ListStep{} = step, passed_head, %{manifest: %RepoManifest{} = manifest} = context) do
@@ -1052,12 +1068,13 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @typedoc """
   What else a turn's prompt says of its step (`prompt_section/3`): that the turn before ended without
-  the step's end (`reminder`), where an orchestrated step's answer goes (`answer_path`) and why the
+  the step's end (`reminder`), or while Symphony could not be reached (`unreached`), where an orchestrated step's answer goes (`answer_path`) and why the
   last one was refused (`answer_error`), the Question the step paused on with its answer (`resume`),
   and the answers earlier orchestrated steps of the run gave (`answers`).
   """
   @type turn_notes :: %{
           optional(:reminder) => boolean(),
+          optional(:unreached) => boolean(),
           optional(:answer_path) => Path.t(),
           optional(:answer_error) => String.t(),
           optional(:resume) => Questions.question() | [Questions.question()] | map() | [map()],
@@ -1121,6 +1138,10 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp how_it_ends(_step, _notes, _harness), do: []
+
+  defp reminder(%_{mode: "delegated", id: id}, %{unreached: true}) do
+    ["- Symphony could not be reached in the last turn, and holds no record of how the `#{id}` step ended. It answers again now: finish what is left of the step, and record its `step.completed`."]
+  end
 
   defp reminder(%_{mode: "delegated", id: id}, %{reminder: true}) do
     ["- Reminder: the last turn ended without recording `step.completed` for the `#{id}` step. Record it now; a second turn without it fails the step."]

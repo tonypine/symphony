@@ -124,9 +124,10 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
     |> List.last()
   end
 
-  # Whether `run_id` worked on the host the new run goes to, and that host's restart ended it.
+  # Whether `run_id` worked on the host the new run goes to, and was cut off there: that host's restart
+  # ended it, or its runner interrupted it as Symphony stayed out of reach.
   defp cut_off_on_host?(%{issue_id: issue_id, host_id: host_id}, run_id) when is_binary(host_id) do
-    Enum.any?(run_events(issue_id, "run.finished", run_id), &(&1.payload[:ended_because] == "host_restarted")) and
+    Enum.any?(run_events(issue_id, "run.finished", run_id), &(&1.payload[:ended_because] in ["host_restarted", "symphony_unreachable"])) and
       Enum.any?(run_events(issue_id, "run.dispatched", run_id), &(&1.payload[:host_id] == host_id))
   end
 

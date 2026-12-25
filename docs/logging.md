@@ -88,7 +88,8 @@ When logging Codex execution lifecycle events, include:
   one), `exit_status=` and `reason=`: git's own standard error, on one line and with no credential of a URL.
 - `RemoteRuns.ForwardedTools` (a remote run's forwarded tool): a tool that crashes or runs out of
   time logs `remote_runs.forwarded_tool_failed` at error level with issue context, `run_id=`, `tool=`
-  and `reason=` (the exit, or `timeout`); the runner gets a fixed text. `RemoteRuns.PullRequestGate`
+  `reference=` and `reason=` (the exit, or `timeout`); the runner gets a fixed text with the reference, and
+  the ticket a `tool.crashed` event with the error under it. `RemoteRuns.PullRequestGate`
   logs `remote_runs.pull_request_refused` with issue context, `branch=` and `reason=` when it cannot
   read or check out the run's branch in Symphony's clone.
 - `RemoteRuns.RunQuestions`: an answer to a remote run's question that could not go down its host's

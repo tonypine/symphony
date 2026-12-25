@@ -238,6 +238,12 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("desktop.control_released", payload, %Event{actor: actor}), do: {"#{person_name(actor)} gave the VM's desktop back", [released_why(text(payload, :why))]}
   defp summary("work.saved", _payload, _event), do: {"Work saved", []}
   defp summary("work.save_failed", payload, _event), do: {"Work not saved", [text(payload, :error)]}
+
+  defp summary("tool.crashed", payload, _event) do
+    reference = prefixed_text("reference", text(payload, :reference))
+    {"Symphony failed while it ran an agent's tool", [words(text(payload, :tool)), reference, first_line(text(payload, :error))]}
+  end
+
   defp summary("work.restored", %{continuation: "resume"} = payload, _event), do: {"Work put back, same session", [text(payload, :why)]}
   defp summary("work.restored", payload, _event), do: {"Work put back, new session", [text(payload, :why)]}
   defp summary("heavy_step.waiting", payload, _event), do: {"Waiting for #{text(payload, :waiting_for)}", [text(payload, :name)]}
@@ -762,6 +768,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       {_delegated, title} -> {generic, [title]}
     end
   end
+
+  defp first_line(nil), do: nil
+  defp first_line(lines), do: lines |> String.split("\n", parts: 2) |> hd()
 
   defp prefixed_text(_word, nil), do: nil
   defp prefixed_text(word, value), do: "#{word} #{value}"

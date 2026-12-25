@@ -146,6 +146,14 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert unrun.({:timeout, "half"}, entry) == "stopped: no result within 5 s"
     assert unrun.({:error, :enoent}, entry) == "could not run: no such file or directory"
     assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"all good", 0}}, entry)
+    assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"", 0}}, entry)
+
+    # A failure that says nothing is a failure all the same.
+    for nothing <- ["", " \n\e[0m\n"] do
+      assert %{ran: ["./lint.sh"], findings: [silent], unrun: []} = outcome = run.({:ok, {nothing, 3}}, entry)
+      assert silent == %{check: "./lint.sh", file: nil, line: nil, message: "`./lint.sh` ended with status 3 and printed nothing", silent: true}
+      assert StaticChecks.report([outcome]) =~ "  ./lint.sh: `./lint.sh` ended with status 3 and printed nothing\n1 finding.\n"
+    end
 
     modules = %{entry | "check" => "./gradlew {module}:lint"}
     assert unrun.({:ok, {"", 0}}, modules) == "could not expand the command: {module} comes from the repository's facts pack, which Symphony does not build yet"
@@ -213,7 +221,7 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     # A fixer with no check mode runs its fix in a check too; git that can't say lists nothing.
     fix_only = [%{"fix" => "gofmt -w {files}", "cost" => "fast", "tool" => "other", "source" => "s"}]
-    quiet = recording(fn _command -> {:ok, {"", 128}} end)
+    quiet = recording(fn command -> {:ok, {"", if(command =~ "git status", do: 128, else: 0)}} end)
 
     assert %{ran: ["gofmt -w {files}"], formatted: []} =
              StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: quiet, fix?: true)

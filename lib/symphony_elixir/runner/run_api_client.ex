@@ -32,10 +32,20 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   `SymphonyElixir.RemoteRuns.ForwardedTools`), `ask_question/2` (`POST <api_url>/questions`),
   `unproved_checks/1` (`GET <api_url>/unproved_checks`) and `await_waiver_answers/2`
   (`POST <api_url>/waiver_answers`). Each answers `{:ok, body}` for a `200`, and
-  `{:error, {:status, status, body}}` or `{:error, exception}` otherwise. A tool call that outlasts
+  `{:error, {:status, status, body}}` or `{:error, {:symphony_unreachable, last_answer}}` otherwise. A tool call that outlasts
   one request (Cloudflare ends one whose answer hasn't started within 100 s) is answered `202` with
-  its `call_id`; the client waits on it again (`GET <api_url>/tool_calls/:call_id`) until its result,
-  sending a wait whose answer was lost again up to 5 times.
+  its `call_id`; the client waits on it again (`GET <api_url>/tool_calls/:call_id`) until its result.
+  Each tool call carries a key of its own (`Symphony-Tool-Call-Key`), so one sent again because its
+  answer was lost never runs twice (`SymphonyElixir.RemoteRuns.ForwardedTools`).
+
+  Symphony being out of reach (its app restarts for an update, its tunnel or its network is down) is
+  never the run's failure. A call that gets no answer, or a gateway's (`502` to `599` with no answer
+  of Symphony's own, or its own `503` `unavailable`), is sent again after the reports' backoff for
+  up to `unreachable_wait_ms/0`, five minutes. Only past it does the call end, as
+  `{:error, {:symphony_unreachable, last_answer}}`, and the client keeps that Symphony is away
+  (`away?/1`) until it answers anything again, and when a call last gave up (`gave_up_since?/2`):
+  the walk reads both, so what a run could not say is not counted against its agent
+  (`SymphonyElixir.Runner.Walk`). `await_reachable/2` waits the same way for Symphony alone.
 
   Every request goes out through one function, which takes the values of the run's secrets out of its body
   (`SymphonyElixir.Runner.SecretRedaction.redact_request/1`): the reports with their artifacts, a tool's
@@ -49,6 +59,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   require Logger
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.Runner.{ReportBuffer, SecretRedaction}
 
@@ -57,8 +68,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @envelope ~w(seq type payload artifact artifact_meta head_sha)
   @default_backoff_ms {500, 30_000}
   @receive_timeout_ms 30_000
-  # How many times a wait on a tool call whose answer was lost is sent again.
-  @lost_waits 5
+  # How long a call waits for a Symphony out of reach: a restart for an update takes a minute or two,
+  # and a tool call must end within the MCP server's ten minutes, its own time included.
+  @unreachable_wait_ms 300_000
 
   @typedoc "Why the client stopped sending for good."
   @type stop_reason ::
@@ -72,7 +84,8 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @typedoc """
   Options of `start_link/1`: the run's `api_url` (`…/run-api/<run_id>`), `run_token` (a function
   returning it), `on_stop` (called with a `t:stop_reason/0`), the `buffer` to read, the process `name`,
-  `backoff_ms` (`{first, most}`) and `req_options` passed to `Req`.
+  `backoff_ms` (`{first, most}`), `unreachable_wait_ms` (`unreachable_wait_ms/0` by default) and
+  `req_options` passed to `Req`.
   """
   @type option ::
           {:api_url, String.t()}
@@ -81,6 +94,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
           | {:buffer, GenServer.server()}
           | {:name, GenServer.name()}
           | {:backoff_ms, {pos_integer(), pos_integer()}}
+          | {:unreachable_wait_ms, non_neg_integer()}
           | {:req_options, keyword()}
 
   @doc "Starts the client, which flushes once at start."
@@ -97,21 +111,64 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec await_delivered(GenServer.server(), timeout()) :: :ok | {:error, stop_reason()}
   def await_delivered(server \\ __MODULE__, timeout \\ :infinity), do: GenServer.call(server, :await_delivered, timeout)
 
+  @doc "How long a call waits for a Symphony out of reach before it ends (see the moduledoc)."
+  @spec unreachable_wait_ms() :: pos_integer()
+  def unreachable_wait_ms, do: @unreachable_wait_ms
+
+  @doc "Whether the last call that waited for Symphony gave up, and Symphony has answered nothing since."
+  @spec away?(GenServer.server()) :: boolean()
+  def away?(server \\ __MODULE__), do: connection(server).away
+
+  @doc "Whether a call gave up on reaching Symphony at or after `since` (`System.monotonic_time/0`)."
+  @spec gave_up_since?(integer(), GenServer.server()) :: boolean()
+  def gave_up_since?(since, server) when is_integer(since) do
+    gave_up_at = connection(server).gave_up_at
+    is_integer(gave_up_at) and gave_up_at >= since
+  end
+
+  @doc """
+  Waits until Symphony answers, for up to `wait_ms` (`unreachable_wait_ms/0` by default, `:infinity`
+  for as long as it takes): `{:ok, :at_once}` when it answered the first call, `{:ok, :waited}` when
+  it was out of reach before, else the error of a call that gave up. Any answer of Symphony's counts,
+  a refusal too.
+  """
+  @spec await_reachable(GenServer.server(), timeout() | nil) :: {:ok, :at_once | :waited} | {:error, term()}
+  def await_reachable(server \\ __MODULE__, wait_ms \\ nil) do
+    connection = connection(server)
+
+    if unreached?(send_request(:get, "/path_unlocks", [], connection)) do
+      Process.sleep(connection.backoff.first)
+
+      case ride_out(server, :get, "/path_unlocks", [], wait_ms) do
+        {:error, {:symphony_unreachable, _last}} = error -> error
+        _answered -> {:ok, :waited}
+      end
+    else
+      heard(server, connection)
+      {:ok, :at_once}
+    end
+  end
+
   @doc "Runs the forwarded tool `name` with `arguments` for the run: the MCP result (`content`, `isError`)."
   @spec call_tool(String.t(), map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
   def call_tool(name, arguments, server) when is_binary(name) and is_map(arguments) do
     path = "/tools/" <> URI.encode(name, &URI.char_unreserved?/1)
-
-    server
-    |> request(:post, path, json: arguments, headers: [{"symphony-tool-calls", "continue"}])
-    |> continue_call(server, @lost_waits)
+    key = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+    headers = [{"symphony-tool-calls", "continue"}, {"symphony-tool-call-key", key}]
+    call_tool_keyed(path, [json: arguments, headers: headers], server)
   end
 
-  defp continue_call({:pending, call_id}, server, lost), do: server |> request(:get, "/tool_calls/" <> URI.encode_www_form(call_id), []) |> waited(call_id, server, lost)
-  defp continue_call(answer, _server, _lost), do: answer
+  # A Symphony that restarted no longer knows the call it was asked to wait on: the call is sent
+  # again with its key, and Symphony says what became of it.
+  defp call_tool_keyed(path, options, server) do
+    case server |> request(:post, path, options) |> continue_call(server) do
+      {:error, {:status, 404, %{"error" => %{"code" => "unknown_call"}}}} -> call_tool_keyed(path, options, server)
+      answer -> answer
+    end
+  end
 
-  defp waited({:error, %{__exception__: true}}, call_id, server, lost) when lost > 0, do: continue_call({:pending, call_id}, server, lost - 1)
-  defp waited(answer, _call_id, server, _lost), do: continue_call(answer, server, @lost_waits)
+  defp continue_call({:pending, call_id}, server), do: server |> request(:get, "/tool_calls/" <> URI.encode_www_form(call_id), []) |> continue_call(server)
+  defp continue_call(answer, _server), do: answer
 
   @doc "Asks the question `body` (`SymphonyElixir.RemoteRuns.RunQuestions`): its `question_id`, with the `answer` once given."
   @spec ask_question(map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
@@ -123,18 +180,18 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   @doc """
   Waits for the Conductor's answers to the run's requests to waive `check_ids` (`refused`,
-  `unanswered`), however long they take. A wait Symphony cannot be reached for, or no longer knows
-  of because it restarted, is asked again after the backoff the reports wait; any other refusal is
-  the answer.
+  `unanswered`), however long they take. A wait Symphony no longer knows of because it restarted is
+  asked again after the backoff the reports wait; any other refusal is the answer, and so is a Symphony
+  that could not be reached for as long as every call waits.
   """
   @spec await_waiver_answers([String.t()], GenServer.server()) :: {:ok, map()} | {:error, term()}
   def await_waiver_answers(check_ids, server) when is_list(check_ids) do
-    %{backoff: %{first: first, most: most}} = GenServer.call(server, :connection)
+    %{backoff: %{first: first, most: most}} = connection(server)
     await_waiver_answers(check_ids, server, first, most)
   end
 
   defp await_waiver_answers(check_ids, server, wait_ms, most_ms) do
-    answer = server |> request(:post, "/waiver_answers", json: %{check_ids: check_ids}) |> continue_call(server, @lost_waits)
+    answer = server |> request(:post, "/waiver_answers", json: %{check_ids: check_ids}) |> continue_call(server)
 
     if lost_wait?(answer) do
       Logger.warning("Runner asks again for the Conductor's answer on #{Enum.join(check_ids, ", ")} in #{wait_ms} ms: #{inspect(answer)}")
@@ -149,19 +206,22 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   defp lost_wait?({:error, {:status, 404, %{"error" => %{"code" => "unknown_call"}}}}), do: true
   defp lost_wait?({:error, {:status, _status, %{"error" => %{"code" => "tool_failed"}}}}), do: false
   defp lost_wait?({:error, {:status, status, _body}}), do: status >= 500
-  defp lost_wait?({:error, _unreached}), do: true
+  defp lost_wait?({:error, _unreachable}), do: false
   defp lost_wait?({:ok, _answers}), do: false
 
   @doc "The ticket's grants of protected paths now (`path_unlocks`), as each turn starts."
   @spec path_unlocks(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def path_unlocks(server \\ __MODULE__), do: request(server, :get, "/path_unlocks", [])
 
-  @doc "Sends a piece of the ticket's saved work (`SymphonyElixir.Runner.SavedWork`): its file, with its SHA-256."
-  @spec put_saved_work(String.t(), Path.t(), String.t(), GenServer.server()) :: :ok | {:error, term()}
-  def put_saved_work(name, path, sha256, server) do
+  @doc """
+  Sends a piece of the ticket's saved work (`SymphonyElixir.Runner.SavedWork`): its file, with its SHA-256.
+  `wait_ms` is how long it waits for a Symphony out of reach (`unreachable_wait_ms/0` by default).
+  """
+  @spec put_saved_work(String.t(), Path.t(), String.t(), GenServer.server(), timeout() | nil) :: :ok | {:error, term()}
+  def put_saved_work(name, path, sha256, server, wait_ms \\ nil) do
     headers = [{"content-type", "application/octet-stream"}, {"content-length", Integer.to_string(File.stat!(path).size)}, {"x-sha256", sha256}]
 
-    case request(server, :put, "/saved_work/" <> name, body: File.stream!(path, 65_536), headers: headers) do
+    case request(server, :put, "/saved_work/" <> name, [body: File.stream!(path, 65_536), headers: headers], wait_ms) do
       {:ok, _answer} -> :ok
       {:error, _reason} = error -> error
     end
@@ -175,10 +235,12 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec get_ticket_file(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
   def get_ticket_file(sha256, path, server), do: fetch("/ticket_files/" <> sha256, path, server)
 
-  defp fetch(address, path, server) do
-    connection = GenServer.call(server, :connection)
+  # The client may be in the middle of sending reports to a Symphony that does not answer, which its
+  # own time limit ends.
+  defp connection(server), do: GenServer.call(server, :connection, :infinity)
 
-    case send_request(:get, address, [receive_timeout: :infinity, decode_body: false, into: File.stream!(path)], connection) do
+  defp fetch(address, path, server) do
+    case ride_out(server, :get, address, [decode_body: false, into: File.stream!(path)], nil) do
       {:ok, %{status: 200}} ->
         :ok
 
@@ -186,22 +248,60 @@ defmodule SymphonyElixir.Runner.RunApiClient do
         File.rm(path)
         {:error, {:status, status}}
 
-      {:error, exception} ->
+      {:error, _unreachable} = error ->
         File.rm(path)
-        {:error, exception}
+        error
     end
   end
 
-  defp request(server, method, path, options) do
-    connection = GenServer.call(server, :connection)
-
-    case send_request(method, path, [receive_timeout: :infinity] ++ options, connection) do
+  defp request(server, method, path, options, wait_ms \\ nil) do
+    case ride_out(server, method, path, options, wait_ms) do
       {:ok, %{status: 200, body: body}} -> {:ok, body}
       {:ok, %{status: 202, body: %{"call_id" => call_id}}} when is_binary(call_id) -> {:pending, call_id}
       {:ok, %{status: status, body: body}} -> {:error, {:status, status, body}}
-      {:error, exception} -> {:error, exception}
+      {:error, _unreachable} = error -> error
     end
   end
+
+  # Sends the request until Symphony answers it, for up to `wait_ms` (see the moduledoc).
+  defp ride_out(server, method, path, options, wait_ms) do
+    connection = connection(server)
+    wait_ms = wait_ms || connection.unreachable_wait_ms
+    deadline = if is_integer(wait_ms), do: System.monotonic_time(:millisecond) + wait_ms, else: wait_ms
+    send = fn -> send_request(method, path, Keyword.put_new(options, :receive_timeout, :infinity), connection) end
+    send_until_answered(send, server, connection, deadline, connection.backoff.first)
+  end
+
+  defp send_until_answered(send, server, connection, deadline, pause_ms) do
+    answer = send.()
+
+    cond do
+      not unreached?(answer) ->
+        heard(server, connection)
+        answer
+
+      # An atom is past every number: with no deadline it goes on.
+      System.monotonic_time(:millisecond) + pause_ms > deadline ->
+        :ok = GenServer.call(server, :gave_up, :infinity)
+        {:error, {:symphony_unreachable, last_answer(answer)}}
+
+      true ->
+        Logger.warning("Runner could not reach Symphony, and tries again in #{pause_ms} ms: #{FailureCause.describe(last_answer(answer))}")
+        Process.sleep(pause_ms)
+        send_until_answered(send, server, connection(server), deadline, min(pause_ms * 2, connection.backoff.most))
+    end
+  end
+
+  defp last_answer({:ok, %{status: status}}), do: {:status, status}
+  defp last_answer({:error, exception}), do: exception
+
+  # Symphony's own errors carry a code; what stands in front of it answers with none.
+  defp unreached?({:error, _exception}), do: true
+  defp unreached?({:ok, %{status: status, body: %{"error" => %{"code" => code}}}}) when status >= 502, do: code == "unavailable"
+  defp unreached?({:ok, %{status: status}}), do: status >= 502
+
+  defp heard(server, %{away: true}), do: GenServer.call(server, :heard, :infinity)
+  defp heard(_server, _connection), do: :ok
 
   # The one way out of the runner to Symphony.
   defp send_request(method, path, options, connection) do
@@ -222,6 +322,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       req_options: Keyword.get(options, :req_options, []),
       backoff: %{first: first, most: most, next: first},
       retry: nil,
+      unreachable_wait_ms: Keyword.get(options, :unreachable_wait_ms, @unreachable_wait_ms),
+      away: false,
+      gave_up_at: nil,
       finished_unanswered: false,
       stopped: nil,
       waiting: []
@@ -234,7 +337,10 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   def handle_continue(:flush, state), do: {:noreply, deliver(state)}
 
   @impl true
-  def handle_call(:connection, _from, state), do: {:reply, Map.take(state, [:api_url, :run_token, :req_options, :backoff]), state}
+  def handle_call(:connection, _from, state), do: {:reply, Map.take(state, [:api_url, :run_token, :req_options, :backoff, :unreachable_wait_ms, :away, :gave_up_at]), state}
+
+  def handle_call(:gave_up, _from, state), do: {:reply, :ok, %{state | away: true, gave_up_at: System.monotonic_time()}}
+  def handle_call(:heard, _from, state), do: {:reply, :ok, %{state | away: false}}
 
   def handle_call(:await_delivered, _from, %{stopped: reason} = state) when not is_nil(reason), do: {:reply, {:error, reason}, state}
 
@@ -267,7 +373,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
     case post(batch, state) do
       {:ok, %{status: 200, body: %{"applied_through" => applied}}} when is_integer(applied) and applied >= last_seq ->
         :ok = ReportBuffer.ack(applied, state.buffer)
-        deliver(reset_backoff(state))
+        deliver(reset_backoff(%{state | away: false}))
 
       {:ok, %{status: 200, body: body}} ->
         acknowledge(body, state)

@@ -25,6 +25,7 @@ defmodule SymphonyElixir.FailureCauseTest do
               {{:relay_unanswered, :enotconn}, "it gave no answer (socket is not connected)"},
               {{:relay_refused, 503, "no slot"}, "it answered HTTP 503: no slot"},
               {{:status, 404}, "it answered HTTP 404"},
+              {{:symphony_unreachable, {:status, 530}}, "Symphony could not be reached, and the wait for it ran out (last: it answered HTTP 530)"},
               {{:status, 500, %{"body" => @body}}, "it answered HTTP 500"},
               {{:status, 409, %{"error" => %{"code" => "ended", "message" => "The run has ended."}}}, "it answered HTTP 409: The run has ended"},
               {{:evidence_refused, 404, "no such file"}, "evidence refused 404: no such file"},

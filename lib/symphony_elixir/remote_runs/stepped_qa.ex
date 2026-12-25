@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   **To the runner** (`pass/4`, the run spec's `qa.stepped`): the pass's job, its step list and its
   parent, as `Steps` takes them, with what only Symphony's record holds computed for it: each part
   of the QA prompt (`SymphonyElixir.QaAgent.prompt_parts/3`, written for a host) and the plan's
-  design checks. The job is marked `on_host`; its steps drive the app with the runner's `ui_*`
+  design checks. Its steps drive the app with the runner's `ui_*`
   tools (`SymphonyElixir.QaAgent.StepPrompts`). The runner runs the same
   release as Symphony, so the pass travels as Erlang terms (Base64), read back with `[:safe]`:
   Symphony writes it, and only the runner reads it.
@@ -46,11 +46,9 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   """
   @spec pass(QaAgent.job(), [Step.t()], map() | nil) :: %{String.t() => String.t()}
   def pass(job, steps, parent) do
-    host_job = Map.put(job, :on_host, true)
-
     job =
-      Map.merge(host_job, %{
-        prompt_parts: Map.new(@prompt_parts, &{&1, QaAgent.prompt_parts(host_job, parent, [&1])}),
+      Map.merge(job, %{
+        prompt_parts: Map.new(@prompt_parts, &{&1, QaAgent.prompt_parts(job, parent, [&1])}),
         design_checks: TicketJourney.design_checks(job.issue)
       })
 

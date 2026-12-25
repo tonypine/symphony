@@ -24,6 +24,12 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       assert lost("host_restarted") == "Symphony-host restarted under the run."
 
       assert ErrorSentence.describe({:host_restarted, "raw"}, @host) == "Symphony-host restarted under the run, and the next run goes on from where it stopped."
+
+      interrupted = Map.put(@host, :run_finished, %{"ended_because" => "symphony_unreachable"})
+      assert ErrorSentence.describe({:host_run_ended, "stopped", "raw"}, interrupted) == "Symphony-host could not reach Symphony for too long, so the run was interrupted."
+
+      assert ErrorSentence.describe({:symphony_unreachable, "raw"}, @host) ==
+               "Symphony-host could not reach Symphony for too long, so the run was interrupted, and the next run goes on from where it stopped."
     end
 
     test "lost with no recorded cause, and a runner status that is not words, read as the runner stopping" do

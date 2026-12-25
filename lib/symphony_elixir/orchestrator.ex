@@ -104,6 +104,7 @@ defmodule SymphonyElixir.Orchestrator do
     :stopped,
     :host_held,
     :host_restarted,
+    :symphony_unreachable,
     :usage_limited,
     :model_api_unreachable,
     :linear_unavailable,
@@ -1391,16 +1392,17 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The run's host restarted under it (a power cut, a restart of its machine): the run was cut off, it did not
-  # fail. The attempt stays, no `run_failed` goes out and the run counts towards no dispatch loop; the host reports
+  # The run's host restarted under it (a power cut, a restart of its machine), or could not reach Symphony for longer
+  # than its runner waits: the run was cut off, it did not fail.
+  # The attempt stays, no `run_failed` goes out and the run counts towards no dispatch loop; the host reports
   # again, which is how Symphony knows, so the next run is dispatched at once and goes on from where this one
   # stopped (`SymphonyElixir.PhaseSteps.restart_point/2`). A pull request's run has no ticket to go on with.
-  defp handle_abnormal_agent_exit(%State{} = state, issue_id, running_entry, session_id, {:host_restarted, _error} = reason) do
+  defp handle_abnormal_agent_exit(%State{} = state, issue_id, running_entry, session_id, {cut_off, _error} = reason) when cut_off in [:host_restarted, :symphony_unreachable] do
     if pr_run_entry?(running_entry) do
       handle_failed_agent_exit(state, issue_id, running_entry, session_id, reason)
     else
-      persist_run_completion(running_entry, "host_restarted", run_end_sentence(running_entry, reason))
-      Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} was cut off by its host's restart; the next run goes on from where it stopped")
+      persist_run_completion(running_entry, Atom.to_string(cut_off), run_end_sentence(running_entry, reason))
+      Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} was cut off reason=#{cut_off}; the next run goes on from where it stopped")
 
       schedule_issue_retry(state, issue_id, retry_attempt(Map.get(running_entry, :retry_attempt)), %{
         repo_key: running_entry_repo_key(running_entry),
@@ -6656,6 +6658,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp run_exit({:model_api_unreachable, _info}, _repo_key, _issue_id, _head, _running_entry), do: "model API unreachable"
   defp run_exit({:workflow_unrenderable, %{error: error}}, _repo_key, _issue_id, _head, _running_entry), do: "held: its repository's WORKFLOW.md can't be rendered (#{error})"
   defp run_exit({:host_restarted, _error}, _repo_key, _issue_id, _head, _running_entry), do: "cut off: its host restarted"
+  defp run_exit({:symphony_unreachable, _error}, _repo_key, _issue_id, _head, _running_entry), do: "cut off: its host could not reach Symphony"
   defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head, _running_entry), do: "waiting for CI"
   defp run_exit({:budget_exhausted, %{limit: limit, tokens: tokens}}, _repo_key, _issue_id, _head, _running_entry), do: TokenBudget.exit_text(tokens.total_tokens, limit)
 
@@ -6692,7 +6695,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp failure?(_reason), do: true
 
-  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :workflow_unrenderable, :host_restarted], do: true
+  defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending, :workflow_unrenderable, :host_restarted, :symphony_unreachable], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
   defp uncounted_exit?({:host_held, {:last_host_full, _host}}), do: true

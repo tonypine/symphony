@@ -369,6 +369,238 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(journal)
   end
 
+  describe "a run that loses Symphony" do
+    # The tunnel answers 530 while Symphony is away: until `{:for, n}` calls met it, or until it is set back.
+    setup context do
+      {:ok, symphony} = Agent.start_link(fn -> :there end)
+      Application.put_env(:symphony_elixir, :claude_projects_dir, Path.join(context.root, "claude-projects"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
+      %{symphony: symphony, spec: Map.put(context.spec, "subject", %{"type" => "ticket", "issue_id" => "issue-1"})}
+    end
+
+    defp restart_client(context, options) do
+      test = self()
+      {:ok, questions} = Agent.start_link(fn -> 0 end)
+      :ok = stop_supervised(context.names.client)
+
+      client = [
+        name: context.names.client,
+        buffer: context.names.buffer,
+        api_url: "https://symphony.test/run-api/run-1",
+        run_token: fn -> "token" end,
+        on_stop: fn _reason -> :ok end,
+        backoff_ms: {1, 4},
+        req_options: [plug: &through_tunnel(&1, context.symphony, test, questions)]
+      ]
+
+      start_supervised!({RunApiClient, client ++ options}, id: context.names.client)
+    end
+
+    defp through_tunnel(conn, symphony, test, questions) do
+      # The reports, sent beside the walk's own calls, count for none.
+      report? = String.ends_with?(conn.request_path, "/reports")
+
+      answer =
+        Agent.get_and_update(symphony, fn
+          {:for, 0} -> {:there, :there}
+          {:for, n} when not report? -> {:away, {:for, n - 1}}
+          {:for, n} -> {:away, {:for, n}}
+          state -> {state, state}
+        end)
+
+      if answer == :there do
+        run_api(conn, test, questions)
+      else
+        unless report?, do: send(test, {:met_tunnel, conn.request_path})
+        Plug.Conn.send_resp(conn, 530, "error code: 1033\n")
+      end
+    end
+
+    # The agent's session, whose file is part of the work a run saves.
+    defp open_session(session, turn_options) do
+      turn_options[:on_message].(%{event: :session_started, session_id: "session-2"})
+      session_file = Transcript.session_path(:claude, session.workspace, "session-2")
+      File.mkdir_p!(Path.dirname(session_file))
+      File.write!(session_file, ~s({"type":"user"}\n))
+    end
+
+    defp set_symphony(context, state), do: Agent.update(context.symphony, fn _was -> state end)
+
+    defp record_unanswered(session, step_id) do
+      payload = %{step_id: step_id, mode: "delegated", title: step_id, outcome: "passed"}
+      call = %{"type" => "step.completed", "payload" => payload}
+      assert %{"success" => false} = session.options[:forward_tool].("ticket_record", call)
+    end
+
+    test "for a while, at a step's record and at its work's save, passes with its work saved and no turn of its agent's lost", context do
+      restart_client(context, [])
+
+      script = fn
+        "code", _prompt, session, turn_options ->
+          open_session(session, turn_options)
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          set_symphony(context, {:for, 3})
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          answer = record_step(session, "handoff", %{outcome: "passed"})
+          set_symphony(context, {:for, 3})
+          answer
+      end
+
+      capture_log(fn -> assert run_walk(context, script) == {:done, :handed_off} end)
+
+      for _call <- 1..3, do: assert_received({:met_tunnel, "/run-api/run-1/tools/ticket_record"})
+      assert_received {:saved_piece, _name, _sha256, _bytes}
+      assert_received {:turn, "code", _session, _prompt}
+      refute_received {:turn, "code", _session, _prompt}
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert Enum.any?(journal, &(&1["type"] == "work.saved"))
+      refute Enum.any?(journal, &(&1["type"] == "work.save_failed"))
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(journal)
+    end
+
+    test "past the wait in a turn runs the turn again, which counts as none without a record", context do
+      restart_client(context, unreachable_wait_ms: 0)
+      {:ok, turns} = Agent.start_link(fn -> 0 end)
+
+      script = fn
+        "code", prompt, session, _turn_options ->
+          case Agent.get_and_update(turns, &{&1 + 1, &1 + 1}) do
+            1 ->
+              set_symphony(context, :away)
+              record_unanswered(session, "code")
+              set_symphony(context, :there)
+              {:ok, %{}}
+
+            2 ->
+              assert prompt =~ "Symphony could not be reached in the last turn"
+              {:ok, %{}}
+
+            3 ->
+              assert prompt =~ "Reminder: the last turn ended without recording"
+              record_step(session, "code", %{outcome: "passed"})
+          end
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      capture_log(fn -> assert run_walk(context, script) == {:done, :handed_off} end)
+    end
+
+    test "for good ends interrupted, not failed: it says why, and saves its work once Symphony is back", context do
+      restart_client(context, unreachable_wait_ms: 0)
+
+      script = fn "code", _prompt, session, turn_options ->
+        open_session(session, turn_options)
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        set_symphony(context, :away)
+        record_unanswered(session, "code")
+        {:ok, %{}}
+      end
+
+      capture_log(fn ->
+        walk = start_walk(context, script)
+        assert_receive {:met_tunnel, "/run-api/run-1/tools/ticket_record"}, 10_000
+        # The step's wait, then the save's, which goes on.
+        for _probe <- 1..4, do: assert_receive({:met_tunnel, "/run-api/run-1/path_unlocks"}, 10_000)
+        set_symphony(context, :there)
+        assert {:interrupted, "code", why} = Task.await(walk, 20_000)
+        assert why =~ "could not reach Symphony"
+        assert why =~ "The agent did not fail"
+      end)
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert Enum.any?(journal, &(&1["type"] == "work.saved"))
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped", "ended_because" => "symphony_unreachable", "error" => error}} = List.last(journal)
+      assert error =~ "could not reach Symphony"
+      refute error =~ "without recording how it ended"
+      assert_received {:saved_piece, "commits.bundle", _sha256, _bytes}
+      # Its work is committed in the clone it goes on from.
+      assert git!(context.workspace, ["status", "--porcelain"]) == ""
+    end
+
+    test "past the wait in the run's own steps ends interrupted, with no agent's turn on what they could not read", context do
+      restart_client(context, unreachable_wait_ms: 0)
+
+      script = fn "code", _prompt, session, turn_options ->
+        open_session(session, turn_options)
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        answer = record_step(session, "code", %{outcome: "passed"})
+        set_symphony(context, :away)
+        answer
+      end
+
+      capture_log(fn ->
+        walk = start_walk(context, script)
+        assert_receive {:met_tunnel, "/run-api/run-1/unproved_checks"}, 10_000
+        # The end's own wait, to save the work.
+        assert_receive {:met_tunnel, "/run-api/run-1/path_unlocks"}, 10_000
+        set_symphony(context, :there)
+        assert {:interrupted, _step, why} = Task.await(walk, 20_000)
+        assert why =~ "could not reach Symphony"
+      end)
+
+      assert %{"payload" => %{"ended_because" => "symphony_unreachable"}} = List.last(ReportBuffer.journal(context.names.buffer))
+    end
+
+    test "as a step fails ends interrupted too, and a stop then ends the wait for Symphony", context do
+      restart_client(context, unreachable_wait_ms: 0)
+
+      script = fn "code", _prompt, session, turn_options ->
+        open_session(session, turn_options)
+        set_symphony(context, :away)
+        record_unanswered(session, "code")
+        {:error, :session_gone}
+      end
+
+      capture_log(fn ->
+        walk = start_walk(context, script)
+        for _probe <- 1..3, do: assert_receive({:met_tunnel, "/run-api/run-1/path_unlocks"}, 10_000)
+        :ok = Walk.stop(walk.pid)
+        assert {:interrupted, "code", why} = Task.await(walk, 20_000)
+        assert why =~ "What the code step ended on meanwhile: "
+      end)
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert %{"payload" => %{"error" => error}} = Enum.find(journal, &(&1["type"] == "work.save_failed"))
+      assert error =~ "could not be sent: Symphony could not be reached, and the wait for it ran out (last: it answered HTTP 530)"
+      assert %{"payload" => %{"ended_because" => "symphony_unreachable"}} = List.last(journal)
+    end
+
+    test "past the wait in its last save stays passed, and saves once Symphony is back", context do
+      restart_client(context, unreachable_wait_ms: 0)
+
+      script = fn
+        "code", _prompt, session, turn_options ->
+          open_session(session, turn_options)
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          answer = record_step(session, "handoff", %{outcome: "passed"})
+          set_symphony(context, :away)
+          answer
+      end
+
+      capture_log(fn ->
+        walk = start_walk(context, script)
+        assert_receive {:met_tunnel, "/run-api/run-1/saved_work/" <> _name}, 20_000
+        assert_receive {:met_tunnel, "/run-api/run-1/path_unlocks"}, 10_000
+        set_symphony(context, :there)
+        assert Task.await(walk, 20_000) == {:done, :handed_off}
+      end)
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert [%{"type" => "work.saved"}] = Enum.filter(journal, &(&1["type"] in ["work.saved", "work.save_failed"]))
+      assert %{"payload" => %{"outcome" => "passed"}} = List.last(journal)
+    end
+  end
+
   test "a run that only saves the ticket's work saves the clone and the session as its last run left them, and ends", context do
     # The ticket's last run left a change it did not commit, in a session the spec names.
     git!(context.root, ["clone", "-q", "-b", "main", context.spec["repo"]["git_url"], context.workspace])
@@ -969,6 +1201,58 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => _error}} = List.last(ReportBuffer.journal(context.names.buffer))
   end
 
+  # A check of notes/ alone, which passes once notes/ok.txt is there; `turns` is what the code step does each time.
+  defp walk_notes_check(context, turns) do
+    check = %{"name" => "notes", "check" => "ls notes/ok.txt {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}
+    manifest = put_in(context.spec["manifest"], ["toolchain", "types"], [check])
+    steps = manifest |> encoded_steps() |> Enum.filter(&(&1["id"] in ["prepare", "code", "types"]))
+    {:ok, left} = Agent.start_link(fn -> turns end)
+
+    script = fn "code", _prompt, session, _turn_options ->
+      {file, text, commits?, fields} = Agent.get_and_update(left, fn [turn | rest] -> {turn, rest} end)
+      path = Path.join(session.workspace, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      if commits?, do: commit!(session.workspace, "turn")
+      record_step(session, "code", Map.put(fields, :outcome, "passed"))
+    end
+
+    result = run_walk(%{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}, script)
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types", "outcome" => outcome}} <- ReportBuffer.journal(context.names.buffer), do: outcome
+    {result, ends, length(Agent.get(left, & &1))}
+  end
+
+  test "a check that fails twice on the same inputs ends the run, with why it failed and what the agent said", context do
+    turns = [
+      {"notes/n.txt", "broken\n", true, %{}},
+      # A commit, of nothing the check reads.
+      {"docs/why.md", "why\n", true, %{reason: "No change: the sandbox lacks a browser."}},
+      {"docs/why.md", "never reached\n", true, %{}}
+    ]
+
+    assert {{:failed, "types", why}, ["failed", "failed"], 1} = walk_notes_check(context, turns)
+    assert why =~ ~r/^The "Types and slow checks" step failed twice on the same inputs: the "Write the code" step changed nothing it reads\. How it failed: .+ What the agent said: /
+    assert why =~ "What the agent said: No change: the sandbox lacks a browser."
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => ^why}} = List.last(ReportBuffer.journal(context.names.buffer))
+  end
+
+  test "a check that fails twice on the same uncommitted files ends the run too, also when the agent gave no reason", context do
+    turns = [{"notes/n.txt", "broken\n", false, %{}}, {"notes/n.txt", "broken\n", false, %{}}]
+    assert {{:failed, "types", why}, ["failed", "failed"], 0} = walk_notes_check(context, turns)
+    assert why =~ "What the agent said: nothing."
+  end
+
+  test "a check that fails again on inputs the agent did change goes back to it, until it passes", context do
+    turns = [
+      {"notes/n.txt", "broken\n", false, %{}},
+      {"notes/n.txt", "still broken\n", true, %{}},
+      {"notes/n.txt", "broken again\n", true, %{}},
+      {"notes/ok.txt", "fixed\n", true, %{}}
+    ]
+
+    assert walk_notes_check(context, turns) == {{:done, :handed_off}, ["failed", "failed", "failed", "passed"], 0}
+  end
+
   test "an agent that fails a step back to one the list lacks, or records no end twice, fails the walk", context do
     script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "failed", returns_to: "nowhere"}) end
     assert {:failed, "code", reason} = run_walk(context, script)
@@ -1458,6 +1742,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert_received {:running, true}
       refute server_alive?(context)
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(ReportBuffer.journal(context.names.buffer))
+    end
+
+    test "a UI tool that crashes has its error on the ticket, under the reference its answer gives", context do
+      script = fn "code", _prompt, session, _turn_options ->
+        assert crashed_reference(session) == ticket_crash_reference(context)
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      capture_log(fn -> assert Walk.run(app_spec(context), with_raising_sessions(app_options(context, script))) == {:done, :handed_off} end)
     end
 
     test "a stopped walk has stopped every app its pass started by the time it reports run.finished", context do
@@ -2168,7 +2461,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     refute Map.has_key?(payload, "workspace")
   end
 
-  test "a QA pass builds its product with the started services' connection variables, and with none when the host could not start them", context do
+  test "a QA pass builds its product with the started services' connection variables, the ones the host could not start left out", context do
     Process.register(self(), :walk_test)
     postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
     # A migrate step that, like pnpm migrate, fails without DATABASE_URL.
@@ -2187,17 +2480,25 @@ defmodule SymphonyElixir.Runner.WalkTest do
     capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
     assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "redis"}], "run-1"}
     assert File.read!(urls) == "postgres://postgres@postgres:5432/postgres|redis://redis:6379\n"
+    # Both run already as the app starts: none is asked for again.
+    refute_received {:services_added, _socket, _services, _pass}
 
     finished = context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
     refute Enum.any?(finished["payload"]["qa"]["faults"], &(&1["kind"] in ["build", "services"]))
 
-    # The host could not start an attached service: the product, which declares none, gets no variable.
+    # The host could not start one attached service: the pass goes on with the others, and the ticket says why.
     File.rm!(urls)
     attached = [%{"name" => "postgres", "image" => "postgres:16", "env" => %{}, "port" => 5432}, %{"name" => "nosuch", "image" => "nosuch:latest", "env" => %{}}]
     spec = %{(context |> qa_spec([]) |> with_migrate.() |> Map.put("services", attached)) | "run_id" => "run-2"}
     capture_log(fn -> Walk.run(spec, Keyword.merge(walk_options(context, script), app_services: FakeAppServices)) end)
     assert_received {:services_started, nil, [%{name: "postgres"}, %{name: "nosuch"}], "run-2"}
-    assert File.read!(urls) == "|\n"
+    assert_received {:services_added, nil, [%{name: "postgres"}], "run-2"}
+    assert_received {:services_added, nil, [%{name: "nosuch"}], "run-2"}
+    assert File.read!(urls) == "postgres://postgres@postgres:5432/postgres|\n"
+    notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+    assert [note] = Enum.filter(notes, &(&1 =~ "nosuch"))
+    assert note =~ "The service nosuch did not start for this run, which goes on without it: "
+    assert note =~ "no container runtime"
 
     # A product that declares a service the host could not start is refused before any prepare step runs.
     File.rm!(urls)
@@ -2316,6 +2617,21 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert [{"postgres", "manifest"}] = for(%{"type" => "service.started", "payload" => p} <- journal, p["service"] == "postgres", do: {p["service"], p["by"]})
     end
 
+    test "a UI tool that crashes has its error on the ticket, under the reference its answer gives", context do
+      Process.register(self(), :walk_test)
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          assert crashed_reference(session) == ticket_crash_reference(context)
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      capture_log(fn -> assert Walk.run(coding_spec(context), with_raising_sessions(coding_options(context, script))) == {:done, :handed_off} end)
+    end
+
     test "a build that fails is the tool's answer, with its output, and the run goes on with no fault reported", context do
       Process.register(self(), :walk_test)
 
@@ -2366,6 +2682,44 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute coding_server_alive?(context)
     end
 
+    test "a service the branch's own manifest makes the app need comes up as the app starts, with no call of the agent's", context do
+      Process.register(self(), :walk_test)
+      spec = coding_spec(context, needs: ["postgres"], services: [@postgres, @redis])
+      path = Path.join(context.workspace, ".symphony/manifest.yml")
+
+      needing = fn services ->
+        [web, mac] = spec["manifest"]["products"]
+        nosuch = %{"name" => "nosuch", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, Jason.encode!(%{spec["manifest"] | "products" => [put_in(web, ["app", "services"], services), mac], "services" => [@postgres, @redis, nosuch]}))
+      end
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          %{call: call} = session.options[:runner_tools]
+          assert %{"state" => "running"} = tool_output(call.("ui_start_app", @window))
+
+          needing.(["postgres", "nosuch"])
+          assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
+          assert detail =~ "the service nosuch, which the app of web needs, did not start"
+
+          needing.(["postgres", "redis"])
+          assert %{"state" => "running"} = tool_output(call.("ui_start_app", @window))
+          File.rm!(path)
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert Walk.run(spec, coding_options(context, script)) == {:done, :handed_off}
+      database = "postgres://postgres@postgres:5432/postgres"
+      assert File.read!(Path.join(context.root, "prepares")) == "#{database}|\n#{database}|redis://redis:6379\n"
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert [{"postgres", "manifest"}, {"redis", "manifest"}] = for(%{"type" => "service.started", "payload" => p} <- journal, do: {p["service"], p["by"]})
+      assert_received {:services_stopped, _socket, "run-1"}
+    end
+
     test "services the host could not start are the products' answer, and the run goes on with no fault reported", context do
       Process.register(self(), :walk_test)
 
@@ -2373,7 +2727,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         "code", _prompt, session, _turn_options ->
           %{call: call} = session.options[:runner_tools]
           assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
-          assert detail =~ "the host could not start the app services nosuch (501): no container runtime"
+          assert detail =~ "the service nosuch, which the app of web needs, did not start, so web was not started: This run's host starts no service containers: no container runtime"
           record_step(session, "code", %{outcome: "passed"})
 
         "handoff", _prompt, session, _turn_options ->
@@ -2395,7 +2749,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         "code", _prompt, session, _turn_options ->
           %{call: call} = session.options[:runner_tools]
           assert %{"environment_fault" => %{"detail" => detail}} = tool_output(call.("ui_start_app", @window))
-          assert detail =~ "the app services unasked could not be asked for: connection refused"
+          assert detail =~ "the service unasked, which the app of web needs, did not start, so web was not started: The host agent could not be asked: connection refused"
           record_step(session, "code", %{outcome: "passed"})
 
         "handoff", _prompt, session, _turn_options ->
@@ -2610,7 +2964,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"qa" => %{"faults" => [fault]}}} =
              context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
 
-    assert %{"kind" => "services", "product" => "web", "detail" => "web (nosuch) need app.services the host did not start: " <> _why} = fault
+    assert %{"kind" => "services", "product" => "web", "detail" => "web needs the service nosuch, which the host did not start: " <> _why} = fault
   end
 
   test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do
@@ -2639,7 +2993,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     script = fn "qa_pass", _prompt, session, _turn_options ->
       %{call: call} = session.options[:runner_tools]
       assert %{"success" => true, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
-      assert output =~ "need app.services the host did not start: the host could not start the app services nosuch"
+      assert output =~ "web needs the service nosuch, which the host did not start: the host could not start the app services nosuch"
       send(test, :working)
       Process.sleep(:infinity)
     end
@@ -2655,7 +3009,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         assert Task.await(task, 10_000) == {:stopped, "qa_pass"}
       end)
 
-    assert log =~ "could not start its app services"
+    assert log =~ "could not start its service nosuch"
     assert_received {:services_started, nil, [%{name: "nosuch", image: "nosuch:latest"}], "run-2"}
     assert log =~ "could not remove its app services: gone"
     assert_received {:services_stopped, nil, "run-2"}
@@ -3095,7 +3449,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   end
 
   test "the walk runs in the runner by default with Claude Code and the real prepare", context do
-    assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer)
+    assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer, run_api: context.names.client)
   end
 
   # The agent's shell as Claude Code gives it: the real session and launch path, with a stand-in for the
@@ -3325,6 +3679,23 @@ defmodule SymphonyElixir.Runner.WalkTest do
     task = Task.async(fn -> Walk.run(context.spec, options) end)
     Agent.update(context.walker, fn _old -> task.pid end)
     task
+  end
+
+  # UI sessions whose adapter can't be opened: the tool that needs one raises.
+  defp with_raising_sessions(options),
+    do: Keyword.update!(options, :ui_sessions_options, &Keyword.put(&1, :open_session, fn _product -> raise "relay broke" end))
+
+  defp crashed_reference(session) do
+    %{"success" => false, "output" => output} = session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+    [_whole, reference] = Regex.run(~r/reference ([0-9A-F]{8})/, output)
+    reference
+  end
+
+  defp ticket_crash_reference(context) do
+    [%{"tool" => "ui_start_app", "error" => "** (RuntimeError) relay broke" <> _trace, "reference" => reference}] =
+      for %{"type" => "tool.crashed", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload
+
+    reference
   end
 
   defp run_walk(context, script), do: context |> start_walk(script) |> Task.await(20_000)

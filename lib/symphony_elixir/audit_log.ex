@@ -59,6 +59,10 @@ defmodule SymphonyElixir.AuditLog do
     |> inspect(limit: limit, printable_limit: printable_limit)
   end
 
+  @doc "`text` with the configured secrets taken out, as an audit entry has it."
+  @spec redact_text(String.t()) :: String.t()
+  def redact_text(text) when is_binary(text), do: redact_value(text, configured_secret_values([]))
+
   @spec set_dir(Path.t()) :: :ok
   def set_dir(dir) when is_binary(dir) do
     Application.put_env(:symphony_elixir, :audit_log_dir, Path.expand(dir))

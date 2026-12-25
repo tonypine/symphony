@@ -1087,7 +1087,7 @@ A run that failed says why in one plain sentence of at most 140 characters, its 
 (`SymphonyElixir.ErrorSentence`): "The runner on symphony-host stopped before it reported, with
 exit status 1." It holds no ids, no code terms and no JSON; a reason with no sentence of its own reads
 as a generic one. The raw reason stays in the log, and a host run's full error on its
-`run.finished`, whose `ended_because` and `runner_status` (Symphony's alone to write) say why
+`run.finished`, whose `ended_because` and `runner_status` (Symphony's alone to write, but for `symphony_unreachable`, section 10.0.1) say why
 Symphony ended a run its runner could not end and how that runner ended. Every other error Symphony
 stores or shows (a retry's, a check's, a poller's, a Director move's or an API error's message)
 reads the same way: what failed, then why, each a plain sentence ("Symphony could not start the
@@ -2541,9 +2541,16 @@ products' `app.services` run as containers beside the sandbox, on its network, e
 its name, started before the walk and removed after it. The run's spec names their images
 (`app_service_images`), and the host agent starts no other image for them, whatever the sandbox
 asks for: the host's daemon pulls with the host's own internet access. In a code run no service
-starts unasked but what its tests need: the manifest's `services` are the catalogue of what the repository knows. Before a test
+starts unasked but what its apps and tests need: the manifest's `services` are the catalogue of what the repository knows.
+Before `ui_start_app`, or a call that builds the app again, starts an app environment in any run (coding, rework or QA), the
+`app.services` of the product and of the products it connects to that do not run yet MUST be started, as the manifest of the
+checkout the run works in says them at that moment (`RunServices.start_for_app/5`), so a service the branch's own change needs
+runs without the agent asking. Every command of the apps MUST have the variables of all the services the run has. One that
+could not start MUST be answered with its name and its own error, and nothing of the app starts then; the next start tries it
+again, but for one a QA run could not start before its walk. An app that exits before it is ready, or is not ready in time, MUST be
+answered with the end of what its own command printed, never with what its build printed before it. Before a test
 runner runs (`run_tests`, or a tests step), the services it needs and that do not run yet MUST be started, within that run's time limit:
-those its entry names in `services` (none for an empty list), else every service `required_by` the stage `tests` (one that names
+those its entry names in `services` (none for an empty list), with those the branch's own entry of the runner adds, else every service `required_by` the stage `tests` (one that names
 `parts` only for test files of theirs, or for a run of everything). Their variables MUST be in the environment of the runner's
 `before` steps and its command, under the manifest's own `env`, and they stay for the run (`service.started`, `by` `manifest`). A service that
 could not start MUST be told as that, with its name and its own error, and as no result, never as a failed test; nothing of the runner runs then.
@@ -2565,8 +2572,11 @@ list of names the ticket's runs start with (at most 8; an empty list attaches no
 changes nothing), recorded as `services.attached`, the newest one counting
 (`SymphonyElixir.TicketServices`). Every later run of the ticket on a host carries them resolved in
 its spec (`services`, their images named in `app_service_images`), and the runner starts them
-before the walk, so the agent finds them running. The Conductor reads a ticket's services with a
-tool of its own scope, `services`: for all or the one named, the same details and whether each is
+before the walk, so the agent finds them running. A service that does not start before the walk, attached
+or a QA pass's own, keeps no other from starting and ends nothing: a `note` on the ticket names it with
+why, and only an app that needs it is refused, naming it. The Conductor reads a ticket's services with a
+tool of its own scope, `services`, from the manifest a run of the ticket would go by, its branch's own where it has one
+(`RemoteRuns.Dispatcher.manifest_for/1`): for all or the one named, the same details and whether each is
 `attached`; `running` there means started in the ticket's newest run on a host that has not ended. A missing image is pulled first, within
 10 minutes. Each service holds half a CPU and 512 MB of the run's slot (`--cpus`, `--memory`, and
 `--pids-limit`); too many for that share half the slot evenly, each at least 0.1 CPU and 64 MB (a
@@ -5966,7 +5976,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
   step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `runtime.not_added`, `service.started`,
-  `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `tool.crashed`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
   texts at most 4,000 characters) are no ticket events: Symphony hands them to the run's entry as
@@ -5978,6 +5988,10 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
+- An agent's tool whose own code fails MUST record it on the ticket (`tool.crashed`: the tool, the `reference` its
+  answer gives the agent, the error with its stack trace, secrets taken out), wherever the tool ran. An argument of
+  another shape than the tool's schema gives (text where an object or a list goes) MUST be refused in words that name
+  the argument and the shape wanted, before anything reads it.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
   the question already has comes back with it, and the step resumes on it at once; a machine
@@ -5992,7 +6006,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   that names another ticket, repository or branch dropped. A tool that reads or writes the
   workspace is not forwarded; the runner answers it in the sandbox. A call still running after 60
   seconds answers `202` with its `call_id`, and `GET tool_calls/<call_id>` waits for it as long again,
-  until its result.
+  until its result. A runner gives each call a key (`Symphony-Tool-Call-Key`, 16 to 64 of `A-Z a-z 0-9 _ -`):
+  a call sent again with its key, as after a restart of Symphony, MUST NOT run twice. It answers the
+  ledger tool's kept result, or, when what the call did is not known, `call_interrupted`, which says so.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against its checkout; its `checks.refused` report names the attached files the checkout lost
@@ -6029,6 +6045,27 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
   run failed.
 
+Symphony being out of reach (its app restarts for an update, its tunnel or network is down) is never
+the run's failure. An app update does not wait for runs on hosts: they go on through it, and
+Symphony takes them back at its start, never beside a second run. Reports are resent until taken. Any
+other call that gets no answer, or a gateway's (`502` to `599` with no error code of Symphony's, or its own
+`503` `unavailable`), MUST be sent again, with a pause that grows to 30 seconds, for up to five minutes
+(`RunApiClient.unreachable_wait_ms/0`), and a clone, fetch or push that failed meanwhile runs again
+once Symphony answers. Past the five minutes:
+
+- a turn that recorded no end is not counted as one that recorded none: the step's turn runs again once
+  Symphony answers, and its prompt says why;
+- when Symphony still does not answer, as a turn or the run's own steps end, or a step failed meanwhile, the run ends interrupted, never
+  `failed`: its work is committed in its clone and saved once Symphony is back, and `run.finished` is
+  `stopped` with `ended_because: "symphony_unreachable"` (the one cause a runner itself writes) and an
+  `error` that says Symphony could not be reached and the agent did not fail. It counts as a run its
+  host's restart cut off does (section 10.0): no failed try, no dispatch loop, and the next run starts at once
+  and goes on at that step, in that session, on the same host;
+- a passed run whose last save Symphony missed stays passed, and saves once Symphony is back.
+
+A run a person or its host stops waits for none of this. While Symphony cannot read a run's token it answers
+`503` `unavailable`, never `401`.
+
 Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
 a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's
 files and each push at most 95 MB) and an answer that starts within 100 seconds (a forwarded tool
@@ -6051,6 +6088,19 @@ manifest leaves empty ends its step as empty, never as passed or skipped. The ru
 with the same walker as the Mac's kinds (`SymphonyElixir.PhaseSteps`), recording through the Run
 API, and starts where the ticket's last run stopped or at a step a gone run's answered question
 names.
+
+A machine step that fails goes back to its agent step. When that step then changes nothing the machine
+step reads (the same files, uncommitted ones included, and the same services started; or, from one clean
+head to the next, no file among its inputs) and it fails again, the run MUST end `failed` there, its error
+naming the step, how it failed and the reason the agent recorded, and the ticket goes where a failed run
+goes. A person's answer starts the count again. Two kinds of step are not held to this. The findings step and
+the plan's checks step read the ticket, not files: the agent settles them with a record (a finding resolved, a check
+proved or its waiver asked for) and no file changed, so unchanged files say nothing of them; refused checks have a
+limit of their own, which asks the person. An agent step that records `failed` and returns to an earlier step
+(`returns_to`) is that agent's own decision, read no inputs, and has no limit.
+
+A command of a static check that ends non-zero MUST fail its step, also when it printed nothing: its finding then
+says "`<name>` ended with status <n> and printed nothing".
 
 A machine step whose last run in the same run, of the same commands, passed on an earlier clean
 head MUST NOT run again when none of the files changed since that head is one of its inputs: it is

@@ -1652,7 +1652,11 @@ playbooks, its agent's turns). The products'
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
 For a QA pass the host starts only the images the manifest names this way, whatever the run's code asks for.
-In a code run no service starts by itself but what its tests need: before a test runner of the
+In a code run no service starts by itself but what its apps and tests need. Before an app starts
+(`ui_start_app`), in a coding, rework or QA run, the `app.services` of the product and of what it
+connects to start, as the manifest of the run's own checkout says them then, unless they run already:
+a branch that makes its API need `redis` has it at the next start. One that cannot start is answered
+by name with its own error. Before a test runner of the
 manifest runs (`run_tests`, or the Changed tests step), the services it needs start, unless they run already.
 They are the ones its entry names in `services` (`services: [postgres]`; `[]` for none), else every service
 `required_by` the stage `tests`; `before` and the tests have their variables. One that cannot start is
@@ -3855,6 +3859,19 @@ box applies to the changed files; a box the manifest leaves empty keeps its step
 empty, never as passed or skipped. When the handoff's agent turn ends, the runner pushes the branch
 through Symphony and Symphony opens the pull request.
 
+**A step that fails twice on the same inputs ends the run.** A machine step that failed goes back to
+the agent, and runs again once the agent's step ends. When that step changed nothing the machine step
+reads and it fails again, one more round would only say the same: the run on a host ends as failed,
+`The "<step>" step failed twice on the same inputs: the "<agent step>" step changed nothing it reads`, with
+how it failed and what the agent recorded, and the Conductor reads it as any failed run. The agent may
+still try anything, a service or a tool outside the workspace included: the second try shows whether it helped.
+Two kinds of step are not covered:
+
+- The findings step and the plan's checks step: they read the ticket, which the agent settles by a record with
+  no file changed, so unchanged files say nothing of them. Refused checks have their own limit, which asks you.
+- An agent step that records `failed` and returns to an earlier step: that is the agent's own decision, not a
+  machine's answer on some inputs, and nothing limits how often it does.
+
 **A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
 it is now) is `skipped` when none of the files changed since that head is one it reads, with the
@@ -4452,8 +4469,10 @@ request, Symphony looks up why and says what to do: the branch is not on GitHub 
 (`branch_not_on_github`, with who pushes it: Symphony at the `handoff` step for a run on a host), its
 pull request is already open (`pull_request_already_open`, with its `url`), it has no commits of its
 own (`no_commits_for_pull_request`), or it is the base branch itself (`branch_is_base`). When Symphony's own code failed, the answer is `tool_failed`: it
-names the tool, says the fault is Symphony's and gives a `reference`. The log line with the same
-`reference=` holds the error and its stacktrace.
+names the tool, says the fault is Symphony's and gives a `reference`. The ticket's `tool.crashed` event with
+that `reference` holds the error and its stacktrace, wherever the tool ran, as does the log line with the
+same `reference=` of the machine that ran it. An argument of another shape than the tool takes (text where
+a list goes) is `argument_shape`, with the argument and the shape wanted.
 
 The epic review uses `github_ci_log` to name why CI failed on the commit it reviews (on a host,
 where the sandbox has no GitHub tools, its prompt lists the CI runs Symphony read instead), and Symphony
@@ -4738,7 +4757,7 @@ It returns `formatted`, the files a fix rewrote (the changed files whose content
 and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
 `checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
 findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
-when nothing reads), `not_run` when its checks checked nothing, or `empty` when the manifest has
+when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
 nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
 its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
 finding.

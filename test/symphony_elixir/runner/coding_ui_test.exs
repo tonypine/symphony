@@ -100,7 +100,7 @@ defmodule SymphonyElixir.Runner.CodingUiTest do
         head_tree: &WorkspaceState.tree/1,
         rebuild_on_change: true,
         verdict: false,
-        start_services: fn -> {nil, %{}} end,
+        start_services: fn _manifest, _product -> {:ok, %{}} end,
         app_options: [records_dir: Path.join(context.root, "records"), added_runtimes: %{}, ready_timeout_ms: 60_000]
       )
 
