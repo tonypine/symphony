@@ -19,7 +19,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   never crashes on a stored event.
   """
 
-  alias SymphonyElixir.{ModelNames, TicketSignals, TraceRecord}
+  alias SymphonyElixir.{CheckProof, ModelNames, TicketSignals, TraceRecord}
   alias SymphonyElixir.TicketEvents.Event
 
   @title_max 120
@@ -47,6 +47,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   }
   # The step modes whose title is Symphony's words (the step list's), so a title may say it.
   @symphony_steps ["machine", "orchestrated"]
+  # Where a failed step's `returns_to` says the run ends there (`SymphonyElixir.PhaseSteps`).
+  @run_ends "end"
   @github_job_state_words %{"queued" => "queued", "in_progress" => "running", "completed" => "finished"}
   @step_types ["step.started", "step.completed"]
   # The phases a review sends a ticket back from, and where it sends it.
@@ -233,7 +235,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("runtime.not_added", payload, _event), do: {"Runtime not added", [text(payload, :runtime), text(payload, :error)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
-  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its VM is replaced", []}
+  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its sandbox is removed", []}
   defp summary("desktop.control_taken", _payload, %Event{actor: actor}), do: {"#{person_name(actor)} took control of the VM's desktop", []}
   defp summary("desktop.control_released", payload, %Event{actor: actor}), do: {"#{person_name(actor)} gave the VM's desktop back", [released_why(text(payload, :why))]}
   defp summary("work.saved", _payload, _event), do: {"Work saved", []}
@@ -252,6 +254,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "session_not_resumed"} = payload, _event), do: {"Started a new session", [text(payload, :text)]}
+  defp summary("agent.event", %{kind: "transcript"}, _event), do: {"Agent's session kept", []}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}
@@ -516,6 +519,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.environment_removing", payload, _event), do: {"Environment being removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.environment_removed", payload, _event), do: {"Environment removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.published_images_read", payload, _event), do: {"Published images read", [text(payload, :problem) || text(payload, :registry)]}
+  defp summary("infrastructure.versions_changed", payload, _event), do: {"Versions changed", [text(payload, :repository_id)]}
+
+  defp summary("infrastructure.version_rerun", payload, _event) do
+    refusal = text(payload, :refusal)
+    title = ["#{text(payload, :workflow) || "Build"} #{if refusal, do: "not run again", else: "run again"}" | prefixed("on", short_sha(text(payload, :commit)))]
+    {Enum.join(title, " "), [text(payload, :repository_id), refusal]}
+  end
+
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
@@ -621,10 +632,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("plan.traced", payload, _event), do: {"Plan traced", [traced(payload)]}
   defp summary("reach.traced", payload, _event), do: {reach_title(list(field(payload, :passes))), [reach_parts(list(field(payload, :parts)))]}
   defp summary("qa_pass.judged", payload, _event), do: {"QA pass on #{reach_pass(payload)}: #{text(payload, :verdict)}", [text(payload, :summary)]}
+  defp summary("plan.trace_read", _payload, _event), do: {"Plan read by its reviewer", ["The gaps found before are marked next"]}
   defp summary("plan.publish_refused", payload, _event), do: {"Plan not published", [text(payload, :reason)]}
 
   defp summary("check.proved", payload, _event) do
-    {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), text(payload, :test), text(payload, :details)]}
+    {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), CheckProof.text(payload), text(payload, :details)]}
   end
 
   defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}
@@ -703,7 +715,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     end
   end
 
-  # A step's outcome: "Build failed after 4 min: back to writing the code", "Tests passed in 2 min",
+  # A step's outcome: "Build failed after 4 min: back to writing the code", "Build failed after 4 min:
+  # the run ends here", "Tests passed in 2 min",
   # "Paused on your answer", "Checks skipped: no Elixir changed". A delegated step's title, reason
   # and the step it returns to are the agent's words, so they go in the detail and the title says
   # "Step".
@@ -715,13 +728,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp step_outcome("failed", payload) do
     {name, detail} = step_name(payload, "", "Step")
-    back = text(payload, :returns_to_title) || prefixed_text("step", words(text(payload, :returns_to)))
     failed = name <> " failed" <> suffix(" after ", duration(count(payload, :duration_ms)))
+
+    why = [failed_again(payload), text(payload, :reason)]
 
     # The step it returns to is the agent's words for a delegated step, so it joins the detail.
     if text(payload, :mode) in @symphony_steps,
-      do: {failed <> suffix(": back to ", back), detail ++ [text(payload, :reason)]},
-      else: {failed, detail ++ [prefixed_text("back to", back), text(payload, :reason)]}
+      do: {failed <> suffix(": ", goes_on(payload)), detail ++ why},
+      else: {failed, detail ++ [goes_on(payload) | why]}
   end
 
   defp step_outcome("paused", payload), do: {"Paused on your answer", [text(payload, :title)]}
@@ -742,6 +756,18 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp step_outcome(_outcome, payload) do
     {name, detail} = step_name(payload, "", "Step")
     {name <> " completed", detail}
+  end
+
+  # Where the run goes after a step that failed.
+  defp goes_on(payload) do
+    if text(payload, :returns_to) == @run_ends,
+      do: "the run ends here",
+      else: prefixed_text("back to", text(payload, :returns_to_title) || prefixed_text("step", words(text(payload, :returns_to))))
+  end
+
+  defp failed_again(payload) do
+    details = field(payload, :signal_details) || %{}
+    if field(details, :failed_on_same_inputs) == true, do: "it failed twice on the same inputs"
   end
 
   # What the step answered, on its own `step.completed`: a QA check's result, a step's `answer` entries

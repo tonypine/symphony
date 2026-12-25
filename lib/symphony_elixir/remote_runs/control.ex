@@ -168,9 +168,10 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     end
   end
 
-  # The host gets the steer's id and text only: what is recorded of it stays here.
+  # The host gets the steer's id, its text and the failed step it answers, if any: what is recorded
+  # of it stays here.
   defp send_pending_steer(host_id, run_id, %{steer_id: steer_id, steer: steer}) do
-    {:ok, _id} = CommandStream.send(host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id, text: steer.text})
+    {:ok, _id} = CommandStream.send(host_id, Map.merge(%{type: "run.steer", run_id: run_id, steer_id: steer_id, text: steer.text}, Map.take(steer, [:failed_step])))
     :ok
   end
 

@@ -39,6 +39,11 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     untimed = for job <- jobs(), do: %{job | completed_at: nil}
     assert ["coverage (2/4)", "backend-ci"] = Enum.map(FailedJobs.causes(untimed), & &1.name)
     assert FailedJobs.causes([]) == []
+
+    # Times already read are compared as they are.
+    parsed = fn at -> with {:ok, time, _offset} <- DateTime.from_iso8601(at || ""), do: time end
+    timed = for job <- jobs(), do: %{job | started_at: parsed.(job.started_at), completed_at: parsed.(job.completed_at)}
+    assert ["coverage (2/4)"] = Enum.map(FailedJobs.causes(timed), & &1.name)
   end
 
   test "the failed test of the coverage job's log, with its file and line, assertion, code, totals, links and command" do

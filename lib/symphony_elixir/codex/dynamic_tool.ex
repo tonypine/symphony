@@ -6,6 +6,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   require Logger
 
   alias SymphonyElixir.AgentTools.{
+    AddedSecrets,
     ArgumentShape,
     CodeLookup,
     FailureAnswer,
@@ -22,6 +23,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
+  alias SymphonyElixir.AuditLog
   alias SymphonyElixir.GitHub.{CiLog, CiRuns}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.MachinePlatform
@@ -287,8 +289,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "name" => "linear_record_walkthrough_proofs",
       "description" =>
         "Record which test of this PR proves each `## User walkthrough` step you covered with an automated test: each named step gets an `evidence` event " <>
-          "on the ticket's history with `proof` (the step and the test; a later proof of a step replaces an earlier one), and the description is left as it is. " <>
-          "Name the test as the code has it (its file path, or a test or scenario name as written), never a check: the proof is complete once recorded, and CI runs the test and gates the merge. " <>
+          "on the ticket's history with `proof` (the step and its tests; a later proof of a step replaces an earlier one), and the description is left as it is. " <>
+          "A proof is the test, or the several tests, that prove the step or check together: give each in `tests`, by its `file` and its `name`, never a check's name. " <>
+          "The proof is complete once recorded, and CI runs the tests and gates the merge. " <>
           "Leave a step no test of this PR covers out, for QA; a step its author marked `Proved by: QA` is refused. " <>
           "On a ticket with a plan (the prompt has a `## Checks` section), name the check instead: `step` is the check's id, the proof is recorded as a " <>
           "`check.proved`, and a check the plan proves by QA is refused.",
@@ -303,16 +306,34 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "items" => %{
               "type" => "object",
               "additionalProperties" => false,
-              "required" => ["step", "test"],
+              "required" => ["step"],
               "properties" => %{
                 "step" => %{
                   "type" => ["integer", "string"],
                   "description" => "The walkthrough step's number. On a ticket with a plan, the id of the check the test proves (`c1`)."
                 },
+                "tests" => %{
+                  "type" => "array",
+                  "minItems" => 1,
+                  "maxItems" => 20,
+                  "description" => "Every test that proves it. It counts while the checkout holds each of them.",
+                  "items" => %{
+                    "type" => "object",
+                    "additionalProperties" => false,
+                    "required" => ["file"],
+                    "properties" => %{
+                      "file" => %{"type" => "string", "description" => "The test's file, from the repository's root (`test/x_test.exs`)."},
+                      "name" => %{
+                        "type" => "string",
+                        "description" => "The test's name as `{{tool:list_tests}}` gives it, whatever characters it holds. Leave it out when the whole file is the proof."
+                      }
+                    }
+                  }
+                },
                 "test" => %{
                   "type" => "string",
                   "description" =>
-                    "The test as the code or `mix test` names it: a test file (`test/symphony_elixir/walkthrough_test.exs`), a test or scenario name " <>
+                    "One test as a text, in place of `tests`; a check's needs its file. The test as the code or `mix test` names it: a test file (`test/symphony_elixir/walkthrough_test.exs`), a test or scenario name " <>
                       "(`parses each step`), a describe plus a test name (`steps/2 parses each step`), or a file and a name " <>
                       "(`test/symphony_elixir/walkthrough_test.exs: parses each step`)."
                 }
@@ -673,7 +694,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "list_tests" => ["files"],
     "run_e2e_tests" => ["scenario", "tests"],
     "run_checks" => [],
-    "manifest_check" => ["show"],
+    "manifest_check" => ["show", "sections"],
     "manifest_write_entry" => ["section", "name", "entry"],
     "review_verdict" => Verdict.tool_arguments(),
     "qa_verdict" => QaVerdict.tool_arguments()
@@ -887,7 +908,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # not proved. Any verdict is refused while one of the review's items is open (`SymphonyElixir.TicketItems`).
   defp execute_tool("review_verdict", context, args, opts) do
     issue_id = context_issue_id(context)
-    Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(issue_id), open_items: TicketItems.open_ids(issue_id, "code_review"))
+    recorded = Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(issue_id), open_items: TicketItems.open_ids(issue_id, "code_review"))
+
+    with {:error, {:invalid_review_verdict, reason}} <- recorded do
+      identifier = Map.get(Map.get(context, :issue) || %{}, :identifier)
+      Logger.warning("Review verdict refused issue_id=#{issue_id} issue_identifier=#{identifier} reason=#{inspect(reason)} input=#{args |> Jason.encode!() |> AuditLog.redact_text()}")
+      recorded
+    end
   end
 
   defp context_issue_id(%{issue: %{id: id}}) when is_binary(id), do: id
@@ -1403,6 +1430,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "invalid_review_verdict",
         "message" => "Symphony could not read the verdict, and recorded none of it: #{Verdict.describe_error(reason)} Fix it and call {{tool:review_verdict}} again.",
+        "example" => Verdict.example(),
         "valid_shape" => Verdict.tool_spec()["inputSchema"]
       }
     }
@@ -1978,6 +2006,18 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with {{tool:manifest_check}}, " <>
             "commit, then call {{tool:github_push_branch}} again.",
         "problems" => problems
+      }
+    }
+  end
+
+  defp tool_error_payload({:secret_lines_added, secret_lines}) do
+    %{
+      "error" => %{
+        "code" => "secret_pattern_detected",
+        "message" =>
+          "Push refused: #{AddedSecrets.refusal(secret_lines)}. Take it out of the branch with a new commit, then call " <>
+            "{{tool:github_push_branch}} again.",
+        "lines" => Enum.map(secret_lines, &%{"file" => &1.file, "line" => &1.line})
       }
     }
   end

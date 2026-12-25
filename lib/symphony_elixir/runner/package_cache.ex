@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Runner.PackageCache do
     if System.get_env(@address_variable) in [nil, ""] do
       []
     else
-      files = files(workspace)
+      files = Git.files(workspace)
       npm_variables(workspace, files) ++ hex_variables(workspace, files)
     end
   end
@@ -114,14 +114,6 @@ defmodule SymphonyElixir.Runner.PackageCache do
     end
   end
 
-  # The files of the repository, those git does not hold yet among them; none of what it ignores.
-  defp files(workspace) do
-    case Git.run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], workspace, nil) do
-      {:ok, listed} -> String.split(listed, <<0>>, trim: true)
-      {:error, _not_a_clone} -> []
-    end
-  end
-
   defp named(workspace, files, names), do: for(file <- files, Path.basename(file) in names, do: Path.join(workspace, file))
 
   defp read(path) do
@@ -133,7 +125,7 @@ defmodule SymphonyElixir.Runner.PackageCache do
 
   # Each lockfile's content, by its path; one that git holds and the workspace does not is left out.
   defp lockfiles(workspace) do
-    for path <- named(workspace, files(workspace), Inputs.lockfile_names()), {:ok, content} <- [File.read(path)], into: %{}, do: {path, content}
+    for path <- named(workspace, Git.files(workspace), Inputs.lockfile_names()), {:ok, content} <- [File.read(path)], into: %{}, do: {path, content}
   end
 
   defp put_back(workspace, lockfiles) do

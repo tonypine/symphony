@@ -7,7 +7,8 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   apps (`public`, each reached at an address of its own; the manifest may name one or list several) and the
   migration run once before a new version starts (`migrate`: the service whose image holds it, its command, the
   glob its files are at, which a plan names the new ones of, and how it is undone, `undo`: a command and the glob
-  of the undo scripts). Symphony knows nothing else of the repository: the stack's names are only shown.
+  of the undo scripts). `workflow` is the GitHub Actions workflow file that builds the images, so that a version without them says how
+  that one went and not another (`SymphonyElixir.Infrastructure.VersionStatus`). Symphony knows nothing else of the repository: the stack's names are only shown.
 
   `problems/1` holds what the JSON schema cannot say: every service named is declared, what
   services need does not come back round, and no service sets the variables Symphony gives it
@@ -39,12 +40,13 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   end
 
   @enforce_keys [:services]
-  defstruct services: %{}, public: [], migrate: nil
+  defstruct services: %{}, public: [], migrate: nil, workflow: nil
 
   @type t :: %__MODULE__{
           services: %{String.t() => Service.t()},
           public: [String.t()],
-          migrate: migrate() | nil
+          migrate: migrate() | nil,
+          workflow: String.t() | nil
         }
 
   @type migrate :: %{service: String.t(), command: [String.t()], files: String.t() | nil, undo: undo() | nil}
@@ -56,7 +58,8 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
     %__MODULE__{
       services: Map.new(services, fn {name, service} -> {name, service(name, service)} end),
       public: List.wrap(deploy["public"]),
-      migrate: migrate(deploy["migrate"])
+      migrate: migrate(deploy["migrate"]),
+      workflow: deploy["workflow"]
     }
   end
 

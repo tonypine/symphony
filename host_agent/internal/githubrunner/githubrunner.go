@@ -470,8 +470,13 @@ func (r *Runners) Taken(ctx context.Context, said []manifest.GitHubRunner) {
 	}
 }
 
-// HoldForUpdate has no runner start until ReleaseUpdateHold; declined while one is here, as a job's VM is left as it is.
+// HoldForUpdate has no runner start until ReleaseUpdateHold; declined while one is here, as a job's VM is left as it is. A
+// removal that goes on is waited for: Symphony asks for the update the moment it takes the last runner's end, which is
+// when that runner is removed, and the agent's exit would cut the removal short.
 func (r *Runners) HoldForUpdate(ctx context.Context) error {
+	if err := r.awaitRemovals(ctx); err != nil {
+		return err
+	}
 	found, err := r.Machine.List(ctx)
 	if err != nil {
 		return err
@@ -487,6 +492,21 @@ func (r *Runners) HoldForUpdate(ctx context.Context) error {
 		return commands.Decline("a GitHub job is starting")
 	}
 	r.updating = true
+	return nil
+}
+
+// awaitRemovals returns once the removals that go on now ended, however they came out: each says so itself.
+func (r *Runners) awaitRemovals(ctx context.Context) error {
+	r.mu.Lock()
+	going := slices.Collect(maps.Values(r.removals))
+	r.mu.Unlock()
+	for _, removal := range going {
+		select {
+		case <-removal.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return nil
 }
 

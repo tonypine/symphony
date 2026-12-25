@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   runner's own copies, in its sandbox, keep what was printed.
 
   The run's values are held for the runner's whole life (`hold/1`), and none in Symphony itself, where
-  every function here changes nothing.
+  every function here changes nothing but `redact_file/3`, which is given the values.
 
     * A text is redacted wherever it stands in a request, but under the keys of identifiers (`exempt?/1`).
       Those Symphony matches with what it holds (a step, a check, a file, an enum), and a value that is a
@@ -152,9 +152,11 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   stands. A file that is not text and holds one is refused, with why.
   """
   @spec redact_file(binary(), :transcript | :text) :: {:ok, binary()} | {:error, String.t()}
-  def redact_file(bytes, kind) do
-    values = held()
+  def redact_file(bytes, kind), do: redact_file(bytes, kind, held())
 
+  @doc "`redact_file/2` with `values` (`values/2`), for a file the run that sent it held no secrets to redact by."
+  @spec redact_file(binary(), :transcript | :text, [String.t()]) :: {:ok, binary()} | {:error, String.t()}
+  def redact_file(bytes, kind, values) do
     cond do
       not holds?(bytes, values) -> {:ok, bytes}
       not text?(bytes) -> {:error, @not_text}

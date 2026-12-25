@@ -88,8 +88,8 @@ defmodule SymphonyElixir.QualityGate.Prompt do
   defp record_lines(issue_id) do
     events = for %Event{} = event <- List.wrap(is_binary(issue_id) && TicketEvents.query(issue_id, types: @record_types, limit: :all)), do: event
 
-    Enum.map(TicketPlan.ask(events), &"[Ask @ #{format_datetime(&1.at)}]\n#{&1.text}") ++
-      Enum.map(Messages.messages(events), &"[Message @ #{format_datetime(&1.at)}]\n#{&1.payload[:text]}") ++
+    Enum.map(TicketPlan.labelled_ask(events), &"[Ask @ #{format_datetime(&1.at)}]\n#{&1.text}") ++
+      Enum.map(Messages.outside_ask(events), &"[Message @ #{format_datetime(&1.at)}]\n#{&1.payload[:text]}") ++
       for(%Event{type: "note", payload: payload} = event <- events, payload[:status] != true, do: "[Note @ #{format_datetime(event.at)}]\n#{payload[:text]}")
   end
 

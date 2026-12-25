@@ -75,7 +75,8 @@ final class RepoInfrastructureModelTests: XCTestCase {
         await model.show(repository: "shop")
         await model.read()
         XCTAssertNil(model.environment, "the cards show first")
-        XCTAssertTrue(symphony.sent(production).isEmpty)
+        XCTAssertNil(model.detail)
+        XCTAssertEqual(symphony.sent(production).count, 1, "its page is read before anyone opens it")
         await model.openEnvironment(production)
         XCTAssertEqual(model.detail?.environmentID, production)
         model.show(tab: .metrics)
@@ -89,6 +90,45 @@ final class RepoInfrastructureModelTests: XCTestCase {
         await model.show(repository: "docs-site")
         await model.show(repository: "shop")
         XCTAssertNil(model.environment)
+    }
+
+    func testAPageOpensOnWhatWasReadAndReadsAgain() async {
+        let symphony = Symphony()
+        let model = model(symphony)
+        await model.show(repository: "shop")
+        await model.read()
+        var shown: [String?] = []
+        symphony.before = { [weak model] request in
+            if request.url!.lastPathComponent.hasPrefix("env_") { shown.append(model?.detail?.environmentID) }
+        }
+        await model.openEnvironment(production)
+        model.closeEnvironment()
+        await model.openEnvironment(production)
+        XCTAssertEqual(shown, [production, production], "its rows show while they are read again")
+    }
+
+    func testAFailedBuildIsRunAgainAndARefusalStaysWithItsVersion() async throws {
+        let symphony = Symphony()
+        let model = await shown(symphony)
+        symphony.answers["rerun"] = (200, Data(#"{"ok":true}"#.utf8))
+        let reads = symphony.sent(production).count
+        await model.rerunVersion("8d7e96c")
+        XCTAssertEqual(symphony.sent("rerun").last?.url?.path, "/api/v1/control/infrastructure/environments/\(production)/versions/8d7e96c/rerun")
+        XCTAssertEqual(symphony.sent("rerun").last?.httpMethod, "POST")
+        XCTAssertEqual(symphony.body("rerun")?["by"] as? String, "someone")
+        XCTAssertEqual(symphony.sent(production).count, reads + 1, "the row reads as building at once")
+        XCTAssertTrue(model.rerunProblems.isEmpty)
+        let refused = refusal("GitHub refused: This workflow run cannot be retried")
+        symphony.answers["rerun"] = refused
+        symphony.before = { [weak model] request in
+            guard request.url!.lastPathComponent == "rerun" else { return }
+            XCTAssertEqual(model?.rerunning, "8d7e96c")
+            await model?.rerunVersion("785e85d")
+        }
+        await model.rerunVersion("8d7e96c")
+        XCTAssertEqual(symphony.sent("rerun").count, 2, "one is asked at a time")
+        XCTAssertNil(model.rerunning)
+        XCTAssertTrue(try XCTUnwrap(model.rerunProblems["8d7e96c"]).contains("GitHub refused: This workflow run cannot be retried"))
     }
 
     func testAnEnvironmentThatWasRemovedCloses() async throws {
@@ -124,11 +164,11 @@ final class RepoInfrastructureModelTests: XCTestCase {
         await model.show(repository: "shop")
         XCTAssertNil(model.noticed(step), "nothing reads before it shows")
         await model.appeared()
-        XCTAssertEqual(symphony.requests.map(\.url!.lastPathComponent).sorted(), ["environments", "hosts"])
+        XCTAssertEqual(symphony.requests.map(\.url!.lastPathComponent).sorted(), [production, "environments", "hosts"])
         await model.openEnvironment(production)
         await model.noticed(step)?.value
         XCTAssertEqual(symphony.sent("environments").count, 2)
-        XCTAssertEqual(symphony.sent(production).count, 2, "the one that is open is read with it")
+        XCTAssertEqual(symphony.sent(production).count, 3, "the one that is open is read with it")
         await model.channelChanged(.connected)?.value
         XCTAssertEqual(symphony.sent("environments").count, 3)
         model.disappeared()

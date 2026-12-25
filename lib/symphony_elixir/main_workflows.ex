@@ -91,9 +91,9 @@ defmodule SymphonyElixir.MainWorkflows do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore}
+  alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, FailingTests, ReleaseBuild, RepoManifest, RunStore}
   alias SymphonyElixir.Dispatch.Queue
-  alias SymphonyElixir.GitHub.{CiRefusal, FailedJobs, PullRequest, Repo}
+  alias SymphonyElixir.GitHub.{CiLog, CiRefusal, FailedJobs, FailedTests, PullRequest, Repo}
   alias SymphonyElixir.GitHubRunners.JobFailures
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.RemoteRuns.RepoClone
@@ -349,6 +349,7 @@ defmodule SymphonyElixir.MainWorkflows do
   # that failed, with no change. What it says is told after (`tell_green/4`), outside any lock.
   defp turn_green(repo_key, %{sha: sha, workflow: workflow}, fix, opts) do
     if Map.get(fix, :sha) == sha do
+      FailingTests.flaked(repo_key, Enum.map(Map.get(fix, :tests, []), &%{name: &1}), %{on: :base, head_sha: sha}, test_opts(opts))
       remember(repo_key, workflow, Map.merge(fix, %{red: false, flaky: true}), opts)
       {:flaky, fix}
     else
@@ -619,6 +620,7 @@ defmodule SymphonyElixir.MainWorkflows do
 
     case fixer(opts).create(attrs, Keyword.put(opts, :priority, @urgent)) do
       {:ok, %{identifier: identifier}} when is_binary(identifier) ->
+        note_filed(scope, evidence, identifier, opts)
         caught_up = record_red(scope, run, red(identifier, run, evidence), opts)
         Logger.warning("#{what(run)} failed on #{run.sha} (#{place(run)}); filed #{identifier} to fix it, ahead of its repository's tickets")
         tell_caught_up(caught_up, scope, opts)
@@ -634,6 +636,11 @@ defmodule SymphonyElixir.MainWorkflows do
     end
   end
 
+  # The fix ticket owns the tests that failed (`SymphonyElixir.FailingTests`): a CI Fix run for one is told of it.
+  defp note_filed(repo_key, evidence, identifier, opts), do: FailingTests.filed(repo_key, evidence.failed_tests, identifier, test_opts(opts))
+
+  defp test_opts(opts), do: Keyword.take(opts, [:run_store, :terminal_states])
+
   # What a run did, on the fix ticket's own history; nothing when its record cannot be read.
   defp note(identifier, run, outcome, text, opts) do
     with {:ok, issue} <- read(identifier, opts), do: RunNote.record(issue, run, outcome, text)
@@ -645,6 +652,7 @@ defmodule SymphonyElixir.MainWorkflows do
 
     case fixer(opts).attach(identifier, comment(run, evidence), opts) do
       :ok ->
+        note_filed(scope, evidence, identifier, opts)
         caught_up = record_red(scope, run, red(identifier, run, evidence), opts)
         Logger.warning("#{what(run)} failed again on #{run.sha} (#{place(run)}); added it to #{identifier}")
 
@@ -714,7 +722,7 @@ defmodule SymphonyElixir.MainWorkflows do
     }
   end
 
-  defp test_names(evidence), do: for(%{tests: tests} <- evidence.jobs, %{test: test} <- tests, uniq: true, do: test)
+  defp test_names(evidence), do: Enum.map(evidence.failed_tests, & &1.name)
 
   defp integer(value) when is_integer(value), do: value
   defp integer(_value), do: nil
@@ -758,15 +766,24 @@ defmodule SymphonyElixir.MainWorkflows do
     case Map.get(run, :jobs) || attempt_jobs(run, opts) do
       jobs when is_list(jobs) -> quoted_jobs(repo, jobs, read_opts)
       {:ok, jobs} -> quoted_jobs(repo, jobs, read_opts)
-      {:error, :no_run} -> %{jobs: [], left_out: [], unlisted: nil}
-      {:error, reason} -> %{jobs: [], left_out: [], unlisted: CiRefusal.sentence(reason)}
+      {:error, :no_run} -> %{jobs: [], left_out: [], unlisted: nil, failed_tests: []}
+      {:error, reason} -> %{jobs: [], left_out: [], unlisted: CiRefusal.sentence(reason), failed_tests: []}
     end
   end
 
   defp quoted_jobs(repo, jobs, read_opts) do
     evidence = FailedJobs.read(repo, jobs, read_opts)
-    %{jobs: evidence, left_out: FailedJobs.left_out(jobs, evidence), unlisted: nil}
+    %{jobs: evidence, left_out: FailedJobs.left_out(jobs, evidence), unlisted: nil, failed_tests: failed_tests(repo, evidence, Keyword.take(read_opts, [:gh_runner]))}
   end
+
+  # The tests that failed, by the names a pull request's own failure gives them (`SymphonyElixir.GitHub.FailedTests`).
+  defp failed_tests(repo, evidence, opts) do
+    {:ok, parts} = CiLog.parse_repo(repo)
+    for job <- evidence, test <- job_tests(job, parts, opts), uniq: true, do: Map.put(test, :job, job.job)
+  end
+
+  defp job_tests(%{tests: [_ | _] = tests}, _repo, _opts), do: FailedTests.names(tests)
+  defp job_tests(job, repo, opts), do: job |> CiLog.read_annotations(repo, opts) |> FailedTests.list("")
 
   # The repository's manifest at the commit that failed, else at its base branch, from Symphony's
   # clone of it; nil when neither can be read. Read only for a failed XCUITest test.
@@ -1082,13 +1099,13 @@ defmodule SymphonyElixir.MainWorkflows do
   defp pull_request_words(_commit), do: ""
 
   defp tests_section(jobs) do
-    case for(%{tests: [_ | _]} = job <- jobs, do: job_tests(job)) do
+    case for(%{tests: [_ | _]} = job <- jobs, do: job_tests_part(job)) do
       [] -> nil
       parts -> "## The failed tests\n\n" <> Enum.join(parts, "\n\n")
     end
   end
 
-  defp job_tests(job) do
+  defp job_tests_part(job) do
     shown = Enum.take(job.tests, @max_tests)
 
     tests =

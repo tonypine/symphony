@@ -58,7 +58,9 @@ web app people reach, or a list of them, each with an address of its own in an e
 migration and its `command`, run once per deploy before any new container starts, with `files`, the glob of the
 migrations (so that a person reads which ones a deploy runs), and `undo`, the `command` in the same image that undoes the
 migrations it is given the file names of, newest first, with the glob of its `files`: a migration `0002_x.sql` has an undo script when a file of the same
-name, or `0002_x.down.sql` or `0002_x.undo.sql`, is there. The images are tagged
+name, or `0002_x.down.sql` or `0002_x.undo.sql`, is there. `workflow` is the GitHub Actions workflow file that builds and publishes the
+images (`.github/workflows/images.yml`): a version without images then says how that workflow went and has only it run again. Left out,
+any workflow that failed on the commit is named, which may have nothing to do with the images. The images are tagged
 with the full commit they were built for and carry their own `HEALTHCHECK`. Symphony refuses a
 service named and not declared, needs that loop, and an `env`, a secret or an `address_env` that sets a variable it gives itself or another
 of them sets. A secret's value is never in the repository, and Symphony gives a name no meaning: that is the app's.

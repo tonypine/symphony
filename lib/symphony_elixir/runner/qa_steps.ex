@@ -12,7 +12,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
     * where the pass stands, its pictures and the text Symphony computed for its prompts are the
       runner's (`SymphonyElixir.QaAgent.PassServices.Remote`), and its steps' notes and questions go
       through the runner's reports (`SymphonyElixir.PhaseSteps.RemoteSink`);
-    * each agent turn is a session of the walk's harness, with the run's tools (`Mcp.session_options/3`);
+    * each agent turn is a session of the walk's harness, with the run's tools (`Mcp.session_options/3`), its
+      prompt opened with the Conductor's guidance that came since the last one (`Walk.waiting_guidance/1`);
       the review's `qa_verdict` is the pass's verdict.
 
   The pass's end rides on `run.finished` (`qa.stepped`, `SteppedQa.result/1`), which Symphony
@@ -25,7 +26,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach, WindowSizes}
-  alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.Runner.{GalleryBasePictures, Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget}
+  alias SymphonyElixir.Runner.{UiSessions, UiTools, Walk}
   alias SymphonyElixir.TicketFiles
   alias SymphonyElixir.TicketPlan.Opening
 
@@ -181,7 +183,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app, the windows its catalog is drawn at (`gallery_windows`, of the same read),
   the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`, on the base's manifest it is given, once the base's checkout has its dependencies: `{:error,
-  {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared, not kept.
+  {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared and are no evidence of the pass,
+  and the store they are read from when a pass drew them before (`base_store`, `SymphonyElixir.Runner.GalleryBasePictures.store/1`).
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
@@ -205,6 +208,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       base_branch: context.base_branch,
       open_base: &open_base(context, &1, &2),
       close_base: &close_base(context, &1),
+      base_store: GalleryBasePictures.store(context),
+      base_store: GalleryBasePictures.store(context),
       agent_socket: context[:agent_socket]
     ]
   end
@@ -329,6 +334,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
     its `qa_verdict` to the pass (`qa_verdict_sink`); another turn's is dropped.
     """
 
+    alias SymphonyElixir.PromptBuilder
     alias SymphonyElixir.Runner.{Mcp, UiSessions, Walk}
 
     @doc "Starts a session of the walk's harness in `worktree` for the step `opts` names."
@@ -374,6 +380,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
         settings: host_session.settings
       ]
 
+      # What the Conductor said since the pass's last turn opens this one, as it opens a coding run's.
+      prompt = PromptBuilder.open_message(prompt, Walk.waiting_guidance(context))
       result = context.harness.run_turn(session, prompt, issue, turn_options)
       hand_verdict(UiSessions.take_verdict(context.ui_sessions), host_session.verdict_sink)
       with {:error, reason} <- result, do: tell_usage_limit(reason, context)

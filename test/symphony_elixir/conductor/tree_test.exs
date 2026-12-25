@@ -10,7 +10,6 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     TicketChecks,
     TicketEvents,
     TicketIssuer,
-    TicketObservation,
     TicketPlan,
     TicketRecord,
     UsageLimit
@@ -2153,6 +2152,11 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert depend == %{op: "depend", ticket: "MT-2", after: ["MT-3"], reason: "Changed."}
       assert reorder == %{op: "reorder", ticket: "MT-2", before: "MT-4", reason: "Changed."}
       # With the ask it has, it stays as it is.
+      assert {:ok, %{tree: []}} = tree.([add.(%{ask: "The first ask of MT-2."})])
+      # So it does once a person's message on it became part of its ask, which is no new ask of its parent's.
+      {:ok, _ask} =
+        TicketPlan.record_ask("default", RunStore.list_all_ticket_states() |> Enum.find(&(&1.issue_identifier == "MT-2")) |> Map.fetch!(:issue_id), "And by date.", source: "message", from: "m1")
+
       assert {:ok, %{tree: []}} = tree.([add.(%{ask: "The first ask of MT-2."})])
       # One of a key the plan does not have is a new one.
       docs = add.(%{key: "docs"})

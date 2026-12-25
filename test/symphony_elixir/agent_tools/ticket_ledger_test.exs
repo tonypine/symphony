@@ -186,10 +186,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       nothing_written()
     end
 
-    test "an evidence's proof must name the step and the test", ctx do
+    test "an evidence's proof must name the step and its test", ctx do
       bad = %{"caption" => "Step 2 proved", "proof" => %{"step" => 2}}
 
-      assert {false, %{"error" => %{"reason" => "invalid_payload", "fields" => ["proof"]}}} =
+      assert {false, %{"error" => %{"reason" => "test_not_found", "message" => "test not found: the proof names no test." <> _rest}}} =
                call("ticket_record", %{"type" => "evidence", "payload" => bad}, session(ctx))
 
       good = %{"caption" => "Step 2 proved", "proof" => %{"step" => 2, "test" => "ticket_ledger_test.exs"}}
@@ -826,7 +826,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
     test "a proof on the same head is recorded once; with no head each proof is its own event", ctx do
       {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan)
-      proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test"}}
+      proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test", "test" => "a_test.exs"}}
+      File.write!(Path.join(ctx.workspace, "a_test.exs"), "")
 
       git = fn args -> {_out, 0} = System.cmd("git", ["-c", "user.name=T", "-c", "user.email=t@x", "-C", ctx.workspace | args], stderr_to_stdout: true) end
       git.(["init", "-q"])
@@ -867,25 +868,26 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       :ok
     end
 
-    test "is refused, naming the forms a test name takes, and nothing is written", ctx do
+    test "is refused, naming what a proof takes, and nothing is written", ctx do
       before = RunStore.list_ticket_events(@issue_id, [])
 
       for {type, payload} <- [
-            {"check.proved", %{"check_id" => "c1", "by" => "test", "test" => "TimelineKeysTests testNothing"}},
+            {"check.proved", %{"check_id" => "c1", "by" => "test", "test" => "test/plan_test.exs: hides it"}},
+            {"check.proved", %{"check_id" => "c1", "by" => "test", "tests" => [%{"file" => "test/plan_test.exs", "name" => "shows it"}, %{"file" => "test/gone_test.exs"}]}},
+            {"check.proved", %{"check_id" => "c1", "by" => "test", "test" => "TimelineKeysTests testAClickLeavesNoRowSelected"}},
+            {"check.proved", %{"check_id" => "c1", "by" => "test"}},
             {"evidence", %{"caption" => "Step 1 proved", "proof" => %{"step" => 1, "test" => "test/gone_test.exs: shows it"}}}
           ] do
         assert {false, %{"error" => error}} = call("ticket_record", %{"type" => type, "payload" => payload}, session(ctx))
-        assert %{"reason" => "test_not_found", "test" => _test, "message" => message} = error
-        assert message =~ "is not in the checkout"
-        assert message =~ "a file path plus the test name"
-        assert message =~ "a Swift class plus method"
+        assert %{"reason" => "test_not_found", "message" => "test not found: " <> _why = message} = error
+        assert message =~ "Name each test in `tests`, by its `file` and its `name` as the file writes it."
       end
 
       assert RunStore.list_ticket_events(@issue_id, []) == before
     end
 
     test "a proof accepted when recorded is proved as recorded, its test found on the same checkout", ctx do
-      test = "TimelineKeysTests testAClickLeavesNoRowSelected"
+      test = "macos/Tests/TimelineKeysTests.swift: TimelineKeysTests testAClickLeavesNoRowSelected"
 
       assert {true, %{"event" => %{"type" => "check.proved"}} = proved} =
                call("ticket_record", %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test", "test" => test}}, session(ctx))
@@ -900,13 +902,15 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert SymphonyElixir.QaPreCheck.missing_test(test, ctx.workspace) == nil
     end
 
-    test "a session with no checkout takes the proof as it is", ctx do
+    test "a session with no checkout judges what the proof names alone", ctx do
       File.rm_rf!(Path.join(ctx.workspace, ".git"))
       payload = %{"check_id" => "c1", "by" => "test", "test" => "nowhere_test.exs"}
 
-      assert {true, %{"note" => note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx))
-      assert note =~ "looks for the test by its name in this run's checkout when the plan's checks step runs"
-      assert {true, %{"note" => ^note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx, workspace: nil))
+      for session <- [session(ctx), session(ctx, workspace: nil)] do
+        assert {true, %{"event" => _event}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session)
+        joined = %{payload | "test" => "a.test.ts; b.test.ts"}
+        assert {false, %{"error" => %{"reason" => "test_not_found"}}} = call("ticket_record", %{"type" => "check.proved", "payload" => joined}, session)
+      end
     end
   end
 

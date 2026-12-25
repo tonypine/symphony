@@ -526,6 +526,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       driver = driver(ctx, head_answers, options)
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
+      assert {%{"from" => "drawn", "not_kept" => "this pass has no store of them", "seconds" => 0}, changes} = Map.pop(changes, "base_pictures")
+      assert {0, changes} = Map.pop(changes, "change_seconds")
 
       assert changes == %{
                "base" => "base1234567890abc",
@@ -716,6 +718,50 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       recorded = calls()
       assert [] = for({_label, _kept?, "ui_start_app", _arguments} <- recorded, do: :started)
       assert [:head, :base] = for({label, false, "ui_catalog_draw", %{"product" => "mac-app"}} <- recorded, do: label)
+    end
+
+    test "a base whose key can't be made, or changes while it is drawn, or that can't be kept, is compared all the same and says why it is not kept", ctx do
+      base_dir = Path.join(ctx.root, "base-evidence")
+      red = png(<<255, 0, 0, 255>>)
+      open_base = fn _checkout, _manifest -> FakeSessions.start(:base, one_button(base_dir, red), base_dir, by_program: true) end
+      git = git_with_base(manifest_drawn_with(@list))
+
+      with_tree = fn
+        "git", ["rev-parse", "--verify", "abc^{tree}"], _dir -> {"tree-1\n", 0}
+        program, arguments, directory -> git.(program, arguments, directory)
+      end
+
+      no_tree = fn
+        "git", ["rev-parse" | _], _dir -> {"fatal: bad object\n", 128}
+        program, arguments, directory -> git.(program, arguments, directory)
+      end
+
+      # Keys in turn: the last one again once they run out.
+      store = fn keys, kept ->
+        {:ok, left} = Agent.start_link(fn -> keys end)
+        take = fn [next | rest] -> {next, if(rest == [], do: [next], else: rest)} end
+        key = fn _drawing, _manifest -> Agent.get_and_update(left, take) end
+        keep = fn "one", %{"button-default-1.png" => ^red} -> kept end
+        %{key: key, fetch: fn "one" -> {:error, "none are kept"} end, keep: keep}
+      end
+
+      told = fn product, command, store ->
+        answers = one_button(Path.join(ctx.root, "head-evidence"), red)
+        options = [product: product, catalog_draw_args: @list, catalog_needs_no_app?: true]
+        options = options ++ [command: command, open_base: open_base, base_store: store]
+        assert {:ok, %{"same" => ["button-default-1.png"], "base_pictures" => told}} = QaStepDriver.gallery_changes(driver(ctx, answers, options))
+        Map.delete(told, "seconds")
+      end
+
+      drawn = %{"from" => "drawn"}
+      assert told.("mac-app", no_tree, store.([{:ok, "one"}], :ok)) == Map.put(drawn, "not_kept", "the base's tree could not be read: fatal: bad object")
+      assert told.("mac-app", with_tree, store.([{:error, "no version"}], :ok)) == Map.put(drawn, "not_kept", "no version")
+      assert told.(nil, with_tree, store.([{:ok, "one"}], :ok)) == Map.put(drawn, "not_kept", "the pass drives no product, and those are kept by product")
+
+      drawn = Map.put(drawn, "why", "none are kept")
+      assert told.("mac-app", with_tree, store.([{:ok, "one"}], :ok)) == drawn
+      assert told.("mac-app", with_tree, store.([{:ok, "one"}], {:error, "too large"})) == Map.put(drawn, "not_kept", "too large")
+      assert told.("mac-app", with_tree, store.([{:ok, "one"}, {:ok, "two"}], :ok)) == Map.put(drawn, "not_kept", "what they are drawn from changed meanwhile")
     end
 
     test "a base whose gallery takes no list is never started: every picture of the change is new, and the answer says why", ctx do

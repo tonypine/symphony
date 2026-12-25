@@ -45,6 +45,10 @@ defmodule SymphonyElixir.PromptSafety do
   @spec linear_issue_body(String.t()) :: String.t()
   def linear_issue_body(value), do: value |> IssueSummary.strip() |> copyable_block("linear_issue_body", @description_limit)
 
+  @doc "The most characters `linear_issue_body/1` keeps."
+  @spec linear_issue_body_limit() :: pos_integer()
+  def linear_issue_body_limit, do: @description_limit
+
   @doc "The most characters `ticket_plan_body/1` keeps."
   @spec ticket_plan_limit() :: pos_integer()
   def ticket_plan_limit, do: @ticket_plan_limit

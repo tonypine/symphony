@@ -44,7 +44,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   require Logger
 
   alias SymphonyElixir.{CiPoller, PrDecision.Facts, PrWatch}
-  alias SymphonyElixir.GitHub.{FailedLog, PullRequest}
+  alias SymphonyElixir.GitHub.{FailedJobs, FailedLog, PullRequest}
   alias SymphonyElixir.PrWatch.{RunnerFailures, Snapshot}
 
   @base_runs_limit 30
@@ -98,6 +98,8 @@ defmodule SymphonyElixir.PrWatch.Fetch do
           optional(:failure) => Facts.failure() | nil,
           optional(:protected_paths) => [String.t()],
           optional(:failed_log) => FailedLog.log(),
+          optional(:flake) => :known,
+          optional(:known_flake) => SymphonyElixir.FailingTests.known_flake(),
           pr_url: String.t(),
           pr_number: pos_integer() | nil,
           pr: :open | :draft | :closed | :merged | :missing,
@@ -121,6 +123,8 @@ defmodule SymphonyElixir.PrWatch.Fetch do
           base_red: Facts.base_red() | nil,
           failing_check: String.t() | nil,
           failed_checks: [check()],
+          failure_causes: [String.t() | nil],
+          passed_checks: [String.t()],
           check_names: [String.t()],
           run_ids: [String.t()],
           pr_node_id: String.t() | nil,
@@ -206,7 +210,25 @@ defmodule SymphonyElixir.PrWatch.Fetch do
           %{pr: :missing}
 
         read ->
-          Map.take(read, [:pr, :pr_number, :base, :base_ref, :auto_merge, :ci, :no_ci, :missing_checks, :running_checks, :red_kind, :runner_failure, :base_red, :failing_check, :set_aside, :mergeable])
+          Map.take(read, [
+            :pr,
+            :pr_number,
+            :base,
+            :base_ref,
+            :auto_merge,
+            :ci,
+            :no_ci,
+            :missing_checks,
+            :running_checks,
+            :red_kind,
+            :runner_failure,
+            :base_red,
+            :failing_check,
+            :set_aside,
+            :mergeable,
+            :flake,
+            :known_flake
+          ])
       end
 
     ticket
@@ -357,6 +379,8 @@ defmodule SymphonyElixir.PrWatch.Fetch do
       base_red: nil,
       failing_check: nil,
       failed_checks: [],
+      failure_causes: [],
+      passed_checks: [],
       check_names: [],
       run_ids: [],
       pr_node_id: nil,
@@ -412,6 +436,8 @@ defmodule SymphonyElixir.PrWatch.Fetch do
       base_red: base_red,
       failing_check: if(red_kind == :runner_failure, do: hd(runner_failure.checks), else: failing_check(red_kind, failing, known_required)),
       failed_checks: Enum.map(failing, &Map.take(&1, [:name, :run_id, :job_id, :workflow_name, :conclusion])),
+      failure_causes: failure_causes(failing),
+      passed_checks: passed_checks(checks),
       check_names: checks |> Enum.map(& &1.name) |> Enum.uniq(),
       run_ids: run_ids(checks),
       pr_node_id: pull["id"],
@@ -426,6 +452,17 @@ defmodule SymphonyElixir.PrWatch.Fetch do
     }
 
     Map.put(read, :pull_request, Snapshot.build(read, pull, checks, known_required))
+  end
+
+  # The job ids of the failed checks that caused the red: not one a person clears or GitHub cancelled, nor a job that
+  # waited for another failed one, as a gate that sums up the others does. A check that is no GitHub job has a nil id.
+  defp failure_causes(failing) do
+    failing |> Enum.reject(&(CiPoller.human_only_check?(&1) or cancelled?(&1))) |> FailedJobs.causes() |> Enum.map(&(&1.job_id && to_string(&1.job_id)))
+  end
+
+  # The checks that ran and passed on the head: a skipped one says nothing of what it tests.
+  defp passed_checks(checks) do
+    for {name, named} <- Enum.group_by(checks, & &1.name), Enum.all?(named, &(PullRequest.check_result(&1) == :passed and &1.conclusion == "SUCCESS")), do: name
   end
 
   # The base's required checks as far as the watcher knows them, for the ticket read: a head they
@@ -565,33 +602,51 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   failed checks other than those (`SymphonyElixir.GitHub.FailedLog`), the signature the same-failure streak
   compares, for a red head that is a plain failure. `known` is the failure already read for a head:
   when it is this head's, the log isn't read again. A log read now is carried too (`failed_log`),
-  so a CI Fix sent on this read doesn't read it a second time. Any other read, or a log that can't
-  be read, has no failure. `opts`: `:line_limit` (the excerpt's lines), `:github` and `:gh_runner`.
+  so a CI Fix sent on this read doesn't read it a second time. The failure names the tests that failed (`tests`)
+  when every job that caused the red names its own (`SymphonyElixir.GitHub.FailedTests`): what else failed there would not be one of
+  them. Any other read, or a log that can't be read, has no failure. `opts`: `:line_limit` (the excerpt's lines), `:base_red` (read
+  the failure of a head red on the base too), `:github` and `:gh_runner`.
   """
   @spec failure(read(), Facts.failure() | nil, keyword()) :: read()
-  def failure(%{ci: :red, red_kind: :failure, head_sha: head} = read, known, opts) when is_binary(head) do
-    case known do
-      %{head_sha: ^head} -> Map.put(read, :failure, known)
-      _other -> read_failure(read, head, opts)
+  def failure(%{head_sha: head} = read, known, opts) when is_binary(head) do
+    cond do
+      not failure_to_read?(read, opts) -> Map.put(read, :failure, nil)
+      match?(%{head_sha: ^head}, known) -> Map.put(read, :failure, known)
+      true -> read_failure(read, head, opts)
     end
   end
 
   def failure(read, _known, _opts), do: Map.put(read, :failure, nil)
 
+  defp failure_to_read?(%{ci: :red, red_kind: :failure}, _opts), do: true
+  defp failure_to_read?(%{ci: :red, red_kind: :also_red_on_base}, opts), do: Keyword.get(opts, :base_red, false)
+  defp failure_to_read?(_read, _opts), do: false
+
   defp read_failure(read, head, opts) do
     job_ids = read |> Map.get(:failed_checks, []) |> failures() |> Enum.reject(&CiPoller.human_only_check?/1) |> FailedLog.job_ids()
-    log_opts = Keyword.take(opts, [:github, :gh_runner]) ++ repo_opts(read.pr_url, opts)
+    log_opts = [failed_tests: true] ++ Keyword.take(opts, [:github, :gh_runner]) ++ repo_opts(read.pr_url, opts)
 
     case FailedLog.read(job_ids, Keyword.get(opts, :line_limit, @log_lines), log_opts) do
       {:ok, log} ->
         read
-        |> Map.put(:failure, %{check: read.failing_check || "a check", error: log.error, head_sha: head})
+        |> Map.put(:failure, Map.merge(%{check: read.failing_check || "a check", error: log.error, head_sha: head}, named_tests(log, read)))
         |> Map.put(:failed_log, log)
 
       {:error, reason} ->
         Logger.warning("PR watch could not read the failed log of #{head} pr_url=#{read.pr_url} reason=#{inspect(reason)}")
         Map.put(read, :failure, nil)
     end
+  end
+
+  # The tests that failed, each with its job; nothing when a cause of the red names none.
+  defp named_tests(log, read) do
+    jobs = Map.get(log, :jobs, [])
+    named = for %{job_id: id, failed_tests: [_ | _]} <- jobs, do: id
+    causes = Map.get(read, :failure_causes, [])
+
+    if causes != [] and Enum.all?(causes, &(&1 in named)),
+      do: %{tests: for(%{name: job, failed_tests: tests} <- jobs, test <- tests, uniq: true, do: %{name: test.name, file: test.file, job: job})},
+      else: %{}
   end
 
   @doc """
@@ -787,12 +842,11 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   end
 
   defp compare_tests(check, base_job, opts) do
-    with {:ok, head_log} <- FailedLog.text({:job, to_string(check.job_id)}, opts),
-         [_ | _] = head <- FailedLog.failed_tests(head_log),
-         {:ok, base_log} <- FailedLog.text({:job, to_string(base_job.id)}, opts) do
-      {:read, if(head -- FailedLog.failed_tests(base_log) == [], do: :tests, else: :different)}
+    with {:ok, [_ | _] = head} <- FailedLog.test_names({:job, to_string(check.job_id)}, opts),
+         {:ok, base} <- FailedLog.test_names({:job, to_string(base_job.id)}, opts) do
+      {:read, if(head -- base == [], do: :tests, else: :different)}
     else
-      [] -> {:read, :name}
+      {:ok, []} -> {:read, :name}
       {:error, _reason} -> :unread
     end
   end

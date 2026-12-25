@@ -4,6 +4,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{Artifacts, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
@@ -1027,15 +1028,15 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "The plan's checks step then waits for the Conductor's answer."
       refute_received {:ran, _command, _env, _timeout}
 
-      # The failure is a failed machine step of the run, which is what wakes the Conductor's watch
-      # (`step_failed`, and `step_failed_twice` when the run meets it again).
+      # The failure is a failed machine step of the run that goes back to the code, so the Conductor's
+      # watch leaves the first one to the run and looks when the run meets it again.
       assert [%{run_id: "run-steps", payload: %{step_id: "plan_checks", outcome: "failed", returns_to: "code"}} = failed] = events("step.completed")
       watch = %SymphonyElixir.Config.Schema.Conductor.Watch{}
-      run = %{run_id: "run-steps", total_tokens: 0}
-      assert {"step_failed", seen} = SymphonyElixir.Conductor.Watch.trigger([failed], run, watch, MapSet.new())
+      run = %{run_id: "run-steps", total_tokens: 0, run_profile: %{kind: :implementation}}
+      assert SymphonyElixir.Conductor.Watch.reasons([failed], run, watch, MapSet.new()) == []
       :ok = PhaseSteps.record_turn_passed(step(steps(@guard), "code"), context(ctx, %{}), 5)
       assert {:turn, %Step{id: "code"}, _again} = run_guard(ctx)
-      assert {"step_failed_twice", _seen} = SymphonyElixir.Conductor.Watch.trigger(events("step.completed"), run, watch, seen)
+      assert SymphonyElixir.Conductor.Watch.reasons(events("step.completed"), run, watch, MapSet.new()) == [{"step_failed_twice", "plan_checks"}]
     end
 
     test "the refusal the next turn reads names each tool as the run's harness calls it", ctx do
@@ -1047,17 +1048,17 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %Step{id: "code"} = code, %{output: output} = carry} = refused.("claude")
 
       assert output =~
-               "A `test` check: write the test in this PR, then record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, " <>
-                 "named `<test file>: <test name>` as `mcp__symphony__list_tests` names it); it counts while this checkout holds the test"
+               "A `test` check: write the test in this PR, then record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and every test that proves it in `tests`, " <>
+                 "by its `file` and its `name` as `mcp__symphony__list_tests` gives it); it counts while this checkout holds each of them"
 
       # The step's section of a Claude run's prompt, with the refusal in it, holds no name the agent cannot call.
       section = PhaseSteps.prompt_section(code, carry, %{}, "claude")
       assert section =~ "- The `plan_checks` step"
-      assert section =~ "as `mcp__symphony__list_tests` names it"
+      assert section =~ "as `mcp__symphony__list_tests` gives it"
       assert SymphonyElixir.BareToolNames.in_text(section) == []
 
       assert {:turn, %Step{id: "code"}, %{output: for_codex}} = refused.("codex")
-      assert for_codex =~ "as `list_tests` names it"
+      assert for_codex =~ "as `list_tests` gives it"
       refute for_codex =~ "mcp__"
 
       # A context that does not say whose run it is has no name to give.
@@ -1121,6 +1122,37 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert guard_states() == %{"c1" => :proved, "c2" => :open, "c3" => :proved}
       assert [_one] = events("check.reopened")
       assert events("tests.ran") == []
+    end
+
+    # MA-39 (2026-12-25): five checks each proved by several tests were taken, then refused here 19 minutes later.
+    test "a check several tests prove, as the tool records them, passes here at the first try; one of them gone, the check says which", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
+      write_guard_file!(ctx, "api/test/gate.test.ts", ~s|it("answers `401`; and 503", () => {})\n|)
+      write_guard_file!(ctx, "site/test/page.test.ts", ~s|it("is noindex", () => {})\n|)
+
+      record = fn proof ->
+        opts = [issue: %Issue{id: @issue_id}, repo_key: @repo_key, workspace: ctx.workspace, run_id: "run-steps", run_kind: "implementation"]
+        "linear_record_walkthrough_proofs" |> DynamicTool.execute(%{"proofs" => [Map.put(proof, "step", "c1")]}, opts) |> Map.fetch!("output") |> Jason.decode!()
+      end
+
+      # What this step would refuse, the recording call refuses with the same words, and records nothing.
+      joined = "api/test/gate.test.ts; site/test/page.test.ts"
+      said = "test not found: the proof names no test file (`#{joined}`). Name each test in `tests`, by its `file` and its `name` as the file writes it."
+      assert %{"error" => %{"reason" => "test_not_found", "message" => "check c1: " <> ^said}} = record.(%{"test" => joined})
+      assert %{"c1" => :open} = guard_states()
+
+      prove_guard!(%{check_id: "c1", by: "test", test: joined})
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
+      assert output =~ said
+
+      tests = [%{"file" => "api/test/gate.test.ts", "name" => "answers `401`; and 503"}, %{"file" => "site/test/page.test.ts"}]
+      assert %{"checks" => ["c1"]} = record.(%{"tests" => tests})
+      assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+
+      File.rm!(Path.join(ctx.workspace, "site/test/page.test.ts"))
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
+      assert output =~ "test not found: `site/test/page.test.ts` is not in the checkout."
     end
 
     test "a check an older Symphony reopened because its test never ran is proved by recording its proof again", ctx do
@@ -1680,6 +1712,28 @@ defmodule SymphonyElixir.PhaseStepsTest do
       refute prompt.([]) =~ "brought in"
     end
 
+    test "a base branch the handoff could not merge in names the conflict, what the base branch changed and how to see it, and no failed step" do
+      steps = steps()
+      conflict = &%{step: step(steps, "tests"), output: "", base_conflict: %{branch: "main", files: ["README.md", "lib/a.ex"], base_files: &1}}
+      prompt = &PhaseSteps.prompt_section(step(steps, "code"), conflict.(&1), %{}, nil)
+
+      few = prompt.(["README.md", "lib/a.ex", "lib/b.ex"])
+      assert few =~ "main moved while you worked, and the two conflict in README.md, lib/a.ex. Nothing is pushed yet. Run `git merge origin/main`"
+      assert few =~ "- main changed README.md, lib/a.ex, lib/b.ex. `git diff HEAD...origin/main -- README.md lib/a.ex` shows its side"
+      refute few =~ "step (Tests) failed"
+
+      assert prompt.(for n <- 1..32, do: "f#{n}") =~ "f30 and 2 more (`git diff --name-only HEAD...origin/main` lists them)."
+    end
+
+    test "a step held for what the work has says it has not run, never that it failed" do
+      steps = steps()
+      held = %{step: step(steps, "tests"), output: "it adds a line that looks like a secret: a.ex line 3", held: true}
+      prompt = PhaseSteps.prompt_section(step(steps, "code"), held, %{}, nil)
+      assert prompt =~ "- The `tests` step (Tests) has not run on your work yet: fix what is below first. Symphony runs it after this turn."
+      assert prompt =~ "a.ex line 3"
+      refute prompt =~ "step (Tests) failed"
+    end
+
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do
       steps = steps([%{"id" => "code", "mode" => "delegated"}, %{"id" => "lint", "title" => "Lint", "mode" => "machine", "command" => "lint"}])
 
@@ -1689,6 +1743,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "could not run: no such file or directory"
       assert [%{payload: %{outcome: "failed", returns_to: "end", returns_to_title: "the end of the run"} = payload}] = events("step.completed")
       assert payload.reason == "`lint` could not run: no such file or directory"
+      refute Map.has_key?(payload, :signal_details)
     end
 
     test "a failed step's reason names the command that ended it, how it ended and the last line it printed" do

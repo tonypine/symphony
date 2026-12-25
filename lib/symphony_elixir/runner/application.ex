@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Runner.Application do
            req_options: Keyword.get(options, :req_options, []),
            on_stop: fn reason -> on_end.({:reports_refused, reason}) end},
           {ControlSocket,
-           path: Keyword.fetch!(options, :control_path), on_answer: &Answers.deliver/2, on_steer: &Steers.deliver/1, on_stop: fn -> on_end.(:stopped) end, on_cancel: fn -> on_end.(:cancelled) end}
+           path: Keyword.fetch!(options, :control_path), on_answer: &Answers.deliver/2, on_steer: &Steers.deliver/2, on_stop: fn -> on_end.(:stopped) end, on_cancel: fn -> on_end.(:cancelled) end}
         ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: __MODULE__)

@@ -5,10 +5,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
   # repository has a push check, as Symphony's own has, and the sandbox is kept between runs.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Questions, TicketEvents, WorkflowSource}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RunQuestions}
   alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient, Steers, Walk}
   alias SymphonyElixirWeb.Endpoint
 
@@ -100,6 +100,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
       "code", workspace ->
         commit!(workspace, "more.txt")
         update_branch_on_github!(context, "from_main.ex")
+        # The base branch moves on past what GitHub merged into the ticket's branch.
+        move_main_on_github!(context, "later_on_main.ex", "x\n")
 
       _step, _workspace ->
         :ok
@@ -108,13 +110,36 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     assert run!(context, "run-2", script) == {:done, :handed_off}
     assert_pushed(context)
     assert "from_main.ex" in files(context)
+    assert "later_on_main.ex" in files(context)
     assert refusals() == []
     # The agent wrote its code once: nothing about the move was its to fix.
     assert length(turns("code")) == 2
   end
 
-  test "a branch GitHub holds in conflict with the run's goes to the agent, named, and is pushed once merged", context do
-    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+  test "a base branch, then a branch on GitHub, in conflict with the run's work goes to the agent, named, and the work is pushed once merged", context do
+    # Another ticket's pull request, which touches the same file, merges as this run's agent ends its work: no
+    # delivery tells Symphony, and its handoff takes the base branch in before the pull request opens.
+    first_script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "notes.txt")) do
+          {_output, _conflict} = System.cmd("git", ["merge", "origin/main"], cd: workspace, stderr_to_stdout: true, env: git_env())
+          commit!(workspace, "notes.txt", "both tickets'\n")
+        else
+          commit!(workspace, "notes.txt", "this ticket's\n")
+          move_main_on_github!(context, "notes.txt", "the other ticket's\n")
+        end
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-1", first_script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert git!(context.github, ["merge-base", @branch, "main"]) == git!(context.github, ["rev-parse", "main"])
+    assert git!(context.github, ["show", "#{@branch}:notes.txt"]) == "both tickets'\n"
+    assert [_first, base_conflict] = turns("code")
+    assert base_conflict =~ "main moved while you worked, and the two conflict in notes.txt"
+    assert refusals() == []
 
     script = fn
       "code", workspace ->
@@ -133,7 +158,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
 
     assert run!(context, "run-2", script) == {:done, :handed_off}
     assert_pushed(context)
-    assert [_first_run, _second_run, conflict] = turns("code")
+    assert [_second_run, conflict] = turns("code")
     assert conflict =~ "git merge origin/#{@branch}"
     assert conflict =~ "notes.txt"
   end
@@ -258,6 +283,42 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     refute told =~ "push check"
   end
 
+  test "a line that looks like a secret goes to the agent before a check runs, and its fix is checked once and pushed", context do
+    key = "sk-ant-" <> String.duplicate("a", 24)
+
+    script = fn
+      "code", workspace -> commit!(workspace, "notes.ex", if(File.exists?(Path.join(workspace, "notes.ex")), do: "a placeholder\n", else: "x\nkey = #{key}\n"))
+      _step, _workspace -> :ok
+    end
+
+    assert run!(context, "run-1", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert [_first, told] = turns("code")
+    assert told =~ "it adds a line that looks like a secret: notes.ex line 2"
+    refute told =~ key
+    # The push had nothing to refuse, and the lint step ran on the fix alone.
+    assert refusals() == []
+    checked = for %{payload: %{step_id: "fast_checks", outcome: outcome}} <- TicketEvents.query(@issue_id, types: ["step.completed"], limit: :all), do: outcome
+    assert checked == ["passed"]
+  end
+
+  test "a protected path goes to the agent before a check runs, and the Director's pick lets both the checks and the push through", context do
+    script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "mise.toml")), do: allow_path!("run-1", "mise.toml"), else: commit!(workspace, "mise.toml", "[tools]\n")
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-1", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert "mise.toml" in files(context)
+    assert [_first, told] = turns("code")
+    assert told =~ "it changes protected paths (mise.toml)"
+    assert refusals() == []
+  end
+
   test "a push GitHub itself refuses fails the run with GitHub's reason, once the agent changed nothing", context do
     _hook = refuse_pushes!(context, "this repository is read only")
 
@@ -339,6 +400,24 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     result
   end
 
+  # The agent's question and the Director's pick of the option that unlocks `path`.
+  defp allow_path!(run_id, path) do
+    options = [%{"label" => "Allow the change", "effect" => "The file is changed.", "recommended" => true, "unlocks" => [path]}, %{"label" => "Leave it out", "effect" => "The file stays."}]
+
+    body = %{
+      "step_id" => "code",
+      "title" => "Change the tool versions",
+      "question" => "May this ticket change the versions of the tools the repository builds with?",
+      "why" => "The ticket asks for a newer version of a tool, and the versions are set in one file.",
+      "if_unanswered" => "SY-1 waits on this step and the run keeps its session open.",
+      "recommendation_reason" => "The newer version is what the ticket asks for.",
+      "options" => options
+    }
+
+    {:ok, %{id: question_id}} = RunQuestions.ask(run_id, body)
+    {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow the change")
+  end
+
   defp assert_pushed(context), do: assert(rev!(context.github, "refs/heads/#{@branch}") == rev!(context.workspace, "HEAD"))
   defp files(context), do: context.github |> git!(["ls-tree", "--name-only", @branch]) |> String.split("\n", trim: true)
   defp refusals, do: for(event <- TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all), do: event.payload.reason)
@@ -361,6 +440,13 @@ defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
     git!(person, ["checkout", "-q", "theirs"])
     git!(person, ["merge", "-q", "--no-edit", "main"])
     git!(person, ["push", "-q", github, "theirs:#{@branch}"])
+  end
+
+  # Another ticket's pull request merges into main.
+  defp move_main_on_github!(%{person: person, github: github}, file, text) do
+    git!(person, ["checkout", "-q", "main"])
+    commit!(person, file, text)
+    git!(person, ["push", "-q", github, "main"])
   end
 
   defp push_on_github!(%{person: person, github: github}, file, text) do

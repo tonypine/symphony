@@ -13,14 +13,18 @@ defmodule SymphonyElixir.GitHub.FailedLog do
   secret (`SymphonyElixir.HumanActions.CiSecrets`).
   """
 
-  alias SymphonyElixir.GitHub.{CiLog, StepLog}
+  alias SymphonyElixir.GitHub.{CiLog, FailedTests, StepLog}
 
   @no_job_id "The failed checks name no GitHub Actions job, so there is no log of theirs to read."
   @error_line ~r/(error|failed|failure|exception|stacktrace|traceback|panic)/i
   @failed_test [~r/\A\d+\) (test .+ \([\w.]+\))\z/, ~r/\ATest Case '(.+)' failed/, ~r/\AFAILED (\S+)/]
 
-  @typedoc "The excerpt for the prompt and the first error line in it."
-  @type log :: %{excerpt: String.t(), error: String.t()}
+  @typedoc "The excerpt for the prompt and the first error line in it, with the jobs read and the tests each names as failed when asked for."
+  @type log :: %{
+          required(:excerpt) => String.t(),
+          required(:error) => String.t(),
+          optional(:jobs) => [%{job_id: String.t(), name: String.t() | nil, failed_tests: [FailedTests.t()]}]
+        }
 
   @doc """
   The ids of the jobs `checks` ran as, once each. A check that is no GitHub Actions job (a status context,
@@ -33,6 +37,7 @@ defmodule SymphonyElixir.GitHub.FailedLog do
   The excerpt of the failed logs of jobs `job_ids`, at most `line_limit` lines each, with the first error
   line found. One job gives its excerpt alone; several are each headed by their name and id. No job id
   gives a line saying so. `opts[:repo]` is the repository (`owner/repo` or `host/owner/repo`),
+  `opts[:failed_tests]` asks for the tests each job names as failed (`jobs`),
   `opts[:github]` a module whose `read_ci_log/3` replaces `SymphonyElixir.GitHub.CiLog.read/3`; the other
   `opts` go to `gh`.
   """
@@ -41,8 +46,31 @@ defmodule SymphonyElixir.GitHub.FailedLog do
 
   def read(job_ids, line_limit, opts) when is_list(job_ids) do
     case read_ci_log({:jobs, job_ids}, [line_limit: line_limit], opts) do
-      {:ok, %{jobs: jobs}} -> {:ok, %{excerpt: excerpt(jobs, job_ids), error: first_error(jobs)}}
+      {:ok, %{jobs: jobs}} -> {:ok, put_jobs(%{excerpt: excerpt(jobs, job_ids), error: first_error(jobs)}, jobs, opts)}
       {:error, reason} -> {:error, {:failed_log_unavailable, Enum.join(job_ids, ", "), reason}}
+    end
+  end
+
+  defp put_jobs(log, jobs, opts) do
+    if Keyword.get(opts, :failed_tests, false),
+      do: Map.put(log, :jobs, for(job <- jobs, do: %{job_id: job.job_id, name: job.name, failed_tests: Map.get(job, :failed_tests, [])})),
+      else: log
+  end
+
+  @doc """
+  The names of the tests that failed in the jobs of `target`: those GitHub or a test runner's reader names
+  (`SymphonyElixir.GitHub.FailedTests`), else those the log's lines report (`failed_tests/1`). `opts` are `text/2`'s.
+  """
+  @spec test_names(CiLog.target(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def test_names(target, opts) do
+    with {:ok, %{jobs: jobs}} <- read_ci_log(target, [whole: true, failed_tests: true], opts),
+         do: {:ok, jobs |> Enum.flat_map(&job_test_names/1) |> Enum.uniq()}
+  end
+
+  defp job_test_names(job) do
+    case Map.get(job, :failed_tests, []) do
+      [] -> failed_tests(job.log)
+      tests -> Enum.map(tests, & &1.name)
     end
   end
 

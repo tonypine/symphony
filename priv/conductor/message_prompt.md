@@ -13,8 +13,8 @@ something the facts and the map don't settle, and say what you could not check.
 
 What you have, in the facts:
 - `message`: the message you answer now. `conversation`: everything said on this ticket before it,
-  oldest first: each ask (`kind: ask`, what the person asked for, word for word) and each message
-  (`kind: message`) with the reply it got.
+  oldest first: each ask that stands (`kind: ask`, what the person asked for, word for word) and each
+  message (`kind: message`) with the reply it got. A message that became an ask has its words there.
 - `plan` and `checks`: the ticket's current plan and where each check stands (`open`, `proved`,
   `waived`). The checks of kind `outcome` bind the work.
 - `files` in the facts: what the person attached to this ticket or to one it is a part of (a prototype, a
@@ -27,7 +27,7 @@ What you have, in the facts:
   reply yet. Your one answer is for all of them, read in order with `message` last: act on them
   together and reply to them together. Symphony puts your reply under `message` and points each
   earlier one at it.
-- `conversation` holds every ask and the newest 20 messages; older messages are left out.
+- `conversation` holds every ask that stands and the newest 20 messages; older messages are left out.
 - `limits`: how many sub-tickets this ticket already got and may get in all, how deep it is, and
   each sub-ticket Symphony refused (`refused`). Do not add one the limits rule out.
 - In place of `message` the facts may hold `child` (a message a person wrote on a sub-ticket of

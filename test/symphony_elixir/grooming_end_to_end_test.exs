@@ -9,8 +9,9 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
   alias SymphonyElixir.Conductor.Facts
   alias SymphonyElixir.Config.Cache
-  alias SymphonyElixir.{HostDispatchDouble, Pauses, Questions, SubIssueWait, TicketChecks, TicketPlan, TicketState}
+  alias SymphonyElixir.{HostDispatchDouble, Pauses, Questions, SubIssueWait}
   alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.{TicketChecks, TicketPlan, TicketRecord, TicketState}
 
   @repo "default"
   @waiting "Waiting on sub-tickets"
@@ -36,7 +37,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     done
     cat >> "$prompt"
     if grep -q "this turn is Grooming" "$prompt"; then pwd > "#{root}/grooming.cwd"; fi
-    if [ -n "$resumed" ]; then echo "$resumed" >> "#{root}/resumed.session"; answer=resumed
+    if [ -n "$resumed" ]; then echo "$resumed" >> "#{root}/resumed.session"; answer="resumed-$resumed"
     elif grep -q "You check whether a plan closes gaps" "$prompt"; then answer=earlier
     elif grep -q "You review a plan before anyone builds from it" "$prompt"; then answer=trace
     elif grep -q "this turn is Grooming" "$prompt"; then answer=grooming
@@ -97,6 +98,13 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     path = Workflow.symphony_file_path()
     File.write!(path, File.read!(path) <> yaml)
     Cache.clear()
+  end
+
+  # What the `claude` command prints for a turn whose answer the model's output limit cut.
+  defp cut_stream(session) do
+    [init, said, result] = session |> stream("The answer ran over.") |> String.split("\n", trim: true)
+    said = said |> Jason.decode!() |> Map.put("error", "max_output_tokens") |> Jason.encode!()
+    Enum.map_join([init, said, String.replace(result, ~s("is_error":false), ~s("is_error":true))], &(&1 <> "\n"))
   end
 
   # What the `claude` command prints for one turn that ends with `text`.
@@ -168,24 +176,20 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
   # The repository's clone, its base holding Symphony's own architecture map, set as the ticket's
   # repository: Grooming, the plan's check and its trace read the map from its base branch.
-  defp mapped_repository!(ctx) do
-    clone = Path.join(ctx.root, "clone")
-    File.mkdir_p!(Path.join(clone, ".symphony"))
-    File.cp!(".symphony/manifest.yml", Path.join([clone, ".symphony", "manifest.yml"]))
+  defp mapped_repository!(ctx), do: repository!(ctx, %{".symphony/manifest.yml" => File.read!(".symphony/manifest.yml")})
 
-    for args <- [
-          ~w(init -q -b main),
-          ~w(-c user.name=t -c user.email=t@e commit -q --allow-empty -m init),
-          ~w(add .),
-          ~w(-c user.name=t -c user.email=t@e commit -q -m map),
-          ~w(update-ref refs/remotes/origin/main HEAD)
-        ] do
-      {_out, 0} = System.cmd("git", ["-C", clone | args])
-    end
+  # The clone of the ticket's repository, its base holding `files`.
+  defp repository!(ctx, files) do
+    clone = Path.join(ctx.root, "clone")
+    File.mkdir_p!(clone)
+    git!(clone, ~w(init -q -b main))
+    git!(clone, ~w(-c user.name=t -c user.email=t@e commit -q --allow-empty -m init))
+    merged!(clone, files)
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(ctx.root, "workspaces"),
+      workspace_strategy: "worktree",
       workspace_repo: clone,
       workspace_fetch_before_dispatch: false,
       agent_kind: "claude",
@@ -197,6 +201,33 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
     append_symphony_yml!("conductor:\n  enabled: true\n")
   end
+
+  # The base with `files` merged into it: its new head.
+  defp merged!(clone, files) do
+    for {path, text} <- files do
+      File.mkdir_p!(clone |> Path.join(path) |> Path.dirname())
+      File.write!(Path.join(clone, path), text)
+    end
+
+    git!(clone, ~w(add .))
+    git!(clone, ~w(-c user.name=t -c user.email=t@e commit -q -m merged))
+    git!(clone, ~w(update-ref refs/remotes/origin/main HEAD))
+    clone |> git!(~w(rev-parse HEAD)) |> String.trim()
+  end
+
+  defp git!(clone, args) do
+    {out, 0} = System.cmd("git", ["-C", clone | args])
+    out
+  end
+
+  # The sub-ticket `identifier` as a dispatch reads it, past the few seconds a new ticket is held for its relations.
+  defp filed(identifier) do
+    {:ok, issue} = TicketRecord.fetch(identifier)
+    %{issue | created_at: DateTime.add(issue.created_at, -60)}
+  end
+
+  # The facts (JSON) a prompt closes with.
+  defp facts(prompt), do: prompt |> String.split(~r/The facts \(JSON[^\n]*\):/) |> List.last() |> String.trim() |> Jason.decode!()
 
   # The plan as the ledger takes it.
   defp plan_fields, do: %{reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "One.", text: "Do it.", checks: [], size: %{tokens: 1, runs: 1}}
@@ -266,14 +297,16 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     draft = fn text -> stream("sess-grooming", Jason.encode!(%{"plan" => mapped.(plan(%{"text" => text})), "update" => "A first draft."})) end
     # Its first plan is too long: the session that wrote it is resumed and shortens it.
     File.write!(Path.join(ctx.root, "first-grooming.jsonl"), draft.(String.duplicate("a", 20_206)))
-    File.write!(Path.join(ctx.root, "resumed.jsonl"), draft.(first))
+    File.write!(Path.join(ctx.root, "resumed-sess-grooming.jsonl"), draft.(first))
 
     trace_answers!(ctx.root, "first-trace", [gap])
     closed = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "The plan names the view state."}]}
-    File.write!(Path.join(ctx.root, "earlier.jsonl"), stream("sess-earlier", Jason.encode!(closed)))
-    # The second draft keeps the ids the first one's checks were given.
-    kept = for {check, id} <- Enum.zip(plan()["checks"], ["c1", "c2"]), do: Map.put(check, "id", id)
-    grooming_answers!(ctx.root, mapped.(plan(%{"checks" => kept})))
+    # The reviewer is asked of the gap in the session that traced the second draft.
+    File.write!(Path.join(ctx.root, "resumed-sess-trace.jsonl"), stream("sess-trace", Jason.encode!(closed)))
+    # The second draft is given as a change of the first: the rest of the plan stands, its checks under their ids.
+    change = %{"text_edits" => [%{"find" => "keep the filter somewhere", "replace" => "store the filter with the view state"}]}
+    redraft = %{"plan_change" => change, "update" => "I read this as one small change.\n\nNext: one coding run.", "answers" => [%{"gap" => "g1", "answer" => "The view state."}]}
+    File.write!(Path.join(ctx.root, "grooming.jsonl"), stream("sess-grooming", Jason.encode!(redraft)))
     # Before Grooming, a run of this ticket would read its description.
     assert PromptBuilder.build_prompt(issue) =~ "<linear_issue_body>\nThe ticket list forgets my filter"
 
@@ -310,7 +343,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
     # The implementation run started in the same dispatch, after the Conductor's turns, and is the
     # ticket's one run.
-    assert run_kinds(issue_id) == List.duplicate("conductor", 5) ++ ["implementation"]
+    assert run_kinds(issue_id) == List.duplicate("conductor", 4) ++ ["implementation"]
     assert started_runs(issue_id) == [run_id]
     assert [%{run_id: ^run_id, seq: started}] = Enum.filter(events(issue_id, "run.started"), &(&1.payload.run_kind == "implementation"))
     assert started > update.seq
@@ -348,6 +381,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert [_redraft] = Enum.filter(groomings, &(&1 =~ missing))
     refute Enum.any?(reviews, &(&1 =~ missing))
     assert earlier =~ missing
+    assert File.read!(Path.join(ctx.root, "resumed.session")) == "sess-grooming\nsess-trace\n"
 
     # Grooming reads the map, and its redraft the slice its first draft's parts cut. Each trace walks
     # that slice; the second is handed the first's segments, the flagged one marked, and what changed.
@@ -491,6 +525,124 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     state = Orchestrator.dispatch_chosen_issues_for_test([waiting], orchestrator_state())
     assert state.running == %{}
     assert run_kinds(issue_id) == ["conductor", "conductor"]
+  end
+
+  test "a split writes each sub-ticket's plan, and each is traced when it starts, taking as read what its parent's trace read and no merge changed", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+    repository!(ctx, %{"lib/api.ex" => "api", "lib/store.ex" => "store", "ui/list.swift" => "list"})
+    clone = Path.join(ctx.root, "clone")
+    [check | _rest] = plan()["checks"]
+
+    planned = fn text, statement ->
+      plan(%{"text" => text, "checks" => [%{check | "statement" => statement}], "services" => ["redis"]})
+    end
+
+    subs = [
+      %{"title" => "The API", "ask" => "Add the filter.", "plan" => planned.("Add the parameter.", "The API filters.")},
+      %{"title" => "The list", "ask" => "Read it.", "after" => ["s1"], "plan" => planned.("Read the filter somewhere.", "The list reads the filter.")}
+    ]
+
+    grooming_answers!(ctx.root, plan(%{"shape" => "split", "sub_tickets" => subs}))
+
+    # What the parent's trace reads: a part of the first sub-ticket's, and two of the second's.
+    segment = fn id, owner, files ->
+      %{"id" => id, "name" => "Part #{id}", "where" => "here", "exists" => "partly", "evidence" => "Read #{id}.", "owner" => owner, "tested_by" => nil, "files" => files}
+    end
+
+    traced = fn name, segments, gaps -> File.write!(Path.join(ctx.root, name <> ".jsonl"), stream("sess-trace", Jason.encode!(%{"segments" => segments, "gaps" => gaps}))) end
+    traced.("trace", [segment.("p1", "s1", ["lib/api.ex"]), segment.("p2", "s2", ["lib/api.ex"]), segment.("p3", "s2", ["ui"])], [])
+    step_through(issue, 3)
+
+    # The parent's reviewer judges the asks: the sub-tickets' plans are theirs, and are in no plan of the parent's.
+    [reviewed] = prompts(ctx.prompts, "You review a plan before anyone builds from it")
+    refute reviewed =~ "Read the filter somewhere."
+    base = String.trim(git!(clone, ~w(rev-parse HEAD)))
+    assert [%{payload: %{commit: ^base}}] = events(issue_id, "plan.traced")
+    assert [%{identifier: first_identifier} = planned_first, planned_second] = TicketPlan.current(issue_id).sub_tickets
+    second_identifier = planned_second.identifier
+    refute Map.has_key?(planned_first, :plan)
+
+    # Each is born with the draft the split turn wrote, by that turn's run, and nothing has traced it yet.
+    first = filed(first_identifier)
+    second = filed(second_identifier)
+    [%{run_id: split_run}] = events(issue_id, "plan.drafted")
+    assert [%{run_id: ^split_run, payload: %{text: "Add the parameter.", services: ["redis"], checks: [%{id: "c1"}]}}] = events(first.id, "plan.drafted")
+    assert [%{run_id: ^split_run}] = events(second.id, "plan.drafted")
+    assert events(second.id, "run.started") == []
+
+    # What the split turn used, by kind, on the parent's record.
+    assert [ended] = Enum.filter(events(issue_id, "run.ended"), &(&1.payload.run_id == split_run))
+    assert %{tokens: 2, duration_ms: _ms, signal_details: %{usage: usage}} = ended.payload
+    assert %{new_input_tokens: 1, cached_input_tokens: 0, output_tokens: 1} == usage
+
+    # The first starts on the code its parent's trace read: its first turn is its trace, which takes that part as read.
+    File.rm_rf!(ctx.prompts)
+    File.mkdir_p!(ctx.prompts)
+    traced.("trace", [%{"id" => "p1", "stands" => true, "owner" => "c1"}], [])
+    step_through(first, 1)
+    assert [prompt] = prompts(ctx.prompts)
+    assert [%{"id" => "p1", "evidence" => "Read p1.", "read_again" => false} = inherited] = facts(prompt)["parent_segments"]
+    refute Map.has_key?(inherited, "owner")
+    assert [%{payload: %{segments: [%{id: "p1", evidence: "Read p1.", exists: "partly", owner: "c1"}]}}] = events(first.id, "plan.traced")
+
+    # The second waits for it: no turn runs on it.
+    state = Orchestrator.dispatch_chosen_issues_for_test([second], orchestrator_state())
+    assert state.running == %{}
+    assert state.dispatch_skipped[second.id].gate == :depends_on
+    assert events(second.id, "run.started") == []
+
+    # The first merges a change to a file that one of the second's segments rests on.
+    head = merged!(clone, %{"lib/api.ex" => "api with a filter"})
+    :ok = RunStore.put_ticket_state(Map.put(RunStore.get_ticket_state(first.id), :phase, "Done"))
+    second = filed(second_identifier)
+
+    # Its first turn is its trace too, and only that segment is to be read again. It finds a gap.
+    File.rm_rf!(ctx.prompts)
+    File.mkdir_p!(ctx.prompts)
+    missing = "The plan does not say where the filter is read."
+    gap = %{"id" => "x", "segment" => "p2", "missing" => missing, "would_cause" => "It guesses.", "suggested_fix" => "Name it.", "severity" => "major", "needs_director" => false}
+    traced.("trace", [segment.("p2", "c1", ["lib/api.ex"]), %{"id" => "p3", "stands" => true, "owner" => "c1"}], [gap])
+    step_through(second, 1)
+    assert [prompt] = prompts(ctx.prompts)
+    assert [%{"id" => "p2", "read_again" => true}, %{"id" => "p3", "read_again" => false}] = facts(prompt)["parent_segments"]
+    assert [%{payload: %{commit: ^head, gaps: [%{severity: "major"}], segments: [_read, %{evidence: "Read p3."}]}}] = events(second.id, "plan.traced")
+
+    # Its own Conductor changes the draft it was given, and the plan is written once a trace finds nothing.
+    change = %{"text_edits" => [%{"find" => "somewhere", "replace" => "from the API"}]}
+    answers = [%{"gap" => "g1", "answer" => "From the API."}]
+    File.write!(Path.join(ctx.root, "grooming.jsonl"), stream("sess-grooming", Jason.encode!(%{"plan_change" => change, "update" => "One change.\n\nNext: one run.", "answers" => answers})))
+    traced.("trace", [segment.("p2", "c1", ["lib/api.ex"]), segment.("p3", "c1", ["ui"])], [])
+    closed = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "It names the API."}]}
+    File.write!(Path.join(ctx.root, "resumed-sess-trace.jsonl"), stream("sess-trace", Jason.encode!(closed)))
+    step_through(second, 2)
+
+    state = Orchestrator.dispatch_chosen_issues_for_test([second], orchestrator_state())
+    assert {_spec, {_run_id, :normal}} = dispatched_and_decided(state, second)
+    assert %{version: 1, text: "Read the filter from the API.", checks: [%{id: "c1", statement: "The list reads the filter."}]} = TicketPlan.current(second.id)
+  end
+
+  test "a split whose answer the model's length limit cut is written again without its sub-tickets' plans, and a sub-ticket is groomed at its slot", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+    File.write!(Path.join(ctx.root, "first-grooming.jsonl"), cut_stream("sess-cut"))
+    grooming_answers!(ctx.root, plan(%{"shape" => "split", "sub_tickets" => [%{"title" => "The API", "ask" => "Add the filter."}]}))
+    step_through(issue, 1)
+    assert events(issue_id, "plan.drafted") == []
+    assert [%{payload: %{tokens: 2, signal_details: %{cut_by: "answer_length"}}}] = events(issue_id, "run.ended")
+
+    File.rm_rf!(ctx.prompts)
+    File.mkdir_p!(ctx.prompts)
+    step_through(issue, 3)
+    [again] = prompts(ctx.prompts, "this turn is Grooming")
+    assert %{"leave_sub_ticket_plans_out" => true, "earlier_tries" => [%{"reason" => reason}]} = facts(again)
+    assert reason =~ "its answer ran past the model's length limit. The next try leaves the plan of each sub-ticket"
+
+    # The sub-ticket has no draft yet: its own Grooming writes it at its slot.
+    assert [%{identifier: identifier}] = TicketPlan.current(issue_id).sub_tickets
+    sub_ticket = filed(identifier)
+    assert events(sub_ticket.id, "plan.drafted") == []
+    grooming_answers!(ctx.root, plan())
+    step_through(sub_ticket, 1)
+    assert [_own_draft] = events(sub_ticket.id, "plan.drafted")
   end
 
   # TP-1566: Start reads the ticket by identifier, with no repo key, and runs it in its record's

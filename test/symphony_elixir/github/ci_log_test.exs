@@ -127,6 +127,25 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       refute_received {:gh, ["api", "repos/acme/app/actions/jobs/202/logs"]}
     end
 
+    test "asked for, each job names its failed tests: from its annotations, else from every line of its log" do
+      annotations = ["api", "repos/acme/app/check-runs/201/annotations"]
+      vitest = json([%{"annotation_level" => "failure", "path" => "app/src/a.test.ts", "title" => "src/a.test.ts > adds", "message" => "expected"}])
+
+      assert {:ok, %{jobs: [%{failed_tests: [%{name: "app/src/a.test.ts > adds", file: "app/src/a.test.ts"}]} = job]}} =
+               read({:run, "101"}, [failed_tests: true, annotations: false], %{annotations => vitest})
+
+      assert job.annotations == []
+
+      exunit = Enum.map_join(["  1) test adds (MyApp.ATest)", "     test/a_test.exs:12", "     boom", "", "1 test, 1 failure"] ++ List.duplicate("after", 20), "\n", &"2026-10-20T06:30:05.000Z #{&1}")
+      assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [failed_tests: true, line_limit: 3], %{@log => {exunit, 0}})
+      assert job.failed_tests == [%{name: "test adds (MyApp.ATest)", file: "test/a_test.exs"}]
+
+      # Neither names one, or it was not asked for.
+      assert {:ok, %{jobs: [%{failed_tests: []}]}} = read({:run, "101"}, [failed_tests: true], %{annotations => {"HTTP 500", 1}})
+      assert {:ok, %{jobs: [job]}} = read({:run, "101"})
+      refute Map.has_key?(job, :failed_tests)
+    end
+
     test "a long log is its end, each line clipped, and says how to read the lines before" do
       long = "2026-10-20T06:31:00.000Z " <> String.duplicate("x", 3_000)
       overrides = %{@log => {log(1_000) <> long <> "\n", 0}}

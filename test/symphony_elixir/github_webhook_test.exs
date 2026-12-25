@@ -142,7 +142,8 @@ defmodule SymphonyElixir.GitHubWebhookTest do
               run_id: nil,
               run_number: nil,
               run_attempt: nil,
-              url: nil
+              url: nil,
+              started_at: nil
             },
             else: %{}
 

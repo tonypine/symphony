@@ -102,6 +102,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
     DecisionMove,
     DecisionRequest,
     Decisions,
+    FailingTests,
     MergeConfirmation,
     Notifications,
     PathUnlock,
@@ -637,6 +638,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
         log_excerpt: excerpt,
         first_error: error,
         earlier_failures: ctx.attempts.fix_failures,
+        known_tests: known_tests(ctx),
         approved: ctx.facts.phase == :merging or ctx.facts.origin == :merging
       }
 
@@ -665,6 +667,12 @@ defmodule SymphonyElixir.PrDecision.Apply do
     }
 
     {:ok, %{ctx.fix | pr_conflict: conflict}}
+  end
+
+  # What the repository knows of the tests that failed: the ticket filed for one, who fixed it already.
+  defp known_tests(ctx) do
+    names = for %{name: name} <- Map.get(head_failure(ctx) || %{}, :tests, []), do: name
+    FailingTests.fix_run_lines(ctx.repo_key, names, ctx.issue.identifier || ctx.issue.id, [now: ctx.now] ++ Keyword.take(ctx.opts, [:run_store, :terminal_states]))
   end
 
   defp failed_log(ctx) do

@@ -267,6 +267,7 @@ defmodule SymphonyElixir.WorkflowPreview do
         failed_checks: [%{name: "test", conclusion: "failure", run_id: "1"}],
         commit_sha: "4f1c2a9e7b3d5f60a1c8e2d4b6f8a0c3e5d7f9b1",
         log_excerpt: "1 test failed",
+        known_tests: ["test/export_test.ts > export > batches the rows: ABC-130 was filed for this test."],
         earlier_failures: [%{check: "test", error: "1 test failed", head_sha: "a0c3e5d7f9b14f1c2a9e7b3d5f60a1c8e2d4b6f8"}]
       },
       pr_conflict: %{

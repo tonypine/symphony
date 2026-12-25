@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.waiver_requested check.waiver_refused check.waiver_unanswered check.reopened
+    ask.recorded plan.written plan.drafted plan.traced plan.trace_read reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.waiver_requested check.waiver_refused check.waiver_unanswered check.reopened
     item.recorded item.answered
     design.stored files.attached
     run.dispatched run.placed_on_old_agent run.removed run.prepared run.setup_step runtime.added runtime.not_added service.started work.save_asked desktop.control_taken desktop.control_released work.saved work.save_failed tool.crashed work.restored heavy_step.waiting heavy_step.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
@@ -25,7 +25,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.host_manifest_rendered infrastructure.host_reported
     infrastructure.deploy_started infrastructure.deploy_step infrastructure.deploy_finished infrastructure.deploy_trouble infrastructure.deploy_trouble_over
     infrastructure.move_started infrastructure.move_step infrastructure.move_finished
-    infrastructure.environment_adopted infrastructure.environment_removing infrastructure.environment_removed infrastructure.published_images_read
+    infrastructure.environment_adopted infrastructure.environment_removing infrastructure.environment_removed infrastructure.published_images_read infrastructure.versions_changed infrastructure.version_rerun
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_vm_kept infrastructure.sandbox_not_removed infrastructure.host_vm_erase_allowed infrastructure.host_vm_attached infrastructure.github_job_not_rerun infrastructure.github_runners_failing infrastructure.github_job_changed infrastructure.github_runner_changed infrastructure.host_recovered infrastructure.host_vm_replace infrastructure.host_vm_replace_stopped infrastructure.host_vm_replaced infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued
     infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed infrastructure.host_limits_changed infrastructure.host_renamed infrastructure.job_vm_changed
@@ -340,7 +340,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert Types.validate("ticket.cancelled", payload, :person, nil) == {:ok, payload}
       assert {:error, {:invalid_payload, [:to]}} = Types.validate("ticket.cancelled", %{from: "Backlog"}, :person, nil)
-      assert {:error, {:not_allowed, _reason}} = Types.validate("ticket.cancelled", payload, :machine, nil)
+      assert {:error, {:not_allowed, _reason}} = Types.validate("ticket.cancelled", payload, :agent, "conductor")
     end
 
     test "a free move is the person's: the phases, the note and the stop" do
@@ -546,7 +546,12 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       refute Enum.any?(Types.schema("evidence").optional, &(&1.name == "artifacts"))
       assert %{type: "enum", values: ~w(fixture live host)} = Enum.find(step_fields, &(&1.name == "environment"))
 
-      assert proof == [%{name: "step", type: "non_neg_integer"}, %{name: "test", type: "string", max: 500}]
+      assert [
+               %{name: "step", type: "non_neg_integer"},
+               %{name: "test", type: "string", max: 500, optional: true},
+               %{name: "tests", type: "list", max_items: 20, optional: true}
+             ] = proof
+
       assert %{optional: [_head, %{name: "evidence", type: "any_of", of: [%{type: "string"}, %{type: "list"}]}]} = Types.schema("finding.resolved")
       refute Enum.any?(Types.schema("phase.entered").optional, &(&1.name in ["signal", "signal_details"]))
       assert Types.schema("note").optional == [%{name: "tag", type: "enum", values: ["discovery", "base_fault"]}]
@@ -617,14 +622,26 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "It is lost.", suggested_fix: "Add it.", severity: "major", needs_director: false}
       traced = %{draft_id: "evt-1", segments: [segment], gaps: [gap], earlier: [Map.merge(gap, %{state: "open", proof: "Nothing says it."})]}
       assert {:ok, _traced} = Types.validate("plan.traced", traced, :machine, nil)
+      assert {:ok, _read} = Types.validate("plan.trace_read", %{traced | earlier: []}, :machine, nil)
       assert {:error, {:invalid_payload, [:draft_id]}} = Types.validate("plan.traced", Map.delete(traced, :draft_id), :machine, nil)
       huge = %{traced | gaps: [%{gap | severity: "huge"}]}
       assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.traced", huge, :machine, nil)
 
+      # The commit it read the code at, and the files each segment rests on, are new: older traces hold neither.
+      read_at = %{traced | segments: [Map.merge(segment, %{owner: "c1", files: ["lib/list.ex"]})]} |> Map.put(:commit, String.duplicate("a", 40))
+      assert {:ok, ^read_at} = Types.validate("plan.traced", read_at, :machine, nil)
+
+      # A split's draft holds each sub-ticket's own plan; the plan it becomes holds none.
+      own = @plan |> Map.drop([:version, :reason, :by, :sub_tickets]) |> Map.merge(%{shape: "single", services: ["redis"]})
+      entry = %{key: "s1", title: "The API", ask: "Add it."}
+      split = Map.merge(@plan, %{shape: "split", sub_tickets: [Map.put(entry, :plan, own)]})
+      assert {:ok, %{sub_tickets: [%{plan: ^own}]}} = Types.validate("plan.drafted", Map.put(split, :began_at, began), :machine, nil)
+      assert {:error, {:invalid_payload, [:sub_tickets]}} = Types.validate("plan.written", split, :machine, nil)
+
       refused = %{draft_id: "evt-1", reason: "its split leaves out MT-2"}
       assert {:ok, ^refused} = Types.validate("plan.publish_refused", refused, :machine, nil)
 
-      for {type, payload} <- [{"plan.drafted", drafted}, {"plan.traced", traced}, {"plan.publish_refused", refused}],
+      for {type, payload} <- [{"plan.drafted", drafted}, {"plan.traced", traced}, {"plan.trace_read", traced}, {"plan.publish_refused", refused}],
           do: assert({:error, {:not_allowed, _why}} = Types.validate(type, payload, :agent, "conductor"))
     end
 
@@ -902,11 +919,23 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
   end
 
   describe "an evidence's proof" do
-    test "names the walkthrough step and the test, and nothing else" do
+    test "names the walkthrough step and its tests, and nothing else" do
       assert {:ok, %{proof: %{step: 2, test: "a_test.exs"}}} =
                Types.validate("evidence", %{"caption" => "c", "proof" => %{"step" => 2, "test" => "a_test.exs"}}, :agent, "rework")
 
-      for proof <- [%{step: 2}, %{step: "two", test: "t"}, %{step: 2, test: "t", extra: 1}, %{step: 2, test: nil}, "step 2"] do
+      tests = [%{file: "a.test.ts", name: "keeps `a`"}, %{file: "b.test.ts"}]
+
+      assert {:ok, %{proof: %{tests: ^tests}}} =
+               Types.validate("evidence", %{caption: "c", proof: %{step: 2, tests: tests}}, :agent, "rework")
+
+      for proof <- [
+            %{step: 2, tests: ["a.test.ts"]},
+            %{step: 2, tests: [%{name: "a"}]},
+            %{step: 2, tests: List.duplicate(hd(tests), 21)},
+            %{step: "two", test: "t"},
+            %{step: 2, test: "t", extra: 1},
+            "step 2"
+          ] do
         result = Types.validate("evidence", %{caption: "c", proof: proof}, :agent, "rework")
         assert {:error, {:invalid_payload, [:proof]}} = result, inspect(proof)
       end
@@ -965,7 +994,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("finding.resolved") == "{finding_id: string, how: string(2000), head?: string, evidence?: string or [string]}"
 
       assert Types.shape("evidence") ==
-               "{caption: string(500), proof?: {step: integer, test: string(500)}, measures?: [measure] (at most 20), step?: string(200), result?: step_answer, environment?: fixture|live|host, links?: [string]}"
+               "{caption: string(500), proof?: {step: integer, test?: string(500), tests?: [{file: string(300), name?: string(500)}] (at most 20)}, measures?: [measure] (at most 20), step?: string(200), result?: step_answer, environment?: fixture|live|host, links?: [string]}"
 
       # An agent records only a delegated step, so a machine or orchestrated step's own fields are left out.
       started = Types.shape("step.started")

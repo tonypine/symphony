@@ -286,6 +286,12 @@ func (c *Containers) unfence(ctx context.Context, name string) error {
 	return nil
 }
 
+// runs says whether a container with this status of Docker's still runs its program. One being removed has ended: read as
+// running, it had the agent refuse its update for a job that was over.
+func runs(status string) bool {
+	return status == "running" || status == "paused" || status == "restarting"
+}
+
 // List is Machine.
 func (c *Containers) List(ctx context.Context) ([]Found, error) {
 	ids, err := run(ctx, nil, "docker", "ps", "--all", "--quiet", "--filter", "label="+runnerLabel)
@@ -314,7 +320,7 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 			return nil, errors.New("docker container inspect: unreadable")
 		}
 		state := inspected[0].State
-		runner := Found{ID: inspected[0].Config.Labels[runnerLabel], Running: state.Status != "exited" && state.Status != "dead", Status: state.ExitCode}
+		runner := Found{ID: inspected[0].Config.Labels[runnerLabel], Running: runs(state.Status), Status: state.ExitCode}
 		if state.Status == "created" {
 			// Its start goes on, or the agent ended in the middle of it.
 			// The status says it broke: a container that never started did not end by itself.

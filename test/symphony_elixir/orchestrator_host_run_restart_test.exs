@@ -107,6 +107,8 @@ defmodule SymphonyElixir.OrchestratorHostRunRestartTest do
 
   defp take_back(state), do: Orchestrator.take_back_host_runs_for_test(state, HostRun.kept(), self())
 
+  defp usage(input, output), do: %{input_tokens: input, uncached_input_tokens: input, cached_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: output, total_tokens: input + output}
+
   defp snapshot_of(state) do
     {:reply, snapshot, _state} = Orchestrator.handle_call(:snapshot, {self(), make_ref()}, state)
     snapshot
@@ -143,6 +145,36 @@ defmodule SymphonyElixir.OrchestratorHostRunRestartTest do
       eventually(fn -> HostRun.awaited?("run-back") end)
       :ok = HostRun.notify_activity("run-back", %{event: :agent_text, timestamp: DateTime.utc_now(), payload: %{}})
       assert_receive {:codex_worker_update, "issue-back", %{event: :agent_text}}
+    end
+
+    # MA-39, 2026-12-25: the next count of a turn that went on through a restart was added whole.
+    test "adds only what its agent spent since the stop, the count it was in going on, and a new count whole" do
+      issue = issue("issue-tokens", "MA-15")
+      kept_run!(issue, "run-tokens", host!("linux-vm"), %{tokens: nil, reported_tokens: nil})
+
+      told = fn state, usage, series ->
+        payload = %{method: "token_count", usage: usage}
+        counted = %{event: :token_count, usage: usage, usage_series: series, payload: payload}
+        update = Map.put(counted, :timestamp, DateTime.utc_now())
+        {:noreply, state} = Orchestrator.handle_info({:codex_worker_update, "issue-tokens", update}, state)
+        state
+      end
+
+      before = orchestrator_state() |> take_back() |> told.(usage(100, 20), 7) |> told.(usage(1_000, 200), 8)
+      assert %{total_tokens: 1_320, uncached_input_tokens: 1_100, output_tokens: 220} = before.running["issue-tokens"]
+      # The orchestrator that stops writes the run's row as it last stood (its writes are on a cadence).
+      {:noreply, _stopped} = Orchestrator.handle_info({:run_step, "issue-tokens", {:machine, %{id: "tests"}}}, before)
+      Process.exit(before.running["issue-tokens"].pid, :kill)
+
+      state = take_back(orchestrator_state())
+      assert %{total_tokens: 1_320} = state.running["issue-tokens"]
+
+      state = told.(state, usage(1_050, 230), 8)
+      assert %{total_tokens: 1_400, uncached_input_tokens: 1_150, output_tokens: 250} = state.running["issue-tokens"]
+      assert %{total_tokens: 80} = state.codex_totals
+
+      state = told.(state, usage(40, 10), 9)
+      assert %{total_tokens: 1_450} = state.running["issue-tokens"]
     end
 
     test "can be stopped, which stops it on its host, and cannot be started" do

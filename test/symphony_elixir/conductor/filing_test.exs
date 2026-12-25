@@ -1,10 +1,12 @@
 defmodule SymphonyElixir.Conductor.FilingTest do
   use SymphonyElixir.TestSupport
 
+  import ExUnit.CaptureLog
+
   alias SymphonyElixir.Conductor.{Facts, Filing}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.DependsOn
-  alias SymphonyElixir.{TicketEvents, TicketPlan, TicketState}
+  alias SymphonyElixir.{FailingTests, TicketEvents, TicketPlan, TicketState}
 
   @settings %Schema.Conductor{enabled: true}
 
@@ -47,7 +49,8 @@ defmodule SymphonyElixir.Conductor.FilingTest do
         acceptance: ["A Cycle QA pass starts its tests."],
         walkthrough: ["In the Director, open a Cycle ticket in QA: its pass runs its steps."],
         evidence: [],
-        existing: nil
+        existing: nil,
+        failing_tests: []
       },
       attrs
     )
@@ -116,6 +119,31 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert %{phase: "Todo", parent: nil} = record(id)
     assert pause_reasons(ctx.issue_id) == []
     assert elem(Process.get(:created), 0).description =~ "as a follow-up; #{ctx.identifier} goes on without it."
+  end
+
+  # MA-55 filed MA-57 for a test its own CI Fix run then fixed.
+  test "a ticket for a failing test is told on both histories' facts which test it is for; an unknown name is left out", ctx do
+    test_name = "#{ctx.identifier}.test.ts > adds"
+    on_exit(fn -> RunStore.put_github_updates({:failing_tests, "default"}, %{}) end)
+    red = %{identifier: ctx.identifier, pr_url: "https://github.com/acme/app/pull/52", head_sha: "abc1234"}
+    :ok = FailingTests.failed("default", [%{name: test_name}], ctx.issue_id, red)
+    :ok = FailingTests.acting("default", ctx.issue_id, :ci_fix)
+
+    # The Conductor reads that a CI Fix run is under way on it before it files.
+    assert [%{test: ^test_name, failing_on: [%{under_way: "a CI Fix run"}]}] = Facts.build(record(ctx.issue_id), "during_run", token_cap: nil, records: []).failing_tests
+
+    log =
+      capture_log(fn ->
+        assert {:ok, _filed} = file(ctx, route(%{relation: "follow_up", failing_tests: [test_name, "no such test"]}))
+      end)
+
+    assert log =~ ~s(names failing tests Symphony does not know in default: ["no such test"])
+    {id, identifier} = new_ticket()
+    assert [%{payload: %{identifier: ^identifier, failing_tests: [^test_name]}}] = events(ctx.issue_id, "ticket.filed")
+
+    :ok = FailingTests.fixed("default", %{name: test_name}, ctx.issue_id, %{identifier: ctx.identifier, pr_url: red.pr_url, commit: "def5678", at: DateTime.utc_now()})
+    from = ctx.identifier
+    assert [%{ticket: ^identifier, fixed_by: %{ticket: ^from, commit: "def5678"}}] = Facts.build(record(id), "grooming", token_cap: nil, records: []).failing_tests
   end
 
   test "the evidence the route names is written from the ticket's events", ctx do

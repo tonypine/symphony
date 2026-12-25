@@ -7,7 +7,8 @@ defmodule SymphonyElixir.TraceRecord do
     * `segments`: the path in order, from what feeds the change to who sees the result. Each has an
       `id`, its `name`, `where` it runs (a repository, a host, an external service), whether it
       `exists` (`yes`, `partly` or `no`), the `evidence`, its `owner` (a plan check, a sub-ticket
-      key, `none needed`, or nil when it needs one and has none) and what it is `tested_by`.
+      key, `none needed`, or nil when it needs one and has none) and what it is `tested_by`. It may name
+      the `files` of the ticket's repository its evidence rests on, when it rests on nothing else.
     * `gaps`: what is missing. Each has an `id` Symphony gives (`g1`, `g2`, on), the `segment` it is
       on, what is `missing`, what it `would_cause`, a `suggested_fix`, its `severity` (`major` or
       `minor`) and `needs_director`, true when only the Director can settle it.
@@ -30,6 +31,7 @@ defmodule SymphonyElixir.TraceRecord do
   @marks ~w(closed partly open)
   @max_segments 60
   @max_gaps 40
+  @max_files 60
   # Far over what a real trace holds.
   @id 200
   @short 1_000
@@ -131,7 +133,8 @@ defmodule SymphonyElixir.TraceRecord do
           exists: {:enum, @exists},
           evidence: {:string, @long},
           owner: {:optional, {:string, @short}},
-          tested_by: {:optional, {:string, @short}}
+          tested_by: {:optional, {:string, @short}},
+          files: {:optional, {:list, {:string, @short}, @max_files}}
         ]}, @max_segments},
     gaps: {:list, {:map, [id: {:string, 20}] ++ @event_gap}, @max_gaps + @max_segments},
     earlier:
@@ -143,6 +146,7 @@ defmodule SymphonyElixir.TraceRecord do
 
   @typedoc "A part of the path the change lives on."
   @type segment :: %{
+          optional(:files) => [String.t()],
           id: String.t(),
           name: String.t(),
           where: String.t(),
@@ -200,10 +204,16 @@ defmodule SymphonyElixir.TraceRecord do
       them is left out. Without it, `earlier` holds what the answer marked.
     * `first_gap`: the number of the first gap's id (1 by default), for a caller that keeps gap ids
       unique over several traces.
+    * `earlier_segments`: the segments of an earlier trace of the same path. An entry of `segments` with
+      `"stands": true` is that trace's segment, as it was read then, with the fields the entry gives beside
+      its `id` in place of that one's, so a re-trace writes only the ones it read again. One no earlier
+      segment has is refused, and so is one marked `read_again`.
   """
   @spec parse(term(), keyword()) :: {:ok, trace()} | {:error, String.t()}
   def parse(answer, opts) when is_map(answer) and not is_struct(answer) do
-    with {:ok, segments} <- entries(answer, :segments, &segment/1),
+    standing = Map.new(Keyword.get(opts, :earlier_segments, []), &{field(&1, :id), &1})
+
+    with {:ok, segments} <- entries(answer, :segments, &segment(&1, standing)),
          :ok <- some_segments(segments),
          {:ok, gaps} <- entries(answer, :gaps, &gap/1),
          {:ok, earlier} <- parse_earlier(answer, Keyword.get(opts, :earlier)) do
@@ -268,12 +278,35 @@ defmodule SymphonyElixir.TraceRecord do
   defp some_segments([]), do: {:error, "`segments` must hold at least one entry"}
   defp some_segments(_segments), do: :ok
 
+  defp segment(entry, standing) do
+    id = field(entry, :id)
+
+    case {field(entry, :stands), standing} do
+      {true, %{^id => %{"read_again" => true}}} -> {:error, "says that #{inspect(id)} `stands`, and that one is to be read again"}
+      {true, %{^id => earlier}} -> earlier |> by_name() |> Map.merge(by_name(entry)) |> segment()
+      {true, _none} -> {:error, "says that #{inspect(id)} `stands`, and no earlier segment has that id"}
+      _read_again -> segment(entry)
+    end
+  end
+
+  defp by_name(entry), do: Map.new(entry, fn {name, value} -> {to_string(name), value} end)
+
   defp segment(entry) do
     with {:ok, texts} <- texts(entry, @segment_texts),
          {:ok, exists} <- choice(entry, :exists, @exists),
          {:ok, owner} <- text(entry, :owner, @short),
          {:ok, tested_by} <- text(entry, :tested_by, @short) do
-      {:ok, Map.merge(texts, %{exists: exists, owner: owner, tested_by: tested_by})}
+      {:ok, texts |> Map.merge(%{exists: exists, owner: owner, tested_by: tested_by}) |> Map.merge(files(entry))}
+    end
+  end
+
+  # The files only save a later trace its reading: a list Symphony cannot take is no list.
+  defp files(entry) do
+    with [_ | _] = files when length(files) <= @max_files <- field(entry, :files),
+         true <- Enum.all?(files, &(is_binary(&1) and String.trim(&1) != "" and String.length(&1) <= @short)) do
+      %{files: files}
+    else
+      _none -> %{}
     end
   end
 

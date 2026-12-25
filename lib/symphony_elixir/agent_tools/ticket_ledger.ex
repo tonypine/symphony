@@ -35,8 +35,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   `step.completed` of the step `code` `passed` while the run's own last `run_tests` of a file in
   the step's round failed or left a coverage gap (`tests_not_passed`,
   `SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`), a proof naming a test the run's checkout
-  lacks (`test_not_found`, a `check.proved` with `by: test` or an `evidence` whose `proof` has a
-  `test`, looked up by `SymphonyElixir.QaPreCheck.missing_test/3`), a `parent` that is no event of the ticket (`unknown_parent`)
+  lacks, or, for a check, naming no test file (`test_not_found`, a `check.proved` with `by: test` or an
+  `evidence` with a `proof`, judged as the plan's checks step judges it: `find_tests/3`), a `parent` that is no event of the ticket (`unknown_parent`)
   and an artifact that is not a regular file under the workspace or the run's `$TMPDIR`
   (`invalid_artifact`). Every check runs before anything is written: a refused call ingests no file
   and records no event.
@@ -56,6 +56,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   alias SymphonyElixir.{
     Artifacts,
+    CheckProof,
     CheckType,
     Linear.Issue,
     PathSafety,
@@ -130,10 +131,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "description" =>
           "Record an event on the current ticket's history. A run records `finding.resolved` (an open or reopened finding it fixed, by `finding_id`; Symphony fills the head that fixes it), " <>
             "a delegated step's `step.started` and `step.completed` (`outcome` `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, or `skipped` with a `reason`; Symphony records machine and orchestrated steps), " <>
-            "`evidence` (with an optional `proof`: the walkthrough `step` number and the `test` that proves it; its measured values as `measures`, each a `measure`; " <>
+            "`evidence` (with an optional `proof`: the walkthrough `step` number and the `tests` that prove it; its measured values as `measures`, each a `measure`; " <>
             "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), " <>
             "`tests.ran` (`{{tool:run_tests}}` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
-            "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, or, in a QA run, `qa` or `design`), " <>
+            "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `tests` that prove it, one or several, each the `file` and the test's `name` as the file writes it, or, in a QA run, `qa` or `design`), " <>
             "`check.waiver_requested` in a coding run (an open check nothing can prove the way the plan says, by its `check_id`, and why as `reason`: " <>
             "the Conductor decides whether to waive it, and the plan's checks step waits for its answer) and `note` " <>
             "(with an optional `tag`: `discovery` for something found that is not this ticket's to solve, `base_fault` for a fault of the base branch); " <>
@@ -159,7 +160,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
       %{
         "name" => "ticket_plan",
         "description" =>
-          "Read what the current ticket works from: `ask` (what a person asked for, word for word, oldest first), `plan` (the current plan: its version, summary, text, shape, layers and size; null when the ticket has none), " <>
+          "Read what the current ticket works from: `ask` (what a person asked for, word for word, oldest first; one marked `replaced` is an earlier version of the parent ticket's ask, written again in a later one), `plan` (the current plan: its version, summary, text, shape, layers and size; null when the ticket has none), " <>
             "`checks` (the plan's checks, each with its id, kind, statement, how it is proved and its `state`: `open`, `proved` or `waived`) and `notes` (the tagged notes of this ticket and of its parent). " <>
             "It takes no argument.",
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
@@ -259,7 +260,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @doc """
   `ticket_plan`: what the current ticket works from (see the moduledoc). The plan is given without
   its checks, which `checks` lists with where each stands; a note says whether it is the ticket's
-  own or its parent's (`on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` come
+  own or its parent's (`on`). A parent's ask that its later one replaced is marked `replaced`. Each ask's `text`, the plan's `text` and each sub-ticket's `ask` come
   wrapped as untrusted text (`<linear_ticket_plan>`), as the prompts carry them.
   """
   @spec plan(context()) :: {:ok, map()} | {:error, error() | term()}
@@ -270,12 +271,18 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
       {:ok,
        %{
-         "ask" => Enum.map(TicketPlan.ask(events), &untrusted(&1, :text)),
+         "ask" => asks(events),
          "plan" => plan && plan |> Map.delete(:checks) |> untrusted(:text) |> untrusted_asks(),
          "checks" => TicketChecks.list(events),
          "notes" => notes(events, "ticket") ++ parent_notes(TicketPlan.parent_id(issue_id))
        }}
     end
+  end
+
+  # Every ask, a parent's that its later one replaced marked so (`TicketPlan.standing_ask/1`).
+  defp asks(events) do
+    standing = TicketPlan.standing_ask(events)
+    for ask <- TicketPlan.ask(events), do: ask |> untrusted(:text) |> then(&if(ask in standing, do: &1, else: Map.put(&1, :replaced, true)))
   end
 
   # What a person wrote, and what a turn wrote from it, is data for the run that reads it: wrapped
@@ -435,7 +442,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp payload(type, payload, run_kind) do
     case Types.validate(type, payload, :agent, run_kind) do
       {:ok, payload} ->
-        {:ok, payload}
+        {:ok, recorded_proof(type, payload)}
 
       {:error, {:invalid_payload, fields}} ->
         fields = Enum.map(fields, &to_string/1)
@@ -447,6 +454,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         refusal("not_allowed", why <> ".", type)
     end
   end
+
+  defp recorded_proof("check.proved", %{by: "test"} = payload), do: CheckProof.recorded(payload)
+  defp recorded_proof("evidence", %{proof: proof} = payload), do: %{payload | proof: CheckProof.recorded(proof)}
+  defp recorded_proof(_type, payload), do: payload
 
   # A tool argument given inside the payload, where it would be lost, is named as the argument it is.
   defp argument_hint(fields) do
@@ -659,53 +670,65 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     )
   end
 
-  defp proof_test("check.proved" = type, %{by: "test", test: test}, context), do: find_test(context, test, type)
-  defp proof_test("evidence" = type, %{proof: %{test: test}}, context), do: find_test(context, test, type)
-  defp proof_test(_type, _payload, _context), do: :ok
+  defp proof_test(type, payload, context), do: find_tests(context, type, for(proof <- proof_of(type, payload), do: {nil, proof}))
+
+  # What a payload names tests in: a check's proof by a test, or the proof an evidence holds.
+  defp proof_of("check.proved", %{by: "test"} = payload), do: [payload]
+  defp proof_of("evidence", %{proof: proof}), do: [proof]
+  defp proof_of(_type, _payload), do: []
 
   @doc """
-  Whether the test a proof names is in the run's checkout (the session's workspace)
-  (`SymphonyElixir.QaPreCheck.missing_test/3`): a proof accepted when it is recorded is complete,
-  and nothing later looks for its test again. A refusal (`test_not_found`) says what is missing and the forms
-  of test name the lookup takes. A session with no checkout (no workspace, or one that is not a git
-  checkout) has nothing to search, and its proof is taken as it is. `opts[:git]` runs git.
+  The payloads of the proofs one call names, before any is recorded, so a refused call records none:
+  `payloads` are of `type` (`check.proved` or `evidence`), each with the name its refusal gives it
+  (`check c1`), and come back as `record/3` takes them. Refused as `record/3` refuses one.
   """
-  @spec find_test(context(), String.t(), String.t() | nil, keyword()) :: :ok | {:error, error()}
-  def find_test(context, test, type \\ nil, opts \\ []) do
-    with true <- checkout?(context),
-         missing when is_binary(missing) <- QaPreCheck.missing_test(test, context.workspace, [manifest: Map.get(context, :manifest)] ++ opts) do
-      refusal(
-        "test_not_found",
-        "The test this proof names is not in the checkout: #{missing}. Name it so QA finds it: #{QaPreCheck.test_name_forms()}.",
-        type,
-        nil,
-        %{"test" => test}
-      )
-    else
-      _found_or_no_checkout -> :ok
+  @spec check_proofs(context(), String.t(), [{String.t(), map()}]) :: {:ok, [map()]} | {:error, error()}
+  def check_proofs(context, type, payloads) do
+    with {:ok, checked} <- checked_payloads(type, payloads, Map.get(context, :run_kind)),
+         named = for({name, payload} <- checked, proof <- proof_of(type, payload), do: {name, proof}),
+         :ok <- find_tests(context, type, named) do
+      {:ok, Enum.map(checked, &elem(&1, 1))}
     end
   end
 
-  defp checkout?(context) do
-    workspace = Map.get(context, :workspace)
-    is_binary(workspace) and File.exists?(Path.join(workspace, ".git"))
+  defp checked_payloads(type, payloads, run_kind) do
+    Enum.reduce_while(payloads, {:ok, []}, fn {name, given}, {:ok, checked} ->
+      case payload(type, given, run_kind) do
+        {:ok, payload} -> {:cont, {:ok, checked ++ [{name, payload}]}}
+        refused -> {:halt, refused}
+      end
+    end)
   end
-
-  defp recorded_note("check.proved", %{by: "test"}, context), do: test_name_note(context)
-  defp recorded_note("check.waiver_requested", _payload, _context), do: %{"note" => "The Conductor looks at it now. End the turn: the plan's checks step waits for its answer."}
-  defp recorded_note(_type, _payload, _context), do: %{}
 
   @doc """
-  What the answer to a check's proof by a test says of the test's name, as a `note`: nothing when
-  the session's checkout was searched for it (`find_test/4`), else that the run's own checkout is, at
-  the step `plan_checks`.
+  Whether each proof of `proofs` holds in the run's checkout (the session's workspace), each with the
+  name a refusal gives it (nil for the one event being recorded). The judge is the plan's checks step's own
+  (`SymphonyElixir.QaPreCheck.test_fault/3`), so a proof it would refuse is refused here, with the same words
+  (`test_not_found`), all at once. A session with no checkout (no workspace, or one that is not
+  a git checkout) judges what the proof names alone: the runner of a run on a host looks for the tests
+  in its own before it sends the call (`SymphonyElixir.Runner.Mcp`). A walkthrough step's proof (`evidence`) may
+  name a test with no file.
   """
-  @spec test_name_note(context()) :: %{optional(String.t()) => String.t()}
-  def test_name_note(context) do
-    if checkout?(context),
-      do: %{},
-      else: %{"note" => "Symphony looks for the test by its name in this run's checkout when the plan's checks step runs, and refuses the proof when it is not there."}
+  @spec find_tests(context(), String.t(), [{String.t() | nil, map()}]) :: :ok | {:error, error()}
+  def find_tests(context, type, proofs) do
+    file = if type == "evidence", do: :optional, else: :required
+    opts = [manifest: Map.get(context, :manifest), file: file]
+
+    case Enum.flat_map(proofs, &proof_fault(&1, Map.get(context, :workspace), opts)) do
+      [] -> :ok
+      faults -> refusal("test_not_found", Enum.join(faults, "\n"), type)
+    end
   end
+
+  defp proof_fault({name, proof}, workspace, opts) do
+    case proof |> CheckProof.tests() |> QaPreCheck.test_fault(workspace, opts) do
+      nil -> []
+      fault -> [if(name, do: "#{name}: #{fault}", else: fault)]
+    end
+  end
+
+  defp recorded_note("check.waiver_requested", _payload, _context), do: %{"note" => "The Conductor looks at it now. End the turn: the plan's checks step waits for its answer."}
+  defp recorded_note(_type, _payload, _context), do: %{}
 
   defp parent(_type, nil, _stored), do: {:ok, nil}
 

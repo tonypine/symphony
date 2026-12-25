@@ -176,13 +176,14 @@ exit 0
 
 func TestHowEachContainerStands(t *testing.T) {
 	containers, _ := fakeHost(t, `case "$1 $2" in
-"ps --all") echo a b c d e f ;;
+"ps --all") echo a b c d e f g ;;
 "logs "*) [ "$2" = f ] && echo "2026-12-18 20:37:50Z: Running job: build"; echo out; echo err >&2 ;;
 "container inspect")
   state() { echo "[{\"Config\":{\"Labels\":{\"symphony.github-runner\":\"rnr_$1\"}},\"State\":{\"Status\":\"$2\",\"ExitCode\":$3,\"OOMKilled\":$4}}]"; }
   case "$3" in
   a) state a running 0 false ;; b) state b exited 0 false ;; c) state c exited 137 true ;; d) state d created 0 false ;;
   e) echo "No such container" >&2; exit 1 ;; f) state f running 0 false ;;
+  g) state g removing 0 false ;;
   esac ;;
 esac
 `)
@@ -197,6 +198,8 @@ esac
 		// Its start was cut short: it broke, it did not end by itself.
 		{ID: "rnr_d", Status: 1, Why: "It was made and never started."},
 		{ID: "rnr_f", Running: true, TookJob: true},
+		// Its job is over: it holds no update of the agent.
+		{ID: "rnr_g", Output: "out\nerr\n"},
 	}
 	if fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Fatalf("found %+v", found)

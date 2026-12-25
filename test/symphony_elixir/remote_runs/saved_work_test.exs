@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
   # does not hold its sandbox.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{Artifacts, Infrastructure, Paths, TicketEvents}
   alias SymphonyElixir.RemoteRuns.SavedWork
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
@@ -182,6 +182,114 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
 
     assert {:new_session, "No session file was saved" <> _rest} = SavedWork.continuation(%{"session_id" => "s-1", "pieces" => []})
     assert {:new_session, "The run before it had no session" <> _rest} = SavedWork.continuation(%{"session_id" => nil, "pieces" => []})
+  end
+
+  describe "a session that is in the ticket's saved work only" do
+    @session ~s({"type":"user","text":"token tok-123456"}\n)
+
+    setup do
+      File.rm_rf!(Paths.artifacts_dir())
+      on_exit(fn -> File.rm_rf(Paths.artifacts_dir()) end)
+    end
+
+    defp session_reported!(run_id, session_id) do
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "agent.event", %{run_id: run_id, kind: "session", data: %{"session_id" => session_id}}, run_id: run_id)
+    end
+
+    defp ended!(run_id), do: {:ok, _event} = TicketEvents.record("web", "issue-1", "run.ended", %{run_id: run_id, exit: "ended"}, run_id: run_id)
+
+    defp save!(run_id, session_id, contents) do
+      :ok = put(run_id, "session.jsonl", contents)
+      :ok = SavedWork.keep(run_id, %{"session_id" => session_id, "pieces" => [piece("session.jsonl", contents)]})
+    end
+
+    defp sessions_of(run_id) do
+      [%{artifacts: artifacts}] = TicketEvents.query("issue-1", types: ["run.ended"], run_id: run_id, limit: :all)
+      for id <- artifacts, {:ok, path} = Artifacts.path(id), do: File.read!(path)
+    end
+
+    defp notes, do: for(%{payload: %{text: text}} <- TicketEvents.query("issue-1", types: ["note"], limit: :all), do: text)
+
+    test "is on its run's end, without the repository's secrets, before the saved work is forgotten" do
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "web/API_KEY", "tok-123456")
+      session_reported!("run-1", "s-1")
+      ended!("run-1")
+      save!("run-1", "s-1", @session)
+
+      assert SavedWork.forget("web", "issue-1") == :ok
+
+      assert [kept] = sessions_of("run-1")
+      assert Jason.decode!(kept) == %{"type" => "user", "text" => "token [redacted]"}
+      assert SavedWork.list_tickets() == []
+    end
+
+    test "is on the ticket before the next run's save replaces it, whatever its runner said of the save", %{host: host} do
+      # The runner was killed between its upload and its report: the save has no manifest.
+      session_reported!("run-1", "s-1")
+      ended!("run-1")
+      :ok = put("run-1", "session.jsonl", ~s({"n":1}\n))
+
+      :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: host, ticket: @ticket})
+      assert SavedWork.keep("run-2", %{"pieces" => []}) == :ok
+
+      assert sessions_of("run-1") == [~s({"n":1}\n)]
+    end
+
+    test "stays while it can't be put on the ticket, as no save to put back, and goes there at the next try", %{root: root, host: host} do
+      session_reported!("run-1", "s-1")
+      ended!("run-1")
+      save!("run-1", "s-1", ~s({"n":1}\n))
+      :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: host, ticket: @ticket})
+      secrets_unreadable = &run_store_table_unreadable(Infrastructure.Secret.table(), &1)
+
+      log = capture_log(fn -> assert secrets_unreadable.(fn -> SavedWork.keep("run-2", %{"pieces" => []}) end) == :ok end)
+      assert log =~ "An older save of the ticket stays issue_id=issue-1 run_id=run-1: the agent's session run run-1 saved is not on the ticket yet"
+      assert File.exists?(Path.join([root, "web", "issue-1", "run-1", "session.jsonl"]))
+      assert %{"run_id" => "run-2"} = SavedWork.latest("web", "issue-1")
+
+      capture_log(fn -> assert {:error, "the agent's session run run-1 saved" <> _why} = secrets_unreadable.(fn -> SavedWork.forget("web", "issue-1") end) end)
+      assert sessions_of("run-1") == []
+
+      assert SavedWork.forget("web", "issue-1") == :ok
+      assert sessions_of("run-1") == [~s({"n":1}\n)]
+    end
+
+    test "that the ticket's ledger refuses is not removed, and the log says why" do
+      save!("run-1", "s-1", ~s({"n":1}\n))
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+      log = capture_log(fn -> assert {:error, "the agent's session run run-1 saved" <> _why} = SavedWork.forget("web", "issue-1") end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+
+      assert log =~ "The agent.event of an agent's session was not recorded on issue_id=issue-1"
+      assert %{"run_id" => "run-1"} = SavedWork.latest("web", "issue-1")
+    end
+
+    test "that no run reported is the saving run's, and a file that holds no session is named on the ticket", %{host: host} do
+      save!("run-1", "s-1", ~s({"n":1}\n))
+      assert SavedWork.file_session("web", "issue-1", "run-1") == :ok
+      assert [%{payload: %{data: %{"session_id" => "s-1", "run_ids" => ["run-1"], "part" => 1, "parts" => 1}}, artifacts: [_id]}] = TicketEvents.query("issue-1", types: ["agent.event"], limit: :all)
+      # Kept once.
+      assert SavedWork.file_session("web", "issue-1", "run-1") == :ok
+      assert length(TicketEvents.query("issue-1", types: ["agent.event"], limit: :all)) == 1
+
+      :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: host, session: %{resume_id: "s-2"}, ticket: @ticket})
+      :ok = put("run-2", "session.jsonl", "no session\n")
+      assert SavedWork.file_session("web", "issue-1", "run-2") == :ok
+      assert notes() == ["The agent's session s-2 could not be kept: the file run run-2 saved of it holds no session."]
+    end
+
+    test "is left alone when its runner sent it, and goes on the ticket when its runner sent a part of it only" do
+      session_reported!("run-1", "s-1")
+      ended!("run-1")
+      save!("run-1", "s-1", ~s({"n":1}\n))
+      sent = %{run_id: "run-1", kind: "transcript", data: %{"session_id" => "s-1", "run_ids" => ["run-1"], "part" => 1, "parts" => 2}}
+      {:ok, _event} = TicketEvents.record("web", "issue-1", "agent.event", sent, run_id: "run-1")
+
+      assert SavedWork.file_session("web", "issue-1", "run-1") == :ok
+      assert sessions_of("run-1") == [~s({"n":1}\n)]
+    end
   end
 
   defp put(run_id, name, body), do: SavedWork.put_piece(run_id, name, received(body), sha256(body))

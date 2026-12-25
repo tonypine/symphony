@@ -9,6 +9,12 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   as one line (`12`, `"12"`), a span (`"12-15"`), a reversed pair (`[15, 12]`) or an object
   (`{"start": 12, "end": 15}`).
 
+  `comments` is text, one note to a line, and a list of notes is read too. As a list in the schema it
+  was the argument whose call did not parse: a model writes a list of sentences as it writes text,
+  so the argument's own tag ended up inside the call's JSON (`"comments": <parameter
+  name="comments">["...`), and the harness refused the call before Symphony saw it. Text needs no JSON
+  of the model's own.
+
   Nothing the reviewer gave is accepted and then dropped: a field the tool does not name (on the
   verdict or a finding), a comment or an unread file that is not a string and a finding's
   `decision` that is not one are refused, and the refusal states the valid shape
@@ -16,6 +22,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   (`SymphonyElixir.TicketEvents.VerdictFacts`).
   """
 
+  alias SymphonyElixir.AgentTools.ArgumentShape
   alias SymphonyElixir.{CheckType, TicketChecks, TraceRecord}
 
   @tool_name "review_verdict"
@@ -78,7 +85,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
       "properties" => %{
         "verdict" => %{"type" => "string", "enum" => ["approve", "request_changes", "block"]},
         "findings" => %{"type" => "array", "items" => @finding_schema, "description" => "Each problem, with the evidence that proves it."},
-        "comments" => %{"type" => "array", "items" => %{"type" => "string"}, "description" => "Notes that are not findings."},
+        "comments" => %{"type" => "string", "description" => "Notes that are not findings, as plain text, one note to a line."},
         "checks" => %{
           "type" => "array",
           "items" => @check_schema,
@@ -95,12 +102,50 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     }
   }
 
+  # A whole verdict the tool takes, for a review that answers for the check c1.
+  @example %{
+    "verdict" => "approve",
+    "findings" => [],
+    "checks" => [%{"id" => "c1", "proved" => true, "evidence" => "test/app/thing_test.exs: covers the empty list."}],
+    "trace" => %{
+      "segments" => [
+        %{
+          "id" => "p1",
+          "name" => "The page asks for the list",
+          "where" => "lib/app/thing.ex",
+          "exists" => "yes",
+          "evidence" => "lib/app/thing.ex:12 calls it",
+          "owner" => "c1",
+          "tested_by" => "test/app/thing_test.exs"
+        }
+      ],
+      "gaps" => [],
+      "earlier" => []
+    },
+    "comments" => "The name `thing` says little.",
+    "reason" => "Every check is proved."
+  }
+
+  # The argument a refusal of a verdict's shape is about.
+  @shaped_arguments %{
+    invalid_comments: "comments",
+    invalid_unread_files: "unread_files",
+    invalid_findings: "findings",
+    invalid_finding: "findings",
+    invalid_checks: "checks",
+    invalid_trace: "trace"
+  }
+
   @spec tool_name() :: String.t()
   def tool_name, do: @tool_name
 
   @doc "The `review_verdict` tool's spec, as the agent's tool list carries it."
   @spec tool_spec() :: map()
   def tool_spec, do: @tool_spec
+
+  @doc "A verdict the tool takes, which its refusal shows."
+  @spec example() :: map()
+  def example, do: @example
 
   @doc "The tool's argument names."
   @spec tool_arguments() :: [String.t()]
@@ -129,11 +174,24 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
          }}
 
       {:error, reason} ->
-        {:error, {:invalid_review_verdict, reason}}
+        {:error, {:invalid_review_verdict, shape_fault(reason, args)}}
     end
   end
 
   def record(_args, _sink, _opts), do: {:error, :review_verdict_unavailable}
+
+  # An argument of another shape than the schema gives is refused naming it, what was sent and what
+  # is taken; one of the right shape keeps the reason it was refused for.
+  defp shape_fault(reason, args) do
+    argument = @shaped_arguments[if(is_tuple(reason), do: elem(reason, 0), else: reason)]
+
+    with true <- is_binary(argument),
+         {:error, {:argument_shape, _message} = fault} <- ArgumentShape.check(@tool_spec["inputSchema"], Map.take(args, [argument])) do
+      fault
+    else
+      _of_its_shape -> reason
+    end
+  end
 
   @doc """
   The ids of the checks of the ticket `issue_id`'s plan a review answers for: every check of the
@@ -206,7 +264,8 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   def describe_error(:not_a_json_object), do: "the verdict must be a JSON object."
   def describe_error({:invalid_json, %Jason.DecodeError{} = error}), do: "the JSON object did not parse (#{Exception.message(error)})."
   def describe_error(:invalid_verdict), do: "`verdict` must be one of approve, request_changes or block."
-  def describe_error(:invalid_comments), do: "`comments` must be a list of strings."
+  def describe_error({:argument_shape, message}), do: message
+  def describe_error(:invalid_comments), do: "`comments` must be text, one note to a line."
   def describe_error(:invalid_unread_files), do: "`unread_files` must be a list of file paths."
   def describe_error(:invalid_findings), do: "`findings` must be a list of objects."
   def describe_error(:invalid_finding), do: "each finding must be an object."
@@ -264,6 +323,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   defp coerce_verdict(_verdict), do: {:error, :invalid_verdict}
 
   defp coerce_comments(nil), do: {:ok, []}
+  defp coerce_comments(text) when is_binary(text), do: text |> String.split("\n") |> Enum.map(&String.replace(&1, ~r/\A\s*[-*]\s+/, "")) |> coerce_comments()
 
   defp coerce_comments(comments) when is_list(comments) do
     if Enum.all?(comments, &is_binary/1),

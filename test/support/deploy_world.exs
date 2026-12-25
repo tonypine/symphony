@@ -211,7 +211,80 @@ defmodule SymphonyElixir.DeployWorld do
       health: 200,
       images: %{},
       manifests: %{},
-      registry_calls: []
+      registry_calls: [],
+      runs: %{},
+      jobs: %{},
+      rerun: {"", 0},
+      github_down: nil,
+      github_calls: []
+    }
+  end
+
+  @doc """
+  Puts the world's repository on GitHub, as `acme/shop`: `runs` are the workflow runs it lists by commit, `jobs` those of a
+  failed one by its id, `rerun` what `gh` prints and exits with when a run is run again, and `github_down` the same for every question, or `:exit`, which ends who asked.
+  """
+  def on_github!(world) do
+    outside = world.outside
+    previous = Application.get_env(:symphony_elixir, :version_builds)
+    repositories = fn -> [%{key: @repository, github: "acme/shop"}] end
+    gh_runner = fn args, _opts -> github(outside, args) end
+    Application.put_env(:symphony_elixir, :version_builds, repositories: repositories, gh_runner: gh_runner)
+    on_exit(fn -> TestSupport.restore_app_env(:version_builds, previous) end)
+    world
+  end
+
+  defp github(outside, ["api", "repos/acme/shop/actions/" <> path | _method]) do
+    state = Agent.get_and_update(outside, &{&1, Map.update!(&1, :github_calls, fn calls -> calls ++ [path] end)})
+
+    cond do
+      state.github_down == :exit ->
+        exit(:boom)
+
+      state.github_down ->
+        state.github_down
+
+      String.ends_with?(path, "/rerun-failed-jobs") ->
+        state.rerun
+
+      commit = Regex.run(~r/head_sha=(\w+)/, path, capture: :all_but_first) ->
+        {Jason.encode!(%{"workflow_runs" => state.runs[hd(commit)] || []}), 0}
+
+      true ->
+        [_all, run_id] = Regex.run(~r{^runs/(\d+)/}, path)
+        {Jason.encode!(%{"jobs" => state.jobs[run_id] || []}), 0}
+    end
+  end
+
+  @doc "A workflow run as GitHub lists it, with `changes` over one of `ci` that passed."
+  def workflow_run(changes \\ %{}) do
+    Map.merge(
+      %{
+        "id" => 1,
+        "name" => "ci",
+        "event" => "push",
+        "head_branch" => "main",
+        "run_attempt" => 1,
+        "status" => "completed",
+        "conclusion" => "success",
+        "html_url" => "https://github.com/acme/shop/actions/runs/1",
+        "run_started_at" => "2026-12-25T18:41:00Z",
+        "updated_at" => "2026-12-25T19:02:00Z"
+      },
+      changes
+    )
+  end
+
+  @doc "A failed job as GitHub lists it."
+  def failed_job(name, started_at, completed_at) do
+    %{
+      "id" => 7,
+      "name" => name,
+      "conclusion" => "failure",
+      "html_url" => "https://github.com/acme/shop/actions/runs/1/job/#{name}",
+      "started_at" => started_at,
+      "completed_at" => completed_at,
+      "steps" => []
     }
   end
 
@@ -327,7 +400,8 @@ defmodule SymphonyElixir.DeployWorld do
     Agent.update(outside, &Map.update!(&1, :registry_calls, fn calls -> calls ++ [{image, asked}] end))
     state = Agent.get(outside, & &1)
 
-    case {Map.get(state.images, image, 200), asked} do
+    # By image, or by image and tag.
+    case {state.images[{image, asked}] || Map.get(state.images, image, 200), asked} do
       {200, "sha256:" <> _ = digest} ->
         body = state.manifests[digest]
         Plug.Conn.send_resp(conn, if(body, do: 200, else: 404), body || "{}")

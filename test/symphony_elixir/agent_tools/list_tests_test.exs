@@ -163,13 +163,18 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
       assert {true, %{"files" => [%{"tests" => [_ | _] = tests}]}} = call(%{"files" => [file]}, Keyword.put(session, :manifest, manifest))
 
       for %{"name" => name} <- tests, said <- [name, ~s("#{name}"), String.replace(name, ~r/\s+/, " ")] do
-        assert TicketLedger.find_test(context, "#{file}: #{said}") == :ok, "#{file}: #{said}"
+        for proof <- [%{test: "#{file}: #{said}"}, %{tests: [%{file: file, name: said}]}] do
+          assert TicketLedger.find_tests(context, "check.proved", [{nil, proof}]) == :ok, inspect(proof)
+        end
       end
 
-      assert {:error, _refused} = TicketLedger.find_test(context, "#{file}: made up")
+      for proof <- [%{test: "#{file}: made up"}, %{tests: [%{file: file, name: "made up"}]}] do
+        assert {:error, _refused} = TicketLedger.find_tests(context, "check.proved", [{nil, proof}])
+      end
     end
 
     # A file that is gone, or outside the checkout, has no test.
-    assert {:error, _refused} = TicketLedger.find_test(context, "test/gone_test.exs: adds")
+    gone = %{tests: [%{file: "test/gone_test.exs", name: "adds"}]}
+    assert {:error, _refused} = TicketLedger.find_tests(context, "check.proved", [{nil, gone}])
   end
 end

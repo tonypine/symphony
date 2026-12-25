@@ -42,8 +42,8 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   At `grooming` the ticket is new and no run has worked on it, so the document is another one
   (same `schema`, `junction` and `focus`): `ticket` (identifier, title, URL, `repo` and labels),
-  `asks` (every `ask.recorded`, oldest first, word for word: its `source` and where it came
-  `from`), the person's `decisions`, `notes` and `answers`, `parent` (when the ticket has one
+  `asks` (what is asked now, `SymphonyElixir.TicketPlan.standing_ask/1`, oldest first, word for word:
+  its `source` and where it came `from`; the same at every junction), the person's `decisions`, `notes` and `answers`, `parent` (when the ticket has one
   Symphony tracks: its identifier, title, current `plan` and the notes a run tagged), `sub_tickets`
   (the sub-tickets the ticket already has, made by hand or by an earlier split: each one's
   identifier, title and state, for a split to adopt), `siblings`
@@ -70,8 +70,8 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   At `message` and `child_message`, on a groomed ticket, the document is the conversation's (same
   `schema`, `junction` and `focus`): `ticket` (as the tree's, with its `parent`'s identifier),
-  `conversation` (every `ask.recorded` and every `message.sent`, oldest first: an ask with its
-  `source` and where it came `from`, a message with who wrote it and the `reply` the Conductor
+  `conversation` (the asks that stand and every `message.sent`, oldest first: an ask with its
+  `source` and where it came `from`, a message (one an ask holds only says so) with who wrote it and the `reply` the Conductor
   gave it, null while it has none), the current `plan` and its `checks`, `standing`, `last_run`,
   `sub_tickets` (as the tree's, when the ticket has any), the person's `decisions` and `answers`,
   `conductor`, `earlier_tries` (`turn_tries/1`) and `budget`. `SymphonyElixir.Conductor` adds which
@@ -114,9 +114,10 @@ defmodule SymphonyElixir.Conductor.Facts do
   tokens.
   """
 
-  alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
+  alias SymphonyElixir.Conductor.{Filing, Grooming, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.FailingTests
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
   alias SymphonyElixir.{PathUnlock, QaPages, RepoManifest}
@@ -195,6 +196,8 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # What was asked and the plan reach a turn whole: at least as long as both may be.
   @plan_text_max 100_000
+  # What the conversation holds in place of a message's words when an ask of it holds them.
+  @said_in_ask "Its words are the ask that came `from` this message."
   @max_siblings 20
   # The key `SymphonyElixir.Conductor.Grooming` counts a failed try under: `grooming.try:<n>`.
   @grooming_try_key "grooming.try:"
@@ -306,6 +309,15 @@ defmodule SymphonyElixir.Conductor.Facts do
     end
     |> Map.put(:reachable_hosts, ReachableHosts.facts(record.repo_key, map))
     |> Map.put(:protected_paths, protected_paths(record))
+    |> put_failing_tests(record)
+  end
+
+  # The tests that fail on the ticket's pull request, and those it was filed for or fixed; nothing when there is none.
+  defp put_failing_tests(facts, record) do
+    case FailingTests.facts(record.repo_key, record) do
+      [] -> facts
+      tests -> Map.put(facts, :failing_tests, tests)
+    end
   end
 
   defp protected_paths(record), do: PathUnlock.facts(%{id: record.issue_id, identifier: record.issue_identifier})
@@ -356,7 +368,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       junction: junction,
       focus: Map.fetch!(@focus, junction),
       ticket: record |> family_ticket() |> Map.merge(%{url: record.url, repo: record.repo_key, parent: parent}) |> drop_nil(),
-      conversation: Enum.flat_map(events, &said(&1, events)),
+      conversation: said(events),
       files: files(record),
       plan: plan_facts(TicketPlan.current(events)),
       checks: checks(events),
@@ -388,6 +400,16 @@ defmodule SymphonyElixir.Conductor.Facts do
     end)
     |> Enum.take(-@max_tries)
     |> Enum.map(&%{event_id: &1.id, at: iso8601(&1.at), reason: cut(payload(&1, :text), @text_max)})
+  end
+
+  # A message the ask holds is written there, whole, and here with the reply it got.
+  defp said(events) do
+    standing = events |> TicketPlan.standing_ask() |> MapSet.new(& &1.event_id)
+    in_ask = TicketPlan.messages_in_ask(events)
+
+    for event <- events, event.type != "ask.recorded" or MapSet.member?(standing, event.id), said <- said(event, events) do
+      if MapSet.member?(in_ask, event.id), do: %{said | text: @said_in_ask}, else: said
+    end
   end
 
   defp said(%Event{type: "ask.recorded"} = ask, _events) do
@@ -440,7 +462,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       else: Map.put(facts, :sub_tickets, family(record, children, MapSet.put(path, identifier)))
   end
 
-  defp asks(ticket), do: for(ask <- TicketPlan.ask(ticket), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: cut(ask.text, @plan_text_max)}))
+  defp asks(ticket), do: for(ask <- TicketPlan.standing_ask(ticket), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: cut(ask.text, @plan_text_max)}))
 
   defp checks(ticket) do
     for check <- TicketChecks.list(ticket) do
@@ -475,7 +497,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   # How a proved check was proved, and by which event: `by` (a `test`, `qa`, the `design`, an
   # `attached` file, or the `sub_tickets` the ticket finished through).
   defp proved_by(nil), do: nil
-  defp proved_by(proof), do: drop_nil(%{by: proof.by, test: proof.test, details: cut(proof.details, @text_max), event_id: proof.event_id})
+  defp proved_by(proof), do: drop_nil(%{by: proof.by, test: cut(proof.test, @text_max), details: cut(proof.details, @text_max), event_id: proof.event_id})
 
   defp junction_facts(record, junction, events, opts) do
     last_run = last_run(events)
@@ -622,7 +644,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       junction: @grooming,
       focus: Map.fetch!(@focus, @grooming),
       ticket: %{identifier: record.issue_identifier, title: record.title, url: record.url, repo: record.repo_key, labels: record.labels},
-      asks: for(ask <- TicketPlan.ask(events), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: ask.text})),
+      asks: for(ask <- TicketPlan.standing_ask(events), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: ask.text})),
       files: files(record),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       messages: messages(events),
@@ -637,7 +659,8 @@ defmodule SymphonyElixir.Conductor.Facts do
       budget: budget(record, events, opts)
     }
     |> put_present(:main_runs, main_runs(events))
-    |> Map.merge(last_draft(PlanTrace.draft(events), events))
+    |> put_present(:leave_sub_ticket_plans_out, if(Grooming.cut_drafts(events) != [], do: true))
+    |> Map.merge(drafted(PlanTrace.draft(events), events))
     |> put_map(map(record, opts), PlanTrace.draft(events))
   end
 
@@ -709,8 +732,9 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   When an earlier draft was traced and the slice is the same, `earlier_round` holds that trace's
   `segments`, each with its evidence and `flagged` when a gap was found on it (never the gap's
-  words: whether a gap is closed is the earlier gaps' reading, `Conductor`'s second session), and
-  what the redraft `changed`, so the trace re-checks only those and the flagged segments. A changed
+  words: they are asked about once the trace is written, `SymphonyElixir.Conductor`), and
+  what the redraft `changed`, down to the passages of its text (none are given when most of it is new),
+  so the trace re-checks only those and the flagged segments. A changed
   slice, or a second trace of the same draft (the Director asked for one), gets a whole fresh read:
   no `earlier_round`.
   """
@@ -722,11 +746,11 @@ defmodule SymphonyElixir.Conductor.Facts do
 
     %{
       ticket: %{identifier: record.issue_identifier, title: record.title, repo: record.repo_key},
-      asks: for(ask <- TicketPlan.ask(events), do: ask.text),
+      asks: for(ask <- TicketPlan.labelled_ask(events), do: ask.text),
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
-      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits]),
+      plan: draft |> TicketPlan.without_sub_ticket_plans() |> Map.take([:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits]),
       protected_paths: protected_paths(record)
     }
     |> put_present(:main_runs, main_runs(events))
@@ -745,12 +769,18 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The newest trace of an earlier draft, when the slice did not change since it.
   defp earlier_round(%Event{id: id} = drafted, events, map, slice) do
-    traced = Enum.find(Enum.reverse(events), &(&1.type == "plan.traced"))
+    traced = events |> Enum.reverse() |> Enum.find(&trace_before?(&1, id))
     earlier = traced && Enum.find(events, &(&1.type == "plan.drafted" and &1.id == payload(traced, :draft_id)))
 
-    if slice && earlier && earlier.id != id && slice(map, earlier.payload) == slice,
-      do: %{segments: flagged_segments(traced.payload), changed: changed(earlier.payload, drafted.payload)}
+    if slice && earlier && earlier.id != id && slice(map, earlier.payload) == slice do
+      [before, now] = for draft <- [earlier, drafted], do: TicketPlan.without_sub_ticket_plans(draft.payload)
+      %{segments: flagged_segments(traced.payload), changed: changed(before, now)}
+    end
   end
+
+  # A trace that was only read counts once its draft was changed: until then it is the one being marked.
+  defp trace_before?(%Event{type: "plan.trace_read"} = read, draft_id), do: payload(read, :draft_id) != draft_id
+  defp trace_before?(event, _draft_id), do: event.type == "plan.traced"
 
   defp flagged_segments(traced) do
     flagged = for gap <- payload_field(traced, :gaps) || [], into: MapSet.new(), do: payload_field(gap, :segment)
@@ -760,7 +790,8 @@ defmodule SymphonyElixir.Conductor.Facts do
     end
   end
 
-  # What the redraft changed: the plan's fields, and its checks by id.
+  # What the redraft changed: the plan's fields, its checks by id, and the passages of its text and of
+  # each sub-ticket's ask.
   defp changed(before, now) do
     fields =
       for field <- [:shape, :summary, :text, :parts, :limits, :sub_tickets],
@@ -771,8 +802,46 @@ defmodule SymphonyElixir.Conductor.Facts do
     checks_now = Map.new(payload_field(now, :checks) || [], &{payload_field(&1, :id), &1})
     changed_checks = for {id, check} <- checks_now, Map.get(checks_before, id) != check, do: id
     removed_checks = for id <- Map.keys(checks_before), not Map.has_key?(checks_now, id), do: id
+
     %{fields: fields, checks: Enum.sort(changed_checks), removed_checks: Enum.sort(removed_checks)}
+    |> put_present(:text, changed_passages(payload_field(before, :text), payload_field(now, :text)))
+    |> put_present(:sub_tickets, changed_sub_tickets(before, now))
   end
+
+  # By their keys: a sub-ticket that is `new`, one that is `removed`, and one that stands with what of it changed.
+  defp changed_sub_tickets(before, now) do
+    [held, now] = for draft <- [before, now], do: Map.new(payload_field(draft, :sub_tickets) || [], &{payload_field(&1, :key), &1})
+    changed = for {key, sub_ticket} <- now, held[key] != sub_ticket, do: changed_sub_ticket(held[key], sub_ticket)
+    removed = for key <- Map.keys(held), not Map.has_key?(now, key), do: %{key: key, removed: true}
+    if changed ++ removed != [], do: changed ++ removed
+  end
+
+  defp changed_sub_ticket(nil, now), do: %{key: payload_field(now, :key), new: true}
+
+  defp changed_sub_ticket(before, now) do
+    fields = for {field, value} <- now, Map.get(before, field) != value, do: to_string(field)
+    ask = changed_passages(payload_field(before, :ask), payload_field(now, :ask))
+    put_present(%{key: payload_field(now, :key), fields: Enum.sort(fields)}, :ask, ask)
+  end
+
+  # The sentences that went and the ones that came in their place, in the text's order; nil when none
+  # changed, and when more than half of the text is new: it is then read whole.
+  defp changed_passages(same, same), do: nil
+
+  defp changed_passages(before, now) do
+    passages =
+      sentences(before)
+      |> List.myers_difference(sentences(now))
+      |> Enum.chunk_by(&(elem(&1, 0) == :eq))
+      |> Enum.reject(&match?([{:eq, _sentences} | _rest], &1))
+      |> Enum.map(fn edits -> %{was: joined(edits, :del), now: joined(edits, :ins)} end)
+
+    came = passages |> Enum.map(&String.length(&1.now)) |> Enum.sum()
+    if passages != [] and came * 2 <= String.length(now), do: passages
+  end
+
+  defp sentences(text), do: String.split(text || "", ~r/(?<=[.;:!?])\s+|\n+/, trim: true)
+  defp joined(edits, kind), do: for({^kind, sentences} <- edits, sentence <- sentences, do: sentence) |> Enum.join(" ")
 
   defp payload_field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
@@ -809,24 +878,42 @@ defmodule SymphonyElixir.Conductor.Facts do
   end
 
   defp messages(events) do
-    for %Event{type: "message.sent"} = message <- events, do: %{event_id: message.id, at: iso8601(message.at), text: cut(payload(message, :text), @message_text_max)}
+    for message <- Messages.outside_ask(events), do: %{event_id: message.id, at: iso8601(message.at), text: cut(payload(message, :text), @message_text_max)}
   end
 
   # The newest draft of the plan, its trace, the major gaps open now, and why Symphony did not
   # publish it, when it did not.
-  defp last_draft(nil, _events), do: %{}
+  defp drafted(nil, _events), do: %{}
 
-  defp last_draft(%Event{id: id, payload: draft}, events) do
-    trace = Enum.find(events, &(&1.type == "plan.traced" and payload(&1, :draft_id) == id))
+  defp drafted(%Event{id: id} = draft, events) do
+    # A trace that was read and never marked is the freshest reading of the draft all the same.
+    trace = events |> Enum.reverse() |> Enum.find(&(&1.type in ["plan.traced", "plan.trace_read"] and payload(&1, :draft_id) == id))
     refused = Enum.find(events, &(&1.type == "plan.publish_refused" and payload(&1, :draft_id) == id))
 
     drop_nil(%{
-      last_draft: draft |> Map.take([:shape, :layers, :summary, :text, :checks, :size, :sub_tickets, :answers]) |> Map.replace_lazy(:checks, &draft_checks/1),
+      last_draft: draft |> last_draft() |> drafted_again(events),
       last_trace: trace && Map.take(trace.payload, [:segments, :gaps]),
-      open_gaps: PlanTrace.open_majors(events),
+      open_gaps: PlanTrace.found_majors(events),
       publish_refused: refused && payload(refused, :reason)
     })
   end
+
+  @doc """
+  The plan of `draft` (a `plan.drafted`) as Grooming reads it back (`last_draft`), in the words an answer
+  gives a plan in, so what a `plan_change` names of it is what the turn saw
+  (`SymphonyElixir.Conductor.PlanChange`).
+  """
+  @spec last_draft(Event.t()) :: map()
+  def last_draft(%Event{payload: draft}) do
+    draft
+    |> Map.take([:shape, :layers, :parts, :summary, :text, :checks, :limits, :size, :sub_tickets, :answers])
+    |> Map.replace_lazy(:checks, &draft_checks/1)
+    |> Map.replace_lazy(:sub_tickets, fn entries -> Enum.map(entries, &Map.replace_lazy(&1, :plan, fn plan -> %{plan | checks: draft_checks(plan.checks)} end)) end)
+  end
+
+  @doc "The `last_draft` as the next draft changes it: without its sub-tickets' plans once a limit cut a draft (`Grooming.cut_drafts/1`)."
+  @spec drafted_again(map(), [Event.t()]) :: map()
+  def drafted_again(last_draft, events), do: if(Grooming.cut_drafts(events) == [], do: last_draft, else: TicketPlan.without_sub_ticket_plans(last_draft))
 
   # A draft's checks in the words an answer gives them in: the app state a check needs is its `needs`.
   defp draft_checks(checks) do
@@ -838,16 +925,38 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The parts of the parent's traced plan this ticket owns, with the segments beside them.
   defp parent_trace(parent, record) do
-    events = events(parent.issue_id)
-    traced = PlanTrace.trace(events)
-
-    with %Event{payload: %{segments: segments}} <- traced,
-         key when is_binary(key) <- events |> TicketPlan.current() |> entry_key(record) |> traced_key(traced, events),
+    with {%Event{payload: %{segments: segments}}, key} <- traced_for(parent, record),
          [_ | _] = owned <- beside(segments, key) do
       %{segments: owned}
     else
       _none -> %{}
     end
+  end
+
+  @doc """
+  The segments of its parent's newest trace that the sub-ticket `record` owns, with the `commit` that trace
+  read the code at (nil for an older one), the repository it is of and the ids a gap was `flagged` on;
+  nil when it owns none (`SymphonyElixir.Conductor.InheritedTrace`).
+  """
+  @spec inherited(map()) ::
+          %{segments: [map()], flagged: [String.t()], commit: String.t() | nil, repo_key: String.t()} | nil
+  def inherited(record) do
+    with %{} = parent <- parent_record(record, records()),
+         {%Event{payload: %{segments: segments} = traced}, key} <- traced_for(parent, record),
+         [_ | _] = owned <- Enum.filter(segments, &owned?(&1, key)) do
+      %{segments: owned, flagged: Enum.map(traced.gaps, & &1.segment), commit: traced[:commit], repo_key: parent.repo_key}
+    else
+      _none -> nil
+    end
+  end
+
+  # The parent's newest trace, with the key it knows the sub-ticket `record` by.
+  defp traced_for(parent, record) do
+    events = events(parent.issue_id)
+
+    with %Event{} = traced <- PlanTrace.trace(events),
+         key when is_binary(key) <- events |> TicketPlan.current() |> entry_key(record) |> traced_key(traced, events),
+         do: {traced, key}
   end
 
   # The key the parent's plan gives this ticket: its entry names it, or has its title.
@@ -878,9 +987,11 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The segments `key` owns, each with the one before and the one after it, in the path's order.
   defp beside(segments, key) do
-    owned = for {segment, at} <- Enum.with_index(segments), key in String.split(segment[:owner] || "", ~r/\W+/), near <- [at - 1, at, at + 1], into: MapSet.new(), do: near
+    owned = for {segment, at} <- Enum.with_index(segments), owned?(segment, key), near <- [at - 1, at, at + 1], into: MapSet.new(), do: near
     for {segment, at} <- Enum.with_index(segments), MapSet.member?(owned, at), do: segment
   end
+
+  defp owned?(segment, key), do: key in String.split(segment[:owner] || "", ~r/\W+/)
 
   # The Grooming tries that wrote no plan, each with the note that says why: the next try reads the
   # reason, so it does not give the answer Symphony refused again.
@@ -965,7 +1076,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     numbered = events |> TicketChecks.list() |> Enum.with_index(1)
 
     %{
-      problem: events |> TicketPlan.ask() |> Enum.map_join("\n\n", &to_string(&1.text)) |> cut(@section_max),
+      problem: events |> TicketPlan.labelled_ask() |> Enum.map_join("\n\n", &to_string(&1.text)) |> cut(@section_max),
       acceptance: record.issue_id |> TicketJourney.acceptance() |> Enum.join("\n") |> cut(@section_max),
       walkthrough: record.issue_id |> TicketJourney.steps() |> Enum.map_join("\n", & &1.text) |> cut(@section_max),
       proved_steps: Enum.flat_map(numbered, &proved_step/1)

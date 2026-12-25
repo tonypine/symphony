@@ -10,12 +10,13 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   This module decides the loop and does nothing: `next_step/2` names the next step from the ticket's
   record alone, so a restart goes on where it stopped. `SymphonyElixir.Conductor` carries the
   step out, one per dispatch. The record is the ticket's events (`plan.drafted`, `plan.traced`,
-  `plan.publish_refused`, and the notes `SymphonyElixir.Conductor.Grooming.failed/3` counts failed
+  `plan.trace_read`, `plan.publish_refused`, and the notes `SymphonyElixir.Conductor.Grooming.failed/3` counts failed
   steps with) and its questions, read from `SymphonyElixir.Questions` because an answer may be
   taken back. The first that holds:
 
   1. The loop's question is open: `:wait`.
-  2. Two steps failed since the last answer or the last step that worked, or two drafts were
+  2. Two steps failed since the last answer or the last step that worked (the first draft a limit cut does not
+     count: the next one is shorter, `Grooming.cut_drafts/1`), or two drafts were
      refused publishing since the last answer: `{:ask, :failing}`.
   3. There is no draft, or what the draft rests on changed: an ask, a message, an answer in the
      Director's own words or, on a red main's fix ticket, another run of its workflow
@@ -24,7 +25,8 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   4. The Director said to go on with the newest draft: `:publish`.
   5. The newest draft is the closing one: `:publish`. It has no trace, and the traces before it did
      not converge (`converging?/1`) and left major gaps open, none of which needs the Director.
-  6. The newest draft has no trace, or the Director asked for another: `:trace`.
+  6. The newest draft has no trace, or the Director asked for another: `:trace`. One that was read
+     (`plan.trace_read`) and whose turn ended before it marked the earlier gaps is not made again: `:mark`.
   7. Its newest trace left no major gap open: `:publish`.
   8. The traces do not converge and an open major gap needs the Director: `{:ask, :not_converging}`.
   9. Otherwise: `:draft`.
@@ -48,7 +50,7 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   @max_traces 5
   @listed_gaps 6
 
-  @type step :: :wait | :draft | :trace | :publish | {:ask, :failing | :not_converging}
+  @type step :: :wait | :draft | :trace | :mark | :publish | {:ask, :failing | :not_converging}
 
   @typedoc "The ticket's questions, whatever their state (`SymphonyElixir.Questions`)."
   @type questions :: [map()]
@@ -71,12 +73,16 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   defp after_draft(loop) do
     cond do
       closing?(loop) -> :publish
-      is_nil(loop.trace) or told?(loop, :trace_again, loop.trace) -> :trace
+      is_nil(loop.trace) or told?(loop, :trace_again, loop.trace) -> trace_or_mark(loop)
       loop.majors == [] -> :publish
       not converging?(loop.counts) and Enum.any?(loop.majors, &needs_director?/1) -> {:ask, :not_converging}
       true -> :draft
     end
   end
+
+  # A trace that was read is only marked, unless the Director asked for another since.
+  defp trace_or_mark(%{unmarked: nil}), do: :trace
+  defp trace_or_mark(%{unmarked: read} = loop), do: if(told?(loop, :trace_again, read), do: :trace, else: :mark)
 
   # The newest draft answers traces that did not converge, and nothing they left open is the Director's.
   defp closing?(loop) do
@@ -106,12 +112,13 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
       asking?: Enum.any?(questions, &(&1.state == :open and loop_question?(&1))),
       draft: draft,
       trace: draft && Enum.find(Enum.reverse(traces), &(field(&1, :draft_id) == draft.id)),
+      unmarked: unmarked_trace(events),
       majors: open_majors(events),
       # Traces of a plan for what was asked and known before say nothing of the next.
       counts: traces |> since(newest(List.wrap(answered_at) ++ Enum.map(asked, & &1.at))) |> Enum.map(&major_count/1),
       answers: answers,
       refusals: of_type(events, "plan.publish_refused"),
-      failed: failed(events, questions, drafts ++ traces),
+      failed: failed(events, questions, drafts ++ traces ++ of_type(events, "plan.trace_read")),
       refused: events |> of_type("plan.publish_refused") |> since(answered_at) |> length(),
       asked: asked
     }
@@ -120,7 +127,10 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   # The steps that failed since the last answer on the ticket or the last step that worked.
   defp failed(events, questions, worked) do
     answered = for %{state: :answered, answer: %{at: at}} <- questions, do: at
-    events |> since(newest(answered ++ Enum.map(worked, & &1.at))) |> Grooming.tries()
+    failed = since(events, newest(answered ++ Enum.map(worked, & &1.at)))
+    # The first draft a limit cut is asked for again as a shorter one, so it says nothing of whether that one works.
+    first_cut = events |> Grooming.cut_drafts() |> List.first()
+    max(Grooming.tries(failed) - if(first_cut in failed, do: 1, else: 0), 0)
   end
 
   defp failing?(loop), do: loop.failed >= @max_failed or loop.refused >= @max_failed
@@ -156,20 +166,44 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   @spec trace([Event.t()]) :: Event.t() | nil
   def trace(events), do: events |> of_type("plan.traced") |> List.last()
 
-  @doc "The major gaps the newest trace left open."
+  @doc "The newest draft's trace as it was read (`plan.trace_read`), while the earlier gaps are not marked yet; nil otherwise."
+  @spec unmarked_trace([Event.t()]) :: Event.t() | nil
+  def unmarked_trace(events) do
+    newest = events |> Enum.filter(&(&1.type in ["plan.drafted", "plan.trace_read", "plan.traced"])) |> List.last()
+    if match?(%Event{type: "plan.trace_read"}, newest), do: newest
+  end
+
+  @doc """
+  The major gaps the newest trace left open, and those of a trace that was read after it and whose draft was
+  changed before its earlier gaps were marked: the next trace marks both.
+  """
   @spec open_majors([Event.t()]) :: [map()]
   def open_majors(events) do
+    pending = unmarked_trace(events)
+    since = events |> Enum.reverse() |> Enum.take_while(&(&1.type != "plan.traced"))
+    unmarked = for %Event{type: "plan.trace_read"} = read <- Enum.reverse(since), read != pending, gap <- TraceRecord.majors(read.payload), do: gap
+
     case trace(events) do
-      nil -> []
-      %Event{payload: payload} -> TraceRecord.open_majors(payload)
+      nil -> unmarked
+      %Event{payload: payload} -> TraceRecord.open_majors(payload) ++ unmarked
     end
+  end
+
+  @doc "The major gaps the next draft answers: `open_majors/1` and what a trace of the newest draft found that is not marked yet."
+  @spec found_majors([Event.t()]) :: [map()]
+  def found_majors(events) do
+    found = if read = unmarked_trace(events), do: TraceRecord.majors(read.payload), else: []
+    open_majors(events) ++ found
   end
 
   @doc "The number the next gap gets: one more than any gap of the ticket's traces has."
   @spec next_gap([Event.t()]) :: pos_integer()
   def next_gap(events) do
     numbers =
-      for trace <- of_type(events, "plan.traced"), gap <- field(trace, :gaps), {number, ""} <- [gap |> get(:id) |> String.trim_leading("g") |> Integer.parse()], do: number
+      for trace <- of_type(events, "plan.traced") ++ of_type(events, "plan.trace_read"),
+          gap <- field(trace, :gaps),
+          {number, ""} <- [gap |> get(:id) |> String.trim_leading("g") |> Integer.parse()],
+          do: number
 
     Enum.max(numbers, fn -> 0 end) + 1
   end
@@ -209,7 +243,7 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   @spec round([Event.t()], questions()) :: pos_integer()
   def round(events, questions) do
     traces = events |> of_type("plan.traced") |> length()
-    working? = state(events, questions) in ["drafting", "tracing"] and next_step(events, questions) in [:draft, :trace]
+    working? = state(events, questions) in ["drafting", "tracing"] and next_step(events, questions) in [:draft, :trace, :mark]
     if working?, do: traces + 1, else: max(traces, 1)
   end
 
@@ -223,7 +257,7 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
 
   defp step_state(:draft), do: "drafting"
   # A traced draft Symphony publishes next is not the plan yet.
-  defp step_state(step) when step in [:trace, :publish], do: "tracing"
+  defp step_state(step) when step in [:trace, :mark, :publish], do: "tracing"
   defp step_state(_ask_or_wait), do: "asking"
 
   @doc "Whether the loop asked `question` (`asker/0`)."

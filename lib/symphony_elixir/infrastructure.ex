@@ -260,13 +260,14 @@ defmodule SymphonyElixir.Infrastructure do
         }
 
   @typedoc """
-  An environment with its current revision (nil before its first save), its host, the deploy that is live (an
+  An environment with its current revision (nil before its first save), its host, its deploys, oldest first, the one that is live (an
   adopted app too) and the last one a person started, each nil for none.
   """
   @type environment_view :: %{
           environment: record(),
           revision: record() | nil,
           host: record() | nil,
+          deploys: [record()],
           live: record() | nil,
           deploy: record() | nil,
           adoption: String.t() | nil,
@@ -1277,7 +1278,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:vm_being_replaced, name}), do: "#{name} is being replaced: stop it once the replace ended."
   def refusal_message({:runs_on_vm, sentence}), do: sentence
   def refusal_message({:vm_being_deleted, name}), do: "#{name} is being deleted."
-  def refusal_message({tag, sentence}) when tag in [:delete_refused, :first_vm_deleted], do: sentence
+  def refusal_message({tag, sentence}) when tag in [:delete_refused, :first_vm_deleted, :nothing_to_rerun, :rerun_refused], do: sentence
   def refusal_message({:delete_changed, %{title: title, message: message}}), do: String.trim_trailing("What Delete does changed: #{title}\n#{message}")
   def refusal_message({:registration, sentence}), do: sentence
   def refusal_message({:stop_takes_offline, %{title: _title} = outage}), do: HostContents.text(outage)
@@ -1370,7 +1371,7 @@ defmodule SymphonyElixir.Infrastructure do
     Store.read(fn ->
       case Store.get(Environment, environment_id) do
         nil -> {:error, {:not_found, environment_id}}
-        environment -> {:ok, environment |> used_environment_view() |> Map.put(:deploys, Deploys.of_environment(environment_id))}
+        environment -> {:ok, used_environment_view(environment)}
       end
     end)
   end
@@ -1503,6 +1504,31 @@ defmodule SymphonyElixir.Infrastructure do
       {:ok, value}
     else
       _none -> {:error, :not_found}
+    end
+  end
+
+  @doc """
+  The values of the secrets a run of the repository `repo_key` may be given (`run_secret/3`), its own and Claude's token, by
+  name: what is taken out of a file of such a run that Symphony keeps. The reason when one can't be read.
+  """
+  @spec run_secret_values(String.t()) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def run_secret_values(repo_key) when is_binary(repo_key) do
+    prefix = repo_key <> "/"
+    all = Store.read(fn -> for %{kind: "application_secret", name: name} = secret <- Store.all(Secret), do: {name, secret.id} end)
+
+    with secrets when is_list(secrets) <- all do
+      named = for {name, id} <- secrets, name == @claude_token or String.starts_with?(name, prefix), do: {name, id}
+      Enum.reduce(named, {:ok, %{}}, &add_secret_value/2)
+    end
+  end
+
+  defp add_secret_value(_secret, {:error, _reason} = error), do: error
+
+  defp add_secret_value({name, id}, {:ok, values}) do
+    case Vault.fetch(id) do
+      {:ok, value} when is_binary(value) -> {:ok, Map.put(values, name, value)}
+      {:ok, _no_text} -> {:ok, values}
+      {:error, reason} -> {:error, {:secret_unreadable, name, reason}}
     end
   end
 
@@ -2611,6 +2637,7 @@ defmodule SymphonyElixir.Infrastructure do
 
     %{
       environment: environment,
+      deploys: deploys,
       revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
       host: environment.host_id && Store.get(Host, environment.host_id),
       live: Enum.find(deploys, &(&1.state == "live")),

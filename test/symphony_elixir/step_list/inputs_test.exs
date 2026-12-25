@@ -33,6 +33,12 @@ defmodule SymphonyElixir.StepList.InputsTest do
 
   defp reads?(id, files, manifest \\ @manifest), do: Inputs.reads_any?(step(id, manifest), manifest, files)
 
+  test "an install reads every package manager's manifests and lockfiles, anywhere, but those the toolchain ignores" do
+    read = ~w(package.json apps/api/package.json pnpm-lock.yaml mix.exs mix.lock macos/Package.swift macos/Package.resolved host_agent/go.mod host_agent/go.sum)
+    assert Inputs.dependency_files(@manifest, read ++ ~w(lib/package.ex docs/mix.exs.md _build/deps/mix.exs mise.toml)) == read
+    assert Inputs.lockfile_names() -- Inputs.dependency_files(@manifest, Inputs.lockfile_names()) == []
+  end
+
   test "the manifest states the inputs of its box steps and of the end-to-end tests, never of the last failures or Symphony's own steps" do
     assert Inputs.stated?(step("fast_checks"))
     assert Inputs.stated?(step("tests_related"))

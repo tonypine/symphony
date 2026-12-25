@@ -22,7 +22,7 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.ToolNames
 
-  @max_diff_prompt_bytes 120_000
+  @max_context_prompt_bytes 120_000
   @self_check_max_iterations 4
   # The reviewer's conversation, kept between its turns (`run_review_turn/6`).
   @conversation_key {__MODULE__, :conversation}
@@ -818,7 +818,8 @@ defmodule SymphonyElixir.ReviewAgent do
     |> maybe_put_comments(result)
   end
 
-  defp maybe_put_comments(json, %{comments: comments}) when is_list(comments) and comments != [], do: Map.put(json, :comments, comments)
+  # As the tool takes them: text, one note to a line.
+  defp maybe_put_comments(json, %{comments: comments}) when is_list(comments) and comments != [], do: Map.put(json, :comments, Enum.join(comments, "\n"))
   defp maybe_put_comments(json, _result), do: json
 
   defp self_check_iteration_limit?(reason) do
@@ -871,7 +872,7 @@ defmodule SymphonyElixir.ReviewAgent do
     #{completeness_rule()}
     #{checks_rule(Verdict.plan_checks(issue.id), harness)}#{items_rule(TicketItems.open_ids(issue.id, "code_review"), harness)}#{rule_findings(reasons)}
     Diff context:
-    #{truncate(source.diff, @max_diff_prompt_bytes)}
+    #{truncate(source.rendered, @max_context_prompt_bytes)}
 
     Discipline:
     - Do not cite a function, file, or line you have not read. Use the read-only tools to verify before citing.
@@ -1035,8 +1036,32 @@ defmodule SymphonyElixir.ReviewAgent do
     Identifier: #{issue.identifier}
     Title: #{PromptSafety.linear_issue_title(issue.title)}
     Description:
-    #{TicketJourney.body(issue, fn -> PromptSafety.linear_issue_body(Decisions.strip(issue.description)) end)}
+    #{TicketJourney.body(issue, fn -> PromptSafety.linear_issue_body(Decisions.strip(issue.description) || "") end)}
+    #{acceptance_criteria(issue)}\
     """
+  end
+
+  # The criteria are written once, in the description above: a groomed ticket's are its plan's
+  # `outcome` checks, so this only says which. A description too long for the prompt is cut at its
+  # end, where its criteria stand, so then they follow it.
+  defp acceptance_criteria(%Issue{} = issue) do
+    if TicketJourney.groomed?(issue) do
+      case TicketJourney.acceptance_ids(issue) do
+        [] -> ""
+        ids -> "Acceptance criteria: the plan's `outcome` checks #{Enum.join(ids, ", ")}, above.\n"
+      end
+    else
+      cut_criteria(issue.description || "")
+    end
+  end
+
+  defp cut_criteria(description) do
+    with true <- String.length(description) > PromptSafety.linear_issue_body_limit(),
+         [criteria] <- Regex.run(~r/^##\s+Acceptance criteria\s*(.*?)(?=^##\s+|\z)/ims, description, capture: :all_but_first) do
+      "Acceptance criteria:\n#{PromptSafety.linear_issue_acceptance_criteria(String.trim(criteria))}\n"
+    else
+      _whole_or_without_criteria -> ""
+    end
   end
 
   # A person's answers to the ticket's decision requests are its scope: the reviewer follows them

@@ -116,7 +116,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"runtime.not_added", %{run_id: "run-4", runtime: "python@3.9", error: "The host did not install python@3.9 (500): no"}, [],
      %{title: "Runtime not added", detail: "python@3.9 · The host did not install python@3.9 (500): no"}},
     {"service.started", %{run_id: "run-4", service: "redis", image: "redis:7-alpine", by: "agent"}, [], %{title: "Service started", detail: "redis:7-alpine · started by the agent"}},
-    {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}, [], %{title: "Saving the work before its VM is replaced", detail: nil}},
+    {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}, [], %{title: "Saving the work before its sandbox is removed", detail: nil}},
     {"desktop.control_taken", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1"}, [], %{title: "A person took control of the VM's desktop", detail: nil}},
     {"desktop.control_released", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1", why: "connection"}, [],
      %{title: "A person gave the VM's desktop back", detail: "The Watch window's connection was lost"}},
@@ -234,6 +234,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.environment_removing", %{environment_id: "env_1", repository_id: "shop", name: "preview", state: "running"}, [], %{title: "Environment being removed", detail: "shop preview"}},
     {"infrastructure.environment_removed", %{environment_id: "env_1", repository_id: "shop", name: "preview"}, [], %{title: "Environment removed", detail: "shop preview"}},
     {"infrastructure.published_images_read", %{registry: "ghcr.io", problem: "ghcr.io could not be reached."}, [], %{title: "Published images read", detail: "ghcr.io could not be reached."}},
+    {"infrastructure.versions_changed", %{repository_id: "web"}, [], %{title: "Versions changed", detail: "web"}},
+    {"infrastructure.version_rerun", %{repository_id: "web", commit: "abb05cf1234567", workflow: "ci", by: "tony"}, [], %{title: "ci run again on abb05cf", detail: "web"}},
     {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: ["enr_1", "enr_2"]}, [],
      %{title: "Host manifest rendered", detail: "2 environments"}},
     {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "live", host_manifest_id: "hmf_1", environment_ids: ["env_1"]}, [],
@@ -305,6 +307,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"ask.recorded", %{text: "Show the plan on the ticket page.", source: "linear"}, [], %{title: "Ask recorded", detail: "Show the plan on the ticket page."}},
     {"plan.drafted", %{version: 1, summary: "The ticket page shows the plan."}, [], %{title: "Plan drafted", detail: "The ticket page shows the plan."}},
     {"plan.traced", %{gaps: [%{severity: "major"}], earlier: [%{severity: "major", state: "open"}]}, [], %{title: "Plan traced", detail: "2 major gaps"}},
+    {"plan.trace_read", %{gaps: [], earlier: []}, [], %{title: "Plan read by its reviewer", detail: "The gaps found before are marked next"}},
     {"plan.publish_refused", %{draft_id: "evt-1", reason: "Its split leaves out MT-2."}, [], %{title: "Plan not published", detail: "Its split leaves out MT-2."}},
     {"plan.written", %{version: 1, reason: "Grooming", summary: "The ticket page shows the plan."}, [], %{title: "Plan written", detail: "The ticket page shows the plan."}},
     {"check.proved", %{check_id: "c1", by: "test", test: "plan_test.exs › shows the plan"}, [], %{title: "Check proved by a test", detail: "c1 · plan_test.exs › shows the plan"}},
@@ -353,6 +356,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "a run that started a new session because its saved one could not be resumed says so, naming the session and why" do
     text = "Started a new session: saved session s-0 could not be resumed (No conversation found with session ID: s-0)."
+    assert render("agent.event", %{run_id: "run-1", kind: "transcript"}) == %{title: "Agent's session kept", detail: nil}
     assert render("agent.event", %{run_id: "run-1", kind: "session_not_resumed", text: text}) == %{title: "Started a new session", detail: text}
   end
 
@@ -449,6 +453,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     for {by, title} <- [{"qa", "Check proved by QA"}, {"design", "Check proved against the design"}, {"attached", "Check proved by an attachment"}] do
       assert render("check.proved", %{check_id: "c1", by: by, details: "Seen."}) == %{title: title, detail: "c1 · Seen."}
     end
+
+    several = %{check_id: "c1", by: "test", test: "a.test.ts: adds", tests: [%{file: "a.test.ts", name: "adds"}, %{file: "b.test.ts"}]}
+    assert render("check.proved", several) == %{title: "Check proved by a test", detail: "c1 · a.test.ts: adds; b.test.ts"}
 
     for {action, title} <- [{"replanned", "Plan changed"}, {"canceled", "Canceled"}, {"replaced", "Replaced"}, {"added", "Added"}] do
       assert render("conductor.intervention", %{action: action, reason: "Why.", by: "TP-1"}).title == title <> " by the Conductor of TP-1"
@@ -744,6 +751,25 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       assert completed.(%{outcome: "failed", returns_to: "code", duration_ms: 45_000}) == %{title: "Build failed after 45 s: back to step code", detail: nil}
       assert completed.(%{outcome: "failed"}) == %{title: "Build failed", detail: nil}
+    end
+
+    test "a failed step that ends the run says so, and that it failed twice on the same inputs when that is why" do
+      ends = %{outcome: "failed", returns_to: "end", returns_to_title: "the end of the run", reason: "`mix compile` exited 1"}
+      completed = fn attrs -> render("step.completed", @build |> Map.merge(ends) |> Map.merge(attrs)) end
+
+      assert completed.(%{duration_ms: 240_000}) == %{title: "Build failed after 4 min: the run ends here", detail: "`mix compile` exited 1"}
+
+      # As the step's end is recorded, and as it is read back from a report.
+      for details <- [%{failed_on_same_inputs: true}, %{"failed_on_same_inputs" => true}] do
+        assert completed.(%{signal_details: details}) ==
+                 %{title: "Build failed: the run ends here", detail: "it failed twice on the same inputs · `mix compile` exited 1"}
+      end
+
+      assert completed.(%{signal_details: %{failed_tests: ["a"]}}).detail == "`mix compile` exited 1"
+
+      # A QA pass's step names no title for the end.
+      assert completed.(%{title: "Reviewing", mode: "delegated", returns_to_title: nil}) ==
+               %{title: "Step failed", detail: "Reviewing · the run ends here · `mix compile` exited 1"}
     end
 
     test "a delegated step's title and reason are the agent's words, so they stay in the detail" do
@@ -1050,6 +1076,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.environment_removing", %{environment_id: "env_1", repository_id: "shop", name: "preview", state: "failed", cause: "volume is in use"}},
       {"infrastructure.environment_removed", %{environment_id: "env_1", repository_id: "shop", name: "preview"}},
       {"infrastructure.published_images_read", %{registry: "ghcr.io"}},
+      {"infrastructure.versions_changed", %{repository_id: "web"}},
+      {"infrastructure.version_rerun", %{repository_id: "web", commit: "abb05cf1234567", refusal: "GitHub refused: Not Found (HTTP 404)."}},
       {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
       {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},
       {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "opentofu_state", owner_id: "hst_1"}},
@@ -1130,6 +1158,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"plan.traced", %{gaps: [], earlier: []}},
       {"heavy_step.waiting", %{run_id: "run_4", name: "tests", waiting_for: "SY-12's build"}},
       {"heavy_step.started", %{run_id: "run_4", name: "tests", waited_ms: 900}},
+      {"plan.trace_read", %{gaps: [], earlier: []}},
       {"plan.publish_refused", %{reason: "Its split leaves out MT-2."}},
       {"plan.written", %{version: 2, reason: "A sub-ticket ended.", by: "recalibration", shape: "split", summary: "Two parts."}},
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
@@ -1209,7 +1238,13 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       note = %{text: @old_note, signal: "qa_head_not_green", signal_details: %{"head" => @sha, "reason" => @watcher_reason}}
 
       assert render("note", note) == %{title: "QA waits on the PR watcher", detail: "the PR watcher: Checks are running on PR tonypine/symphony#894's head"}
-      assert render("note", %{text: "x", signal: "ci_flake", signal_details: "none"}) == %{title: "CI passed on Symphony's rerun, a flake", detail: nil}
+      assert render("note", %{text: "x", signal: "ci_flake", signal_details: "none"}) == %{title: "CI failed and then passed on the same commit, a flake", detail: nil}
+      merged = %{text: "x", signal: "base_merged_before_push", signal_details: %{"reason" => "main had moved.", "files" => ["a.md"]}}
+      assert render("note", merged) == %{title: "Symphony merged the base branch in before the push", detail: "main had moved."}
+
+      assert render("note", %{text: "x", signal: "base_conflict_before_push"}).title ==
+               "The base branch conflicts with the work: the agent resolves it before the push"
+
       assert render("note", %{text: "x", signal: "dispatch_loop"}).title == "Symphony noted dispatch loop"
     end
 

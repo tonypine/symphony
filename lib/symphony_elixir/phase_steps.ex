@@ -216,8 +216,9 @@ defmodule SymphonyElixir.PhaseSteps do
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
   the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
   (`heavy_steps`, given the step's name and what runs it), what starts the services a test runner needs
-  (`start_test_services`; a run on a host has one) and its pull request (`pr_url`), which the
-  failed-check step reads. A caller keeps keys of its own in it too (the runner's walk does).
+  (`start_test_services`; a run on a host has one), its pull request (`pr_url`), which the
+  failed-check step reads, and whether a step that failed now ends the run instead of going back to an
+  agent (`failure_ends_run?`; without it, none with an `on_fail` does). A caller keeps keys of its own in it too (the runner's walk does).
   """
   @type context :: %{
           required(:repo_key) => String.t(),
@@ -246,6 +247,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:last_failures) => [String.t()],
           optional(:start_test_services) => TestRunner.service_starter(),
           optional(:heavy_steps) => (String.t(), (-> term()) -> term()),
+          optional(:failure_ends_run?) => (step() -> boolean()),
           optional(:harness_id) => ToolNames.harness(),
           optional(atom()) => term()
         }
@@ -263,8 +265,10 @@ defmodule SymphonyElixir.PhaseSteps do
   @typedoc """
   A machine step's failure the next agent turn reads: the step and its output, the file that holds all
   its commands printed (`output_path`), and what the base branch brought when it was merged in after
-  the failure (`merged_base`). `paused: true` is a step that ended on a Question instead, whose answer
-  sends it to the agent.
+  the failure (`merged_base`). `base_conflict` is a base branch the handoff could not merge in: no step
+  failed, and the output is empty. `paused: true` is a step that ended on a Question instead, whose answer
+  sends it to the agent. `held: true` is a step that has not run: the work it would check has what the
+  output says, to fix first.
   """
   @type carry ::
           %{
@@ -273,7 +277,9 @@ defmodule SymphonyElixir.PhaseSteps do
             optional(:asked_by_review) => true,
             optional(:output_path) => Path.t() | nil,
             optional(:merged_base) => merged_base(),
-            optional(:paused) => true
+            optional(:base_conflict) => base_conflict(),
+            optional(:paused) => true,
+            optional(:held) => true
           }
           | nil
 
@@ -287,6 +293,12 @@ defmodule SymphonyElixir.PhaseSteps do
           file_count: non_neg_integer(),
           head_before: String.t()
         }
+
+  @typedoc """
+  A base branch (`branch`) that conflicts with the run's work as it is about to be pushed: the `files` both
+  sides changed, and every file the base branch changed since this branch took it in (`base_files`).
+  """
+  @type base_conflict :: %{branch: String.t(), files: [String.t()], base_files: [String.t()]}
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
@@ -977,14 +989,11 @@ defmodule SymphonyElixir.PhaseSteps do
   defp failed_proofs(context) do
     case sink(context).proof_claims(context) do
       [] -> []
-      claims -> CheckProof.unproved(claims, &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1), &missing_test(context, &1.proved_by.test))
+      claims -> CheckProof.unproved(claims, &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1), &test_fault(context, &1.rests_on.tests))
     end
   end
 
-  defp missing_test(context, test) do
-    workspace = Path.expand(context.workspace)
-    if File.exists?(Path.join(workspace, ".git")), do: QaPreCheck.missing_test(test, workspace, manifest: Map.get(context, :manifest))
-  end
+  defp test_fault(context, tests), do: QaPreCheck.test_fault(tests, Path.expand(context.workspace), manifest: Map.get(context, :manifest))
 
   defp in_checkout?(context, path), do: File.regular?(Path.join(Path.expand(context.workspace), path))
 
@@ -1052,7 +1061,10 @@ defmodule SymphonyElixir.PhaseSteps do
   # A failed step's `step.completed`: where it returns to and why, from its output, or as the command
   # said it (`details`, which may carry more, such as the End-to-end tests step's failing suites).
   defp failed_payload(timed, context, step, output, details) do
-    timed |> Map.merge(failed_to(context, step)) |> Map.put(:reason, failure_reason(output)) |> Map.merge(details)
+    timed
+    |> Map.merge(failed_to(context, step))
+    |> Map.put(:reason, failure_reason(output))
+    |> Map.merge(details, fn key, ours, theirs -> if key == :signal_details, do: Map.merge(ours, theirs), else: theirs end)
   end
 
   @doc """
@@ -1088,12 +1100,20 @@ defmodule SymphonyElixir.PhaseSteps do
   defp how_ended("(exit status " <> status), do: "exited " <> String.trim_trailing(status, ")")
   defp how_ended(how), do: how |> String.trim_leading("(") |> String.trim_trailing(")")
 
-  defp failed_to(context, %_{on_fail: on_fail}) do
-    case Enum.find(Map.get(context, :steps, []), &(&1.id == on_fail)) do
-      %_{id: id, title: title} -> %{outcome: "failed", returns_to: id, returns_to_title: title}
-      nil -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
+  defp failed_to(context, %_{on_fail: on_fail} = step) do
+    ends_run? = Map.get(context, :failure_ends_run?, fn _step -> false end)
+
+    with %_{id: id, title: title} <- Enum.find(Map.get(context, :steps, []), &(&1.id == on_fail)),
+         {:ends_run, false} <- {:ends_run, ends_run?.(step)} do
+      %{outcome: "failed", returns_to: id, returns_to_title: title}
+    else
+      # Why it ends rides in the event's free map: a Symphony of the build before refuses a field it does not know.
+      {:ends_run, true} -> Map.put(failed_to_the_end(), :signal_details, %{failed_on_same_inputs: true})
+      _no_step -> failed_to_the_end()
     end
   end
+
+  defp failed_to_the_end, do: %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
 
   # At the no-result cap, or on a failure that came back, the step asks the person; a Question the
   # store refuses fails the step to its `on_fail` instead, so the run never runs it a third time on
@@ -1485,6 +1505,21 @@ defmodule SymphonyElixir.PhaseSteps do
     ]
   end
 
+  defp failure(%{base_conflict: %{branch: branch, files: files, base_files: base_files}}) do
+    changed = named_files(base_files, "`git diff --name-only HEAD...origin/#{branch}` lists them")
+
+    [
+      "- Your work is done and checked, but #{branch} moved while you worked, and the two conflict in #{Enum.join(files, ", ")}. " <>
+        "Nothing is pushed yet. Run `git merge origin/#{branch}`, resolve the conflict keeping both sides' work, and commit the merge.",
+      "- #{branch} changed #{changed}. `git diff HEAD...origin/#{branch} -- #{Enum.join(files, " ")}` shows its side of the conflict.",
+      "- After this turn Symphony runs again the steps that read what changed, then pushes the branch."
+    ]
+  end
+
+  defp failure(%{held: true, step: %_{} = step, output: output}) do
+    ["- The `#{step.id}` step (#{step.title}) has not run on your work yet: fix what is below first. Symphony runs it after this turn.", "", output_block(output, "step_output")]
+  end
+
   defp failure(%{step: %_{} = step, output: output} = carry) do
     where = if path = carry[:output_path], do: " " <> CommandOutput.say_where_whole_output_is(path), else: ""
     ended = if carry[:paused], do: "paused on that question. Its output is below; ", else: "failed. Fix what its output shows; "
@@ -1514,9 +1549,14 @@ defmodule SymphonyElixir.PhaseSteps do
   # A merge may bring in commits and no file.
   defp brought_in(%{files: []}), do: ""
 
-  defp brought_in(%{files: files, file_count: count, head_before: head}) do
-    more = if count > length(files), do: " and #{count - length(files)} more (`git diff --name-only #{head} HEAD` lists them)", else: ""
-    "The merge brought in #{Enum.join(files, ", ")}#{more}. "
+  defp brought_in(%{files: files, file_count: count, head_before: head}),
+    do: "The merge brought in #{named_files(files, count, "`git diff --name-only #{head} HEAD` lists them")}. "
+
+  defp named_files(files, how_to_list), do: files |> Enum.take(@merged_files_named_max) |> named_files(length(files), how_to_list)
+
+  defp named_files(named, count, how_to_list) do
+    more = if count > length(named), do: " and #{count - length(named)} more (#{how_to_list})", else: ""
+    Enum.join(named, ", ") <> more
   end
 
   @doc """
@@ -1838,6 +1878,10 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc "The signal of the note `record_base_merged/4` writes."
   @spec base_merged_signal() :: String.t()
   def base_merged_signal, do: @base_merged_signal
+
+  @doc "What a failed step's `returns_to` says when the run ends there."
+  @spec ended() :: String.t()
+  def ended, do: @ended
 
   @doc "The label of the option that sends a machine step's Question to the agent step it fails to."
   @spec back_to_code() :: String.t()

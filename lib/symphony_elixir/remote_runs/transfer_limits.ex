@@ -14,6 +14,8 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimits do
   | Ledger tool's attached files (`POST /run-api/:run_id/tools/ticket_record`) | runner → Symphony | ≤ `body_max_bytes/0`, checked by the runner first | as a forwarded tool |
   | Forwarded tools (`POST /run-api/:run_id/tools/:name`) | runner → Symphony | small | ≤ `response_wait_ms/0`, then `202` and the call is waited for again (`GET /run-api/:run_id/tool_calls/:id`) |
   | The Conductor's answers on waivers (`POST /run-api/:run_id/waiver_answers`) | runner → Symphony | small | as a forwarded tool |
+  | Pictures of a base's Gallery (`/run-api/:run_id/gallery_base_pictures/:key`) | runner → Symphony | ≤ `body_max_bytes/0`: a larger tar goes in pieces (`SymphonyElixir.Runner.GalleryBasePictures`), and is at most `SymphonyElixir.RemoteRuns.GalleryBasePictures.max_bytes/0` whole | answered once received, or joined |
+  | The same, read | Symphony → runner | any: a response | sent from disk at once |
   | Questions, open checks | runner → Symphony | small | answered at once |
   | Git fetch (`git-upload-pack`) | runner → Symphony | wants and haves, ≤ 32 MB | git's progress and `uploadpack.keepAlive` (5 s) |
   | Git push (`git-receive-pack`) | runner → Symphony | ≤ `body_max_bytes/0`: a larger push goes in parts (`SymphonyElixir.Runner.Git.push_branch/4`) | an empty side-band packet every `keep_alive_ms/0` while GitHub takes it |
@@ -35,9 +37,9 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimits do
   @spec request_max_bytes() :: pos_integer()
   def request_max_bytes, do: @request_max_bytes
 
-  @doc "The most one request from a host or a runner carries: under `request_max_bytes/0`."
+  @doc "The most one request from a host or a runner carries: under `request_max_bytes/0`; a test sets less."
   @spec body_max_bytes() :: pos_integer()
-  def body_max_bytes, do: @body_max_bytes
+  def body_max_bytes, do: Application.get_env(:symphony_elixir, :transfer_body_max_bytes, @body_max_bytes)
 
   @doc "The room a report's envelope takes beside its artifact's base64."
   @spec envelope_bytes() :: pos_integer()

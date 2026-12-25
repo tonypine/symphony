@@ -142,7 +142,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`), which the next pass runs first, and in `signal_details` the failed tests its results name (`failed_tests`). The plan's checks step, passed, names the plan
+  the central list names the test files that failed (`failed_files`), which the next pass runs first, and in `signal_details` the failed tests its results name (`failed_tests`). A step whose failure ends the
+  run says so (`returns_to` is `end`), with `failed_on_same_inputs` in `signal_details` when it failed twice on the same inputs. The plan's checks step, passed, names the plan
   version whose checks it read (`plan_version`). An event from before 2026-12-24, or from a runner of before it, also
   names what the step ran (`test_files`, `files_without_result`, `coverage_gap`, `tests_skipped`, `tests_not_run`), which nothing reads. The outcome's fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
@@ -179,7 +180,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   A person's cancel of a ticket Symphony owns is one `ticket.cancelled` (`SymphonyElixir.DirectorMoves`):
   the phase it left and the canceled state, the Director's note, whether a run was stopped and the
-  pull requests closed with it. A person's free move of one into any phase is one `ticket.moved`:
+  pull requests closed with it. Symphony's own cancel of a ticket it filed itself is one too, its actor the machine and its note the reason. A person's free move of one into any phase is one `ticket.moved`:
   the phase it left and the one it entered, the Director's note and whether a run was stopped. The
   Conductor's own move of its ticket, made through the same free move, is one too, its actor the
   Conductor's turn (an agent of run kind `conductor`) and its note the turn's reason; Symphony
@@ -318,18 +319,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
   an `ask` (at most 20,000), the sibling keys whose merge it waits on (`after`), a `repo` when it is
   not the parent's and the `identifier` Symphony fills once the ticket exists.
 
-  Three types, all machine-only, are the loop a first plan goes through before it is written
+  Four types, all machine-only, are the loop a first plan goes through before it is written
   (`SymphonyElixir.Conductor.PlanTrace`): `plan.drafted` (what `plan.written` holds, when the turn
   that wrote it `began_at`, its `answers` to the gaps of the last trace, and the `update` and
-  `services` its publishing carries out), `plan.traced` (a reviewer's trace of the draft `draft_id`,
-  `SymphonyElixir.TraceRecord`) and `plan.publish_refused` (the draft Symphony could not publish,
+  `services` its publishing carries out; each new sub-ticket of a split with its own `plan`, which becomes
+  that ticket's first draft), `plan.traced` (a reviewer's trace of the draft `draft_id`,
+  `SymphonyElixir.TraceRecord`, with the `commit` it read the code at), `plan.trace_read` (that trace as soon as it is read, when it still has
+  the gaps of the trace before to mark: the `plan.traced` that follows holds it whole) and `plan.publish_refused` (the draft Symphony could not publish,
   with the `reason`).
 
   `check.proved` is an agent's, in any run, or the machine's: a check of the current plan
   (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`,
   a `search` that found nothing (the machine's: `SymphonyElixir.CheckSearch`)
-  or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `test`
-  that proves it (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
+  or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `tests`
+  that prove it (at most 20, each a `file` and an optional `name`) and the first of them as `test` (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
   is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.reopened` is
   machine-only: a proved check (`check_id`) whose proof Symphony found not to hold, with the
   `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
@@ -570,6 +573,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
   @check_proofs ~w(test qa design attached search)
+  # The tests that prove a check or a walkthrough step together (`SymphonyElixir.CheckProof`): `test` is the first
+  # of them, all a build from before 2026-12-26 reads. A proof with a `test` alone names that one.
+  @proving_tests {:list, {:map, [file: {:string, 300}, name: {:optional, {:string, 500}}]}, 20}
+  @check_proof [test: {:string, 500}, tests: @proving_tests, evidence: {:string, 200}, details: {:string, 2_000}]
+  @step_proof [step: :non_neg_integer, test: {:optional, {:string, 500}}, tests: {:optional, @proving_tests}]
   # The types a check is written in (`SymphonyElixir.CheckType.types/0`).
   @check_types ~w(test qa_step design_match removed)
   # The tests a test run skipped or excluded (`SymphonyElixir.TestRunner.not_run_of_picked/1`).
@@ -650,21 +658,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
     parts: {:list, {:string, 100}, 30},
     limits: {:list, {:map, [statement: {:string, 600}, because: {:string, 600}]}, 10}
   ]
-  @plan_sub_ticket {:map,
-                    [
-                      key: {:string, 20},
-                      title: {:string, 120},
-                      ask: {:string, 20_000},
-                      after: {:optional, {:list, {:string, 20}}},
-                      repo: {:optional, {:string, 200}},
-                      identifier: {:optional, {:string, 50}}
-                    ]}
+  @sub_ticket_fields [
+    key: {:string, 20},
+    title: {:string, 120},
+    ask: {:string, 20_000},
+    after: {:optional, {:list, {:string, 20}}},
+    repo: {:optional, {:string, 200}},
+    identifier: {:optional, {:string, 50}}
+  ]
+  @plan_sub_ticket {:map, @sub_ticket_fields}
 
-  # What a version of the ticket's plan holds, and a draft of it.
-  @plan [
-    version: :non_neg_integer,
-    reason: {:string, 1_000},
-    by: {:enum, ~w(grooming recalibration parent run)},
+  # What is planned, whoever wrote it.
+  @planned [
     shape: {:enum, ~w(single split)},
     layers: {:list, {:enum, ~w(screen gallery api logic config tests tooling docs engine)}},
     summary: {:string, 600},
@@ -672,6 +677,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
     checks: {:list, @plan_check, 30},
     size: {:map, [tokens: :non_neg_integer, runs: :non_neg_integer]}
   ]
+
+  # What a version of the ticket's plan holds, and a draft of it.
+  @plan [version: :non_neg_integer, reason: {:string, 1_000}, by: {:enum, ~w(grooming recalibration parent run)}] ++ @planned
+
+  # A drafted split holds the plan of each sub-ticket too, which becomes that ticket's own first draft.
+  @plan_reach @plan_mapped ++ [services: {:list, {:string, 100}, 8}]
+  @sub_ticket_plan {:map, @planned ++ for({name, spec} <- @plan_reach, do: {name, {:optional, spec}})}
+  @drafted_sub_ticket {:map, @sub_ticket_fields ++ [plan: {:optional, @sub_ticket_plan}]}
 
   @legacy_types ["hold.set", "hold.cleared", "decision.requested", "decision.recorded", "decision.withdrawn"]
 
@@ -1193,7 +1206,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [caption: {:string, 500}],
       optional:
         [
-          proof: {:map, [step: :non_neg_integer, test: {:string, 500}]},
+          proof: {:map, @step_proof},
           measures: @measures,
           step: {:string, 200},
           result: @step_answer,
@@ -1280,7 +1293,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     "ticket.cancelled" => %{
-      writers: [:person],
+      writers: [:person, :machine],
       run_kinds: [],
       required: [from: :string, to: :string],
       optional: [note: {:string, 4_000}, run_stopped: :boolean, pull_requests_closed: {:list, :string}] ++ @signal,
@@ -1378,7 +1391,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [identifier: :string, kind: {:enum, ~w(split_off follow_up)}],
       optional:
         [title: {:string, 300}, by: {:enum, ~w(conductor)}, repo: :string, url: :string] ++
-          [reason: {:string, 600}, existing: :boolean] ++ @signal,
+          [reason: {:string, 600}, existing: :boolean, failing_tests: {:list, :string}] ++ @signal,
       idempotency: {:fields, [:identifier]}
     },
     # On a ticket the Conductor filed (`SymphonyElixir.Conductor.Filing`): the ticket it came from,
@@ -1635,6 +1648,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [registry: :string],
       optional: [problem: :string] ++ @signal,
+      idempotency: :writer
+    },
+    # Notice only, never kept on a stream: a repository has a new version, or what is known of one's build changed.
+    "infrastructure.versions_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [repository_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # A person had a failed workflow run on a version run again; `refusal` says why GitHub did not.
+    "infrastructure.version_rerun" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [repository_id: :string, commit: :string],
+      optional: [workflow: {:string, 300}, by: :string, refusal: {:string, 500}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.deploy_started" => %{
@@ -2087,7 +2116,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: @plan ++ [began_at: {:string, 40}],
       optional:
         [
-          sub_tickets: {:list, @plan_sub_ticket, 12},
+          sub_tickets: {:list, @drafted_sub_ticket, 12},
           answers: {:list, {:map, [gap: {:string, 20}, answer: {:string, 3_000}]}, 100},
           update: {:string, 1_200},
           services: {:list, {:string, 100}, 8}
@@ -2120,7 +2149,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [draft_id: {:string, 40}] ++ TraceRecord.event_fields(),
-      optional: @signal,
+      optional: [commit: {:string, 64}] ++ @signal,
+      idempotency: :writer
+    },
+    # A trace whose turn has yet to mark the earlier gaps, kept so that a turn that ends there loses none of it.
+    "plan.trace_read" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [draft_id: {:string, 40}] ++ TraceRecord.event_fields(),
+      optional: [commit: {:string, 64}] ++ @signal,
       idempotency: :writer
     },
     # A draft Symphony refused to publish, with why: the next draft answers it.
@@ -2137,7 +2174,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine, :agent],
       run_kinds: :any,
       required: [check_id: {:string, 20}, by: {:enum, @proved_by_kinds}],
-      optional: [test: {:string, 500}, evidence: {:string, 200}, details: {:string, 2_000}] ++ @signal,
+      optional: @check_proof ++ @signal,
       idempotency: :writer
     },
     # A proof Symphony found not to hold: the check is open again (`SymphonyElixir.TicketChecks.reopen/4`).

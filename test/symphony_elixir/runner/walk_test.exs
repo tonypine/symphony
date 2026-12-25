@@ -4,10 +4,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.{AgentProcesses, HeavyStepsAgent, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.Conductor
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Control, Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, Prepare, QaEvidence, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
@@ -105,7 +107,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
        path: control,
        name: names.socket,
        on_answer: &Answers.deliver(&1, &2, names.answers),
-       on_steer: &Steers.deliver(&1, names.steers),
+       on_steer: &Steers.deliver(&1, &2, names.steers),
        on_stop: fn -> Walk.stop(Agent.get(walker, & &1)) end,
        on_cancel: fn -> :ok end},
       id: names.socket
@@ -336,7 +338,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
     # Its work is saved before its end is reported: all of it was pushed, so the session file alone, sent
     # with its SHA-256.
     assert_receive {:saved_piece, "session.jsonl", sha256, ~s({"type":"user"}\n)}
-    assert [_saved, %{"type" => "run.finished"}] = Enum.take(journal, -2)
+    # Then the session goes whole, for the ticket to keep once the saved work is gone.
+    assert [%{"type" => "work.saved"}, %{"type" => "agent.event", "artifact" => session} = sent, %{"type" => "run.finished"}] = Enum.take(journal, -3)
+    assert %{"kind" => "transcript", "data" => %{"session_id" => "session-1", "run_ids" => ["run-1"], "part" => 1, "parts" => 1}} = sent["payload"]
+    assert Base.decode64!(session) == ~s({"type":"user"}\n)
 
     assert %{"payload" => %{"head" => ^head, "session_id" => "session-1", "pieces" => [%{"name" => "session.jsonl", "sha256" => ^sha256}]}} =
              Enum.find(journal, &(&1["type"] == "work.saved"))
@@ -614,6 +619,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     spec = %{context.spec | "kind" => "save_work", "steps" => [], "manifest" => %{}}
     spec = spec |> Map.put("subject", %{"type" => "ticket", "issue_id" => "issue-1"}) |> Map.put("session", %{"resume_id" => "session-0"})
+    # Symphony was never sent the session of an earlier run, which was lost.
+    spec = Map.put(spec, "context", %{"unsent_sessions" => [%{"session_id" => "session-0", "run_ids" => ["run-lost"]}]})
     script = fn _step, _prompt, _session, _turn_options -> flunk("a save runs no agent") end
 
     assert Walk.run(spec, walk_options(context, script)) == {:done, :handed_off}
@@ -622,7 +629,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert patch =~ "+unsaved"
     assert_receive {:saved_piece, "session.jsonl", _sha256, ~s({"type":"user"}\n)}
     journal = ReportBuffer.journal(context.names.buffer)
-    assert [%{"type" => "work.saved", "payload" => %{"session_id" => "session-0"}}, %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}}] = journal
+    assert [%{"type" => "work.saved", "payload" => %{"session_id" => "session-0"}}, sent, %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}}] = journal
+    assert %{"payload" => %{"kind" => "transcript", "data" => %{"session_id" => "session-0", "run_ids" => ["run-lost"]}}} = sent
   end
 
   # SY-17: the agent ended its step paused on an id it made up, then asked the question. The walk
@@ -918,6 +926,74 @@ defmodule SymphonyElixir.Runner.WalkTest do
     {:messages, messages} = Process.info(self(), :messages)
     assert ["handoff"] = for({:turn, step, _session, _prompt} <- messages, do: step)
     for {:turn, _later_step, _session, prompt} <- messages, do: refute(prompt =~ "Guidance from the Conductor")
+  end
+
+  # The tests fail once, and a steer comes as they pass (`steer`, a line of the control socket); what
+  # the turns of the walk got, in order: `{step, prompt}`.
+  defp walk_steered_during_tests(context, steer, handoff \\ fn _turn -> %{outcome: "passed"} end) do
+    check = %{"name" => "notes", "check" => "ls notes/ok.txt {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}
+    manifest = put_in(context.spec["manifest"], ["toolchain", "types"], [check])
+    {:ok, turns} = Agent.start_link(fn -> %{"code" => 0, "handoff" => 0} end)
+
+    script = fn step, _prompt, session, _turn_options ->
+      turn = Agent.get_and_update(turns, &{&1[step] + 1, Map.update!(&1, step, fn count -> count + 1 end)})
+
+      if step == "code", do: write_note!(session.workspace, turn)
+      record_step(session, step, if(step == "handoff", do: handoff.(turn), else: %{outcome: "passed"}))
+    end
+
+    {:ok, steered?} = Agent.start_link(fn -> false end)
+
+    run_command = fn command, directory, host, env, timeout_ms ->
+      result = Workspace.run_step_command(command, directory, host, env, timeout_ms)
+
+      with true <- command =~ "notes/ok.txt", {:ok, {_output, 0}} <- result, false <- Agent.get_and_update(steered?, &{&1, true}) do
+        send_line(context.control, steer)
+        wait_for_steer(context.names.steers)
+      end
+
+      result
+    end
+
+    context = %{context | spec: %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest)}}
+    options = walk_options(context, script) ++ [run_command: run_command]
+    task = Task.async(fn -> Walk.run(context.spec, options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    {:messages, messages} = Process.info(self(), :messages)
+    for {:turn, step, _session, prompt} <- messages, do: {step, prompt}
+  end
+
+  defp write_note!(workspace, turn) do
+    path = Path.join(workspace, if(turn == 1, do: "notes/n.txt", else: "notes/ok.txt"))
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "turn #{turn}\n")
+    commit!(workspace, "turn #{turn}")
+  end
+
+  test "a steer on a failed step that passed before it came is read at the handoff, and the work is not sent back for it", context do
+    steer = %{type: "steer", text: "Add notes/ok.txt.", failed_step: "types"}
+    assert [{"code", _first}, {"code", fix}, {"handoff", handoff}] = walk_steered_during_tests(context, steer)
+    refute fix =~ "Guidance from the Conductor"
+    assert handoff =~ "<conductor_guidance>\nAdd notes/ok.txt.\n</conductor_guidance>"
+    assert handoff =~ "Since that guidance was written, what it answers has passed: `types`."
+  end
+
+  test "the agent may still send the work back for a steer on a failed step that passed, which is checked again", context do
+    steer = %{type: "steer", text: "Name the file notes/ok.txt, with its reason in it.", failed_step: "types"}
+    back_once = fn turn -> if turn == 1, do: %{outcome: "failed", returns_to: "code"}, else: %{outcome: "passed"} end
+    assert ["code", "code", "handoff", "code", "handoff"] = context |> walk_steered_during_tests(steer, back_once) |> Enum.map(&elem(&1, 0))
+    assert git!(context.origin, ["show", "tp-1-change:notes/ok.txt"]) == "turn 3\n"
+  end
+
+  for {what, steer} <- [{"no failed step", %{type: "steer", text: "Say why."}}, {"a step that has not passed", %{type: "steer", text: "Say why.", failed_step: "handoff"}}] do
+    @steer steer
+    test "a steer that answers #{what} still sends the work back before it is handed off", context do
+      assert [{"code", _first}, {"code", _fix}, {"code", steered}, {"handoff", handoff}] = walk_steered_during_tests(context, @steer)
+      assert steered =~ "<conductor_guidance>\nSay why.\n</conductor_guidance>"
+      refute steered =~ "has passed"
+      refute handoff =~ "Guidance from the Conductor"
+    end
   end
 
   test "a stop mid-step ends the walk at that step, commits its work in the sandbox only and reports the run stopped with the clone's facts", context do
@@ -1221,7 +1297,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     result = run_walk(%{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}, script)
-    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types", "outcome" => outcome}} <- ReportBuffer.journal(context.names.buffer), do: outcome
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types"} = ended} <- ReportBuffer.journal(context.names.buffer), do: {ended["outcome"], ended["returns_to"]}
     {result, ends, length(Agent.get(left, & &1))}
   end
 
@@ -1233,15 +1309,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
       {"docs/why.md", "never reached\n", true, %{}}
     ]
 
-    assert {{:failed, "types", why}, ["failed", "failed"], 1} = walk_notes_check(context, turns)
+    # The failure that ends the run says so as it is recorded.
+    assert {{:failed, "types", why}, [{"failed", "code"}, {"failed", "end"}], 1} = walk_notes_check(context, turns)
     assert why =~ ~r/^The "Types and slow checks" step failed twice on the same inputs: the "Write the code" step changed nothing it reads\. How it failed: .+ What the agent said: /
     assert why =~ "What the agent said: No change: the sandbox lacks a browser."
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types"} = ended} <- ReportBuffer.journal(context.names.buffer), do: ended["signal_details"]
+    assert ends == [nil, %{"failed_on_same_inputs" => true}]
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => ^why}} = List.last(ReportBuffer.journal(context.names.buffer))
   end
 
   test "a check that fails twice on the same uncommitted files ends the run too, also when the agent gave no reason", context do
     turns = [{"notes/n.txt", "broken\n", false, %{}}, {"notes/n.txt", "broken\n", false, %{}}]
-    assert {{:failed, "types", why}, ["failed", "failed"], 0} = walk_notes_check(context, turns)
+    assert {{:failed, "types", why}, [{"failed", "code"}, {"failed", "end"}], 0} = walk_notes_check(context, turns)
     assert why =~ "What the agent said: nothing."
   end
 
@@ -1253,7 +1332,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       {"notes/ok.txt", "fixed\n", true, %{}}
     ]
 
-    assert walk_notes_check(context, turns) == {{:done, :handed_off}, ["failed", "failed", "failed", "passed"], 0}
+    assert walk_notes_check(context, turns) == {{:done, :handed_off}, [{"failed", "code"}, {"failed", "code"}, {"failed", "code"}, {"passed", nil}], 0}
   end
 
   test "an agent that fails a step back to one the list lacks, or records no end twice, fails the walk", context do
@@ -1405,6 +1484,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       # The failure before the merge counts against the branch before it: the first one after it is no repeat.
       assert {:failed, "tests_wider", why} = run_walk(context, script)
       assert why =~ "failed twice on the same inputs"
+      ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "tests_wider", "returns_to" => to}} <- ReportBuffer.journal(context.names.buffer), do: to
+      assert ends == ["code", "code", "end"]
       assert :counters.get(turns, 1) == 3
       assert_received {:turn, "code", _session, _first}
       assert_received {:turn, "code", _session, merged}
@@ -1438,7 +1519,390 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute same_base =~ "git merge origin/main"
       assert_received {:turn, "code", _session, conflicting}
       assert conflicting =~ "GitHub's main has commits this branch does not, and they conflict with it in README.md. Run `git merge origin/main`"
-      assert {lines(context, "wider"), lines(context, "installs")} == {3, 1}
+      # The handoff asks once more about the conflict the agent left, then pushes the branch as it is.
+      assert_received {:turn, "code", _session, at_the_handoff}
+      assert at_the_handoff =~ "main moved while you worked, and the two conflict in README.md"
+      refute_received {:turn, "code", _session, _again}
+      assert {lines(context, "wider"), lines(context, "installs")} == {4, 1}
+    end
+  end
+
+  describe "a base branch that moved, at the handoff," do
+    setup context do
+      # `types` reads `notes/` alone, by the files its command is given; the wider tests read everything.
+      toolchain = %{
+        "host" => "linux",
+        "install" => [%{"run" => "sh #{Path.join(context.root, "install.sh")}", "source" => "test"}],
+        "types" => [%{"name" => "notes", "check" => "ls {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}],
+        "wider" => [%{"run" => "sh #{Path.join(context.root, "wider.sh")}", "when" => ["notes/**"], "source" => "test"}]
+      }
+
+      File.write!(Path.join(context.root, "install.sh"), "exit 0\n")
+      File.write!(Path.join(context.root, "wider.sh"), "exit 0\n")
+      %{spec: with_toolchain(context.spec, toolchain)}
+    end
+
+    defp with_toolchain(spec, toolchain) do
+      manifest = Map.put(spec["manifest"], "toolchain", toolchain)
+      %{spec | "manifest" => manifest, "steps" => encoded_steps(manifest), "repo" => Map.put(spec["repo"], "base_branch", "main")}
+    end
+
+    # The run's agent writes `notes/a.txt` in its first turn, then `then_do` runs; what its later turns do is `later`.
+    defp notes_script(then_do, later \\ fn _workspace -> :ok end) do
+      turns = :counters.new(1, [])
+
+      fn
+        "code", _prompt, session, turn_options ->
+          :counters.add(turns, 1, 1)
+
+          if :counters.get(turns, 1) == 1 do
+            turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
+            write_and_commit!(session.workspace, "notes/a.txt", "the run's\n")
+            then_do.()
+          else
+            later.(session.workspace)
+          end
+
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+    end
+
+    defp write_and_commit!(directory, file, text) do
+      File.mkdir_p!(Path.dirname(Path.join(directory, file)))
+      File.write!(Path.join(directory, file), text)
+      commit!(directory, "change #{file}")
+    end
+
+    defp move_main!(context, file, text) do
+      seed = Path.join(context.root, "seed")
+      write_and_commit!(seed, file, text)
+      git!(seed, ["push", "-q", context.origin, "main"])
+    end
+
+    defp step_outcomes(context, step_id),
+      do: for(%{"type" => "step.completed", "payload" => %{"step_id" => ^step_id} = ended} <- ReportBuffer.journal(context.names.buffer), do: ended["outcome"])
+
+    defp base_notes(context),
+      do: for(%{"type" => "note", "payload" => %{"signal" => signal} = note} <- ReportBuffer.journal(context.names.buffer), do: {signal, note["signal_details"]})
+
+    defp pushed_with_main?(context), do: git!(context.origin, ["merge-base", "tp-1-change", "main"]) == git!(context.origin, ["rev-parse", "main"])
+
+    test "but did not, leaves the push as it was", context do
+      assert run_walk(context, notes_script(fn -> :ok end)) == {:done, :handed_off}
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed"], ["passed"]}
+      assert base_notes(context) == []
+      assert git!(context.origin, ["log", "--format=%s", "main..tp-1-change"]) == "change notes/a.txt\n"
+    end
+
+    test "is merged in, and only the steps that read what it brought run again before the push", context do
+      assert run_walk(context, notes_script(fn -> move_main!(context, "docs/main.md", "main's\n") end)) == {:done, :handed_off}
+
+      # The agent had nothing to do about it.
+      assert_received {:turn, "code", _session, _prompt}
+      refute_received {:turn, "code", _session, _prompt}
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed", "skipped"], ["passed", "passed"]}
+      assert pushed_with_main?(context)
+      assert git!(context.origin, ["show", "tp-1-change:docs/main.md"]) == "main's\n"
+
+      assert [{"base_merged_before_push", merge}] = base_notes(context)
+      assert %{"branch" => "main", "files" => ["docs/main.md"], "step_id" => "handoff", "head_before" => <<_sha::binary-size(40)>>} = merge
+
+      assert merge["reason"] ==
+               "main had moved since this run took it in, so Symphony merged it into tp-1-change before the push. The steps that read what the merge brought in run again."
+    end
+
+    test "is taken in twice at most, so one that moves faster than the steps run does not hold the push", context do
+      # Main gains a commit each time the wider tests run.
+      wider =
+        "cd #{Path.join(context.root, "seed")} && mkdir -p docs && echo x >> docs/main.md && git add . && " <>
+          "git -c user.name=t -c user.email=t@t commit -qm more && git push -q #{context.origin} main\n"
+
+      File.write!(Path.join(context.root, "wider.sh"), wider)
+
+      assert run_walk(context, notes_script(fn -> :ok end)) == {:done, :handed_off}
+      assert step_outcomes(context, "tests_wider") == ["passed", "passed", "passed"]
+      assert [{"base_merged_before_push", _first}, {"base_merged_before_push", _second}] = base_notes(context)
+      refute pushed_with_main?(context)
+    end
+
+    test "whose dependencies do not install goes to the agent with why", context do
+      File.write!(Path.join(context.root, "install.sh"), "test ! -e lock/main.lock || test -e lock/ours.lock || { echo the lockfile is out of date; exit 1; }\n")
+      later = &write_and_commit!(&1, "lock/ours.lock", "")
+
+      assert run_walk(context, notes_script(fn -> move_main!(context, "lock/main.lock", "") end, later)) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", "session-1", failed}
+      assert failed =~ "After main was merged in, installing the repository's dependencies failed"
+      assert failed =~ "the lockfile is out of date"
+      assert pushed_with_main?(context)
+    end
+
+    # MA-39, 2026-12-25: MA-53 merged a change of the same file a minute before MA-39's handoff opened its pull
+    # request, and a whole new run (R14) resolved in 21 seconds what this run's agent could have.
+    test "in conflict with the run's work, goes to the agent of the same session, and its resolution is checked and pushed", context do
+      later = fn workspace ->
+        {_output, 1} = System.cmd("git", ["merge", "origin/main"], cd: workspace, stderr_to_stdout: true)
+        write_and_commit!(workspace, "notes/a.txt", "the run's and main's\n")
+      end
+
+      script =
+        notes_script(
+          fn ->
+            move_main!(context, "docs/main.md", "main's\n")
+            move_main!(context, "notes/a.txt", "main's\n")
+          end,
+          later
+        )
+
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert_received {:turn, "code", nil, _first}
+      assert_received {:turn, "code", "session-1", asked}
+      refute_received {:turn, "code", _session, _third}
+
+      assert asked =~
+               "- Your work is done and checked, but main moved while you worked, and the two conflict in notes/a.txt. Nothing is pushed yet. " <>
+                 "Run `git merge origin/main`, resolve the conflict keeping both sides' work, and commit the merge."
+
+      assert asked =~ "- main changed docs/main.md, notes/a.txt. `git diff HEAD...origin/main -- notes/a.txt` shows its side of the conflict."
+      refute asked =~ "was refused"
+
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed", "passed"], ["passed", "passed"]}
+      assert [{"base_conflict_before_push", %{"files" => ["notes/a.txt"], "base_files" => ["docs/main.md", "notes/a.txt"], "reason" => reason}}] = base_notes(context)
+
+      assert reason ==
+               "main had moved since this run took it in, and it conflicts with tp-1-change in notes/a.txt. Nothing was pushed yet: this run's agent resolves the conflict first."
+
+      # GitHub's branch holds main, so the pull request opens with no conflict for the watcher to fix.
+      assert pushed_with_main?(context)
+      assert git!(context.origin, ["show", "tp-1-change:notes/a.txt"]) == "the run's and main's\n"
+    end
+
+    test "in conflict the agent leaves as it is, is asked about once; the branch is then pushed as it was", context do
+      assert run_walk(context, notes_script(fn -> move_main!(context, "notes/a.txt", "main's\n") end)) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, _asked}
+      refute_received {:turn, "code", _session, _third}
+      refute pushed_with_main?(context)
+      assert git!(context.origin, ["log", "--format=%s", "main..tp-1-change"]) == "change notes/a.txt\n"
+    end
+
+    test "in conflict with a list whose handoff goes back nowhere, does not hold the push", context do
+      steps = limit_step(context.spec["steps"], "handoff", %{"on_fail" => nil})
+      assert run_walk(put_in(context.spec["steps"], steps), notes_script(fn -> move_main!(context, "notes/a.txt", "main's\n") end)) == {:done, :handed_off}
+      assert base_notes(context) == []
+      refute pushed_with_main?(context)
+    end
+
+    test "is left alone by a run with nothing to push, so its pull request does not go through CI again", context do
+      git!(Path.join(context.root, "seed"), ["push", "-q", context.origin, "main:tp-1-change"])
+      before = git!(context.origin, ["rev-parse", "tp-1-change"])
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          move_main!(context, "docs/main.md", "main's\n")
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert git!(context.origin, ["rev-parse", "tp-1-change"]) == before
+      assert base_notes(context) == []
+    end
+  end
+
+  describe "what the agent's step leaves for the checks:" do
+    setup context do
+      # Each command leaves its name in `ran`.
+      for name <- ~w(install format types), do: File.write!(Path.join(context.root, "#{name}.sh"), "echo #{name} >> #{Path.join(context.root, "ran")}\n")
+      script = &"sh #{Path.join(context.root, &1 <> ".sh")}"
+
+      toolchain = %{
+        "host" => "linux",
+        "install" => [%{"run" => script.("install"), "source" => "test"}],
+        "format" => [%{"name" => "format", "check" => script.("format"), "cost" => "fast", "tool" => "other", "source" => "test"}],
+        "types" => [%{"name" => "types", "check" => script.("types"), "cost" => "fast", "tool" => "other", "source" => "test"}]
+      }
+
+      %{spec: with_toolchain(context.spec, toolchain), key: "sk-ant-" <> String.duplicate("a", 24)}
+    end
+
+    defp ran(context), do: context.root |> Path.join("ran") |> File.read!() |> String.split("\n", trim: true)
+
+    # The agent's code turns, one after another; a turn past the last does nothing.
+    defp code_turns(turns) do
+      {:ok, left} = Agent.start_link(fn -> turns end)
+
+      fn
+        "code", _prompt, session, _turn_options ->
+          turn = Agent.get_and_update(left, &{List.first(&1, fn _workspace -> :ok end), Enum.drop(&1, 1)})
+          turn.(session.workspace)
+          record_step(session, "code", %{outcome: "passed"})
+
+        step, _prompt, session, _turn_options ->
+          record_step(session, step, %{outcome: "passed"})
+      end
+    end
+
+    defp setup_states(context),
+      do: for(%{"type" => "run.setup_step", "payload" => %{"step" => "Install dependencies", "state" => state}} <- ReportBuffer.journal(context.names.buffer), do: state)
+
+    defp note_texts(context), do: for(%{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text)
+
+    test "a dependency file it changed, committed or not, is installed from before the first check, once", context do
+      for change <- [&write_and_commit!(&1, "apps/api/package.json", "{}"), &File.write!(Path.join(&1, "pnpm-lock.yaml"), "changed")] do
+        File.rm_rf!(context.workspace)
+        File.rm_rf!(Path.join(context.root, "ran"))
+        commit_left = &if(File.exists?(Path.join(&1, "pnpm-lock.yaml")), do: commit!(&1, "lockfile"))
+        assert run_walk(context, code_turns([change, commit_left])) == {:done, :handed_off}
+        assert Enum.take(ran(context), 4) == ["install", "install", "format", "types"]
+        assert Enum.count(ran(context), &(&1 == "install")) == 2
+      end
+
+      assert setup_states(context) == List.duplicate(["running", "done"], 4) |> List.flatten()
+    end
+
+    test "no dependency file changed installs nothing again", context do
+      assert run_walk(context, code_turns([&write_and_commit!(&1, "src/a.ts", "a\n")])) == {:done, :handed_off}
+      assert ran(context) == ["install", "format", "types"]
+    end
+
+    test "dependencies that don't install go to the agent with why, before a check runs, and are not tried again on the same files", context do
+      install = "echo install >> #{Path.join(context.root, "ran")}; test ! -e package.json || { echo the lockfile is out of date; exit 1; }\n"
+      File.write!(Path.join(context.root, "install.sh"), install)
+
+      assert run_walk(context, code_turns([&write_and_commit!(&1, "package.json", "{}")])) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      refute_received {:turn, "code", _session, _third}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "After package.json changed, installing the repository's dependencies failed, so they may be missing. Run the repository's own install command until it passes."
+      assert told =~ "the lockfile is out of date"
+      assert ran(context) == ["install", "install", "format", "types"]
+      assert setup_states(context) == ["running", "done", "running", "failed"]
+    end
+
+    test "a merge that changed the dependency files too is installed from once", context do
+      script = code_turns([fn workspace -> write_and_commit!(workspace, "src/a.ts", "a\n") && move_main!(context, "package.json", "{}") end])
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert pushed_with_main?(context)
+      assert Enum.count(ran(context), &(&1 == "install")) == 2
+    end
+
+    test "a line that looks like a secret goes back to it by file and line before a check runs, and the fix is checked once and pushed", context do
+      add = &write_and_commit!(&1, "test/env.test.ts", "one\nkey = #{context.key}\n")
+      fix = &write_and_commit!(&1, "test/env.test.ts", "one\nkey = placeholder\n")
+      assert run_walk(context, code_turns([add, fix])) == {:done, :handed_off}
+
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      refute_received {:turn, "code", _session, _third}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "Symphony's push of the branch to GitHub would be refused: it adds a line that looks like a secret: test/env.test.ts line 2"
+      assert ran(context) == ["install", "format", "types"]
+      assert git!(context.origin, ["show", "tp-1-change:test/env.test.ts"]) =~ "placeholder"
+
+      assert note_texts(context) == [
+               "tp-1-change can't be pushed as it is: it adds a line that looks like a secret: test/env.test.ts line 2. This run's agent settles that before the checks run."
+             ]
+
+      refute told =~ context.key
+      refute inspect(ReportBuffer.journal(context.names.buffer), limit: :infinity, printable_limit: :infinity) =~ context.key
+    end
+
+    test "a protected path nobody allowed goes back to it before a check runs; its question's pick lets the change through", context do
+      allowed = %{"id" => "q-1:.github/workflows/ci.yml", "decision" => "question", "path" => ".github/workflows/ci.yml", "answer" => "Allow"}
+
+      script = fn
+        "code", prompt, session, _turn_options ->
+          cond do
+            prompt =~ "Answer: Allow" -> record_step(session, "code", %{outcome: "passed"})
+            prompt =~ "would be refused" -> {:ok, session.options[:forward_tool].("linear_request_human_action", question_arguments())}
+            true -> write_and_commit!(session.workspace, ".github/workflows/ci.yml", "on: push\n") && record_step(session, "code", %{outcome: "passed"})
+          end
+
+        step, _prompt, session, _turn_options ->
+          record_step(session, step, %{outcome: "passed"})
+      end
+
+      task = start_walk(context, script)
+      assert_receive {:question, _asked}, 5_000
+      assert ran(context) == ["install"]
+      answer = %{text: "Allow", option: 1, label: "Allow", path_unlocks: [allowed]}
+      send_line(context.control, %{type: "answer", question_id: "q-1", answer: answer})
+      assert Task.await(task, 20_000) == {:done, :handed_off}
+
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "Symphony's push of the branch to GitHub would be refused: it changes protected paths (.github/workflows/ci.yml)."
+      # The words of a push refused at the handoff: another way first, then the question.
+      assert told =~ "do the work without changing any of them when there is a way, and drop those changes."
+      assert told =~ "When there is none, ask the Director with your question tool, an option whose `unlocks` names them"
+      assert note_texts(context) == ["tp-1-change can't be pushed as it is: .github/workflows/ci.yml is protected. This run's agent settles that before the checks run."]
+      assert ran(context) == ["install", "format", "types"]
+      assert git!(context.origin, ["show", "tp-1-change:.github/workflows/ci.yml"]) == "on: push\n"
+    end
+
+    test "a protected path allowed while it worked is not refused, and one allowed no more is", context do
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :walk_test_grants) end)
+      allowed = %{"id" => "D1:WORKFLOW.md", "decision" => "D1", "path" => "WORKFLOW.md", "answer" => "Allow"}
+
+      change = fn grants ->
+        fn workspace ->
+          write_and_commit!(workspace, "WORKFLOW.md", "changed\n")
+          Application.put_env(:symphony_elixir, :walk_test_grants, grants)
+        end
+      end
+
+      assert run_walk(context, code_turns([change.([allowed])])) == {:done, :handed_off}
+      assert note_texts(context) == []
+
+      File.rm_rf!(context.workspace)
+      git!(context.origin, ["branch", "-D", "tp-1-change"])
+      spec = Map.put(context.spec, "path_unlocks", [allowed])
+      assert {:failed, "fast_checks", reason} = run_walk(%{context | spec: spec}, code_turns([change.([])]))
+      assert reason =~ "The branch could not be pushed: it changes protected paths (WORKFLOW.md)"
+    end
+
+    test "a manifest Symphony does not take goes back to it with the loader's problems before a check runs", context do
+      break = &write_and_commit!(&1, ".symphony/manifest.yml", "version: 6\nstatus: mapped\nservices: {}\n")
+      fix = &write_and_commit!(&1, ".symphony/manifest.yml", "version: 6\nstatus: empty\n")
+      assert run_walk(context, code_turns([break, fix])) == {:done, :handed_off}
+
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, told}
+      refute_received {:turn, "code", _session, _third}
+      assert told =~ "- The `fast_checks` step (Format and lint) has not run on your work yet: fix what is below first."
+      assert told =~ "Symphony does not take its .symphony/manifest.yml"
+      assert told =~ "#/services: Type mismatch. Expected Array but got Object."
+      assert told =~ "Fix the manifest with a new commit"
+      assert ran(context) == ["install", "format", "types"]
+      assert [note] = note_texts(context)
+      assert note =~ "tp-1-change can't be pushed as it is: Symphony does not take its .symphony/manifest.yml"
+    end
+
+    test "a line taken out and not committed is told so; one left as it is ends the run, as the refused push would", context do
+      add = &write_and_commit!(&1, "env.ts", context.key)
+      take_out = &File.write!(Path.join(&1, "env.ts"), "placeholder")
+      assert run_walk(context, code_turns([add, take_out, &commit!(&1, "taken out")])) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, _told}
+      assert_received {:turn, "code", _session, uncommitted}
+      assert uncommitted =~ "it adds a line that looks like a secret: env.ts line 1\nThese files are not committed"
+
+      File.rm_rf!(context.workspace)
+      git!(context.origin, ["branch", "-D", "tp-1-change"])
+      File.rm_rf!(Path.join(context.root, "ran"))
+
+      assert run_walk(context, code_turns([add])) ==
+               {:failed, "fast_checks", "The branch could not be pushed: it adds a line that looks like a secret: env.ts line 1"}
+
+      assert ran(context) == ["install"]
     end
   end
 
@@ -2986,6 +3450,60 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert %{"result" => %{"verdict" => "pass"}} = stepped
       assert {:ok, %{result: %{verdict: :pass, steps: [%{name: "Open it", status: "pass"} | _]}}} = SteppedQa.read_result(Jason.decode!(Jason.encode!(stepped)))
       assert Enum.any?(journal, &(&1["type"] == "agent.event"))
+    end
+
+    # What the Conductor's watch says to the pass, down the way it goes: Symphony's command to the run's host, and
+    # the line the host's agent writes to the runner's control socket.
+    defp steer_as_the_conductor!(context, words) do
+      answer = Jason.encode!(%{instructions: nil, steer: %{message: words, when: "now"}})
+      profile = %{kind: :qa, model: "m", harness: "claude"}
+      run = %{issue_id: context.issue_id, run_id: "run-1", repo_key: "default", run_profile: profile}
+      {:ok, _pending} = Control.connect(context.host_id, nil)
+      assert Conductor.watch(run, "qa_step_answer", turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [answer], 5} end) == :ok
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", run_id: "run-1"} = command}
+      send_line(context.control, command |> Map.take([:text, :failed_step]) |> Map.put(:type, "steer"))
+      wait_for_steer(context.names.steers)
+      assert {:ok, _command} = Control.acknowledge(context.host_id, id)
+    end
+
+    test "the Conductor's words open the pass's next step, and what came during its last one is said in a note", context do
+      issue_id = "issue-walk-steer-#{System.unique_integer([:positive])}"
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: "TP-1", phase: "QA"})
+      context = Map.merge(context, %{issue_id: issue_id, host_id: "hst_#{issue_id}"})
+      ticket = %{repo_key: "default", issue_id: issue_id}
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: context.host_id, ticket: ticket})
+
+      on_exit(fn ->
+        RunStore.delete_run_spec("run-1")
+        RunStore.delete_ticket_state(issue_id)
+      end)
+
+      script = fn step, _prompt, session, _turn_options ->
+        case step do
+          "plan" ->
+            steer_as_the_conductor!(context, "Judge the empty state too.")
+            answer = %{needs_app: false, walk: [], screens: []}
+            File.write!(Path.join(session.options[:agent_tmp_dir], "symphony-step-answer-plan.json"), Jason.encode!(answer))
+
+          "review" ->
+            steer_as_the_conductor!(context, "Look at the footer.")
+            verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
+            assert %{"success" => true} = session.options[:runner_tools].call.("qa_verdict", verdict)
+        end
+
+        {:ok, %{session_id: "session-1"}}
+      end
+
+      plan = Enum.find(Phases.app_qa_steps("web"), &(&1.id == "plan"))
+      assert run_walk(%{context | spec: stepped_spec(context, [plan, review_step()])}, script) == {:done, :handed_off}
+
+      assert_received {:turn, "plan", _session, planned}
+      refute planned =~ "Guidance from the Conductor"
+      assert_received {:turn, "review", _session, reviewed}
+      assert reviewed =~ "<conductor_guidance>\nJudge the empty state too.\n</conductor_guidance>"
+
+      notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+      assert ["The Conductor's guidance came after this run's last agent turn had started, so the agent never read it: Look at the footer."] = Enum.filter(notes, &(&1 =~ "guidance"))
     end
 
     test "a pass that cannot end, or cannot be read, fails the run", context do

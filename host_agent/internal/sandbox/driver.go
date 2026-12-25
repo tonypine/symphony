@@ -221,6 +221,8 @@ type ControlMessage struct {
 	// Text is a steer's guidance, which the runner gives its agent at the next turn, or why a
 	// question ended.
 	Text string `json:"text,omitempty"`
+	// FailedStep is the failed step a steer answers; the runner lets a step that passed since be.
+	FailedStep string `json:"failed_step,omitempty"`
 }
 
 // State is how a sandbox is.

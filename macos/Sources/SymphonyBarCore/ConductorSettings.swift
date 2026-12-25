@@ -352,8 +352,8 @@ extension SymphonyConfigFile {
 }
 
 /// `conductor.watch`: whether the Conductor watches running runs and may steer them (`enabled`), when it looks at one
-/// past its start (`run_minutes`, `run_tokens`), how often at most (`min_interval_minutes`, `max_turns_per_run`) and
-/// whether it may stop one, always with a question to the person (`allow_stop`).
+/// past its start (`run_minutes`, `run_tokens`), how often at most (`min_interval_minutes`; `max_turns_per_run`, which counts
+/// the looks at failures and answers, not those at a run's minutes or tokens) and whether it may stop one, always with a question to the person (`allow_stop`).
 public struct ConductorWatchSettings: Equatable {
     public var enabled: Bool
     public var runMinutes: Int

@@ -1075,6 +1075,7 @@ public struct EmptyState: View {
     let symbol: String
     var actions: [(title: String, perform: () -> Void)] = []
     var showsSpinner = false
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
 
     public init(title: String, symbol: String, actions: [(title: String, perform: () -> Void)] = [], showsSpinner: Bool = false) {
         self.title = title
@@ -1087,7 +1088,8 @@ public struct EmptyState: View {
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: {
-            if showsSpinner { ProgressView().controlSize(.small) }
+            // A picture can't draw the system's spinner.
+            if showsSpinner, offscreenSnapshot { SpinnerMark() } else if showsSpinner { ProgressView().controlSize(.small) }
         } actions: {
             ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
                 Button(action.title, action: action.perform).directorButton(index == 0 ? .primary : .secondary)

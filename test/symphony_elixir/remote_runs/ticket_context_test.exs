@@ -48,6 +48,16 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
              round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress"))
   end
 
+  test "the sessions of ended runs no runner sent ride along, so this one looks for them in its sandbox", %{issue_id: issue_id, ticket: ticket} do
+    session = %{run_id: "run-lost", kind: "session", data: %{"session_id" => "s-1"}}
+    record!(issue_id, "agent.event", session, run_id: "run-lost")
+    context = fn -> round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress")) end
+    assert context.().unsent_sessions == []
+
+    record!(issue_id, "run.ended", %{run_id: "run-lost", exit: "lost"}, run_id: "run-lost")
+    assert context.().unsent_sessions == [%{session_id: "s-1", run_ids: ["run-lost"]}]
+  end
+
   test "a repository whose settings Symphony reads names the state a handoff moves the ticket to", %{issue_id: issue_id} do
     assert %{handoff_state: state} = TicketContext.gather(%{repo_key: "default", issue_id: issue_id}, :implementation, run_id: "run-new", phase: "In Progress")
     assert is_binary(state)

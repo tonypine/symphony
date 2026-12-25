@@ -634,7 +634,7 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
   the ticket (a tree turn, a run's junction, Grooming, an earlier message's turn) waits, and its turn
   starts when that one ends. One turn answers every message that waits at that moment: the reply
   hangs under the newest, and each earlier one gets its own `conductor.update` ("Answered together
-  with your later message, below.", `refs` the newest message). The turn reads every ask and the
+  with your later message, below.", `refs` the newest message). The turn reads every ask that stands and the
   newest 20 messages with their replies.
 - No run of the ticket starts while a turn on its messages is owed or works: what the Conductor reads
   may change the plan or send the ticket elsewhere. The ticket shows "Waiting on Symphony", and is
@@ -692,14 +692,15 @@ and the asks it has, if any.
 | `checks` | The plan's checks, in its order: `id` (the same across plan versions), `kind` (`outcome`, `evidence`, and `qa` in a plan written before checks had types), `statement`, `type` (`test`, `qa_step`, `design_match`, `removed`; a stored check of an older plan that fits none of them is not listed), `proof` (`test`, `qa`, `design`, `search`), for a `removed` check the `search` text and its optional `path`, and for a `qa_step` check `needs` (the app state it needs), `action`, `expect`, `size` and `story`. |
 | `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head, and no `check.reopened` came after it) or `waived` (no proof names it and a `check.waived` does). |
 | `checks[].reopened` | For an open check whose proof Symphony found not to hold: the `reason` (`test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`; `skipped`, `never_ran` and `failed` only in events from before 2026-12-24), its `text`, the `event_id` and `at`. Null otherwise. |
-| `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
+| `checks[].proved_by` | The newest proof: `by`, `test` (every test that proves it, as one text), `tests` (each with its `file` and `name`; null when the proof names one test as a text), `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
 | `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
 
 `trace` is the loop a first plan goes through before it is written (`SymphonyElixir.Conductor.PlanTrace`):
 a draft, a fresh reviewer's trace of it, and a draft again while a major gap is open. When the traces stop
 converging the last draft is published with no trace of its own, and `trace.gaps` keeps the ones it answered. It is null before
-the first draft, and stays after the plan is written.
+the first draft, and stays after the plan is written. A sub-ticket whose plan its parent's split wrote holds that draft
+from the start (`tracing`, round 1), and is traced when it is about to start.
 
 | Field | What it holds |
 | --- | --- |
@@ -757,7 +758,8 @@ searched the code for `queue`" or "The Conductor read `lib/queue.ex`", with the 
 `summary.detail`.
 
 The check a test proves is the `check.proved` the feed already carries: with `by: "test"`, its
-`check_id` (the plan's check) and the `test` the run named. The Director reads both events into typed
+`check_id` (the plan's check) and the `tests` the run named (each a `file` and a `name`), the first of
+them as `test`; a proof that named one test as a text has `test` alone. The Director reads both events into typed
 values from these fields only.
 
 ## `running`
@@ -786,6 +788,12 @@ that walks no steps. It is JSON lines (`text/x-ndjson`), one object a line:
 | `at` | When the entry was written; absent when the transcript gave no time. |
 | `duration_ms` | On a result, how long its call took. |
 | `failed` | `true` on a result whose call failed. |
+
+`GET /api/v1/issues/:identifier/transcript` (and under `/api/v1/repos/:repo_key`) answers the whole session's own
+entries as `events`. For a ticket Symphony no longer runs or watches they are the newest run's that kept a
+session (`run_id`), and `runs` lists every ended run that did, newest first: `run_id`, `run_kind`, `run_number`,
+`ended_at` and `transcripts`, its artifacts (`id`, `kind`, `mime`, `label`, `available`, `url`). A session too large for
+one artifact has several, in order.
 
 A step's slice holds the lines of every turn it ran (a retry adds to them), cut only at whole entries, so a
 session's slices concatenated are the lines of its whole transcript. A machine step has no slice, a turn that
@@ -1342,7 +1350,7 @@ its events, plus the workspace's git diff stat when the workspace exists. Like t
 case or by id: a ticket with none is `404` `ticket_not_found`. `junction` is optional; one that is not
 `grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `after_run_failed`, `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message`, `during_run` or `before_park` is `400` `invalid_query`.
 
-At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), `files` (what a person attached to the ticket and to the ones it is a part of: `name`, `about`, `from`, `file_count`, `bytes` and the first 30 `paths`; the tree's and the conversation's documents hold it too), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. It also reads `repositories` and `live` (every repository Symphony manages, and what runs now), which this read leaves out. The document also holds `messages` (each message the person sent on the ticket: `event_id`, `at`, `text`); in a sub-ticket's `parent`, `segments` (the parts of the parent's traced path this sub-ticket owns, with their neighbours); and, once a draft of the plan exists, `last_draft`, `last_trace` (its `segments` and `gaps`), `open_gaps` (the major gaps still open) and `publish_refused` (why Symphony could not publish the draft). On the fix ticket of a workflow that failed on `main`, it holds `main_runs`: what the workflow did there since, oldest first (`at`, `text`). The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
+At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (the asks that stand, oldest first: `event_id`, `source`, `from`, `text`; one of the parent's asks that a later one of the parent's replaced is left out), `files` (what a person attached to the ticket and to the ones it is a part of: `name`, `about`, `from`, `file_count`, `bytes` and the first 30 `paths`; the tree's and the conversation's documents hold it too), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. It also reads `repositories` and `live` (every repository Symphony manages, and what runs now), which this read leaves out. The document also holds `messages` (each message the person sent on the ticket: `event_id`, `at`, `text`); in a sub-ticket's `parent`, `segments` (the parts of the parent's traced path this sub-ticket owns, with their neighbours, each with its `files` when its evidence rests on the repository's files alone); and, once a draft of the plan exists, `last_draft` (the plan as that draft holds it, with its `parts` and `limits`, and in a split the `plan` of each new sub-ticket), `last_trace` (its `segments` and `gaps`), `open_gaps` (the major gaps still open, with those of a trace whose marks on the earlier ones were never given), `leave_sub_ticket_plans_out` (true once a limit cut a draft: the next split is written without its sub-tickets' plans, and `last_draft` leaves them out) and `publish_refused` (why Symphony could not publish the draft). On the fix ticket of a workflow that failed on `main`, it holds `main_runs`: what the workflow did there since, oldest first (`at`, `text`). The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
 
 At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is the tree's: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `phase` and `pull_request`: `merged`, `unmerged` or `none`), `asks`, `plan` (as a parent's at `grooming`), `checks` (each `id`, `kind`, `statement`, `type` and `state`: `open`, `proved` or `waived`), `sub_tickets` (each `identifier` and `state`, and for one Symphony tracks its `title`, `phase`, `pull_request`, `plan` (its plan's summary), `checks`, tagged `notes` and `asks`), `rounds` (`made`, `limit`, `left`), the person's `decisions`, `notes` and `answers`, `conductor` and `budget`.
 

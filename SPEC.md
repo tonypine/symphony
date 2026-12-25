@@ -297,6 +297,12 @@ Fields:
 - `last_reported_cache_creation_input_tokens` (integer)
 - `last_reported_output_tokens` (integer)
 - `last_reported_total_tokens` (integer)
+- `usage_series` (integer or null)
+  - The count the `last_reported_*` figures belong to. A report of the same count adds what it gained
+    since them; a report of another count starts from zero.
+  - The run's durable record MUST keep `usage_series` and the `last_reported_*` figures
+    (`reported_tokens`) in the same write as the run's totals, and a run taken back after a restart
+    MUST start from all of them, so the next report adds only what came since.
 - `codex_*_tokens` compatibility aliases for older callers
 - `turn_count` (integer)
   - Number of coding-agent turns started within the current worker lifetime.
@@ -639,7 +645,7 @@ each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
+`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
@@ -666,7 +672,7 @@ only: a workspace made again, why, the heads compared and the one it started on)
 removal allow list of Section 9.1: a terminal state, the age GC or another of the list's removals), `rule.action` (machine only: a rule of Symphony's acted on the
 ticket, with the rule's name and what it did), `ticket.filed` (machine only: a ticket split off from
 this one, or an epic review's follow-up; one the Conductor filed or linked through its `ticket` route
-also carries `by: conductor`, `repo`, `url`, `reason` and `existing`), `ticket.filed_from` (machine
+also carries `by: conductor`, `repo`, `url`, `reason`, `existing` and, for a ticket about failing tests, `failing_tests`), `ticket.filed_from` (machine
 only: on a ticket the Conductor filed, the ticket it came from, so it files none of its own),
 `note.read` (machine only: the first run whose prompt carried a
 person's note, keyed by the note; history from before messages), `message.sent` (the person's message to
@@ -677,7 +683,8 @@ newest one is the ticket read's `brief`), `conductor.update` and `conductor.inst
 what the Conductor's turn at a junction wrote, naming the junction: an update for the person, markdown in the Conductor's voice, at most
 1,200 characters, with the ids of the events it rests on in `refs`, which the timeline shows as an
 entry titled Update (a watch turn's update also carries `watch`: the watched `run_id`, `trigger`, `steered`,
-`when` and `stopped`), and the `blocks` the Conductor picked, resolved from the ticket's records
+`when` and `stopped`; the look itself, with its trigger and every reason that stood, is on the turn's
+`run.started` under `signal_details.watch`, which the watch reads back, so a restart forgets no look), and the `blocks` the Conductor picked, resolved from the ticket's records
 (`docs/control-api.md`); and advice for the next run, at most 3,000 characters, which the next run's
 prompt carries as its own section, marked as advice and wrapped as untrusted data, and which
 carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass that could not judge
@@ -708,7 +715,11 @@ not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh rea
 Symphony's tools that read the code, its CI and its services and none that reads the ticket's record or its pull
 request, traces the newest draft from end to end (`plan.traced`: the segments of its
 path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
-closed or open), a draft with an open major gap is drafted again, and one with none is written as
+closed or open by the same session in the same turn, told of them only once its own trace is written and
+stored, `plan.trace_read`, so marks that fail are asked again alone, and a draft that an ask or a message has changed first is given what
+that trace found; an answer that holds no trace
+Symphony can read goes back once in the same turn), a draft with an open major gap is drafted again, and
+one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
 next draft reads). A segment that is not there is a major gap only when the trace names no owner for it;
 one a limit of the plan covers, or that is the pipeline's own (a run on `main`, a published build), needs
@@ -725,7 +736,10 @@ the parts cut (`RepoManifest.Slice`: the parts and what reaches them, every conn
 in both directions, the scenarios crossing them and each part's delivery), which it walks one
 segment per connection and part, and, when an earlier draft was traced on the same slice, that
 trace's segments with their evidence (`earlier_round`, flagged where it found a gap, never the gap's
-words) and what the redraft changed, so it re-checks only those. An unproved gap closes only by a
+words) and what the redraft changed, down to the passages of the plan's text, so it re-checks only those
+and names the other segments as standing (`plan.traced` holds every segment whole). A redraft may be
+given as a change of the last draft (`plan_change`), of which Symphony makes the whole plan that
+`plan.drafted` holds. An unproved gap closes only by a
 proof in the ticket or a limit the plan states (`limits`), never by naming another ticket. Code
 Review's prompt holds the slice its diff cuts. After 5 traces, or two in a row that
 left 2 or more open major gaps and no fewer than the trace before, the draft written next with those
@@ -739,7 +753,17 @@ dispatch with that reason in its facts, and after 2 in a row Symphony asks the p
 usage limit (which the dispatch gate reads), an unreachable model API, a record that cannot be read and a
 Symphony about to restart are waited for and counted as nothing. Only an ask too long to record starts a
 run without a plan; a plan of shape `split` is carried out
-instead of a first run: its sub-tickets are created under the ticket, which then waits on them; on
+instead of a first run: its sub-tickets are created under the ticket, which then waits on them. The
+draft of a split may hold each new sub-ticket's own `plan` (left out of `plan.written` and of what the parent's
+trace reads), recorded on the sub-ticket as its first `plan.drafted` when it is created, so its loop starts with the
+trace, at the dispatch it starts at; an ask or a message that comes after makes it drafted again as any
+draft, and a sub-ticket with no plan, or whose plan is refused by then (said in a note on it), is drafted from
+its ask. A draft turn that its time limit or the model's length limit cut (`signal_details.cut_by` of its
+`run.ended`, from the run's own end or the harness's stop reason) is taken again asking for no sub-ticket's `plan`,
+and the first such cut does not count toward the 2 failed steps. The first trace of a sub-ticket reads its parent's segments that it owns (`parent_segments`) as read:
+one with no gap stands when the parent's trace read the code at the commit the sub-ticket's workspace is at, or when it
+names its `files` and git lists none of them as changed since that commit; any other is marked
+`read_again`, and a trace that says it stands is refused. On
 such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch (and
 `sub_ticket_ended` on any ticket a sub-ticket that blocked it ended on, whatever its state and
 while a question is open on it, which no run on the ticket precedes; its answer may `settle` the
@@ -775,7 +799,7 @@ statement changed says again what proves it, its `action` and `expect` or its `s
 `type` alone keep it whole), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
 `proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes and Symphony can read: a refused manifest holds the repository's runs at the dispatch gate, never its plans) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
-(any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
+(any run's, or the machine's: a check of the current plan proved by one test or several (`tests`, each a `file` and a `name`, the first of them also as `test`), QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
 `check.reopened` (machine only: a proved check whose proof Symphony found not to hold, with the
 `reason`, `test_not_found`, `attachment_removed`,
@@ -810,6 +834,9 @@ enrolled, an environment saved as a new revision, deployed, rolled back or remov
 which belongs to no ticket and of which the Journal reads two types alone: the GitHub runners that keep failing on a host and a
 GitHub job not run again. Their payloads carry ids and names, never
 a secret's value.
+
+A version of a repository without its images says why from what GitHub delivered of the workflow runs on it: of the workflow the
+manifest's `deploy.workflow` names, or of every one when it names none.
 
 Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
 on a host a person picks, with a memory limit for each service and an address for each of its web apps. Symphony MUST NOT
@@ -1105,10 +1132,36 @@ letter or a digit as "-">/<session id>.jsonl`, when that file exists, else the o
 A Code Review or QA run, which starts its agent itself, has one when its run profile's harness is
 `claude`. That folder is a sensitive
 path, so only a `.jsonl` file under it is ingested; a reported path anywhere else is ignored and
-logged. A Codex run, a run on a remote worker and a run with no session id have none. The copy is
+logged. A Codex run, a run on an SSH worker and a run with no session id have none. The copy is
 made in a task the orchestrator does not wait for, and the event keeps the time the run ended. A
-transcript the store refuses (over the size cap, not JSON lines, gone) leaves the event without
-one, logged once; the run still records exactly one `run.ended`.
+transcript over the size cap is kept in several artifacts, cut between entries, all in the event's
+`artifacts` in order and the first in `payload.transcript`; an entry too large for one by itself, or that
+is no text, is replaced by an entry that says its size and why. A transcript the store refuses all the same
+(not JSON lines, gone) leaves the event without one, logged once, and a note on the ticket says why; the run
+still records exactly one `run.ended`.
+
+A run on a host has the same, whatever its kind and however it ended: its runner sends each session the run
+was in, whole, before it reports the run's end, as an `agent.event` of kind `transcript` whose artifact is the
+session file (`data`: `session_id`, `run_ids`, `part`, `parts`), the run's secrets taken out of it as out of
+any report. Symphony puts those artifacts on the `run.ended` of the runs the event names that reported
+that session themselves, whichever of the two is written first; `payload.transcript` stays empty for them. A
+session over 90% of the size cap goes in several artifacts, cut between entries; an entry too large for one
+by itself is replaced by an entry that says its size and why it is left out. A session that cannot be sent is a
+note on the ticket with why. A walk that crashed, or that its runner killed as it did not stop in time, has its
+sessions sent by the runner before the run's end. The sessions of a run whose runner was gone before it could
+send them are kept from wherever they are:
+
+- from the run's saved work, which Symphony holds: as the run's end is applied, and before a save is removed (by a
+  newer one, the ticket's end or Start over), a session file in it that Symphony was not sent whole goes on the ticket in
+  the same parts and events, without the values of the repository's secrets Symphony keeps. A save whose session
+  can't be put there stays, and is tried again at the next of those moments;
+- from the sandbox that holds them, by the ticket's next run there, or by a run that saves its work
+  (`unsent_sessions` of the run spec's context). When the ticket ended, a sandbox its host lists that may hold one is
+  sent such a run first, and is removed at that run's end; while the host has no place for it, each report of the host
+  asks again.
+
+A session that a removed sandbox held all the same (that run did not find it, Start over, a VM a person deleted) MUST be
+named by a note on the ticket.
 
 On a host a pass works in the ticket's own clone, and writes nothing there. Every file of it (the
 pictures and reports of the QA tools, the Gallery pictures to judge, what its agents write, the files
@@ -2405,16 +2458,18 @@ the push.
 
 The reviewer SHOULD receive the issue context, the pull request's title and description (read once
 when the review starts; the prompt says so when the ticket has no open pull request, its description
-is empty or GitHub could not be read) plus the pull request's committed diff, and the
+is empty or GitHub could not be read) plus what the pull request changes, and the
 validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
 `step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
-structured verdict of `approve`, `request_changes`, or `block`. Reviewer
+structured verdict of `approve`, `request_changes`, or `block`. The prompt SHOULD write
+the ticket once, and SHOULD name every changed file with its stat and give the command and base commit
+that read the committed diff, rather than carry part of the diff. Reviewer
 sessions MUST be read-only and SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
 through which the reviewer records its verdict: its input schema is the verdict contract (a
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
-`suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
+`suggested_fix`, `comments` notes as text, a `reason`, and `checks`: each check of the ticket's plan, by
 its id, stated `proved` or not with its `evidence`, and a `trace`: the path the change lives on and
 the gaps on it), it MUST refuse an `approve` with no `trace` or whose trace leaves a major gap open,
 it MUST refuse an `approve` while a check of
@@ -2534,7 +2589,9 @@ resize, health check and quit are answered with the `ui_*` tools (`ui_start_app`
 `ui_resize`, `ui_app_status`; `SymphonyElixir.Runner.QaStepDriver`); a step's page is the
 product's `page` launch setting; the Gallery's comparison draws each catalog whole in one
 run of its gallery (`UiSessions.draw_entries/2`), with no app started when the gallery's built program draws
-it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, and compares the
+it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, unless a pass of any
+ticket already drew the same base, whose pictures Symphony keeps by the base's git tree and all else they are drawn from
+(`SymphonyElixir.Runner.GalleryBasePictures`), and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s
 `qa.stepped` carries the pass's result in the `qa_verdict` tool's own shape, with what Symphony adds to
@@ -2708,8 +2765,12 @@ The QA agent:
   before the handoff against the run's checkout, never from what a run wrote: a proof by a test
   counts while the checkout holds the test file and the test it names. Whether a step, a tool or CI
   ran that test, passed it or skipped it MUST NOT be asked: a failing test step returns the run to
-  the code, and a red check on the pull request goes to CI Fix. A `test` that names no file, or one
-  the checkout does not hold, is not found. A proof by
+  the code, and a red check on the pull request goes to CI Fix. A proof by tests names one or
+  several, each by its file and, unless the whole file is the proof, its name as the file writes it,
+  and counts while the checkout holds all of them; one that names no file, or that
+  the checkout does not hold, is not found. The call that records a proof MUST judge it as this step does and refuse, with
+  the same words and nothing recorded, one the step would refuse; in a run on a host the runner looks for
+  the tests in its checkout before it sends the call. A proof by
   an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
   holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
   `check.reopened`, so the check reads open. While every check still open has a request of the run to
@@ -2719,7 +2780,9 @@ The QA agent:
   the run should do instead, on which the step fails with those words. The person is asked only when
   the Conductor or its watch is off, or its turn on the request ended without an answer twice (a turn its provider did not take is none). A
   request still waiting after a restart is looked at then. A plan whose layers
-  hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
+  hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. A prompt MUST
+  carry what is asked now, whole and once: what a person wrote (`linear`, `control`, `message`)
+  always stands, and a `parent` ask replaces only the parent's earlier ones. The Linear description of
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
   state), above Symphony's own blocks, written again when an ask, a plan version, a proof or a
@@ -4085,6 +4148,16 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   is withdrawn once the head no longer waits on the job. A check of
   the same workflow run that only sums it up counts with it. What reads a pull request's checks for a run (its CI wait,
   its landing, its tools) MUST NOT report such a check as failed either.
+- A failed test MUST be remembered per repository by the name GitHub's annotations or its test runner give it: the pull requests it
+  fails on and what is under way there, each commit it failed and then passed on (a flake, counted once per commit and recorded
+  on the ticket as a `ci_flake` signal), the open ticket that owns it, and the pull request's commit that changed its
+  file and after which its job passed. A flake not seen for 14 days is forgotten, and at once when the ticket
+  that owns the test or the one that fixed it is done. When every test that failed on a head is known to fail now and then from elsewhere than the
+  ticket's own pull request, the check is rerun once, whatever `flaky_retry` or the base branch says (R22); red
+  again, it goes to `CI Fix` as any failure does (R21) and spends an attempt, and when no open ticket owns the test one is filed for it, which
+  the pull request's ticket MUST NOT wait on. A `CI Fix` run MUST be told of the ticket that owns a failed test and MAY fix it; the owning ticket's Conductor
+  facts then name the commit that did (`failing_tests`). A ticket Symphony filed so that has not started is cancelled by Symphony, with
+  why, once a merged pull request fixed its tests; one a person or a Conductor filed is only told.
 - An action is applied at most once per head and rule in a stay in the phase (the phase a move of
   the watcher put the ticket in starts a new stay), so a repeated poll never repeats a move, a
   rerun, an update-branch or a fix-ticket filing. An action that fails is not recorded, and the
@@ -5747,7 +5820,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   failing the save, named), each sent with its SHA-256 to
   Symphony, which keeps them outside every clone (a run's pieces together at most 8 GB; a piece whose upload was cut off
   is removed), then `work.saved` (or `work.save_failed` with why). Only the ticket's last save is kept, and the ticket's
-  end or Start over removes it. A run placed on a host of the same system that does not hold the ticket's sandbox puts
+  end or Start over removes it, once each session in it is on the ticket (section 4.1.11's `run.ended`). A run placed on a host of the same system that does not hold the ticket's sandbox puts
   the last save back in a clone made new; one placed on a host whose sandbox of the ticket is older than the last save
   (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
   whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
@@ -5781,7 +5854,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   that was never saved or pushed, so it stays on every host the ticket ran on until the ticket ends. One module
   decides what is garbage, and only this is: the sandboxes of a ticket that ended (its record holds a terminal state
   of its repository, and is settled in it) and that Symphony keeps no run spec of, on every host its events or the hosts' last reports
-  place it; a pull request's own sandbox once its run finished; and a sandbox whose removal was decided (a
+  place it (one that may hold an agent session Symphony was never sent, once a run saved it); a pull request's own sandbox once its run finished; and a sandbox whose removal was decided (a
   `run.removed` on that host with no run sent there since: the ticket's end, Start over; the event says which, as
   `reason`) and that its host still lists. A removal decided for a ticket's end is carried no further once the ticket
   is open again: its saved work was forgotten at that end, so a sandbox a host still lists stays until the ticket
@@ -6015,7 +6088,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the
   run's runner, which opens the agent's next turn with it; it never interrupts a turn there. One still
   waiting when the code step's work would be checked or handed off sends the run back to that step
-  first, so no guidance is left untaken. It is
+  first, so no guidance is left untaken. One that answers a failed step (`failed_step`, optional on the
+  command) MUST NOT send the run back once that step passed: the run's next agent turn takes it. A stepped
+  QA pass's next step opens with it too. One that no turn was left to read MUST be said in a note, with its text,
+  as the run ends. It is
   stored as pending when sent and sent again at startup and on each connect of the host's agent
   until the agent answers it. It is recorded as delivered once the agent acks it, and as undelivered,
   with the reason, when the agent declines it (`POST /agent/commands/:id/decline`: no runner of the
@@ -6081,7 +6157,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against its checkout; its `checks.refused` report names the attached files the checkout lost
   (`missing_files`), the checks whose proof names a test the checkout does not hold
-  (`missing_tests`) and the proved `removed` checks whose text its search found again
+  (`missing_tests`, and what is missing by check id, `test_faults`) and the proved `removed` checks whose text its search found again
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
   nothing, which Symphony records as proved, and Symphony judges the proofs again on those names when it
   applies the report.
@@ -6097,19 +6173,34 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   and prompt; Symphony unreachable leaves the grants the run has.
 - When `tests_last_failures`, `tests_related`, `tests_wider` or `e2e_tests` fails and the base branch
   moved on GitHub since the run took it in, the runner MUST merge the base into the branch, install the
-  dependencies again and go through the check steps again before the agent is asked to fix anything,
-  with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
+  dependencies again and give the failure to the agent with the files the merge brought in, before any step
+  runs again, with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
   failure. A failure on a base that did not move goes to the agent.
+- Before a step that checks the agent's work runs, the runner MUST settle two things, before any check:
+  - What the push would refuse of the branch MUST go back to the agent at once, with a note on the ticket: a
+    protected path the ticket has no grant to change, a line that looks like a secret (named by its file and
+    number, never by what it holds), or a manifest Symphony's loader does not take, with the loader's problems. It
+    is the push's own reading (`SymphonyElixir.AgentTools.PushContents`), and the push still makes it. A change to
+    a protected path MUST be judged by the ticket's grants as they are at that moment, and one the work cannot do
+    without is asked for as after a refused push: the agent's question, an option whose `unlocks` names the path.
+    It counts as a refused push does: a third refusal, or the same one of the same head, ends the run failed.
+  - The dependencies MUST be installed again when a file the install reads (a package manager's manifest or
+    lockfile, but those the toolchain ignores) is not what it was as the run's last install ran, committed or not,
+    and not otherwise (a merge of the base installs by itself, above). It is the setup step "Install dependencies" again. A failure goes to the agent with the
+    end of its output, and the install is not tried again on the same files.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
   pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
   parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
   clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
-  branch starts). A fetch first brings the branch in Symphony's clone up to GitHub's. Before its push
+  branch starts). A fetch first brings the branch in Symphony's clone, and the base branch, up to GitHub's. Before its push
   the runner settles the branch: files left uncommitted, and a conflict with GitHub's side of the
   branch, go back to the agent, named; GitHub's commits that merge cleanly are merged in; and a head
   the run's own check steps did not pass at (or have nothing to run at) goes through them again. A
+  base branch that moved is merged in too, before a push that has something to push: only the steps
+  whose inputs the merge changed run again, and a conflict goes to the run's agent in the same session,
+  with the files named. After two of these the branch is pushed as it is. A
   push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
   run failed.
 
@@ -6572,10 +6663,10 @@ Scoped Linear tool extension contract:
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
   proof; it MUST refuse a check the plan lacks or proves by QA (a `qa_step` or `design_match` check) or by Symphony's own search (a `removed` check).
-  Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and a test; it
+  Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and its `tests` (each a `file` and a `name`) or one `test` as a text; it
   MUST read the description, check each proof against its `## User walkthrough`, and record one
-  `evidence` event per step on the ticket's history with `proof` (the step and the test), leaving the
-  description unchanged. It MUST refuse, with nothing recorded, a test holding a ` › ` or ` > `
+  `evidence` event per step on the ticket's history with `proof` (the step and its tests), leaving the
+  description unchanged. It MUST refuse, with nothing recorded, a `test` holding a ` › ` or ` > `
   separator (a check name), `QA`, a step the walkthrough lacks, a step its author ended with
   `Proved by: QA`, and a test that fails the comments' secret scan; the read-only reviewer and QA
   scopes MUST NOT advertise or execute it. The QA journey, the proved steps a QA pass hands on and
@@ -6685,9 +6776,9 @@ Scoped GitHub tool extension contract:
 - `github_push_branch`, if exposed, MUST refuse a push whose branch changes a
   write-protected workspace path itself, except files identical to the
   branch's `origin` copy.
-  It MUST also refuse a push that adds a line matching a secret pattern to
-  what the remote already has (the branch's `origin` copy, else where the
-  branch left the base branch). A remote run's push through Symphony's git
+  It MUST also refuse a push whose branch adds a line matching a secret pattern
+  since it left the base branch, and name each such line by its file and number,
+  never by what it holds. A remote run's push through Symphony's git
   endpoint passes the same guards before Symphony pushes it to GitHub, except
   that its push check is proved from the run's recorded check steps
   (`fast_checks`, and `types` when the run has it, passed at the pushed head),
@@ -6842,7 +6933,7 @@ Scoped GitHub tool extension contract:
   place in the document, and for an accepted manifest what Symphony derives from it (the toolchain,
   the entries of each step of the coding step list, the map's parts, connections and scenarios,
   the products and their services), checking the map against the workspace's tree when git can list it. It MUST be
-  able to return the manifest's format reference and schema with no workspace. A `run_checks` or
+  able to return the manifest's format reference, by section, and schema with no workspace. A `run_checks` or
   `run_tests` answer that ran nothing because no manifest entry applies MUST say what it looked for
   and SHOULD name this tool.
 - `manifest_write_entry`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It adds
@@ -6868,7 +6959,7 @@ Scoped GitHub tool extension contract:
   retry of the same run's recording MUST record nothing new. `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
   GitHub repository, base branch and workflow source, or an error when the record names no
-  configured repository. `ticket_plan` MUST only read: every ask, the
+  configured repository. `ticket_plan` MUST only read: every ask (a parent's that its later one replaced marked `replaced`), the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
@@ -8485,7 +8576,10 @@ Minimum endpoints:
     transcript buffer, in chronological order where possible.
   - `GET /api/v1/issues/<issue_identifier>/transcript` MAY be supported as a current/default-repository
     shortcut.
-  - If no matching issue/transcript is known to the current state, return `404` with an error response.
+  - An issue that is not in the current state (a finished one) MUST be answered from its record: `events` of
+    the newest run that kept a transcript, its `run_id`, and `runs`, every ended run that kept one, newest
+    first, each with its `transcripts`' artifacts.
+  - If neither the current state nor the issue's record holds a transcript, return `404` with an error response.
 
 - `POST /api/v1/refresh`
   - Queues an immediate tracker poll + reconciliation cycle (best-effort trigger; implementations

@@ -132,7 +132,7 @@ struct StepsBlockView: View {
                 state: state(step.outcome)
             )
             row.durationSeconds = step.durationMs.map { $0 / 1_000 }
-            row.reason = step.returnsTo.map { "back to \($0)" }
+            row.reason = step.returnsTo.map { $0 == RunGroupModel.runEnds ? RunGroupModel.endsTheRun() : "back to \($0)" }
             return row
         }
     }

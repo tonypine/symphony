@@ -10,6 +10,7 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   require Logger
 
   alias SymphonyElixir.{Artifacts, ChecksHold, Config, Questions, RunStore}
+  alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.PhaseSteps.StepSink
   alias SymphonyElixir.{TicketEvents, TicketJourney, TicketPlan, TransitionGuard, WaiverRequests}
 
@@ -50,6 +51,26 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
     after
       File.rm(path)
     end
+  end
+
+  @doc """
+  Keeps the session file `bytes` as one `transcript` artifact, or in parts when Symphony keeps none that large
+  (`SymphonyElixir.Artifacts.Transcript.split/2`): their ids in order, or why one could not be kept.
+  """
+  @spec ingest_session(map(), binary(), String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def ingest_session(context, bytes, label) do
+    parts = Transcript.split(bytes, Config.artifact_max_bytes())
+
+    parts
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, []}, fn {part, number}, {:ok, ids} ->
+      part_label = Transcript.part_label(label, number, length(parts))
+
+      case ingest_artifact(context, part, %{kind: "transcript", label: part_label, extension: ".jsonl"}) do
+        {:ok, [id]} -> {:cont, {:ok, ids ++ [id]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   @impl true

@@ -203,10 +203,12 @@ type questionEndedCommand struct {
 	Reason     string `json:"reason"`
 }
 
-// steerCommand is what a run.steer carries: the steer's id and the Conductor's text.
+// steerCommand is what a run.steer carries: the steer's id, the Conductor's text and, when the steer
+// answers a failed step, that step's id.
 type steerCommand struct {
-	SteerID string `json:"steer_id"`
-	Text    string `json:"text"`
+	SteerID    string `json:"steer_id"`
+	Text       string `json:"text"`
+	FailedStep string `json:"failed_step"`
 }
 
 // Handle carries out command, once the agent's sandboxes are restored; a nil error accepts it. One the agent's own stop
@@ -719,7 +721,8 @@ func (r *Runs) steer(ctx context.Context, command commands.Command) error {
 	if state != sandbox.StateRunning {
 		return r.declineSteer(fields.SteerID, command.RunID, "the run's sandbox is "+string(state))
 	}
-	if err := r.Sandboxes.Deliver(ctx, box, sandbox.ControlMessage{Type: sandbox.ControlSteer, Text: fields.Text}); err != nil {
+	message := sandbox.ControlMessage{Type: sandbox.ControlSteer, Text: fields.Text, FailedStep: fields.FailedStep}
+	if err := r.Sandboxes.Deliver(ctx, box, message); err != nil {
 		return fmt.Errorf("steer %s: %w", fields.SteerID, err)
 	}
 	r.markSteered(fields.SteerID)

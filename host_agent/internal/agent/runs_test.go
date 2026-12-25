@@ -718,6 +718,35 @@ func TestASteerReachesTheRunnerOnce(t *testing.T) {
 	}
 }
 
+// The contract Symphony's tests hold to (test/support/fixtures/host_agent/steer_command.json): the
+// failed step a steer answers reaches the runner with its text.
+func TestTheContractsSteerReachesTheRunnerAsItsSocketLine(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "support", "fixtures", "host_agent", "steer_command.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract struct {
+		Command map[string]any `json:"steer_command"`
+		Line    map[string]any `json:"steer_socket_line"`
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatal(err)
+	}
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-contract", strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-contract"`, 1)))
+	driver.state = sandbox.StateRunning
+	if err := runs.Handle(ctx, command(t, contract.Command)); err != nil || len(driver.delivered) != 1 {
+		t.Fatalf("%v, delivered %v", err, driver.delivered)
+	}
+	var got map[string]any
+	line, _ := json.Marshal(driver.delivered[0])
+	_ = json.Unmarshal(line, &got)
+	if !reflect.DeepEqual(got, contract.Line) {
+		t.Fatalf("wrote %s, want %v", line, contract.Line)
+	}
+}
+
 func TestASteerNoRunnerCanTakeIsDeclinedSayingWhyAndOneThatFailsIsRefused(t *testing.T) {
 	ctx := context.Background()
 	declinedWith := func(err error) string {

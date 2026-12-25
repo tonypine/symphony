@@ -5,13 +5,16 @@ defmodule SymphonyElixir.QaPreCheck do
   the named test in a checkout.
 
   A test proof is complete once it is recorded: the run executed the test when it wrote it, a proof
-  naming a test Symphony cannot find is refused when it is recorded (`missing_test/3`, run by
+  naming a test Symphony cannot find is refused when it is recorded (`test_fault/3`, run by
   `SymphonyElixir.AgentTools.TicketLedger`), and CI runs the test on the pull request and gates the
   merge. So a QA pass neither reads nor waits for CI on a proof's account: each step a recorded
   test proves reaches the QA agent as proved, named with its test, and QA does not walk it. Each is
   one line of the report's `### Pre-checks` (`report_checks/1`), naming the step and its test.
 
-  The lookup: each path part of a test (a file or folder, with or without a `:line` suffix) is a
+  The lookup: a test given as its `file` and its `name` (`t:SymphonyElixir.CheckProof.named_test/0`)
+  is looked for in that file, by the name as it is, quotes escaped as a file may write them, and
+  then as a describe and a test when it holds a ` › ` or a ` > `. A test given as one text is read
+  in parts: each path part of a test (a file or folder, with or without a `:line` suffix) is a
   tracked file, and each other part (a scenario or test name) is found in the tracked files, within
   the file a path part before it names. A path part ends at ` › `, `: ` or a space
   (`file: name`, `file › name`, `file name`); a part that opens with a file the name is not in is
@@ -27,7 +30,7 @@ defmodule SymphonyElixir.QaPreCheck do
   of that, whatever the language.
   """
 
-  alias SymphonyElixir.CheckProof
+  alias SymphonyElixir.{CheckProof, CodeSpan}
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TestRunner
@@ -47,15 +50,6 @@ defmodule SymphonyElixir.QaPreCheck do
   @tried_forms "tried as a describe plus a test name, a test name, a describe name and a Swift class plus method"
 
   @doc """
-  The test names a proof may give, as a refusal of one names them.
-  """
-  @spec test_name_forms() :: String.t()
-  def test_name_forms,
-    do:
-      "a file path plus the test name (`test/x_test.exs: the test`), a describe plus a test name as `mix test` prints it, " <>
-        "or a Swift class plus method (`TimelineKeysTests testItWorks`)"
-
-  @doc """
   The steps of `steps` a recorded test proves, in their order: proved as recorded, with nothing
   read from CI or the checkout.
   """
@@ -63,29 +57,77 @@ defmodule SymphonyElixir.QaPreCheck do
   def proved(steps) when is_list(steps), do: Enum.filter(steps, &Walkthrough.named_test?/1)
 
   @doc """
+  Why a proof that names `tests` (`SymphonyElixir.CheckProof.tests/1`) does not hold in the checkout
+  at `workspace` (`SymphonyElixir.CheckProof.test_fault/3`), nil when it does. The one judge of a
+  proof by a test: the ticket ledger runs it when a run records one
+  (`SymphonyElixir.AgentTools.TicketLedger`), and the `plan_checks` step before the handoff. With no
+  checkout to search (no workspace, or a folder that is not a git checkout) only what the proof names
+  is judged. `opts` are `missing_test/3`'s, and `file: :optional` for a walkthrough step's proof.
+  """
+  @spec test_fault([CheckProof.named_test()], Path.t() | nil, keyword()) :: String.t() | nil
+  def test_fault(tests, workspace, opts \\ []) do
+    {judged, opts} = Keyword.split(opts, [:file])
+    checkout? = is_binary(workspace) and File.exists?(Path.join(workspace, ".git"))
+    CheckProof.test_fault(tests, &if(checkout?, do: missing_test(&1, workspace, opts)), judged)
+  end
+
+  @doc """
   What the checkout at `workspace` lacks of the named `test`, or nil when every part of it is
-  there (or there is no test). A path part narrows the search of the name parts after it. This is
-  the lookup the ticket ledger runs when a proof is recorded (`SymphonyElixir.AgentTools.TicketLedger`).
+  there (or there is no test). In a text, a path part narrows the search of the name parts after it.
   `opts[:manifest]` is the repository's manifest, when there is one, and `opts[:git]` runs git
   (`fn args, dir -> {output, status} end`).
   """
-  @spec missing_test(String.t() | nil, Path.t(), keyword()) :: String.t() | nil
-  def missing_test(test, workspace, opts \\ []) do
-    if is_binary(test) do
-      git = Keyword.get(opts, :git, &git/2)
-      files = checkout_files(git, workspace)
-      if not listed?(test, files, workspace, opts[:manifest]), do: find_test(test, files, workspace, git)
+  @spec missing_test(CheckProof.named_test() | nil, Path.t(), keyword()) :: String.t() | nil
+  def missing_test(test, workspace, opts \\ []), do: missing_named(test, workspace, opts)
+
+  defp missing_named(%{file: file, name: name}, workspace, opts) do
+    git = Keyword.get(opts, :git, &git/2)
+
+    case git |> checkout_files(workspace) |> Enum.filter(&(&1 == file or String.ends_with?(&1, "/" <> file))) do
+      [] ->
+        "#{CodeSpan.of(file)} is not in the checkout"
+
+      files ->
+        there? =
+          is_nil(name) or Enum.any?(files, &listed?(&1, name, files, workspace, opts[:manifest])) or
+            named_in?(name, {file, files}, git, workspace)
+
+        if not there?, do: "#{CodeSpan.of(name)} is not in #{CodeSpan.of(file)} (#{@tried_forms})"
     end
   end
 
-  # Whether the test's name is one Symphony lists for its file; a name's line breaks may have become spaces.
-  defp listed?(test, files, workspace, %RepoManifest{toolchains: [toolchain | _rest]}) do
+  defp missing_named(test, workspace, opts) when is_binary(test) do
+    git = Keyword.get(opts, :git, &git/2)
+    files = checkout_files(git, workspace)
     file = CheckProof.test_file(test)
+    listed? = is_binary(file) and listed?(file, CheckProof.test_name(test), files, workspace, opts[:manifest])
+    if not listed?, do: find_test(test, files, workspace, git)
+  end
 
+  defp missing_named(nil, _workspace, _opts), do: nil
+
+  # Whether the files of the scope hold the name whole, or a describe and a test it gives in parts.
+  defp named_in?(name, scope, git, workspace) do
+    held? = fn part -> Enum.any?(Enum.uniq([part, unquote_part(part)]), &held_in?(&1, scope, git, workspace)) end
+    parts = String.split(name, @separator, trim: true)
+    held?.(name) or (length(parts) > 1 and Enum.all?(parts, held?))
+  end
+
+  defp held_in?(name, scope, git, workspace) do
+    name_found?(git, workspace, name, scope) or escaped_in?(name, scope, git, workspace) or
+      swift_test_found?(git, workspace, name, scope)
+  end
+
+  # A file writes a name's own quotes escaped when the same quotes stand around the name.
+  defp escaped_in?(name, scope, git, workspace) do
+    for(mark <- ["`", "'", "\""], String.contains?(name, mark), do: String.replace(name, mark, "\\" <> mark))
+    |> Enum.any?(&grep?(git, workspace, &1, scope))
+  end
+
+  # Whether `said` is a test's name Symphony lists for its file; a name's line breaks may have become spaces.
+  defp listed?(file, said, files, workspace, %RepoManifest{toolchains: [toolchain | _rest]}) do
     with true <- file in files,
          {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
-      said = CheckProof.test_name(test)
-
       Enum.any?(tests, &(one_line(&1.name) in [one_line(said), said |> unquote_part() |> one_line()])) or
         TestRunner.named_test(toolchain, file, said, tests) != nil
     else
@@ -93,7 +135,7 @@ defmodule SymphonyElixir.QaPreCheck do
     end
   end
 
-  defp listed?(_test, _files, _workspace, _no_manifest), do: false
+  defp listed?(_file, _said, _files, _workspace, _no_manifest), do: false
 
   defp one_line(name), do: name |> String.split() |> Enum.join(" ")
 
@@ -319,5 +361,5 @@ defmodule SymphonyElixir.QaPreCheck do
     end
   end
 
-  defp code(text), do: "`#{text}`"
+  defp code(text), do: CodeSpan.of(text)
 end

@@ -1,7 +1,14 @@
 defmodule SymphonyElixir.ReviewAgent.Context do
   @moduledoc """
-  Builds structured source material for Code Review's reviewer: the pull request's diff and the
-  files around it.
+  Builds the source material of Code Review's reviewer: what the pull request changes and what its
+  runs recorded about it.
+
+  The prompt's text of it (`rendered`) names every changed file with its stat, and gives the command
+  and the base commit that read the diff, never lines of the diff itself: the reviewer has git, and a
+  part of the diff is one it would have to read again. It leaves the ticket out too, which
+  `SymphonyElixir.ReviewAgent` writes once. The diff, the changed files and the windows around their
+  hunks are here for the checks Symphony makes itself: the escalation rules and the grounding of a
+  finding's quote (`grounding_evidence/3`).
 
   The validation evidence is the ticket's record (`SymphonyElixir.TicketEvents`): the `evidence`,
   `tests.ran`, `step.completed`, `note` and `check.proved` events recorded on it, newest last, each
@@ -10,16 +17,14 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   require Logger
 
+  alias SymphonyElixir.{CheckProof, PromptSafety, TicketChecks, TicketEvents}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{PromptSafety, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.TicketEvents.Event
 
   @context_radius 6
   @max_adjacent_windows 24
   @max_call_sites_per_symbol 5
   @max_symbols 12
-  @per_file_min 12
-  @per_file_max 160
   @max_evidence_file_bytes 200_000
   @evidence_types ["evidence", "tests.ran", "step.completed", "note", "check.proved"]
   @max_evidence_items 40
@@ -52,19 +57,14 @@ defmodule SymphonyElixir.ReviewAgent.Context do
       when is_binary(workspace) and is_binary(git_range) and is_function(git_fun, 1) do
     with {:ok, diff} <- git_fun.(["diff", git_range]),
          {:ok, name_status} <- git_fun.(["diff", "--name-status", git_range]),
-         {:ok, stat} <- git_fun.(["diff", "--stat", git_range]),
          {:ok, numstat} <- git_fun.(["diff", "--numstat", git_range]),
          {:ok, zero_context_diff} <- git_fun.(["diff", "--unified=0", git_range]),
          {:ok, commit_messages} <- git_fun.(["log", "--reverse", "--format=%s%n%b%x1e", git_range]) do
-      issue = TicketJourney.planned(issue)
-      raw_acceptance_criteria = acceptance_text(issue)
-      acceptance_items = acceptance_criteria_items(raw_acceptance_criteria)
       inventory = changed_file_inventory(name_status, numstat, diff, zero_context_diff)
       changed_paths = Enum.map(inventory, & &1.path)
       evidence = validation_evidence(issue.id)
       reviewer_comments = reviewer_comments(Keyword.get(opts, :reviewer_comments, []))
       ci_failure = ci_failure(Keyword.get(opts, :ci_failure))
-      sanitized_acceptance = present_linear(raw_acceptance_criteria, &PromptSafety.linear_issue_acceptance_criteria/1)
 
       adjacent_context =
         adjacent_context(workspace, inventory, git_fun,
@@ -73,18 +73,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
         )
 
       context_pack = %{
-        issue: %{
-          title: present_linear(issue.title, &PromptSafety.linear_issue_title/1),
-          description: TicketJourney.body(issue, fn -> present_linear(issue.description, &PromptSafety.linear_issue_body/1) end),
-          acceptance_criteria: sanitized_acceptance,
-          acceptance_criteria_items: acceptance_items,
-          acceptance_matrix: Enum.map(acceptance_items, &%{criterion: &1, evidence: [], missing_evidence: true})
-        },
-        git: %{
-          range: git_range,
-          stat: String.trim(stat),
-          commit_messages: String.trim(commit_messages)
-        },
+        git: %{range: git_range, commit_messages: String.trim(commit_messages)},
         changed_files: inventory,
         adjacent_context: adjacent_context,
         validation_evidence: evidence,
@@ -92,34 +81,13 @@ defmodule SymphonyElixir.ReviewAgent.Context do
         ci_failure: ci_failure
       }
 
-      rendered = render(context_pack)
-      coverage = coverage_metadata(context_pack, rendered)
-      warnings = linear_input_warnings(issue, raw_acceptance_criteria, evidence, reviewer_comments, ci_failure)
-
-      if coverage.summarized_files != [] or coverage.generated_lock_files != [] do
-        summary =
-          "full=#{length(coverage.fully_reviewed_files)} " <>
-            "summarized=#{length(coverage.summarized_files)} " <>
-            "generated_lock=#{length(coverage.generated_lock_files)}"
-
-        Logger.info("ReviewAgent context summarized issue=#{issue.identifier || issue.id} #{summary}")
-      end
-
       {:ok,
        %{
-         issue_title: context_pack.issue.title,
-         issue_description: context_pack.issue.description,
-         acceptance_criteria: context_pack.issue.acceptance_criteria,
-         acceptance_criteria_items: acceptance_items,
-         linear_input_warnings: warnings,
          changed_paths: changed_paths,
          changed_file_inventory: inventory,
          commit_messages: String.trim(commit_messages),
          git_range: git_range,
-         diff: rendered.text,
-         diff_line_count: count_lines(diff),
-         diff_truncated?: summarized?(coverage),
-         review_coverage: coverage,
+         rendered: render(context_pack),
          file_contents: evidence_file_contents(inventory, git_fun),
          head_file: &head_file(git_fun, &1),
          context_pack: context_pack
@@ -411,7 +379,6 @@ defmodule SymphonyElixir.ReviewAgent.Context do
         binary?: stat.binary?,
         classification: classification,
         patch: patch,
-        patch_line_count: count_lines(patch),
         hunk_headers: Map.get(hunk_headers, path, []),
         hunk_ranges: hunk_ranges(Map.get(hunk_headers, path, []))
       }
@@ -506,161 +473,46 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   end
 
   defp render(context_pack) do
-    files = context_pack.changed_files
-    file_budget = per_file_budget(length(files))
-
-    rendered_files =
-      Enum.map(files, fn file ->
-        {coverage, diff_text} = file_diff_text(file, file_budget)
-        Map.put(file, :coverage, coverage) |> Map.put(:rendered_diff, diff_text)
-      end)
-
-    text =
-      [
-        render_issue(context_pack.issue),
-        render_git(context_pack.git),
-        render_inventory(context_pack.git.stat, rendered_files),
-        render_files(rendered_files),
-        render_adjacent_context(context_pack.adjacent_context),
-        render_validation_evidence(context_pack.validation_evidence),
-        render_rework_context(context_pack.reviewer_comments, context_pack.ci_failure),
-        render_coverage(rendered_files, context_pack)
-      ]
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.join("\n\n")
-
-    %{text: text, files: rendered_files}
-  end
-
-  defp per_file_budget(0), do: 0
-
-  defp per_file_budget(file_count) when file_count > 0 do
-    @per_file_max
-    |> max(file_count * @per_file_min)
-    |> div(file_count)
-    |> max(@per_file_min)
-    |> min(@per_file_max)
-  end
-
-  defp file_diff_text(%{classification: classification}, _budget) when classification in [:generated, :lock, :binary] do
-    {:summary, "(diff body summarized because file is #{classification})"}
-  end
-
-  defp file_diff_text(%{patch: patch, patch_line_count: line_count}, budget) when line_count <= budget do
-    {:full, String.trim_trailing(patch)}
-  end
-
-  defp file_diff_text(%{patch: patch, patch_line_count: line_count}, budget) do
-    shown =
-      patch
-      |> String.split("\n", trim: false)
-      |> Enum.take(budget)
-      |> Enum.join("\n")
-
-    omitted = max(line_count - budget, 0)
-    {:summary, String.trim_trailing(shown) <> "\n[Per-file diff summarized: omitted #{omitted} line(s).]"}
-  end
-
-  defp render_issue(issue) do
-    matrix =
-      issue.acceptance_matrix
-      |> Enum.with_index(1)
-      |> Enum.map_join("\n", fn {item, index} ->
-        criterion = present_linear(item.criterion, &PromptSafety.linear_issue_acceptance_criteria/1)
-        "#{index}. #{criterion}\n   Evidence slots: []\n   Missing evidence: true"
-      end)
-      |> blank_fallback()
-
-    """
-    Issue intent:
-    Title:
-    #{issue.title}
-
-    Description:
-    #{issue.description}
-
-    Acceptance criteria:
-    #{blank_fallback(issue.acceptance_criteria)}
-
-    Acceptance criteria matrix to fill:
-    #{matrix}
-    """
+    [
+      render_git(context_pack.git),
+      render_inventory(context_pack.changed_files),
+      render_adjacent_context(context_pack.adjacent_context),
+      render_validation_evidence(context_pack.validation_evidence),
+      render_rework_context(context_pack.reviewer_comments, context_pack.ci_failure)
+    ]
+    |> Enum.map_join("\n\n", &String.trim_trailing/1)
   end
 
   defp render_git(git) do
     """
-    Git range: #{git.range}
+    The diff is not in this prompt. Read all of it with this command, from the repository's root:
+    git diff #{git.range}
+    One file of it: git diff #{git.range} -- <path>
+    Base commit: #{git.range |> String.split("..") |> hd()}
 
     Commit subjects and bodies:
     #{blank_fallback(git.commit_messages)}
     """
   end
 
-  defp render_inventory(stat, files) do
+  defp render_inventory(files) do
     rows =
       files
       |> Enum.map_join("\n", fn file ->
-        additions = stat_value(file.additions)
-        deletions = stat_value(file.deletions)
-        "#{file.status}\t#{file.path}\t+#{additions} -#{deletions}\t#{file.classification}\tcoverage=#{file.coverage}"
+        "#{file.status}\t#{file.path}\t+#{stat_value(file.additions)} -#{stat_value(file.deletions)}\t#{file.classification}"
       end)
       |> blank_fallback()
 
     """
     Changed file inventory:
-    git diff --stat:
-    #{blank_fallback(stat)}
-
-    path	status	stat	classification	coverage
+    status	path	stat	classification
     #{rows}
     """
   end
 
-  defp render_files(files) do
-    body =
-      files
-      |> Enum.map_join("\n\n", fn file ->
-        """
-        File: #{file.path}
-        Status: #{file.status}
-        Classification: #{file.classification}
-        Coverage: #{file.coverage}
-        Hunk summary:
-        #{format_hunks(file.hunk_headers)}
-
-        Diff material:
-        #{blank_fallback(file.rendered_diff)}
-        """
-      end)
-
-    "Balanced diff slices:\n" <> body
-  end
-
-  defp render_adjacent_context(%{windows: [], same_name_tests: [], call_sites: []}) do
-    "Adjacent source/test context:\n(none found or not readable)"
-  end
+  defp render_adjacent_context(%{same_name_tests: [], call_sites: []}), do: "Adjacent source/test context:\n(none found or not readable)"
 
   defp render_adjacent_context(context) do
-    windows =
-      context.windows
-      |> Enum.map_join("\n\n", fn window ->
-        """
-        #{window.path}:#{window.start_line}-#{window.end_line}
-        #{window.text}
-        """
-      end)
-      |> blank_fallback()
-
-    tests =
-      context.same_name_tests
-      |> Enum.map_join("\n\n", fn test ->
-        """
-        #{test.path}
-        #{test.text}
-        """
-      end)
-      |> blank_fallback()
-
     call_sites =
       context.call_sites
       |> Enum.map_join("\n", fn site -> "#{site.symbol}: #{site.location}" end)
@@ -668,11 +520,8 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
     """
     Adjacent source/test context:
-    Nearby changed hunk windows:
-    #{windows}
-
-    Same-name tests:
-    #{tests}
+    Same-name tests this change does not touch:
+    #{context.same_name_tests |> Enum.join("\n") |> blank_fallback()}
 
     Call-site lookup:
     #{call_sites}
@@ -727,41 +576,6 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     """
   end
 
-  defp render_coverage(files, context_pack) do
-    coverage = coverage_metadata(context_pack, %{files: files})
-
-    """
-    Summarized context coverage:
-    Fully reviewed files: #{format_list(coverage.fully_reviewed_files)}
-    Summarized files: #{format_list(coverage.summarized_files)}
-    Generated/lock/binary summary files: #{format_list(coverage.generated_lock_files)}
-    Adjacent context files: #{format_list(coverage.adjacent_context_files)}
-    Adjacent context omitted files: #{format_list(coverage.adjacent_context_omitted_files)}
-    Validation evidence count: #{coverage.validation_evidence_count}
-    Reviewer comment count: #{coverage.reviewer_comment_count}
-    CI context included: #{coverage.ci_context_included?}
-    """
-  end
-
-  defp coverage_metadata(context_pack, rendered) do
-    files = Map.get(rendered, :files, [])
-    adjacent_files = context_pack.adjacent_context.windows |> Enum.map(& &1.path) |> Enum.uniq()
-    changed_paths = Enum.map(context_pack.changed_files, & &1.path)
-
-    %{
-      fully_reviewed_files: files |> Enum.filter(&(&1.coverage == :full)) |> Enum.map(& &1.path),
-      summarized_files: files |> Enum.filter(&(&1.coverage == :summary and &1.classification == :source)) |> Enum.map(& &1.path),
-      generated_lock_files: files |> Enum.filter(&(&1.classification in [:generated, :lock, :binary])) |> Enum.map(& &1.path),
-      adjacent_context_files: adjacent_files,
-      adjacent_context_omitted_files: changed_paths -- adjacent_files,
-      validation_evidence_count: validation_evidence_count(context_pack.validation_evidence),
-      reviewer_comment_count: length(context_pack.reviewer_comments),
-      ci_context_included?: not is_nil(context_pack.ci_failure)
-    }
-  end
-
-  defp summarized?(coverage), do: coverage.summarized_files != []
-
   defp adjacent_context(_workspace, [], _git_fun, _opts), do: %{windows: [], same_name_tests: [], call_sites: []}
 
   defp adjacent_context(workspace, inventory, git_fun, opts) do
@@ -815,39 +629,17 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   defp same_name_tests(changed_paths, git_fun) do
     case git_fun.(["ls-files"]) do
       {:ok, output} ->
-        tracked = String.split(output, "\n", trim: true)
-
-        changed_paths
-        |> Enum.flat_map(&same_name_test_candidates(&1, tracked, git_fun))
-        |> Enum.uniq_by(& &1.path)
+        names = MapSet.new(changed_paths, &Path.basename(&1, Path.extname(&1)))
+        output |> String.split("\n", trim: true) |> Enum.filter(&(&1 not in changed_paths and same_name_test?(&1, names)))
 
       {:error, _reason} ->
         []
     end
   end
 
-  defp same_name_test_candidates(path, tracked, git_fun) do
-    base = Path.basename(path, Path.extname(path))
-
-    tracked
-    |> Enum.filter(fn candidate ->
-      candidate != path and same_name_test?(candidate, base)
-    end)
-    |> Enum.flat_map(fn candidate ->
-      case git_fun.(["show", "HEAD:#{candidate}"]) do
-        {:ok, contents} -> [%{path: candidate, text: contents |> first_lines(80) |> String.trim_trailing()}]
-        {:error, _reason} -> []
-      end
-    end)
-  end
-
-  defp same_name_test?(candidate, base) do
-    Path.basename(candidate, Path.extname(candidate)) in [
-      base <> "_test",
-      base <> ".test",
-      base <> "_spec",
-      base <> ".spec"
-    ]
+  defp same_name_test?(path, names) do
+    test = Path.basename(path, Path.extname(path))
+    Enum.any?(["_test", ".test", "_spec", ".spec"], &(String.ends_with?(test, &1) and String.replace_suffix(test, &1, "") in names))
   end
 
   defp call_sites(_workspace, _inventory, worker_host) when is_binary(worker_host), do: []
@@ -961,7 +753,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   defp evidence_text("evidence", payload) do
     proof =
       case field(payload, :proof) do
-        proof when is_map(proof) -> " (proves step #{field(proof, :step)} with #{field(proof, :test)})"
+        proof when is_map(proof) -> " (proves step #{field(proof, :step)} with #{CheckProof.text(proof)})"
         _none -> ""
       end
 
@@ -974,7 +766,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   end
 
   defp evidence_text("check.proved", payload) do
-    how = [field(payload, :test), field(payload, :details)] |> Enum.filter(&is_binary/1) |> Enum.map_join("", &(": " <> &1))
+    how = [CheckProof.text(payload), field(payload, :details)] |> Enum.filter(&is_binary/1) |> Enum.map_join("", &(": " <> &1))
     "Check #{field(payload, :check_id)} proved by #{field(payload, :by)}#{how}"
   end
 
@@ -1038,53 +830,6 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   defp normalize_ci_check(_check), do: %{name: "", conclusion: nil, run_id: nil}
 
-  defp validation_evidence_count(evidence), do: length(evidence.items)
-
-  # A groomed ticket's acceptance criteria are its plan's `outcome` checks (`SymphonyElixir.TicketJourney`).
-  defp acceptance_text(issue) do
-    if TicketJourney.groomed?(issue),
-      do: issue |> TicketJourney.acceptance() |> Enum.map_join("\n", &"- #{&1}"),
-      else: acceptance_criteria(issue.description)
-  end
-
-  defp acceptance_criteria(description) when is_binary(description) do
-    case Regex.run(~r/^##\s+Acceptance criteria\s*(.*?)(?=^##\s+|\z)/ims, description, capture: :all_but_first) do
-      [criteria] -> String.trim(criteria)
-      _ -> ""
-    end
-  end
-
-  defp acceptance_criteria(_description), do: ""
-
-  defp acceptance_criteria_items(criteria) when is_binary(criteria) do
-    criteria
-    |> String.split("\n", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.filter(&String.starts_with?(&1, ["- ", "* "]))
-    |> Enum.map(&Regex.replace(~r/^[-*]\s+/, &1, ""))
-    |> Enum.reject(&(&1 == ""))
-  end
-
-  defp linear_input_warnings(issue, acceptance_criteria, evidence, reviewer_comments, ci_failure) do
-    reviewer_warning_sources =
-      reviewer_comments
-      |> Enum.with_index()
-      |> Enum.map(fn {comment, index} -> {"reviewer_comments[#{index}].body", comment.body} end)
-
-    [
-      {"issue.title", issue.title},
-      {"issue.description", issue.description},
-      {"issue.acceptance_criteria", acceptance_criteria},
-      {"validation_evidence", Enum.join(evidence.items, "\n")}
-    ]
-    |> Kernel.++(reviewer_warning_sources)
-    |> Kernel.++(ci_failure_warning_sources(ci_failure))
-    |> PromptSafety.warning_fields()
-  end
-
-  defp ci_failure_warning_sources(nil), do: []
-  defp ci_failure_warning_sources(ci_failure), do: [{"ci_failure.log_excerpt", ci_failure.log_excerpt}]
-
   defp comment_header(comment) do
     [
       "#{blank_fallback(comment.author, "Reviewer")}:",
@@ -1097,24 +842,8 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     |> Enum.join(" ")
   end
 
-  defp format_hunks([]), do: "(none)"
-  defp format_hunks(headers), do: Enum.join(headers, "\n")
-
-  defp format_list([]), do: "(none)"
-  defp format_list(values), do: Enum.join(values, ", ")
-
   defp stat_value(nil), do: "?"
   defp stat_value(value), do: to_string(value)
-
-  defp first_lines(text, count) do
-    text
-    |> String.split("\n", trim: false)
-    |> Enum.take(count)
-    |> Enum.join("\n")
-  end
-
-  defp count_lines(""), do: 0
-  defp count_lines(text) when is_binary(text), do: length(String.split(text, "\n", trim: false))
 
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do

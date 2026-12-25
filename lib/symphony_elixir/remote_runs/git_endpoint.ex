@@ -49,8 +49,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   deleted. The parts of a run that failed or ended before are deleted at its end and when the next
   run on the branch starts (`drop_parts/2`).
 
-  A runner's fetch first brings the clone's branch up to GitHub's (`catch_up/4`), so a branch that
-  moved on GitHub while the run works reaches the run. A push holds the branch's lock
+  A runner's fetch first brings the clone's branch up to GitHub's (`catch_up/4`), and its base branch, so
+  either that moved on GitHub while the run works reaches the run. A push holds the branch's lock
   (`RepoClone.with_branch_lock/3`) from git moving it to GitHub taking it or the move undone, so a
   catch-up never resets a branch GitHub has not taken yet. A run sees only its own branch and the base branch, in the clone and as `origin`'s
   (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
@@ -65,7 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   require Logger
 
   alias Plug.Conn
-  alias SymphonyElixir.AgentTools.GitHub
+  alias SymphonyElixir.AgentTools.{GitHub, PushContents}
   alias SymphonyElixir.{Config, PathUnlock, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.RemoteRuns.{RepoClone, TransferLimits}
 
@@ -82,6 +82,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # Protocol v2 lets a fetch ask for any object by id, past `transfer.hideRefs`; v0 and v1 only.
   @protocol ~r/\Aversion=[01]\z/
   @check_steps ["fast_checks", "types"]
+  # What a push may not carry (`SymphonyElixir.AgentTools.PushContents`).
+  @content_refusals [:protected_paths_changed, :secret_lines_added, :manifest_invalid]
   @parts "refs/symphony/parts/"
   # An empty packet on side band 1: git's own keep-alive (`receive.keepAlive`).
   @keep_alive "0005\x01"
@@ -246,10 +248,14 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   defp request(conn, _path), do: {:error, conn, 404, "Not found"}
 
   # A runner that fetches is told the branch as GitHub holds it now: it takes the branch in before its
-  # push, which GitHub would refuse otherwise. A QA run's branch is Symphony's own, at the head it verifies.
+  # push, which GitHub would refuse otherwise, and the base branch, which its pull request would conflict
+  # with. The base a push's delivery fetched (`BasePush`) may be one GitHub has moved past since. A QA
+  # run's branch is Symphony's own, at the head it verifies.
   defp serve_request(conn, run, %{method: "GET"} = request) do
-    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa",
-      do: catch_up(run.clone, run.spec.ticket, run.spec.repo.branch, run.run_id)
+    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa" do
+      catch_up(run.clone, run.spec.ticket, run.spec.repo.branch, run.run_id)
+      fetch_base(run)
+    end
 
     run_backend(conn, run, Map.merge(request, %{stdin: "/dev/null", size: 0}), &stream_response/2)
   end
@@ -266,6 +272,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       end
     after
       File.rm(spool)
+    end
+  end
+
+  # A base GitHub does not give now stays as the clone last fetched it; GitHub out of reach is on the ticket
+  # already (`catch_up/4`).
+  defp fetch_base(run) do
+    with {:error, %{error: error, fetched_at: fetched_at}} <- RepoClone.fetch_newest(run.clone, run.base_branch) do
+      ticket = run.spec.ticket
+
+      Logger.warning(
+        "remote_runs.base_not_fetched issue_id=#{ticket.issue_id} issue_identifier=#{Map.get(ticket, :identifier)} " <>
+          "run_id=#{run.run_id} base_branch=#{run.base_branch} last_fetched_at=#{fetched_at || "never"}: #{error}"
+      )
     end
   end
 
@@ -560,22 +579,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   # The refusal as the ticket's timeline says it.
-  defp refused_reason({:protected_paths_changed, files}) when is_list(files),
-    do: "Push refused: #{Enum.join(files, ", ")} #{if match?([_one], files), do: "is", else: "are"} protected"
-
+  defp refused_reason({kind, _found} = reason) when kind in @content_refusals, do: "Push refused: " <> PushContents.reason(reason)
   defp refused_reason(reason), do: "Push refused: " <> describe_refusal(reason)
 
-  defp describe_refusal({:protected_paths_changed, files}),
-    do:
-      "it changes protected paths (#{Enum.join(files, ", ")}). Drop those changes, or ask the Director with " <>
-        "your question tool, an option whose `unlocks` names them; the Director's pick lets the push through"
-
-  defp describe_refusal({:manifest_invalid, problems}),
-    do:
-      "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: " <>
-        "#{Enum.join(problems, "; ")}. Fix each, check the file with your manifest check tool, commit and push again"
-
-  defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
+  defp describe_refusal({kind, _found} = reason) when kind in @content_refusals, do: PushContents.refusal(reason)
 
   defp describe_refusal({:push_check_required, _why, %{"head" => head}}),
     do: "the push check is not proved: the run's #{Enum.join(@check_steps, " and ")} steps have not passed at #{head}"

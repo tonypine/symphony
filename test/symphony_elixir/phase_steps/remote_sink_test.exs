@@ -254,7 +254,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     unfound = %{id: "c5", rests_on: %{test: "test/a_test.exs"}, unproved: %{reason: "test_not_found", text: "gone"}}
     unattached = %{id: "c6", rests_on: %{unproved: "nothing_attached"}, unproved: %{reason: "nothing_attached", text: "nothing"}}
     assert RemoteSink.refuse_checks(context, [unfound, unattached]) == :ask
-    assert %{"payload" => %{"check_ids" => ["c5", "c6"], "missing_tests" => ["c5"]}} = List.last(ReportBuffer.unacked(buffer))
+    assert %{"payload" => %{"check_ids" => ["c5", "c6"], "missing_tests" => ["c5"], "test_faults" => %{"c5" => "gone"}}} = List.last(ReportBuffer.unacked(buffer))
 
     # A search that found nothing is reported for Symphony to record, and a text found again rides on the refusal.
     context = Map.put(context, :changes, %{head: @sha})

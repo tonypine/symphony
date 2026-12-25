@@ -79,6 +79,15 @@ defmodule SymphonyElixir.Runner.Git do
     System.cmd("git", GitConfigCommands.subcommand_args(header ++ args), cd: directory, stderr_to_stdout: true, env: [{"GIT_TERMINAL_PROMPT", "0"}])
   end
 
+  @doc "The files of the repository checked out in `directory`, those git does not hold yet among them and none of what it ignores; none when it is no checkout."
+  @spec files(Path.t()) :: [String.t()]
+  def files(directory) do
+    case run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], directory, nil) do
+      {:ok, listed} -> String.split(listed, <<0>>, trim: true)
+      {:error, _not_a_checkout} -> []
+    end
+  end
+
   @doc """
   Pushes `HEAD` of `directory` to `branch` on Symphony (`origin`), with no hook of the repository's,
   in parts when it is larger than one request (see the moduledoc). `opts`: `:max_bytes`, the most
@@ -111,6 +120,22 @@ defmodule SymphonyElixir.Runner.Git do
       merge_origin_branch(directory, branch, origin)
     else
       _absent_or_held -> :current
+    end
+  end
+
+  @doc """
+  Whether `origin/<branch>`, as the clone last fetched it, has commits the branch checked out in `directory`
+  lacks and they merge with no conflict: what `take_origin_branch/2` would take. The checkout is not touched.
+  """
+  @spec takes_origin_branch?(Path.t(), String.t()) :: boolean()
+  def takes_origin_branch?(directory, branch) do
+    origin = "refs/remotes/origin/#{branch}"
+
+    with {:ok, _sha} <- run(["rev-parse", "--verify", "--quiet", origin], directory, nil),
+         {:error, _behind} <- run(["merge-base", "--is-ancestor", origin, "HEAD"], directory, nil) do
+      match?({:ok, _tree}, run(["merge-tree", "--write-tree", "HEAD", origin], directory, nil))
+    else
+      _absent_or_held -> false
     end
   end
 

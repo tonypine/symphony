@@ -45,6 +45,8 @@ When logging Codex execution lifecycle events, include:
     `outcome=` (`filed`, a fix ticket filed or reused; `escalated`, the same failure came back after
     its fix landed), `component=ci:<check>`, `fix_ticket=`, `red_attempts=`,
     `same_failure_streak=`, `pr_url=` and `head_sha=`.
+  - `pr_watch.flake`: tests failed and then passed on the same commit, with `repo_key=`, `pr_url=`, `head_sha=` and
+    `tests=`; `pr_watch.test_fixed`: a commit of the pull request fixed a failing test, with `commit=` and `test=`.
 - `WorkspaceCleanup`: removes ended issues' workspaces outside the orchestrator. A removal task that crashes logs `Workspace cleanup failed:`, and one that cannot start logs `Failed to start workspace cleanup:`, both with issue context, `worker_host=` and `reason=`.
 - `PrWatch.Repo`: a ticket that turns silent logs one `pr_watch.silent_wait` line with issue context, `repo_key=`, `phase=`, `since=`, `rule=`, `bound=` and `reason=` (`docs/pr-ci-decisions.md#silent-waits`); a read that leaves under a tenth of GitHub's rate limit logs `pr_watch.rate_limit_low`.
   Each branch upkeep action the watcher applies or fails (`docs/pr-ci-decisions.md#upkeep`) logs one `pr_watch.upkeep` line with issue context, `repo_key=`, `phase=`, `rule=` (`U1` or `U2`), `action=` (`update_branch` or `rerun_failed`), `head_sha=`, `outcome=` (`applied` or `error`) and `reason=`; an upkeep already applied (on the head, or for U2 on the cancellation) logs nothing.
@@ -85,6 +87,11 @@ When logging Codex execution lifecycle events, include:
 - `AgentSandboxConfig`: an operator's `allow_read_paths` entry that would open one of Symphony's own
   credentials logs `Sandbox allow_read_paths entry ignored` at warning level with `path=` and
   `reason=`, once per entry and reason until Symphony restarts. It is a setting's, so it has no issue context.
+- `Harnesses.EventStream`: a tool call the harness refused because its input is no JSON, which the tool never saw,
+  logs `<harness> tool call input did not parse` at warning level with issue context, `session_id=`, `tool=`,
+  `input_bytes=` (the whole input's length) and `input=` (what the harness hands on of it: Claude Code its first
+  2,048 characters). A `review_verdict` call Symphony refuses logs `Review verdict refused` at warning level with
+  issue context, `reason=` and `input=`, whole. Configured secrets are taken out of both.
 - `Codex.AppServer`: log session start/completion/error with issue context and `session_id`.
 - `McpServer`: log JSON decode/framing failures, handler crashes, and response-send failures with MCP method, tool name, request ID, MCP session ID, payload byte size, and transport when available. Raw payload logging must stay redacted and preview-limited.
 - `RemoteRuns.GitEndpoint` (a remote run's git through Symphony): each push it passed on logs one

@@ -13,7 +13,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   and assigned as it is (an entry with a `repo` of its own goes to that repo's first routed team and
   project, and so does one whose parent's record holds no team,
   `SymphonyElixir.RepoTeams.filing_target/2`). The entry's `ask` is the sub-ticket's description and its first `ask.recorded`
-  (`source: parent`, `from` the parent), so its own Grooming plans from it. An entry that already
+  (`source: parent`, `from` the parent), and the plan the split's draft holds for it, when it holds one, is its first
+  draft (`SymphonyElixir.TicketPlan.draft_split_off/4`): its own Grooming traces it, or plans from the ask. An entry that already
   names an `identifier` is a sub-ticket the ticket had: it is adopted as it is.
 
   A sub-ticket that waits `after` siblings is created with a stored dependency (`:done`) on each of
@@ -117,7 +118,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   require Logger
 
-  alias SymphonyElixir.Conductor.{Facts, Message}
+  alias SymphonyElixir.Conductor.{Facts, Message, PlanTrace}
   alias SymphonyElixir.{Config, DirectorMoves, DirectorQueue, Orchestrator, RepoTeams, RunStore}
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Linear.Issue
@@ -346,7 +347,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     issue = with_record(issue)
 
     with %{shape: "split", sub_tickets: [_ | _] = entries} = plan <- TicketPlan.current(issue_id),
-         {entries, failure} = create_missing(entries, repo_key, issue, opts),
+         {entries, failure} = create_missing(entries, repo_key, issue, Keyword.put(opts, :drafts, sub_ticket_drafts(issue_id))),
          :ok <- write_identifiers(repo_key, issue_id, plan, entries),
          :ok <- failure || :ok,
          {:ok, parent} <- read_one(issue_id, opts),
@@ -363,6 +364,17 @@ defmodule SymphonyElixir.Conductor.Tree do
       _single_plan -> {:error, "the ticket holds no split plan"}
     end
   end
+
+  # The plan the newest draft holds for each sub-ticket, with the turn that wrote it, by the entry it was
+  # written for: one whose ask the plan has changed since is groomed from its new ask.
+  defp sub_ticket_drafts(issue_id) do
+    case issue_id |> Facts.events() |> PlanTrace.draft() do
+      nil -> %{}
+      %{payload: draft, run_id: run_id} -> for %{plan: plan} = entry <- Map.get(draft, :sub_tickets) || [], into: %{}, do: {drafted_for(entry), {plan, run_id}}
+    end
+  end
+
+  defp drafted_for(entry), do: Map.take(entry, [:key, :title, :ask, :repo])
 
   # The dispatch's issue may lack what the record holds (a team, a project, an assignee).
   defp with_record(%Issue{id: issue_id} = issue) do
@@ -403,16 +415,18 @@ defmodule SymphonyElixir.Conductor.Tree do
     do: {done ++ [entry], failure, left}
 
   defp create_or_adopt(entry, {done, nil, left}, {repo_key, issue, opts}) do
+    draft = Keyword.get(opts, :drafts, %{})[drafted_for(entry)]
+
     case Enum.find(left, &(&1.title == entry.title)) do
       %{identifier: identifier} = adopted ->
         Logger.info("Took the sub-ticket #{identifier} an earlier split left for #{entry.key} #{context(issue, repo_key)}")
         # One the split created and never recorded is Symphony's all the same: it is asked, given its
         # dependencies and started.
-        if TicketPlan.ask(adopted.id) == [], do: asked(Map.get(entry, :repo) || repo_key, adopted, entry.ask, issue, opts)
+        if TicketPlan.ask(adopted.id) == [], do: asked_and_drafted(Map.get(entry, :repo) || repo_key, adopted, {entry.ask, draft}, issue, opts)
         {done ++ [Map.put(entry, :identifier, identifier)], nil, left -- [adopted]}
 
       nil ->
-        case create(repo_key, issue, entry, Keyword.put(opts, :depends_on, waits_on(entry, done))) do
+        case create(repo_key, issue, entry, Keyword.merge(opts, depends_on: waits_on(entry, done), draft: draft)) do
           {:ok, child} -> {done ++ [Map.put(entry, :identifier, child.identifier)], nil, left}
           {:error, why} -> {done ++ [entry], {:error, "sub-ticket #{entry.key} could not be created: #{why}"}, left}
         end
@@ -464,7 +478,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   `issue`, in Symphony's record (`SymphonyElixir.TicketCreation.file/2`): in `Todo`, with a Symphony
   identifier, its parent, the dependencies `opts[:depends_on]` names (ticket ids, each stored as a
   `:done` dependency in the same transaction, so the `:depends_on` dispatch gate holds it from the
-  start) and the queue place `opts[:place]` names (`:end` by default), its ask recorded from its
+  start), its first draft `opts[:draft]` holds (`{plan, run_id}`, none by default) and the queue place `opts[:place]` names (`:end` by default), its ask recorded from its
   parent and its `ticket.filed` and `ticket.filed_from` recorded. Its Linear issue, Urgent, in the
   parent's team and project and assigned as the parent is, is created from the record afterwards.
   `opts`: as `split/3`'s, `:creation` (passed to `SymphonyElixir.TicketCreation.file/2`) and
@@ -495,6 +509,7 @@ defmodule SymphonyElixir.Conductor.Tree do
            parent: if(not standalone?, do: %{identifier: from, title: issue.title}),
            depends_on: Enum.map(Keyword.get(opts, :depends_on, []), &{&1, :done}),
            place: Keyword.get(opts, :place, :end),
+           draft: Keyword.get(opts, :draft),
            ask_opts: Keyword.get(opts, :ask, source: "parent", from: from, idempotency: "ask.recorded:parent"),
            # Where it came from is on the sub-ticket, so it files no ticket of its own from a run's turn;
            # a ticket of its own names where it came from in `opts[:filed_from]`.
@@ -508,6 +523,11 @@ defmodule SymphonyElixir.Conductor.Tree do
       {:error, why} when is_binary(why) -> {:error, why}
       {:error, {_kind, why}} when is_binary(why) -> {:error, why}
     end
+  end
+
+  defp asked_and_drafted(repo, adopted, {ask, draft}, issue, opts) do
+    asked(repo, adopted, ask, issue, opts)
+    with {plan, run_id} <- draft, do: TicketPlan.draft_split_off(repo, adopted.id, plan, run_id)
   end
 
   defp asked(repo, %{id: id, identifier: identifier}, ask, %Issue{} = issue, opts) do
@@ -975,7 +995,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   operations on the ticket `issue_id`, put after the answer's own, and the list taken off the plan:
 
     * an entry with no `identifier` is an `add` (its `key` is the name later operations use);
-    * an entry with an `identifier` and an `ask` that differs from that sub-ticket's newest is a
+    * an entry with an `identifier` and an `ask` that differs from the whole ask it was last given
+      (`SymphonyElixir.TicketPlan.whole_ask/1`) is a
       `rewrite`; one with no `ask`, or the same, keeps the sub-ticket as it is;
     * an entry that gives `after` sets what it waits on (`depend`, when that changes it): the
       identifiers or keys of other entries;
@@ -1192,8 +1213,10 @@ defmodule SymphonyElixir.Conductor.Tree do
     [if(Map.has_key?(entry, :repo), do: Map.put(add, :repo, entry.repo), else: add)]
   end
 
+  # Compared with the whole ask the sub-ticket was last given: a person's message on it since then is
+  # no new ask of its parent's, so the same entry again is no `rewrite`.
   defp rewrites(%{identifier: identifier, ask: ask}, known, reason) do
-    current = with %{id: id} <- Map.get(known, identifier), %{text: text} <- List.last(TicketPlan.ask(id)), do: text
+    current = with %{id: id} <- Map.get(known, identifier), %{text: text} <- TicketPlan.whole_ask(id), do: text
     if current == ask, do: [], else: [%{op: "rewrite", ticket: identifier, ask: ask, stop: false, reason: reason}]
   end
 

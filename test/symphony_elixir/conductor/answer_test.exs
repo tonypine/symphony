@@ -264,7 +264,8 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       "acceptance" => ["A pass starts.", " ", 3, "A pass starts."],
       "walkthrough" => "not a list",
       "evidence" => ["evt_1"],
-      "existing" => 12
+      "existing" => 12,
+      "failing_tests" => ["a.test.ts > adds", 4]
     }
 
     assert {:ok, %{route: ticket}} = Answer.parse(json(%{"instructions" => "x", "route" => route}), route: :ticket)
@@ -272,6 +273,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     assert ticket.acceptance == ["A pass starts."]
     assert ticket.walkthrough == []
     assert ticket.evidence == ["evt_1"]
+    assert ticket.failing_tests == ["a.test.ts > adds"]
     assert String.length(ticket.title) <= 120
 
     # At `after_qa_blocked` it is one route among the others.
@@ -389,6 +391,27 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
       assert {:ok, %{plan: plan}} = plan(%{"sub_tickets" => subs})
       refute Map.has_key?(plan, :sub_tickets)
+    end
+
+    test "a split may hold each new sub-ticket's plan, read as the ticket's own is" do
+      sub = %{"title" => "The API", "ask" => "Add the filter."}
+      own = Map.merge(@plan, %{"shape" => nil, "services" => ["redis", 3]})
+      split = fn entry -> plan(%{"shape" => "split", "sub_tickets" => [Map.merge(sub, entry)]}) end
+
+      {:ok, %{plan: single}} = plan(%{})
+      assert {:ok, %{plan: %{sub_tickets: [%{key: "s1", plan: read}]}}} = split.(%{"plan" => own})
+      assert Map.delete(read, :services) == Map.delete(single, :reason)
+      assert read.services == ["redis"]
+
+      # One it already has keeps the plan it has.
+      assert {:ok, %{plan: %{sub_tickets: [adopted]}}} = split.(%{"plan" => own, "identifier" => "TP-12"})
+      refute Map.has_key?(adopted, :plan)
+
+      assert {:error, why} = split.(%{"plan" => %{own | "shape" => "split"}})
+      assert why =~ "`plan.sub_tickets[1].plan` is a split: leave the `plan`"
+      assert {:error, "`plan.sub_tickets[1].plan` must be an object"} = split.(%{"plan" => "the same"})
+      assert {:error, why} = split.(%{"plan" => %{own | "text" => " "}})
+      assert why =~ "in `plan.sub_tickets[1].plan`: `plan.text`"
     end
 
     test "an over-long text for the person is cut; one an agent builds from refuses the plan" do
@@ -1130,6 +1153,26 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert {:error, "`plan.limits[1]` must be an object with its `statement` and `because`"} = read.(%{"limits" => ["x"]})
       assert {:error, "`plan.limits` must list at most 10 limits, each with its `statement` and `because`"} = read.(%{"limits" => List.duplicate(hd(limits), 11)})
       assert {:error, "`plan.limits` must list" <> _rest} = read.(%{"limits" => "none"})
+    end
+
+    test "a `plan_change` reads as the whole plan it makes of the last draft, by the same rules" do
+      last_draft = %{"shape" => "single", "summary" => "s", "text" => "Keep it.", "checks" => [Map.put(@outcome, "id", "c1")], "size" => %{"tokens" => 1, "runs" => 1}}
+      read = &Answer.parse(json(&1), plan: true, qa_setting: true, last_draft: last_draft)
+      edit = fn words -> %{"plan_change" => %{"text_edits" => [%{"find" => "it", "replace" => words}]}} end
+
+      assert {:ok, %{plan: %{text: "Keep the filter.", checks: [%{id: "c1", kind: "outcome"}]}}} = read.(edit.("the filter"))
+      assert {:error, "`plan.text` holds 20006 characters" <> _rest} = read.(edit.(String.duplicate("x", 20_000)))
+      assert {:error, "the answer holds a `plan` and a `plan_change`: give one of them"} = read.(Map.put(edit.("x"), "plan", last_draft))
+      assert {:error, "there is no `last_draft` to change" <> _rest} = Answer.parse(json(edit.("x")), plan: true, last_draft: nil)
+      # Only a turn that may change the last draft is read for one.
+      assert {:error, "the answer holds neither a `plan` nor a question (`ask_person`)"} = Answer.parse(json(edit.("x")), plan: true)
+    end
+
+    test "Grooming's rules name every field a `plan_change` takes" do
+      rules = File.read!(Path.join(:code.priv_dir(:symphony_elixir), "conductor/grooming_prompt.md"))
+      [_before, form] = String.split(rules, ~s("plan_change": null or {), parts: 2)
+      [form, _after] = String.split(form, ~s("answers":), parts: 2)
+      for field <- ~w("text_edits" "checks" "removed_checks" "sub_tickets" "ask_edits" "removed_sub_tickets" `shape` `layers` `parts` `summary` `text` `limits` `size`), do: assert(form =~ field)
     end
 
     test "Grooming's rules ask for the map's parts, a QA check's client and platform, and the limits the plan states" do

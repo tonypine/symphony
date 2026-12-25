@@ -34,7 +34,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
   workflows cut the same jobs' logs with the same `SymphonyElixir.GitHub.StepLog` (`SymphonyElixir.GitHub.FailedJobs`).
   """
 
-  alias SymphonyElixir.GitHub.{CiRefusal, PullRequest, RunAttempts, StepLog}
+  alias SymphonyElixir.GitHub.{CiRefusal, FailedTests, PullRequest, RunAttempts, StepLog}
 
   @default_line_limit 400
   @answer_chars 40_000
@@ -51,22 +51,23 @@ defmodule SymphonyElixir.GitHub.CiLog do
   job's or its log could not be read, and how to read the `rest` when lines were left out.
   """
   @type job :: %{
-          job_id: String.t(),
-          run_id: String.t() | nil,
-          attempt: pos_integer() | nil,
-          name: String.t() | nil,
-          conclusion: String.t() | nil,
-          url: String.t() | nil,
-          failed_steps: [String.t()],
-          annotations: [String.t()],
-          log: String.t(),
-          log_of: String.t(),
-          notice: String.t() | nil,
-          first_line: non_neg_integer(),
-          last_line: non_neg_integer(),
-          total_lines: non_neg_integer(),
-          truncated: boolean(),
-          rest: String.t() | nil
+          optional(:failed_tests) => [FailedTests.t()],
+          required(:job_id) => String.t(),
+          required(:run_id) => String.t() | nil,
+          required(:attempt) => pos_integer() | nil,
+          required(:name) => String.t() | nil,
+          required(:conclusion) => String.t() | nil,
+          required(:url) => String.t() | nil,
+          required(:failed_steps) => [String.t()],
+          required(:annotations) => [String.t()],
+          required(:log) => String.t(),
+          required(:log_of) => String.t(),
+          required(:notice) => String.t() | nil,
+          required(:first_line) => non_neg_integer(),
+          required(:last_line) => non_neg_integer(),
+          required(:total_lines) => non_neg_integer(),
+          required(:truncated) => boolean(),
+          required(:rest) => String.t() | nil
         }
 
   @typedoc """
@@ -172,7 +173,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
   from that one on, for a job, in place of its end), `:line_limit` (the most lines per job, default
   #{@default_line_limit}), `:max_chars` (fewer characters of logs than the #{@answer_chars} an answer
   holds), `:whole` (every line of every job, for a reader that looks for something in them rather than an agent),
-  `:annotations` (default true: read each job's), and `:gh_runner` and `:cwd` for `gh`.
+  `:annotations` (default true: read each job's), `:failed_tests` (default false: each job comes with the
+  tests it names as failed, `SymphonyElixir.GitHub.FailedTests.list/2`), and `:gh_runner` and `:cwd` for `gh`.
   """
   @spec read(String.t(), target(), keyword()) :: {:ok, read()} | {:error, term()}
   def read(repo, target, opts \\ []) when is_binary(repo) and is_list(opts) do
@@ -395,6 +397,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
     |> Map.merge(page)
     |> Map.merge(scope)
     |> Map.merge(%{rest: rest(page, job, failed_only), annotations: annotations(job, repo, opts)})
+    |> put_failed_tests(lines, repo, opts)
   end
 
   defp read_job(job, {:error, reason}, repo, _failed_only, limits, opts) do
@@ -402,6 +405,14 @@ defmodule SymphonyElixir.GitHub.CiLog do
     |> Map.delete(:steps)
     |> Map.merge(StepLog.page([], limits))
     |> Map.merge(%{log_of: "job", notice: "This job's log could not be read. #{CiRefusal.sentence(reason)}", rest: nil, annotations: annotations(job, repo, opts)})
+    |> put_failed_tests([], repo, opts)
+  end
+
+  # Read from every line of the scope, not the ones the answer keeps.
+  defp put_failed_tests(job, lines, repo, opts) do
+    if Keyword.get(opts, :failed_tests, false),
+      do: Map.put(job, :failed_tests, FailedTests.list(read_annotations(job, repo, opts), Enum.map_join(lines, "\n", &StepLog.plain/1))),
+      else: job
   end
 
   # How to read the lines a page left out: the ones before it, a page back, and the ones after it.
@@ -456,13 +467,22 @@ defmodule SymphonyElixir.GitHub.CiLog do
   # The job's check annotations, the lines GitHub shows on the run's summary. An unreadable list
   # leaves them out: the log is what the read is for.
   defp annotations(job, repo, opts) do
-    with true <- Keyword.get(opts, :annotations, true),
-         {:ok, output} <- PullRequest.run_gh(api_args(repo, "repos/#{repo.owner}/#{repo.name}/check-runs/#{job.job_id}/annotations"), opts),
+    if Keyword.get(opts, :annotations, true),
+      do: job |> read_annotations(repo, opts) |> Enum.map(&annotation_line/1) |> Enum.take(@annotation_limit),
+      else: []
+  end
+
+  @doc """
+  The check annotations of a job (its `job_id`) of the repository `repo`, as GitHub's API lists them;
+  `[]` when they can't be read. `opts` go to `gh`.
+  """
+  @spec read_annotations(map(), repo_parts(), keyword()) :: [map()]
+  def read_annotations(%{job_id: job_id}, repo, opts) do
+    with {:ok, output} <- PullRequest.run_gh(api_args(repo, "repos/#{repo.owner}/#{repo.name}/check-runs/#{job_id}/annotations"), opts),
          {:ok, list} when is_list(list) <- Jason.decode(output) do
-      for(%{} = annotation <- list, do: annotation_line(annotation))
-      |> Enum.take(@annotation_limit)
+      Enum.filter(list, &is_map/1)
     else
-      _unasked_or_unreadable -> []
+      _unreadable -> []
     end
   end
 

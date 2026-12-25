@@ -71,8 +71,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   services as its host last said it, the version that is `live`, the last `deploy` a person started, and the
   `adoption` its status is about: `running` or `failed`, else nil. `addresses` are those it is served at, `memory_mb` what
   it is promised of its host, `changes_waiting` whether it was saved since its live version, and `removal` how far its
-  removal is. `host_silence` is the sentence a deploy on its silent host is refused with. `undo_late` says its host is late with an undo of migrations, which a person may end. With its `standing` (`SymphonyElixir.Infrastructure.Versions.standing/2`) it has the newest version
-  (`latest_commit`) and how many the live one is `behind`, and `missing_variables` names the secrets that version needs and nobody has
+  removal is. `host_silence` is the sentence a deploy on its silent host is refused with. `undo_late` says its host is late with an undo of migrations, which a person may end. With its `standing` (`SymphonyElixir.Infrastructure.Versions.standing/3`) it has the newest version
+  (`latest_commit`), the newest that can be deployed (`deployable_commit`) and how many the live one is `behind`, and `missing_variables` names the secrets that version needs and nobody has
   set, nil while they are not known.
   """
   @spec environment(%{
@@ -101,6 +101,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "changes_waiting" => live != nil and environment.current_revision_id != live.revision_id,
       "removal" => EnvironmentRemoval.view(environment),
       "latest_commit" => view[:standing][:latest_commit],
+      "deployable_commit" => view[:standing][:deployable_commit],
       "behind" => view[:standing][:behind],
       "missing_variables" => view[:missing_variables]
     })

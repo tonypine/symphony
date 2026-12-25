@@ -92,9 +92,13 @@ defmodule SymphonyElixir.WalkthroughTest do
 
   describe "check_proofs/2" do
     test "returns the proofs, trimmed, without writing the description" do
-      assert {:ok, [%{step: 1, test: "test/a_test.exs"}, %{step: 2, test: ~s(scenario "pushes the branch")}]} =
+      tests = [%{"file" => "a.test.ts", "name" => "a `b` > c"}, %{"file" => "b.test.ts"}]
+      by_tests = [%{"step" => 1, "tests" => tests}]
+      assert {:ok, [%{step: 1, proof: %{"tests" => ^tests}}]} = Walkthrough.check_proofs(@description, by_tests)
+
+      assert {:ok, [%{step: 1, proof: %{"test" => "`a` works"}}, %{step: 2, proof: %{"test" => ~s(scenario "pushes the branch")}}]} =
                Walkthrough.check_proofs(@description, [
-                 %{"step" => 1, "test" => " test/a_test.exs "},
+                 %{"step" => 1, "test" => " `a` works "},
                  %{"step" => 2, "test" => ~s(scenario "pushes the branch")}
                ])
     end
@@ -109,9 +113,8 @@ defmodule SymphonyElixir.WalkthroughTest do
             {[%{"step" => 1, "test" => "backend-ci › test/x_test.exs"}], "name the test only, never a check"},
             {[%{"step" => 1, "test" => "ci > test/x_test.exs"}], "name the test only, never a check"},
             {[%{"step" => 1, "test" => "QA"}], "`QA` is not a test"},
-            {[%{"step" => 1, "test" => "`test/x_test.exs`"}], "one non-blank line without backticks"},
-            {[%{"step" => 1, "test" => " "}], "one non-blank line without backticks"},
-            {[%{"step" => 1, "test" => "a\nb"}], "one non-blank line without backticks"},
+            {[%{"step" => 1, "test" => " "}], "step 1: the test is blank"},
+            {[%{"step" => 1, "tests" => []}], "its `tests`, each with a `file` and a `name`"},
             {[%{"step" => 0, "test" => "test/x_test.exs"}], "positive integer `step`"},
             {[%{"step" => "1", "test" => "test/x_test.exs"}], "positive integer `step`"},
             {[], "non-empty list"},
@@ -257,7 +260,7 @@ defmodule SymphonyElixir.WalkthroughTest do
     test "a test is written as one plain line that cannot close the block" do
       description = Walkthrough.put_proofs("## User walkthrough\n\n1. Do it.", [%{step: 1, test: "a `b`\n --> c"}])
 
-      assert description =~ "- Step 1 · Proved by: `a b c`\n#{Walkthrough.proofs_end_marker()}"
+      assert description =~ "- Step 1 · Proved by: ``a `b` c``\n#{Walkthrough.proofs_end_marker()}"
       assert String.ends_with?(description, Walkthrough.proofs_end_marker())
     end
 

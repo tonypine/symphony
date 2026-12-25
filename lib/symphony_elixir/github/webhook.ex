@@ -38,7 +38,17 @@ defmodule SymphonyElixir.GitHub.Webhook do
   @typedoc "A job that asks for one of Symphony's runners, in the repository `repo` (`owner/name`)."
   @type job :: %{repo: String.t(), job: Jobs.job()}
 
-  @type delivery :: {:ci, ci_event()} | {:push, push()} | {:release, release()} | {:job, job()} | :ping | :ignored
+  @typedoc "A workflow run that is under way, with a `workflow_run` CI event's fields: `requested` or `in_progress`."
+  @type workflow_run :: ci_event()
+
+  @type delivery ::
+          {:ci, ci_event()}
+          | {:workflow_run, workflow_run()}
+          | {:push, push()}
+          | {:release, release()}
+          | {:job, job()}
+          | :ping
+          | :ignored
 
   @doc "The `github.webhooks` settings, or the defaults (off) when the config can't be read."
   @spec settings() :: Webhooks.t()
@@ -90,6 +100,7 @@ defmodule SymphonyElixir.GitHub.Webhook do
   Reads a delivery: `{:ci, event}` when a check finished or a pull request opened, changed its head,
   closed or reopened (with its head branch, `head_branch`; `merged: true` when it closed by
   merging, which moves its base branch, `base_ref`),
+  `{:workflow_run, event}` when a workflow run was asked for or began, again too,
   `{:push, push}` when a branch moved, `{:release, release}` when a release was published, `{:job, job}`
   when a job that asks for one of Symphony's runners was queued, started or ended, `:ping`
   when GitHub (re)connected the hook, and `:ignored` for anything else, including event types left
@@ -119,6 +130,14 @@ defmodule SymphonyElixir.GitHub.Webhook do
 
       _other ->
         :ignored
+    end
+  end
+
+  # A run that is under way says nothing of a check's end, so it is no CI event: only a page that shows runs reads it.
+  defp parse_event("workflow_run", %{"action" => action, "workflow_run" => %{} = subject} = payload) when action in ["requested", "in_progress"] do
+    with {:ci, _event} = ci <- ci_event("workflow_run", action, Map.get(subject, "head_sha"), nil, nil, []),
+         {:ci, event} <- with_workflow(ci, "workflow_run", subject, payload) do
+      {:workflow_run, event}
     end
   end
 
@@ -192,7 +211,8 @@ defmodule SymphonyElixir.GitHub.Webhook do
        run_id: run_id(Map.get(subject, "id")),
        run_number: positive(Map.get(subject, "run_number")),
        run_attempt: positive(Map.get(subject, "run_attempt")),
-       url: string(Map.get(subject, "html_url"))
+       url: string(Map.get(subject, "html_url")),
+       started_at: parse_datetime(Map.get(subject, "run_started_at"))
      })}
   end
 
