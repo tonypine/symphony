@@ -32,7 +32,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   # How long GitHub is asked which job a runner took, or whether its job is over, before only the usual reads are left.
   @settling_seconds 300
 
-  alias SymphonyElixir.GitHubRunners.{Demand, Jobs, Registration}
+  alias SymphonyElixir.GitHubRunners.{Demand, Disks, Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.Event
@@ -45,7 +45,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @typedoc """
   What an agent says of one runner: whether its program is being made ready, runs, or ended, whether it took a job, whether it
-  broke, why, and the last it printed.
+  broke, why, the last it printed, and of one that ended the job's own disks.
   """
   @type reported_runner :: %{
           id: String.t(),
@@ -53,7 +53,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
           took_job: boolean(),
           broke: boolean(),
           why: String.t() | nil,
-          output: String.t() | nil
+          output: String.t() | nil,
+          disks: [Disks.disk()]
         }
 
   @typedoc "A repository by its key and its name on GitHub: nil for one Symphony no longer has."
@@ -86,7 +87,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
         took_job: said["took_job"] == true,
         broke: said["broke"] == true,
         why: text(said["why"]),
-        output: text(said["output"])
+        output: text(said["output"]),
+        disks: Disks.read(said["disks"])
       }
     end
   end
@@ -285,10 +287,13 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   defp take(%{state: "starting"}, nil, _now), do: :ok
   defp take(runner, nil, now), do: finish(runner, %{lost: true, ended_why: "Its VM no longer runs it."}, now)
 
-  # One that ended by itself says no why, and one Symphony stopped as it waited did not break.
+  # One that ended by itself says no why, and one Symphony stopped as it waited did not break. A disk the job filled is
+  # said too.
   defp take(runner, %{state: "ended"} = said, now) do
     failed? = said.why != nil and (said.broke or runner.state == "starting")
-    fields = %{lost: said.broke, ended_why: said.why, output: said.output}
+    whys = Enum.reject([said.why, Disks.describe_full(said.disks)], &is_nil/1)
+    ended_why = if whys != [], do: Enum.join(whys, " ")
+    fields = %{lost: said.broke, ended_why: ended_why, output: said.output, disks: said.disks}
     if failed?, do: fail(runner, fields, now), else: finish(runner, fields, now)
   end
 
@@ -557,7 +562,10 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   end
 
   defp write_end(runner, fields, now) do
-    Logger.info("A GitHub runner ended runner_id=#{runner.id} host_id=#{runner.host_id} repository=#{runner.github} lost=#{fields.lost} reason=#{fields.ended_why || "its job ended"}")
+    Logger.info(
+      "A GitHub runner ended runner_id=#{runner.id} host_id=#{runner.host_id} repository=#{runner.github} lost=#{fields.lost} reason=#{fields.ended_why || "its job ended"}#{Disks.format_log_fields(fields[:disks])}"
+    )
+
     write_state(runner, "ended", fields, now)
   end
 

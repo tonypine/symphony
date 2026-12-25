@@ -9,6 +9,7 @@ defmodule SymphonyElixir.Infrastructure.Runner do
   agent first said that it got one, which may be before GitHub says which. `ended_why` is why it ended and
   `output` the last lines it printed. `failed_without_job` is true for one whose start or program failed before it got a job. `lost` says that it broke, or its VM did, whatever became of its job. `last_error` is what
   Symphony last failed to do of it with GitHub, in words (its registration not made or not removed), nil once that went through.
+  `disks` are the job's own disks as its VM measured them (`SymphonyElixir.GitHubRunners.Disks`), told as it ended.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -20,7 +21,7 @@ defmodule SymphonyElixir.Infrastructure.Runner do
   def prefix, do: "rnr"
 
   @impl true
-  def fields, do: ~w(host_id repository_id github labels state state_at github_runner_id github_job_id took_job_at lost ended_why failed_without_job output last_error)a
+  def fields, do: ~w(host_id repository_id github labels state state_at github_runner_id github_job_id took_job_at lost ended_why failed_without_job output last_error disks)a
 
   @impl true
   def append_only?, do: false

@@ -4208,7 +4208,10 @@ every published build.
   quotes, it MUST say how many failed in all and name the others with their job ids. Then what done
   means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
-  configured for file nothing.
+  configured for file nothing. A failed job that filled a disk of its Symphony runner, as its VM
+  measured it (never read from a log), MUST be left out, and so MUST a job that only sums it up: the
+  ticket is filed for the other failed jobs, and none is when nothing else failed. When the runner of a
+  failed job has not ended yet, its end is waited for, two minutes at most.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
   evidence to it as a comment and leaves it where it is in the queue; a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
@@ -5862,6 +5865,15 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
   `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
+- A GitHub job on a Linux VM has two disks of its own, for its Docker and for its caches. One the repository's last job in the
+  place left is used again only while it has room: 40% of the Docker disk's bytes and of its files free, 20% of the cache
+  disk's. Otherwise, or when it can't be read, the job MUST start on an empty one. A disk its job filled (less than 5% of its
+  bytes or files left at any time) goes with the runner. The runner's end carries what each disk held at the start, at most and
+  at the end, whether it was reused, and whether it was full (`disks`, absent from an older agent), and Symphony keeps it on
+  the runner's row and logs it.
+- A failed GitHub job that filled a disk is treated as one whose runner broke: it runs again once, on an empty disk, and a
+  release's asks a person first. When a later attempt fills its disk too it is not run again, and
+  `infrastructure.github_job_not_rerun` says so, with the disk as its `cause` and the attempt (`run_attempt`).
 - The third GitHub runner in a row that fails on a host VM or a Mac for the same reason before it got a job (its start failed or was
   declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,

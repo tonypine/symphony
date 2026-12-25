@@ -1060,7 +1060,8 @@ split off (`ticket.filed`); a ticket shipped (entered Done) or cancelled; a rele
 (Symphony's pause lost an update's build reason); the factory paused or resumed (Symphony's own pause
 set or cleared); a `situation.changed` to `waiting_on_you`, `retrying` or `blocked_by_ticket`; the
 third GitHub runner in a row that failed the same way on a VM (`infrastructure.github_runners_failing`);
-a GitHub job whose runner broke that is not run again (`infrastructure.github_job_not_rerun`).
+a GitHub job whose runner broke, or that filled its runner's disk on a second attempt, that is not run
+again (`infrastructure.github_job_not_rerun`).
 
 ## The `rule.action` event
 

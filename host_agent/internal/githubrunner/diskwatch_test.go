@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +18,11 @@ type writingMachine struct {
 	*fakeMachine
 	written map[string]int64
 	err     error
+	// notes counts the reads of how full the jobs' own disks are.
+	notes atomic.Int64
 }
+
+func (m *writingMachine) NoteDiskUse() { m.notes.Add(1) }
 
 func (m *writingMachine) WrittenBytes(context.Context) (map[string]int64, error) {
 	return maps.Clone(m.written), m.err
@@ -63,7 +69,7 @@ func TestTheJobThatFillsTheVMsDiskIsEnded(t *testing.T) {
 	want := manifest.GitHubRunner{ID: "rnr_2", State: manifest.GitHubRunnerEnded, TookJob: true, Broke: true,
 		Why: "The VM was almost out of disk, with 6.4 GB free, and the job wrote 32.0 GB to its work folder, /tmp or its system."}
 	for _, runner := range watch.runners.Reported(ctx) {
-		if runner.ID == "rnr_2" && runner != want {
+		if runner.ID == "rnr_2" && !reflect.DeepEqual(runner, want) {
 			t.Fatalf("%+v", runner)
 		}
 	}
@@ -156,6 +162,9 @@ func TestTheDiskIsWatchedUntilTheAgentEnds(t *testing.T) {
 	<-done
 	if _, left := machine.runners["rnr_1"]; left {
 		t.Fatal("it still runs")
+	}
+	if machine.notes.Load() == 0 {
+		t.Fatal("how full the jobs' own disks are was not read")
 	}
 	// A Machine that can't say what its jobs wrote is not watched.
 	watch.runners.Machine = machine.fakeMachine

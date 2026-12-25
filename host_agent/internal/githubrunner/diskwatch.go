@@ -12,6 +12,8 @@ import (
 // running one has there, beside its capped disks (disks.go).
 type DiskMetered interface {
 	WrittenBytes(ctx context.Context) (map[string]int64, error)
+	// NoteDiskUse has the machine read how full the capped disks are, for what it says of a runner that ended (Found.Disks).
+	NoteDiskUse()
 }
 
 // diskLookEvery is how often the VM's free disk is read, which costs nothing: a job can write gigabytes a second.
@@ -26,7 +28,7 @@ const (
 
 // WatchDisk ends, until ctx does, the job that writes most to the VM's own disk once less is free than has to stay so
 // (capacity.DiskFloorGB): the tickets beside it and the VM's system need that room. read is the size of the VM's disk and
-// what is free of it, 0 when they can't be read.
+// what is free of it, 0 when they can't be read. Each look has the machine read how full the jobs' own disks are too.
 func (r *Runners) WatchDisk(ctx context.Context, read func() (sizeGB, freeGB float64)) {
 	machine, ok := r.Machine.(DiskMetered)
 	if !ok {
@@ -34,6 +36,7 @@ func (r *Runners) WatchDisk(ctx context.Context, read func() (sizeGB, freeGB flo
 	}
 	watch := &diskWatch{runners: r, machine: machine}
 	for {
+		machine.NoteDiskUse()
 		sizeGB, freeGB := read()
 		watch.look(ctx, sizeGB, freeGB)
 		select {

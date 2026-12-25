@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 //go:embed Dockerfile
@@ -61,14 +63,22 @@ type Containers struct {
 	Disks string
 	// FileSystem is the size of the VM's disk and what is free of it, in GB: package machine's, but in a test.
 	FileSystem func() (sizeGB, freeGB float64)
+	// MountedUse is the use of the file system mounted at a path of the VM's, false when none is: package machine's, but in a
+	// test.
+	MountedUse func(path string) (manifest.DiskUse, bool)
 	// WithoutDisks, a test's alone, has the volumes be plain ones, with no cap: it needs no loop device.
 	WithoutDisks bool
 
 	// AgentProgram is the agent's own program, which a job has as symphony-build (package buildstore); "" gives it none.
 	AgentProgram string
 
-	// starting is one at a time: two would take the same place.
+	// starting is held by a start and by a removal: two starts would take the same place, and a start beside a removal could
+	// take the place whose disks the removal is still taking down.
 	starting sync.Mutex
+
+	// disksOf are the disks of each runner the VM has, by its id (diskuse.go).
+	disksMu sync.Mutex
+	disksOf map[string][]*runnerDisk
 }
 
 func (c *Containers) interfaces() string {
@@ -143,7 +153,7 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 	}
 	name := containerName(start.ID)
 	// What a start of it left that the agent's end cut short.
-	if err := c.Remove(ctx, start.ID); err != nil {
+	if err := c.remove(ctx, start.ID); err != nil {
 		return err
 	}
 	if _, err := run(ctx, nil, "docker", "network", "create", "--label", runnerLabel+"="+start.ID, name); err != nil {
@@ -312,9 +322,13 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 			found = append(found, runner)
 			continue
 		}
+		if err := c.findDisks(ctx, runner.ID); err != nil {
+			return nil, err
+		}
 		printed, err := readPrinted(ctx, container, runner.Running)
 		runner.TookJob = printed.TookJob
 		if !runner.Running {
+			runner.Disks = c.measureEnd(ctx, runner.ID)
 			runner.Output = printed.Last()
 			if err != nil {
 				runner.Output += "What it printed could not be read: " + err.Error()
@@ -423,8 +437,15 @@ func (c *Containers) mountedBytes(ctx context.Context, id string) (int64, error)
 }
 
 // Remove is Machine. The volumes of the repository and the place stay, as the files of its disks do: the repository's next job
-// starts from them. The runner's own volumes on those files, and their loop devices, go.
+// starts from them, but for a disk the job filled. The runner's own volumes on those files, and their loop devices, go.
 func (c *Containers) Remove(ctx context.Context, id string) error {
+	c.starting.Lock()
+	defer c.starting.Unlock()
+	return c.remove(ctx, id)
+}
+
+// remove is Remove, with starting held.
+func (c *Containers) remove(ctx context.Context, id string) error {
 	name := containerName(id)
 	if _, err := run(ctx, nil, "docker", "rm", "--force", name); err != nil && !strings.Contains(err.Error(), "No such") {
 		return err

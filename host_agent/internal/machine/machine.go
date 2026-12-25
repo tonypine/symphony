@@ -217,3 +217,8 @@ func BusyShare(before, after CPUTimes) (float64, bool) {
 }
 
 func round(value float64) float64 { return math.Round(value*10) / 10 }
+
+// FileSystemUse is what a file system holds and the most it can, in bytes and in files (inodes).
+type FileSystemUse struct {
+	UsedBytes, SizeBytes, UsedInodes, Inodes int64
+}

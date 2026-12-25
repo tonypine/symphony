@@ -13,16 +13,9 @@ if ! docker info > /dev/null 2>&1; then
   tail -n 20 /var/log/dockerd.log
   exit 70
 fi
-# The caches are kept for the repository's next jobs, and what a week of them left unused is not.
-docker system prune --all --force --filter until=168h > /dev/null 2>&1
-# Where they are, the container's environment says (cacheVariables in disks.go).
+# What the last job left in this Docker and in the caches is there only while it leaves room: the agent decides it before the
+# start (prepareDisk in disks.go). Where the caches are, the container's environment says (cacheVariables in disks.go).
 cache="$(dirname "$RUNNER_TOOL_CACHE")"
-# Nothing on the cache disk is needed: its tools make it again. One four fifths full starts empty, so that no job fails
-# for a cache that grew until the disk was full.
-used="$(df --output=pcent "$cache" 2> /dev/null | tail -n 1 | tr -dc 0-9)"
-if [ "${used:-0}" -ge 80 ]; then
-  find "$cache" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf {} +
-fi
 mkdir -p "$RUNNER_TOOL_CACHE"
 chown runner:runner "$cache" "$RUNNER_TOOL_CACHE"
 # GitHub's program reads it from its environment, and its jobs' steps do not inherit it. It stays in the program's starting
