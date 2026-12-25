@@ -1095,6 +1095,10 @@ defmodule SymphonyElixir.PhaseSteps do
     ["- The run's `handoff` step pushes the branch and opens the pull request, after the checks: in this step, commit your work and end the step."]
   end
 
+  defp what_waits_for_the_handoff(%_{id: "fix"}) do
+    ["- The run's `handoff` step pushes the fix, after the checks: in this step, commit your work and end the step."]
+  end
+
   defp what_waits_for_the_handoff(_step), do: []
 
   defp how_it_ends(%_{mode: "delegated", id: id}, _notes, harness) do

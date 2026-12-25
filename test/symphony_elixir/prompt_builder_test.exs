@@ -2,8 +2,9 @@ defmodule SymphonyElixir.PromptBuilderTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{DecisionRequest, Decisions, Messages, RunKind, TicketEvents, TicketState, WorkflowPreview}
+  alias SymphonyElixir.{DecisionRequest, Decisions, Messages, RunKind, StepList, TicketEvents, TicketState}
   alias SymphonyElixir.TicketEvents.Brief
+  alias SymphonyElixir.WorkflowPreview
 
   test "a check of a template that fails for another reason than the template finds no fault, and logs it" do
     {:ok, workflow} = Workflow.parse_repo_workflow("Kind: {{ run.kind }}")
@@ -38,7 +39,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
     issue_prompt = PromptBuilder.build_prompt(issue)
 
     assert pr_prompt =~ "Symphony PR runtime context:"
-    assert pr_prompt =~ "Push updates to the current PR head branch."
+    assert pr_prompt =~ "Push updates to the current PR head branch (in a run that follows a step list, commit them: its `handoff` step pushes)."
     assert pr_prompt =~ "Use scoped `github_*` tools"
     assert pr_prompt =~ "PR 123 <linear_issue_title>\nFix failing tests"
     assert pr_prompt =~ "Never push to a remote other than the workspace's configured `origin`."
@@ -1569,7 +1570,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     defp repo_prompt(run_kind, extra \\ []) do
       {:ok, workflow} = Workflow.load(@repo_workflow)
-      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "codex", run_kind: run_kind] ++ extra
+      opts = Keyword.merge([workflow: workflow, prompt_mode: :issue, agent_kind: "codex", run_kind: run_kind], extra)
       PromptBuilder.build_prompt(WorkflowPreview.sample_issue(), opts)
     end
 
@@ -1657,6 +1658,36 @@ defmodule SymphonyElixir.PromptBuilderTest do
       assert repo_prompt("ci_fix") =~ "A run never pushes a CI fix before the failed check passes for it."
       assert repo_prompt("ci_fix") =~ "Symphony runs again what failed on GitHub (`The failed check`)"
       assert repo_prompt("ci_fix", step_runner: false) =~ "when you have no way to run it, stop and say so with the question tool instead of pushing"
+    end
+
+    # A coding run on a host has no tool that pushes: Symphony pushes its commits at the `handoff` step.
+    # In Symphony's own instructions and in a repository that has only the playbook, every sentence that
+    # tells a run to push says so of a run that follows a step list.
+    test "a run that follows a step list is told that its handoff step pushes, wherever a run is told to push" do
+      {:ok, playbook_only} = Workflow.parse_repo_workflow("---\nprompts: {}\n---\n{% render \"playbook\" %}\n")
+      conflict = %{pr_url: "https://github.com/example/repo/pull/1", conflict_key: "k", retry_count: 1}
+
+      settings = %{execution: %{harness: "codex"}, pr_review: %{mode: "polling"}}
+
+      for run_kind <- StepList.kinds(), workflow <- [nil, playbook_only] do
+        opts = [step_runner: true, pr_conflict: conflict, settings: settings]
+        opts = if workflow, do: Keyword.put(opts, :workflow, workflow), else: opts
+        prompt = run_kind |> Atom.to_string() |> repo_prompt(opts) |> String.replace(~r/\s+/, " ")
+
+        assert prompt =~ "in a run that follows a step list, commit it instead: its `handoff` step pushes) and record the blocker"
+        assert prompt =~ "feedback-driven changes and push (in a run that follows a step list, commit them and end the step: the list runs the checks and its `handoff` step pushes)"
+        assert prompt =~ "commit, and push gates (in a run that follows a step list, commit and end the step: the list runs the checks again and its `handoff` step pushes)"
+        assert prompt =~ "Push the repair to the same branch (in a run that follows a step list, commit it: its `handoff` step pushes it)"
+        assert prompt =~ "push the PR head branch (in a run that follows a step list, its `handoff` step pushes it)"
+        assert prompt =~ "Fix it on the same branch and push (in a run that follows a step list, commit it: its `handoff` step pushes)"
+        refute prompt =~ "Then hand off: push the branch"
+        refute prompt =~ "Only push after this review is clean"
+        refute prompt =~ "Then push the updates"
+      end
+
+      own = repo_prompt("implementation", step_runner: true)
+      assert own =~ "A run without the `github_push_branch` tool pushes nothing itself: Symphony pushes the commits as the `handoff` step starts"
+      assert own =~ "Then hand off: in the `handoff` step, once the branch is pushed (item 7), open the PR (or update it)."
     end
 
     test "a run with no step list still reads the open findings and leaves the slow checks to CI" do

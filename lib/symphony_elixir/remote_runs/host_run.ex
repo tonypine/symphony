@@ -397,11 +397,12 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   end
 
   # The prompt is rendered with the run's own settings: its harness, its command and their defaults.
-  # It is the first turn's prompt of a coding run on this Mac (`step_runner: false`): the runner adds
-  # each step's own section (`SymphonyElixir.PhaseSteps.prompt_section/3`) at every turn.
+  # Every coding run on a host follows a step list (`SymphonyElixir.StepList`), and its prompt says so
+  # (`step_runner: true`): Symphony runs the checks and pushes at the `handoff` step. The runner adds each
+  # step's own section (`SymphonyElixir.PhaseSteps.prompt_section/4`) at every turn.
   defp prompt(issue, opts) do
     settings = run_settings(Keyword.fetch!(opts, :settings), Keyword.fetch!(opts, :run_profile))
-    FirstTurnPrompt.build(issue, opts |> Keyword.put(:settings, settings) |> Keyword.put_new(:step_runner, false))
+    FirstTurnPrompt.build(issue, opts |> Keyword.put(:settings, settings) |> Keyword.put(:step_runner, true))
   end
 
   defp run_settings(settings, %Config.Runs.Run{} = run), do: Config.for_run(settings, run)

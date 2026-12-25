@@ -1713,10 +1713,13 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert section =~ "ask them with the question tool and end the turn"
       refute section =~ "Reminder"
 
-      # The code step alone is told that the push and the pull request come later.
+      # The code step is told that the push and the pull request come later, a CI fix's that the push does.
       handed_off = "The run's `handoff` step pushes the branch and opens the pull request"
       assert section =~ handed_off
-      refute PhaseSteps.prompt_section(%{code | id: "handoff"}, nil, %{}, nil) =~ handed_off
+      refute PhaseSteps.prompt_section(%{code | id: "handoff"}, nil, %{}, nil) =~ "The run's `handoff` step"
+
+      assert PhaseSteps.prompt_section(%{code | id: "fix"}, nil, %{}, nil) =~
+               "The run's `handoff` step pushes the fix, after the checks: in this step, commit your work and end the step."
 
       assert PhaseSteps.prompt_section(code, nil, %{reminder: true}, nil) =~
                "Reminder: the last turn ended without recording `step.completed` for the `code` step."
