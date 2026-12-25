@@ -103,6 +103,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @symphony_url_wait_ms 5_000
   # The runs that write code: on a web product they may look at what they change (`adapters/3`).
   @coding_kinds [:implementation, :rework]
+  # The runs that walk the step list's test steps (`SymphonyElixir.StepList.steps/2`): each runs the repository's
+  # own tests, so on a web product each needs a browser for the Playwright ones (`browser_adapter/2`).
+  @test_step_kinds [:implementation, :rework, :review_feedback, :ci_fix]
   @look_section """
   ## Look at what you changed
 
@@ -1300,10 +1303,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   defp adapters(_kind, _manifest, _host_kind), do: []
 
-  # A coding run on a web product runs the repository's Playwright tests with the web adapter's
+  # A run that walks the test steps on a web product (a coding run, and a CI Fix or Review Feedback run,
+  # whose steps run the same tests) runs the repository's Playwright tests with the web adapter's
   # headless Chromium, on any host: the host fetches the adapter and the runner points the run's
   # commands at its browser. It opens no ui_* tool, which only `adapters/3` does.
-  defp browser_adapter(kind, %RepoManifest{} = manifest) when kind in @coding_kinds do
+  defp browser_adapter(kind, %RepoManifest{} = manifest) when kind in @test_step_kinds do
     if QaProducts.web_products(manifest) == [], do: nil, else: QaProducts.web_adapter()
   end
 
