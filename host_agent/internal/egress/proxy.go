@@ -397,7 +397,7 @@ func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 	access, who := p.reachFrom(source, ownAddress, target)
 	if access == refused {
 		p.Log.Printf("egress: refused %s → %s", who, target)
-		respond(connection, http.StatusForbidden)
+		respondRefused(connection, notAllowed(target))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
@@ -406,7 +406,7 @@ func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 		if address, err = p.publicAddress(ctx, address); err != nil {
 			cancel()
 			p.Log.Printf("egress: refused %s → %s: %v", who, target, err)
-			respond(connection, http.StatusForbidden)
+			respondRefused(connection, notPublic(target))
 			return
 		}
 	}
@@ -414,12 +414,12 @@ func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 	cancel()
 	if err != nil {
 		p.Log.Printf("egress: %s → %s: %v", source, target, err)
-		respond(connection, http.StatusBadGateway)
+		respondRefused(connection, unreached(target))
 		return
 	}
 	defer upstream.Close()
 	_ = connection.SetReadDeadline(time.Time{})
-	respond(connection, http.StatusOK)
+	_, _ = io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 	// What the client sent past the request is already in reader's buffer.
 	done := make(chan struct{}, 2)
 	go func() {
@@ -447,23 +447,18 @@ func (p *Proxy) servePackages(connection net.Conn, reader io.Reader, source, own
 			registryHost, isPackage = p.Packages.RegistryHost(r.URL.Path)
 		}
 		if !isPackage {
-			refuse(w, http.StatusMethodNotAllowed)
+			refuse(w, clearText)
 			return
 		}
 		if access, who := p.reachFrom(source, ownAddress, net.JoinHostPort(registryHost, "443")); access == refused {
 			p.Log.Printf("egress: refused %s → the packages of %s", who, registryHost)
-			refuse(w, http.StatusForbidden)
+			refuse(w, notAllowed(registryHost))
 			return
 		}
 		p.Packages.ServeHTTP(w, r)
 	})
 	// Done once the server closed the connection.
 	_ = server.Serve(&oneConnection{Conn: connection, reader: reader, closed: make(chan struct{})})
-}
-
-func refuse(w http.ResponseWriter, status int) {
-	w.Header().Set("Connection", "close")
-	w.WriteHeader(status)
 }
 
 // oneConnection is a connection whose first bytes are read already (reader holds them), and the listener that gives it to
@@ -492,10 +487,6 @@ func (c *oneConnection) Read(buffer []byte) (int, error) { return c.reader.Read(
 func (c *oneConnection) Close() error {
 	defer c.once.Do(func() { close(c.closed) })
 	return c.Conn.Close()
-}
-
-func respond(connection net.Conn, status int) {
-	_, _ = fmt.Fprintf(connection, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n\r\n", status, http.StatusText(status))
 }
 
 func closeWrite(connection net.Conn) {

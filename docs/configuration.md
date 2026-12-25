@@ -531,7 +531,10 @@ repositories:
   `toolchain.network` names and the repo's `execution.permissions.network.allowed_domains`. `open` reaches any public host on any port besides: the proxy resolves
   a host the allow list does not name and refuses it when it resolves to an address that is not
   public (loopback, private, link-local, the tailnet's), so the host, its other sandboxes and its
-  network stay out of reach. Symphony reads it at each dispatch, so a change applies to the next
+  network stay out of reach. A host the proxy refuses gets a `403` that names it and says why, in the status line, the
+  `X-Symphony-Egress` header and the body. A run is told in its prompt which hosts it reaches and to ask for another one with
+  a question to the person (a QA pass blocks the step on it), and the Conductor plans with the same list (its facts'
+  `reachable_hosts`). Symphony reads it at each dispatch, so a change applies to the next
   run without a restart. The macOS Repos edit sheet's Source sets it with **Let runs reach any host
   on the internet**.
 - `browser_downloads`: whether the repo's coding runs download the browsers its own Playwright tests

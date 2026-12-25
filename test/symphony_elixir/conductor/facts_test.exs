@@ -831,6 +831,17 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       refute Map.has_key?(open, :answer)
     end
 
+    test "every document names the hosts the runs reach, the ones the repository's manifest names among them", ctx do
+      {:ok, map} = SymphonyElixir.RepoManifest.parse("version: 7\nstatus: empty\ntoolchain:\n  network: [data.example.gov]\n")
+
+      for junction <- [nil, "grooming", "message", "final_check", "after_coding", "during_run"] do
+        assert %{hosts: ["data.example.gov"], internet_access: "strict", always: "the model's API" <> _rest} =
+                 Facts.build(ctx.record, junction, token_cap: nil, records: [], map: map).reachable_hosts
+      end
+
+      assert Facts.build(ctx.record, "after_coding", token_cap: nil, map: nil).reachable_hosts.hosts == []
+    end
+
     test "a ticket with no plan holds none of it", ctx do
       ungroomed = %{ctx.record | issue_id: ctx.issue_id <> "-plain"}
       :ok = RunStore.put_ticket_state(ungroomed)

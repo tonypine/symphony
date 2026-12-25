@@ -155,6 +155,8 @@ a ticket pass; a plan with no `reason` that changes an outcome is refused. When 
 repository's `map`, the plan names the `parts` of it the change touches (a plan you write without
 them keeps the ones of the version before; when the facts' `plan` shows none, you name them), and a
 new QA check names the client it drives (`part`) and its `platform`, or Symphony refuses the plan.
+A run reaches only the facts' `reachable_hosts`, unless its `internet_access` is `open`: never plan work, or steer
+a run to work, that takes something from another host without saying how it gets there.
 {{plan_rule}}
 
 {{plan_form}}
