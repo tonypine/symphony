@@ -65,7 +65,8 @@ defmodule SymphonyElixir.PrDecisionTest do
       [ci: :red, red_kind: :cancelled, cancel_reruns: 2],
       [ci: :red, red_kind: :run_in_progress],
       [ci: :red, red_kind: :human_only],
-      [ci: :red, red_kind: :also_red_on_base]
+      [ci: :red, red_kind: :also_red_on_base],
+      [ci: :red, red_kind: :runner_failure]
     ]
 
     test "a clean PR with no approval on its head is dispatched to the reviewer, whatever CI says" do
@@ -274,7 +275,7 @@ defmodule SymphonyElixir.PrDecisionTest do
 
     test "rule ids are unique and each rule names its phases and a line for the docs" do
       assert Enum.uniq(@ids) == @ids
-      assert length(@ids) == 39
+      assert length(@ids) == 40
 
       for rule <- PrDecision.rules() do
         assert rule.phases != [] and rule.phases -- Facts.phases() == []
@@ -332,7 +333,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
 
     test "no rule written for a clean PR matches an unknown reading: a return from CI Fix, a review, QA, a rework run, a merge" do
-      clean_rules = ["R17", "R18", "R19", "R19a", "R19b", "R20a", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33"]
+      clean_rules = ["R17", "R18", "R19", "R19a", "R19b", "R19c", "R20a", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33"]
 
       for %Facts{mergeable: :unknown} = facts <- Facts.combinations(), rule <- PrDecision.rules(), rule.id in clean_rules do
         refute PrDecision.matches?(rule, facts), "#{rule.id} matched #{inspect(Map.take(facts, [:phase, :ci, :review, :run, :pr]))}"
@@ -596,6 +597,50 @@ defmodule SymphonyElixir.PrDecisionTest do
 
       assert %Action{rule: "R29", kind: :merge_now} = decide(phase: :merging, ci: :green)
       assert %Action{rule: "R21", kind: :ci_fix, args: %{origin: :qa}} = decide(phase: :qa, ci: :red, rerun_done: true)
+    end
+
+    @full "The job's Docker disk was full: 17.0 of 17.0 GB."
+
+    defp runner_failure(attrs), do: Map.merge(%{checks: ["images"], reason: @full, no_rerun: nil}, attrs)
+
+    test "a check that failed for Symphony's runner and is run again waits on CI, saying so (R24, R32, R19b)" do
+      again = "The `images` check on PR #42 failed for the runner, not for the code, and Symphony has GitHub run it again. #{@full}"
+      awaited = [ci: :pending, runner_failure: runner_failure(%{})]
+
+      in_qa = decide([phase: :qa] ++ awaited)
+      assert %Action{rule: "R24", kind: :wait, owner: :ci, reason: ^again, clears_when: "the rerun reports"} = in_qa
+      in_merging = decide([phase: :merging, auto_merge: :armed] ++ awaited)
+      assert %Action{rule: "R32", kind: :wait, owner: :ci, reason: merging} = in_merging
+      assert merging == "#{again} Auto-merge lands it when its checks pass"
+
+      two = runner_failure(%{checks: ["images", "e2e"]})
+      assert decide(phase: :qa, ci: :pending, runner_failure: two).reason =~ "and Symphony has GitHub run them again."
+
+      assert %Action{rule: "R24", owner: :ci, clears_when: "the VM says how the runner ended, or two minutes pass", reason: unknown} =
+               decide(phase: :qa, ci: :pending, runner_failure: runner_failure(%{reason: nil}))
+
+      assert unknown =~ "The `images` check"
+      assert unknown =~ "the VM has not said yet how the runner ended"
+
+      beside = red(red_kind: :run_in_progress, failing_check: "gate", runner_failure: runner_failure(%{}))
+      assert %Action{rule: "R19b", owner: :ci, clears_when: "the workflow run finishes"} = beside
+      assert beside.reason == "#{again} The `gate` check failed too: Symphony acts on it once its workflow run finishes"
+    end
+
+    test "a check that failed for Symphony's runner and is not run again waits on a person, with no rerun and no CI Fix (R19c)" do
+      failure = runner_failure(%{no_rerun: "this was a second attempt already"})
+
+      for phase <- [:qa, :rework, :ci_fix, :merging] do
+        facts = [phase: phase, ci: :red, red_kind: :runner_failure, failing_check: "images", red_attempts: 10]
+        action = decide(facts ++ [runner_failure: failure])
+        assert %Action{rule: "R19c", kind: :wait, owner: :person, clears_when: clears_when} = action
+        assert clears_when == "the job is run again on GitHub, or a new commit is pushed"
+
+        assert action.reason ==
+                 "The `images` check on PR #42 failed for the runner, not for the code. #{@full} Symphony does not run it again: this was a second attempt already"
+
+        assert %Action{rule: "R19c", reason: "The `images` check on PR #42 failed for the runner" <> _rest} = decide(facts)
+      end
     end
 
     test "TP-1196: a failed check in a run still going waits on CI in every phase with a PR, naming the check (R19b)" do

@@ -264,8 +264,13 @@ defmodule SymphonyElixir.PrWatch.Repo do
       redecide: MapSet.new()
     }
 
-    if Keyword.get(opts, :follow_records, true), do: ObservabilityPubSub.subscribe_ticket_records()
+    if Keyword.get(opts, :follow_records, true), do: subscribe()
     {:ok, schedule(state, 0)}
+  end
+
+  defp subscribe do
+    :ok = ObservabilityPubSub.subscribe_ticket_records()
+    :ok = ObservabilityPubSub.subscribe_ticket_events()
   end
 
   @impl true
@@ -350,6 +355,16 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   def handle_info({:ticket_record, _repo_key, _issue_id, :changed, _fields}, state), do: {:noreply, state}
 
+  # A VM said how a runner ended: the head of a check that waits to know it is read again.
+  def handle_info({:ticket_event, %{type: "infrastructure.github_runner_changed"}}, state),
+    do: {:noreply, confirm(state, list_runner_failures(state, &is_nil(&1.reason)), 0)}
+
+  # Symphony does not run a job again after all: the heads that wait for a rerun are read again.
+  def handle_info({:ticket_event, %{type: "infrastructure.github_job_not_rerun"}}, state),
+    do: {:noreply, confirm(state, list_runner_failures(state, &is_nil(&1.no_rerun)), 0)}
+
+  def handle_info({:ticket_event, _notice}, state), do: {:noreply, state}
+
   def handle_info(:redecide, state) do
     {_reply, state} = tick(%{state | redecide: MapSet.new()}, {:only, state.redecide}, :record)
     {:noreply, state}
@@ -364,6 +379,14 @@ defmodule SymphonyElixir.PrWatch.Repo do
     else
       _not_followed -> state
     end
+  end
+
+  # The tickets whose last read has a check that failed for its runner, as `awaited?` picks them.
+  defp list_runner_failures(state, awaited?) do
+    for {issue_id, record} <- ticket_states(state),
+        %{facts: %{runner_failure: %{} = failure}} <- [TicketState.pr_watch(record)],
+        awaited?.(failure),
+        do: issue_id
   end
 
   # One re-decision in flight: a change that arrives while one is queued joins it.
@@ -724,7 +747,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
       Keyword.merge(gh_opts(state) ++ base_opts(state),
         required_checks: known.(:required),
         base_workflows: known.(:workflows),
-        base_comparisons: known.(:comparisons)
+        base_comparisons: known.(:comparisons),
+        now: now
       )
 
     case fetch.read(pr_url, opts) do

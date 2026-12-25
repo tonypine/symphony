@@ -929,9 +929,10 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
 - The agent says whether a runner took a job, from what GitHub's program prints (`Running job: `), and reports a runner's end at
   once. Symphony then asks GitHub for the repository's jobs, unless a delivery said it already, and starts the next one's runner in the
   same look. A runner that took a job is no failed start.
-- A job whose runner broke, or that filled a disk of its runner's, runs again once. One that fills its disk on a later attempt
-  too is recorded, once, as `infrastructure.github_job_not_rerun`, with the disk and the attempt; no one is asked, and no fix
-  ticket is filed on the repository for either attempt (`MainWorkflows`). A job of `release.yml` never does by itself: a question asks a person. A job whose
+- A job whose runner broke, or that filled a disk of its runner's, runs again once. One that fails for its runner on a
+  later attempt too is recorded, once, as `infrastructure.github_job_not_rerun`, with why and the attempt; no one is asked. No fix
+  ticket is filed on the repository for either attempt (`MainWorkflows`, `ReleaseBuild`), and a pull request's check that failed so
+  is no failed check of its (`PrWatch.RunnerFailures`): all ask `GitHubRunners.JobFailures`. A job of `release.yml` never does by itself: a question asks a person. A job whose
   workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is
   asked: `infrastructure.github_job_not_rerun` records it, with the cause.
 - The third runner in a row that fails on a VM for the same reason with no job yet is recorded, once, as

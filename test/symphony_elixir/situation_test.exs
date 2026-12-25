@@ -1014,6 +1014,15 @@ defmodule SymphonyElixir.SituationTest do
       assert %{kind: "waiting_for_ci", waits_on: %{pr: 741, check: "coverage (1/4)"}} = compute(record(%{phase: "Code Review", pr_watch: still_going}))
     end
 
+    test "a check that failed for Symphony's runner says that it is run again" do
+      reason = "The `images` check on PR #741 failed for the runner, not for the code, and Symphony has GitHub run it again. The job's Docker disk was full: 17.0 of 17.0 GB."
+      failure = %{checks: ["images"], reason: "The job's Docker disk was full: 17.0 of 17.0 GB.", no_rerun: nil}
+      decision = %{since: @at, owner: :ci, reason: reason}
+      awaited = watch(%{runner_failure: failure, running_checks: ["images"]}, %{decision: decision})
+      situation = compute(record(%{phase: "QA", pr_watch: awaited}))
+      assert %{kind: "waiting_for_ci", cause: ^reason, waits_on: %{pr: 741, check: "images"}} = situation
+    end
+
     test "reads from the watcher when no push names the head" do
       decided = watch(%{}, %{decision: %{since: @at}})
 

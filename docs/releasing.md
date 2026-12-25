@@ -255,9 +255,10 @@ Todo, through Symphony's record, with the commit, the workflow, job and step tha
 error line and the end of the step's log, and what done means. A later failure of the same
 workflow is added to that ticket while it is open, as a comment and on its history, and a plan not
 yet written is drafted again with it; another workflow's failure files its own. A
-cancelled run, a run no machine took, and a pull request's run file nothing. Nor does a job that filled
-the disk of its Symphony runner: Symphony runs it again itself, once, on an empty disk, and the Journal
-says when that attempt fills its disk too.
+cancelled run, a run no machine took, and a pull request's run file nothing. Nor does a job that failed
+for its Symphony runner (the runner broke, or its disk was full): Symphony runs it again itself, once, and
+the Journal says when that attempt fails for its runner too. A release gate that failed only for its
+runner files none either: Symphony reruns the build once, and asks you when that attempt fails so too.
 
 A fix ticket holds nothing back: every other ticket is dispatched as usual. It is filed at the top
 of the dispatch queue, and moved back there when a later failure reuses it, so it starts first.

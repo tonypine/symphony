@@ -27,6 +27,11 @@ defmodule SymphonyElixir.HumanActions.PlainWordsTest do
     assert PlainWords.tokens("a stray %} closer and {% opener") == [template: "%}", template: "{%"]
   end
 
+  test "a slash alone between words, as in GitHub's name of a called workflow's job, is no path" do
+    assert PlainWords.tokens("the job “publish / release” failed") == []
+    assert PlainWords.scrub("publish / release") == "publish / release"
+  end
+
   test "finds a path" do
     assert PlainWords.tokens("See lib/… and lib/foo, ./setup, ~/notes, /etc and a/b/c.") ==
              [path: "lib/", path: "lib/foo", path: "./setup", path: "~/notes", path: "/etc", path: "a/b/c"]

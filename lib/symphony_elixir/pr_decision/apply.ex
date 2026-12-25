@@ -130,7 +130,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
   @in_progress_state "In Progress"
 
   # The CI rows (`pull_requests.checks`).
-  @ci_rules ["R17", "R19", "R19a", "R19b", "R20a", "R20", "R21", "R22", "U2"]
+  @ci_rules ["R17", "R19", "R19a", "R19b", "R19c", "R20a", "R20", "R21", "R22", "U2"]
   # The landing rows, and a conflict in `Merging` (`pull_requests.auto_merge`).
   @landing_rules ["R3", "R29", "R30", "R31"]
   @conflict_rules ["R14", "R14a", "R15", "R15a"]

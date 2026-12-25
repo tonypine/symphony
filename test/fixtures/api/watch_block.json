@@ -62,6 +62,7 @@
     "read_at": "2026-10-16T12:00:00Z",
     "red_attempts": 0,
     "red_kind": "failure",
+    "runner_failure": null,
     "rerun_done": false,
     "review": "pending",
     "review_comments": "none",

@@ -1814,10 +1814,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       look!()
       assert length(calls(github)) == asked
 
-      # Its second attempt breaks too: it stays failed.
+      # Its second attempt breaks too: it stays failed, and an event says so.
       record!(job(5, "completed", %{"conclusion" => "failure", "run_attempt" => 2, "runner_name" => runner.id}))
       look!()
+      look!()
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
+      assert [%{payload: %{github_job_id: 5, run_attempt: 2, cause: "The job's runner broke. It was killed."}}] = not_run_again_events()
     end
 
     test "a rerun GitHub refuses for good is said as a warning", %{github: github} = world do
@@ -1863,12 +1865,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert not_run_again_events() == []
 
       record!(job(5, "completed", %{"conclusion" => "failure", "run_attempt" => 2, "runner_name" => runner.id}))
-      assert capture_log(fn -> look!() end) =~ "A GitHub job run again already filled its disk github_job_id=5 repository=acme/web run_attempt=2"
+      assert capture_log(fn -> look!() end) =~ "A GitHub job run again already failed for its runner github_job_id=5 repository=acme/web run_attempt=2"
       look!()
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
       assert [%{payload: payload}] = not_run_again_events()
       assert payload == %{github_job_id: 5, repository_id: "web", name: "test 5", run_attempt: 2, cause: "The job's Docker disk was full: 11.9 of 12.0 GB."}
-      assert %{rerun: "disk_full"} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
+      assert %{rerun: "failed_again"} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
     end
 
     test "a release's job that filled its runner's disk asks, with the disk", %{github: github} = world do
@@ -1885,6 +1887,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       broken!(world, job(1, "queued"))
       look!()
       assert [%{title: "acme/web's release broke off", step: "github_job:" <> _id} = question] = Questions.open(:symphony)
+      assert question.question == "\"test 1\" failed. The job's runner broke. It was killed. Should Symphony run it again?"
       look!()
       assert [_one] = Questions.open(:symphony)
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))

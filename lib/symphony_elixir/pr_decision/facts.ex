@@ -10,7 +10,8 @@ defmodule SymphonyElixir.PrDecision.Facts do
     default otherwise. `combinations/1` enumerates every combination, which is how the table test
     proves that every situation has exactly one rule.
   - **Carried.** Names and numbers the action quotes back (the PR number, the base branch, why a
-    head reads as having no CI, the phase a CI Fix run returns to, the failing check, the evidence
+    head reads as having no CI, the phase a CI Fix run returns to, the failing check, the checks
+    that failed for Symphony's own runner and why, the evidence
     of each fix run, what a check red on the base too was compared with, the cancelled checks the
     base doesn't require that were set aside past their reruns). They never choose a rule.
     `ahead` and `competing` are both: a rule reads them only as empty or not, and the action names
@@ -71,6 +72,14 @@ defmodule SymphonyElixir.PrDecision.Facts do
   """
   @type base_red :: %{check: String.t() | nil, sha: String.t() | nil, run_id: String.t(), basis: base_basis()}
 
+  @typedoc """
+  The checks of the head that failed for Symphony's own runner, not for the code: their names, why in sentences (nil while the
+  VM has not said how the runner ended), and why Symphony does not run them again, nil when it does
+  (`SymphonyElixir.PrWatch.RunnerFailures`). With `red_kind: :runner_failure` they are not run again; else their rerun is
+  still to report, and the head reads as pending.
+  """
+  @type runner_failure :: %{checks: [String.t()], reason: String.t() | nil, no_rerun: String.t() | nil}
+
   @type t :: %__MODULE__{
           phase: phase(),
           origin: :code_review | :qa | :rework | :merging | nil,
@@ -90,7 +99,8 @@ defmodule SymphonyElixir.PrDecision.Facts do
           no_ci: :not_configured | :not_reported,
           missing_checks: [String.t()],
           running_checks: [String.t()],
-          red_kind: :failure | :cancelled | :human_only | :also_red_on_base | :run_in_progress,
+          red_kind: :failure | :cancelled | :human_only | :also_red_on_base | :run_in_progress | :runner_failure,
+          runner_failure: runner_failure() | nil,
           base_red: base_red() | nil,
           failing_check: String.t() | nil,
           set_aside: [String.t()],
@@ -134,6 +144,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
             missing_checks: [],
             running_checks: [],
             red_kind: :failure,
+            runner_failure: nil,
             base_red: nil,
             failing_check: nil,
             set_aside: [],
@@ -161,6 +172,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
   # In enumeration order: a condition only names a fact listed before it. Each count lists the
   # value just under its limit and the limit itself (`max_red_attempts` is 10; conflicts stop at 3;
   # a cancelled run is rerun twice).
+  @red_kinds [:failure, :cancelled, :human_only, :also_red_on_base, :run_in_progress, :runner_failure]
   @domains [
     {:phase, @phases},
     {:github, [:ok, :rate_limited]},
@@ -174,7 +186,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
     {:review, [:pending, :approved], [phase: [:code_review], pr: [:open, :draft]]},
     {:review, [:pending, :changes_requested], [phase: [:rework], pr: [:open, :draft]]},
     {:ci, [:pending, :green, :none, :red, :required_missing], @with_pr},
-    {:red_kind, [:failure, :cancelled, :human_only, :also_red_on_base, :run_in_progress], [ci: [:red]]},
+    {:red_kind, @red_kinds, [ci: [:red]]},
     {:cancel_reruns, [1, 2], [ci: [:red], red_kind: [:cancelled]]},
     {:base_held, [false, true], @red_failure},
     {:rerun_done, [false, true], @red_failure},

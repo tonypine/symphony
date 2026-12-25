@@ -16,11 +16,12 @@ defmodule SymphonyElixir.MainWorkflows do
       business). A failed run (`failure`, `timed_out`) has the jobs of its failed attempt read
       (`SymphonyElixir.GitHub.PullRequest.attempt_jobs/4`: which job and step failed), then
       `failed/2` files or adds to the fix ticket; a run whose jobs ran no step had no
-      machine and files nothing; a cancelled run files nothing. A failed job that filled its runner's
-      disk (`SymphonyElixir.GitHubRunners.Disks`, as the VM measured it) failed for the disk, not
-      for the repository's code: it is left out, and so is a job that only sums it up, and a run
-      where nothing else failed files nothing. `SymphonyElixir.GitHubRunners.Reruns` runs it again,
-      and records an infrastructure event when that attempt fills its disk too. A passed run calls `passed/2`.
+      machine and files nothing; a cancelled run files nothing. A job that failed for its runner
+      (`SymphonyElixir.GitHubRunners.JobFailures`: the runner broke, or its disk was full), not for
+      the repository's code, is left out, and so is a job that only sums it up, and a run where
+      nothing else failed files nothing. `SymphonyElixir.GitHubRunners.Reruns` runs it again, and
+      records an infrastructure event when that attempt fails for its runner too. A passed run
+      calls `passed/2`.
     * `SymphonyElixir.ReleaseBuild` reads the `release` workflow, whose builds it also reruns and
       asks about, and calls `failed/2` when the step that failed is in its release gate's job
       (`SymphonyElixir.ReleaseBuild.gate_failure?/1`), and `passed/2` when a build is published.
@@ -93,7 +94,7 @@ defmodule SymphonyElixir.MainWorkflows do
   alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore}
   alias SymphonyElixir.Dispatch.Queue
   alias SymphonyElixir.GitHub.{CiRefusal, FailedJobs, PullRequest, Repo}
-  alias SymphonyElixir.GitHubRunners.Disks
+  alias SymphonyElixir.GitHubRunners.JobFailures
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
@@ -112,9 +113,6 @@ defmodule SymphonyElixir.MainWorkflows do
   # Linear's priority scale: 1 is Urgent.
   @urgent 1
   @failed_conclusions ["failure", "timed_out"]
-  # How long the end of a failed job's runner is waited for: its VM says it as the runner ends, about when GitHub says
-  # that the run did.
-  @runner_end_timeout_ms 120_000
   @pull_request_triggers ["pull_request", "pull_request_target"]
 
   @typedoc """
@@ -224,13 +222,13 @@ defmodule SymphonyElixir.MainWorkflows do
 
   # Which job and step of the failed attempt failed. A run whose jobs ran no step was cancelled for
   # lack of a machine (GitHub may end it as `failure`): nothing broke. A read that fails files the
-  # ticket with the run alone, so a red `main` is never dropped. A job that filled its runner's disk
-  # is Symphony's to run again: the ticket is filed for the other failed jobs alone.
+  # ticket with the run alone, so a red `main` is never dropped. A job that failed for its runner is
+  # Symphony's to run again: the ticket is filed for the other failed jobs alone.
   defp read_failure(run, opts) do
     case attempt_jobs(run, opts) do
       {:ok, jobs} ->
         if Enum.any?(jobs, &(&1.steps != [])) do
-          file_for_own_failures(run, note_full_disks(jobs, opts), opts)
+          file_for_own_failures(run, note_runner_failures(jobs, opts), opts)
         else
           Logger.info("The #{run.workflow} run #{run.run_id} on #{@branch} of #{run.repo} ran no step (no machine took it); filed no fix ticket")
           :ignored
@@ -242,22 +240,22 @@ defmodule SymphonyElixir.MainWorkflows do
     end
   end
 
-  defp note_full_disks(jobs, opts) do
+  defp note_runner_failures(jobs, opts) do
     runner_ids = for %{conclusion: "FAILURE", runner_name: name} when is_binary(name) <- jobs, do: name
-    full = Disks.find_full(runner_ids, Keyword.get(opts, :runner_end_timeout_ms, @runner_end_timeout_ms))
-    Enum.map(jobs, &if(sentence = full[&1.runner_name], do: Map.put(&1, :full_disk, sentence), else: &1))
+    timeout_ms = Keyword.get(opts, :runner_end_timeout_ms, JobFailures.runner_end_timeout_ms())
+    JobFailures.put_reasons(jobs, JobFailures.await(runner_ids, timeout_ms))
   end
 
   defp file_for_own_failures(run, jobs, opts) do
-    case for(%{full_disk: sentence} = job <- jobs, do: "#{job.name}: #{sentence}") do
+    case for(%{runner_failure: reason} = job <- jobs, do: "#{job.name}: #{reason}") do
       [] -> failed(Map.merge(run, %{failure: failure(jobs), jobs: jobs}), opts)
-      full -> file_for_other_jobs(run, jobs, full, opts)
+      reasons -> file_for_other_jobs(run, jobs, reasons, opts)
     end
   end
 
-  defp file_for_other_jobs(run, jobs, full, opts) do
-    own = FailedJobs.reject_full_disks(run.repo, jobs, gh_runner(opts))
-    Logger.warning("Jobs of the #{run.workflow} run #{run.run_id} on #{@branch} of #{run.repo} failed for their runner's disk, which is no failure of the repository's: #{Enum.join(full, " ")}")
+  defp file_for_other_jobs(run, jobs, reasons, opts) do
+    own = FailedJobs.reject_runner_failures(run.repo, jobs, gh_runner(opts))
+    Logger.warning("Jobs of the #{run.workflow} run #{run.run_id} on #{@branch} of #{run.repo} failed for their runner, which is no failure of the repository's: #{Enum.join(reasons, " ")}")
 
     case failure(own) do
       nil -> :ignored

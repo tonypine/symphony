@@ -24,6 +24,11 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   tests or only the names were compared). A read GitHub's rate limit refused is
   `{:error, {:rate_limited, reset_at}}`.
 
+  A check that failed for Symphony's own runner is not a failed check of the PR
+  (`SymphonyElixir.PrWatch.RunnerFailures`): one that is run again reads as still to report, and a
+  head whose only failures are ones that are not reads `red_kind: :runner_failure`. `runner_failure`
+  names the checks and says why.
+
   `failure/3` reads the red head's failure the same-failure streak compares: its failed check and the
   first line of its failed log, once per head.
 
@@ -40,7 +45,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
 
   alias SymphonyElixir.{CiPoller, PrDecision.Facts, PrWatch}
   alias SymphonyElixir.GitHub.{FailedLog, PullRequest}
-  alias SymphonyElixir.PrWatch.Snapshot
+  alias SymphonyElixir.PrWatch.{RunnerFailures, Snapshot}
 
   @base_runs_limit 30
   @log_lines 20
@@ -108,7 +113,8 @@ defmodule SymphonyElixir.PrWatch.Fetch do
           missing_checks: [String.t()],
           running_checks: [String.t()],
           stale_checks: [stale_check()],
-          red_kind: :failure | :cancelled | :human_only | :also_red_on_base | :run_in_progress,
+          red_kind: :failure | :cancelled | :human_only | :also_red_on_base | :run_in_progress | :runner_failure,
+          runner_failure: Facts.runner_failure() | nil,
           past_human_only: :green | :pending | nil,
           past_cancelled: :green | :pending | :required_missing | nil,
           base_red: Facts.base_red() | nil,
@@ -172,7 +178,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   branch has workflow files (`%{base => boolean}`), read and carried as `workflows: {base, boolean}`
   the same way; `:base_comparisons`, the comparisons of a red head's failed logs with the base's
   already made (`%{comparison_key => basis}`), not read again, while the ones made now are carried as
-  `comparisons`; `:base_branch`, the branch the repo's PRs merge into (else the repository's default
+  `comparisons`; `:now`, when the read is made; `:base_branch`, the branch the repo's PRs merge into (else the repository's default
   branch); `:gh_runner` and `:cwd`, passed to `gh`.
   """
   @spec read(String.t(), keyword()) :: {:ok, read()} | {:error, term()}
@@ -195,8 +201,11 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   def facts(ticket, read) do
     pr_facts =
       case read do
-        nil -> %{pr: :missing}
-        read -> Map.take(read, [:pr, :pr_number, :base, :base_ref, :auto_merge, :ci, :no_ci, :missing_checks, :running_checks, :red_kind, :base_red, :failing_check, :set_aside, :mergeable])
+        nil ->
+          %{pr: :missing}
+
+        read ->
+          Map.take(read, [:pr, :pr_number, :base, :base_ref, :auto_merge, :ci, :no_ci, :missing_checks, :running_checks, :red_kind, :runner_failure, :base_red, :failing_check, :set_aside, :mergeable])
       end
 
     ticket
@@ -340,6 +349,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
       running_checks: [],
       stale_checks: [],
       red_kind: :failure,
+      runner_failure: nil,
       past_human_only: nil,
       past_cancelled: nil,
       base_red: nil,
@@ -364,14 +374,16 @@ defmodule SymphonyElixir.PrWatch.Fetch do
     base_ref = pull["baseRefName"]
     base_branch = Keyword.get(opts, :base_branch) || get_in(repository, ["defaultBranchRef", "name"])
     head_sha = pull["headRefOid"]
-    checks = checks(pr_url, head_sha, pull, opts)
+    checks = pr_url |> checks(head_sha, pull, opts) |> RunnerFailures.settle(gh_repo(repo), head_sha, opts)
     {known, required} = required(pr_url, base_ref, checks, opts)
     names = known || []
     {workflows?, workflows} = workflows(pr_url, base_ref, checks, names, opts)
     ci = ci(checks, names, workflows?)
-    failing = Enum.filter(checks, &(PullRequest.check_result(&1) == :failed))
+    {runner_failed, failing} = checks |> Enum.filter(&(PullRequest.check_result(&1) == :failed)) |> Enum.split_with(&is_map_key(&1, :runner_failure))
     in_progress? = PullRequest.failed_run_in_progress?(checks)
-    {red_kind, base_red, comparisons} = red(elem(ci, 0), failing, in_progress?, known, base_ref, repo, opts)
+    failed = {failing, runner_failed != []}
+    {red_kind, base_red, comparisons} = red(elem(ci, 0), failed, in_progress?, known, base_ref, repo, opts)
+    runner_failure = RunnerFailures.describe(checks, if(red_kind == :runner_failure, do: :not_rerun, else: :awaited))
     known_required = known_required(known, base_ref, checks, opts)
 
     read = %{
@@ -391,10 +403,11 @@ defmodule SymphonyElixir.PrWatch.Fetch do
       running_checks: for(check <- checks, PullRequest.check_result(check) == :pending, uniq: true, do: check.name),
       stale_checks: for(%{stale: true} = check <- checks, do: %{name: check.name, since: check.stale_since}),
       red_kind: red_kind,
+      runner_failure: runner_failure,
       past_human_only: past_human_only(red_kind, checks),
       past_cancelled: past_cancelled(red_kind, checks, known),
       base_red: base_red,
-      failing_check: failing_check(red_kind, failing, known_required),
+      failing_check: if(red_kind == :runner_failure, do: hd(runner_failure.checks), else: failing_check(red_kind, failing, known_required)),
       failed_checks: Enum.map(failing, &Map.take(&1, [:name, :run_id, :job_id, :workflow_name, :conclusion])),
       check_names: checks |> Enum.map(& &1.name) |> Enum.uniq(),
       run_ids: run_ids(checks),
@@ -612,9 +625,19 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   # A real failure in a workflow run that is still going is `:run_in_progress`: GitHub refuses its
   # rerun, its failed log can't be read yet, and its other jobs may still fail. A failed check of a
   # run still going holds a real failure of a run that ended too, since the rerun takes them all.
-  defp red(:red, failing, in_progress?, known, base_ref, repo, opts) do
-    real_failure? = not Enum.all?(failures(failing), &CiPoller.human_only_check?/1)
+  # With no real failure beside them, checks that failed for Symphony's runner and are not run again
+  # (`runner_failed?`) are what holds the head: `:runner_failure`.
+  defp red(:red, {failing, runner_failed?}, in_progress?, known, base_ref, repo, opts) do
+    real_failure? = not Enum.all?(failures(failing), &(CiPoller.human_only_check?(&1) or cancelled?(&1)))
 
+    if runner_failed? and not real_failure?,
+      do: {:runner_failure, nil, %{}},
+      else: red_for_code(failing, real_failure?, in_progress?, known, base_ref, repo, opts)
+  end
+
+  defp red(_ci, _failed, _in_progress?, _known, _base_ref, _repo, _opts), do: {:failure, nil, %{}}
+
+  defp red_for_code(failing, real_failure?, in_progress?, known, base_ref, repo, opts) do
     cond do
       Enum.all?(failing, &CiPoller.human_only_check?/1) -> {:human_only, nil, %{}}
       Enum.all?(failing, &cancelled?/1) -> {:cancelled, nil, %{}}
@@ -624,8 +647,6 @@ defmodule SymphonyElixir.PrWatch.Fetch do
       true -> {:cancelled, nil, %{}}
     end
   end
-
-  defp red(_ci, _failing, _in_progress?, _known, _base_ref, _repo, _opts), do: {:failure, nil, %{}}
 
   defp required?(check, known), do: not is_list(known) or check.name in known
 
@@ -671,12 +692,16 @@ defmodule SymphonyElixir.PrWatch.Fetch do
 
   defp past_cancelled(_red_kind, _checks, _names), do: nil
 
+  # A repository as `gh` names it.
+  defp gh_repo({"github.com", owner, name}), do: "#{owner}/#{name}"
+  defp gh_repo({host, owner, name}), do: "#{host}/#{owner}/#{name}"
+
   # Each failing check is red on the base too: the job of the same name failed in its workflow's
   # latest finished run on the base and, when the head's failed log names failing tests, failed every
   # one of them there too. A head log that names none, or a log that can't be read, leaves the
   # comparison by name only. The base red names the first check's base run and commit.
-  defp red_on_base(failing, base_ref, {host, owner, name}, opts) when is_binary(base_ref) do
-    repo = if host == "github.com", do: "#{owner}/#{name}", else: "#{host}/#{owner}/#{name}"
+  defp red_on_base(failing, base_ref, repo, opts) when is_binary(base_ref) do
+    repo = gh_repo(repo)
     opts = Keyword.put(opts, :repo, repo)
 
     with false <- Enum.any?(failing, &is_nil(&1.workflow_name)),

@@ -113,7 +113,8 @@ labels, effects or trade-offs hold:
 An agent's request is refused with the `invalid_human_action` error; Symphony's own requests are
 written to pass, and the text they quote from elsewhere (a ticket's title, a failure's reason) is said
 in plain words before it is quoted. The `invalid_human_action` error names each token and its field and asks for plain words. Ticket
-identifiers (`TP-891`), PR numbers (`#448`, `PR #448`), numbers and ordinary sentences pass.
+identifiers (`TP-891`), PR numbers (`#448`, `PR #448`), numbers, a slash alone
+between words (`publish / release`) and ordinary sentences pass.
 
 The rest of the standard (a question that stands alone, the rest of the jargon, short sentences) is
 not something a machine can check; it is on the writer.
