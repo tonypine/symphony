@@ -81,7 +81,7 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     assert [
              {"mix test test/app_test.exs", ^workspace, %{}},
-             {"make fixtures", ^macos, %{"FIXTURES" => "1"}},
+             {"make fixtures", ^workspace, %{"FIXTURES" => "1"}},
              {"swift test --filter '^\\w+\\.ShiftTests/' --parallel --xunit-output " <> report, ^macos, %{}}
            ] =
              ran()
@@ -306,6 +306,26 @@ defmodule SymphonyElixir.TestRunnerTest do
     refute TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :linux)
     assert TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :macos)
     refute TestRunner.test_file?(toolchain([]), "lib/app.ex", :linux)
+  end
+
+  test "a before step runs from its own dir, the workspace's root when it names none; one whose dir cannot be read runs nothing", ctx do
+    site = %{"name" => "site", "test_files" => ["apps/core/test/*.exs"], "run" => "site-tests", "dir" => "apps/core", "tool" => "other", "source" => "s"}
+    runner = recording(fn _command -> {:ok, {"", 0}} end)
+
+    run = fn before ->
+      TestRunner.run(toolchain(tests: [Map.put(site, "before", before)]), :changed, ["apps/core/test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
+    end
+
+    assert {:ok, %{errors: []}} = run.([%{"run" => "migrate", "source" => "s"}, %{"run" => "seed", "dir" => "scripts", "source" => "s"}])
+
+    assert Enum.map(ran(), &{elem(&1, 0), elem(&1, 1)}) == [
+             {"migrate", ctx.workspace},
+             {"seed", Path.join(ctx.workspace, "scripts")},
+             {"site-tests", Path.join(ctx.workspace, "apps/core")}
+           ]
+
+    assert {:ok, %{errors: [%{ended: :no_result}]}} = run.([%{"run" => "seed", "dir" => "{module_dir}", "source" => "s"}])
+    assert ran() == []
   end
 
   describe "what a tier picks" do

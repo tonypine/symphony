@@ -113,7 +113,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       "tool" => %{"type" => "string", "description" => "vitest, jest, unittest, pytest, exunit, gradle, swift, go, cargo, playwright, shell, or other."},
       "source" => %{"type" => "string", "description" => "The repository's file that shows the command, then the key or line in it: package.json scripts.e2e."},
       "dir" => %{"type" => "string", "description" => "Where the command runs, relative to the workspace. Default its root."},
-      "before" => %{"type" => "array", "items" => %{"type" => "object"}, "description" => "Commands to run each time before it: [{run, source}]."},
+      "before" => %{"type" => "array", "items" => %{"type" => "object"}, "description" => "Commands to run each time before it: [{run, source}], each from the workspace's root, or its own `dir`."},
       "env" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}},
       "hosts" => %{"type" => "array", "items" => %{"enum" => ["linux", "macos"]}, "description" => "Only when it does not run on both."},
       "when" => Map.put(@globs, "description", "Other files whose change runs it too."),

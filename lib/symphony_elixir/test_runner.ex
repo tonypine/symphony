@@ -29,7 +29,7 @@ defmodule SymphonyElixir.TestRunner do
   too, and is never one that ran (`maybe_not_built`).
 
   A tier with nothing to run is `{:empty, tier}`. A runner's command runs in its `dir` (default the
-  workspace) with the toolchain's and its own `env`, after its `before` steps. Its placeholders
+  workspace) with the toolchain's and its own `env`, after its `before` steps, each in the step's own `dir` (default the workspace). Its placeholders
   are bound (`SymphonyElixir.RepoManifest.Command`): `{files}` its test files, `{sources}` the
   source files, both relative to its `dir`, and `{test_names}` the names its reader gives the tests of
   those test files (`:none` to run without them). The reader's report arguments are added after it. A command that did
@@ -574,7 +574,7 @@ defmodule SymphonyElixir.TestRunner do
            setup = %{workspace: workspace, project_dir: project_dir, files: tests, report_path: report_path},
            {:ok, argv} <- ProjectFiles.expand(command.template, bindings(command, tests, dir)),
            :ok <- reached(deadline),
-           :ok <- run_before(command.entry, project_dir, env, runner, deadline),
+           :ok <- run_before(command.entry, workspace, env, runner, deadline),
            :ok <- reached(deadline) do
         started_at = System.os_time(:second)
         started_ms = System.monotonic_time(:millisecond)
@@ -686,18 +686,28 @@ defmodule SymphonyElixir.TestRunner do
 
   defp exports?(adapter, function, arity), do: Code.ensure_loaded?(adapter) and function_exported?(adapter, function, arity)
 
-  # A runner's `before` steps, in order, from its directory, with its `env` and the step's own.
-  defp run_before(entry, project_dir, env, runner, deadline) do
+  # A runner's `before` steps, in order, each from its own `dir` (default the workspace, never the
+  # runner's), with the runner's `env` and the step's own.
+  defp run_before(entry, workspace, env, runner, deadline) do
     Enum.reduce_while(Map.get(entry, "before", []), :ok, fn step, :ok ->
-      step_env = Map.merge(env, Map.get(step, "env", %{}))
-
-      case runner.(step["run"], project_dir, step_env, max(deadline - System.monotonic_time(:millisecond), 1)) do
-        {:ok, {_output, 0}} -> {:cont, :ok}
-        {:ok, {output, status}} -> {:halt, {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}}
-        {:timeout, output} -> {:halt, {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}}
-        {:error, reason} -> {:halt, {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", "", :no_result}}
+      case run_before_step(step, workspace, env, runner, deadline) do
+        :ok -> {:cont, :ok}
+        not_run -> {:halt, not_run}
       end
     end)
+  end
+
+  defp run_before_step(step, workspace, env, runner, deadline) do
+    with {:ok, dir} <- ProjectFiles.command_dir(step) do
+      step_dir = workspace |> Path.join(dir) |> Path.expand()
+
+      case runner.(step["run"], step_dir, Map.merge(env, Map.get(step, "env", %{})), max(deadline - System.monotonic_time(:millisecond), 1)) do
+        {:ok, {_output, 0}} -> :ok
+        {:ok, {output, status}} -> {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
+        {:timeout, output} -> {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
+        {:error, reason} -> {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", "", :no_result}
+      end
+    end
   end
 
   # Exit status 127 is the shell's own "no such program". Otherwise the results a framework's reader

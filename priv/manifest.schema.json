@@ -472,7 +472,7 @@
           "items": {
             "$ref": "#/$defs/step"
           },
-          "description": "Each time before the run: migrate and seed the test database."
+          "description": "Each time before the run: migrate and seed the test database. Each runs from its own dir, default the repository root, never the runner's dir."
         },
         "coverage": {
           "type": "boolean",

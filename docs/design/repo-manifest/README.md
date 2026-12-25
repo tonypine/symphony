@@ -247,6 +247,8 @@ folders to projects. v5 has one toolchain for the whole repository:
   configured per package runs with `dir: "{module_dir}"`.
 - `dependents: true` on a runner also runs it for the modules that depend on a changed one,
   from the facts pack's dependency graph.
+- `before` on a runner: steps run each time before it, each from its own `dir` (default the root,
+  never the runner's `dir`), with the runner's `env`.
 - `toolchain.wider`: a larger run the repository asks for when certain paths change.
 
 ## 2. Validators
