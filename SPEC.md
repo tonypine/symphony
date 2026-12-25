@@ -6891,7 +6891,7 @@ Scoped GitHub tool extension contract:
   place in the document, and for an accepted manifest what Symphony derives from it (the toolchain,
   the entries of each step of the coding step list, the map's parts, connections and scenarios,
   the products and their services), checking the map against the workspace's tree when git can list it. It MUST be
-  able to return the manifest's format reference and schema with no workspace. A `run_checks` or
+  able to return the manifest's format reference, by section, and schema with no workspace. A `run_checks` or
   `run_tests` answer that ran nothing because no manifest entry applies MUST say what it looked for
   and SHOULD name this tool.
 - `manifest_write_entry`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It adds

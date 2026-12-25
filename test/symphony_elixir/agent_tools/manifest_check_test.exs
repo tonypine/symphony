@@ -6,6 +6,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
   alias SymphonyElixir.AgentTools.ManifestCheck
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.{McpServer, RepoManifest}
+  alias SymphonyElixir.RepoManifest.Schema
 
   @manifest """
   version: 6
@@ -169,8 +170,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     write!(ctx, String.replace(@manifest, "      test_files: [\"**/*.test.ts\"]\n", "") |> String.replace("host: linux", "host: windows"))
 
     assert {true, %{"accepted" => false, "errors" => errors, "next" => next}} = call(%{}, workspace: ctx.workspace)
-    assert %{"at" => "#/toolchain/tests/0", "problem" => "Required property test_files was not present."} in errors
-    assert %{"at" => "#/toolchain/host", "problem" => "must be one of linux, macos"} in errors
+    assert %{"at" => "#/toolchain/tests/0", "problem" => "Required property test_files was not present."} in Enum.map(errors, &Map.delete(&1, "rule"))
+    assert %{"at" => "#/toolchain/host", "problem" => "must be one of linux, macos"} in Enum.map(errors, &Map.delete(&1, "rule"))
     assert next =~ "manifest_check"
 
     # A failed if/then rule is named, not the index of it.
@@ -180,8 +181,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
 
     write!(ctx, @manifest |> String.replace("    platform: web\n", "") |> String.replace("      ready: \"http://127.0.0.1:3000/health\"\n", ""))
     assert {true, %{"accepted" => false, "errors" => errors}} = call(%{}, workspace: ctx.workspace)
-    assert %{"at" => "#/products/0", "problem" => ~s(what matches {"properties":{"kind":{"const":"frontend"}}} must also match {"required":["platform"]})} in errors
-    assert %{"at" => "#/products/0/app", "problem" => ~s(what matches {"required":["start"]} must also match {"required":["ready"]})} in errors
+    assert %{"at" => "#/products/0", "problem" => ~s(what matches {"properties":{"kind":{"const":"frontend"}}} must also match {"required":["platform"]})} in Enum.map(errors, &Map.delete(&1, "rule"))
+    assert %{"at" => "#/products/0/app", "problem" => ~s(what matches {"required":["start"]} must also match {"required":["ready"]})} in Enum.map(errors, &Map.delete(&1, "rule"))
 
     write!(ctx, "version: [")
     assert {true, %{"accepted" => false, "errors" => [%{"at" => "yaml", "problem" => _why}]}} = call(%{}, workspace: ctx.workspace)
@@ -222,17 +223,48 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert {true, %{"accepted" => false, "errors" => [%{"problem" => "the file cannot be read" <> _rest}]}} = call(%{}, workspace: ctx.workspace)
   end
 
-  test "the format and the schema need no workspace; a check with none is refused, naming them" do
-    assert {true, %{"format" => format, "schema_note" => _note}} = call(%{"show" => "format"}, [])
-    assert format == File.read!("docs/design/repo-manifest/README.md")
-    assert format == ManifestCheck.reference()
+  test "the format names its sections, and gives only the ones asked for" do
+    assert {true, %{"sections" => names, "next" => next}} = call(%{"show" => "format"}, [])
+    assert Enum.uniq(names) == names
+    assert "deploy" in names and "tests-fields" in names
+    assert next =~ "`sections`, their names"
 
+    assert {true, %{"format" => deploy} = only_text} = call(%{"show" => "format", "sections" => ["deploy"]}, [])
+    assert String.starts_with?(deploy, "**Deploy.** An optional top-level `deploy` block")
+    refute deploy =~ "**Design documents.**"
+    refute Map.has_key?(only_text, "fields")
+
+    # The fields of an entry are the schema's own definition of it.
+    definition = Schema.document(7)["$defs"]["tests"]
+    assert {true, %{"fields" => %{"tests-fields" => ^definition}} = only_fields} = call(%{"sections" => ["tests-fields"]}, [])
+    refute Map.has_key?(only_fields, "format")
+
+    # Every section together is the whole reference below its title.
+    assert {true, %{"format" => all, "fields" => fields}} = call(%{"sections" => names}, [])
+    assert map_size(fields) == map_size(Schema.document(7)["$defs"])
+    squeeze = &String.replace(&1, ~r/\s+/, " ")
+    assert String.ends_with?(squeeze.(String.trim(File.read!("docs/design/repo-manifest/README.md"))), squeeze.(all))
+  end
+
+  test "a refused place carries what the format says of it, the missing property's own words first" do
+    errors = Enum.map(["#/toolchain/tests/0: Required property test_files was not present.", "#/toolchain/host: must be one of linux, macos"], &ManifestCheck.error_json/1)
+    tests = Schema.document(7)["$defs"]["tests"]["properties"]["test_files"]["description"]
+    host = Schema.document(7)["$defs"]["toolchain"]["properties"]["host"]["description"]
+    assert [%{"rule" => ^tests}, %{"rule" => ^host}] = errors
+    refute Map.has_key?(ManifestCheck.error_json("yaml: malformed"), "rule")
+    refute Map.has_key?(ManifestCheck.error_json("#: Type mismatch."), "rule")
+  end
+
+  test "the format and the schema need no workspace; a check with none is refused, naming them" do
+    assert {true, %{"format" => "## What it is" <> _overview}} = call(%{"show" => "format"}, [])
     assert {true, %{"schema" => %{"$defs" => %{}, "properties" => %{"toolchain" => _toolchain}}}} = call(%{"show" => "schema"}, tool_scope: :conductor)
 
     assert {false, %{"error" => %{"reason" => "no_workspace", "message" => message}}} = call(%{}, [])
     assert message =~ ~s(`show: "format"`)
     assert {false, %{"error" => %{"reason" => "unsupported_for_ssh_worker"}}} = call(%{}, workspace: "/w", command_security: %{worker_host: "w1"})
     assert {false, %{"error" => %{"reason" => "invalid_show"}}} = call(%{"show" => "all"}, [])
+    assert {false, %{"error" => %{"reason" => "unknown_section", "message" => known}}} = call(%{"sections" => ["deploys"]}, [])
+    assert known =~ ~s(no section "deploys") and known =~ "lists them"
     assert {false, _refused} = call(%{"path" => "x"}, [])
   end
 end

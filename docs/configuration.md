@@ -4833,7 +4833,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
 - `accepted`: whether Symphony takes the file.
 - `errors`, for a file it refuses: each the place in the document (`at`, a JSON pointer such as
   `#/toolchain/tests/0`, `yaml` for text that does not parse, the path for a missing file) and the
-  `problem` there. A value outside an enum is answered with the allowed values, and a failed
+  `problem` there, and the `rule`: what the format's schema says of that place, when it says
+  something. A value outside an enum is answered with the allowed values, and a failed
   if/then rule of the schema with the rule itself.
 - `derived`, for a file it takes: the `toolchain` (host, runtimes, what it requires, the names of
   its secrets, its network and ignored globs); `steps`, the steps of a coding run's step list the
@@ -4852,9 +4853,11 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   on the base branch. The test runners it adds are the exception, which `run_tests` and `list_tests`
   read at once, and its services, which `start_service` does.
 
-`show: "format"` returns the manifest's reference (`docs/design/repo-manifest/README.md`) and
-`show: "schema"` its JSON schema (`priv/manifest.schema.json`); neither needs a workspace, so a run
-in any repository, and the Conductor, can read them.
+`show: "format"` returns the sections of the manifest's reference
+(`docs/design/repo-manifest/README.md`) that `sections` names; with none named, what the
+manifest is and the names of its sections. Each definition of the JSON schema is a section too, named
+after it (`tests-fields`, `service-fields`): the fields of one entry. `show: "schema"` returns the
+whole JSON schema (`priv/manifest.schema.json`). Neither needs a workspace, so a run in any repository, and the Conductor, can read them.
 
 When `run_checks` finds no entry for the changed files, or `run_tests` is given a file no runner
 takes, the answer says what the tool looked for, what the manifest has (the fast entries or the

@@ -39,7 +39,7 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
         "Add or replace one entry of the workspace's repository manifest (#{@manifest_path}): a test runner, a runtime or a service. " <>
           "Give the entry's fields; Symphony checks them, writes the YAML in its place, keeps the file's comments, and answers the entry as written. " <>
           "An entry the manifest's format refuses is not written, and the answer lists its problems. You may edit the file by hand instead. " <>
-          "The file is part of your change: commit it. `{{tool:manifest_check}}` with `show: \"format\"` gives every field.",
+          "The file is part of your change: commit it. `{{tool:manifest_check}}` with `show: \"format\"` and `sections: [\"tests-fields\"]` (or `toolchain-fields`, `service-fields`) gives every field.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -203,7 +203,7 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
           "reason" => "not_accepted",
           "message" =>
             "Symphony does not take #{@manifest_path} with this entry, so nothing was written: #{Enum.join(problems, "; ")}. " <>
-              "Fix the entry (or the file, for a problem elsewhere in it) and call again. The format: {{tool:manifest_check}} with show: \"format\".",
+              "Fix the entry (or the file, for a problem elsewhere in it) and call again. The fields: {{tool:manifest_check}} with show: \"format\" and sections: [\"tests-fields\"] (or \"toolchain-fields\", \"service-fields\").",
           "errors" => errors
         }}}
     end
