@@ -6,7 +6,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
   alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions, SavedEnvironments}
   alias SymphonyElixir.GitHub.Webhook
-  alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Registration, Runners}
+  alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Registration, Reruns, Runners}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
@@ -1822,7 +1822,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{payload: %{github_job_id: 5, run_attempt: 2, cause: "The job's runner broke. It was killed."}}] = not_run_again_events()
     end
 
-    test "a rerun GitHub refuses for good is said as a warning", %{github: github} = world do
+    test "a rerun GitHub refuses for good is an event with its words, said once, and one it could not answer is neither", %{github: github} = world do
       fail!(github, "actions/jobs/1/rerun", "gh: Resource not accessible by integration (HTTP 403)")
       # The look a report wakes may ask before the test's own.
       log =
@@ -1832,10 +1832,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
         end)
 
       assert log =~ "[warning] GitHub refused to rerun the job github_job_id=1 repository=acme/web"
-      assert [%{rerun: nil, rerun_refusal: "gh: Resource not accessible by integration (HTTP 403)"}] = Jobs.list()
+      refused = "gh: Resource not accessible by integration (HTTP 403)"
+      assert [%{rerun: nil, rerun_refusal: ^refused}] = Jobs.list()
 
       # Said once: the next looks are asked again, quietly while GitHub says the same.
       assert capture_log(fn -> look!() end) == ""
+      assert [%{payload: payload}] = not_run_again_events()
+      assert payload == %{github_job_id: 1, repository_id: "web", name: "test 1", http_status: 403, cause: refused}
+
+      for unanswered <- ["gh: Bad gateway (HTTP 502)", "gh: API rate limit exceeded (HTTP 403)", "error connecting to api.github.com"] do
+        fail!(github, "actions/jobs/1/rerun", unanswered)
+        assert capture_log(fn -> look!() end) =~ "[warning] GitHub could not be asked to rerun the job github_job_id=1"
+      end
+
+      assert [_refusal] = not_run_again_events()
       unfail!(github)
       look!()
       assert [%{rerun: "asked", rerun_refusal: nil}] = Jobs.list()
@@ -1871,6 +1881,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{payload: payload}] = not_run_again_events()
       assert payload == %{github_job_id: 5, repository_id: "web", name: "test 5", run_attempt: 2, cause: "The job's Docker disk was full: 11.9 of 12.0 GB."}
       assert %{rerun: "failed_again"} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
+
+      # A person has that one run again, though its workflow was never read; the other stays as it is.
+      :ok = Reruns.request([5])
+      look!()
+      assert %{rerun: "asked"} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
+      assert Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
     end
 
     test "a release's job that filled its runner's disk asks, with the disk", %{github: github} = world do

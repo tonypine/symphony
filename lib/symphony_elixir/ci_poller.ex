@@ -20,7 +20,7 @@ defmodule SymphonyElixir.CiPoller do
   alias SymphonyElixir.Dispatch.Candidates
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.{Issue, Usage}
-  alias SymphonyElixir.PrWatch.Ingest
+  alias SymphonyElixir.PrWatch.{Fetch, Ingest, RunnerFailures}
   alias SymphonyElixir.{RunStore, TicketPullRequest}
 
   @merging_state "Merging"
@@ -418,7 +418,8 @@ defmodule SymphonyElixir.CiPoller do
   # and whether it may land, for a landing agent's CI wait (`observed_head/2`).
   defp handle_ci_status(record, ci_status, opts, now) do
     issue_id = Map.get(record, :issue_id)
-    ci_status = put_rerun_pending(ci_status, issue_id, repo_key: repo_key_for(record, opts), run_store: Keyword.get(opts, :run_store, RunStore))
+    read_opts = Keyword.take(opts, [:gh_runner]) ++ [repo_key: repo_key_for(record, opts), run_store: Keyword.get(opts, :run_store, RunStore)]
+    ci_status = put_rerun_pending(ci_status, issue_id, read_opts)
 
     case ci_action(ci_status) do
       :closed ->
@@ -604,7 +605,8 @@ defmodule SymphonyElixir.CiPoller do
   @doc """
   What a head's checks say: `:closed` for a closed or merged PR, `{:failure, checks}` with the
   failed ones, `:pending` while any runs (or a rerun hasn't reported, `:rerun_pending`), else
-  `:success`. A pure read: the PR and CI watcher decides what it calls for.
+  `:success`. A check that failed for Symphony's own runner (`settle_runner_failures/2`) is not a
+  failed one: the head waits for the job to run again, by Symphony or by a person. A pure read: the PR and CI watcher decides what it calls for.
   """
   @spec ci_action(map()) :: :closed | :pending | :success | {:failure, [map()]}
   def ci_action(ci_status) do
@@ -630,7 +632,8 @@ defmodule SymphonyElixir.CiPoller do
   What a landing reads from `ci_status`: `ci_action/1`, except that a pending head whose base
   branch requires checks (`:required_checks`, see `PullRequest.fetch_ci_status/2`) lands once
   every required check reported and passed, while checks the branch doesn't require still run. A
-  failed check holds it, required or not.
+  failed check holds it, required or not (one that failed for Symphony's own runner too: GitHub's
+  required checks are read only for a head with none failed).
   """
   @spec landing_action(map()) :: :closed | :pending | :success | {:failure, [map()]}
   def landing_action(ci_status) do
@@ -653,13 +656,30 @@ defmodule SymphonyElixir.CiPoller do
   end
 
   @doc """
-  Marks `ci_status` `rerun_pending`, which `ci_action/1` reads as `:pending`, while the rerun the
+  `ci_status` with the checks that failed for Symphony's own runner, not for the code, marked
+  (`SymphonyElixir.PrWatch.RunnerFailures.settle/4`, the PR and CI watcher's own filter), so nobody
+  reads one as a failed check. `opts`: `:gh_runner` and `:cwd`.
+  """
+  @spec settle_runner_failures(map(), keyword()) :: map()
+  def settle_runner_failures(ci_status, opts) do
+    with %{checks: [_ | _] = checks, pr_url: pr_url, commit_sha: head_sha} <- ci_status,
+         [repo: repo] <- Fetch.repo_opts(pr_url) do
+      %{ci_status | checks: RunnerFailures.settle(checks, repo, head_sha, Keyword.take(opts, [:gh_runner, :cwd]))}
+    else
+      _nothing_to_settle -> ci_status
+    end
+  end
+
+  @doc """
+  `ci_status` settled (`settle_runner_failures/2`), and marked `rerun_pending`, which `ci_action/1` reads as `:pending`, while the rerun the
   PR and CI watcher started on this head has not reported yet: until GitHub's new attempt queues
   them, the rerun checks drop out of the rollup and only the checks that passed are left, so the
-  head would read green (`SymphonyElixir.PrWatch.rerun_pending?/4`).
+  head would read green (`SymphonyElixir.PrWatch.rerun_pending?/4`). `opts`: `:repo_key`,
+  `:run_store`, and those of `settle_runner_failures/2`.
   """
   @spec put_rerun_pending(map(), String.t() | nil, keyword()) :: map()
   def put_rerun_pending(ci_status, issue_id, opts \\ []) when is_map(ci_status) do
+    ci_status = settle_runner_failures(ci_status, opts)
     names = ci_status |> Map.get(:checks, []) |> Enum.map(&Map.get(&1, :name))
 
     if PrWatch.rerun_pending?(issue_id, Map.get(ci_status, :commit_sha), names, Keyword.take(opts, [:repo_key, :run_store])),
@@ -676,6 +696,8 @@ defmodule SymphonyElixir.CiPoller do
     |> Map.get(:checks, [])
     |> Enum.filter(&failure_check?/1)
   end
+
+  defp failure_check?(%{runner_failure: _failure}), do: false
 
   defp failure_check?(check) do
     check

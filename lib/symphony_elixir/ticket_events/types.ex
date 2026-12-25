@@ -1781,7 +1781,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [github_job_id: :non_neg_integer, repository_id: :string, cause: {:string, 500}],
-      optional: [name: {:string, 300}, run_attempt: :non_neg_integer] ++ @signal,
+      optional: [name: {:string, 300}, run_attempt: :non_neg_integer, http_status: :non_neg_integer] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.github_runners_failing" => %{

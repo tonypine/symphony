@@ -469,6 +469,34 @@ defmodule SymphonyElixir.CiPollerTest do
     refute_receive {:issue_state_update, _, _}
   end
 
+  test "a check that failed for Symphony's own runner is no failed check: the head waits, whether Symphony or a person has it run again" do
+    now = ~U[2026-05-06 09:00:00Z]
+    put_issues!([in_review_issue()])
+    :ok = SymphonyElixir.PrWatchSupport.put_broken_job!(1, 1, "abc123")
+    :ok = SymphonyElixir.PrWatchSupport.put_broken_job!(2, 2, "abc123")
+    images = fn job_id -> %{name: "images", status: "COMPLETED", conclusion: "FAILURE", run_id: "100", job_id: job_id, completed_at: now} end
+    status = fn checks -> %{failed_status("abc123") | checks: checks} end
+    specs = %{name: "specs", status: "COMPLETED", conclusion: "FAILURE", run_id: "200", job_id: 3}
+    statuses = Enum.map([[images.(1)], [images.(2)], [images.(2), specs]], status)
+    Application.put_env(:symphony_elixir, :ci_test_statuses, statuses)
+    put_run(in_review_issue(), now)
+
+    poll = fn minutes ->
+      opts = [tracker: FakeTracker, github: FakeGitHub, now: DateTime.add(now, minutes, :minute), gh_runner: fn _args, _opts -> {"HTTP 502", 1} end]
+      CiPoller.poll_once(opts)
+    end
+
+    for minutes <- [0, 1] do
+      assert {:ok, %{actions: [{:observed, "issue-2401", "watching"}]}} = poll.(minutes)
+      assert [%{status: "watching", failed_checks: [], landing_ready_sha: nil} = observed] = RunStore.list_ci_checks()
+      assert observed.last_observed_conclusion == "IN_PROGRESS"
+    end
+
+    # Beside a failure of the code, only that one is told.
+    assert {:ok, %{actions: [{:observed, "issue-2401", "red"}]}} = poll.(2)
+    assert [%{failed_checks: [%{name: "specs"}]}] = RunStore.list_ci_checks()
+  end
+
   test "ci_action reads a head green only once the workflow runs that reported its checks finished" do
     lint = %{name: "lint", status: "COMPLETED", conclusion: "SUCCESS", run_id: "987"}
     status = %{green_status() | checks: [lint | green_status().checks]}

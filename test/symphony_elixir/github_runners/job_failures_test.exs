@@ -48,19 +48,27 @@ defmodule SymphonyElixir.GitHubRunners.JobFailuresTest do
       job.(5, %{rerun_refusal: "HTTP 403: Must have admin rights."}),
       job.(6, %{runner_name: busy, run_attempt: 2}),
       job.(7, %{runner_name: nil}),
-      job.(8, %{})
+      job.(8, %{}),
+      job.(9, %{run_attempt: 2, rerun: "wanted"}),
+      job.(10, %{run_attempt: 2, rerun: "left"}),
+      job.(11, %{run_attempt: 2, rerun: "wanted", rerun_refusal: "HTTP 403: Must have admin rights"})
     ]
 
-    failures = JobFailures.find_by_job(jobs, Map.new(1..7, &{&1, @now}), @now)
+    failures = JobFailures.find_by_job(jobs, Map.new(Enum.to_list(1..7) ++ [9, 10, 11], &{&1, @now}), @now)
 
     assert Map.new(failures, fn {id, failure} -> {id, failure.no_rerun} end) == %{
              1 => nil,
              2 => nil,
-             3 => "this was a second attempt already",
+             3 => "it had been run again already",
              4 => "GitHub could not show the workflow run",
              5 => "GitHub refused: HTTP 403: Must have admin rights",
-             6 => nil
+             6 => nil,
+             9 => nil,
+             10 => "a person decides when it runs again",
+             11 => "GitHub refused: HTTP 403: Must have admin rights"
            }
+
+    assert for({id, failure} <- failures, JobFailures.left?(failure), do: id) == [10]
 
     assert failures[1].reason == "The job's runner broke."
     assert failures[6].reason == :not_ended

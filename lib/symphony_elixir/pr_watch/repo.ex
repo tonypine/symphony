@@ -133,9 +133,11 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   alias SymphonyElixir.Dispatch.{Candidates, Slots}
   alias SymphonyElixir.GitHub.{PullRequest, RelaySupervisor}
+  alias SymphonyElixir.GitHubRunners.Reruns
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
-  alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release, SilentWait, StalledRun}
+  alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release}
+  alias SymphonyElixir.PrWatch.{RunnerFailures, SilentWait, StalledRun}
   alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
@@ -1061,7 +1063,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     if watch do
       watch = silence(watch, entry, previous, now, state, settings)
       store(state).put_ticket_pr_watch(state.repo_key, entry.issue.id, entry.issue.identifier, watch) |> log_write(entry)
-      settle_holds(entry, watch, state)
+      settle_holds(entry, previous, watch, state)
       report_ci_result(watch, previous)
       announce_dispatch(watch, previous, entry, state)
       announce_situation(watch, previous, entry)
@@ -1072,11 +1074,12 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # A hold an idle run set lifts on this read; the pause's change re-decides the ticket at once. So
   # does a pause a run that never started set, once the PR has a new head. A ticket without a slot
   # keeps every hold: the read records, and lifts nothing.
-  defp settle_holds(%{slot: false}, _watch, _state), do: :ok
+  defp settle_holds(%{slot: false}, _previous, _watch, _state), do: :ok
 
-  defp settle_holds(entry, watch, state) do
+  defp settle_holds(entry, previous, watch, state) do
     _ = IdlePark.settle({:ticket, state.repo_key, entry.issue.id}, entry.record, watch)
     _ = StalledRun.settle({:ticket, state.repo_key, entry.issue.id}, entry.record, watch)
+    withdraw_runner_question(entry, previous, watch, state)
     :ok
   end
 
@@ -1302,6 +1305,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
     applied = if new_stay?, do: [], else: Enum.filter(previous.applied, &(&1.head_sha == head))
     {read, applied} = base_answer(read, applied, entry)
     {attempts, applied} = take_answer(attempts, applied, entry, read, now, state)
+    attempts = take_runner_answer(attempts, entry)
+    read = RunnerFailures.refresh(read, now)
     read = Attempts.settle(read, attempts, settings.ci.merging_wait_timeout_ms, now)
     facts = Fetch.facts(Map.merge(ticket, Attempts.facts(attempts, read, settings.ci, now)), read)
     fix = settle_fix(carried(previous, :fix, @no_fix), facts)
@@ -1678,6 +1683,34 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   defp take_answer(attempts, applied, _entry, _read, _now, _state), do: {attempts, applied}
+
+  # The answer to R19c's question about the jobs that failed for Symphony's runner. The job rows keep it:
+  # one a person has run again is asked of GitHub by the same code as Symphony's own rerun.
+  defp take_runner_answer(attempts, %{ticket: %{hold: :none}} = entry) do
+    with %{title: title, prior: prior, jobs: jobs} <- attempts.runner_question,
+         %{answer: _text} = answer <- answer_to(entry, title, prior) do
+      pick = Apply.runner_failure_answer(answer)
+      log_answer(title, pick, entry)
+      if pick == :rerun, do: Reruns.request(jobs), else: Reruns.leave(jobs)
+      Attempts.runner_answered(attempts)
+    else
+      _unanswered -> attempts
+    end
+  end
+
+  defp take_runner_answer(attempts, _entry), do: attempts
+
+  # R19c's open question is moot once the head no longer waits on the jobs it is about: someone had them
+  # run again on GitHub, or a new commit was pushed.
+  defp withdraw_runner_question(entry, previous, watch, state) do
+    with %{title: title} <- Attempts.normalize(carried(previous, :attempts, nil)).runner_question,
+         %{runner_question: nil} <- watch.attempts,
+         %{id: id} <- Enum.find(Map.get(entry.record || %{}, :questions) || [], &(&1.state == :open and Apply.same_title?(&1, title))) do
+      reason = "The check runs again or its pull request has a new commit, so nobody needs to answer."
+      withdrawal = Questions.withdraw({:ticket, state.repo_key, entry.issue.id}, id, reason, cause: "hold_cleared")
+      Logger.info("PR watch withdrew its question #{title}: #{elem(withdrawal, 0)} issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier}")
+    end
+  end
 
   # The answer to the question titled `title`, after the `prior` ones the ticket held when it was asked.
   defp answer_to(entry, title, prior), do: entry.record |> decisions() |> Enum.filter(&Apply.same_title?(&1, title)) |> Enum.at(prior)

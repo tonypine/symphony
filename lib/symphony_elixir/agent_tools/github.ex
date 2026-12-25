@@ -360,9 +360,16 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
+  @doc """
+  The pull request's status and checks. One that failed for Symphony's own runner, not for the code, has a `runner_failure`
+  (`SymphonyElixir.PrWatch.RunnerFailures`), and waits while Symphony has it run again.
+  """
   @spec get_pr_checks(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pr_checks(context, opts \\ []) do
-    read_pull_request(context, opts, %{"checks" => []}, &PullRequest.fetch_ci_status(&1, github_opts(context, opts)))
+    read_pull_request(context, opts, %{"checks" => []}, fn pr_url ->
+      with {:ok, ci_status} <- PullRequest.fetch_ci_status(pr_url, github_opts(context, opts)),
+           do: {:ok, CiPoller.settle_runner_failures(ci_status, github_opts(context, opts))}
+    end)
   end
 
   @spec list_pr_comments(context(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -488,6 +495,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp squash_merge_pull_request(pr, pr_url, context, opts) do
     with {:ok, ci_status} <- PullRequest.fetch_ci_status(pr_url, github_opts(context, opts) ++ [required_checks: true]),
+         ci_status = CiPoller.settle_runner_failures(ci_status, github_opts(context, opts)),
          :ok <- require_passing_checks(ci_status, context),
          {:ok, head_sha} <- head_commit_sha(ci_status),
          {:ok, _output} <-

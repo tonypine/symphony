@@ -512,7 +512,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "github_get_pr_checks",
-      "description" => "Read status checks for the pull request for the current workspace branch.",
+      "description" =>
+        "Read status checks for the pull request for the current workspace branch. One with a `runner_failure` failed for Symphony's own runner, not for the code: there is nothing to fix, and it runs again without you.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{

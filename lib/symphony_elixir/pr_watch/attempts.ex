@@ -95,11 +95,19 @@ defmodule SymphonyElixir.PrWatch.Attempts do
           answer: :wait | nil
         }
 
+  @typedoc """
+  The question R19c asked about the jobs of a head that failed for Symphony's runner: GitHub's ids of
+  the jobs, its title and how many decisions with that title the ticket held before. Kept until it is
+  answered, or the head no longer waits on one of the jobs.
+  """
+  @type runner_question :: %{head_sha: String.t(), jobs: [pos_integer()], title: String.t(), prior: non_neg_integer()}
+
   @type t :: %{
           red: non_neg_integer(),
           conflict: non_neg_integer(),
           reruns: %{optional(String.t()) => [String.t()]},
           cancels: cancels() | nil,
+          runner_question: runner_question() | nil,
           fix_failures: [Facts.failure()],
           streak: [Facts.failure()],
           failure: Facts.failure() | nil,
@@ -151,6 +159,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
       conflict: 0,
       reruns: %{},
       cancels: nil,
+      runner_question: nil,
       fix_failures: [],
       streak: [],
       failure: nil,
@@ -173,6 +182,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
       conflict: count(Map.get(attempts, :conflict)),
       reruns: reruns(Map.get(attempts, :reruns)),
       cancels: cancels(Map.get(attempts, :cancels)),
+      runner_question: runner_question(Map.get(attempts, :runner_question)),
       fix_failures: failures(Map.get(attempts, :fix_failures)),
       streak: failures(Map.get(attempts, :streak)),
       failure: attempts |> Map.get(:failure) |> List.wrap() |> failures() |> List.first(),
@@ -220,6 +230,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
     |> keep_head_reruns(read)
     |> keep_base_held(read)
     |> keep_head_cancels(read)
+    |> keep_runner_question(read)
     |> head_origin(read, ticket)
   end
 
@@ -319,6 +330,8 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   defp keep_head_cancels(%{cancels: %{head_sha: head}} = attempts, %{head_sha: head}) when is_binary(head), do: attempts
   defp keep_head_cancels(attempts, _read), do: %{attempts | cancels: nil}
+
+  defp keep_runner_question(attempts, read), do: if(asks_about_runner?(attempts, read), do: attempts, else: %{attempts | runner_question: nil})
 
   @doc """
   The facts for `decide/1`: the counts, whether the head's failed checks were rerun already (always,
@@ -582,6 +595,31 @@ defmodule SymphonyElixir.PrWatch.Attempts do
     end
   end
 
+  @doc """
+  Records that R19c asked a person about the jobs of `read` that failed for Symphony's runner: the
+  question's `title`, and how many recorded decisions with that title the ticket held before (`prior`).
+  """
+  @spec runner_asked(t(), map(), String.t(), non_neg_integer()) :: t()
+  def runner_asked(attempts, read, title, prior) do
+    question = %{head_sha: read.head_sha, jobs: Enum.map(read.not_rerun_jobs, & &1.job_id), title: title, prior: prior}
+    %{normalize(attempts) | runner_question: question}
+  end
+
+  @doc "Whether the question R19c asked, not answered yet, is about each job that failed for its runner and alone holds the head of `read`."
+  @spec asks_about_runner?(t(), map() | nil) :: boolean()
+  def asks_about_runner?(attempts, %{head_sha: head, red_kind: :runner_failure, not_rerun_jobs: [_ | _] = jobs}) do
+    case normalize(attempts).runner_question do
+      %{head_sha: ^head, jobs: asked} -> Enum.all?(jobs, &(&1.job_id in asked))
+      _none -> false
+    end
+  end
+
+  def asks_about_runner?(_attempts, _read), do: false
+
+  @doc "The attempts once R19c's question was answered."
+  @spec runner_answered(t()) :: t()
+  def runner_answered(attempts), do: %{normalize(attempts) | runner_question: nil}
+
   defp head_cancels(%{cancels: %{head_sha: head} = cancels}, head), do: cancels
   defp head_cancels(_attempts, head), do: %{head_sha: head, runs: %{}, asked: nil, answer: nil}
 
@@ -730,6 +768,9 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   end
 
   defp unreported(_unreported), do: nil
+
+  defp runner_question(%{head_sha: head, jobs: jobs, title: title, prior: prior}), do: %{head_sha: head, jobs: jobs, title: title, prior: prior}
+  defp runner_question(_none), do: nil
 
   defp asked(%{title: title} = asked) when is_binary(title), do: %{title: title, prior: count(Map.get(asked, :prior))}
   defp asked(_asked), do: nil

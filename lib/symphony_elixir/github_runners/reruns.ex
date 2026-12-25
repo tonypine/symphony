@@ -2,8 +2,12 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
   @moduledoc """
   A job whose runner broke, or whose VM did, or that filled a disk of its runner's (`SymphonyElixir.GitHubRunners.Disks`), runs
   again: once, when GitHub has called it failed and its workflow run is over, since GitHub reruns no job before. The disk it filled
-  went with its runner, so it starts on an empty one. A job on its second attempt already is left failed, and
-  `infrastructure.github_job_not_rerun` says so on the infrastructure stream, with why it failed.
+  went with its runner, so it starts on an empty one. A job that had been run again already is left failed, and
+  `infrastructure.github_job_not_rerun` says so on the infrastructure stream, with why it failed. The same event says that GitHub
+  refused to run a job again, once while GitHub says the same, with its HTTP status and its words; the next look asks again.
+
+  A person who is asked about the check of a pull request (rule R19c, `SymphonyElixir.PrDecision`) has it run again with
+  `request/1`, whatever its attempt: the next look reruns it as any other. `leave/1` is their other answer: no look does.
 
   A job whose workflow Symphony has not read yet is neither rerun nor asked about: it may be a release's. A release's job is never rerun by itself,
   as it may have published something before it broke: Symphony asks a person
@@ -17,7 +21,7 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Questions, TicketEvents}
+  alias SymphonyElixir.{BuildInfo, GitHubRunners, Questions, TicketEvents}
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHubRunners.{Api, Demand, JobFailures, Jobs, Runners}
   alias SymphonyElixir.HumanActions.PlainWords
@@ -33,29 +37,47 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     reasons = for runner <- Runners.list(), reason = JobFailures.describe(runner), into: %{}, do: {runner.id, reason}
     githubs = Map.new(repositories, &{&1.key, &1.github})
 
-    for {%{workflow_path: nil} = job, github} <- list_failed_jobs(reasons, githubs) do
+    for {%{workflow_path: nil, rerun: rerun} = job, github} when rerun != "wanted" <- list_failed_jobs(reasons, githubs) do
       read_workflow(job, github, opts)
     end
 
     # A job whose workflow is not read yet may be a release's: it waits for the next look.
-    for {job, github} <- list_failed_jobs(reasons, githubs), job.workflow_path != nil do
+    # What a person asked for waits for nothing.
+    for {job, github} <- list_failed_jobs(reasons, githubs), job.workflow_path != nil or job.rerun == "wanted" do
       rerun_or_ask(job, reasons[job.runner_name], github, opts)
     end
 
     :ok
   end
 
-  # The jobs that failed for a runner of `reasons` and were not rerun yet, each with its repository's GitHub name.
+  @doc "Has the next look rerun the jobs `github_job_ids`, which GitHub knows by these ids: a person asked for it."
+  @spec request([pos_integer()]) :: :ok
+  def request(github_job_ids) do
+    mark_all(github_job_ids, "wanted")
+    GitHubRunners.wake()
+  end
+
+  @doc "Leaves the jobs `github_job_ids` failed: a person chose it, so no look reruns them."
+  @spec leave([pos_integer()]) :: :ok
+  def leave(github_job_ids), do: mark_all(github_job_ids, "left")
+
+  defp mark_all(github_job_ids, rerun) do
+    for job <- Jobs.list("completed"), job.github_job_id in github_job_ids, do: mark(job, rerun)
+    :ok
+  end
+
+  # The jobs a person asked for, and those that failed for a runner of `reasons` and were not rerun yet,
+  # each with its repository's GitHub name.
   defp list_failed_jobs(reasons, githubs) do
     for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- Jobs.list(),
-        rerun in [nil, "question"],
-        is_map_key(reasons, name),
+        rerun == "wanted" or (rerun in [nil, "question"] and is_map_key(reasons, name)),
         github = githubs[job.repository_id],
         do: {job, github}
   end
 
   defp rerun_or_ask(job, reason, github, opts) do
     cond do
+      job.rerun == "wanted" -> rerun(job, github, opts)
       (job.run_attempt || 1) > 1 -> tell_failed_again(job, reason, github)
       not Demand.release?(job) -> rerun(job, github, opts)
       own?(github, opts) -> :ok
@@ -118,25 +140,27 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
         mark(job, "asked")
 
       {:error, reason} ->
-        keep_refusal(job, reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
+        judge_refusal(job, reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
     end
   end
 
-  # GitHub refuses while the run goes on. Any other refusal stays until a person changes something: it is kept on
-  # the job, and said once while GitHub says the same.
-  defp keep_refusal(job, reason, fields) do
+  # GitHub refuses while the run goes on, and past its rate limit: the next look asks again, as when GitHub could not
+  # answer. Any other refusal stays until a person changes something: it is kept on the job, and said once while GitHub
+  # says the same.
+  defp judge_refusal(job, reason, fields) do
     refusal = cause(reason)
 
     cond do
       refusal =~ "already running" -> Logger.info("GitHub does not rerun the job yet #{fields}")
-      Map.get(job, :rerun_refusal) == refusal -> :ok
-      true -> refuse(job, refusal, fields)
+      Api.status(reason) not in 400..499 or refusal =~ ~r/rate limit/i -> Logger.warning("GitHub could not be asked to rerun the job #{fields}")
+      job[:rerun_refusal] == refusal -> :ok
+      true -> keep_refusal(job, refusal, Api.status(reason), fields)
     end
   end
 
-  defp refuse(job, refusal, fields) do
+  defp keep_refusal(job, refusal, http_status, fields) do
     Logger.warning("GitHub refused to rerun the job #{fields}")
-    update(job, %{rerun_refusal: refusal}, [])
+    update(job, %{rerun_refusal: refusal}, [build_not_rerun_event(job, %{cause: refusal, http_status: http_status})])
   end
 
   defp ask(%{rerun: nil} = job, reason, github, _opts) do
