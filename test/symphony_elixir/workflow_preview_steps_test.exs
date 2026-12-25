@@ -85,6 +85,20 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
     assert [_implementation, _rework, _ci_fix, _review_feedback] = Regex.scan(~r/This run follows a step list: Symphony runs its build, checks and tests itself/, sections)
   end
 
+  test "a coding run of this repository is told how a test check is proved, and an implementation run once to do it before its code step ends" do
+    for kind <- ~w(implementation rework ci_fix review_feedback) do
+      prompt = preview!(Path.expand("WORKFLOW.md"), kind)
+      how = "a `test` check's proof is recorded once its test is written: call `linear_record_walkthrough_proofs` with the check's id as `step`"
+      assert prompt =~ how, kind
+      told = Regex.scan(~r/record the proof of every open `test` check/i, prompt)
+      assert length(told) == if(kind == "implementation", do: 1, else: 0), kind
+    end
+
+    assert preview!(Path.expand("WORKFLOW.md"), "implementation") =~
+             "which `linear_record_walkthrough_proofs` records. Record the proof of every open `test` check of the plan with the same tool, " <>
+               "the check's id as `step`, before you end the code step; a `note` keeps a choice worth knowing later."
+  end
+
   test "removing a step from symphony.yml changes the next preview", %{workflow: workflow} do
     append_symphony_yml!("""
     phases:
