@@ -27,7 +27,8 @@ defmodule SymphonyElixir.Runner.Walk do
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
       Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`). Work whose code turn ended with one still
-      waiting goes back to that step before it is checked or handed off.
+      waiting goes back to that step before it is checked or handed off, unless the steer answers a failed
+      step that passed since: the walk goes on, and its next agent turn takes the steer.
     * Symphony being out of reach is never the agent's failure (`SymphonyElixir.Runner.RunApiClient` waits
       for it): a turn whose record could not reach it is run again, not counted, and a run it stays away
       for ends `{:interrupted, step_id, why}`, reported as `stopped` with `ended_because`
@@ -902,17 +903,20 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # Guidance that came while the code was written, or while the checks ran, may change what is asked: the
   # step that writes the code takes it before its work is checked or handed off, where no turn that could
-  # follow it is left.
+  # follow it is left. Guidance on a failed step that passed since asks for a fix the work has, so it holds
+  # nothing: the walk's next agent turn, at the latest the handoff's, reads it and may still send the work back.
   defp step_guidance_waits_for(steps, %{id: id} = step, context) do
     settles? = id == @handoff_step or match?(%{id: ^id}, first_check_step(steps))
 
-    with true <- settles? and Steers.waiting?(context.steers),
+    with true <- settles? and Enum.any?(Steers.waiting(context.steers), &(not answers_passed_step?(&1, context))),
          {:ok, %{mode: mode} = code_step} when mode != "machine" <- PhaseSteps.next(steps, step, :failed) do
       code_step
     else
       _none -> nil
     end
   end
+
+  defp answers_passed_step?(%{failed_step: step_id}, context), do: last_end(step_id, context).payload[:outcome] in ["passed", "skipped"]
 
   defp walk_machine(steps, step, context) do
     # The test steps run without the Playwright tests the run's browser cannot serve (`PlaywrightBrowser`).
@@ -1045,9 +1049,16 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # Why the step's last end in this run says it ended so.
   defp recorded_reason(step, context) do
-    ends = Enum.filter(RemoteSink.step_events(context), &(&1.type == "step.completed" and &1.run_id == context.run_id and &1.payload.step_id == step.id))
-    reason = ends |> List.last(%{payload: %{}}) |> Map.get(:payload) |> Map.get(:reason) || "nothing"
+    reason = last_end(step.id, context).payload[:reason] || "nothing"
     String.trim_trailing(reason, ".") <> "."
+  end
+
+  # The step's last end in this run; one with an empty payload when it has not ended in it.
+  defp last_end(step_id, context) do
+    context
+    |> RemoteSink.step_events()
+    |> Enum.filter(&(&1.type == "step.completed" and &1.run_id == context.run_id and &1.payload.step_id == step_id))
+    |> List.last(%{payload: %{}})
   end
 
   defp machine_notice(context, {:started, step, _deadline}), do: at_step(context, step.id)
@@ -1530,7 +1541,15 @@ defmodule SymphonyElixir.Runner.Walk do
   defp steered(context) do
     case Steers.take(context.steers) do
       [] -> ""
-      texts -> Steer.guidance(Enum.map(texts, &%{text: &1})) <> "\n\n"
+      steers -> Steer.guidance(steers) <> "\n\n" <> passed_since_words(steers, context)
+    end
+  end
+
+  # Which failed steps the guidance answers that passed since, so the agent does not fix them again.
+  defp passed_since_words(steers, context) do
+    case for(%{failed_step: id} = steer <- steers, answers_passed_step?(steer, context), uniq: true, do: "`#{id}`") do
+      [] -> ""
+      ids -> "Since that guidance was written, what it answers has passed: #{Enum.join(ids, ", ")}.\n\n"
     end
   end
 

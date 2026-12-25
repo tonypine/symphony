@@ -3592,10 +3592,21 @@ key. The shapes are in `docs/control-api.md`. An inline code span holding exactl
 `#<pull request number>` is drawn as a chip, and numbers in the update are written as digits.
 
 **Watching running runs** (`conductor.watch`, off by default; `conductor.enabled` must be on too).
-The Conductor looks at a running run when one of its steps ended `failed`, the same step failed
-again after an agent's turn (two failures with no turn between are one), a step of a stepped QA pass answered `plan_mismatch` or `blocked`, or the run passed
-`run_minutes` or `run_tokens`; never more often than `min_interval_minutes` per run, and at most
-`max_turns_per_run` times per run, one turn at a time. It also looks at once when the run asked to
+The Conductor looks at a running run when:
+
+- the same step failed again after an agent's turn (two failures with no turn between are one);
+- a step ended `failed` and nothing has decided what comes next, as in a QA pass. A coding run's
+  failed step names the step the run goes on at (`returns_to`), so its first failure gets no turn: the
+  run is already on its way to fix it;
+- a step of a stepped QA pass answered `plan_mismatch` or `blocked`;
+- the run passed `run_minutes` or `run_tokens`: once at the limit, then once each time it doubled
+  (30, 60, 120 minutes).
+
+It looks as the step's end is recorded, or as the turn under way ends, and only while the failure
+stands: a step that passed since is no reason. `min_interval_minutes` holds only another look for the
+same reason (the same step failing again and again); a different one is never held. A run gets at most
+`max_turns_per_run` turns, one at a time. A turn that no provider could take is not counted, and its
+reason is looked at again within 30 seconds. The Conductor also looks at once when the run asked to
 waive a check of the plan (`waiver_requested`), which neither limit holds nor counts; one that came
 during a turn is looked at as that turn ends, and one that waited over a restart after it. The turn reads the facts at the junction
 `during_run` plus the live run (its kind and model, steps so far with results, the step it is on,
@@ -3616,7 +3627,11 @@ in all, of its report, else of its `step_output` artifact) and may answer:
 
 A ticket's coding run works on a host, so its steer goes down the host's command stream (a
 `run.steer` command) to the run's runner, which opens the agent's next turn with it: on a host,
-`now` waits for the next turn as well. The steer is stored as pending when it is sent, so a restart
+`now` waits for the next turn as well. A steer still waiting when the work would be checked or handed
+off sends the run back to the step that writes the code. One that answers a failed step
+(`failed_step` on the command: a turn that looked at that failure sent it, with no new version of the plan)
+does not once that step passed: the walk goes on, and its next agent turn, at the latest the
+handoff's, reads the steer and that the step passed since, and may still send the work back to the code. The steer is stored as pending when it is sent, so a restart
 does not lose it: it goes down the host's stream again at startup and whenever the host's agent
 connects, until the agent answers it. It is recorded as delivered once the agent acks it. The agent
 declines a steer no runner of the run will take (the run's ticket moved on to another run, or its

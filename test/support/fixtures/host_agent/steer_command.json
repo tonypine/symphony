@@ -1,0 +1,15 @@
+{
+  "steer_command": {
+    "id": 43,
+    "type": "run.steer",
+    "run_id": "run-contract",
+    "steer_id": "steer-contract",
+    "text": "Run the failing test first.",
+    "failed_step": "tests"
+  },
+  "steer_socket_line": {
+    "type": "steer",
+    "text": "Run the failing test first.",
+    "failed_step": "tests"
+  }
+}

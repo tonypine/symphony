@@ -2397,11 +2397,12 @@ defmodule SymphonyElixir.Conductor do
   (`SymphonyElixir.Conductor.Watch`): the facts at `during_run` with the run's live state, then what
   the turn answered (`run/3`), which may steer or stop the run. The checks the run asked to waive
   (`SymphonyElixir.WaiverRequests`) are under `waiver_requests`, and the turn answers each: it waives
-  it, or refuses with what the run should do instead. Always `:ok`. It runs on
-  the first of `runs.conductor` whose provider takes work now; with none, no turn runs and nothing is
-  recorded, and the watch looks again at its timer.
+  it, or refuses with what the run should do instead. A steer that answers a failed step names it
+  (`failed_step`), so the run knows when it is out of date. It runs on
+  the first of `runs.conductor` whose provider takes work now, `:ok` whatever the turn did; with none, no turn runs and nothing is
+  recorded (`:not_run`), and the watch looks again at its timer.
   """
-  @spec watch(map(), String.t(), keyword()) :: :ok
+  @spec watch(map(), String.t(), keyword()) :: :ok | :not_run
   def watch(%{issue_id: issue_id, run_id: run_id} = run, trigger, opts) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
     record = record(issue_id, opts)
@@ -2413,6 +2414,7 @@ defmodule SymphonyElixir.Conductor do
 
       {:held, why} ->
         Logger.info("Conductor watch waits issue_id=#{issue_id} run_id=#{run_id} trigger=#{trigger}: #{why}")
+        :not_run
     end
   rescue
     error ->
@@ -2427,7 +2429,7 @@ defmodule SymphonyElixir.Conductor do
     requests = WaiverRequests.waiting(events, run_id)
     live = Watch.live(run, Enum.filter(events, &(&1.run_id == run_id)))
     facts = record |> Facts.build("during_run", Keyword.put(opts, :events, events)) |> Map.put(:live, live) |> with_waiver_requests(requests)
-    watch = %{run: run, trigger: trigger, allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_for_conductor/1)}
+    watch = %{run: run, trigger: trigger, failed_step: answered_failure(trigger, live), allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_for_conductor/1)}
     plan = %{junction: "during_run", issue_id: issue_id, repo_key: repo_key, run_profile: run_profile, watch: watch}
     plan = Map.put(plan, :timeout_ms, settings.timeout_ms)
     plan = if requests == [], do: plan, else: Map.put(plan, :waiver_requests, requests)
@@ -2435,6 +2437,10 @@ defmodule SymphonyElixir.Conductor do
     _ran = run(plan, issue, Keyword.put(opts, :facts, facts))
     :ok
   end
+
+  # The failed step a turn looks at the run for: the one its facts show it (`live.failed_step`).
+  defp answered_failure(trigger, %{failed_step: %{step_id: step_id}}) when trigger in ["step_failed", "step_failed_twice"], do: step_id
+  defp answered_failure(_trigger, _live), do: nil
 
   # What the watched run asked to be waived and waits on, which the turn answers.
   defp with_waiver_requests(facts, []), do: facts
@@ -2460,10 +2466,12 @@ defmodule SymphonyElixir.Conductor do
   end
 
   # A plan the turn wrote goes to the coding run it watches, whether or not the answer carries a steer.
-  defp steer_run(answer, plan, %{run: run, trigger: trigger}) do
+  defp steer_run(answer, plan, %{run: run, trigger: trigger, failed_step: failed_step}) do
     version = if Map.get(answer, :plan), do: TicketPlan.current(plan.issue_id).version
+    ticket = %{trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}
+    ticket = if failed_step, do: Map.put(ticket, :failed_step, failed_step), else: ticket
 
-    with %{} = steer <- Steer.with_plan(answer.steer, version, run, %{trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}),
+    with %{} = steer <- Steer.with_plan(answer.steer, version, run, ticket),
          {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})) do
       not_carried(plan, run.run_id, "`steer` was not delivered: #{why}")
     end

@@ -1027,15 +1027,15 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "The plan's checks step then waits for the Conductor's answer."
       refute_received {:ran, _command, _env, _timeout}
 
-      # The failure is a failed machine step of the run, which is what wakes the Conductor's watch
-      # (`step_failed`, and `step_failed_twice` when the run meets it again).
+      # The failure is a failed machine step of the run that goes back to the code, so the Conductor's
+      # watch leaves the first one to the run and looks when the run meets it again.
       assert [%{run_id: "run-steps", payload: %{step_id: "plan_checks", outcome: "failed", returns_to: "code"}} = failed] = events("step.completed")
       watch = %SymphonyElixir.Config.Schema.Conductor.Watch{}
-      run = %{run_id: "run-steps", total_tokens: 0}
-      assert {"step_failed", seen} = SymphonyElixir.Conductor.Watch.trigger([failed], run, watch, MapSet.new())
+      run = %{run_id: "run-steps", total_tokens: 0, run_profile: %{kind: :implementation}}
+      assert SymphonyElixir.Conductor.Watch.reasons([failed], run, watch, MapSet.new()) == []
       :ok = PhaseSteps.record_turn_passed(step(steps(@guard), "code"), context(ctx, %{}), 5)
       assert {:turn, %Step{id: "code"}, _again} = run_guard(ctx)
-      assert {"step_failed_twice", _seen} = SymphonyElixir.Conductor.Watch.trigger(events("step.completed"), run, watch, seen)
+      assert SymphonyElixir.Conductor.Watch.reasons(events("step.completed"), run, watch, MapSet.new()) == [{"step_failed_twice", "plan_checks"}]
     end
 
     test "the refusal the next turn reads names each tool as the run's harness calls it", ctx do

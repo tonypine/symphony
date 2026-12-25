@@ -764,6 +764,19 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert wire.(ended) == Map.delete(contract["question_ended_command"], "id")
     end
 
+    # The contract the Go host agent's tests decode (`test/support/fixtures/host_agent/steer_command.json`).
+    test "a steer that answers a failed step goes down the stream as the host agent's contract fixture has it", %{host_id: host_id} do
+      contract = Path.expand("../support/fixtures/host_agent/steer_command.json", __DIR__) |> File.read!() |> Jason.decode!()
+      {:ok, []} = Control.connect(host_id, nil)
+      :ok = RunStore.put_run_spec("run-contract", %{run_id: "run-contract", host_id: host_id, ticket: %{repo_key: "default", issue_id: "issue-contract"}})
+      on_exit(fn -> RunStore.delete_run_spec("run-contract") end)
+
+      steer = %{text: "Run the failing test first.", when: "next_turn", trigger: "step_failed_twice", repo_key: "default", issue_id: "issue-contract", failed_step: "tests"}
+      :ok = Control.send_steer("run-contract", steer)
+      assert_receive {CommandStream, :command, command}
+      assert command |> Jason.encode!() |> Jason.decode!() |> Map.drop(["id", "steer_id"]) == Map.drop(contract["steer_command"], ["id", "steer_id"])
+    end
+
     # The host end-to-end jobs' scripted agent asks this question; one Symphony refuses would leave
     # those jobs waiting on a question that never lands.
     test "the question the host end-to-end jobs' scripted agent asks is one Symphony takes", %{token: token} do

@@ -105,7 +105,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
        path: control,
        name: names.socket,
        on_answer: &Answers.deliver(&1, &2, names.answers),
-       on_steer: &Steers.deliver(&1, names.steers),
+       on_steer: &Steers.deliver(&1, &2, names.steers),
        on_stop: fn -> Walk.stop(Agent.get(walker, & &1)) end,
        on_cancel: fn -> :ok end},
       id: names.socket
@@ -918,6 +918,74 @@ defmodule SymphonyElixir.Runner.WalkTest do
     {:messages, messages} = Process.info(self(), :messages)
     assert ["handoff"] = for({:turn, step, _session, _prompt} <- messages, do: step)
     for {:turn, _later_step, _session, prompt} <- messages, do: refute(prompt =~ "Guidance from the Conductor")
+  end
+
+  # The tests fail once, and a steer comes as they pass (`steer`, a line of the control socket); what
+  # the turns of the walk got, in order: `{step, prompt}`.
+  defp walk_steered_during_tests(context, steer, handoff \\ fn _turn -> %{outcome: "passed"} end) do
+    check = %{"name" => "notes", "check" => "ls notes/ok.txt {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}
+    manifest = put_in(context.spec["manifest"], ["toolchain", "types"], [check])
+    {:ok, turns} = Agent.start_link(fn -> %{"code" => 0, "handoff" => 0} end)
+
+    script = fn step, _prompt, session, _turn_options ->
+      turn = Agent.get_and_update(turns, &{&1[step] + 1, Map.update!(&1, step, fn count -> count + 1 end)})
+
+      if step == "code", do: write_note!(session.workspace, turn)
+      record_step(session, step, if(step == "handoff", do: handoff.(turn), else: %{outcome: "passed"}))
+    end
+
+    {:ok, steered?} = Agent.start_link(fn -> false end)
+
+    run_command = fn command, directory, host, env, timeout_ms ->
+      result = Workspace.run_step_command(command, directory, host, env, timeout_ms)
+
+      with true <- command =~ "notes/ok.txt", {:ok, {_output, 0}} <- result, false <- Agent.get_and_update(steered?, &{&1, true}) do
+        send_line(context.control, steer)
+        wait_for_steer(context.names.steers)
+      end
+
+      result
+    end
+
+    context = %{context | spec: %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest)}}
+    options = walk_options(context, script) ++ [run_command: run_command]
+    task = Task.async(fn -> Walk.run(context.spec, options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    {:messages, messages} = Process.info(self(), :messages)
+    for {:turn, step, _session, prompt} <- messages, do: {step, prompt}
+  end
+
+  defp write_note!(workspace, turn) do
+    path = Path.join(workspace, if(turn == 1, do: "notes/n.txt", else: "notes/ok.txt"))
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "turn #{turn}\n")
+    commit!(workspace, "turn #{turn}")
+  end
+
+  test "a steer on a failed step that passed before it came is read at the handoff, and the work is not sent back for it", context do
+    steer = %{type: "steer", text: "Add notes/ok.txt.", failed_step: "types"}
+    assert [{"code", _first}, {"code", fix}, {"handoff", handoff}] = walk_steered_during_tests(context, steer)
+    refute fix =~ "Guidance from the Conductor"
+    assert handoff =~ "<conductor_guidance>\nAdd notes/ok.txt.\n</conductor_guidance>"
+    assert handoff =~ "Since that guidance was written, what it answers has passed: `types`."
+  end
+
+  test "the agent may still send the work back for a steer on a failed step that passed, which is checked again", context do
+    steer = %{type: "steer", text: "Name the file notes/ok.txt, with its reason in it.", failed_step: "types"}
+    back_once = fn turn -> if turn == 1, do: %{outcome: "failed", returns_to: "code"}, else: %{outcome: "passed"} end
+    assert ["code", "code", "handoff", "code", "handoff"] = context |> walk_steered_during_tests(steer, back_once) |> Enum.map(&elem(&1, 0))
+    assert git!(context.origin, ["show", "tp-1-change:notes/ok.txt"]) == "turn 3\n"
+  end
+
+  for {what, steer} <- [{"no failed step", %{type: "steer", text: "Say why."}}, {"a step that has not passed", %{type: "steer", text: "Say why.", failed_step: "handoff"}}] do
+    @steer steer
+    test "a steer that answers #{what} still sends the work back before it is handed off", context do
+      assert [{"code", _first}, {"code", _fix}, {"code", steered}, {"handoff", handoff}] = walk_steered_during_tests(context, @steer)
+      assert steered =~ "<conductor_guidance>\nSay why.\n</conductor_guidance>"
+      refute steered =~ "has passed"
+      refute handoff =~ "Guidance from the Conductor"
+    end
   end
 
   test "a stop mid-step ends the walk at that step, commits its work in the sandbox only and reports the run stopped with the clone's facts", context do

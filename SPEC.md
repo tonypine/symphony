@@ -6008,7 +6008,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the
   run's runner, which opens the agent's next turn with it; it never interrupts a turn there. One still
   waiting when the code step's work would be checked or handed off sends the run back to that step
-  first, so no guidance is left untaken. It is
+  first, so no guidance is left untaken. One that answers a failed step (`failed_step`, optional on the
+  command) MUST NOT send the run back once that step passed: the run's next agent turn takes it. It is
   stored as pending when sent and sent again at startup and on each connect of the host's agent
   until the agent answers it. It is recorded as delivered once the agent acks it, and as undelivered,
   with the reason, when the agent declines it (`POST /agent/commands/:id/decline`: no runner of the
