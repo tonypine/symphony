@@ -404,6 +404,27 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"element" => %{"handle" => "1:ready"}}, true, _state} = call!(state, "ui_wait_for", %{"name" => "Ready"})
   end
 
+  test "ui_wait_for names what was still on the screen when its last finds gave no answer", context do
+    fake =
+      FakeAdapter.start(
+        fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "resize", size, state -> {{:result, size}, state}
+          "find", _params, 0 -> {{:result, %{"elements" => [element("1:save")]}}, 1}
+          "find", _params, 1 -> {{:error, :timeout, "busy"}, 1}
+          "status", _params, state -> {{:result, %{"state" => "running"}}, state}
+        end,
+        0
+      )
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    wait = %{"test_id" => "save", "absent" => true, "timeout_ms" => 60}
+    {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(put_in(state.waits.poll_ms, 1), "ui_wait_for", wait)
+    assert detail =~ "was gone within 60 ms. Still on the screen: "
+  end
+
   defp element(handle), do: %{"role" => "button", "states" => ["visible"], "frame" => %{"x" => 0, "y" => 0, "width" => 1, "height" => 1}, "handle" => handle}
 
   test "ui_open {component, state} opens on the catalog's product and ui_open {route} returns to the primary", context do

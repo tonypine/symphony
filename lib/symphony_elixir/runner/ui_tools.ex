@@ -2922,7 +2922,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       {answer, state} = request(state, entry, "find", condition.locator, min(remaining, state.timeouts.call_ms))
 
       case wait_outcome(answer, condition) do
-        :again -> wait_again(state, entry, %{condition | left: []}, deadline)
+        # A find that gave no answer says nothing of what is left: what the last one read stands.
+        :again -> wait_again(state, entry, condition, deadline)
         {:shown, element} -> wait_again(state, entry, %{condition | left: {:shown, element}}, deadline)
         :unmatched -> gone_unless_named(state, entry, condition, deadline)
         :missing -> in_any_role(state, entry, condition, deadline)
