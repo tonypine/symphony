@@ -28,7 +28,9 @@ type fakeMachine struct {
 	prepared                    int
 	ready, prepare, fails, list error
 	removes                     error
-	wait                        chan struct{}
+	// removing, when set, holds a removal until it is closed.
+	removing chan struct{}
+	wait     chan struct{}
 	// whileReady, when set, runs inside Ready: what a job VM that goes during the check does.
 	whileReady func()
 	// readies counts the calls of Ready.
@@ -107,6 +109,9 @@ func (m *fakeMachine) put(runner Found) {
 }
 
 func (m *fakeMachine) Remove(_ context.Context, id string) error {
+	if m.removing != nil {
+		<-m.removing
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.removes != nil {
@@ -288,6 +293,40 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaited(t, runners)
+}
+
+// Symphony asks for the update as it takes the last runner's end, which is when the agent removes that runner.
+func TestAnUpdateWaitsForTheRemovalOfAnEndedRunner(t *testing.T) {
+	runners, machine := newRunners()
+	machine.removing = make(chan struct{})
+	machine.put(Found{ID: "rnr_1"})
+	taken := make(chan struct{})
+	go func() {
+		defer close(taken)
+		runners.Taken(context.Background(), []manifest.GitHubRunner{{ID: "rnr_1", State: manifest.GitHubRunnerEnded}})
+	}()
+	for going := 0; going == 0; time.Sleep(time.Millisecond) {
+		runners.mu.Lock()
+		going = len(runners.removals)
+		runners.mu.Unlock()
+	}
+
+	// An agent told to end meanwhile stops waiting.
+	ended, end := context.WithCancel(context.Background())
+	end()
+	if err := runners.HoldForUpdate(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	held := make(chan error, 1)
+	go func() { held <- runners.HoldForUpdate(context.Background()) }()
+	close(machine.removing)
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	<-taken
+	if found, _ := machine.List(context.Background()); len(found) != 0 {
+		t.Fatalf("held while %+v is still there", found)
+	}
 }
 
 // Symphony sends a runner's start again while it waits for it. One whose listing was read before the first start ended, and
