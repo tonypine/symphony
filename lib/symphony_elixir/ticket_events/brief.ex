@@ -23,7 +23,8 @@ defmodule SymphonyElixir.TicketEvents.Brief do
       later event that reopened it) and its whole description.
     * **Notes**: every note, in full, with who wrote it; a person's is the Director's.
     * **Messages**: every message a person wrote to the ticket (`SymphonyElixir.Messages`), in
-      full, with who wrote it, when, and the run that was given it, or that no run read it yet.
+      full, with who wrote it, when, and the run that was given it, or that no run read it yet. One
+      that a groomed ticket's ask holds (`SymphonyElixir.TicketPlan.messages_in_ask/1`) only says so.
       Built for a run (`run_id:`), it leaves out the unread messages written after that run
       started (`SymphonyElixir.Messages.in_history/2`): they wait for the next run.
     * **Runs**: one line per run (kind, number, result or state, commit, when), with the latest
@@ -116,7 +117,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
         decisions_section(decisions),
         findings_section(findings),
         notes_section(notes),
-        messages_section(events, Keyword.get(opts, :run_id)),
+        messages_section(events, Keyword.get(opts, :run_id), if(plan, do: TicketPlan.messages_in_ask(events), else: MapSet.new())),
         runs_section(runs),
         other_section(events, decisions, if(plan, do: @groomed_types, else: []), harness)
       ]
@@ -304,7 +305,8 @@ defmodule SymphonyElixir.TicketEvents.Brief do
 
   # Messages
 
-  defp messages_section(events, run_id) do
+  # A groomed ticket's prompt writes its ask, so a message the ask holds is not written again.
+  defp messages_section(events, run_id, in_ask) do
     section("Messages", Messages.in_history(events, run_id), fn message ->
       read =
         case Messages.read_event(message, events) do
@@ -312,7 +314,8 @@ defmodule SymphonyElixir.TicketEvents.Brief do
           read -> "given to #{Messages.run_title(text(read, :run_id), events)} at #{time(read.at)}"
         end
 
-      [indent("- #{time(message.at)}, #{Messages.writer(message.actor)} wrote (#{read}): " <> (text(message, :text) || ""), "  ")]
+      words = if MapSet.member?(in_ask, message.id), do: "its words are part of the ticket's ask.", else: text(message, :text) || ""
+      [indent("- #{time(message.at)}, #{Messages.writer(message.actor)} wrote (#{read}): " <> words, "  ")]
     end)
   end
 

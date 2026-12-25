@@ -158,7 +158,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert facts["message"] == %{"event_id" => message.id, "by" => "the Director", "text" => "Use the store the sort order uses."}
       refute Map.has_key?(facts, "rules")
 
-      assert [%{"kind" => "ask", "source" => "linear", "text" => "Keep my filter."}, %{"kind" => "message", "reply" => %{"text" => "Yes."}}, %{"kind" => "message", "reply" => nil}] =
+      assert [%{"kind" => "ask", "source" => "linear", "text" => "Keep my filter."}, %{"kind" => "message", "reply" => %{"text" => "Yes."}}] =
                facts["conversation"]
 
       assert %{"summary" => "The list keeps its filter."} = facts["plan"]
@@ -838,8 +838,9 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert [%{"text" => "Keep my filter."}, %{"text" => "And one more thing."}] = Enum.filter(said, &(&1["kind"] == "ask"))
       messages = Enum.filter(said, &(&1["kind"] == "message"))
       assert length(messages) == 20
-      assert %{"text" => "Message 4.", "reply" => %{"text" => "Reply 4."}} = hd(messages)
-      assert %{"text" => "The newest."} = List.last(messages)
+      assert %{"text" => "Message 3.", "reply" => %{"text" => "Reply 3."}} = hd(messages)
+      assert %{"text" => "Message 22."} = List.last(messages)
+      assert %{"text" => "The newest."} = facts_of(prompt)["message"]
       # Facts that hold no conversation are left as they are.
       assert Message.facts(%{ticket: %{}}, %{}) == %{ticket: %{}}
     end
@@ -1402,7 +1403,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert_received {:turn, "message", prompt}
       facts = prompt |> String.split("carries that event's id):\n\n") |> List.last() |> Jason.decode!()
       assert %{"event_id" => _id, "source" => "parent", "from" => _from, "text" => ^asked} = facts["new_ask"]
-      assert asked in Enum.map(facts["conversation"], & &1["text"])
+      # The new ask is the whole ask again: it is in the facts once, and what it replaced is not.
+      assert facts["conversation"] == []
       assert facts["rules"] =~ "Write the plan again"
       refute Map.has_key?(facts, "message")
       assert %{version: 2, by: "recalibration", reason: reason} = TicketPlan.current(ctx.issue_id)

@@ -28,6 +28,37 @@ defmodule SymphonyElixir.TicketPlanTest do
 
   defp at(minutes), do: DateTime.add(@base, minutes * 60)
 
+  describe "standing_ask/1" do
+    defp asked(asks) do
+      for {source, text} <- asks do
+        opts = [source: source, from: if(source == "message", do: "message of #{text}", else: "PLN-1")]
+        {:ok, _event} = TicketPlan.record_ask(@repo_key, @issue_id, text, opts)
+      end
+
+      Enum.map(TicketPlan.standing_ask(@issue_id), & &1.text)
+    end
+
+    test "a ticket with no ask has none" do
+      assert TicketPlan.standing_ask(@issue_id) == []
+      assert TicketPlan.messages_in_ask(@issue_id) == MapSet.new()
+    end
+
+    test "a parent's ask replaces each whole ask before it, whoever wrote that one, and ask/1 keeps them all" do
+      assert asked([{"control", "one"}, {"parent", "two"}, {"parent", "three"}]) == ["three"]
+      assert Enum.map(TicketPlan.ask(@issue_id), & &1.text) == ["one", "two", "three"]
+    end
+
+    test "a person's message adds to the ask, and stands past a parent's later rewrite" do
+      assert asked([{"parent", "one"}, {"message", "two"}, {"parent", "three"}, {"message", "four"}]) == ["two", "three", "four"]
+      assert TicketPlan.messages_in_ask(@issue_id) == MapSet.new(["message of two", "message of four"])
+    end
+
+    test "with no parent's ask, every ask stands, and an older record's Linear copy after a parent's ask replaces nothing" do
+      assert asked([{"linear", "one"}, {"message", "two"}]) == ["one", "two"]
+      assert asked([{"parent", "three"}, {"linear", "four"}]) == ["two", "three", "four"]
+    end
+  end
+
   describe "the plan" do
     test "a ticket with no plan is not groomed and has none" do
       {:ok, _ask} = TicketPlan.record_ask(@repo_key, @issue_id, "Show the plan.")

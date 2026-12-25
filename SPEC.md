@@ -2760,7 +2760,9 @@ The QA agent:
   the run should do instead, on which the step fails with those words. The person is asked only when
   the Conductor or its watch is off, or its turn on the request ended without an answer twice (a turn its provider did not take is none). A
   request still waiting after a restart is looked at then. A plan whose layers
-  hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
+  hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. A prompt MUST
+  carry what is asked now, whole and once: a `parent` ask replaces each whole ask before it, a
+  `message` ask adds to the ask and always stands. The Linear description of
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
   state), above Symphony's own blocks, written again when an ask, a plan version, a proof or a
@@ -6915,7 +6917,7 @@ Scoped GitHub tool extension contract:
   retry of the same run's recording MUST record nothing new. `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
   GitHub repository, base branch and workflow source, or an error when the record names no
-  configured repository. `ticket_plan` MUST only read: every ask, the
+  configured repository. `ticket_plan` MUST only read: every ask (one a later ask replaced marked `replaced`), the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,

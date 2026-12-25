@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Messages do
   require Logger
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
-  alias SymphonyElixir.{RunStore, TicketEvents}
+  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
   # The control API authenticates one shared token, so the person is the Director.
@@ -64,6 +64,13 @@ defmodule SymphonyElixir.Messages do
   @doc "The messages among `events`, oldest first."
   @spec messages([Event.t()]) :: [Event.t()]
   def messages(events), do: Enum.filter(events, &message?/1)
+
+  @doc "The messages among `events` the ticket's ask does not hold (`SymphonyElixir.TicketPlan.messages_in_ask/1`), oldest first: what a text that writes the ask still has to write."
+  @spec outside_ask([Event.t()]) :: [Event.t()]
+  def outside_ask(events) do
+    in_ask = TicketPlan.messages_in_ask(events)
+    events |> messages() |> Enum.reject(&MapSet.member?(in_ask, &1.id))
+  end
 
   @doc "The messages among `events` no run was given yet, oldest first."
   @spec unread([Event.t()]) :: [Event.t()]

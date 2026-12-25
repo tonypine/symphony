@@ -5,7 +5,9 @@ defmodule SymphonyElixir.TicketPlan do
   The ask is what a person wrote, never rewritten: every `ask.recorded` of the ticket, oldest first
   (`ask/1`, `record_ask/4`): the description at Grooming, what a person typed there before the
   first projection, a parent's new ask, and a person's message (or edit of the Linear description)
-  that the Conductor read as a change to what is asked (`SymphonyElixir.Conductor.Message`). The plan is a versioned document: each `plan.written` is one version
+  that the Conductor read as a change to what is asked (`SymphonyElixir.Conductor.Message`). A
+  parent's new ask is the whole ask written again, and a message adds to the ask, so what is asked
+  now is `standing_ask/1`, which every prompt carries. The plan is a versioned document: each `plan.written` is one version
   (`versions/1`), the newest is the ticket's plan (`current/1`), and `write/4` records the next one
   with the version it assigns. A ticket is groomed exactly when it holds a `plan.written`
   (`groomed?/1`); a ticket that holds none keeps the behaviour it had before plans.
@@ -524,6 +526,23 @@ defmodule SymphonyElixir.TicketPlan do
       %{text: field(payload, :text), source: field(payload, :source), from: field(payload, :from), at: event.at, event_id: event.id}
     end
   end
+
+  @doc """
+  What is asked now, oldest first: every ask but the ones a later ask replaced. A `parent` ask is the
+  whole ask written again (`SymphonyElixir.Conductor.Tree`'s `rewrite`), so it replaces each whole
+  ask before it. A `message` is the person's own words added to the ask, which no later one repeats,
+  so it always stands. The replaced ones stay in `ask/1`.
+  """
+  @spec standing_ask(ticket()) :: [ask()]
+  def standing_ask(ticket) do
+    {before, rest} = ticket |> ask() |> Enum.reverse() |> Enum.split_while(&(&1.source != "parent"))
+    replaced = Enum.drop(rest, 1)
+    Enum.filter(Enum.reverse(replaced), &(&1.source == "message")) ++ Enum.reverse(before ++ Enum.take(rest, 1))
+  end
+
+  @doc "The ids of the messages the ticket's ask holds word for word: a text that writes the ask writes them there."
+  @spec messages_in_ask(ticket()) :: MapSet.t(String.t())
+  def messages_in_ask(ticket), do: for(%{source: "message", from: id} <- ask(ticket), is_binary(id), into: MapSet.new(), do: id)
 
   @doc """
   Records what a person asked for on `repo_key`'s ticket `issue_id`, word for word, as an
