@@ -1914,7 +1914,8 @@ defmodule SymphonyElixir.ConductorTest do
       host_id = "hst_watch_#{System.unique_integer([:positive])}"
       run_id = ctx.run.run_id
       run = %{ctx.run | run_profile: %{kind: :implementation, model: "m", harness: "claude"}}
-      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, ticket: %{repo_key: "default", issue_id: ctx.issue_id}})
+      ticket = %{repo_key: "default", issue_id: ctx.issue_id}
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, ticket: ticket})
       on_exit(fn -> RunStore.delete_run_spec(run_id) end)
       {:ok, []} = Control.connect(host_id, nil)
       failed = %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", returns_to: "code"}
