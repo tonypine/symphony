@@ -180,7 +180,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   A person's cancel of a ticket Symphony owns is one `ticket.cancelled` (`SymphonyElixir.DirectorMoves`):
   the phase it left and the canceled state, the Director's note, whether a run was stopped and the
-  pull requests closed with it. A person's free move of one into any phase is one `ticket.moved`:
+  pull requests closed with it. Symphony's own cancel of a ticket it filed itself is one too, its actor the machine and its note the reason. A person's free move of one into any phase is one `ticket.moved`:
   the phase it left and the one it entered, the Director's note and whether a run was stopped. The
   Conductor's own move of its ticket, made through the same free move, is one too, its actor the
   Conductor's turn (an agent of run kind `conductor`) and its note the turn's reason; Symphony
@@ -1286,7 +1286,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     "ticket.cancelled" => %{
-      writers: [:person],
+      writers: [:person, :machine],
       run_kinds: [],
       required: [from: :string, to: :string],
       optional: [note: {:string, 4_000}, run_stopped: :boolean, pull_requests_closed: {:list, :string}] ++ @signal,
@@ -1384,7 +1384,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [identifier: :string, kind: {:enum, ~w(split_off follow_up)}],
       optional:
         [title: {:string, 300}, by: {:enum, ~w(conductor)}, repo: :string, url: :string] ++
-          [reason: {:string, 600}, existing: :boolean] ++ @signal,
+          [reason: {:string, 600}, existing: :boolean, failing_tests: {:list, :string}] ++ @signal,
       idempotency: {:fields, [:identifier]}
     },
     # On a ticket the Conductor filed (`SymphonyElixir.Conductor.Filing`): the ticket it came from,

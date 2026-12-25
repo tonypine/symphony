@@ -264,7 +264,8 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       "acceptance" => ["A pass starts.", " ", 3, "A pass starts."],
       "walkthrough" => "not a list",
       "evidence" => ["evt_1"],
-      "existing" => 12
+      "existing" => 12,
+      "failing_tests" => ["a.test.ts > adds", 4]
     }
 
     assert {:ok, %{route: ticket}} = Answer.parse(json(%{"instructions" => "x", "route" => route}), route: :ticket)
@@ -272,6 +273,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     assert ticket.acceptance == ["A pass starts."]
     assert ticket.walkthrough == []
     assert ticket.evidence == ["evt_1"]
+    assert ticket.failing_tests == ["a.test.ts > adds"]
     assert String.length(ticket.title) <= 120
 
     # At `after_qa_blocked` it is one route among the others.

@@ -3545,7 +3545,8 @@ it to Rework then, and to ask the person last.
   missing a section or a relation, or given with a question is dropped and logged; the turn's
   message is kept without it.
 - Records: a `ticket.filed` on this ticket (`by: conductor`, `kind` `split_off` for `blocks` or
-  `follow_up`, `repo`, `url`, `reason`, `existing`), a `ticket.filed_from` on the new one, and
+  `follow_up`, `repo`, `url`, `reason`, `existing`, and `failing_tests` when the route names the failing tests the
+  ticket is for, which then owns them), a `ticket.filed_from` on the new one, and
   `route: ticket` on the turn's `conductor.instructions`. The turn's update gains a line naming the
   ticket, its relation and why, written even when the answer had no update. The facts' `filings`
   say whether the route is open (and why not), the tickets already filed and how many remain.

@@ -437,7 +437,8 @@ defmodule SymphonyElixir.DirectorMoves do
   default `SymphonyElixir.Orchestrator`), `:store` (the run store read and written, default
   `SymphonyElixir.RunStore`), `:github` (the pull request module a restart or a cancel closes
   with, default `SymphonyElixir.GitHub.PullRequest`), the free move's `:by` (the Conductor's turn
-  that makes it, `{:conductor, run_id}`; default the Director), and Unblock's `:release_competitors` (the PR
+  that makes it, `{:conductor, run_id}`; default the Director), a cancel's `:by` (`:symphony`, for a ticket Symphony
+  filed and no longer needs, `SymphonyElixir.FailingTests.FixTicket`), and Unblock's `:release_competitors` (the PR
   watcher's release of a wait on competing pull requests) and `:release` (the release of the
   ticket's question and the reasons the Director may release).
   """
@@ -954,10 +955,10 @@ defmodule SymphonyElixir.DirectorMoves do
         issue.id,
         "ticket.cancelled",
         %{from: issue.state, to: to_state, note: note, run_stopped: stopped?, pull_requests_closed: closed},
-        actor: @director
+        actor: mover(opts)
       )
 
-      finish(:cancel, issue, to_state, nil, opts)
+      finish(:cancel, issue, to_state, nil, opts, %{}, moved_by(opts))
     end
   end
 
@@ -1138,10 +1139,11 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
-  # Who made a free move: the Director, or the Conductor's turn that ruled it (`by:`).
+  # Who made a free move or a cancel (`by:`): the Director, the Conductor's turn that ruled it, or Symphony itself.
   defp mover(opts) do
     case Keyword.get(opts, :by) do
       {:conductor, run_id} -> {:agent, run_id, "conductor"}
+      :symphony -> :machine
       nil -> @director
     end
   end
@@ -1149,6 +1151,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp moved_by(opts) do
     case Keyword.get(opts, :by) do
       {:conductor, run_id} -> %{by: "Conductor", run_id: run_id}
+      :symphony -> %{by: "Symphony"}
       nil -> %{}
     end
   end

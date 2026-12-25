@@ -49,13 +49,14 @@ ticket's to solve, instead of Rework, a rerun, steering a run into it or a quest
   seed), so no change to this ticket's pull request can fix it; or
 - solving it here would add a separate piece of work to review and QA (a fixture, a harness, a
   tool), doubling what Code Review and QA must judge.
-Its shape, every field required but `existing` and `evidence`:
+Its shape, every field required but `existing`, `evidence` and `failing_tests`:
 
 {"to": "ticket", "relation": "<one of filings.relations>", "repo": "<a repo key from filings.repos>",
  "title": "<at most 120 characters>", "problem": "<what is wrong and where, from the facts>",
  "wanted": "<the behaviour wanted>", "acceptance": ["<one criterion>", ...],
  "walkthrough": ["<a step a person takes, with what they see>", ...],
- "evidence": ["<event_id of a fact it rests on>", ...], "existing": "<identifier>" or omitted}
+ "evidence": ["<event_id of a fact it rests on>", ...], "existing": "<identifier>" or omitted,
+ "failing_tests": ["<the `test` of an entry of the facts' failing_tests>", ...] or omitted}
 
 - `blocks`: this ticket waits for the new one to be Done, then continues from where it stopped.
   Use it when this ticket cannot get a real result until the problem is fixed.
@@ -71,6 +72,11 @@ Its shape, every field required but `existing` and `evidence`:
 - `existing`: an open ticket you know already covers the problem; Symphony links that one instead
   of filing a duplicate, and it also links an open ticket it already filed from this ticket, or one
   already linked as blocking this ticket, under the same title.
+- `failing_tests`: the tests the ticket is about, when it is about a failing test, each copied from
+  the facts' `failing_tests`. Symphony then ties the ticket to them: a CI Fix run on any pull
+  request is told of it, and the ticket's own facts say when a pull request fixed the test. Read the
+  entry before you file: its `failing_on` says when a rerun or a CI Fix run is already under way on
+  the test, `ticket` the open ticket that has it, and `fixed_by` the commit that fixed it.
 - Write the ticket for someone who has not read this one: Symphony writes it in the house format
   (Problem, Wanted behaviour, Acceptance criteria, User walkthrough, and the evidence you name),
   in Todo and Urgent, and it starts at once. Walkthrough steps are plain steps a person takes; name

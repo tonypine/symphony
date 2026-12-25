@@ -20,6 +20,9 @@ defmodule SymphonyElixir.PrDecision.Facts do
   A red head is a plain failure (`red_kind: :failure`) unless the facts classify it otherwise.
   `base_held` says that this head was read red on the base branch too (R23 held it) and its branch
   has not been updated from the base since: a failure on it now is the base's fix still to take in.
+  `flake: :known` says that every test that failed is known to fail now and then in the repository, seen elsewhere than
+  on this ticket (`SymphonyElixir.FailingTests`), so the failure is no reason to change this pull request; `known_flake` names the
+  tests, since when and the ticket that owns one of them.
   Limits and timeouts arrive as facts (`max_red_attempts`, `landing_timed_out`), so deciding reads
   no config and no clock.
 
@@ -60,6 +63,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
   @type failure :: %{
           required(:check) => String.t(),
           required(:error) => String.t(),
+          optional(:tests) => [SymphonyElixir.FailingTests.sighting()],
           optional(:head_sha) => String.t() | nil
         }
 
@@ -106,6 +110,8 @@ defmodule SymphonyElixir.PrDecision.Facts do
           set_aside: [String.t()],
           rerun_done: boolean(),
           base_held: boolean(),
+          flake: :none | :known,
+          known_flake: SymphonyElixir.FailingTests.known_flake() | nil,
           cancel_reruns: non_neg_integer(),
           red_attempts: non_neg_integer(),
           max_red_attempts: pos_integer(),
@@ -150,6 +156,8 @@ defmodule SymphonyElixir.PrDecision.Facts do
             set_aside: [],
             rerun_done: false,
             base_held: false,
+            flake: :none,
+            known_flake: nil,
             cancel_reruns: 0,
             red_attempts: 0,
             max_red_attempts: 10,
@@ -189,6 +197,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
     {:red_kind, @red_kinds, [ci: [:red]]},
     {:cancel_reruns, [1, 2], [ci: [:red], red_kind: [:cancelled]]},
     {:base_held, [false, true], @red_failure},
+    {:flake, [:none, :known], @red_failure},
     {:rerun_done, [false, true], @red_failure},
     {:red_attempts, [9, 10], @red_failure},
     {:same_failure_streak, [2, 3], @red_failure},

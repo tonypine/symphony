@@ -340,7 +340,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert Types.validate("ticket.cancelled", payload, :person, nil) == {:ok, payload}
       assert {:error, {:invalid_payload, [:to]}} = Types.validate("ticket.cancelled", %{from: "Backlog"}, :person, nil)
-      assert {:error, {:not_allowed, _reason}} = Types.validate("ticket.cancelled", payload, :machine, nil)
+      assert {:error, {:not_allowed, _reason}} = Types.validate("ticket.cancelled", payload, :agent, "conductor")
     end
 
     test "a free move is the person's: the phases, the note and the stop" do

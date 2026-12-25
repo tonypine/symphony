@@ -189,6 +189,7 @@ Each fact a rule decides on, the values the table test enumerates, and when the 
 | `red_kind` | `failure`, `cancelled`, `human_only`, `also_red_on_base`, `run_in_progress`, `runner_failure` | `ci` is `red` |
 | `cancel_reruns` | `1`, `2` | `ci` is `red` and `red_kind` is `cancelled` |
 | `base_held` | `false`, `true` | `ci` is `red` and `red_kind` is `failure` |
+| `flake` | `none`, `known` | `ci` is `red` and `red_kind` is `failure` |
 | `rerun_done` | `false`, `true` | `ci` is `red` and `red_kind` is `failure` |
 | `red_attempts` | `9`, `10` | `ci` is `red` and `red_kind` is `failure` |
 | `same_failure_streak` | `2`, `3` | `ci` is `red` and `red_kind` is `failure` |
@@ -368,6 +369,8 @@ reads as its other checks, and the reviewer's or QA's dispatch reason names it. 
 check still goes to CI Fix like any other, since those checks catch real regressions. Beside a real
 failure, a cancelled check is rerun with it (R22) but never named as the failure, and a CI Fix run
 reads only the failed checks and their logs.
+A question nobody answered is withdrawn once someone has the check run again on GitHub or a new commit is pushed; one
+cancelled again after that is asked about again.
 
 The epic review reads the default branch's CI the same way: a cancelled run on the commit under
 review is rerun and waited on, twice per run and commit, never spending the one rerun of a failed
@@ -555,6 +558,38 @@ doesn't move: the wait is on `symphony` ("CI keeps failing: waiting on TP-90, a 
 and the head gets CI Fix runs again. The same failure reaching the backstop again after its fix
 landed is the self-heal lane's own escalation to a person, as for any fix ticket that didn't fix
 its component.
+
+## A test that fails now and then
+
+Symphony keeps one record per test that fails in a repository's CI (`SymphonyElixir.FailingTests`). A test
+is known by the name GitHub's check annotations give it (Vitest, Playwright), else the one its runner's own log
+reader does (ExUnit, `go test`, `xcodebuild`). A red head names its tests when every job that caused
+the red names its own; a job GitHub kept 10 failure annotations of may have failed more, and names none.
+
+A test's record says:
+
+- **where it is red**: each ticket whose pull request it fails on, and whether a rerun or a CI Fix run is under way there;
+- **that it fails now and then**: its job failed and then passed on the same commit, whoever ran it again. Each commit counts once, with
+  the first and last sighting. The ticket's history gets a `ci_flake` note; runs on `main` and the epic review's rerun count too;
+- **the ticket that owns it**: filed by the Conductor with the test named (`failing_tests` on its ticket route, kept on
+  `ticket.filed`), by a red workflow on `main`, or by Symphony when a known flake costs a CI Fix run (below);
+- **the change that fixed it**: the pull request's own newest commit that changed the test's file, once its job passes on it.
+
+When every test that failed on a head is known to fail now and then, seen elsewhere than on that ticket, the read says `flake: known`:
+
+- the first red is rerun once (R22), even with `flaky_retry` off or the base branch red for it too, and the decision says why: "failed on
+  PR #48 on a test known to fail now and then: `<test>`, seen 3 times since 2026-12-20";
+- red again, it goes to CI Fix like any failure (R21): the run is told what the record says of the test, may fix it there whoever's
+  ticket it is, and spends an attempt. The red backstop (R20) counts it too, but never before the rerun;
+- with that second red, a test no open ticket owns gets one (`SymphonyElixir.FailingTests.FixTicket`): one per test whichever pull request
+  it fails on, shared by the tests that failed together. The pull request's ticket does not wait for it.
+
+A test may be fixed by another ticket's pull request than its own ticket. The Conductor of the ticket that owns it then reads who fixed it
+(`failing_tests` in its facts), and can cancel or rewrite it. A ticket Symphony filed itself ends without a turn: when the pull request that fixed its tests
+merges, Symphony cancels it with that reason, unless it has started.
+
+A flake not seen for 14 days is forgotten: a repository runs its CI hundreds of times in that time, so one that still
+fails now and then has been seen again. It is forgotten at once when the ticket that owns the test, or the one that fixed it, is done.
 
 ## Competing PRs
 

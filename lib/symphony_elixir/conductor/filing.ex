@@ -52,7 +52,8 @@ defmodule SymphonyElixir.Conductor.Filing do
   is linked instead of a duplicate.
 
   What a filing records: a `ticket.filed` on the current ticket (`by: conductor`, the relation as
-  its `kind`: `split_off` for `blocks`, `follow_up`), and a `ticket.filed_from` on the new one,
+  its `kind`: `split_off` for `blocks`, `follow_up`; `failing_tests` when the route names the failing tests it is for, which the
+  ticket then owns, `SymphonyElixir.FailingTests`), and a `ticket.filed_from` on the new one,
   recorded with it before its Linear issue is created, which links a follow-up to this ticket as
   related (`SymphonyElixir.LinearCopy`). A
   route past a bound, naming a repo Symphony does not manage, or missing a section is refused
@@ -64,7 +65,7 @@ defmodule SymphonyElixir.Conductor.Filing do
   alias SymphonyElixir.Conductor.{Facts, Tree}
   alias SymphonyElixir.{Config, RunStore, SelfHeal, TicketEvents, TicketPlan, TicketRecord}
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.FailureCause
+  alias SymphonyElixir.{FailingTests, FailureCause}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
@@ -407,9 +408,29 @@ defmodule SymphonyElixir.Conductor.Filing do
     payload =
       %{identifier: filed.identifier, kind: kind, title: String.slice(filed.title, 0, 300), by: "conductor", repo: filed.repo, url: filed.url, existing: filed.existing}
       |> Map.put(:reason, route.problem && fit(route.problem, @reason_max))
+      |> put_failing_tests(own_failing_tests(route, repo_key))
 
     record(repo_key, issue.id, "ticket.filed", payload, run_id)
     filed
+  end
+
+  # The tests the ticket is for, as Symphony knows them (`SymphonyElixir.FailingTests`), which it owns from now on.
+  # A test is a repository's
+  # own, so a ticket in another repo owns none here, and a name the facts did not give is left out.
+  defp own_failing_tests(%{failing_tests: [_ | _] = names, repo: repo_key}, repo_key) do
+    known = repo_key |> FailingTests.list() |> Enum.map(& &1.test)
+    {tests, unknown} = Enum.split_with(names, &(&1 in known))
+    if unknown != [], do: Logger.warning("The Conductor's ticket route names failing tests Symphony does not know in #{repo_key}: #{inspect(unknown)}")
+    tests
+  end
+
+  defp own_failing_tests(_route, _repo_key), do: []
+
+  defp put_failing_tests(payload, []), do: payload
+
+  defp put_failing_tests(%{identifier: identifier, repo: repo_key} = payload, tests) do
+    :ok = FailingTests.filed(repo_key, Enum.map(tests, &%{name: &1}), identifier)
+    Map.put(payload, :failing_tests, tests)
   end
 
   # Best-effort: a filing already made is never undone because its record could not be written.

@@ -991,6 +991,9 @@ update failed: " with why and until when, and a ticket whose run goes there gets
 event. Once the backoff ends it is drained again until the retry is sent and settled, so one refusal never
 keeps a host on its old build, nor off runs, for ever.
 
+A GitHub runner whose container is being removed has ended: the agent counts it as no job, and waits for that removal
+before it answers the update.
+
 The agent declines it while a run is starting or a sandbox's runner is running, one of `waiting_runs`
 aside (Symphony tries again at the next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
 `sha256`, puts it in place of its program keeping the old one aside (`host_agent/internal/selfupdate`), acks,

@@ -544,6 +544,21 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert %Action{rule: "R20", kind: :file_fix_ticket} = red(same_failure_streak: 3)
     end
 
+    test "a known flake is rerun whatever the counts say, then answered as any failure (R22, R21, R20)" do
+      words = "a test known to fail now and then: adds, seen 3 times since 2026-12-20"
+      known = [flake: :known, known_flake: %{tests: ["adds"], words: words, ticket: nil}]
+
+      for counts <- [[], [red_attempts: 10], [same_failure_streak: 3]] do
+        assert %Action{rule: "R22", kind: :rerun_failed, reason: rerun} = red([rerun_done: false] ++ counts ++ known)
+        assert rerun == "The `test` check failed on PR #42 on #{words}: rerunning it once before CI Fix"
+      end
+
+      assert %Action{rule: "R21", kind: :ci_fix, reason: reason} = red(known)
+      assert reason == "The `test` check failed on PR #42 on #{words}: CI Fix run 1 of 10"
+      assert %Action{rule: "R20"} = red([red_attempts: 10] ++ known)
+      assert %Action{rule: "R20"} = red([same_failure_streak: 3] ++ known)
+    end
+
     test "R20 names the failing check and each fix run's failure as evidence, owned by symphony" do
       evidence = [%{check: "test", error: "** (MatchError) no match"}, %{check: "test", error: "** (MatchError) no match"}]
       action = red(same_failure_streak: 3, fix_failures: evidence)

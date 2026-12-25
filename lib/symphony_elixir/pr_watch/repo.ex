@@ -137,7 +137,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release}
-  alias SymphonyElixir.PrWatch.{RunnerFailures, SilentWait, StalledRun}
+  alias SymphonyElixir.PrWatch.{RunnerFailures, SilentWait, StalledRun, TestResults}
   alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
@@ -1079,8 +1079,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp settle_holds(entry, previous, watch, state) do
     _ = IdlePark.settle({:ticket, state.repo_key, entry.issue.id}, entry.record, watch)
     _ = StalledRun.settle({:ticket, state.repo_key, entry.issue.id}, entry.record, watch)
-    withdraw_runner_question(entry, previous, watch, state)
-    :ok
+    withdraw_moot_questions(entry, previous, watch, state)
   end
 
   # What the ticket read serves of the PR, stamped with when it was read. The record keeps it past
@@ -1286,9 +1285,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # in a new phase starts a new ledger; only the current head's actions are kept.
   defp decided(entry, ticket, read, previous, now, state, settings) do
     new_stay? = new_stay?(previous, entry)
-    prior = carried(previous, :attempts, Attempts.new())
+    kept = carried(previous, :attempts, Attempts.new())
     protected_files = protected_files(read, previous, entry, state)
-    read = read |> complete(prior, entry, state) |> with_failure(prior, settings, state)
+    read = read |> complete(kept, entry, state) |> with_failure(kept, entry, settings, state)
+    {prior, read} = tell_flakes(kept, read, entry, now, settings, state)
     observed = Map.merge(ticket, %{new_stay: new_stay?, run_heads: run_heads(entry.record), fix_runs: TicketState.fix_runs(entry.record)})
 
     attempts =
@@ -1303,6 +1303,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     carried? = ticket.merge_guard == :clear and approval_carried?(entry, ticket, prior, head, state)
     ticket = Map.merge(ticket, %{review_comments: review_comments(entry, read, settings, now), review: review(entry, head, carried?)})
     applied = if new_stay?, do: [], else: Enum.filter(previous.applied, &(&1.head_sha == head))
+    applied = if withdrawn_question(kept, attempts, :cancels), do: reject_rule(applied, "R19a"), else: applied
     {read, applied} = base_answer(read, applied, entry)
     {attempts, applied} = take_answer(attempts, applied, entry, read, now, state)
     attempts = take_runner_answer(attempts, entry)
@@ -1332,6 +1333,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
         read = with_protected_entries(read, action, entry, state)
         result = Apply.apply(action, Map.merge(ctx, %{read: read, attempts: attempts, applied: applied}))
         attempts = result.attempts
+        :ok = TestResults.act(result.action, result.outcome, read, test_ticket(entry, state), test_opts(now, settings, state))
         project_ci(entry, facts, read, now, state)
 
         %{
@@ -1639,7 +1641,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp base_answer(%{base: :changed} = read, applied, entry) do
     case Apply.base_answer(decisions(entry.record), entry.issue, read) do
       :accept -> {%{read | base: :ok}, applied}
-      :put_back -> {Map.put(read, :base_answer, :put_back), Enum.reject(applied, &(&1.rule == "R7"))}
+      :put_back -> {Map.put(read, :base_answer, :put_back), reject_rule(applied, "R7")}
       nil -> {read, applied}
     end
   end
@@ -1647,11 +1649,23 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp base_answer(read, applied, _entry), do: {read, applied}
 
   # A red head's failure, read once per head: the same-failure streak compares it.
-  defp with_failure(nil, _attempts, _settings, _state), do: nil
+  defp with_failure(nil, _attempts, _entry, _settings, _state), do: nil
 
-  defp with_failure(read, attempts, settings, state) do
-    Fetch.failure(read, attempts.failure, [line_limit: settings.ci.log_excerpt_lines] ++ Keyword.take(state.opts, [:github, :gh_runner]))
+  defp with_failure(read, attempts, entry, settings, state) do
+    base_red? = TestResults.read_base_red?(read, test_ticket(entry, state), test_opts(now(state), settings, state))
+    Fetch.failure(read, Attempts.normalize(attempts).failure, [line_limit: settings.ci.log_excerpt_lines, base_red: base_red?] ++ Keyword.take(state.opts, [:github, :gh_runner]))
   end
+
+  # What the read says of the tests that failed is kept for the repository, and what the repository knows of them is
+  # put on the read.
+  defp tell_flakes(attempts, read, entry, now, settings, state) do
+    {ticket, opts} = {test_ticket(entry, state), test_opts(now, settings, state)}
+    attempts = TestResults.learn(attempts, read, ticket, opts)
+    {attempts, TestResults.recognize(read, ticket, opts)}
+  end
+
+  defp test_ticket(entry, state), do: %{repo_key: state.repo_key, issue_id: entry.issue.id, identifier: entry.issue.identifier || entry.issue.id, issue: entry.issue}
+  defp test_opts(now, settings, state), do: [now: now, run_store: store(state), terminal_states: settings.tracker.terminal_states] ++ Keyword.take(state.opts, [:fixer, :cancel]) ++ gh_opts(state)
 
   # The person's answer to the question R17 asked about the head, once the hold it set has cleared:
   # a waiver for the head, a rerun of its checks (the question may come again, so R17 leaves the
@@ -1665,7 +1679,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
         pick = Apply.unreported_answer(answer)
         log_answer(title, pick, entry)
         if pick == :rerun, do: rerun_head(read, state)
-        applied = if pick in [:rerun, :other], do: Enum.reject(applied, &(&1.rule == "R17")), else: applied
+        applied = if pick in [:rerun, :other], do: reject_rule(applied, "R17"), else: applied
         {Attempts.answer(attempts, pick, now), applied}
       else
         _unanswered -> {attempts, applied}
@@ -1675,7 +1689,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
          %{answer: _text} = answer <- answer_to(entry, title, prior) do
       pick = Apply.cancelled_answer(answer)
       log_answer(title, pick, entry)
-      applied = if pick == :rerun, do: Enum.reject(applied, &(&1.rule == "R19a")), else: applied
+      applied = if pick == :rerun, do: reject_rule(applied, "R19a"), else: applied
       {Attempts.cancel_answer(attempts, pick), applied}
     else
       _unanswered -> {attempts, applied}
@@ -1683,6 +1697,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   defp take_answer(attempts, applied, _entry, _read, _now, _state), do: {attempts, applied}
+
+  # A rule whose question is over may ask again on the same head.
+  defp reject_rule(applied, rule), do: Enum.reject(applied, &(&1.rule == rule))
 
   # The answer to R19c's question about the jobs that failed for Symphony's runner. The job rows keep it:
   # one a person has run again is asked of GitHub by the same code as Symphony's own rerun.
@@ -1700,12 +1717,31 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   defp take_runner_answer(attempts, _entry), do: attempts
 
-  # R19c's open question is moot once the head no longer waits on the jobs it is about: someone had them
+  # R19a's and R19c's open questions are moot once the head no longer waits on the jobs they are about: someone had them
   # run again on GitHub, or a new commit was pushed.
-  defp withdraw_runner_question(entry, previous, watch, state) do
-    with %{title: title} <- Attempts.normalize(carried(previous, :attempts, nil)).runner_question,
-         %{runner_question: nil} <- watch.attempts,
-         %{id: id} <- Enum.find(Map.get(entry.record || %{}, :questions) || [], &(&1.state == :open and Apply.same_title?(&1, title))) do
+  defp withdraw_moot_questions(entry, previous, watch, state) do
+    kept = carried(previous, :attempts, nil)
+
+    for asker <- [:cancels, :runner_question], title = withdrawn_question(kept, watch.attempts, asker) do
+      withdraw_question(title, entry, state)
+    end
+
+    :ok
+  end
+
+  # The title of the question `asker` held open before a read and no longer does; nil when none was, or it still is.
+  defp withdrawn_question(before, attempts, asker) do
+    case {asked_question(before, asker), asked_question(attempts, asker)} do
+      {%{title: title}, nil} -> title
+      _none_or_still_open -> nil
+    end
+  end
+
+  defp asked_question(attempts, :cancels), do: Attempts.cancel_question(attempts)
+  defp asked_question(attempts, :runner_question), do: Attempts.normalize(attempts).runner_question
+
+  defp withdraw_question(title, entry, state) do
+    with %{id: id} <- Enum.find(Map.get(entry.record || %{}, :questions) || [], &(&1.state == :open and Apply.same_title?(&1, title))) do
       reason = "The check runs again or its pull request has a new commit, so nobody needs to answer."
       withdrawal = Questions.withdraw({:ticket, state.repo_key, entry.issue.id}, id, reason, cause: "hold_cleared")
       Logger.info("PR watch withdrew its question #{title}: #{elem(withdrawal, 0)} issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier}")

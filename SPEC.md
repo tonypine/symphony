@@ -645,7 +645,7 @@ each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
+`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
@@ -672,7 +672,7 @@ only: a workspace made again, why, the heads compared and the one it started on)
 removal allow list of Section 9.1: a terminal state, the age GC or another of the list's removals), `rule.action` (machine only: a rule of Symphony's acted on the
 ticket, with the rule's name and what it did), `ticket.filed` (machine only: a ticket split off from
 this one, or an epic review's follow-up; one the Conductor filed or linked through its `ticket` route
-also carries `by: conductor`, `repo`, `url`, `reason` and `existing`), `ticket.filed_from` (machine
+also carries `by: conductor`, `repo`, `url`, `reason`, `existing` and, for a ticket about failing tests, `failing_tests`), `ticket.filed_from` (machine
 only: on a ticket the Conductor filed, the ticket it came from, so it files none of its own),
 `note.read` (machine only: the first run whose prompt carried a
 person's note, keyed by the note; history from before messages), `message.sent` (the person's message to
@@ -4126,6 +4126,16 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   is withdrawn once the head no longer waits on the job. A check of
   the same workflow run that only sums it up counts with it. What reads a pull request's checks for a run (its CI wait,
   its landing, its tools) MUST NOT report such a check as failed either.
+- A failed test MUST be remembered per repository by the name GitHub's annotations or its test runner give it: the pull requests it
+  fails on and what is under way there, each commit it failed and then passed on (a flake, counted once per commit and recorded
+  on the ticket as a `ci_flake` signal), the open ticket that owns it, and the pull request's commit that changed its
+  file and after which its job passed. A flake not seen for 14 days is forgotten, and at once when the ticket
+  that owns the test or the one that fixed it is done. When every test that failed on a head is known to fail now and then from elsewhere than the
+  ticket's own pull request, the check is rerun once, whatever `flaky_retry` or the base branch says (R22); red
+  again, it goes to `CI Fix` as any failure does (R21) and spends an attempt, and when no open ticket owns the test one is filed for it, which
+  the pull request's ticket MUST NOT wait on. A `CI Fix` run MUST be told of the ticket that owns a failed test and MAY fix it; the owning ticket's Conductor
+  facts then name the commit that did (`failing_tests`). A ticket Symphony filed so that has not started is cancelled by Symphony, with
+  why, once a merged pull request fixed its tests; one a person or a Conductor filed is only told.
 - An action is applied at most once per head and rule in a stay in the phase (the phase a move of
   the watcher put the ticket in starts a new stay), so a repeated poll never repeats a move, a
   rerun, an update-branch or a fix-ticket filing. An action that fails is not recorded, and the

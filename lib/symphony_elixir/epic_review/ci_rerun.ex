@@ -34,7 +34,7 @@ defmodule SymphonyElixir.EpicReview.CiRerun do
 
   require Logger
 
-  alias SymphonyElixir.{CiWait, Handoff, TicketSignals}
+  alias SymphonyElixir.{CiWait, FailingTests, Handoff, TicketSignals}
   alias SymphonyElixir.GitHub.{CiLog, PullRequest}
 
   @rerun_signal "ci_rerun"
@@ -178,16 +178,20 @@ defmodule SymphonyElixir.EpicReview.CiRerun do
   end
 
   defp failed_names(run, opts) do
-    case CiLog.read(CiLog.repo_from_url(run.url) || "", {:run, run.id}, [failed_only: true, whole: true, annotations: false] ++ gh_opts(nil, opts)) do
+    case CiLog.read(CiLog.repo_from_url(run.url) || "", {:run, run.id}, [failed_only: true, whole: true, annotations: false, failed_tests: true] ++ gh_opts(nil, opts)) do
       {:ok, %{jobs: jobs}} ->
         names = for %{name: name} <- jobs, is_binary(name), do: name
-        {names, jobs |> Enum.map_join("\n", & &1.log) |> test_names()}
+        {names, jobs |> Enum.flat_map(&job_test_names/1) |> Enum.uniq() |> Enum.take(@test_names_limit)}
 
       {:error, reason} ->
         Logger.warning("Epic review could not read the failed jobs of run #{run.id} before rerunning it: #{inspect(reason)}")
         {[], []}
     end
   end
+
+  # The names a pull request's own failure gives them, else what the log's lines say.
+  defp job_test_names(%{failed_tests: [_ | _] = tests}), do: Enum.map(tests, & &1.name)
+  defp job_test_names(job), do: test_names(job.log)
 
   # The rerun already happened on this commit: never again. The runs green now were a flake.
   defp after_rerun(repo_key, issue_id, sha, runs, rerun, signals) do
@@ -205,6 +209,8 @@ defmodule SymphonyElixir.EpicReview.CiRerun do
     tests = green |> Enum.flat_map(&List.wrap(value(&1, :tests))) |> Enum.uniq()
 
     Logger.info("Epic review found a flake on #{short_sha(sha)}: #{Enum.map_join(green, ", ", &entry_text/1)} passed on rerun; jobs=#{inspect(jobs)} tests=#{inspect(tests)}")
+
+    if repo_key, do: FailingTests.flaked(repo_key, Enum.map(tests, &%{name: &1}), %{on: :base, head_sha: sha})
 
     TicketSignals.record(repo_key, issue_id, @flake_signal, %{
       sha: sha,

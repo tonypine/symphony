@@ -31,7 +31,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       `route: false` none;
     * a `ticket` route, `{"to": "ticket", "relation": "blocks" | "follow_up", "repo": ..., "title":
       ..., "problem": ..., "wanted": ..., "acceptance": [...], "walkthrough": [...], "evidence":
-      [<event id>, ...], "existing": <identifier>}`: a ticket Symphony files for a problem that is
+      [<event id>, ...], "existing": <identifier>, "failing_tests": [<a test's name>, ...]}`: a ticket Symphony files for a problem that is
       not the current ticket's to solve (`SymphonyElixir.Conductor.Filing`). It is read as given,
       each text trimmed (a blank or non-string one reads as nil) and the lists kept to their
       non-blank strings; `Filing` refuses one missing a section or naming a repo Symphony does not
@@ -330,7 +330,8 @@ defmodule SymphonyElixir.Conductor.Answer do
           acceptance: [String.t()],
           walkthrough: [String.t()],
           evidence: [String.t()],
-          existing: String.t() | nil
+          existing: String.t() | nil,
+          failing_tests: [String.t()]
         }
 
   @typedoc """
@@ -1276,7 +1277,8 @@ defmodule SymphonyElixir.Conductor.Answer do
       acceptance: ticket_items(route, "acceptance", @ticket_item_max),
       walkthrough: ticket_items(route, "walkthrough", @ticket_item_max),
       evidence: ticket_items(route, "evidence", 200),
-      existing: ticket_text(route, "existing", 40)
+      existing: ticket_text(route, "existing", 40),
+      failing_tests: ticket_items(route, "failing_tests", 1_000)
     }
   end
 

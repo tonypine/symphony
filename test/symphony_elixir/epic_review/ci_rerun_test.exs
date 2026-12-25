@@ -4,7 +4,7 @@ defmodule SymphonyElixir.EpicReview.CiRerunTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.EpicReview.CiRerun
-  alias SymphonyElixir.{Handoff, RunStore}
+  alias SymphonyElixir.{FailingTests, Handoff, RunStore}
 
   @repo_key "repo-ci-rerun"
   @issue_id "issue-ci-rerun"
@@ -180,6 +180,19 @@ defmodule SymphonyElixir.EpicReview.CiRerunTest do
     assert [%{details: %{sha: @sha, runs: ["701"], workflows: [], jobs: [], tests: []}}] = signals("ci_flake")
   end
 
+  test "a flaky test GitHub's annotations name is remembered by that name" do
+    annotation = %{annotation_level: "failure", path: "src/list.test.ts", title: "src/list.test.ts > adds"}
+
+    named = fn
+      ["api", "repos/acme/app/check-runs/9701/annotations"], _opts -> {Jason.encode!([annotation]), 0}
+      args, opts -> gh().(args, opts)
+    end
+
+    assert {:wait, _failed} = check([ci_run("701", "FAILURE")], gh_runner: named)
+    assert {:proceed, _detail} = check([ci_run("701", "SUCCESS")], gh_runner: named)
+    assert [%{test: "src/list.test.ts > adds", flakes: %{count: 1, last_head: @sha}}] = FailingTests.list(@repo_key)
+  end
+
   test "a run green on rerun is a flake, recorded once; one gone from the list is not green" do
     failed = [ci_run("701", "FAILURE"), ci_run("702", "TIMED_OUT")]
 
@@ -197,6 +210,7 @@ defmodule SymphonyElixir.EpicReview.CiRerunTest do
     assert {:proceed, %{detail: ^expected}} = check(after_rerun)
 
     assert [%{details: %{runs: ["#{@runs}/701"], workflows: ["CI"], jobs: ["verify"], tests: ["TestFlaky"]}}] = signals("ci_flake")
+    assert [%{test: "TestFlaky", flakes: %{count: 1, last_head: @sha, seen_on: ["main"]}}] = FailingTests.list(@repo_key)
     assert reruns() == []
   end
 

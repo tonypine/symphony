@@ -466,9 +466,11 @@ defmodule SymphonyElixir.PrDecision do
   defp red_run_in_progress?(facts), do: red?(facts, :run_in_progress)
   defp red_for_runner?(facts), do: red?(facts, :runner_failure)
 
+  # A known flake is rerun first (R22), whatever the counts say.
   defp red_backstop?(facts) do
     repeating? = facts.same_failure_streak >= @max_same_failures
-    red?(facts, :failure) and (repeating? or facts.red_attempts >= facts.max_red_attempts)
+    to_rerun? = facts.flake == :known and facts.rerun_done == false
+    red?(facts, :failure) and not to_rerun? and (repeating? or facts.red_attempts >= facts.max_red_attempts)
   end
 
   defp red_base_fixed?(facts), do: red?(facts, :failure) and facts.base_held == true
@@ -724,6 +726,10 @@ defmodule SymphonyElixir.PrDecision do
     {"#{subject(runner_failed(failure))} on #{pr(facts)} failed for the runner, not for the code, and Symphony has GitHub run #{them(failure)} again. #{failure.reason}", "the rerun reports"}
   end
 
+  # What is known of the tests that failed, after the check and the pull request in a sentence.
+  defp known_flake(%{known_flake: %{words: words}}), do: " on " <> words
+  defp known_flake(_facts), do: ""
+
   defp file_fix_ticket(facts) do
     Action.new!("R20", :file_fix_ticket,
       args: %{
@@ -742,7 +748,7 @@ defmodule SymphonyElixir.PrDecision do
   defp ci_fix_red(facts) do
     Action.new!("R21", :ci_fix,
       args: %{origin: origin(facts), cause: :red},
-      reason: "#{subject(check(facts))} failed on #{pr(facts)}: CI Fix run #{facts.red_attempts + 1} of #{facts.max_red_attempts}"
+      reason: "#{subject(check(facts))} failed on #{pr(facts)}#{known_flake(facts)}: CI Fix run #{facts.red_attempts + 1} of #{facts.max_red_attempts}"
     )
   end
 
@@ -754,7 +760,10 @@ defmodule SymphonyElixir.PrDecision do
     )
   end
 
-  defp rerun_red(facts), do: Action.new!("R22", :rerun_failed, reason: "#{subject(check(facts))} failed on #{pr(facts)}: rerunning it once before CI Fix")
+  defp rerun_red(facts) do
+    Action.new!("R22", :rerun_failed, reason: "#{subject(check(facts))} failed on #{pr(facts)}#{known_flake(facts)}: rerunning it once before CI Fix")
+  end
+
   defp wait_for_base(facts), do: wait("R23", "#{subject(check(facts))} is red on the base branch too#{base_compared(facts)}", :ci, "the check goes green on the base branch")
 
   defp wait_for_checks(%{runner_failure: %{}} = facts) do

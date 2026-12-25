@@ -109,6 +109,25 @@ defmodule SymphonyElixir.PrWatch.AttemptsTest do
     assert Attempts.rerun(Attempts.new(), nil, ["specs"]) == Attempts.new()
   end
 
+  test "a head on a known flake is rerun though `flaky_retry` is off" do
+    off = %{@settings | flaky_retry: false}
+    assert %{rerun_done: false} = Attempts.facts(Attempts.new(), Map.put(read(), :flake, :known), off, @now)
+  end
+
+  test "the tests that failed are kept over new heads, a stored one of another shape is left out" do
+    red_test = %{name: "adds", file: "a.test.ts", job: "checks", head_sha: "head-1"}
+    attempts = Attempts.put_red_tests(Attempts.new(), [red_test])
+    assert %{red_tests: [^red_test]} = Attempts.observe(attempts, read(head_sha: "head-2"), ticket(), @now)
+    stored = [%{name: "adds", head_sha: "head-1"}, %{name: "no head"}, :bad]
+    assert %{red_tests: [%{name: "adds", file: nil, job: nil}]} = Attempts.normalize(%{red_tests: stored})
+    assert %{red_tests: []} = Attempts.normalize(%{red_tests: :bad})
+
+    # The head's failure keeps its tests; the fix run it starts does not.
+    failure = %{check: "checks", error: "boom", head_sha: "head-1", tests: [%{name: "adds", file: "a.test.ts", job: "checks"}, %{name: nil}]}
+    assert %{failure: %{tests: [%{name: "adds", file: "a.test.ts", job: "checks"}]} = kept} = Attempts.normalize(%{failure: failure})
+    refute Map.has_key?(Attempts.pending(Attempts.new(), "head-1", :red, kept, @now).pending.failure, :tests)
+  end
+
   test "the merge wait runs while a Merging head is blocked on green checks, per head" do
     blocked = read(ci: :green, mergeable: :blocked)
     merging = ticket(phase: :merging)
