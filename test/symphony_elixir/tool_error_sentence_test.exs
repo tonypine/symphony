@@ -54,7 +54,7 @@ defmodule SymphonyElixir.ToolErrorSentenceTest do
   end
 
   test "Symphony's own crash, unknown output and no output read as short sentences, bounded" do
-    crashed = Jason.encode!(%{"error" => SymphonyElixir.AgentTools.FailureAnswer.crashed("run_tests")})
+    crashed = Jason.encode!(%{"error" => FailureAnswer.crashed("run_tests")})
 
     assert ToolErrorSentence.describe("mcp__symphony__run_tests", crashed) ==
              "Symphony itself failed while it ran run_tests: the fault is in Symphony's code, not in what you sent."

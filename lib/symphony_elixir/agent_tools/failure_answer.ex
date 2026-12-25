@@ -117,7 +117,10 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
   defp cause_words({:relay_refused, status, body}) when is_binary(body), do: "it answered HTTP #{status}: #{body}"
   defp cause_words({:status, status}), do: "it answered HTTP #{status}"
   defp cause_words({:status, status, _body}), do: "it answered HTTP #{status}"
-  defp cause_words({:invalid_capabilities, problems}) when is_list(problems), do: "invalid capabilities: #{Enum.join(problems, "; ")}"
+
+  defp cause_words({tag, problems}) when tag in [:invalid_capabilities, :invalid_payload] and is_list(problems),
+    do: "#{ErrorSentence.name(tag)}: #{Enum.join(problems, "; ")}"
+
   defp cause_words({tag, status, said}) when is_atom(tag) and is_integer(status) and is_binary(said), do: "#{ErrorSentence.name(tag)} #{status}: #{cause(said)}"
   defp cause_words(%module{} = error) when module in [Req.TransportError, Req.HTTPError], do: Exception.message(error)
   defp cause_words(%{__exception__: true}), do: "an error in Symphony's own code"

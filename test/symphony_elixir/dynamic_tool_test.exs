@@ -2575,7 +2575,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "pull_request_not_recorded", "url" => ^pr_url, "reason" => reason, "message" => message}} =
                Jason.decode!(created["output"])
 
-      assert reason == "Its ticket names no repository."
+      assert reason == "The run's ticket names no repository."
       assert message =~ "is open on GitHub, but Symphony could not record it on the ticket"
       assert message =~ "Do not report a handoff"
 
