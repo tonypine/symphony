@@ -4148,6 +4148,12 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   is withdrawn once the head no longer waits on the job. A check of
   the same workflow run that only sums it up counts with it. What reads a pull request's checks for a run (its CI wait,
   its landing, its tools) MUST NOT report such a check as failed either.
+- A failed job MUST be read once it ended, from GitHub's delivery of its end, without waiting for its workflow run. When its log names
+  the tests that failed, each for the first time on the pull request, none known to fail now and then, and the check is not red on the base
+  branch too, the ticket goes to `CI Fix` at once with no rerun (R21). Every other failure not rerun yet waits for the workflow run
+  to finish (R19b), since GitHub refuses a rerun before that, and is rerun once (R22). A `CI Fix` run started with no rerun
+  that changes nothing MUST NOT be parked: the check is rerun once on the same head next, so a test that passes is remembered as a flake.
+  No `CI Fix` run starts on a decision older than the end of the run that decision was for.
 - A failed test MUST be remembered per repository by the name GitHub's annotations or its test runner give it: the pull requests it
   fails on and what is under way there, each commit it failed and then passed on (a flake, counted once per commit and recorded
   on the ticket as a `ci_flake` signal), the open ticket that owns it, and the pull request's commit that changed its

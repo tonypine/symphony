@@ -559,6 +559,13 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert %Action{rule: "R20"} = red([same_failure_streak: 3] ++ known)
     end
 
+    test "tests that fail for the first time on the PR go to CI Fix with no rerun, and to the backstop at its limit (R21, R20)" do
+      new = [rerun_done: false, new_test_failure: true]
+      assert %Action{rule: "R21", kind: :ci_fix, reason: "The `test` check failed on PR #42: CI Fix run 1 of 10"} = red(new)
+      assert %Action{rule: "R20"} = red([red_attempts: 10] ++ new)
+      assert %Action{rule: "R20a"} = red([base_held: true] ++ new)
+    end
+
     test "R20 names the failing check and each fix run's failure as evidence, owned by symphony" do
       evidence = [%{check: "test", error: "** (MatchError) no match"}, %{check: "test", error: "** (MatchError) no match"}]
       action = red(same_failure_streak: 3, fix_failures: evidence)

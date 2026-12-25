@@ -54,6 +54,10 @@ defmodule SymphonyElixir.PrWatch.TestResultsTest do
     assert [%{reds: reds, flakes: %{count: 1, seen_on: [on]}}] = known(ctx)
     assert {reds, on} == {%{}, ctx.ticket.identifier}
     assert [%{details: %{sha: "head-1", runs: ["7"], jobs: ["checks"], tests: ["src/a.test.ts > adds"]}}] = flakes(ctx)
+
+    # The head it first failed on is kept as it passes and fails on others.
+    assert %{first_red_heads: %{"src/a.test.ts > adds" => "head-1"}} = attempts
+    assert %{first_red_heads: %{"src/a.test.ts > adds" => "head-1"}} = learn(learn(attempts, green, ctx, opts()), red(head_sha: "head-2"), ctx, opts())
   end
 
   test "a job that passes on a new commit was fixed by the pull request's own commit that changed the test", ctx do
@@ -102,13 +106,16 @@ defmodule SymphonyElixir.PrWatch.TestResultsTest do
   test "a failure every test of which is known to flake elsewhere is answered as one, though the base is red too", ctx do
     also_red = red(red_kind: :also_red_on_base, base_red: %{check: "checks"})
     refute TestResults.read_base_red?(also_red, ctx.ticket, opts())
-    assert TestResults.recognize(red(), ctx.ticket, opts()) == red()
+    assert TestResults.recognize(red(), ctx.ticket, opts()) == Map.put(red(), :flake_among_tests, false)
     assert TestResults.recognize(nil, ctx.ticket, opts()) == nil
 
     :ok = FailingTests.flaked(ctx.ticket.repo_key, [@failed], %{on: :base, head_sha: "main-1"}, opts())
     assert TestResults.read_base_red?(also_red, ctx.ticket, opts())
     refute TestResults.read_base_red?(red(), ctx.ticket, opts())
     assert %{flake: :known, red_kind: :failure, base_red: nil, known_flake: %{seen: 1}} = TestResults.recognize(also_red, ctx.ticket, opts())
+    # GitHub reruns it only once its workflow run finished.
+    running = red(red_kind: :run_in_progress, base_red: nil)
+    assert %{flake: :known, red_kind: :run_in_progress, flake_among_tests: true} = TestResults.recognize(running, ctx.ticket, opts())
   end
 
   test "a rerun and a CI Fix run the watcher started are under way on the test; another action, or one refused, is not", ctx do

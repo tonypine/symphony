@@ -16,12 +16,12 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   `SymphonyElixir.PrWatch.Repo` keeps them 10 minutes per base); for a head with no check at all,
   whether the base branch has workflow files (kept the same way): without them the head has no CI
   (`ci: :none`, D2), with them it waits for its first check (`awaiting_checks`); and, for a red
-  head that is neither cancelled, nor only a person's to clear, nor waiting on a failed check's
-  still-running workflow run (`red_kind: :run_in_progress`), the base branch's latest workflow
+  head that is neither cancelled nor only a person's to clear, the base branch's latest workflow
   runs, to tell a check that is also red on the base: the job of the same name failed in its
   workflow's latest finished run there and, when the head's failed log names failing tests, every one
   of them failed in the base's job too (`base_red` names the base run, its commit and whether the
-  tests or only the names were compared). A read GitHub's rate limit refused is
+  tests or only the names were compared). A failed check whose workflow run is still going reads
+  `red_kind: :run_in_progress`, with its `base_red` too: a job that ended has its log while the rest of its run goes on. A read GitHub's rate limit refused is
   `{:error, {:rate_limited, reset_at}}`.
 
   A check that failed for Symphony's own runner is not a failed check of the PR
@@ -30,7 +30,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   names the checks and says why.
 
   `failure/3` reads the red head's failure the same-failure streak compares: its failed check and the
-  first line of its failed log, once per head.
+  first line of its failed log, once per head and set of failed jobs.
 
   `facts/2` turns a read and what Symphony knows of the ticket into
   `SymphonyElixir.PrDecision.Facts`. It is pure. The counts of fix runs, the rerun flag and the
@@ -100,6 +100,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
           optional(:failed_log) => FailedLog.log(),
           optional(:flake) => :known,
           optional(:known_flake) => SymphonyElixir.FailingTests.known_flake(),
+          optional(:flake_among_tests) => boolean(),
           pr_url: String.t(),
           pr_number: pos_integer() | nil,
           pr: :open | :draft | :closed | :merged | :missing,
@@ -600,8 +601,9 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   The read with the red head's failure (`failure`): the check it is named by (`failing_check`, never
   one only a person clears) and the first error line of the failed log, read by the job ids of the
   failed checks other than those (`SymphonyElixir.GitHub.FailedLog`), the signature the same-failure streak
-  compares, for a red head that is a plain failure. `known` is the failure already read for a head:
-  when it is this head's, the log isn't read again. A log read now is carried too (`failed_log`),
+  compares, for a red head that is a plain failure, or whose failed check's workflow run is still going and that is not red on the
+  base too. `known` is the failure already read for a head:
+  when it is this head's and of the same failed jobs, the log isn't read again. A log read now is carried too (`failed_log`),
   so a CI Fix sent on this read doesn't read it a second time. The failure names the tests that failed (`tests`)
   when every job that caused the red names its own (`SymphonyElixir.GitHub.FailedTests`): what else failed there would not be one of
   them. Any other read, or a log that can't be read, has no failure. `opts`: `:line_limit` (the excerpt's lines), `:base_red` (read
@@ -611,7 +613,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   def failure(%{head_sha: head} = read, known, opts) when is_binary(head) do
     cond do
       not failure_to_read?(read, opts) -> Map.put(read, :failure, nil)
-      match?(%{head_sha: ^head}, known) -> Map.put(read, :failure, known)
+      match?(%{head_sha: ^head}, known) and Map.get(known, :job_ids, job_ids(read)) == job_ids(read) -> Map.put(read, :failure, known)
       true -> read_failure(read, head, opts)
     end
   end
@@ -619,17 +621,20 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   def failure(read, _known, _opts), do: Map.put(read, :failure, nil)
 
   defp failure_to_read?(%{ci: :red, red_kind: :failure}, _opts), do: true
+  defp failure_to_read?(%{ci: :red, red_kind: :run_in_progress, base_red: nil}, _opts), do: true
   defp failure_to_read?(%{ci: :red, red_kind: :also_red_on_base}, opts), do: Keyword.get(opts, :base_red, false)
   defp failure_to_read?(_read, _opts), do: false
 
+  defp job_ids(read), do: read |> Map.get(:failed_checks, []) |> failures() |> Enum.reject(&CiPoller.human_only_check?/1) |> FailedLog.job_ids()
+
   defp read_failure(read, head, opts) do
-    job_ids = read |> Map.get(:failed_checks, []) |> failures() |> Enum.reject(&CiPoller.human_only_check?/1) |> FailedLog.job_ids()
+    job_ids = job_ids(read)
     log_opts = [failed_tests: true] ++ Keyword.take(opts, [:github, :gh_runner]) ++ repo_opts(read.pr_url, opts)
 
     case FailedLog.read(job_ids, Keyword.get(opts, :line_limit, @log_lines), log_opts) do
       {:ok, log} ->
         read
-        |> Map.put(:failure, Map.merge(%{check: read.failing_check || "a check", error: log.error, head_sha: head}, named_tests(log, read)))
+        |> Map.put(:failure, Map.merge(%{check: read.failing_check || "a check", error: log.error, head_sha: head, job_ids: job_ids}, named_tests(log, read)))
         |> Map.put(:failed_log, log)
 
       {:error, reason} ->
@@ -681,8 +686,9 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   # require, which are set aside; beside a cancelled check the base requires, or when the required
   # checks couldn't be read, it is `:cancelled`, so R19 reruns the cancellation. Never `:failure`.
   # A real failure in a workflow run that is still going is `:run_in_progress`: GitHub refuses its
-  # rerun, its failed log can't be read yet, and its other jobs may still fail. A failed check of a
-  # run still going holds a real failure of a run that ended too, since the rerun takes them all.
+  # rerun, and its other jobs may still fail. The jobs that failed have their logs, so it is compared
+  # with the base too. A failed check of a run still going holds a real failure of a run that ended
+  # too, since the rerun takes them all.
   # With no real failure beside them, checks that failed for Symphony's runner and are not run again
   # (`runner_failed?`) are what holds the head: `:runner_failure`.
   defp red(:red, {failing, runner_failed?}, in_progress?, known, base_ref, repo, opts) do
@@ -699,7 +705,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
     cond do
       Enum.all?(failing, &CiPoller.human_only_check?/1) -> {:human_only, nil, %{}}
       Enum.all?(failing, &cancelled?/1) -> {:cancelled, nil, %{}}
-      real_failure? and in_progress? -> {:run_in_progress, nil, %{}}
+      real_failure? and in_progress? -> failing |> red_on_base(base_ref, repo, opts) |> put_elem(0, :run_in_progress)
       real_failure? -> red_on_base(failing, base_ref, repo, opts)
       Enum.all?(failing, &(CiPoller.human_only_check?(&1) or not required?(&1, known))) -> {:human_only, nil, %{}}
       true -> {:cancelled, nil, %{}}

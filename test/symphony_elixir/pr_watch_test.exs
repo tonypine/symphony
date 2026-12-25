@@ -146,6 +146,26 @@ defmodule SymphonyElixir.PrWatchTest do
       assert PrWatch.dispatch_reason(ci_fix, settings) == nil
     end
 
+    test "once the CI Fix run sent on a decision ended, no other starts on it before the watcher's next read" do
+      ci_fix = issue("3", "CI Fix")
+      pending = Attempts.pending(Attempts.new(), "sha-head", :red, nil, ~U[2026-11-16 18:02:00Z])
+      facts = %{ci: :red, new_test_failure: true}
+      decision = %{rule: "R21", kind: :ci_fix, reason: "specs failed"}
+      PrWatchSupport.put_watch!(@repo_key, "3", phase: :ci_fix, facts: facts, decision: decision, attempts: pending)
+      assert PrWatch.dispatch_reason(ci_fix, Config.settings!()) == nil
+
+      # The check's one rerun follows that run on this head only.
+      assert PrWatch.rerun_after_fix?("3", "sha-head")
+      refute PrWatch.rerun_after_fix?("3", "sha-other")
+      refute PrWatch.rerun_after_fix?("3", nil)
+
+      run = %{run_id: "fix-3", run_kind: "ci_fix"}
+      {:ok, _event} = TicketEvents.record(@repo_key, "3", "run.started", Map.put(run, :state, "CI Fix"), run_id: "fix-3")
+      assert PrWatch.dispatch_reason(ci_fix, Config.settings!()) == nil
+      {:ok, _event} = TicketEvents.record(@repo_key, "3", "run.ended", Map.merge(run, %{exit: "ended normally", counted: true}), run_id: "fix-3")
+      assert PrWatch.dispatch_reason(ci_fix, Config.settings!()) == "its last CI Fix run ended; the PR watcher reads its PR first"
+    end
+
     test "a Code Review or QA run doesn't start on a decision made before the Conductor held the merge" do
       settings = Config.settings!()
 

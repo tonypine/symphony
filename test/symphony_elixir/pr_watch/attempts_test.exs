@@ -109,6 +109,52 @@ defmodule SymphonyElixir.PrWatch.AttemptsTest do
     assert Attempts.rerun(Attempts.new(), nil, ["specs"]) == Attempts.new()
   end
 
+  test "tests that fail for the first time on the pull request need no rerun, before their run ends too" do
+    failure = %{check: "checks", error: "boom", head_sha: "head-1", tests: [%{name: "adds", file: nil, job: "checks"}], job_ids: ["7"]}
+    red = read(red_kind: :failure, base_red: nil, failure: failure)
+    running = %{red | red_kind: :run_in_progress}
+    learn = &Attempts.put_first_red_heads/2
+    observed = &Attempts.observe(learn.(&1, &2), &2, ticket(), @now)
+    new? = fn attempts, read -> Attempts.facts(attempts, read, @settings, @now).new_test_failure end
+    kind = fn read, attempts, settings -> Attempts.act_before_run_ends(read, attempts, settings).red_kind end
+
+    first = observed.(Attempts.new(), running)
+    assert new?.(first, running)
+    assert kind.(running, first, @settings) == :failure
+    assert Attempts.normalize(first) == first
+
+    # A known flake among them, a test that failed on an earlier head and a failure with no test wait for the run.
+    flaky = Map.put(running, :flake_among_tests, true)
+    earlier = observed.(%{Attempts.new() | first_red_heads: %{"adds" => "head-0"}}, running)
+    unnamed = %{running | failure: Map.delete(failure, :tests)}
+    no_log = %{running | failure: nil}
+
+    for {attempts, read} <- [{first, flaky}, {earlier, running}, {observed.(Attempts.new(), unnamed), unnamed}, {observed.(Attempts.new(), no_log), no_log}] do
+      refute new?.(attempts, read)
+      assert kind.(read, attempts, @settings) == :run_in_progress
+    end
+
+    # So does a head red on the base too. Once rerun, only a failure with no test still waits for the run.
+    on_base = %{running | base_red: %{check: "checks"}}
+    assert Attempts.act_before_run_ends(on_base, first, @settings) == on_base
+    rerun = Attempts.observe(%{earlier | reruns: %{"head-1" => ["checks"]}}, running, ticket(), @now)
+    assert kind.(running, rerun, @settings) == :failure
+    assert kind.(unnamed, observed.(rerun, unnamed), @settings) == :run_in_progress
+    assert kind.(running, earlier, %{@settings | flaky_retry: false}) == :failure
+
+    # Its CI Fix, once decided, stands whatever else fails, until its run ended on the same head: the rerun is next.
+    pending = Attempts.pending(first, "head-1", :red, failure, @now)
+    refute Map.has_key?(pending.pending.failure, :job_ids)
+    assert new?.(pending, flaky)
+    runs = [%{run_id: "r", head: "head-1", at: @now, ended: true, counted: true}]
+    refute Attempts.pending_run_ended?(first, runs)
+    refute Attempts.pending_run_ended?(pending, [%{hd(runs) | ended: false}])
+    assert Attempts.pending_run_ended?(pending, runs)
+    ended = Attempts.observe(pending, running, ticket(fix_runs: runs), @now)
+    refute new?.(ended, running)
+    assert kind.(running, ended, @settings) == :run_in_progress
+  end
+
   test "a head on a known flake is rerun though `flaky_retry` is off" do
     off = %{@settings | flaky_retry: false}
     assert %{rerun_done: false} = Attempts.facts(Attempts.new(), Map.put(read(), :flake, :known), off, @now)

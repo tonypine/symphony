@@ -23,6 +23,9 @@ defmodule SymphonyElixir.PrDecision.Facts do
   `flake: :known` says that every test that failed is known to fail now and then in the repository, seen elsewhere than
   on this ticket (`SymphonyElixir.FailingTests`), so the failure is no reason to change this pull request; `known_flake` names the
   tests, since when and the ticket that owns one of them.
+  `new_test_failure` says that the failure names the tests that failed, each failing for the first time on this pull request
+  and none known to fail now and then in the repository, and that no CI Fix run has ended on the head
+  (`SymphonyElixir.PrWatch.Attempts`): a rerun would only repeat it, so CI Fix starts without one.
   Limits and timeouts arrive as facts (`max_red_attempts`, `landing_timed_out`), so deciding reads
   no config and no clock.
 
@@ -59,11 +62,13 @@ defmodule SymphonyElixir.PrDecision.Facts do
   @typedoc """
   One CI Fix run's failure: the check that failed, the first line of its error, and the head it
   failed on. The check and the error are its signature (`SymphonyElixir.PrWatch.Attempts.signature/1`).
+  `job_ids` are the jobs whose logs it was read from.
   """
   @type failure :: %{
           required(:check) => String.t(),
           required(:error) => String.t(),
           optional(:tests) => [SymphonyElixir.FailingTests.sighting()],
+          optional(:job_ids) => [String.t()],
           optional(:head_sha) => String.t() | nil
         }
 
@@ -109,6 +114,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
           failing_check: String.t() | nil,
           set_aside: [String.t()],
           rerun_done: boolean(),
+          new_test_failure: boolean(),
           base_held: boolean(),
           flake: :none | :known,
           known_flake: SymphonyElixir.FailingTests.known_flake() | nil,
@@ -155,6 +161,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
             failing_check: nil,
             set_aside: [],
             rerun_done: false,
+            new_test_failure: false,
             base_held: false,
             flake: :none,
             known_flake: nil,
@@ -199,6 +206,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
     {:base_held, [false, true], @red_failure},
     {:flake, [:none, :known], @red_failure},
     {:rerun_done, [false, true], @red_failure},
+    {:new_test_failure, [false, true], @red_failure ++ [flake: [:none], rerun_done: [false]]},
     {:red_attempts, [9, 10], @red_failure},
     {:same_failure_streak, [2, 3], @red_failure},
     {:mergeable, [:clean, :behind, :dirty, :unstable, :blocked, :unknown], @with_pr},

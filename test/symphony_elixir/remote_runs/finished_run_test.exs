@@ -846,6 +846,27 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     end
   end
 
+  describe "a CI Fix run sent for tests that failed for the first time, with no rerun before it" do
+    test "that changed nothing is decided without a park or a question: the check's rerun is next, whether its workflow run still goes or not" do
+      for checks <- [@red_checks, [%{name: "e2e", status: "IN_PROGRESS", conclusion: nil} | @red_checks]] do
+        SymphonyElixir.PrWatchSupport.put_watch!("default", "issue-progress",
+          phase: :ci_fix,
+          head_sha: "sha-same",
+          facts: %{ci: :red, new_test_failure: true},
+          ci_failure: %{commit_sha: "sha-same", failed_checks: [], log_excerpt: "", approved: false}
+        )
+
+        pr_head("sha-same", checks)
+        log = capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :decided end)
+
+        assert log =~ "which changed nothing; the PR watcher reruns the failed check on sha-same"
+        refute_received {:memory_tracker_state_update, _issue_id, _state}
+        assert {:ok, nil} = Pauses.get({:ticket, "default", "issue-progress"})
+        assert Questions.open({:ticket, "default", "issue-progress"}) == []
+      end
+    end
+  end
+
   describe "a CI Fix run whose work was taking the base branch in (TP-1587)" do
     test "ends in a wait on CI for its head: no park, no question" do
       :ok = put_pending_ci_failure(approved: false)

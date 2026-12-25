@@ -197,7 +197,8 @@ defmodule SymphonyElixir.PrWatch do
   Symphony's runner's (R19c): with its checks still to report there is nothing to repair yet, and the next decision returns the ticket (R25) or sends a fix run
   (R14, R21). Nor while GitHub has yet to say whether the PR can merge (R16) with no fix pending on
   it: the next read says whether there is a conflict to fix. A fix pending on the head (decided, its
-  run not ended) still starts its run. With no decision on it, a CI Fix run still starts. In every
+  run not ended) still starts its run, but once that run ended the decision is older than its end: the watcher's next read
+  settles it first. With no decision on it, a CI Fix run still starts. In every
   one of these phases a decision that waits for a slot (`waits_for_slot?/1`) holds the run back.
   A review or QA run doesn't start either on a decision older than the plan the code is behind
   (`SymphonyElixir.TicketJourney.outdated/1`): the watcher's next read sends the ticket to Rework (R9a).
@@ -206,9 +207,21 @@ defmodule SymphonyElixir.PrWatch do
   def dispatch_reason(%Issue{} = issue, settings) do
     case gated_phase(issue.state, settings) do
       nil -> nil
-      phase -> gate(phase, watch(issue.id, repo_opts(issue))) || outdated_gate(phase, issue)
+      phase -> gate(phase, watch(issue.id, repo_opts(issue))) || ended_fix_gate(phase, issue) || outdated_gate(phase, issue)
     end
   end
+
+  defp ended_fix_gate(:ci_fix, %Issue{id: issue_id} = issue) do
+    with %{} = record <- store(repo_opts(issue)).get_ticket_state(issue_id),
+         %{attempts: attempts} <- TicketState.pr_watch(record),
+         true <- Attempts.pending_run_ended?(attempts, TicketState.fix_runs(record)) do
+      "its last CI Fix run ended; the PR watcher reads its PR first"
+    else
+      _no_ended_run -> nil
+    end
+  end
+
+  defp ended_fix_gate(_phase, _issue), do: nil
 
   defp outdated_gate(:review, %Issue{id: issue_id}) do
     if TicketJourney.outdated(issue_id), do: "what is asked changed since the code was written; the PR watcher reads it first"
@@ -253,6 +266,17 @@ defmodule SymphonyElixir.PrWatch do
   @spec waits_for_slot?(map() | nil) :: boolean()
   def waits_for_slot?(%{decision: %{args: %{withheld: _kind}}}), do: true
   def waits_for_slot?(_watch), do: false
+
+  @doc """
+  Whether `head` still has its one rerun to come after the CI Fix run sent on it: the run was sent for
+  tests that failed for the first time on the PR, with no rerun first
+  (`SymphonyElixir.PrDecision.Facts`, `new_test_failure`). A record of another head, or no record, has none.
+  """
+  @spec rerun_after_fix?(String.t() | nil, String.t() | nil, keyword()) :: boolean()
+  def rerun_after_fix?(issue_id, head, opts \\ []) do
+    watch = watch(issue_id, opts)
+    is_binary(head) and match?(%{head_sha: ^head, facts: %{new_test_failure: true, rerun_done: false}}, watch)
+  end
 
   @doc """
   Whether the watcher's newest read of the issue's PR found `head` red. A record of another head, or

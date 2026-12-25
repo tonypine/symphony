@@ -53,9 +53,14 @@ one of three ways only:
   ask with `{{ "linear_request_human_action" | tool_name }}`; the `Needs Decision` hold keeps the ticket
   in `CI Fix` until the answer.
 
-A head whose checks are still running is not red yet, so there is nothing to repair. End the
+A failed check is yours to repair while other checks of the head still run: your push replaces
+them. A head with no failed check and some still running has nothing to repair. End the
 turn without pushing and without asking anyone: Symphony ends the run in a wait on CI, starts no
 other run until the checks report, and returns the ticket by itself when they pass.
 
-Deciding that a failure is flaky, or that it is not this ticket's, is not an ending:
-a run that stops there pushes nothing, and the ticket stays red in `CI Fix`.
+Look for the cause first. When the failed tests pass each time you run them and nothing in the
+pull request explains the failure, say so in a `note` with `{{ "ticket_record" | tool_name }}` and end
+the turn without pushing: Symphony reruns the check once if it was not rerun yet, and returns the
+ticket when it passes. Once it was rerun and failed again, deciding that a failure is flaky, or that
+it is not this ticket's, is not an ending: a run that stops there pushes nothing, and the ticket
+stays red in `CI Fix`.

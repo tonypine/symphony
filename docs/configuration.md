@@ -1482,7 +1482,9 @@ pull_requests:
   from the PR author and the current `gh` user still count as review feedback, so your own review comments on an
   agent PR send the issue back to work on the same PR. Symphony ends every PR comment it posts
   with a hidden `<!-- symphony:agent -->` marker and skips those.
-- `checks.retry_failed_once` reruns the failed jobs of a red head once before a `CI Fix` run.
+- `checks.retry_failed_once` reruns the failed jobs of a red head once before a `CI Fix` run. Tests that
+  fail for the first time on the pull request, none known to fail now and then, go to `CI Fix` first; they are
+  rerun once only when that run changed nothing.
 - `checks.max_fix_attempts` (default 10) is a backstop for the `CI Fix` runs sent for failed
   checks, not a budget. Once that many were sent for red heads, or 3 runs in a row met the same
   failure (the same check and first error line) whatever the count, the backstop stops them: it
@@ -1518,10 +1520,10 @@ pull_requests:
     open PR in every phase, whatever this setting says, whenever no run is working on the ticket
     and the ticket holds a slot (U1 in `docs/pr-ci-decisions.md`). A ticket without a slot is
     updated, rerun and fixed once it takes one.
-  - A red head first gets one rerun of its failed jobs, with auto-merge left on. A `CI Fix` run
-    after that, or one for a merge conflict, turns auto-merge off before it starts: the fix goes
-    back through review, and the ticket's return to `Merging` turns auto-merge back on. Auto-merge
-    is never turned on while the PR conflicts. The audit log (`auto_merge_disabled`) and a ticket
+  - A rerun of a red head's failed jobs leaves auto-merge on. A `CI Fix` run for the red head, or one
+    for a merge conflict, turns auto-merge off before it starts: the fix goes back through review, and
+    the ticket's return to `Merging` turns auto-merge back on. Auto-merge is never turned on while the
+    PR conflicts. The audit log (`auto_merge_disabled`) and a ticket
     comment record it.
   - A failed `protected-paths-check` check holds the PR back even though the base branch doesn't require
     it: auto-merge goes off and the ticket waits in `Merging` on a Needs Decision hold, unless a

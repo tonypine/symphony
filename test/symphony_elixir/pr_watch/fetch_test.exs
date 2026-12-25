@@ -714,6 +714,23 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       end
     end
 
+    test "a job that failed while its run goes on is read at once, and again once another job failed too" do
+      checks = %{name: "checks", run_id: "100", job_id: 1}
+      lint = %{name: "lint", run_id: "100", job_id: 2}
+      running = red_read(%{red_kind: :run_in_progress, base_red: nil, failure_causes: ["1"], failed_checks: [checks]})
+      assert %{failure: %{tests: [_test], job_ids: ["1"]} = failure} = Fetch.failure(running, nil, github: NamedLogs)
+      assert_received {:asked, true}
+      assert %{failure: ^failure} = Fetch.failure(running, failure, github: NamedLogs)
+      refute_received {:asked, true}
+
+      two = %{running | failed_checks: [checks, lint], failure_causes: ["1", "2"]}
+      assert %{failure: %{job_ids: ["1", "2"]} = both} = Fetch.failure(two, failure, github: NamedLogs)
+      refute Map.has_key?(both, :tests)
+
+      # One red on the base too waits for its run, and then for the base.
+      assert %{failure: nil} = Fetch.failure(%{running | base_red: %{check: "checks"}}, nil, github: NamedLogs)
+    end
+
     test "names the tests that failed when every job that caused the red names its own" do
       failed = [%{name: "checks", run_id: "100", job_id: 1}, %{name: "ci-gate", run_id: "100", job_id: 2}]
       read = &Fetch.failure(red_read(%{failed_checks: failed, failure_causes: &1}), nil, github: NamedLogs)
@@ -798,15 +815,13 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       assert %Action{rule: "R19", kind: :wait} = @approved |> Fetch.facts(read) |> PrDecision.decide()
     end
 
-    test "TP-1196: a failed check in a run still going waits for the run to finish, then is rerun once" do
+    test "TP-1196: a failed check in a run still going that names no test waits for the run to finish, then is rerun once" do
       running = rollup([check("coverage (4/4)", "FAILURE", job: 1), check("coverage (1/4)", nil, job: 2)])
 
-      assert {:ok, read} = read({response(pull(running)), 0})
+      # It is compared with the base as it fails: red there too, it is not the change's.
+      assert {:ok, read} = read({response(pull(running)), 0}, %{runs: base_runs([])})
       assert %{ci: :red, red_kind: :run_in_progress, failing_check: "coverage (4/4)", running_checks: ["coverage (1/4)"], base_red: nil} = read
-      assert %{failure: nil} = Fetch.failure(read, nil, gh_runner: fn _args, _opts -> flunk("the log of a running run can't be read") end)
-
-      # Nothing on the base is read for it, and the watcher waits rather than rerunning it.
-      refute_received {:gh, ["run", "list" | _rest]}
+      assert_received {:gh, ["run", "list" | _rest]}
       assert %Action{rule: "R19b", kind: :wait, owner: :ci} = @approved |> Fetch.facts(read) |> PrDecision.decide()
 
       # The run ended red: the one rerun, as before.

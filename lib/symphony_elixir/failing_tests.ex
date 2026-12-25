@@ -181,6 +181,10 @@ defmodule SymphonyElixir.FailingTests do
   @spec any_flake?(String.t(), opts()) :: boolean()
   def any_flake?(repo_key, opts \\ []), do: repo_key |> list(opts) |> Enum.any?(&(&1.flakes != nil))
 
+  @doc "Whether one of the tests named `names` is known to fail now and then in the repository, wherever it was seen to."
+  @spec flake_among?(String.t(), [String.t()], opts()) :: boolean()
+  def flake_among?(repo_key, names, opts), do: repo_key |> list(opts) |> Enum.any?(&(&1.flakes != nil and &1.test in names))
+
   @doc """
   What is known when each of the tests named `names`, all that failed on the pull request of the ticket `identifier`, fails now
   and then; nil otherwise. A test seen to only on that ticket's own pull request is not known to: the change may have made it so. Neither is one that
