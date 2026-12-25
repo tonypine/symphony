@@ -123,7 +123,7 @@ defmodule SymphonyElixir.Learnings.Reflection do
          issue_identifier: present_optional(string_field(record, :issue_identifier)),
          issue_url: present_optional(string_field(record, :issue_url)),
          issue_title: present(string_field(record, :issue_title)),
-         ticket_ask: Enum.map(TicketPlan.standing_ask(events), & &1.text),
+         ticket_ask: Enum.map(TicketPlan.labelled_ask(events), & &1.text),
          ticket_plan: plan_text(TicketPlan.current(events)),
          ticket_messages: Enum.map(Messages.outside_ask(events), &(&1.payload[:text] || "")),
          ticket_events: events |> Enum.take(-@ticket_event_limit) |> Enum.map(&event_line/1),

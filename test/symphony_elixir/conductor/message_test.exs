@@ -1403,8 +1403,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert_received {:turn, "message", prompt}
       facts = prompt |> String.split("carries that event's id):\n\n") |> List.last() |> Jason.decode!()
       assert %{"event_id" => _id, "source" => "parent", "from" => _from, "text" => ^asked} = facts["new_ask"]
-      # The new ask is the whole ask again: it is in the facts once, and what it replaced is not.
-      assert facts["conversation"] == []
+      # The new ask is in the facts once, and what the person filed still stands beside it.
+      assert [%{"kind" => "ask", "source" => "linear"}] = facts["conversation"]
       assert facts["rules"] =~ "Write the plan again"
       refute Map.has_key?(facts, "message")
       assert %{version: 2, by: "recalibration", reason: reason} = TicketPlan.current(ctx.issue_id)

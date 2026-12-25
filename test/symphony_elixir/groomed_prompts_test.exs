@@ -78,7 +78,7 @@ defmodule SymphonyElixir.GroomedPromptsTest do
         for line <- String.split(@third, "\n") ++ [ctx.message], do: assert(times(prompt, line) == 1, "#{kind}: #{line}")
         refute prompt =~ "as the parent first wrote it"
         refute prompt =~ "[Cut here"
-        assert prompt =~ "[This ask replaced 2 earlier versions. The tool that reads the ticket's plan gives them.]"
+        assert prompt =~ "[The parent ticket's ask replaced 2 earlier versions of its own. The tool that reads the ticket's plan gives them.]"
       end
     end
 
@@ -106,11 +106,37 @@ defmodule SymphonyElixir.GroomedPromptsTest do
       refute "One more thing." in Enum.map(answered.conversation, & &1.text)
     end
 
+    # MA-29's shape: a person filed it, and a parent later wrote it again twice, leaving some of its words out.
+    test "a ticket a person filed keeps the person's words beside the parent's newest rewrite, each once and labelled" do
+      filed = "- The person asks for keyboard use in every state.\n- And for neutral pictures."
+      {:ok, _ask} = TicketPlan.record_ask(@repo_key, "person-filed", filed, source: "control")
+      for text <- ["The parent's first version.", "The parent's newest version."], do: {:ok, _ask} = TicketPlan.record_ask(@repo_key, "person-filed", text, source: "parent", from: "GRM-0")
+      {:ok, _plan} = TicketPlan.write(@repo_key, "person-filed", @plan)
+
+      assert PromptBuilder.build_prompt(%{issue() | id: "person-filed"}) =~ """
+             ## Ask
+
+             [The ask as the person filed it:]
+
+             #{filed}
+
+             [The newest version of the ask from the parent ticket, GRM-0:]
+
+             The parent's newest version.
+
+             [The parent ticket's ask replaced 1 earlier version of its own. The tool that reads the ticket's plan gives it.]
+
+             ## Plan
+             """
+    end
+
     test "counts one replaced version as one" do
       {:ok, _ask} = TicketPlan.record_ask(@repo_key, "one-rewrite", "First.", source: "parent")
       {:ok, _ask} = TicketPlan.record_ask(@repo_key, "one-rewrite", "Second.", source: "parent")
       {:ok, _plan} = TicketPlan.write(@repo_key, "one-rewrite", @plan)
-      assert TicketJourney.plan_text("one-rewrite") =~ "## Ask\n\nSecond.\n\n[This ask replaced 1 earlier version. The tool that reads the ticket's plan gives it.]\n\n## Plan"
+
+      assert TicketJourney.plan_text("one-rewrite") =~
+               "## Ask\n\nSecond.\n\n[The parent ticket's ask replaced 1 earlier version of its own. The tool that reads the ticket's plan gives it.]\n\n## Plan"
     end
   end
 

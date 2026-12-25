@@ -734,7 +734,7 @@ defmodule SymphonyElixir.Conductor.Facts do
 
     %{
       ticket: %{identifier: record.issue_identifier, title: record.title, repo: record.repo_key},
-      asks: for(ask <- TicketPlan.standing_ask(events), do: ask.text),
+      asks: for(ask <- TicketPlan.labelled_ask(events), do: ask.text),
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
@@ -977,7 +977,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     numbered = events |> TicketChecks.list() |> Enum.with_index(1)
 
     %{
-      problem: events |> TicketPlan.standing_ask() |> Enum.map_join("\n\n", &to_string(&1.text)) |> cut(@section_max),
+      problem: events |> TicketPlan.labelled_ask() |> Enum.map_join("\n\n", &to_string(&1.text)) |> cut(@section_max),
       acceptance: record.issue_id |> TicketJourney.acceptance() |> Enum.join("\n") |> cut(@section_max),
       walkthrough: record.issue_id |> TicketJourney.steps() |> Enum.map_join("\n", & &1.text) |> cut(@section_max),
       proved_steps: Enum.flat_map(numbered, &proved_step/1)

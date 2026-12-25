@@ -1166,7 +1166,7 @@ defmodule SymphonyElixir.QaAgent do
       %{
         identifier: Map.get(record, :issue_identifier),
         title: Map.get(record, :title),
-        asks: Enum.map(TicketPlan.standing_ask(events), & &1.text),
+        asks: Enum.map(TicketPlan.labelled_ask(events), & &1.text),
         plan: TicketPlan.current(events),
         checks: TicketChecks.list(events)
       }

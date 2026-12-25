@@ -160,7 +160,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
       %{
         "name" => "ticket_plan",
         "description" =>
-          "Read what the current ticket works from: `ask` (what a person asked for, word for word, oldest first; one marked `replaced` is an earlier version of the ask, written again in a later one), `plan` (the current plan: its version, summary, text, shape, layers and size; null when the ticket has none), " <>
+          "Read what the current ticket works from: `ask` (what a person asked for, word for word, oldest first; one marked `replaced` is an earlier version of the parent ticket's ask, written again in a later one), `plan` (the current plan: its version, summary, text, shape, layers and size; null when the ticket has none), " <>
             "`checks` (the plan's checks, each with its id, kind, statement, how it is proved and its `state`: `open`, `proved` or `waived`) and `notes` (the tagged notes of this ticket and of its parent). " <>
             "It takes no argument.",
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
@@ -260,7 +260,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @doc """
   `ticket_plan`: what the current ticket works from (see the moduledoc). The plan is given without
   its checks, which `checks` lists with where each stands; a note says whether it is the ticket's
-  own or its parent's (`on`). An ask a later one replaced is marked `replaced`. Each ask's `text`, the plan's `text` and each sub-ticket's `ask` come
+  own or its parent's (`on`). A parent's ask that its later one replaced is marked `replaced`. Each ask's `text`, the plan's `text` and each sub-ticket's `ask` come
   wrapped as untrusted text (`<linear_ticket_plan>`), as the prompts carry them.
   """
   @spec plan(context()) :: {:ok, map()} | {:error, error() | term()}
@@ -279,7 +279,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     end
   end
 
-  # Every ask, one a later ask replaced marked so (`TicketPlan.standing_ask/1`).
+  # Every ask, a parent's that its later one replaced marked so (`TicketPlan.standing_ask/1`).
   defp asks(events) do
     standing = TicketPlan.standing_ask(events)
     for ask <- TicketPlan.ask(events), do: ask |> untrusted(:text) |> then(&if(ask in standing, do: &1, else: Map.put(&1, :replaced, true)))

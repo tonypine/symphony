@@ -6,8 +6,8 @@ defmodule SymphonyElixir.TicketPlan do
   (`ask/1`, `record_ask/4`): the description at Grooming, what a person typed there before the
   first projection, a parent's new ask, and a person's message (or edit of the Linear description)
   that the Conductor read as a change to what is asked (`SymphonyElixir.Conductor.Message`). A
-  parent's new ask is the whole ask written again, and a message adds to the ask, so what is asked
-  now is `standing_ask/1`, which every prompt carries. The plan is a versioned document: each `plan.written` is one version
+  parent's new ask replaces the parent's earlier ones, and what a person wrote always stands, so what
+  is asked now is `standing_ask/1`, which every prompt carries. The plan is a versioned document: each `plan.written` is one version
   (`versions/1`), the newest is the ticket's plan (`current/1`), and `write/4` records the next one
   with the version it assigns. A ticket is groomed exactly when it holds a `plan.written`
   (`groomed?/1`); a ticket that holds none keeps the behaviour it had before plans.
@@ -528,17 +528,45 @@ defmodule SymphonyElixir.TicketPlan do
   end
 
   @doc """
-  What is asked now, oldest first: every ask but the ones a later ask replaced. A `parent` ask is the
-  whole ask written again (`SymphonyElixir.Conductor.Tree`'s `rewrite`), so it replaces each whole
-  ask before it. A `message` is the person's own words added to the ask, which no later one repeats,
-  so it always stands. The replaced ones stay in `ask/1`.
+  What is asked now, oldest first. What a person wrote always stands: the ask as filed (`linear`,
+  `control`) and each `message` added to it. A `parent` ask is the whole ask as the parent's
+  Conductor writes it (`SymphonyElixir.Conductor.Tree`'s `rewrite`), so it replaces the parent's
+  earlier ones, and nothing else. The replaced ones stay in `ask/1`.
   """
   @spec standing_ask(ticket()) :: [ask()]
   def standing_ask(ticket) do
-    {before, rest} = ticket |> ask() |> Enum.reverse() |> Enum.split_while(&(&1.source != "parent"))
-    replaced = Enum.drop(rest, 1)
-    Enum.filter(Enum.reverse(replaced), &(&1.source == "message")) ++ Enum.reverse(before ++ Enum.take(rest, 1))
+    asks = ask(ticket)
+    newest = parent_ask(asks)
+    Enum.filter(asks, &(&1.source != "parent" or &1 == newest))
   end
+
+  @doc """
+  `standing_ask/1` for a text that shows no sources: when both a person's words and a parent's ask
+  stand, each one's text opens with a line that says whose it is.
+  """
+  @spec labelled_ask(ticket()) :: [ask()]
+  def labelled_ask(ticket) do
+    standing = standing_ask(ticket)
+    {parents, persons} = Enum.split_with(standing, &(&1.source == "parent"))
+    if parents == [] or persons == [], do: standing, else: Enum.map(standing, &%{&1 | text: "#{whose(&1)}\n\n#{&1.text}"})
+  end
+
+  defp whose(%{source: "parent", from: from}) when is_binary(from), do: "[The newest version of the ask from the parent ticket, #{from}:]"
+  defp whose(%{source: "parent"}), do: "[The newest version of the ask from the parent ticket:]"
+  defp whose(%{source: "message"}), do: "[Added to the ask by the person:]"
+  defp whose(_filed), do: "[The ask as the person filed it:]"
+
+  @doc """
+  The whole ask a parent's Conductor last gave the ticket, else the one it was filed with; nil for a
+  ticket with neither. A person's message is no whole ask, so it is never this one.
+  """
+  @spec whole_ask(ticket()) :: ask() | nil
+  def whole_ask(ticket) do
+    asks = ask(ticket)
+    parent_ask(asks) || asks |> Enum.reject(&(&1.source == "message")) |> List.last()
+  end
+
+  defp parent_ask(asks), do: asks |> Enum.filter(&(&1.source == "parent")) |> List.last()
 
   @doc "The ids of the messages the ticket's ask holds word for word: a text that writes the ask writes them there."
   @spec messages_in_ask(ticket()) :: MapSet.t(String.t())

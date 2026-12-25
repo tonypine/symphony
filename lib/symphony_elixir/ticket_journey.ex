@@ -250,8 +250,8 @@ defmodule SymphonyElixir.TicketJourney do
 
   @doc """
   What a run's prompt carries of a groomed ticket in place of its description: `## Ask` (what is
-  asked now, `SymphonyElixir.TicketPlan.standing_ask/1`, as written, with a line that counts the
-  versions it replaced), `## Plan` (the plan's text) and `## Checks` (one line per check: its
+  asked now, `SymphonyElixir.TicketPlan.labelled_ask/1`, as written, with a line that counts the
+  versions a parent's ask replaced), `## Plan` (the plan's text) and `## Checks` (one line per check: its
   id, kind, how it is proved, where it stands and its statement, and under a `qa` check what it
   needs, the action and what to expect), then the plan's `## Limits` when it states any
   (`SymphonyElixir.TicketProjection.limits/1`). Nil for a ticket that is not groomed.
@@ -808,7 +808,7 @@ defmodule SymphonyElixir.TicketJourney do
 
   defp asks(id) do
     asks = TicketPlan.ask(id)
-    standing = TicketPlan.standing_ask(id)
+    standing = TicketPlan.labelled_ask(id)
 
     case for(%{text: text} <- standing, is_binary(text), do: String.trim(text)) do
       [] -> "No ask was recorded."
@@ -817,8 +817,8 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   defp replaced_line(0), do: ""
-  defp replaced_line(1), do: "\n\n[This ask replaced 1 earlier version. The tool that reads the ticket's plan gives it.]"
-  defp replaced_line(count), do: "\n\n[This ask replaced #{count} earlier versions. The tool that reads the ticket's plan gives them.]"
+  defp replaced_line(1), do: "\n\n[The parent ticket's ask replaced 1 earlier version of its own. The tool that reads the ticket's plan gives it.]"
+  defp replaced_line(count), do: "\n\n[The parent ticket's ask replaced #{count} earlier versions of its own. The tool that reads the ticket's plan gives them.]"
 
   defp plan_words(plan), do: plan |> Map.get(:text) |> to_string() |> String.trim()
 
