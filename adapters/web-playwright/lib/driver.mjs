@@ -19,6 +19,7 @@
 // it, as it would for a person: the action that opened it answers at once, and every other call on
 // the page is refused, naming the dialog, until it is answered.
 import { mkdir, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
 import { describeObstacle, inPageElementHit, inPageIsDrawnAt, inPageRevealLabel, inPageRevealLabelled } from "./click_obstacle.mjs";
@@ -124,7 +125,7 @@ function inPageStore(entries) {
   return before;
 }
 
-export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, fetchPage = fetch, log = () => {} }) {
+export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, drawnAtOnce = availableParallelism(), fetchPage = fetch, log = () => {} }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
   let stops = 0;
@@ -365,7 +366,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     try {
       return await tab.goto(location);
     } catch (error) {
-      await navigations.get(tab).untilErrorPageShows();
+      // A drawn entry's page is not watched, and goes with its error page.
+      await navigations.get(tab)?.untilErrorPageShows();
       throw new AdapterError("not_found", `${location} did not open: ${String(error?.message ?? error).trim()}`);
     }
   }
@@ -649,36 +651,44 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     await storyDrawn(page, catalog, entry);
   }
 
-  // Each entry drawn on a page of its own browser window, never one of the app's tabs: its picture,
-  // or why it was not drawn. What Symphony gave up on is not drawn further.
+  // Each entry drawn on a page of its own, never one of the app's tabs, as many at once as the run has cores: its
+  // picture, or why it was not drawn, in the order asked. What Symphony gave up on is not drawn further.
   async function drawEntries(entries, width, signal) {
     const { catalog, base_url: baseUrl } = target;
     const listed = catalog?.kind === "storybook" ? await listEntries(catalog, baseUrl, fetchPage) : null;
-    const drawing = await browser.newContext({ baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY });
-    drawing.setDefaultTimeout(ACTION_TIMEOUT_MS);
-    try {
-      const tab = await drawing.newPage();
-      const drawn = [];
-      for (const entry of entries) {
-        if (signal?.aborted) throw new AdapterError("timeout", `Symphony gave up on the drawing after ${drawn.length} of ${entries.length} entries`);
-        drawn.push(await drawEntry(tab, catalog, listed, entry));
+    const drawing = { drawer: browser, catalog, listed, page: { baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY, ...media } };
+    const drawn = new Array(entries.length);
+    const waiting = [...entries.entries()];
+    const drawInTurn = async () => {
+      while (waiting.length > 0 && !signal?.aborted) {
+        const [position, entry] = waiting.shift();
+        drawn[position] = await drawEntry(drawing, entry);
       }
-      return drawn;
-    } finally {
-      await drawing.close().catch(() => {});
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(drawnAtOnce, entries.length) }, drawInTurn));
+    if (waiting.length > 0) throw new AdapterError("timeout", `Symphony gave up on the drawing after ${entries.length - waiting.length} of ${entries.length} entries`);
+    return drawn;
   }
 
-  async function drawEntry(tab, catalog, listed, entry) {
+  // In a browser context of its own, so that nothing another entry's page stored reaches it: its picture is the same
+  // whatever was drawn before it or beside it.
+  async function drawEntry({ drawer, catalog, listed, page: pageOptions }, entry) {
+    let window = null;
     try {
       const address = entryAddress(catalog, entry);
       if (listed) requireKnown(listed, entry);
-      await tab.emulateMedia({ ...media, colorScheme: entry.appearance });
+      window = await drawer.newContext({ ...pageOptions, colorScheme: entry.appearance });
+      window.setDefaultTimeout(ACTION_TIMEOUT_MS);
+      const tab = await window.newPage();
       await go(address, tab);
       await storyDrawn(tab, catalog, entry);
-      return { pictures: [await picture("catalog", { fullPage: true }, tab)] };
+      // An animation caught midway would be another picture at each drawing: one that ends is drawn ended, and one
+      // that never does as it is before it starts.
+      return { pictures: [await picture("catalog", { fullPage: true, animations: "disabled" }, tab)] };
     } catch (error) {
       return { error: { code: error?.code === "not_found" ? "not_found" : "adapter_fault", detail: String(error?.detail ?? error?.message ?? error) } };
+    } finally {
+      await window?.close().catch(() => {});
     }
   }
 

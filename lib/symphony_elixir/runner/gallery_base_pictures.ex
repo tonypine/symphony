@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Runner.GalleryBasePictures do
   @moduledoc """
   The pictures of a base's Gallery, drawn once and read by every later QA pass that would draw the same
-  (`SymphonyElixir.Runner.QaStepDriver`). Symphony keeps them (`SymphonyElixir.RemoteRuns.GalleryBasePictures`), since a
+  (`SymphonyElixir.Runner.QaStepDriver`): by a pass that had that base, or by the pass of the change that became it, whose
+  own pictures are kept under its commit's tree, as a base's are. Symphony keeps them (`SymphonyElixir.RemoteRuns.GalleryBasePictures`), since a
   pass runs in its ticket's own sandbox, on any host, and what that sandbox holds goes with it.
 
   They follow the base's git tree, as builds do (`SymphonyElixir.Runner.BuildStore`), and all else they are drawn from.

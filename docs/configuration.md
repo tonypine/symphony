@@ -4326,9 +4326,17 @@ is asked for and the product does not declare is refused, and the step ends as a
   allowed hosts, its services' images, its secrets' values (hashed inside the run with all the rest, and never sent) and the day (and, for a part that is no web page or a host with no run
   image, the host and its system's version). A pass whose key is kept checks out, prepares and draws nothing of the base. With none kept, or
   damaged ones (which are removed), it draws the base and keeps it, 500 MB at most, sent in pieces of 95 MB at most and kept once every piece and the
-  whole's SHA-256 are in. The step's output says whether the base's pictures
-  came from the store or were drawn, why, and the seconds each side took. Pictures kept two days ago are removed when the
-  next ones are sent. The pictures to judge are copied into the pass's evidence folder, kept on the
+  whole's SHA-256 are in. The change's own pictures are kept the same way, by the git tree of its commit, once drawn: a
+  pull request squashed or merged while up to date with its base branch leaves that very tree on it, so the next ticket's pass finds its
+  base drawn. One merged behind its base branch leaves another tree, which the next pass draws. They are not kept when the
+  workspace holds changes that are not in the commit, or when the manifest the pass goes by (its toolchain, checks and secrets are the
+  base branch's) is not the commit's own. The step's output says whether the base's pictures
+  came from the store or were drawn, why, whether the change's were kept, and the seconds each side took; its end on the
+  ticket says it in one line ("Change: 1128 pictures drawn in 130 s. Base: 1120 read from Symphony's store in 3 s. 6
+  changed, 14 new, 0 removed."). A repository keeps the ten sets kept or read last, and none longer than two days
+  after: the others are removed when the next ones are sent. A web gallery's entries are drawn as many at once as the run has cores, each
+  in a browser context of its own, with a CSS animation or transition that ends drawn ended and one that never ends as it is before it starts, so a picture is the same
+  whatever is drawn beside it. The two sides are drawn one after the other, since their galleries are served at the same address. The pictures to judge are copied into the pass's evidence folder, kept on the
   ticket, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)

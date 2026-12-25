@@ -248,7 +248,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:artifact_opts) => [Artifacts.ingest_opt()],
           optional(:on_step) => (notice() -> term()),
           optional(:transcript_lines) => [Transcript.line()],
-          optional(:builtins) => %{String.t() => (map() -> runner_result())},
+          optional(:builtins) => %{String.t() => (map() -> runner_result() | {:ok, {String.t(), integer()}, map()})},
           optional(:e2e_tests) => (map(), pos_integer(), EndToEndTests.shell() -> EndToEndTests.run_result()),
           optional(:answer_dir) => Path.t() | nil,
           optional(:ci_failure) => map() | nil,
@@ -797,7 +797,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case result do
       {:ok, {text, 0}} ->
-        run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:plan_version])))
+        run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:reason, :plan_version])))
 
       {:ask, text, request} ->
         {{:ask, request}, [output, text], details}
@@ -836,7 +836,8 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   # A command of Symphony's own may say more of how it ended than its output (the End-to-end tests
-  # step's failing suites, `EndToEndTests.details/1`): fields its `step.completed` carries.
+  # step's failing suites, `EndToEndTests.details/1`, or what a passed QA Gallery step drew): fields
+  # its `step.completed` carries.
   defp details({:ok, done, %{} = details}), do: {{:ok, done}, details}
   defp details(result), do: {result, %{}}
 

@@ -164,7 +164,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
-  alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
+  alias SymphonyElixir.PhaseSteps.{LocalSink, StepAnswer, Transcript}
   alias SymphonyElixir.QaAgent.{EarlierPasses, PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places}
@@ -826,12 +826,24 @@ defmodule SymphonyElixir.QaAgent.Steps do
     case driver_module(state).gallery_changes(Keyword.get(state.opts, :qa_driver)) do
       {:ok, changes} ->
         Process.put(@gallery_key, changes)
-        {:ok, {gallery_output(changes) <> record_pictures(state, changes), 0}}
+        {:ok, {gallery_output(changes) <> record_pictures(state, changes), 0}, %{reason: StepAnswer.reason(gallery_facts(changes))}}
 
       {:error, error} ->
         error |> tool_error() |> failed_with(1)
     end
   end
+
+  # What the step's end says on the ticket: what was drawn, what was read, how long each took and what differs.
+  defp gallery_facts(changes) do
+    [changed, new, removed, same] = for key <- ~w(changed new removed same), do: length(changes[key])
+
+    "Change: #{changed + new + same} pictures drawn in #{changes["change_seconds"]} s. Base: #{base_facts(changes, changed + removed + same)}. " <>
+      "#{changed} changed, #{new} new, #{removed} removed."
+  end
+
+  defp base_facts(%{"no_base" => _why}, _pictures), do: "none to compare with"
+  defp base_facts(%{"base_pictures" => %{"from" => "store", "seconds" => seconds}}, pictures), do: "#{pictures} read from Symphony's store in #{seconds} s"
+  defp base_facts(%{"base_pictures" => %{"seconds" => seconds}}, pictures), do: "#{pictures} drawn in #{seconds} s"
 
   # The reason comes last: a step keeps the end of its output.
   defp gallery_output(%{"no_base" => why} = changes) do
@@ -852,18 +864,22 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # Where the base's pictures came from, and what each side took.
-  defp drawing_times(%{"base_pictures" => %{"seconds" => seconds} = base, "change_seconds" => change_seconds}) do
+  defp drawing_times(%{"base_pictures" => %{"seconds" => seconds} = base, "change_seconds" => change_seconds} = changes) do
     base_said =
       case base do
-        %{"from" => "store"} -> "The base's pictures came from Symphony's store in #{seconds} s: a QA pass had already drawn the same base."
+        %{"from" => "store"} -> "The base's pictures came from Symphony's store in #{seconds} s: an earlier QA pass drew the same."
         %{"not_kept" => why_not} -> "The base's pictures were drawn in #{seconds} s and not kept for the next pass: #{why_not}."
         %{"why" => why} -> "The base's pictures were drawn in #{seconds} s (#{why}) and kept for the next pass."
       end
 
-    "The change's pictures were drawn in #{change_seconds} s. #{base_said}\n"
-  end
+    change_said =
+      case changes do
+        %{"change_not_kept" => why_not} -> "The change's pictures were drawn in #{change_seconds} s and not kept for the passes after it is merged: #{why_not}."
+        _kept -> "The change's pictures were drawn in #{change_seconds} s and kept for the passes after it is merged."
+      end
 
-  defp drawing_times(_untimed), do: ""
+    "#{change_said} #{base_said}\n"
+  end
 
   defp drawn_at(changes) do
     appearances = if changes["appearances"] in [nil, []], do: [], else: ["in #{Enum.join(changes["appearances"], " and ")}"]
