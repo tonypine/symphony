@@ -47,7 +47,9 @@ defmodule SymphonyElixir.TicketState do
   since when the ticket holds a dispatch slot (`slot_held_since`, `SymphonyElixir.Dispatch.Slots`):
   set by the orchestrator when the ticket takes a slot and cleared when it gives the slot up, nil
   while it holds none, so a restart keeps every holder; and the number of that slot
-  (`slot_number`, from 1), written and cleared with it, so a restart keeps each holder's number;
+  (`slot_number`, from 1), written and cleared with it, so a restart keeps each holder's number; and
+  the issue id of the holder that lent it that slot (`slot_lent_by`), when it runs through the slot
+  of a ticket that waits on it, nil otherwise, so a restart keeps the loan;
   the ticket's external references (`references`, `t:external_reference/0`): the issues that stand for it in
   another tracker, each by its system (`linear` today), that system's id, its key (`TP-1722`) and its
   URL. A ticket holds none, one or several; nothing else in the record names a tracker, so every
@@ -372,6 +374,7 @@ defmodule SymphonyElixir.TicketState do
           depends_on: [dependency()],
           slot_held_since: DateTime.t() | nil,
           slot_number: pos_integer() | nil,
+          slot_lent_by: String.t() | nil,
           updated_at: DateTime.t() | nil
         }
 
@@ -488,6 +491,7 @@ defmodule SymphonyElixir.TicketState do
       depends_on: normalize_dependencies(Map.get(record, :depends_on)),
       slot_held_since: map_datetime(record, :slot_held_since),
       slot_number: slot_number(Map.get(record, :slot_number)),
+      slot_lent_by: Map.get(record, :slot_lent_by),
       updated_at: map_datetime(record, :updated_at)
     }
   end
@@ -539,6 +543,7 @@ defmodule SymphonyElixir.TicketState do
       depends_on: [],
       slot_held_since: nil,
       slot_number: nil,
+      slot_lent_by: nil,
       updated_at: nil
     }
   end

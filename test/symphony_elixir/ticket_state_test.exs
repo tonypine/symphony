@@ -56,6 +56,7 @@ defmodule SymphonyElixir.TicketStateTest do
                depends_on: [],
                slot_held_since: nil,
                slot_number: nil,
+               slot_lent_by: nil,
                legacy_history: nil,
                updated_at: nil
              }
@@ -319,6 +320,7 @@ defmodule SymphonyElixir.TicketStateTest do
                depends_on: [],
                slot_held_since: nil,
                slot_number: nil,
+               slot_lent_by: nil,
                legacy_history: nil,
                updated_at: nil
              }

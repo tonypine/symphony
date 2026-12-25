@@ -4894,12 +4894,18 @@ Slots:
 - The holders are stored on the ticket records (`slot_held_since`), so a restart keeps them. Each
   slot has a number from 1, stored with its holder (`slot_number`), so a restart keeps it: a new
   holder gets the lowest number no holder uses, and a sub-ticket running through its ancestor's slot
-  shares its number.
+  shares its number. A holder that runs through a slot lent to it (below) has the lender's issue id
+  stored with it (`slot_lent_by`), so a restart keeps the loan.
 - A person's Start takes a slot: the one it names, else a free one, else the one taken most
   recently. A slot that is held is taken over: the runs working through it stop (the pull request
   stays open), and its holder gives it up and goes to the head of the queue, not paused. A ticket
   that holds a slot, or runs through its ancestor's slot at no cost, starts in it; a sub-ticket whose
-  ancestor's slot another sub-ticket works through swaps with it, which becomes the next to come.
+  ancestor's slot another sub-ticket works through swaps with it, which becomes the next to come. A
+  Start never puts two runs in one slot: when another ticket's run works side by side in the slot the
+  ticket would start in (below), it is refused, and the answer names that ticket and its run and says
+  that the ticket goes on by itself once the run ends. A started ticket never shares a number with a
+  ticket it does not run through: a named slot whose number a sub-ticket on an extra slot holds,
+  while another slot is free, gives the lowest number no holder uses.
 - A person's Stop frees the ticket's slot in the same call. A stopped sub-ticket goes back to the
   head of its epic, and the epic to the head of the queue. A Start or a Stop that changes a slot or
   the order sends the queue notice (`order`, `slots`) on the stream at once.
@@ -4928,13 +4934,22 @@ Slots:
   counts as that epic's sub-ticket in progress), and is not in progress on its own slot; the
   holder's own ancestor borrows nothing. It keeps the loan while the holder waits on it. So a holder
   never waits on a ticket no slot is free for: with one slot, the blocker runs on the holder's slot,
-  and the two count as one used slot.
+  and the two count as one used slot. The loan is written on the borrower's record as it takes the
+  slot, and cleared when the holder no longer waits on it or either gives its slot up. A borrower
+  stored with no lender keeps the loan when it has the slot number of the holder that waits on it and
+  took it later; the lender is then written on its record.
+- Two tickets never work one slot side by side. When the slots taken pass the count and two holders,
+  neither running through the other, have the same slot number (a loan that ended while the borrower
+  still worked, or one lost by an older build's restart), no run is stopped: neither starts a run
+  while the other has one, and of the two that run through the same ticket (or through none) the one
+  that took the number later gives it up, with the tickets working through it, once none of them has
+  a run. It keeps its place in the queue.
 - `available_slots = max(max_concurrent_agents - taken, 0)`, where `taken` counts the tickets in
   progress (those that hold a slot and every other run under way: a PR run with no ticket takes a
   slot while it runs) less, for each ticket in progress that a sub-ticket (or a ticket it lends its
   slot to) in progress runs through, that ticket's own slot. The reads' `used` is that count.
-- A ticket that holds a slot always starts its next run (the worker hosts' own capacity still
-  applies), and so does a sub-ticket whose nearest ancestor in progress has no other sub-ticket in
+- A ticket that holds a slot starts its next run whatever the slots taken (the worker hosts' own
+  capacity and the rule above on one slot worked side by side still apply), and so does a sub-ticket whose nearest ancestor in progress has no other sub-ticket in
   progress. Any other ticket starts only when a slot is free, and takes it at dispatch. No agent
   turn and no machine step runs for a ticket that holds no slot; its Grooming turn runs inside its
   first dispatched run, after it took the slot. A QA build is asked for only for a ticket that holds
@@ -4956,8 +4971,8 @@ Slots:
 
 Giving a slot up:
 
-- A ticket gives up its slot only when it is done (a terminal state), when it leaves the active
-  states (a person moved it to `Backlog`, it was removed, or unassigned from this worker), or when
+- Besides the slot worked side by side above, a ticket gives up its slot only when it is done (a
+  terminal state), when it leaves the active states (a person moved it to `Backlog`, it was removed, or unassigned from this worker), or when
   a person stops it. A stop that comes with a Question waits on the person and keeps the slot.
   Every wait on another ticket keeps it, and the ticket it waits on runs through it (above). One
   exception: a ticket that has not started (still in `Todo`) and gets a stored dependency on a
@@ -9357,7 +9372,8 @@ infrastructure.
   parent is at the top, and comes back when that sub-ticket is done
 - A fix ticket filed for a ticket in the middle of its work is its sub-ticket and runs through its slot
 - With 1 slot, the ticket a holder waits on outside its own tree (a block report's ticket, a stored
-  dependency added mid-work) runs through the holder's slot, and the two count as one used slot
+  dependency added mid-work) runs through the holder's slot, and the two count as one used slot, also
+  after a restart
 - A `Merging` ticket keeps its slot and gets no allowance of its own
 - A retry that finds no slot keeps its attempt, gets no backoff, and starts on the first poll after
   a slot frees

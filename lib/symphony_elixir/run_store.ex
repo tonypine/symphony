@@ -2722,22 +2722,24 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
-  Marks the ticket `issue_id` as holding the dispatch slot numbered `number` since `since`, or as
-  holding none when `since` is nil, which clears the number too (`slot_held_since` and `slot_number`
-  on `SymphonyElixir.TicketState`, `SymphonyElixir.Dispatch.Slots`);
+  Marks the ticket `issue_id` as holding the dispatch slot numbered `number` since `since`, lent by
+  the holder `lent_by` (its issue id; nil when the ticket holds it with no loan), or as holding none
+  when `since` is nil, which clears the number and the loan too (`slot_held_since`, `slot_number` and
+  `slot_lent_by` on `SymphonyElixir.TicketState`, `SymphonyElixir.Dispatch.Slots`);
   `{:error, :ticket_state_not_found}` when the ticket has no record.
   """
-  @spec put_slot_holder(String.t(), DateTime.t() | nil, pos_integer() | nil) :: :ok | {:error, term()}
-  def put_slot_holder(issue_id, since, number \\ nil)
-      when is_binary(issue_id) and (is_nil(since) or is_struct(since, DateTime)) and
-             (is_nil(number) or (is_integer(number) and number > 0)) do
-    update_ticket_state(issue_id, %{slot_held_since: since, slot_number: if(since, do: number)})
+  @spec put_slot_holder(String.t(), DateTime.t() | nil, pos_integer() | nil, String.t() | nil) :: :ok | {:error, term()}
+  def put_slot_holder(issue_id, since, number \\ nil, lent_by \\ nil)
+      when is_binary(issue_id) and (is_nil(number) or (is_integer(number) and number > 0)) do
+    {number, lent_by} = if since, do: {number, lent_by}, else: {nil, nil}
+    update_ticket_state(issue_id, %{slot_held_since: since, slot_number: number, slot_lent_by: lent_by})
   end
 
   @doc """
   The tickets that hold a dispatch slot, across every repository, by issue id: each one's
-  identifier, phase, repository, since when it holds its slot and that slot's number (`slot`, nil
-  for a holder stored before slots had numbers); when the store can't be read, its error.
+  identifier, phase, repository, since when it holds its slot, that slot's number (`slot`, nil for a
+  holder stored before slots had numbers) and the holder that lent it (`lent_by`, nil when none did
+  or the holder was stored before loans were); when the store can't be read, its error.
   """
   @spec slot_holders() :: %{String.t() => map()} | {:error, term()}
   def slot_holders do
@@ -2767,7 +2769,8 @@ defmodule SymphonyElixir.RunStore do
       state: Map.get(record, :phase),
       repo_key: Map.get(record, :repo_key),
       since: record.slot_held_since,
-      slot: Map.get(record, :slot_number)
+      slot: Map.get(record, :slot_number),
+      lent_by: Map.get(record, :slot_lent_by)
     }
   end
 
