@@ -334,7 +334,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     asked = for %{secrets: secrets} <- services, {name, %{min_length: least}} <- secrets, do: {name, least}
     least = asked |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)) |> Map.new(fn {name, all} -> {name, Enum.max(all)} end)
 
-    for %{name: name, problem: problem, settable: settable?} <- EnvironmentVariables.problems(environment, revision, least) do
+    problems = EnvironmentVariables.problems(environment, revision, least)
+
+    for %{name: name, problem: problem, settable: settable?} <- problems do
       if settable?,
         do: Map.put(problem(problem, "variables"), :variable, name),
         else: problem("#{problem} The newest version no longer reads it: deploy that one.")

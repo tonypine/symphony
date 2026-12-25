@@ -105,6 +105,9 @@ defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
     assert set(world, "SETUP_SECRET", @value) == %{"set" => "SETUP_SECRET"}
     assert missing() == []
     assert [%{"set_at" => first, "restarts" => [], "restarting" => false}] = set_by_person(world)
+    label = fn names -> Store.read(fn -> EnvironmentVariables.labels(DeployWorld.environment(world), names) end) end
+    assert label.(["SETUP_SECRET", "NOT_SET"]) == %{"symphony.variables_set_at" => first}
+    assert label.(["NOT_SET"]) == %{}
     refute Jason.encode!(page(world)) =~ @value
 
     deploy = DeployWorld.start!(world)

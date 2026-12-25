@@ -35,6 +35,8 @@ defmodule SymphonyElixir.MixProject do
             "test/symphony_elixir/infrastructure/host_vm_replace_test.exs",
             "test/symphony_elixir/remote_runs/placement_test.exs"
           ],
+          # The end of a commit's CI reaches the published images through the webhooks' ingest.
+          "lib/symphony_elixir/infrastructure/published_images.ex" => ["test/symphony_elixir/pr_watch/ingest_test.exs"],
           # The Runs tab's read, with the orchestrator's own snapshot and the job waits, is asked through the API.
           "lib/symphony_elixir/infrastructure/run_records.ex" => ["test/symphony_elixir_web/infrastructure_api_test.exs"],
           # Whether a branch still owes a pull request is asked by the ticket ledger's tool, and a repository's CI by
