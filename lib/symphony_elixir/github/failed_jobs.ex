@@ -18,7 +18,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   finds a result: ExUnit's (`SymphonyElixir.TestRunner.ExUnit.parse/1`), `go test -json`'s
   (`SymphonyElixir.TestRunner.GoTest.parse/1`) and `xcodebuild test`'s
   (`SymphonyElixir.TestRunner.XcodeOutput`). A step that names no failed test (a compile error, a
-  lint) gives the end of its lines and their first error line instead.
+  lint) gives its lines instead, the last 60 of them (`SymphonyElixir.GitHub.StepLog.page/2`, the cut
+  `github_ci_log` makes too), and the first that reads like an error, when one does.
 
   The command that runs a failed test again is `mix test <file:line>` for ExUnit and
   `go test -run '^<Test>$' <package>` for Go. For an XCUITest test it is the line `run_e2e_tests`
@@ -34,13 +35,15 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.TestRunner.{ExUnit, GoTest, XcodeOutput}
 
-  @log_lines 60
+  # What a ticket quotes of one step's log: enough to hold the lines before the exit line that name the cause.
+  @excerpt_lines 60
+  @excerpt_chars 12_000
   @max_jobs 4
   @failed_conclusions ["FAILURE", "TIMED_OUT"]
-  @columns ~r/^(?:[^\t\n]*\t[^\t\n]*\t)?\x{FEFF}?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/mu
   @error_marker "##[error]"
   @exit_line "Process completed with exit code"
-  @ansi ~r/\e\[[0-9;]*[A-Za-z]/
+  # A package manager's word that the script it ran failed: like the runner's exit line, it names no cause.
+  @script_exit_line ~r/\bCommand failed with exit code \d+/
   @go_test ~r/\A(.+)\.(Test\w*)\z/
 
   @typedoc "One failed test, as the test runners' readers give it, and the tool that ran it."
@@ -52,15 +55,17 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
         }
 
   @typedoc """
-  What a cause job's log says: the job (`job`, its page `url`), the failed `step` and the page's
+  What a cause job's log says: the job (`job`, its `job_id`, its page `url`), the failed `step` and the page's
   anchor on it (`step_url`), whether the step's own lines were told apart (`isolated`), the `tool`
   whose reader found the failed `tests` and the `counts`, the commands that run them again
   (`reproduce`) and why a test has none (`unreproducible`), and, when no test is named, the end of
-  the lines (`excerpt`) and their first error line (`error`). `own_evidence` says whether the step
+  the lines (`excerpt`), how many there are in all (`total_lines`) when it leaves some out, and the
+  first that reads like an error (`error`), never one that only says the script failed. `own_evidence` says whether the step
   gave a failed test or an error line of its own (see `read/3`).
   """
   @type evidence :: %{
           job: String.t() | nil,
+          job_id: String.t() | nil,
           url: String.t() | nil,
           step: StepLog.step() | nil,
           step_url: String.t() | nil,
@@ -71,6 +76,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
           reproduce: [String.t()],
           unreproducible: [String.t()],
           excerpt: String.t() | nil,
+          total_lines: pos_integer() | nil,
           error: String.t() | nil,
           own_evidence: boolean()
         }
@@ -134,13 +140,15 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   @spec evidence(map(), String.t(), keyword()) :: evidence()
   def evidence(job, log, opts \\ []) when is_map(job) and is_binary(log) do
     step = job |> Map.get(:steps, []) |> StepLog.failed() |> List.first()
-    {isolated?, lines} = step_lines(log, step)
-    text = lines |> Enum.map_join("\n", &String.replace(&1, @columns, "")) |> String.replace(@ansi, "")
+    {isolated?, step_lines} = step_lines(log, step)
+    lines = Enum.map(step_lines, &StepLog.plain/1)
+    text = Enum.join(lines, "\n")
     url = Map.get(job, :url)
-    own_error = own_error(text)
+    own_lines = own_lines(lines)
 
     base = %{
       job: Map.get(job, :name),
+      job_id: Map.get(job, :id),
       url: url,
       step: step,
       step_url: step_url(url, step),
@@ -151,8 +159,9 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
       reproduce: [],
       unreproducible: [],
       excerpt: nil,
+      total_lines: nil,
       error: nil,
-      own_evidence: own_error != nil
+      own_evidence: error_line(own_lines) != nil
     }
 
     case tests(text) do
@@ -163,17 +172,19 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
         |> Map.put(:own_evidence, true)
 
       _none ->
-        excerpt = FailedLog.excerpt(text, @log_lines)
-        %{base | excerpt: excerpt, error: (own_error || FailedLog.first_error(excerpt)) |> blank_to_nil()}
+        page = StepLog.page(step_lines, max_lines: @excerpt_lines, max_chars: @excerpt_chars)
+        error = own_lines |> Enum.reject(&(&1 =~ @script_exit_line)) |> error_line()
+        %{base | excerpt: page.log, total_lines: if(page.truncated, do: page.total_lines), error: error}
     end
   end
 
-  # The first error line the step printed itself: not in the runner's echo of its script and
-  # environment (`##[group]` … `##[endgroup]`), and not the runner's `Process completed with exit
-  # code` line, which every failed step ends with.
-  defp own_error(text) do
-    text
-    |> String.split("\n")
+  defp error_line(lines), do: lines |> Enum.join("\n") |> FailedLog.error_line()
+
+  # The lines the step printed itself: not the runner's echo of its script and environment
+  # (`##[group]` … `##[endgroup]`), and not the runner's `Process completed with exit code` line,
+  # which every failed step ends with.
+  defp own_lines(lines) do
+    lines
     |> Enum.reduce({[], false}, fn line, {kept, echo?} ->
       cond do
         String.starts_with?(line, "##[group]") -> {kept, true}
@@ -184,8 +195,6 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
     end)
     |> elem(0)
     |> Enum.reverse()
-    |> Enum.join("\n")
-    |> FailedLog.error_line()
   end
 
   defp step_lines(log, %{} = step) do
@@ -198,7 +207,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   defp step_lines(log, nil), do: {false, up_to_first_error(log)}
 
   defp up_to_first_error(log) do
-    lines = log |> String.replace_invalid("?") |> String.trim_trailing() |> String.split("\n")
+    lines = StepLog.lines(log)
 
     case Enum.find_index(lines, &String.contains?(&1, @error_marker)) do
       nil -> lines
@@ -289,7 +298,4 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   @spec test_name(String.t()) :: String.t()
   def test_name("test " <> name), do: name
   def test_name(name) when is_binary(name), do: name
-
-  defp blank_to_nil(""), do: nil
-  defp blank_to_nil(value), do: value
 end

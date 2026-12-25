@@ -1,8 +1,9 @@
 defmodule SymphonyElixir.GitHub.FailedLog do
   @moduledoc """
   The failed log of a red head's workflow runs, cut down for a CI Fix run's prompt: the last lines
-  of each run's `gh run view --log-failed`, starting at the first line that reads like an error, and
-  that first error line alone, which the red backstop's fix ticket quotes as evidence.
+  of each run's `gh run view --log-failed`, and the first of them that reads like an error alone, which
+  the red backstop's fix ticket quotes as evidence. The excerpt keeps the lines before that one: the
+  line that names the cause need not read like an error.
 
   `gh run view --log-failed` starts each line with the job, the step and a timestamp, tab separated.
   The first error line drops them: the timestamp changes every run, and the line is the failure
@@ -107,14 +108,13 @@ defmodule SymphonyElixir.GitHub.FailedLog do
 
   def failed_tests(_log, _job), do: []
 
-  @doc "The last `line_limit` lines of `log`, from the first one that reads like an error."
+  @doc "The last `line_limit` lines of `log`."
   @spec excerpt(term(), pos_integer()) :: String.t()
   def excerpt(log, line_limit) when is_binary(log) and is_integer(line_limit) and line_limit > 0 do
     log
     |> sanitize_utf8()
     |> String.split("\n")
     |> Enum.take(-line_limit)
-    |> prefer_error_start()
     |> Enum.join("\n")
   end
 
@@ -136,8 +136,6 @@ defmodule SymphonyElixir.GitHub.FailedLog do
 
   defp lines(excerpt), do: excerpt |> String.split("\n") |> Enum.map(&content/1) |> Enum.reject(&(&1 == ""))
 
-  defp error?(line), do: String.match?(content(line), @error_line)
-
   # The line without `gh`'s job, step and timestamp columns, trimmed.
   defp content(line), do: line |> String.replace(@gh_prefix, "") |> String.trim()
 
@@ -148,11 +146,4 @@ defmodule SymphonyElixir.GitHub.FailedLog do
   defp replace_invalid_bytes(<<>>, acc), do: acc
   defp replace_invalid_bytes(<<char::utf8, rest::binary>>, acc), do: replace_invalid_bytes(rest, <<acc::binary, char::utf8>>)
   defp replace_invalid_bytes(<<_byte, rest::binary>>, acc), do: replace_invalid_bytes(rest, <<acc::binary, ??::utf8>>)
-
-  defp prefer_error_start(lines) do
-    case Enum.find_index(lines, &error?/1) do
-      nil -> lines
-      index -> Enum.drop(lines, index)
-    end
-  end
 end

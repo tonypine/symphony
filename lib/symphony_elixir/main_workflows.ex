@@ -30,8 +30,10 @@ defmodule SymphonyElixir.MainWorkflows do
   caused the failure (`SymphonyElixir.GitHub.FailedJobs`: a job that only sums up the others'
   results is not one) its page and failed step, the tests its log names as failed with their
   `file:line`, assertion and code line, the totals, and the commands that run those tests again;
-  for a step that names no failed test, its first error line and the end of its own log. Then what
-  done means.
+  for a step that names no failed test, its own log, or its last lines when it is long, and the first
+  that reads like an error. It names the run, the attempt and each job by id, as `github_ci_log` takes
+  them, and the kept fix holds them too (`t:fix/0`): a rerun that passes leaves the failure in the
+  failed attempt's log alone. Then what done means.
 
   One fix ticket is open per repo and workflow at a time. While it is, the workflow's next failure
   adds its evidence to it instead of filing another, as a comment and on the ticket's own history
@@ -114,14 +116,15 @@ defmodule SymphonyElixir.MainWorkflows do
   @type run :: map()
 
   @typedoc """
-  The fix ticket kept per repo and workflow: its identifier, the commit, run, job and step that
-  failed, the run's number and attempt, the tests that failed (`tests`), whether the workflow is red
+  The fix ticket kept per repo and workflow: its identifier, the commit, run, job (its name and
+  `job_id`) and step that failed, the run's number and attempt, the tests that failed (`tests`), whether the workflow is red
   (no run passed since), and whether a rerun of the same commit passed (`flaky`).
   """
   @type fix :: %{
           required(:identifier) => String.t(),
           optional(:sha) => String.t(),
           optional(:job) => String.t() | nil,
+          optional(:job_id) => String.t() | nil,
           optional(:step) => String.t() | nil,
           optional(:run_id) => String.t() | nil,
           optional(:number) => pos_integer() | nil,
@@ -671,6 +674,7 @@ defmodule SymphonyElixir.MainWorkflows do
       identifier: identifier,
       sha: run.sha,
       job: job(run),
+      job_id: Map.get(evidence_of_run(run, evidence.jobs) || List.first(evidence.jobs) || %{}, :job_id),
       step: step(run),
       run_id: integer_or_string(Map.get(run, :run_id)),
       number: integer(Map.get(run, :number)),
@@ -909,7 +913,7 @@ defmodule SymphonyElixir.MainWorkflows do
     Enum.join(
       [
         "#{what} passed when the run that failed was run again on the same commit `#{short(run.sha)}`, with no change made for it: " <>
-          "#{rerun}. #{flaky} failed and then passed: it is flaky.",
+          "#{rerun}. #{flaky} failed and then passed: it is flaky.#{failed_log_call(fix)}",
         "This ticket stays open: a check that fails at random is a defect in the check. Find why it fails only some of the time and " <>
           "fix it at that cause, so it passes on every run; never skip, loosen or retry it to hide it. Its title now names what is " <>
           "flaky, and it moved to the end of the queue, where a new ticket goes. If it fails again, the failure is added here and " <>
@@ -918,6 +922,11 @@ defmodule SymphonyElixir.MainWorkflows do
       "\n\n"
     )
   end
+
+  defp failed_log_call(%{job_id: id, attempt: attempt}) when is_binary(id) and is_integer(attempt),
+    do: " Why it failed is in the log of attempt #{attempt}, not the rerun's: read it with Symphony's `github_ci_log` tool, `job_id` #{id}."
+
+  defp failed_log_call(_fix), do: ""
 
   defp flaky_title(run, fix) do
     case fix |> Map.get(:tests, []) |> List.wrap() |> Enum.map(&FailedJobs.test_name/1) do
@@ -957,7 +966,7 @@ defmodule SymphonyElixir.MainWorkflows do
 
   defp what_failed(run, evidence) do
     jobs = evidence.jobs
-    first = Enum.find(jobs, &(&1.job == job(run)))
+    first = evidence_of_run(run, jobs)
 
     [
       "* Run: #{run_link(run) || "not known"}",
@@ -965,11 +974,26 @@ defmodule SymphonyElixir.MainWorkflows do
       if(not release?(run), do: "* Workflow: `#{run.workflow}`"),
       "* #{job_place(run)}#{log_link(first)}",
       Enum.map_join(jobs -- [first], "\n", &"* Also failed: #{evidence_place(&1)}#{log_link(&1)}"),
-      first_error(jobs)
+      first_error(jobs),
+      log_calls(run, jobs)
     ]
     |> Enum.filter(&(is_binary(&1) and &1 != ""))
     |> Enum.join("\n")
   end
+
+  # The evidence of the job the run's failure names.
+  defp evidence_of_run(run, jobs), do: Enum.find(jobs, &(&1.job == job(run)))
+
+  # How a run reads the same logs whole: a job id is the failed attempt's own, whatever ran after it.
+  defp log_calls(run, jobs) do
+    case for(%{job_id: id} = job when is_binary(id) <- jobs, do: "`job_id` #{id} (#{evidence_place(job)})") do
+      [] -> nil
+      calls -> "* Read the whole log with Symphony's `github_ci_log` tool: #{Enum.join(calls, ", ")}. #{attempt_words(run)}"
+    end
+  end
+
+  defp attempt_words(%{run_id: run_id, attempt: attempt}) when is_integer(attempt), do: "The failure is attempt #{attempt} of run #{run_id}."
+  defp attempt_words(%{run_id: run_id}), do: "The failure is in run #{run_id}."
 
   # The first error line of the first job whose log names no failed test.
   defp first_error(jobs) do
@@ -1051,14 +1075,17 @@ defmodule SymphonyElixir.MainWorkflows do
   defp log_sections(jobs) do
     case for(%{tests: [], excerpt: excerpt} = job when is_binary(excerpt) and excerpt != "" <- jobs, do: job) do
       [] -> nil
-      [job] -> "## The end of the failed step's log\n\n" <> excerpt_block(job)
-      shown -> Enum.map_join(shown, "\n\n", &"## The end of the failed step's log: #{evidence_place(&1)}\n\n#{excerpt_block(&1)}")
+      [job] -> "## The failed step's log\n\n" <> excerpt_block(job)
+      shown -> Enum.map_join(shown, "\n\n", &"## The failed step's log: #{evidence_place(&1)}\n\n#{excerpt_block(&1)}")
     end
   end
 
   defp excerpt_block(job) do
-    note = if job.isolated, do: "", else: String.trim_leading(unplaced(job)) <> "\n\n"
-    note <> fenced(job.excerpt |> String.trim_trailing() |> String.split("\n"), "")
+    lines = String.split(job.excerpt, "\n")
+    unplaced = if job.isolated, do: nil, else: String.trim_leading(unplaced(job))
+    cut = if job.total_lines, do: "The last #{length(lines)} of its #{job.total_lines} lines."
+
+    [unplaced, cut, fenced(lines, "")] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")
   end
 
   defp fenced(lines, indent, language \\ "text") do

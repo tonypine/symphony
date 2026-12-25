@@ -1744,7 +1744,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       issue_id = ticket!("1", "QA", red())
       pid = start!()
       tick!(pid, 2)
-      assert %{ci_failure: %{commit_sha: "head-1-1", log_excerpt: "ERROR: specs failed at stub_test.exs:21\nstack"}} = watch(issue_id).fix
+      assert %{ci_failure: %{commit_sha: "head-1-1", log_excerpt: "setup\nERROR: specs failed at stub_test.exs:21\nstack"}} = watch(issue_id).fix
       assert PrWatch.pending_ci_failure(issue_id)[:commit_sha] == "head-1-1"
     end
 

@@ -33,9 +33,9 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
     end
   end
 
-  test "excerpt/2 keeps the last lines from the first error inside the window, and survives bad bytes" do
+  test "excerpt/2 keeps the last lines, the ones before the first error among them, and survives bad bytes" do
     log = "early error\nnoise\nERROR: broken\nstack\nlast"
-    assert FailedLog.excerpt(log, 3) == "ERROR: broken\nstack\nlast"
+    assert FailedLog.excerpt(log, 4) == "noise\nERROR: broken\nstack\nlast"
     assert FailedLog.excerpt("plain\nlines", 5) == "plain\nlines"
     assert FailedLog.excerpt("ERROR: broken\n" <> <<0xFF>> <> "\nlast", 5) == "ERROR: broken\n?\nlast"
     assert FailedLog.excerpt(nil, 5) == ""
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
 
     assert FailedLog.first_error(first) == "** (ExUnit.AssertionError) expected 2, got 3"
     assert FailedLog.first_error(second) == FailedLog.first_error(first)
-    assert FailedLog.excerpt(first, 10) =~ ~r/\A[^\n]*AssertionError/
+    assert FailedLog.excerpt(first, 10) == first
     assert {:ok, %{error: "** (ExUnit.AssertionError) expected 2, got 3"}} = FailedLog.read(["gh"], 10, github: __MODULE__.GhLog)
 
     # Without a timestamp the tab columns stay: only gh's prefix is dropped.
@@ -105,7 +105,7 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
 
     # Several runs head each excerpt with the run, and the first error line is the first run's that has one.
     assert {:ok, %{excerpt: excerpt, error: "FAILED: second run"}} = FailedLog.read(["1", "2"], 2, github: GitHub)
-    assert excerpt == "Run 1 failed log:\nstack\nlast\n\nRun 2 failed log:\nFAILED: second run"
+    assert excerpt == "Run 1 failed log:\nstack\nlast\n\nRun 2 failed log:\nall good\nFAILED: second run"
     assert {:ok, %{error: "ERROR: broken"}} = FailedLog.read(["1", "2"], 3, github: GitHub)
     assert {:ok, %{error: "stack"}} = FailedLog.read(["1", "1"], 2, github: GitHub)
 
@@ -116,7 +116,7 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
   test "read/3 with isolate_steps cuts the excerpt from the failed step's own lines, not the later steps'" do
     assert {:ok, %{excerpt: excerpt, error: error}} = FailedLog.read(["timed"], 60, github: JobsLog, isolate_steps: true, repo: "acme/app")
     assert error == JobLogs.failure()
-    assert [first, "release gate\tUNKNOWN STEP\t2026-12-02T07:22:15.1234567Z ##[error]Process completed with exit code 1."] = String.split(excerpt, "\n")
+    assert [_script, _script_end, _output, first, "release gate\tUNKNOWN STEP\t2026-12-02T07:22:15.1234567Z ##[error]Process completed with exit code 1."] = String.split(excerpt, "\n")
     assert first =~ JobLogs.failure()
 
     # Its lines cannot be told apart without the step's times: the excerpt names the step and no line is quoted.
