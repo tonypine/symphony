@@ -261,7 +261,7 @@ defmodule SymphonyElixir.AgentRunner do
 
   # The reasons the orchestrator reads as they are: the tool-failure circuit breaker, and a run
   # waiting for CI.
-  defp exits_as_is?(reason), do: terminal_tool_failure_circuit_breaker?(reason) or ci_pending?(reason) or match?({:host_restarted, _error}, reason)
+  defp exits_as_is?(reason), do: terminal_tool_failure_circuit_breaker?(reason) or ci_pending?(reason) or match?({cut_off, _error} when cut_off in [:host_restarted, :symphony_unreachable], reason)
 
   # A run that found CI still running, such as an epic review on the commit it reviews: the
   # orchestrator starts it again after a short wait instead of failing the run

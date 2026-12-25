@@ -46,6 +46,24 @@ defmodule SymphonyElixir.RemoteRuns.ToolCallsTest do
     assert ToolCalls.await("run-1", "nope", 10, server) == :unknown
   end
 
+  test "a call sent again with its key is the call already made, to its own run only", %{server: server} do
+    assert ToolCalls.run("run-1", held_call(), 0, server, "key-1") == {:pending, "key-1"}
+    assert_receive {:call, call}
+    assert ToolCalls.run("run-1", held_call(), 0, server, "key-1") == {:pending, "key-1"}
+    refute_receive {:call, _second}, 20
+
+    assert {:pending, other} = ToolCalls.run("run-2", held_call(), 0, server, "key-1")
+    assert other != "key-1"
+
+    send(call, :go)
+    assert ToolCalls.run("run-1", held_call(), 5_000, server, "key-1") == {:ok, {:ok, :done}}
+  end
+
+  test "a call refused as unavailable did nothing, so its key runs it again", %{server: server} do
+    assert ToolCalls.run("run-1", fn -> {:error, :unavailable} end, 1_000, server, "key-1") == {:ok, {:error, :unavailable}}
+    assert ToolCalls.run("run-1", fn -> {:ok, :done} end, 1_000, server, "key-1") == {:ok, {:ok, :done}}
+  end
+
   test "a call that crashes is answered as crashed", %{server: server} do
     capture_log(fn ->
       assert {:ok, {:error, {:crashed, _reason}}} = ToolCalls.run("run-1", fn -> exit(:boom) end, 1_000, server)

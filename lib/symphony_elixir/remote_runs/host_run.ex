@@ -88,6 +88,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:start_refused, error :: String.t() | nil}
           | :host_full
           | {:host_restarted, error :: String.t() | nil}
+          | {:symphony_unreachable, error :: String.t() | nil}
           | {:held, {:usage_limited, map()}}
           | {:pass, map()}
 
@@ -289,17 +290,20 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   What the `run.finished` `payload` of a run that did not pass tells its waiting task
   (`notify_end/2`): `{:start_refused, error}` for a run lost because its host's agent declined its
   start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), `:host_full` for one it declined because it had no
-  place left, `{:host_restarted, error}` for one its host's restart cut off, else `{:ended, outcome, error}`. The markers count only on a `lost` run, the only end Symphony gives them.
+  place left, `{:host_restarted, error}` for one its host's restart cut off, else `{:ended, outcome, error}`. Those markers count only on a `lost` run, the only end Symphony gives them.
+  A run its runner stopped as Symphony stayed out of reach (`SymphonyElixir.Runner.Walk`) is `{:symphony_unreachable, error}`.
   """
   @spec convert_run_finished_to_run_end(map()) :: run_end()
   def convert_run_finished_to_run_end(payload) when is_map(payload) do
-    lost? = field(payload, :outcome) == "lost"
+    error = field(payload, :error)
+    start_refused? = field(payload, :start_refused) == true
 
-    cond do
-      lost? and field(payload, :start_refused) == true -> {:start_refused, field(payload, :error)}
-      lost? and field(payload, :ended_because) == "host_full" -> :host_full
-      lost? and field(payload, :ended_because) == "host_restarted" -> {:host_restarted, field(payload, :error)}
-      true -> {:ended, field(payload, :outcome), field(payload, :error)}
+    case {field(payload, :outcome), field(payload, :ended_because)} do
+      {"lost", _any} when start_refused? -> {:start_refused, error}
+      {"lost", "host_full"} -> :host_full
+      {"lost", "host_restarted"} -> {:host_restarted, error}
+      {"stopped", "symphony_unreachable"} -> {:symphony_unreachable, error}
+      {outcome, _any} -> {:ended, outcome, error}
     end
   end
 
@@ -515,6 +519,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   # Its host's restart cut the run off (a power cut): it did not fail, and the ticket's next run goes on from there.
   defp result(_host_id, {:host_restarted, error}), do: {:error, {:host_restarted, error}}
+  # So did Symphony's being out of reach for longer than the runner waits.
+  defp result(_host_id, {:symphony_unreachable, error}), do: {:error, {:symphony_unreachable, error}}
   defp result(_host_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
   defp result(_host_id, {:held, reason}), do: {:error, reason}
   defp result(_host_id, {:pass, pass_end}), do: {:ok, pass_end}

@@ -43,7 +43,9 @@ defmodule SymphonyElixirWeb.RunApiController do
   `SymphonyElixir.RemoteRuns.TransferLimits.response_wait_ms/0` (under Cloudflare's 100 s): a call
   still running then answers `202` with its `call_id` (`SymphonyElixir.RemoteRuns.ToolCalls`), and
   `GET tool_calls/:call_id` waits for it as long again; `404` (`unknown_call`) for a call this run
-  didn't make or whose result was dropped 10 minutes after it was ready.
+  didn't make or whose result was dropped 10 minutes after it was ready. A call carries a key of its
+  runner's (`Symphony-Tool-Call-Key`): sent again with it, as after a restart of Symphony, it is the
+  same call and never runs twice (`SymphonyElixir.RemoteRuns.ForwardedTools`).
 
   The open checks are read now from the ticket's ledger, as the plan's checks step reads them on the
   Mac (`SymphonyElixir.PhaseSteps.LocalSink`), with what a refusal of them would answer
@@ -107,11 +109,17 @@ defmodule SymphonyElixirWeb.RunApiController do
     arguments = if Map.has_key?(conn.body_params, "_json"), do: :not_an_object, else: conn.body_params
 
     run_id = conn.assigns.run_id
-    call = fn -> ForwardedTools.call(run_id, name, arguments) end
+    key = call_key(conn)
+    call = fn -> ForwardedTools.call(run_id, name, arguments, call_key: key) end
 
     if get_req_header(conn, "symphony-tool-calls") == ["continue"],
-      do: tool_answer(conn, ToolCalls.run(run_id, call, TransferLimits.response_wait_ms()), name),
+      do: tool_answer(conn, ToolCalls.run(run_id, call, TransferLimits.response_wait_ms(), ToolCalls, key), name),
       else: tool_answer(conn, {:ok, call.()}, name)
+  end
+
+  # The key the runner made for the call, the same when it sends it again; anything else is none.
+  defp call_key(conn) do
+    with [key] <- get_req_header(conn, "symphony-tool-call-key"), true <- key =~ ~r/\A[A-Za-z0-9_-]{16,64}\z/, do: key, else: (_none -> nil)
   end
 
   @spec tool_call(Conn.t(), map()) :: Conn.t()

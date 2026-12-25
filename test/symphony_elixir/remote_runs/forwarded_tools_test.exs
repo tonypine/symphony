@@ -237,6 +237,47 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert TicketEvents.query(@other_issue_id, types: ["note"]) == []
   end
 
+  describe "a call its runner sends again after Symphony restarted" do
+    test "records once: the same key answers what it answered" do
+      record = fn key -> ForwardedTools.call("run-1", "ticket_record", %{"type" => "note", "payload" => %{"text" => "Once"}}, call_key: key) end
+
+      assert {:ok, %{"isError" => false} = result} = record.("key-1")
+      assert record.("key-1") == {:ok, result}
+      assert [_one] = TicketEvents.query(@issue_id, types: ["note"])
+
+      assert {:ok, %{"isError" => false}} = record.("key-2")
+      assert [_first, _second] = TicketEvents.query(@issue_id, types: ["note"])
+    end
+
+    test "that was cut off, or whose result is not kept, says what it did is not known, and does not run again" do
+      registry = CommentRegistry.for_run("run-1")
+      assert CommentRegistry.claim_call(registry, "key-1") == :new
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", %{"type" => "note", "payload" => %{"text" => "Cut"}}, call_key: "key-1")
+      assert %{"error" => %{"code" => "call_interrupted", "message" => message}} = output(result)
+      assert message =~ "Record it again."
+      assert TicketEvents.query(@issue_id, types: ["note"]) == []
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "ticket_repo", %{}, call_key: "key-2")
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_repo", %{}, call_key: "key-2")
+      assert %{"error" => %{"message" => message}} = output(result)
+      assert message =~ "Read it before you call it again."
+    end
+
+    test "whose key cannot be claimed is unavailable, and nothing runs" do
+      table = :symphony_run_store_totals
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      call = fn -> ForwardedTools.call("run-1", "ticket_record", %{"type" => "note", "payload" => %{"text" => "No"}}, call_key: "key-1") end
+
+      log = ExUnit.CaptureLog.capture_log(fn -> assert call.() == {:error, :unavailable} end)
+      assert log =~ "remote_runs.call_not_claimed run_id=run-1 tool=ticket_record"
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert TicketEvents.query(@issue_id, types: ["note"]) == []
+      assert {:ok, %{"isError" => false}} = call.()
+    end
+  end
+
   test "a record is on the head its runner read in the sandbox, and on none when what it sent is no commit" do
     head = String.duplicate("a1", 20)
     note = %{"type" => "note", "payload" => %{"text" => "x"}}

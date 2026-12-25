@@ -19,12 +19,16 @@ defmodule SymphonyElixir.RemoteRuns.RunToken do
     {token, digest}
   end
 
-  @doc "`:ok` when `token` is the live token of `run_id`; `:error` for any other, a revoked one included."
-  @spec verify(String.t(), term()) :: :ok | :error
+  @doc """
+  `:ok` when `token` is the live token of `run_id`; `:error` for any other, a revoked one included;
+  `:unread` when the store cannot say, which refuses no token.
+  """
+  @spec verify(String.t(), term()) :: :ok | :error | :unread
   def verify(run_id, token) when is_binary(run_id) and is_binary(token) do
     case RunStore.get_run_token_digest(run_id) do
       stored when is_binary(stored) -> if Plug.Crypto.secure_compare(stored, digest(token)), do: :ok, else: :error
-      _none -> :error
+      nil -> :error
+      {:error, _reason} -> :unread
     end
   end
 

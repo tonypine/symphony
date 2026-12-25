@@ -895,22 +895,24 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
   end
 
-  test "runs their host's restart cut off count no try and no dispatch, ask nobody, and are followed at once" do
-    :ok = RunStore.clear()
-    pid = start_orchestrator(:HostRestartUncounted)
+  for {cut_off, exit} <- [host_restarted: "cut off: its host restarted", symphony_unreachable: "cut off: its host could not reach Symphony"] do
+    test "runs cut off by #{cut_off} count no try and no dispatch, ask nobody, and are followed at once" do
+      :ok = RunStore.clear()
+      pid = start_orchestrator(:"CutOffUncounted_#{unquote(cut_off)}")
 
-    for n <- 1..5 do
-      :ok = put_dispatch(@repo_key, @issue_id, %{kind: :implementation, run_id: "run-#{n}", state: "In Progress"})
-      send_down(pid, "run-#{n}", "In Progress", {:host_restarted, "Host symphony-host restarted while run run-#{n} worked on it."})
-      retry = :sys.get_state(pid).retry_attempts[@issue_id]
-      assert %{delay_type: :host_restart, attempt: 1, error: nil} = retry
-      assert retry.due_at_ms - System.monotonic_time(:millisecond) <= 1_000
+      for n <- 1..5 do
+        :ok = put_dispatch(@repo_key, @issue_id, %{kind: :implementation, run_id: "run-#{n}", state: "In Progress"})
+        send_down(pid, "run-#{n}", "In Progress", {unquote(cut_off), "Host symphony-host cut off run run-#{n}."})
+        retry = :sys.get_state(pid).retry_attempts[@issue_id]
+        assert %{delay_type: :host_restart, attempt: 1, error: nil} = retry
+        assert retry.due_at_ms - System.monotonic_time(:millisecond) <= 1_000
+      end
+
+      assert ticket_dispatches(@issue_id) == []
+      ended = ticket_events(@repo_key, @issue_id, "run.ended")
+      assert Enum.map(ended, fn {_type, payload} -> {payload.exit, payload.counted} end) == List.duplicate({unquote(exit), false}, 5)
+      refute Pauses.paused?({:ticket, @repo_key, @issue_id})
     end
-
-    assert ticket_dispatches(@issue_id) == []
-    ended = ticket_events(@repo_key, @issue_id, "run.ended")
-    assert Enum.map(ended, fn {_type, payload} -> {payload.exit, payload.counted} end) == List.duplicate({"cut off: its host restarted", false}, 5)
-    refute Pauses.paused?({:ticket, @repo_key, @issue_id})
   end
 
   describe "an epic review waiting for CI" do

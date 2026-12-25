@@ -6,7 +6,7 @@ defmodule SymphonyElixir.AgentTools.Linear.CommentRegistry do
   # blocked by an earlier one) and by parent and title (so a looping run can't file one twice), the
   # documents it created (so it may edit them before Linear lists their attachments, and stays
   # under the cap), whether it opened a PR, the heads its push and PR tool calls handed off, and
-  # whether it asked a person for a decision.
+  # whether it asked a person for a decision, and the keys of the calls a remote run made.
 
   # A session that lasts the run keeps it in a process (`start_link/1`). A remote run has no such
   # session: each of its tool calls is forwarded on its own
@@ -17,6 +17,9 @@ defmodule SymphonyElixir.AgentTools.Linear.CommentRegistry do
   use Agent
 
   alias SymphonyElixir.RunStore
+
+  # How many of a remote run's calls are remembered: a call is sent again within minutes of its first time.
+  @calls_kept 50
 
   @typedoc "A run's registry: the process of a session that lasts the run, or the stored one of a remote run."
   @type t :: pid() | {:run, String.t()}
@@ -189,6 +192,28 @@ defmodule SymphonyElixir.AgentTools.Linear.CommentRegistry do
 
   def handed_off?(_registry, _head), do: false
 
+  @doc """
+  Claims the forwarded call `key` of a remote run (`SymphonyElixir.RemoteRuns.ForwardedTools`) before
+  it runs: `:new`, or, for a key claimed before, `{:made, result}` with what `keep_call_result/3` kept
+  of it, nil when nothing was. The last #{@calls_kept} keys are kept.
+  """
+  @spec claim_call(t(), String.t()) :: :new | {:made, map() | nil}
+  def claim_call(registry, key) when is_registry(registry) and is_binary(key) do
+    get_and_update(registry, fn state ->
+      calls = Map.get(state, :calls, [])
+
+      case List.keyfind(calls, key, 0) do
+        {^key, result} -> {{:made, result}, state}
+        nil -> {:new, Map.put(state, :calls, Enum.take([{key, nil} | calls], @calls_kept))}
+      end
+    end)
+  end
+
+  @doc "Keeps the `result` of the claimed call `key` (`claim_call/2`), answered to the same call sent again."
+  @spec keep_call_result(t(), String.t(), map()) :: :ok
+  def keep_call_result(registry, key, result) when is_registry(registry) and is_binary(key) and is_map(result),
+    do: update(registry, fn state -> Map.update!(state, :calls, &List.keyreplace(&1, key, 0, {key, result})) end)
+
   defp reserve(registry, counter, cap, cap_error) do
     get_and_update(registry, fn state ->
       count = Map.get(state, counter, 0)
@@ -215,7 +240,8 @@ defmodule SymphonyElixir.AgentTools.Linear.CommentRegistry do
       created_documents: MapSet.new(),
       pull_request_created: false,
       handed_off_heads: MapSet.new(),
-      human_action_requested: false
+      human_action_requested: false,
+      calls: []
     }
   end
 

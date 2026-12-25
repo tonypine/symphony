@@ -98,6 +98,17 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     end)
   end
 
+  test "a run its runner interrupted as Symphony stayed out of reach is told to the orchestrator as that, in the runner's words" do
+    task = start_run(issue("TP-AWAY", "In Progress"), "run-away")
+    assert_receive {:host_dispatched, "run-away", _ticket, :implementation, _spec}, 5_000
+    finished = %{"outcome" => "stopped", "ended_because" => "symphony_unreachable", "error" => "The run's host could not reach Symphony."}
+
+    capture_log(fn ->
+      assert {:ok, 1} = Report.apply("run-away", [%{"seq" => 1, "type" => "run.finished", "payload" => finished}])
+      assert Task.await(task, 5_000) == {:exited, {:symphony_unreachable, "The run's host could not reach Symphony."}}
+    end)
+  end
+
   test "every run whose start its host declined for good is held, whichever decline came last; any other loss keeps its own cause" do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})

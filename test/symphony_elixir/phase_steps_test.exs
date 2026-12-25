@@ -1723,6 +1723,11 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert PhaseSteps.prompt_section(code, nil, %{reminder: true}, nil) =~
                "Reminder: the last turn ended without recording `step.completed` for the `code` step."
+
+      # An outage is not the agent's, also after a reminder.
+      unreached = PhaseSteps.prompt_section(code, nil, %{reminder: true, unreached: true}, nil)
+      assert unreached =~ "Symphony could not be reached in the last turn, and holds no record of how the `code` step ended."
+      refute unreached =~ "Reminder:"
     end
 
     test "the agent's own end of a delegated step, read from the ledger for this run since the step started", ctx do

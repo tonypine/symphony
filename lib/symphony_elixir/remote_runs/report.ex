@@ -467,7 +467,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp check_writer(:runner, "run.finished", %{"start_refused" => _marker}),
     do: {:error, ["start_refused is Symphony's to record, never a runner's"]}
 
-  # Why Symphony ended a run its runner could not end is Symphony's, as `start_refused` is.
+  # Its runner alone knows it interrupted the run as Symphony stayed out of reach (`SymphonyElixir.Runner.Walk`).
+  defp check_writer(:runner, "run.finished", %{"outcome" => "stopped", "ended_because" => "symphony_unreachable"}), do: :ok
+
+  # Why Symphony ended a run its runner could not end is Symphony's to say, as `start_refused` is.
   defp check_writer(:runner, "run.finished", %{"ended_because" => _kind}),
     do: {:error, ["ended_because is Symphony's to record, never a runner's"]}
 

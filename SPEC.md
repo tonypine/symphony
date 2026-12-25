@@ -1087,7 +1087,7 @@ A run that failed says why in one plain sentence of at most 140 characters, its 
 (`SymphonyElixir.ErrorSentence`): "The runner on symphony-host stopped before it reported, with
 exit status 1." It holds no ids, no code terms and no JSON; a reason with no sentence of its own reads
 as a generic one. The raw reason stays in the log, and a host run's full error on its
-`run.finished`, whose `ended_because` and `runner_status` (Symphony's alone to write) say why
+`run.finished`, whose `ended_because` and `runner_status` (Symphony's alone to write, but for `symphony_unreachable`, section 10.0.1) say why
 Symphony ended a run its runner could not end and how that runner ended. Every other error Symphony
 stores or shows (a retry's, a check's, a poller's, a Director move's or an API error's message)
 reads the same way: what failed, then why, each a plain sentence ("Symphony could not start the
@@ -6000,7 +6000,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   that names another ticket, repository or branch dropped. A tool that reads or writes the
   workspace is not forwarded; the runner answers it in the sandbox. A call still running after 60
   seconds answers `202` with its `call_id`, and `GET tool_calls/<call_id>` waits for it as long again,
-  until its result.
+  until its result. A runner gives each call a key (`Symphony-Tool-Call-Key`, 16 to 64 of `A-Z a-z 0-9 _ -`):
+  a call sent again with its key, as after a restart of Symphony, MUST NOT run twice. It answers the
+  ledger tool's kept result, or, when what the call did is not known, `call_interrupted`, which says so.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against its checkout; its `checks.refused` report names the attached files the checkout lost
@@ -6036,6 +6038,27 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   the run's own check steps did not pass at (or have nothing to run at) goes through them again. A
   push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
   run failed.
+
+Symphony being out of reach (its app restarts for an update, its tunnel or network is down) is never
+the run's failure. An app update does not wait for runs on hosts: they go on through it, and
+Symphony takes them back at its start, never beside a second run. Reports are resent until taken. Any
+other call that gets no answer, or a gateway's (`502` to `599` with no error code of Symphony's, or its own
+`503` `unavailable`), MUST be sent again, with a pause that grows to 30 seconds, for up to five minutes
+(`RunApiClient.unreachable_wait_ms/0`), and a clone, fetch or push that failed meanwhile runs again
+once Symphony answers. Past the five minutes:
+
+- a turn that recorded no end is not counted as one that recorded none: the step's turn runs again once
+  Symphony answers, and its prompt says why;
+- when Symphony still does not answer, or a step failed meanwhile, the run ends interrupted, never
+  `failed`: its work is committed in its clone and saved once Symphony is back, and `run.finished` is
+  `stopped` with `ended_because: "symphony_unreachable"` (the one cause a runner itself writes) and an
+  `error` that says Symphony could not be reached and the agent did not fail. It counts as a run its
+  host's restart cut off does (section 10.0): no failed try, no dispatch loop, and the next run starts at once
+  and goes on at that step, in that session, on the same host;
+- a passed run whose last save Symphony missed stays passed, and saves once Symphony is back.
+
+A run a person or its host stops waits for none of this. While Symphony cannot read a run's token it answers
+`503` `unavailable`, never `401`.
 
 Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
 a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's

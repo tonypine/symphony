@@ -32,6 +32,13 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   tool may ingest from (its session's `agent_tmp_dir`), kept in the artifact store with the event
   under the checks of any artifact (size, type), and the folder is removed. A path the sandbox
   names itself (`artifacts`) reads nothing here: the session has no folder but that one.
+
+  A runner whose call got no answer, as Symphony's app restarted under it, sends it again with the
+  same key (`call_key`), and the call never runs twice: the key is claimed in the run's registry
+  before it runs. A ledger call's result is kept with the key and answered again. Any other call
+  that ran before, or was cut off in its middle, answers `call_interrupted`, which says that what it
+  did is not known. A call still running, or done minutes ago in this same Symphony, is found by its
+  key before it comes here (`SymphonyElixir.RemoteRuns.ToolCalls`).
   """
 
   require Logger
@@ -54,14 +61,15 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   @typedoc "The result of an MCP `tools/call`: the tool's output as text, and whether it refused."
   @type result :: %{String.t() => term()}
 
-  @type refusal :: :not_forwarded | :unknown_run | :invalid_arguments
+  @type refusal :: :not_forwarded | :unknown_run | :invalid_arguments | :unavailable
 
   @doc """
   Runs tool `name` with `arguments` for run `run_id`. `opts` are passed to the tool as a session's
   clients are (`linear_client`, `gh_runner`), below what the run's spec sets; `timeout_ms` bounds
-  the call (5 minutes by default) and `artifact_root` is where the folder of a call's attached
-  files is made (the system's temp folder by default). `:not_forwarded` for a tool that is not forwarded, `:unknown_run`
-  for a run with no spec, `:invalid_arguments` for arguments that are not an object. A tool that
+  the call (5 minutes by default), `call_key` is the key its runner sent it with and `artifact_root`
+  is where the folder of a call's attached files is made (the system's temp folder by default). `:not_forwarded` for a
+  tool that is not forwarded, `:unknown_run` for a run with no spec, `:invalid_arguments` for arguments that are not an
+  object, `:unavailable` when the key could not be claimed, so nothing ran. A tool that
   crashes or runs out of time is an error result that says so, with a reference; the error itself is
   logged under it.
   """
@@ -71,12 +79,46 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
          {:ok, spec} <- RunSpec.stored(run_id),
          {:ok, arguments} <- arguments(arguments) do
       {timeout_ms, opts} = Keyword.pop(opts, :timeout_ms, @timeout_ms)
-      task = Task.Supervisor.async_nolink(@task_supervisor, fn -> run(run_id, name, arguments, spec, opts) end)
+      {key, opts} = Keyword.pop(opts, :call_key)
+      call_once(run_id, name, key, fn -> run_in_time(run_id, name, arguments, spec, timeout_ms, opts) end)
+    end
+  end
 
-      case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
-        {:ok, response} -> {:ok, mcp_result(response)}
-        failure -> {:ok, failed(run_id, name, spec, failure)}
-      end
+  defp call_once(_run_id, _name, nil, run), do: {:ok, run.()}
+
+  defp call_once(run_id, name, key, run) do
+    registry = CommentRegistry.for_run(run_id)
+
+    case CommentRegistry.claim_call(registry, key) do
+      :new ->
+        result = run.()
+        if name == @ledger_tool, do: CommentRegistry.keep_call_result(registry, key, result)
+        {:ok, result}
+
+      {:made, %{} = result} ->
+        {:ok, result}
+
+      {:made, nil} ->
+        {:ok, interrupted(name)}
+
+      {:error, reason} ->
+        Logger.warning("remote_runs.call_not_claimed run_id=#{run_id} tool=#{name} reason=#{inspect(reason)}")
+        {:error, :unavailable}
+    end
+  end
+
+  defp interrupted(name) do
+    what_now = if name == @ledger_tool, do: "Record it again.", else: "Read it before you call it again."
+    message = "Symphony restarted while it ran `#{ToolNames.marker_or_given(name)}`, so what the call did is not known. #{what_now}"
+    mcp_result(%{"output" => Jason.encode!(%{"error" => %{"code" => "call_interrupted", "message" => message}}), "success" => false})
+  end
+
+  defp run_in_time(run_id, name, arguments, spec, timeout_ms, opts) do
+    task = Task.Supervisor.async_nolink(@task_supervisor, fn -> run(run_id, name, arguments, spec, opts) end)
+
+    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, response} -> mcp_result(response)
+      failure -> failed(run_id, name, spec, failure)
     end
   end
 

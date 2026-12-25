@@ -1052,12 +1052,13 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @typedoc """
   What else a turn's prompt says of its step (`prompt_section/3`): that the turn before ended without
-  the step's end (`reminder`), where an orchestrated step's answer goes (`answer_path`) and why the
+  the step's end (`reminder`), or while Symphony could not be reached (`unreached`), where an orchestrated step's answer goes (`answer_path`) and why the
   last one was refused (`answer_error`), the Question the step paused on with its answer (`resume`),
   and the answers earlier orchestrated steps of the run gave (`answers`).
   """
   @type turn_notes :: %{
           optional(:reminder) => boolean(),
+          optional(:unreached) => boolean(),
           optional(:answer_path) => Path.t(),
           optional(:answer_error) => String.t(),
           optional(:resume) => Questions.question() | [Questions.question()] | map() | [map()],
@@ -1121,6 +1122,10 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp how_it_ends(_step, _notes, _harness), do: []
+
+  defp reminder(%_{mode: "delegated", id: id}, %{unreached: true}) do
+    ["- Symphony could not be reached in the last turn, and holds no record of how the `#{id}` step ended. It answers again now: finish what is left of the step, and record its `step.completed`."]
+  end
 
   defp reminder(%_{mode: "delegated", id: id}, %{reminder: true}) do
     ["- Reminder: the last turn ended without recording `step.completed` for the `#{id}` step. Record it now; a second turn without it fails the step."]

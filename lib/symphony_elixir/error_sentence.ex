@@ -99,9 +99,11 @@ defmodule SymphonyElixir.ErrorSentence do
   @wrapping_tags ~w(machine_handoff_failed rework_handoff_failed pushed_head_handoff_failed pushed_pr_head_handoff_failed
                     green_fix_handoff_failed qa_self_heal_failed qa_escalation_failed cleanup_task_start_failed)a
 
-  # Why Symphony ended a host run its runner could not end, as its `run.finished` says.
+  # Why Symphony ended a host run its runner could not end, or why its runner interrupted it
+  # (`symphony_unreachable`), as its `run.finished` says.
   @ended_because_values ~w(start_declined host_full runner_unreached runner_ended runner_gone out_of_memory
-                          run_missing host_silent reports_refused host_recreated host_restarted)
+                          run_missing host_silent reports_refused host_recreated host_restarted
+                          symphony_unreachable)
 
   @typedoc "Where the run ran: the host's name and its `run.finished` payload, each when known."
   @type context :: %{optional(:host_name) => String.t() | nil, optional(:run_finished) => map() | nil}
@@ -184,6 +186,10 @@ defmodule SymphonyElixir.ErrorSentence do
 
   defp sentence({:host_run_ended, outcome, _error}, context), do: host_run_ended(outcome, host(context), run_finished(context))
   defp sentence({:host_restarted, _error}, context), do: "#{capitalized(host(context))} restarted under the run, and the next run goes on from where it stopped."
+
+  defp sentence({:symphony_unreachable, _error}, context),
+    do: "#{capitalized(host(context))} could not reach Symphony for too long, so the run was interrupted, and the next run goes on from where it stopped."
+
   defp sentence({:host_run_undecided, _error}, _context), do: "The run ended, but Symphony could not decide what comes after it."
   defp sentence({:host_dispatch_failed, _reason}, _context), do: "Symphony could not send the run to a host."
   defp sentence({:host_held, hold}, _context), do: "The run is held: #{HostHold.describe(hold)}."
@@ -327,6 +333,7 @@ defmodule SymphonyElixir.ErrorSentence do
   defp lost(_unrecorded, host, _run_finished), do: "The runner on #{host} stopped before it reported."
 
   defp stopped("host_silent", host), do: "#{capitalized(host)} stopped reporting, so the run was stopped."
+  defp stopped("symphony_unreachable", host), do: "#{capitalized(host)} could not reach Symphony for too long, so the run was interrupted."
   defp stopped(_by_its_runner, host), do: "The run on #{host} was stopped."
 
   # ", with exit status 1": how the runner's process ended, when its host saw it and said it in words.
