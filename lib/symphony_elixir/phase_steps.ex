@@ -265,7 +265,8 @@ defmodule SymphonyElixir.PhaseSteps do
   @typedoc """
   A machine step's failure the next agent turn reads: the step and its output, the file that holds all
   its commands printed (`output_path`), and what the base branch brought when it was merged in after
-  the failure (`merged_base`). `paused: true` is a step that ended on a Question instead, whose answer
+  the failure (`merged_base`). `base_conflict` is a base branch the handoff could not merge in: no step
+  failed, and the output is empty. `paused: true` is a step that ended on a Question instead, whose answer
   sends it to the agent.
   """
   @type carry ::
@@ -275,6 +276,7 @@ defmodule SymphonyElixir.PhaseSteps do
             optional(:asked_by_review) => true,
             optional(:output_path) => Path.t() | nil,
             optional(:merged_base) => merged_base(),
+            optional(:base_conflict) => base_conflict(),
             optional(:paused) => true
           }
           | nil
@@ -289,6 +291,12 @@ defmodule SymphonyElixir.PhaseSteps do
           file_count: non_neg_integer(),
           head_before: String.t()
         }
+
+  @typedoc """
+  A base branch (`branch`) that conflicts with the run's work as it is about to be pushed: the `files` both
+  sides changed, and every file the base branch changed since this branch took it in (`base_files`).
+  """
+  @type base_conflict :: %{branch: String.t(), files: [String.t()], base_files: [String.t()]}
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
@@ -1496,6 +1504,17 @@ defmodule SymphonyElixir.PhaseSteps do
     ]
   end
 
+  defp failure(%{base_conflict: %{branch: branch, files: files, base_files: base_files}}) do
+    changed = named_files(base_files, "`git diff --name-only HEAD...origin/#{branch}` lists them")
+
+    [
+      "- Your work is done and checked, but #{branch} moved while you worked, and the two conflict in #{Enum.join(files, ", ")}. " <>
+        "Nothing is pushed yet. Run `git merge origin/#{branch}`, resolve the conflict keeping both sides' work, and commit the merge.",
+      "- #{branch} changed #{changed}. `git diff HEAD...origin/#{branch} -- #{Enum.join(files, " ")}` shows its side of the conflict.",
+      "- After this turn Symphony runs again the steps that read what changed, then pushes the branch."
+    ]
+  end
+
   defp failure(%{step: %_{} = step, output: output} = carry) do
     where = if path = carry[:output_path], do: " " <> CommandOutput.say_where_whole_output_is(path), else: ""
     ended = if carry[:paused], do: "paused on that question. Its output is below; ", else: "failed. Fix what its output shows; "
@@ -1525,9 +1544,14 @@ defmodule SymphonyElixir.PhaseSteps do
   # A merge may bring in commits and no file.
   defp brought_in(%{files: []}), do: ""
 
-  defp brought_in(%{files: files, file_count: count, head_before: head}) do
-    more = if count > length(files), do: " and #{count - length(files)} more (`git diff --name-only #{head} HEAD` lists them)", else: ""
-    "The merge brought in #{Enum.join(files, ", ")}#{more}. "
+  defp brought_in(%{files: files, file_count: count, head_before: head}),
+    do: "The merge brought in #{named_files(files, count, "`git diff --name-only #{head} HEAD` lists them")}. "
+
+  defp named_files(files, how_to_list), do: files |> Enum.take(@merged_files_named_max) |> named_files(length(files), how_to_list)
+
+  defp named_files(named, count, how_to_list) do
+    more = if count > length(named), do: " and #{count - length(named)} more (#{how_to_list})", else: ""
+    Enum.join(named, ", ") <> more
   end
 
   @doc """

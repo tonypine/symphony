@@ -3927,8 +3927,22 @@ findings first (`findings`) and enters at `code`, as a Review Feedback run does;
 at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
 (`failed_check`), and hands off with no plan check. A step bound to a box runs when an entry of that
 box applies to the changed files; a box the manifest leaves empty keeps its step, which ends as
-empty, never as passed or skipped. When the handoff's agent turn ends, the runner pushes the branch
-through Symphony and Symphony opens the pull request.
+empty, never as passed or skipped. As the handoff starts the runner pushes the branch through Symphony;
+its agent turn then opens the pull request.
+
+**A base branch that moved goes in before the push.** As the handoff of a run with something to push starts,
+the runner fetches the base branch, which Symphony reads from GitHub for it:
+
+- It did not move, or the branch holds it: the branch is pushed as it is.
+- It moved and merges cleanly: Symphony merges it, installs the dependencies again, and walks from the check
+  steps. A step none of whose inputs the merge changed is skipped (below); `tests_last_failures` and
+  `plan_checks` state no inputs, so they run. The push follows, and no agent turn is spent.
+- It moved and conflicts: the run's agent resolves it in the session it worked in, told the files in conflict and
+  what the base branch changed. The steps that read what changed run again and the push follows.
+
+Each is a `note` on the ticket. A run takes the base branch in, or asks about a conflict, at most twice, and never asks
+twice about the same one: after that the branch is pushed as it is. A base branch that moves after the push, or a
+conflict the agent left, is the PR watcher's (rule R14: a fix run).
 
 **A step that fails twice on the same inputs ends the run.** A machine step that failed goes back to
 the agent, and runs again once the agent's step ends. When that step changed nothing the machine step

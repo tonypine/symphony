@@ -49,8 +49,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   deleted. The parts of a run that failed or ended before are deleted at its end and when the next
   run on the branch starts (`drop_parts/2`).
 
-  A runner's fetch first brings the clone's branch up to GitHub's (`catch_up/4`), so a branch that
-  moved on GitHub while the run works reaches the run. A push holds the branch's lock
+  A runner's fetch first brings the clone's branch up to GitHub's (`catch_up/4`), and its base branch, so
+  either that moved on GitHub while the run works reaches the run. A push holds the branch's lock
   (`RepoClone.with_branch_lock/3`) from git moving it to GitHub taking it or the move undone, so a
   catch-up never resets a branch GitHub has not taken yet. A run sees only its own branch and the base branch, in the clone and as `origin`'s
   (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
@@ -246,10 +246,13 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   defp request(conn, _path), do: {:error, conn, 404, "Not found"}
 
   # A runner that fetches is told the branch as GitHub holds it now: it takes the branch in before its
-  # push, which GitHub would refuse otherwise. A QA run's branch is Symphony's own, at the head it verifies.
+  # push, which GitHub would refuse otherwise, and the base branch, which its pull request would conflict
+  # with. The base a push's delivery fetched (`BasePush`) may be one GitHub has moved past since. A QA run's branch is Symphony's own, at the head it verifies.
   defp serve_request(conn, run, %{method: "GET"} = request) do
-    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa",
-      do: catch_up(run.clone, run.spec.ticket, run.spec.repo.branch, run.run_id)
+    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa" do
+      catch_up(run.clone, run.spec.ticket, run.spec.repo.branch, run.run_id)
+      fetch_base(run)
+    end
 
     run_backend(conn, run, Map.merge(request, %{stdin: "/dev/null", size: 0}), &stream_response/2)
   end
@@ -266,6 +269,17 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       end
     after
       File.rm(spool)
+    end
+  end
+
+  # A base GitHub does not give now stays as the clone last fetched it; GitHub out of reach is on the ticket
+  # already (`catch_up/4`).
+  defp fetch_base(run) do
+    with {:error, %{error: error, fetched_at: fetched_at}} <- RepoClone.fetch_newest(run.clone, run.base_branch) do
+      Logger.warning(
+        "remote_runs.base_not_fetched issue_id=#{run.spec.ticket.issue_id} issue_identifier=#{Map.get(run.spec.ticket, :identifier)} run_id=#{run.run_id} " <>
+          "base_branch=#{run.base_branch} last_fetched_at=#{fetched_at || "never"}: #{error}"
+      )
     end
   end
 

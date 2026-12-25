@@ -1680,6 +1680,19 @@ defmodule SymphonyElixir.PhaseStepsTest do
       refute prompt.([]) =~ "brought in"
     end
 
+    test "a base branch the handoff could not merge in names the conflict, what the base branch changed and how to see it, and no failed step" do
+      steps = steps()
+      conflict = &%{step: step(steps, "tests"), output: "", base_conflict: %{branch: "main", files: ["README.md", "lib/a.ex"], base_files: &1}}
+      prompt = &PhaseSteps.prompt_section(step(steps, "code"), conflict.(&1), %{}, nil)
+
+      few = prompt.(["README.md", "lib/a.ex", "lib/b.ex"])
+      assert few =~ "main moved while you worked, and the two conflict in README.md, lib/a.ex. Nothing is pushed yet. Run `git merge origin/main`"
+      assert few =~ "- main changed README.md, lib/a.ex, lib/b.ex. `git diff HEAD...origin/main -- README.md lib/a.ex` shows its side"
+      refute few =~ "step (Tests) failed"
+
+      assert prompt.(for n <- 1..32, do: "f#{n}") =~ "f30 and 2 more (`git diff --name-only HEAD...origin/main` lists them)."
+    end
+
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do
       steps = steps([%{"id" => "code", "mode" => "delegated"}, %{"id" => "lint", "title" => "Lint", "mode" => "machine", "command" => "lint"}])
 

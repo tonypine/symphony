@@ -1513,7 +1513,199 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute same_base =~ "git merge origin/main"
       assert_received {:turn, "code", _session, conflicting}
       assert conflicting =~ "GitHub's main has commits this branch does not, and they conflict with it in README.md. Run `git merge origin/main`"
-      assert {lines(context, "wider"), lines(context, "installs")} == {3, 1}
+      # The handoff asks once more about the conflict the agent left, then pushes the branch as it is.
+      assert_received {:turn, "code", _session, at_the_handoff}
+      assert at_the_handoff =~ "main moved while you worked, and the two conflict in README.md"
+      refute_received {:turn, "code", _session, _again}
+      assert {lines(context, "wider"), lines(context, "installs")} == {4, 1}
+    end
+  end
+
+  describe "a base branch that moved, at the handoff," do
+    setup context do
+      # `types` reads `notes/` alone, by the files its command is given; the wider tests read everything.
+      toolchain = %{
+        "host" => "linux",
+        "install" => [%{"run" => "sh #{Path.join(context.root, "install.sh")}", "source" => "test"}],
+        "types" => [%{"name" => "notes", "check" => "ls {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}],
+        "wider" => [%{"run" => "sh #{Path.join(context.root, "wider.sh")}", "when" => ["notes/**"], "source" => "test"}]
+      }
+
+      File.write!(Path.join(context.root, "install.sh"), "exit 0\n")
+      File.write!(Path.join(context.root, "wider.sh"), "exit 0\n")
+      %{spec: with_toolchain(context.spec, toolchain)}
+    end
+
+    defp with_toolchain(spec, toolchain) do
+      manifest = Map.put(spec["manifest"], "toolchain", toolchain)
+      %{spec | "manifest" => manifest, "steps" => encoded_steps(manifest), "repo" => Map.put(spec["repo"], "base_branch", "main")}
+    end
+
+    # The run's agent writes `notes/a.txt` in its first turn, then `then_do` runs; what its later turns do is `later`.
+    defp notes_script(then_do, later \\ fn _workspace -> :ok end) do
+      turns = :counters.new(1, [])
+
+      fn
+        "code", _prompt, session, turn_options ->
+          :counters.add(turns, 1, 1)
+
+          if :counters.get(turns, 1) == 1 do
+            turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
+            write_and_commit!(session.workspace, "notes/a.txt", "the run's\n")
+            then_do.()
+          else
+            later.(session.workspace)
+          end
+
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+    end
+
+    defp write_and_commit!(directory, file, text) do
+      File.mkdir_p!(Path.dirname(Path.join(directory, file)))
+      File.write!(Path.join(directory, file), text)
+      commit!(directory, "change #{file}")
+    end
+
+    defp move_main!(context, file, text) do
+      seed = Path.join(context.root, "seed")
+      write_and_commit!(seed, file, text)
+      git!(seed, ["push", "-q", context.origin, "main"])
+    end
+
+    defp step_outcomes(context, step_id),
+      do: for(%{"type" => "step.completed", "payload" => %{"step_id" => ^step_id} = ended} <- ReportBuffer.journal(context.names.buffer), do: ended["outcome"])
+
+    defp base_notes(context),
+      do: for(%{"type" => "note", "payload" => %{"signal" => signal} = note} <- ReportBuffer.journal(context.names.buffer), do: {signal, note["signal_details"]})
+
+    defp pushed_with_main?(context), do: git!(context.origin, ["merge-base", "tp-1-change", "main"]) == git!(context.origin, ["rev-parse", "main"])
+
+    test "but did not, leaves the push as it was", context do
+      assert run_walk(context, notes_script(fn -> :ok end)) == {:done, :handed_off}
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed"], ["passed"]}
+      assert base_notes(context) == []
+      assert git!(context.origin, ["log", "--format=%s", "main..tp-1-change"]) == "change notes/a.txt\n"
+    end
+
+    test "is merged in, and only the steps that read what it brought run again before the push", context do
+      assert run_walk(context, notes_script(fn -> move_main!(context, "docs/main.md", "main's\n") end)) == {:done, :handed_off}
+
+      # The agent had nothing to do about it.
+      assert_received {:turn, "code", _session, _prompt}
+      refute_received {:turn, "code", _session, _prompt}
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed", "skipped"], ["passed", "passed"]}
+      assert pushed_with_main?(context)
+      assert git!(context.origin, ["show", "tp-1-change:docs/main.md"]) == "main's\n"
+
+      assert [{"base_merged_before_push", merge}] = base_notes(context)
+      assert %{"branch" => "main", "files" => ["docs/main.md"], "step_id" => "handoff", "head_before" => <<_sha::binary-size(40)>>} = merge
+
+      assert merge["reason"] ==
+               "main had moved since this run took it in, so Symphony merged it into tp-1-change before the push. The steps that read what the merge brought in run again."
+    end
+
+    test "is taken in twice at most, so one that moves faster than the steps run does not hold the push", context do
+      # Main gains a commit each time the wider tests run.
+      wider =
+        "cd #{Path.join(context.root, "seed")} && mkdir -p docs && echo x >> docs/main.md && git add . && " <>
+          "git -c user.name=t -c user.email=t@t commit -qm more && git push -q #{context.origin} main\n"
+
+      File.write!(Path.join(context.root, "wider.sh"), wider)
+
+      assert run_walk(context, notes_script(fn -> :ok end)) == {:done, :handed_off}
+      assert step_outcomes(context, "tests_wider") == ["passed", "passed", "passed"]
+      assert [{"base_merged_before_push", _first}, {"base_merged_before_push", _second}] = base_notes(context)
+      refute pushed_with_main?(context)
+    end
+
+    test "whose dependencies do not install goes to the agent with why", context do
+      File.write!(Path.join(context.root, "install.sh"), "test ! -e lock/main.lock || test -e lock/ours.lock || { echo the lockfile is out of date; exit 1; }\n")
+      later = &write_and_commit!(&1, "lock/ours.lock", "")
+
+      assert run_walk(context, notes_script(fn -> move_main!(context, "lock/main.lock", "") end, later)) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", "session-1", failed}
+      assert failed =~ "After main was merged in, installing the repository's dependencies failed"
+      assert failed =~ "the lockfile is out of date"
+      assert pushed_with_main?(context)
+    end
+
+    # MA-39, 2026-12-25: MA-53 merged a change of the same file a minute before MA-39's handoff opened its pull
+    # request, and a whole new run (R14) resolved in 21 seconds what this run's agent could have.
+    test "in conflict with the run's work, goes to the agent of the same session, and its resolution is checked and pushed", context do
+      later = fn workspace ->
+        {_output, 1} = System.cmd("git", ["merge", "origin/main"], cd: workspace, stderr_to_stdout: true)
+        write_and_commit!(workspace, "notes/a.txt", "the run's and main's\n")
+      end
+
+      script =
+        notes_script(
+          fn ->
+            move_main!(context, "docs/main.md", "main's\n")
+            move_main!(context, "notes/a.txt", "main's\n")
+          end,
+          later
+        )
+
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert_received {:turn, "code", nil, _first}
+      assert_received {:turn, "code", "session-1", asked}
+      refute_received {:turn, "code", _session, _third}
+
+      assert asked =~
+               "- Your work is done and checked, but main moved while you worked, and the two conflict in notes/a.txt. Nothing is pushed yet. " <>
+                 "Run `git merge origin/main`, resolve the conflict keeping both sides' work, and commit the merge."
+
+      assert asked =~ "- main changed docs/main.md, notes/a.txt. `git diff HEAD...origin/main -- notes/a.txt` shows its side of the conflict."
+      refute asked =~ "was refused"
+
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed", "passed"], ["passed", "passed"]}
+      assert [{"base_conflict_before_push", %{"files" => ["notes/a.txt"], "base_files" => ["docs/main.md", "notes/a.txt"], "reason" => reason}}] = base_notes(context)
+
+      assert reason ==
+               "main had moved since this run took it in, and it conflicts with tp-1-change in notes/a.txt. Nothing was pushed yet: this run's agent resolves the conflict first."
+
+      # GitHub's branch holds main, so the pull request opens with no conflict for the watcher to fix.
+      assert pushed_with_main?(context)
+      assert git!(context.origin, ["show", "tp-1-change:notes/a.txt"]) == "the run's and main's\n"
+    end
+
+    test "in conflict the agent leaves as it is, is asked about once; the branch is then pushed as it was", context do
+      assert run_walk(context, notes_script(fn -> move_main!(context, "notes/a.txt", "main's\n") end)) == {:done, :handed_off}
+      assert_received {:turn, "code", _session, _first}
+      assert_received {:turn, "code", _session, _asked}
+      refute_received {:turn, "code", _session, _third}
+      refute pushed_with_main?(context)
+      assert git!(context.origin, ["log", "--format=%s", "main..tp-1-change"]) == "change notes/a.txt\n"
+    end
+
+    test "in conflict with a list whose handoff goes back nowhere, does not hold the push", context do
+      steps = limit_step(context.spec["steps"], "handoff", %{"on_fail" => nil})
+      assert run_walk(put_in(context.spec["steps"], steps), notes_script(fn -> move_main!(context, "notes/a.txt", "main's\n") end)) == {:done, :handed_off}
+      assert base_notes(context) == []
+      refute pushed_with_main?(context)
+    end
+
+    test "is left alone by a run with nothing to push, so its pull request does not go through CI again", context do
+      git!(Path.join(context.root, "seed"), ["push", "-q", context.origin, "main:tp-1-change"])
+      before = git!(context.origin, ["rev-parse", "tp-1-change"])
+
+      script = fn
+        "code", _prompt, session, _turn_options ->
+          move_main!(context, "docs/main.md", "main's\n")
+          record_step(session, "code", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(context, script) == {:done, :handed_off}
+      assert git!(context.origin, ["rev-parse", "tp-1-change"]) == before
+      assert base_notes(context) == []
     end
   end
 

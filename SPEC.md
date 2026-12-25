@@ -6094,8 +6094,8 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   and prompt; Symphony unreachable leaves the grants the run has.
 - When `tests_last_failures`, `tests_related`, `tests_wider` or `e2e_tests` fails and the base branch
   moved on GitHub since the run took it in, the runner MUST merge the base into the branch, install the
-  dependencies again and go through the check steps again before the agent is asked to fix anything,
-  with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
+  dependencies again and give the failure to the agent with the files the merge brought in, before any step
+  runs again, with a note on the ticket. A base that conflicts is left out, and the agent is told the files with the
   failure. A failure on a base that did not move goes to the agent.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
@@ -6103,10 +6103,13 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
   parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
   clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
-  branch starts). A fetch first brings the branch in Symphony's clone up to GitHub's. Before its push
+  branch starts). A fetch first brings the branch in Symphony's clone, and the base branch, up to GitHub's. Before its push
   the runner settles the branch: files left uncommitted, and a conflict with GitHub's side of the
   branch, go back to the agent, named; GitHub's commits that merge cleanly are merged in; and a head
   the run's own check steps did not pass at (or have nothing to run at) goes through them again. A
+  base branch that moved is merged in too, before a push that has something to push: only the steps
+  whose inputs the merge changed run again, and a conflict goes to the run's agent in the same session,
+  with the files named. After two of these the branch is pushed as it is. A
   push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
   run failed.
 

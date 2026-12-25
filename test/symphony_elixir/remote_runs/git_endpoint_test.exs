@@ -615,6 +615,23 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert failed =~ "could not fetch GitHub's #{@branch}"
     end
 
+    test "a fetch brings the base branch up to GitHub's too; one GitHub does not give stays as it was", %{root: root, origin: origin, url: url, token: token, clone: clone} do
+      git!(clone, ["config", "user.name", "t"])
+      before = rev!(clone, "refs/remotes/origin/main")
+      moved = clone |> git!(["commit-tree", "#{before}^{tree}", "-p", before, "-m", "main moves on GitHub"]) |> String.trim()
+      git!(clone, ["push", "-q", origin, "#{moved}:refs/heads/main"])
+      git!(clone, ["update-ref", "refs/remotes/origin/main", before])
+
+      assert {output, 0} = git(root, token, ["ls-remote", url])
+      assert output =~ "#{moved}\trefs/remotes/origin/main"
+
+      git!(clone, ["remote", "set-url", "origin", Path.join(root, "gone")])
+      log = capture_log(fn -> assert {_output, 0} = git(root, token, ["ls-remote", url]) end)
+      assert log =~ "remote_runs.base_not_fetched issue_id=#{@issue_id}"
+      assert log =~ "base_branch=main"
+      assert rev!(clone, "refs/remotes/origin/main") == moved
+    end
+
     test "its own branch and the base branch, never another ticket's", %{root: root, url: url, token: token, clone: clone} do
       main = rev!(clone, "refs/heads/main")
       git!(clone, ["update-ref", "refs/heads/sy-2", main])
