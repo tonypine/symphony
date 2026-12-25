@@ -1125,6 +1125,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp reject_scope_arguments(_tool, _args), do: :ok
 
+  defp takes_words([]), do: "no arguments"
+  defp takes_words(takes), do: Enum.map_join(takes, ", ", &"`#{&1}`")
+
   defp validate_argument_keys(args, allowed_keys) do
     allowed = MapSet.new(allowed_keys)
 
@@ -1133,7 +1136,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     |> Enum.reject(&MapSet.member?(allowed, &1))
     |> case do
       [] -> :ok
-      keys -> {:error, {:unexpected_arguments, keys}}
+      keys -> {:error, {:unexpected_arguments, keys, Enum.sort(allowed_keys)}}
     end
   end
 
@@ -1286,12 +1289,15 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:unexpected_arguments, keys}) do
+  # What the tool does take goes with the refusal: an argument one level off (a field of `payload` given
+  # beside it) is then put right in the next call.
+  defp tool_error_payload({:unexpected_arguments, keys, takes}) do
     %{
       "error" => %{
         "code" => "unexpected_arguments",
-        "message" => "Unexpected argument(s): #{Enum.join(keys, ", ")}.",
-        "arguments" => keys
+        "message" => "Unexpected argument(s): #{Enum.join(keys, ", ")}. This tool takes #{takes_words(takes)}.",
+        "arguments" => keys,
+        "takes" => takes
       }
     }
   end
