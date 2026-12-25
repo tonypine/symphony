@@ -1823,6 +1823,28 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert for(%{kind: "code_review", head_sha: head} <- TicketState.verdicts(RunStore.get_ticket_state("1")), do: head) == ["sha-0"]
     end
 
+    test "a plan rewritten while the coding run worked sends nothing to Rework once the run's plan checks passed on it", %{repo_key: repo_key} do
+      for id <- ["1", "2"] do
+        {:ok, _plan} = TicketPlan.write(repo_key, id, @plan_v1)
+        put_dispatch(repo_key, id, kind: :rework, run_id: "run-rework-#{id}")
+        rewritten!(repo_key, id)
+        for check <- TicketChecks.list(id), do: {:ok, _proof} = TicketChecks.prove(repo_key, id, %{check_id: check.id, by: "test", test: "marker_test.exs"})
+        :ok = put_verdict(repo_key, id, "code_review", "sha-0", "approve")
+      end
+
+      passed = %{step_id: "plan_checks", title: "The plan's checks", mode: "machine", outcome: "passed", plan_version: 2}
+      {:ok, _event} = TicketEvents.record(repo_key, "1", "step.completed", passed, run_id: "run-rework-1")
+
+      issues!(for id <- ["1", "2"], do: with_pr(repo_key, issue(id, "Code Review"), String.to_integer(id)))
+      assert {:ok, _summary} = repo_key |> start_repo!(tracker: AskingTracker, github: DisarmingGitHub) |> Repo.poll()
+
+      assert %{facts: %Facts{merge_guard: :clear}} = watch(repo_key, "1")
+      refute_received {:moved, "1", "Rework"}
+      # The run that never saw the new version is still held.
+      assert %{facts: %Facts{merge_guard: :rewritten}, decision: %{rule: "R9a"}} = watch(repo_key, "2")
+      assert_received {:moved, "2", "Rework"}
+    end
+
     test "in Merging an open check holds the merge, and so does a Conductor hold; a proved plan merges", %{repo_key: repo_key} do
       approved!(repo_key, "1", "sha-0")
       {:ok, _plan} = TicketPlan.write(repo_key, "2", @plan_v1)

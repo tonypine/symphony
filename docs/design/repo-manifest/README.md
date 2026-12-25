@@ -96,7 +96,8 @@ belong to; a catalog shares no platform with a part it shows; a connection repea
 protocol; two clients or catalogs share an app id and executable on a platform (a part launched
 from another's bundle names the program it runs, `ui.<platform>.target.executable`, and the
 adapter refuses a process that is not that program); two parts claim one path. Against the
-repository's tracked files (at a push and in `manifest_check`): a file no entry owns, a file two
+repository's tracked files (at a push and in `manifest_check`; a push is refused for what its branch
+adds, and for a file no entry owns that it changes): a file no entry owns, a file two
 claims as long hold, a `.github/workflows/*` file no `ci` entry, scenario or `unmapped` path names,
 a job of a workflow pull requests run that no `ci` entry names when that workflow's entries name
 jobs (a job calling a workflow a `ci` entry or scenario names is covered by it), and a path, test

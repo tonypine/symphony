@@ -28,6 +28,10 @@ What you have:
   draft named its parts: the parts they reach, every connection touching them in both directions,
   the scenarios crossing them and how each part is delivered (what can be proved before the merge,
   and what only after its delivery).
+- `reachable_hosts` in the facts: the hosts a run's sandbox reaches: `always`, and the `hosts` this
+  repository names. With `internet_access` `strict` every other host is refused, to every command of a
+  run: never plan work that takes something from one without saying how it gets into the repository or
+  the run (a file the person attached, a host the person adds first).
 - `live` in the facts: what runs now: the hosts (their kind, whether they report, their free slots),
   the environments and their status, and Symphony's public address.
 - `open_tickets` in the facts: the other tickets of this repository that are not done yet (identifier,

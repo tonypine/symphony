@@ -981,47 +981,100 @@ defmodule SymphonyElixir.Conductor.Tree do
     * the order of the entries is the order wanted among the sub-tickets: when the entries' order
       differs from the queue's, each is put in front of the next (`reorder`).
 
-  A sub-ticket the list leaves out is kept: only a `cancel` operation cancels one. Each operation's
-  reason is the plan's. An answer with no such list is unchanged.
+  A new sub-ticket given under the `key` of one the plan has filed, in the list or as an `add`, is
+  that sub-ticket asked for something else (a `rewrite`), never a second ticket; `{:error, why}`, for
+  the Conductor to correct, when that one can't change any more, and when the answer gives one key
+  twice. The ones not filed yet are
+  `apply/3`'s (`settle_unfiled/2`).
+
+  A filed sub-ticket the list leaves out is kept: only a `cancel` operation cancels one. Each
+  operation's reason is the plan's. An answer with no such list or `add` is unchanged.
   """
-  @spec intent(map(), String.t()) :: map()
-  def intent(%{plan: %{sub_tickets: [_ | _] = entries} = plan} = answer, issue_id) when is_binary(issue_id) do
-    reason = Map.get(plan, :reason) || "The plan's sub-tickets say so."
+  @spec intent(map(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def intent(%{plan: plan, tree: operations} = answer, issue_id) when is_binary(issue_id) do
+    %{sub_tickets: listed, reason: reason} = Map.merge(%{sub_tickets: [], reason: "The plan's sub-tickets say so."}, plan || %{})
+    filed = for %{key: key, identifier: identifier} <- planned(issue_id), into: %{}, do: {key, identifier}
+    entries = with_keys(listed, filed)
     terminal = issue_id |> recorded_repo() |> terminal_states()
     known = known_children(issue_id)
     open = for {identifier, %{state: state}} <- known, normalize(state) not in terminal, into: MapSet.new(), do: identifier
-    names = Map.new(entries, &{&1.key, Map.get(&1, :identifier) || &1.key})
+    names = Map.merge(filed, Map.new(entries, &{&1.key, Map.get(&1, :identifier) || &1.key}))
     named = fn waits -> Enum.map(waits, &Map.get(names, &1, &1)) end
+    given = Enum.reject(listed, &Map.has_key?(&1, :identifier)) ++ Enum.filter(operations, &(&1.op == "add"))
 
-    operations =
-      Enum.flat_map(entries, &adds(&1, named, reason)) ++
-        Enum.flat_map(entries, &rewrites(&1, known, reason)) ++
-        Enum.flat_map(entries, &depends(&1, named, {known, open}, reason)) ++
-        reorders(entries, {known, open}, reason)
+    with :ok <- once_each(given),
+         :ok <- changeable(given, filed, {known, open}) do
+      operations =
+        Enum.flat_map(operations, &on_filed(&1, filed, named, {known, open})) ++
+          Enum.flat_map(entries, &adds(&1, named, reason)) ++
+          Enum.flat_map(entries, &rewrites(&1, known, reason)) ++
+          Enum.flat_map(entries, &depends(&1, named, {known, open}, reason)) ++
+          reorders(entries, {known, open}, reason)
 
-    %{answer | plan: Map.delete(plan, :sub_tickets), tree: answer.tree ++ operations}
+      {:ok, %{answer | plan: plan && Map.delete(plan, :sub_tickets), tree: operations}}
+    end
   end
 
-  def intent(%{plan: %{} = plan} = answer, _issue_id), do: %{answer | plan: Map.delete(plan, :sub_tickets)}
-  def intent(answer, _issue_id), do: answer
+  # Whether the sub-tickets an answer gives without an identifier each have a key of their own.
+  defp once_each(given) do
+    keys = for %{key: key} <- given, do: key
+
+    case Enum.uniq(keys -- Enum.uniq(keys)) do
+      [] -> :ok
+      twice -> {:error, "the answer gives the sub-ticket #{Enum.map_join(twice, ", ", &"`#{&1}`")} twice: give it once"}
+    end
+  end
+
+  # Whether each filed sub-ticket the answer gives a new ask under its key can still change.
+  defp changeable(given, filed, {known, open}) do
+    ended =
+      for %{key: key, ask: ask} <- given,
+          identifier = filed[key],
+          identifier not in open,
+          rewrites(%{identifier: identifier, ask: ask}, known, "") != [],
+          do: "`#{key}` is the key of #{identifier}, which can't change any more: give a new sub-ticket a `key` no sub-ticket of the plan has"
+
+    if ended == [], do: :ok, else: {:error, Enum.join(ended, "; ")}
+  end
+
+  # The listed entries, each under a key: the one it gives, which names the filed sub-ticket it is
+  # when the plan has it, else its place's, which never stands for a filed one.
+  defp with_keys(listed, filed), do: listed |> Enum.with_index(1) |> Enum.map(&with_key(&1, filed))
+
+  defp with_key({%{key: key} = entry, _place}, filed) when is_map_key(filed, key), do: Map.put_new(entry, :identifier, filed[key])
+  defp with_key({%{key: _key} = entry, _place}, _filed), do: entry
+  defp with_key({entry, place}, filed), do: Map.put(entry, :key, if(is_map_key(filed, "s#{place}"), do: "new#{place}", else: "s#{place}"))
+
+  # An `add` under the key of a filed sub-ticket, as the changes to that one; any other as it is.
+  defp on_filed(%{op: "add", key: key, reason: reason} = add, filed, named, {known, open}) when is_map_key(filed, key) do
+    identifier = filed[key]
+    entry = %{identifier: identifier, ask: add.ask, after: add.after}
+    # An `add` with no `after` says nothing of what the sub-ticket waits on.
+    waits = if add.after == [], do: [], else: depends(entry, named, {known, open}, reason)
+    place = if Map.has_key?(add, :before), do: [%{op: "reorder", ticket: identifier, before: add.before, reason: reason}], else: []
+    rewrites(entry, known, reason) ++ waits ++ place
+  end
+
+  defp on_filed(operation, _filed, _named, _known), do: [operation]
 
   @doc """
   The turn's `answer` on the ticket `issue_id`, which has no sub-tickets, with the split its `plan`
   makes: a plan of shape `split` written outside Grooming is Grooming's split, whose `sub_tickets`
-  are the ones the plan lists (or, when it lists none, those of a split not carried out yet) and
-  then the ones its `tree` adds (an `add`'s `before` is its place in the list). Its `tree` is then empty:
-  `split/3` creates them all and has the ticket wait on them, and takes up a split that stopped
-  half way. `{:error, why}`, for the Conductor to correct, when the ticket has a pull request or is
-  too deep to be split, when the split names no sub-ticket or one that doesn't exist, when an
-  operation is no `add`, and when a `single` plan lists sub-tickets. An answer with no plan, or
-  with a `single` one, is unchanged.
+  are the ones the plan lists and then the ones its `tree` adds (an `add`'s `before` is its place in
+  the list). They are the whole split: the ones of an earlier split not carried out yet are written
+  again under their key, or dropped (`settle_unfiled/2`), and stay as they are only when the
+  answer lists and adds none. Its `tree` is then empty: `split/3` creates them all and has the ticket
+  wait on them, and takes up a split that stopped half way. `{:error, why}`, for the Conductor to
+  correct, when the ticket has a pull request or is too deep to be split, when the split names no
+  sub-ticket or one that doesn't exist, when an operation changes one that doesn't exist, and when
+  a `single` plan lists sub-tickets. An answer with no plan, or with a `single` one, is unchanged.
   """
   @spec split_plan(map(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def split_plan(%{plan: %{shape: "split"} = plan, tree: operations} = answer, issue_id) when is_binary(issue_id) do
-    listed = Map.get(plan, :sub_tickets) || planned_split(issue_id)
+    {listed, operations} = listed(plan, issue_id, operations)
     {adds, others} = Enum.split_with(operations, &(&1.op == "add"))
     unknown = for(entry <- listed, identifier = Map.get(entry, :identifier), do: identifier) ++ Enum.map(others, & &1.ticket)
-    entries = adds |> Enum.with_index(length(listed) + 1) |> Enum.reduce(listed, &placed_entry/2)
+    entries = adds |> named_adds(listed) |> Enum.reduce(listed, &placed_entry/2)
 
     with :ok <- splittable(issue_id) do
       cond do
@@ -1037,9 +1090,59 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   def split_plan(answer, _issue_id), do: {:ok, answer}
 
+  # The entries the split starts from, before its `add`s, and the operations left to read: the ones
+  # the plan lists, else those of the split not carried out yet that the answer leaves and does not add again.
+  defp listed(%{sub_tickets: [_ | _] = listed}, _issue_id, operations), do: {with_keys(listed, %{}), operations}
+
+  defp listed(_plan, issue_id, operations) do
+    {entries, _reasons, operations} = issue_id |> planned_split() |> settle_unfiled(operations)
+    added = for %{op: "add", key: key} <- operations, do: key
+    {Enum.reject(entries, &(&1.key in added)), operations}
+  end
+
+  # The plan's `entries` once `operations` are read on the ones not filed yet, the reasons of the
+  # operations that are done with that, and the operations left. No ticket exists for such an entry,
+  # so changing it changes the plan only: a `rewrite` or a `cancel` may name it by its key, and an
+  # `add` under its key takes its place. `add`s are all the new sub-tickets the Conductor wants, so
+  # with any, an entry not filed that no operation names is dropped.
+  defp settle_unfiled(entries, operations) do
+    unfiled = for entry <- entries, not filed?(entry), do: entry.key
+    {on_plan, left} = Enum.split_with(operations, &(&1.op in ["rewrite", "cancel"] and &1.ticket in unfiled))
+    asks = for %{op: "rewrite", ticket: key, ask: ask} <- on_plan, into: %{}, do: {key, ask}
+    cancelled = for %{op: "cancel", ticket: key} <- on_plan, do: key
+    added = for %{op: "add"} = add <- left, do: add[:key]
+    left_out = if added == [], do: [], else: unfiled -- (Map.keys(asks) ++ added)
+
+    kept = Enum.reject(entries, &(not filed?(&1) and &1.key in (cancelled ++ left_out)))
+    {Enum.map(kept, &asked_again(&1, asks)), Enum.map(on_plan, & &1.reason), left}
+  end
+
+  defp asked_again(%{key: key} = entry, asks) when is_map_key(asks, key), do: %{entry | ask: asks[key]}
+  defp asked_again(entry, _asks), do: entry
+
+  defp filed?(entry), do: is_binary(Map.get(entry, :identifier))
+
   @doc "Whether every sub-ticket the split plan of the ticket `issue_id` names exists; true for a ticket whose plan is no split."
   @spec split_made?(String.t()) :: boolean()
   def split_made?(issue_id) when is_binary(issue_id), do: Enum.all?(planned_split(issue_id), &is_binary(Map.get(&1, :identifier)))
+
+  # The sub-tickets the ticket's current plan holds, whatever its shape, each with its identifier
+  # once it is filed: one a split filed and stopped before the plan took it is known by the title
+  # it was filed under (`ticket.filed`), as `split/3` knows it.
+  defp planned(issue_id) do
+    entries = Map.get(TicketPlan.current(issue_id) || %{}, :sub_tickets, [])
+    known = known_children(issue_id)
+    taken = Enum.map(entries, &Map.get(&1, :identifier))
+
+    filed =
+      for {identifier, title} <- filed_titles(issue_id),
+          is_map_key(known, identifier),
+          identifier not in taken,
+          into: %{},
+          do: {title, identifier}
+
+    Enum.map(entries, &if(not filed?(&1) and is_map_key(filed, &1.title), do: Map.put(&1, :identifier, filed[&1.title]), else: &1))
+  end
 
   # The sub-tickets of a split Grooming wrote and its sub-tickets, those of any split plan.
   defp planned_split(issue_id) do
@@ -1057,9 +1160,26 @@ defmodule SymphonyElixir.Conductor.Tree do
     end
   end
 
+  # The `adds`, each under the key it gives, else its place's after `entries`, or the next free one.
+  defp named_adds(adds, entries) do
+    taken = MapSet.new(Enum.map(entries, & &1.key) ++ for(%{key: key} <- adds, do: key))
+
+    {named, _taken} =
+      adds
+      |> Enum.with_index(length(entries) + 1)
+      |> Enum.map_reduce(taken, fn {add, place}, taken ->
+        add = Map.put_new_lazy(add, :key, fn -> free_key(taken, place) end)
+        {add, MapSet.put(taken, add.key)}
+      end)
+
+    named
+  end
+
+  defp free_key(taken, from), do: Enum.find_value(Stream.iterate(from, &(&1 + 1)), &if(not MapSet.member?(taken, "s#{&1}"), do: "s#{&1}"))
+
   # A sub-ticket to add as the plan's entry, in front of the one it goes `before`, else last.
-  defp placed_entry({add, place}, entries) do
-    entry = add |> Map.take([:title, :ask, :after, :repo]) |> Map.put(:key, add[:key] || "s#{place}")
+  defp placed_entry(add, entries) do
+    entry = Map.take(add, [:key, :title, :ask, :after, :repo])
     {front, back} = Enum.split_while(entries, &(&1.key != add[:before]))
     front ++ [entry | back]
   end
@@ -1267,49 +1387,67 @@ defmodule SymphonyElixir.Conductor.Tree do
     versions = TicketPlan.versions(issue_id)
     plan = List.last(versions) || %{}
     ctx = Map.put(ctx, :keys, for(version <- versions, entry <- Map.get(version, :sub_tickets, []), into: MapSet.new(), do: entry.key))
-    start = %{entries: Map.get(plan, :sub_tickets, []), reasons: [], made: %{}, skipped: []}
+    planned = planned(issue_id)
+    {entries, reasons, operations} = settle_unfiled(planned, operations)
+    start = %{entries: entries, reasons: reasons, made: %{}, skipped: []}
 
     done =
       Enum.reduce(operations, start, fn operation, acc ->
         case operate(operation, acc, ctx, opts) do
-          {:ok, acc} ->
-            %{acc | reasons: acc.reasons ++ [operation.reason]}
-
-          {:error, reason} ->
-            on = operation[:ticket] || operation[:title]
-            Logger.warning("The Conductor's #{operation.op} was not carried out #{context(issue, repo_key)} on=#{on}: #{reason}")
-            %{acc | skipped: acc.skipped ++ ["its #{operation.op} of #{on} (#{reason})"]}
+          {:ok, acc} -> %{acc | reasons: acc.reasons ++ [operation.reason]}
+          {:error, reason} -> skipped(acc, operation, reason, ctx)
+          # An `add` that could not be created may have written its entry of the plan again.
+          {:error, reason, acc} -> skipped(acc, operation, reason, ctx)
         end
       end)
 
-    if done.reasons != [], do: record_version(plan, done, why, ctx)
+    if {done.reasons, done.entries} != {[], planned}, do: record_version(plan, done, why, ctx)
     if done.skipped != [], do: not_done(repo_key, issue_id, Map.get(ctx, :junction, "tree"), ctx.run_id, done.skipped)
     length(done.reasons)
   end
 
+  defp skipped(acc, operation, reason, %{issue: issue, repo_key: repo_key}) do
+    on = operation[:ticket] || operation[:title]
+    Logger.warning("The Conductor's #{operation.op} was not carried out #{context(issue, repo_key)} on=#{on}: #{reason}")
+    %{acc | skipped: acc.skipped ++ ["its #{operation.op} of #{on} (#{reason})"]}
+  end
+
   defp record_version(plan, done, why, %{issue: %Issue{id: issue_id}, repo_key: repo_key}) do
-    reason = Facts.fit("#{why}: " <> Enum.join(done.reasons, " "), 1_000)
+    said = if done.reasons == [], do: "the sub-tickets not created yet were written again.", else: Enum.join(done.reasons, " ")
+    reason = Facts.fit("#{why}: " <> said, 1_000)
     next = plan |> Map.drop(@written_fields ++ [:sub_tickets]) |> Map.merge(%{reason: reason, by: "recalibration"})
-    next = if done.entries == [], do: next, else: Map.put(next, :sub_tickets, done.entries)
+    next = if done.entries == [], do: next, else: Map.put(next, :sub_tickets, waiting_on_listed(done.entries))
 
     with {:error, why} <- TicketPlan.write(repo_key, issue_id, next),
          do: Logger.warning("The plan's new version could not be written issue_id=#{issue_id} repo_key=#{repo_key}: #{inspect(why)}")
   end
 
+  # The entries, none waiting after one that left the plan.
+  defp waiting_on_listed(entries) do
+    keys = Enum.map(entries, & &1.key)
+    Enum.map(entries, &Map.replace_lazy(&1, :after, fn waits -> waits -- (waits -- keys) end))
+  end
+
   # A new sub-ticket: created with its dependencies on what it waits on and its place in front of
-  # the one it goes `before`, under the next free key. Later operations may name it by its `key`.
+  # the one it goes `before`, under the next free key, or in place of the entry not filed yet whose
+  # `key` it gives, which the next split creates when this can't. Later operations may name it by its `key`.
   defp operate(%{op: "add"} = operation, acc, %{issue: issue, repo_key: repo_key} = ctx, opts) do
     {entry, blockers} = entry(operation, acc, ctx)
     opts = Keyword.put(opts, :depends_on, Enum.map(blockers, & &1.id))
+    listed = Map.put(entry, :after, plan_keys(Enum.map(blockers, & &1.identifier), acc.entries))
+    acc = if Enum.any?(acc.entries, &(&1.key == listed.key)), do: %{acc | entries: put_entry(acc.entries, listed)}, else: acc
 
-    with {:ok, child, acc} <- create_placed(repo_key, issue, entry, operation, {acc, ctx}, opts) do
-      intervene(child, "added", operation.reason, ctx)
-      listed = Map.merge(entry, %{identifier: child.identifier, after: plan_keys(Enum.map(blockers, & &1.identifier), acc.entries)})
-      made = %{id: child.id, identifier: child.identifier, state: @todo, repo: child.repo}
-      aliases = [child.identifier | List.wrap(operation[:key])]
-      entries = acc.entries ++ [listed]
-      entries = if Map.get(acc, :placed), do: reordered(entries, child.identifier, acc.placed), else: entries
-      {:ok, %{Map.delete(acc, :placed) | entries: entries, made: Map.merge(acc.made, Map.new(aliases, &{&1, made}))}}
+    case create_placed(repo_key, issue, entry, operation, {acc, ctx}, opts) do
+      {:ok, child, acc} ->
+        intervene(child, "added", operation.reason, ctx)
+        made = %{id: child.id, identifier: child.identifier, state: @todo, repo: child.repo}
+        aliases = [child.identifier | List.wrap(operation[:key])]
+        entries = put_entry(acc.entries, Map.put(listed, :identifier, child.identifier))
+        entries = if Map.get(acc, :placed), do: reordered(entries, child.identifier, acc.placed), else: entries
+        {:ok, %{Map.delete(acc, :placed) | entries: entries, made: Map.merge(acc.made, Map.new(aliases, &{&1, made}))}}
+
+      {:error, reason} ->
+        {:error, reason, acc}
     end
   end
 
@@ -1459,8 +1597,13 @@ defmodule SymphonyElixir.Conductor.Tree do
     "waiting on #{identifier} #{why}"
   end
 
-  # The sub-ticket `name` names (its identifier, or the key of one this turn added), when it is
-  # this ticket's and has not ended.
+  # The entries with `entry` in the place of the one that has its key, else at the end.
+  defp put_entry(entries, entry) do
+    if Enum.any?(entries, &(&1.key == entry.key)), do: Enum.map(entries, &if(&1.key == entry.key, do: entry, else: &1)), else: entries ++ [entry]
+  end
+
+  # The sub-ticket `name` names (its identifier, its key in the plan or the key of one this turn
+  # added), when it is this ticket's and has not ended.
   defp open_child(name, acc, %{terminal: terminal, repo_key: repo_key} = ctx) do
     case lookup(name, acc, ctx) do
       :error ->
@@ -1475,10 +1618,12 @@ defmodule SymphonyElixir.Conductor.Tree do
     if normalize(state) in terminal, do: {:error, "#{child.identifier} already ended (#{state})"}, else: {:ok, child}
   end
 
-  defp lookup(name, %{made: made}, %{known: known}) do
-    case {Map.get(made, name), Map.get(known, name)} do
+  defp lookup(name, %{made: made, entries: entries}, %{known: known}) do
+    identifier = Enum.find_value(entries, name, &(&1.key == name && Map.get(&1, :identifier)))
+
+    case {Map.get(made, name), Map.get(known, identifier)} do
       {%{} = child, _known} -> {:ok, child}
-      {nil, %{id: id, state: state}} -> {:ok, %{id: id, identifier: name, state: state}}
+      {nil, %{id: id, state: state}} -> {:ok, %{id: id, identifier: identifier, state: state}}
       {nil, nil} -> :error
     end
   end
@@ -1499,12 +1644,13 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   defp by(%{issue: issue}), do: issue.identifier || issue.id
 
-  # A plan entry for an added sub-ticket, under the next key no version of the plan ever used, and
-  # the sub-tickets it waits on: the identifiers (or this turn's keys) of the ticket's sub-tickets
-  # it names `after`; any other name is dropped.
+  # A plan entry for an added sub-ticket, under the key of the one not filed yet it writes again,
+  # else the next key no version of the plan ever used, and the sub-tickets it waits on: the
+  # identifiers (or the keys) of the ticket's sub-tickets it names `after`; any other name is dropped.
   defp entry(operation, acc, %{keys: used} = ctx) do
     keys = MapSet.union(used, MapSet.new(acc.entries, & &1.key))
-    key = Enum.find_value(Stream.iterate(1, &(&1 + 1)), &if(not MapSet.member?(keys, "s#{&1}"), do: "s#{&1}"))
+    again? = Enum.any?(acc.entries, &(&1.key == operation[:key] and not filed?(&1)))
+    key = if again?, do: operation.key, else: free_key(keys, 1)
     blockers = for name <- Map.get(operation, :after, []), {:ok, %{id: id, identifier: identifier}} <- [lookup(name, acc, ctx)], uniq: true, do: %{id: id, identifier: identifier}
     entry = operation |> Map.take([:title, :ask, :repo]) |> Map.merge(%{key: key, after: Enum.map(blockers, & &1.identifier)})
     {entry, blockers}

@@ -541,7 +541,18 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     @off %Schema.Conductor{enabled: false}
     @terminal ["Done", "Canceled"]
 
-    defp waiting!(ctx, sub_issues, sub_tickets \\ two()) do
+    # The two sub-tickets of the plan, filed as the first of `sub_issues`.
+    defp filed_as(sub_issues) do
+      for {entry, place} <- Enum.with_index(two()) do
+        case Enum.at(sub_issues, place) do
+          nil -> entry
+          %{identifier: identifier} -> Map.put(entry, :identifier, identifier)
+        end
+      end
+    end
+
+    defp waiting!(ctx, sub_issues, sub_tickets \\ nil) do
+      sub_tickets = sub_tickets || filed_as(sub_issues)
       {:ok, _event} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan(sub_tickets), %{reason: "Grooming", by: "grooming"}))
       :ok = TicketSignals.record_phase("default", ctx.issue_id, @waiting)
       # Filed, as the poll files a ticket: the orchestrator reads a filed ticket from its record.
@@ -1202,7 +1213,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     @left %{id: "c3", identifier: "MT-3", state: "Backlog"}
 
     setup ctx do
-      parent = waiting!(ctx, [hd(ended()), @left])
+      parent = waiting!(ctx, [hd(ended()), @left], two())
       # MT-3 is on Symphony's records since an older build filed it in Backlog and could not start it,
       # which it said on the parent.
       failed = "Symphony created MT-3 but could not make its dependency on MT-1 (:dependency_cycle). It stays in Backlog, where it holds this ticket, and Symphony tries again."
@@ -1294,7 +1305,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
   describe "the bounds" do
     setup ctx do
-      %{parent: waiting!(ctx, ended())}
+      %{parent: waiting!(ctx, ended(), two())}
     end
 
     defp filed!(issue_id, count) do
@@ -1718,12 +1729,35 @@ defmodule SymphonyElixir.Conductor.TreeTest do
              ]
     end
 
-    test "keeps the sub-tickets of a split no dispatch carried out yet, and adds to them", ctx do
+    test "of a split not carried out yet, keeps the sub-tickets an answer adds nothing to, and takes the answer's in place of them otherwise", ctx do
+      [first, second] = two()
       write!(ctx)
       refute Tree.split_made?(ctx.issue_id)
-      answer = split_answer(%{shape: "split"}, [new_part("The docs")])
-      assert {:ok, %{plan: %{sub_tickets: listed}}} = Tree.split_plan(answer, ctx.issue_id)
-      assert [%{key: "s1"}, %{key: "s2"}, %{key: "s3", title: "The docs"}] = listed
+
+      split = fn tree ->
+        answer = split_answer(%{shape: "split"}, tree)
+        assert {:ok, %{tree: [], plan: %{sub_tickets: listed}}} = Tree.split_plan(answer, ctx.issue_id)
+        listed
+      end
+
+      assert split.([]) == [first, second]
+
+      # One under the same key is that one written again; one the answer leaves out is dropped.
+      again = [new_part("The API", %{key: "s1"}), new_part("The view", %{key: "s2", after: ["s1"]})]
+      assert [%{key: "s1", title: "The API", ask: "Build The API."}, %{key: "s2", title: "The view", after: ["s1"]}] = split.(again)
+      assert [%{key: "signin", title: "The API"}] = split.([new_part("The API", %{key: "signin"})])
+
+      # A `rewrite` or a `cancel` names one by its key; a new one takes a key none of them has.
+      rewrite = %{op: "rewrite", ticket: "s2", ask: "Read it anew.", stop: false, reason: "Changed."}
+      assert split.([rewrite]) == [first, %{second | ask: "Read it anew."}]
+      assert split.([%{op: "cancel", ticket: "s2", reason: "Not needed."}]) == [first]
+      assert [%{key: "s2", ask: "Read it anew."}, %{key: "s3", title: "The docs"}] = split.([rewrite, new_part("The docs")])
+
+      # A list is the split too, whatever keys it gives.
+      listed = [%{key: "s1", title: "The API", ask: "Build it."}, %{title: "The docs", ask: "Describe it."}]
+      answer = split_answer(%{shape: "split", sub_tickets: listed})
+      assert {:ok, %{plan: %{sub_tickets: entries}}} = Tree.split_plan(answer, ctx.issue_id)
+      assert [%{key: "s1", title: "The API"}, %{key: "s2", title: "The docs"}] = entries
     end
 
     test "leaves an answer that splits nothing as it is, and refuses a single plan that lists sub-tickets", ctx do
@@ -2098,6 +2132,103 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
     end
 
+    test "a sub-ticket given under the key of a filed one changes that one, and never becomes a second ticket", ctx do
+      tree = fn operations -> Tree.intent(%{tree: operations, plan: nil}, ctx.issue_id) end
+      add = &Map.merge(%{op: "add", title: "The list", ask: "Read the queue.", after: [], key: "s2", reason: "Changed."}, &1)
+      rewrite = %{op: "rewrite", ticket: "MT-2", ask: "Read the queue.", stop: false, reason: "Changed."}
+
+      assert {:ok, %{tree: [^rewrite]}} = tree.([add.(%{})])
+      assert {:ok, %{tree: [^rewrite, depend, reorder]}} = tree.([add.(%{after: ["s3"], before: "MT-4"})])
+      assert depend == %{op: "depend", ticket: "MT-2", after: ["MT-3"], reason: "Changed."}
+      assert reorder == %{op: "reorder", ticket: "MT-2", before: "MT-4", reason: "Changed."}
+      # With the ask it has, it stays as it is.
+      assert {:ok, %{tree: []}} = tree.([add.(%{ask: "The first ask of MT-2."})])
+      # One of a key the plan does not have is a new one.
+      docs = add.(%{key: "docs"})
+      assert {:ok, %{tree: [^docs]}} = tree.([docs])
+
+      # MT-1 is Done: it can't change, and the Conductor is told what to write instead.
+      assert {:error, why} = tree.([add.(%{key: "s1"})])
+      assert why == "`s1` is the key of MT-1, which can't change any more: give a new sub-ticket a `key` no sub-ticket of the plan has"
+
+      assert tree.([docs, docs]) == {:error, "the answer gives the sub-ticket `docs` twice: give it once"}
+
+      # The plan's list reads the same; an entry that gives no key stands for no filed one, whatever its place.
+      listed = [%{title: "The docs", ask: "Describe it."}, %{key: "s2", title: "The list", ask: "Read the queue."}]
+      assert {:ok, %{tree: tree}} = Tree.intent(%{tree: [], plan: %{reason: "Changed.", sub_tickets: listed}}, ctx.issue_id)
+      assert [%{op: "add", key: "new1", title: "The docs"}, ^rewrite, %{op: "reorder", ticket: "new1", before: "MT-2"}] = tree
+    end
+
+    test "of a split that stopped half way, an answer's sub-tickets take the place of the ones not filed yet", ctx do
+      # MT-2 is filed; s3 and s4 are not.
+      write = fn ->
+        entries = [
+          %{key: "s2", title: "The list", ask: "Read the filter.", after: [], identifier: "MT-2"},
+          %{key: "s3", title: "The export", ask: "Export it.", after: ["s2"]},
+          %{key: "s4", title: "The docs", ask: "Describe it.", after: ["s3"]}
+        ]
+
+        {:ok, _event} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan(entries), %{reason: "Sub-tickets created", by: "grooming"}))
+      end
+
+      tree_ctx = %{junction: "message", issue: ctx.parent, repo_key: "default", run_id: "run-1", conductor: @on}
+      carry = fn tree, opts -> assert Tree.apply(%{done: false, tree: tree}, tree_ctx, Keyword.merge(ctx.opts ++ @later, opts)) == :ok end
+      now = fn -> TicketPlan.current(ctx.issue_id).sub_tickets end
+      add = %{op: "add", title: "The CSV export", ask: "Export it as CSV.", after: ["s2"], key: "s3", reason: "CSV was asked."}
+      count = length(sub_tickets(ctx))
+
+      # A change to a filed one leaves the others as they are.
+      write.()
+      carry.([%{op: "stop", ticket: "s2", reason: "Stop it."}], [])
+      assert_received {:stopped, "MT-2"}
+      assert [%{identifier: "MT-2"}, %{key: "s3", ask: "Export it."}, %{key: "s4"}] = now.()
+
+      # A rewrite or a cancel of one not filed changes the plan and files nothing.
+      carry.([%{op: "rewrite", ticket: "s4", ask: "Describe the CSV.", stop: false, reason: "CSV."}, %{op: "cancel", ticket: "s3", reason: "Not needed."}], [])
+      assert [%{identifier: "MT-2"}, %{key: "s4", ask: "Describe the CSV.", after: []} = docs] = now.()
+      refute Map.has_key?(docs, :identifier)
+      assert length(sub_tickets(ctx)) == count
+
+      # One that can't be created now is still the one the next split creates.
+      write.()
+      capture_log(fn -> carry.([Map.put(add, :repo, "nowhere")], []) end)
+      assert [%{identifier: "MT-2"}, %{key: "s3", title: "The CSV export", ask: "Export it as CSV.", after: ["s2"]} = export] = now.()
+      refute Map.has_key?(export, :identifier)
+      assert TicketPlan.current(ctx.issue_id).reason == "Recalibration: the sub-tickets not created yet were written again."
+      assert length(sub_tickets(ctx)) == count
+
+      # Created, it keeps its key and place, and the one the answer left out is dropped.
+      write.()
+      carry.([add], [])
+      assert [%{identifier: "MT-2"}, %{key: "s3", title: "The CSV export", identifier: export, after: ["s2"]}] = now.()
+      assert [%{text: "Export it as CSV."}] = TicketPlan.ask(id_of(export))
+      assert [%{issue_id: "c2"}] = depends_on(id_of(export))
+      assert length(sub_tickets(ctx)) == count + 1
+      assert Tree.split_made?(ctx.issue_id)
+    end
+
+    test "a sub-ticket a split filed and stopped before the plan took it is known as filed", ctx do
+      {:ok, _event} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan(two()), %{reason: "Grooming", by: "grooming"}))
+      {:ok, %{identifier: filed}} = Tree.create("default", ctx.issue, hd(two()), @later)
+
+      add = %{op: "add", title: "The API", ask: "Add another filter.", after: [], key: "s1", reason: "Changed."}
+      assert {:ok, %{tree: [%{op: "rewrite", ticket: ^filed, ask: "Add another filter."}]}} = Tree.intent(%{tree: [add], plan: nil}, ctx.issue_id)
+    end
+
+    test "a cancelled sub-ticket leaves the plan with nothing that waits after it", ctx do
+      entries = [
+        %{key: "s2", title: "The list", ask: "a", after: [], identifier: "MT-2"},
+        %{key: "s3", title: "The export", ask: "b", after: ["s2"], identifier: "MT-3"}
+      ]
+
+      {:ok, _event} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan(entries), %{reason: "Sub-tickets created", by: "grooming"}))
+      tree_ctx = %{junction: "message", issue: ctx.parent, repo_key: "default", run_id: "run-1", conductor: @on}
+      cancel = %{op: "cancel", ticket: "MT-2", reason: "Not needed."}
+      assert Tree.apply(%{done: false, tree: [cancel]}, tree_ctx, ctx.opts) == :ok
+      assert_received {:cancelled, "MT-2"}
+      assert [%{key: "s3", identifier: "MT-3", after: []}] = TicketPlan.current(ctx.issue_id).sub_tickets
+    end
+
     test "a plan whose list says nothing new adds no operation, and an answer without a plan is left as it is", ctx do
       sub_tickets = [
         %{key: "s1", identifier: "MT-2", ask: "The first ask of MT-2.", after: []},
@@ -2105,15 +2236,15 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       ]
 
       answer = %{tree: [], plan: %{reason: "Same.", sub_tickets: sub_tickets}}
-      assert %{tree: [], plan: plan} = Tree.intent(answer, ctx.issue_id)
+      assert {:ok, %{tree: [], plan: plan}} = Tree.intent(answer, ctx.issue_id)
       refute Map.has_key?(plan, :sub_tickets)
-      assert Tree.intent(%{tree: [], plan: %{reason: "Same."}}, ctx.issue_id) == %{tree: [], plan: %{reason: "Same."}}
-      assert Tree.intent(%{tree: [], plan: nil}, ctx.issue_id) == %{tree: [], plan: nil}
+      assert Tree.intent(%{tree: [], plan: %{reason: "Same."}}, ctx.issue_id) == {:ok, %{tree: [], plan: %{reason: "Same."}}}
+      assert Tree.intent(%{tree: [], plan: nil}, ctx.issue_id) == {:ok, %{tree: [], plan: nil}}
       assert Tree.family?(ctx.issue_id)
       refute Tree.family?("no-such-ticket")
 
       # An unknown sub-ticket's new ask is still asked for, so that it is said as not carried out.
-      unknown = Tree.intent(%{tree: [], plan: %{sub_tickets: [%{key: "s1", identifier: "MT-404", ask: "x", after: []}]}}, ctx.issue_id)
+      {:ok, unknown} = Tree.intent(%{tree: [], plan: %{sub_tickets: [%{key: "s1", identifier: "MT-404", ask: "x", after: []}]}}, ctx.issue_id)
       assert [%{op: "rewrite", ticket: "MT-404", reason: "The plan's sub-tickets say so."}] = unknown.tree
     end
   end

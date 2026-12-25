@@ -1869,10 +1869,10 @@ defmodule SymphonyElixir.Conductor do
   # On a ticket with none, a plan of shape `split` takes the ones the answer adds, as Grooming's does.
   defp limited({:ok, answer, tokens}, %{junction: @grooming} = plan), do: {:ok, Message.limited(answer, plan), tokens}
 
-  defp limited({:ok, answer, tokens}, %{family: true} = plan), do: {:ok, answer |> Message.limited(plan) |> Tree.intent(plan.issue_id), tokens}
-
   defp limited({:ok, answer, tokens}, plan) do
-    case answer |> Message.limited(plan) |> Tree.split_plan(plan.issue_id) do
+    read = if Map.get(plan, :family, false), do: &Tree.intent/2, else: &Tree.split_plan/2
+
+    case answer |> Message.limited(plan) |> read.(plan.issue_id) do
       {:ok, answer} -> {:ok, answer, tokens}
       {:error, why} -> {:error, {:plan_refused, why}, tokens}
     end

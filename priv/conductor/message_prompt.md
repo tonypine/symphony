@@ -91,9 +91,9 @@ Stop the working run (`stop`, with a `reason`) only when the message makes its w
 letting it finish would waste the run or push something the person no longer wants. A change the
 run can pick up with a `steer`, or at its next start, is not a reason to stop it.
 
-When the ticket has sub-tickets and the message changes what they should do, change them with
-`tree` operations, and write this ticket's plan again when the message changes what it asks; a
-ticket with sub-tickets has the form for both just below.
+When the ticket has sub-tickets, or its plan lists ones not filed yet, and the message changes what
+they should do, change them with `tree` operations, and write this ticket's plan again when the
+message changes what it asks; the form for both is just below.
 
 {{sub_tickets_form}}
 

@@ -660,18 +660,20 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   # loader takes (`RepoManifest.parse/2`, the read a run's dispatch makes of it): a refused one on
   # the base branch would hold every run of the repository. Its map, changed or not, is checked
   # against the branch's files (`RepoManifest.tree_findings/3`: files the map owns, workflows it
-  # lists), so a new file no part owns is refused at the push that adds it. Only what the branch
-  # adds is refused: a finding the tree it forked from (the merge-base with the base branch) already
-  # had, compared file by file, is not the branch's to fix. A branch that removes the manifest, or
-  # whose unchanged manifest Symphony does not take, is not this guard's.
+  # lists), so a file no entry owns is refused at the push that adds or changes it, and QA never meets
+  # it. Any other finding is refused only when the branch adds it: one the tree it forked from (the
+  # merge-base with the base branch) already had, compared file by file, is not the branch's to fix.
+  # A branch that removes the manifest, or whose unchanged manifest Symphony does not take, is not
+  # this guard's.
   defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
     ref = "refs/heads/#{branch}"
 
-    with {:ok, changed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}", "--", @manifest_path], workspace, opts),
-         {:ok, findings} <- branch_findings(String.trim(changed) != "", tree_read(workspace, ref, opts)) do
+    with {:ok, listed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}"], workspace, opts),
+         changed = String.split(listed, "\n", trim: true),
+         {:ok, findings} <- branch_findings(@manifest_path in changed, tree_read(workspace, ref, opts)) do
       forked = fork_findings(workspace, base_sha, ref, opts)
 
-      case Enum.reject(findings, &(&1 in forked)) do
+      case Enum.reject(findings, &(&1 in forked and not unowned_change?(&1, changed))) do
         [] -> :ok
         added -> {:error, {:manifest_invalid, MapRules.render(added)}}
       end
@@ -680,6 +682,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       _removed_or_unreadable -> :ok
     end
   end
+
+  defp unowned_change?({:unowned, file}, changed), do: file in changed
+  defp unowned_change?(_finding, _changed), do: false
 
   # The manifest, the files and a file reader of the tree at `ref`.
   defp tree_read(workspace, ref, opts) do

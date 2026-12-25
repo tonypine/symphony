@@ -655,6 +655,16 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert problem =~ "owns y.txt;"
       refute problem =~ "x.txt"
       refute problem =~ "w.txt"
+
+      # So is one of the fork's that the branch changes: QA would not know what the change reaches.
+      git!(fixture.workspace, ["rm", "--quiet", "y.txt"])
+      commit_files!(fixture.workspace, %{"x.txt" => "x v2\n"}, "a change to an unowned file")
+      assert {:error, {:manifest_invalid, [problem]}} = GitHub.push_branch(fixture.context)
+      assert problem =~ "owns x.txt; give each an owner: add it to the `paths`"
+
+      # An owner that reaches no part, in the same change, lets it through.
+      commit_files!(fixture.workspace, %{manifest => map <> "shared:\n  - {paths: [x.txt, .symphony], reaches: []}\n"}, "own it, and the manifest")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
     after
       File.rm_rf(fixture.root)
     end

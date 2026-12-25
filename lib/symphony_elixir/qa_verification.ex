@@ -130,8 +130,6 @@ defmodule SymphonyElixir.QaVerification do
   @windowed_playbooks ~w(macos_app web)
   # What a pass whose plan leaves an opening unnamed is recorded `blocked` on.
   @plan_component "plan"
-  @app_not_started "the pass answered `scope: none` (nothing on screen to judge), but the pass never started " <>
-                     "the app, so it did not prove the app builds and starts"
   @max_inconclusive_attempts 2
   @ci_component "ci"
   @run_again "Run QA again"
@@ -730,7 +728,8 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   # A pass the runner walked in steps ends with the result of its steps (`SteppedQa.read_result/1`),
-  # settled as a plain pass's, and a pass that could not end is a block naming why.
+  # with what its build and launch steps proved of the app (`app_check`), settled as a plain pass's,
+  # and a pass that could not end is a block naming why.
   defp stepped_outcome(pass, pass_end, {extra, fault}) do
     case SteppedQa.read_result(Map.get(pass_end, :stepped)) do
       {:ok, %{result: result, tokens: tokens}} ->
@@ -864,7 +863,7 @@ defmodule SymphonyElixir.QaVerification do
   defp apply_outcome(issue, opts, settings, head, %{verdict: :pass, scope: :none} = outcome) do
     if app_started?(outcome),
       do: pass(issue, opts, settings, head, outcome),
-      else: inconclusive(issue, opts, settings, head, Map.merge(outcome, %{verdict: :inconclusive, reason: @app_not_started}))
+      else: inconclusive(issue, opts, settings, head, Map.merge(outcome, %{verdict: :inconclusive, reason: unproved_app_reason(outcome)}))
   end
 
   defp apply_outcome(issue, opts, settings, head, %{verdict: :pass} = outcome) do
@@ -911,12 +910,22 @@ defmodule SymphonyElixir.QaVerification do
     })
   end
 
-  # A pass with nothing on screen to judge rests on the app starting: the merge stays gated on the
-  # host's report that the app started (`app_started`, which sets the build, launch and health
-  # check at once, `apply_host_pass/4`). A pass with no app has none of them.
-  defp app_started?(outcome) do
-    checks = Map.get(outcome, :app_check) || %{}
-    Enum.all?([:built, :launched, :checked], &(Map.get(checks, &1) == true))
+  # A pass with nothing on screen to judge rests on the app starting: the merge stays gated on what
+  # the host reported of the app (`app_check`). A pass walked in steps reports the build, the launch
+  # and the health check each from its own step (`SteppedQa.result/1`); a pass that was one session
+  # reports that the app started (`app_started`), which sets the three at once (`apply_host_pass/4`).
+  defp app_started?(outcome), do: match?(%{built: true, launched: true, checked: true}, Map.get(outcome, :app_check))
+
+  defp unproved_app_reason(outcome) do
+    missing =
+      case Map.get(outcome, :app_check) do
+        %{launched: false} -> "the pass never started the app"
+        %{built: false} -> "no build step of the pass passed"
+        %{checked: false} -> "the app it started did not check healthy"
+        nil -> "the run did not report whether the app started"
+      end
+
+    "the pass answered `scope: none` (nothing on screen to judge), but #{missing}, so it did not prove the app builds and starts"
   end
 
   # An inconclusive pass is the QA run's own omission, not a fault of its environment: it ran but did

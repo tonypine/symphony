@@ -96,8 +96,11 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
   test "a manifest Symphony accepts answers what Symphony derives from it", ctx do
     write!(ctx, @manifest)
 
-    assert {true, %{"accepted" => true, "path" => ".symphony/manifest.yml", "version" => 7, "upgraded_from" => 6, "derived" => derived, "in_use" => in_use}} =
+    assert {true, %{"accepted" => true, "path" => ".symphony/manifest.yml", "version" => 7, "upgraded_from" => 6, "derived" => derived, "in_use" => in_use, "next" => next}} =
              call(%{}, workspace: ctx.workspace)
+
+    assert next =~ "The file is version 6, which cannot say who owns a file outside its products, so a change to one runs every QA playbook."
+    assert next =~ "a `shared` entry (`reaches: []` for one that reaches no part"
 
     assert %{"by_this_run" => false, "note" => "This session started with no manifest." <> _rest} = in_use
     assert derived["toolchain"] == %{"host" => "linux", "runtimes" => %{"node" => "22"}, "requires" => [], "secrets" => [], "network" => [], "ignore" => []}
@@ -203,7 +206,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
       - {paths: [.symphony, .gitignore], reaches: []}
     """)
 
-    assert {true, %{"accepted" => true, "upgraded_from" => nil}} = call(%{}, workspace: ctx.workspace)
+    assert {true, %{"accepted" => true, "upgraded_from" => nil} = current} = call(%{}, workspace: ctx.workspace)
+    refute Map.has_key?(current, "next")
 
     File.write!(Path.join(ctx.workspace, "stray.sh"), "x")
     assert {true, %{"accepted" => false, "errors" => [%{"at" => "#/parts", "problem" => problem}]}} = call(%{}, workspace: ctx.workspace)

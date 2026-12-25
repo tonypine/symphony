@@ -428,7 +428,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
                  summary: "Two sub-tickets: the API, then the list.",
                  text: "Approach: the API first.",
                  size: %{tokens: 1, runs: 1},
-                 sub_tickets: [%{key: "s1", title: "The API filter"}]
+                 sub_tickets: [%{key: "s1", title: "The API filter", ask: "Add it.", filed: false}]
                },
                notes: [%{event_id: base.id, tag: "base_fault", text: "main fails to build."}]
              }
@@ -829,6 +829,17 @@ defmodule SymphonyElixir.Conductor.FactsTest do
                Facts.build(ctx.record, "after_rework", token_cap: nil).items
 
       refute Map.has_key?(open, :answer)
+    end
+
+    test "every document names the hosts the runs reach, the ones the repository's manifest names among them", ctx do
+      {:ok, map} = SymphonyElixir.RepoManifest.parse("version: 7\nstatus: empty\ntoolchain:\n  network: [data.example.gov]\n")
+
+      for junction <- [nil, "grooming", "message", "final_check", "after_coding", "during_run"] do
+        assert %{hosts: ["data.example.gov"], internet_access: "strict", always: "the model's API" <> _rest} =
+                 Facts.build(ctx.record, junction, token_cap: nil, records: [], map: map).reachable_hosts
+      end
+
+      assert Facts.build(ctx.record, "after_coding", token_cap: nil, map: nil).reachable_hosts.hosts == []
     end
 
     test "a ticket with no plan holds none of it", ctx do

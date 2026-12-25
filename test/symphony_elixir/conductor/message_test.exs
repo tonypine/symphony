@@ -237,6 +237,40 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       refute SubIssueWait.close?(waiting, ["done", "canceled"], Config.settings!())
     end
 
+    # MA-17: a message changed the ask of a groomed split nobody had filed yet. The Conductor wrote its
+    # two sub-tickets again; the old two stayed beside them, and all four were filed.
+    test "a message that changes a split not filed yet files the sub-tickets as the answer writes them, once each", ctx do
+      old = [%{key: "s1", title: "Sign-in", ask: "Build sign-in.", after: []}, %{key: "s2", title: "Drafts", ask: "Build drafts and auto-publish.", after: ["s1"]}]
+      add = fn key, title, ask, waits -> %{"op" => "add", "key" => key, "title" => title, "ask" => ask, "after" => waits, "reason" => "Auto-publish is dropped."} end
+
+      for {suffix, [first, second], plan} <- [
+            {"same", ["s1", "s2"], answered_plan(%{"shape" => "split"})},
+            {"other", ["signin", "drafts"], answered_plan(%{"shape" => "split"})},
+            {"tree", ["s1", "s2"], nil}
+          ] do
+        ticket = ticket!("MSG-#{suffix}-#{ctx.n}", "msg-#{suffix}-#{ctx.n}", %{})
+        plan!(ticket.issue_id, %{shape: "split", sub_tickets: old})
+        message = say!(ticket.issue_id, "Auto-publish is dropped.")
+        tree = [add.(first, "Sign-in", "Build sign-in.", []), add.(second, "Drafts", "Build drafts only.", [first])]
+        answer = reply(%{"ask" => plan != nil, "plan" => plan, "tree" => tree})
+
+        assert answer(ticket, message, opts(%{"message" => answer}, creation: [linear: :later])) == :ok
+
+        # The turn is told what is filed, and reads the asks it may write again.
+        assert_received {:turn, "message", prompt}
+        assert [%{"key" => "s1", "filed" => false, "ask" => "Build sign-in."}, %{"key" => "s2", "filed" => false}] = facts_of(prompt)["plan"]["sub_tickets"]
+
+        filed = sub_tickets(%{record: ticket})
+        assert filed |> Enum.map(&List.last(TicketPlan.ask(&1.issue_id)).text) |> Enum.sort() == ["Build drafts only.", "Build sign-in."]
+        assert %{shape: "split", sub_tickets: written} = TicketPlan.current(ticket.issue_id)
+        assert [%{identifier: sign_in}, %{identifier: drafts}] = written
+        assert Enum.sort([sign_in, drafts]) == filed |> Enum.map(& &1.issue_identifier) |> Enum.sort()
+        assert [%{filed: true, identifier: ^sign_in}, _second] = Facts.build(ticket, "message", token_cap: nil).plan.sub_tickets
+        refute Enum.any?(status_notes(ticket.issue_id), &(&1 =~ "refused"))
+        if plan, do: assert(RunStore.get_ticket_state(ticket.issue_id).phase == "Waiting on sub-tickets")
+      end
+    end
+
     test "a split that names no sub-ticket goes back, and one on a ticket in Backlog waits for its dispatch", ctx do
       :ok = RunStore.update_ticket_state(ctx.issue_id, %{phase: "Backlog"})
       add = %{"op" => "add", "title" => "The tokens", "ask" => "Build them.", "reason" => "One part."}
@@ -561,13 +595,23 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert [%{payload: %{plan_version: 2}}, %{payload: %{plan_version: 3}}] = events(ctx.issue_id, "conductor.steer")
       assert TicketJourney.outdated(ctx.issue_id) == nil
 
+      # So is the plan written for a new ask from the parent, which no person's message made.
+      {:ok, ask} = TicketPlan.record_ask("default", ctx.issue_id, "Keep the sort too.", source: "parent", from: "MSG-P")
+      asked = {:ok, [Jason.encode!(%{"plan" => answered_plan(%{"summary" => "The list keeps all of it."}), "update" => nil})], 100}
+      assert Message.recalibrate(ctx.issue_id, ask, opts(%{"message" => asked}, running: working.(:rework))) == :ok
+      assert_receive {CommandStream, :command, %{id: from_parent, type: "run.steer", text: text}}
+      assert text =~ "Plan version 4: The list keeps all of it."
+      assert {:ok, _command} = Control.acknowledge(host_id, from_parent)
+      assert %{payload: %{plan_version: 4, delivered: %{how: "next_turn"}}} = List.last(events(ctx.issue_id, "conductor.steer"))
+      assert TicketJourney.outdated(ctx.issue_id) == nil
+
       # The host's agent declines the next one (its runner is gone): recorded undelivered with the
       # agent's reason, said on the ticket, and the plan is a rewrite of the code.
       assert turn.(rewrite, running: working.(:implementation)) == :ok
       assert_receive {CommandStream, :command, %{id: third, type: "run.steer"} = command}
       refute Map.has_key?(command, :steer)
       assert {:ok, _command} = Control.decline(host_id, third, "the run's sandbox is stopped")
-      assert [_first, _second, %{payload: declined}] = events(ctx.issue_id, "conductor.steer")
+      assert [_first, _second, _from_parent, %{payload: declined}] = events(ctx.issue_id, "conductor.steer")
       assert %{plan_version: _version, undelivered: "the run's sandbox is stopped"} = declined
       refute Map.has_key?(declined, :delivered)
       assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: the run's sandbox is stopped"))
@@ -585,7 +629,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       # rewrite of the code.
       assert turn.(rewrite, running: working.(:implementation)) == :ok
       refute_receive {CommandStream, :command, _command}
-      assert length(events(ctx.issue_id, "conductor.steer")) == 4
+      assert length(events(ctx.issue_id, "conductor.steer")) == 5
       assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
       assert TicketJourney.outdated(ctx.issue_id) == :rewritten
 
@@ -593,7 +637,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert turn.(rewrite, running: working.(:code_review)) == :ok
       assert turn.(rewrite, []) == :ok
       assert Steer.turn_prompt(run_id, false, fn -> "own" end) == "own"
-      assert length(events(ctx.issue_id, "conductor.steer")) == 4
+      assert length(events(ctx.issue_id, "conductor.steer")) == 5
     end
 
     test "a stop ends the working run and says why; one that stops nothing is only logged", ctx do

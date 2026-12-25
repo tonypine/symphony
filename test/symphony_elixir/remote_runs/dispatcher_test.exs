@@ -92,7 +92,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
-      assert %{host_id: ^host_id, kind: "implementation", credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
+      assert %{host_id: ^host_id, kind: "implementation", credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it.\n\n## What this sandbox reaches" <> _hosts} = spec
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: true}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
@@ -125,8 +125,20 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       File.write!(path, String.replace(File.read!(path), "    workspace:\n      source:", "    internet_access: open\n    workspace:\n      source:"))
       Cache.clear()
 
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert RunStore.get_run_spec("run-1").internet_access == "open"
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
+      # No public host is refused, so the run is told of none.
+      assert %{internet_access: "open", prompt: "Fix it."} = RunStore.get_run_spec("run-1")
+    end
+
+    @tag manifest: {:yaml, "version: 7\nstatus: empty\ntoolchain:\n  network: [data.example.gov]\n"}
+    test "a run is told the hosts its repository names, in the settings and in the manifest" do
+      host!("linux", 2, 0)
+      network!("allowlist")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
+      prompt = RunStore.get_run_spec("run-1").prompt
+      assert prompt =~ "the ones this repository names: `api.example.com`, `*.cdn.example.com`, `data.example.gov`."
+      assert prompt =~ "ask for it with `mcp__symphony__linear_request_human_action`"
     end
 
     test "a repository's allowed domains, less its denied ones, are the run's egress" do
@@ -1378,7 +1390,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       prompt = FirstTurnPrompt.build(%Issue{issue() | repo_key: "web"}, repo_key: "web")
       assert prompt =~ "Work the ticket."
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: prompt) == {:ok, "run-1"}
-      assert RunStore.get_run_spec("run-1").prompt == prompt
+      assert String.starts_with?(RunStore.get_run_spec("run-1").prompt, String.trim_trailing(prompt) <> "\n\n## What this sandbox reaches")
     end
 
     test "a ticket held for a WORKFLOW.md that does not render is dispatched once the fix is pushed", %{root: root} do
@@ -1534,7 +1546,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
       spec = RunStore.get_run_spec("run-1")
       assert %{base_commit: ^base_commit, merge_base: true} = spec.repo
-      assert spec.prompt == "Fix it."
+      assert "Fix it.\n\n## What this sandbox reaches" <> _hosts = spec.prompt
+      refute spec.prompt =~ "The branch is behind"
     end
 
     test "a ticket branch up to date with the base runs its own software on the base's checks, with nothing to merge",
@@ -1815,7 +1828,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       for {kind, run_id} <- [ci_fix: "run-ci", review_feedback: "run-feedback"] do
         assert Dispatcher.dispatch(@ticket, kind, run_id: run_id, prompt: "Fix it.\n") == {:ok, run_id}
-        assert %{adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec(run_id)
+        assert %{adapters: [], prompt: "Fix it.\n\n## What this sandbox reaches" <> _hosts} = RunStore.get_run_spec(run_id)
         assert Dispatcher.finish(run_id) == :ok
       end
     end
@@ -1824,7 +1837,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "a repository with no web product gives a coding run no adapter, never the emulator's" do
       _host_id = host!("linux", 2, 0)
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
-      assert %{adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec("run-1")
+      assert %{adapters: [], prompt: "Fix it.\n\n## What this sandbox reaches" <> _hosts} = RunStore.get_run_spec("run-1")
     end
 
     @tag manifest: @web_and_mac_apps
@@ -1839,7 +1852,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       _mac = ticket_branch!(root, clone, "auto/SY-2", fn seed -> File.mkdir_p!(Path.join(seed, "macos")) && File.write!(Path.join(seed, "macos/App.swift"), "app\n") end)
       mac = host!("macos", 2, 0)
       assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :implementation, run_id: "run-2", prompt: "Fix it.\n") == {:ok, "run-2"}
-      assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n"} = RunStore.get_run_spec("run-2")
+      assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n\n## What this sandbox reaches" <> _hosts} = RunStore.get_run_spec("run-2")
     end
 
     @tag manifest: @web_and_mac_apps
@@ -1860,7 +1873,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       mac = host!("macos", 2, 0)
       assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :rework, run_id: "run-2", prompt: "Fix it.\n") == {:ok, "run-2"}
       mac_spec = RunStore.get_run_spec("run-2")
-      assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n"} = mac_spec
+      assert %{host_id: ^mac, adapters: [], prompt: "Fix it.\n\n## What this sandbox reaches" <> _hosts} = mac_spec
       assert %{name: "web-playwright", tree: ^tree} = mac_spec.browser_adapter
 
       path = Workflow.symphony_file_path()

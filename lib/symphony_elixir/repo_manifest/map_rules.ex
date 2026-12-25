@@ -397,7 +397,12 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   defp unowned_problem(files) do
     {shown, rest} = Enum.split(files, @unowned_shown)
     hidden = if rest == [], do: "", else: " and #{length(rest)} more"
-    ["#/parts: no part, shared entry, scenario or unmapped entry owns #{Enum.join(shown, ", ")}#{hidden}; give each an owner"]
+
+    [
+      "#/parts: no part, shared entry, scenario or unmapped entry owns #{Enum.join(shown, ", ")}#{hidden}; give each an owner: " <>
+        "add it to the `paths` of the part it belongs to, or, when it is part of no product (docs, ignore files, agent instructions, this manifest), " <>
+        "to a `shared` entry that names the parts a change to it reaches, with `reaches: []` for none"
+    ]
   end
 
   defp more([_file]), do: ""

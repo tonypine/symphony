@@ -74,11 +74,12 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
 
   @doc """
   What the runner reports of a stepped pass that ended (`Steps.run/6`'s answer), as JSON: the
-  result, the tokens and the review's session, or the error and the tokens.
+  result, what its build and launch steps proved of the app (`app_check`, beside the verdict as it is
+  Symphony's own and never the agent's), the tokens and the review's session, or the error and the tokens.
   """
   @spec result({:ok, map()} | {:error, term(), map()}) :: map()
   def result({:ok, %{result: result, tokens: tokens} = run}),
-    do: %{"result" => Verdict.to_map(result), "tokens" => tokens_map(tokens), "session_id" => Map.get(run, :session_id)}
+    do: %{"result" => Verdict.to_map(result), "app_check" => Map.get(result, :app_check), "tokens" => tokens_map(tokens), "session_id" => Map.get(run, :session_id)}
 
   def result({:error, reason, tokens}), do: %{"error" => inspect(reason, limit: 50, printable_limit: 2_000), "tokens" => tokens_map(tokens)}
 
@@ -91,13 +92,22 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
     tokens = read_tokens(reported["tokens"])
 
     case Verdict.from_record(result) do
-      {:ok, read} -> {:ok, %{result: read, tokens: tokens, session_id: string(reported["session_id"])}}
-      {:error, reason} -> {:error, {:host_qa_steps, "the pass's verdict could not be read: " <> Verdict.describe_error(reason)}, tokens}
+      {:ok, read} ->
+        result = with_app_check(read, reported["app_check"])
+        {:ok, %{result: result, tokens: tokens, session_id: string(reported["session_id"])}}
+
+      {:error, reason} ->
+        {:error, {:host_qa_steps, "the pass's verdict could not be read: " <> Verdict.describe_error(reason)}, tokens}
     end
   end
 
   def read_result(%{"error" => error} = reported) when is_binary(error), do: {:error, {:host_qa_steps, error}, read_tokens(reported["tokens"])}
   def read_result(_reported), do: {:error, {:host_qa_steps, "the run reported no stepped pass"}, QaAgent.empty_tokens()}
+
+  defp with_app_check(result, %{} = reported),
+    do: Map.put(result, :app_check, Map.new([:built, :launched, :checked], &{&1, reported[Atom.to_string(&1)] == true}))
+
+  defp with_app_check(result, _unreported), do: result
 
   defp read_tokens(%{} = tokens) do
     for {key, value} <- QaAgent.empty_tokens(), into: %{}, do: {key, number(tokens[Atom.to_string(key)], value)}

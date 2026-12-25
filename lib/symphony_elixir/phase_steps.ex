@@ -667,15 +667,17 @@ defmodule SymphonyElixir.PhaseSteps do
   defp box_end(:failed), do: "\n(exit status 1)\n"
   defp box_end(_outcome), do: ""
 
-  defp run_commands([], _context, _env, _deadline_ms, output), do: {:passed, output, %{}}
+  defp run_commands(commands, context, env, deadline_ms, output, passed \\ %{})
 
-  defp run_commands([command | rest], context, env, deadline_ms, output) do
+  defp run_commands([], _context, _env, _deadline_ms, output, passed), do: {:passed, output, passed}
+
+  defp run_commands([command | rest], context, env, deadline_ms, output, passed) do
     output = [output, "$ ", command, "\n"]
     remaining_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
     {result, details} = details(run_command(command, context, env, remaining_ms))
 
     case result do
-      {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text])
+      {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:plan_version])))
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
       {:ok, {text, status}} when details != %{} -> {:failed, [output, kept(text), "\n(exit status #{status})\n"], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
@@ -790,10 +792,14 @@ defmodule SymphonyElixir.PhaseSteps do
   # a test the checkout holds, whoever runs it, an attached file the checkout still holds, or
   # a search that still finds nothing. An open `removed` check is Symphony's own to prove here: it
   # runs the check's search (`SymphonyElixir.CheckSearch`) and records the proof when the text is gone.
+  # A pass names the plan version whose checks it read (`plan_version`): the run's code stands for it
+  # (`SymphonyElixir.TicketJourney.outdated/1`).
   defp read_checks(context) do
+    version = sink(context).plan_version(context)
+
     case searched(sink(context).unproved_checks(context), context) ++ failed_proofs(context) do
       [] ->
-        {:ok, {"No check of the plan waits on the coding work.\n", 0}}
+        {:ok, {"No check of the plan waits on the coding work.\n", 0}, if(version, do: %{plan_version: version}, else: %{})}
 
       checks ->
         requests = Map.new(sink(context).waiver_requests(context), &{&1.check_id, &1})
@@ -900,7 +906,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case outcome do
       :passed ->
-        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:reason]))
+        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:reason, :plan_version]))
         record(context, "step.completed", passed, artifacts, head_sha: clean_head(context))
         :passed
 

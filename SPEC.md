@@ -746,14 +746,16 @@ sub-tickets, whatever its junction, reads one form that adds, rewrites, cancels,
 and sets the dependencies of the sub-tickets that have not ended and writes the parent's plan again
 without listing them; on a ticket with no sub-tickets and no pull request the same form splits it, a
 plan of shape `split` with one `add` for each part, which Symphony MUST carry out in the turn as it
-does Grooming's; an answer with an operation Symphony can't read, or a `split` that creates no
-sub-ticket, MUST go back to the Conductor with no part of it carried out; a ticket MUST NOT be moved
+does Grooming's; a sub-ticket given under the `key` of one the plan holds MUST NOT become a second
+ticket: it replaces one not filed yet, and is a new ask for one that is filed; the sub-tickets not
+filed yet that an answer giving new ones leaves out are dropped; an answer with an operation
+Symphony can't read, or a `split` that creates no sub-ticket, MUST go back to the Conductor with no part of it carried out; a ticket MUST NOT be moved
 to `Waiting on sub-tickets` while it has no sub-ticket or its split is half made, and one there with
 no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused or did not carry out of an answer reaches the next
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
 `conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
-made it look and how and when it was `delivered`, or why it never was, `undelivered`;
+made it look, the `plan_version` a coding run works from once it read it and how and when it was `delivered`, or why it never was, `undelivered`;
 `conductor.watch` in `docs/configuration.md`),
 `ask.recorded` (the machine's or a person's: what a person asked for, word for word and never
 rewritten, with its `source`, `linear`, `message` or `parent`, and the parent ticket or message it
@@ -2814,7 +2816,8 @@ The QA agent:
 - A `pass` with `scope: none` (the change has nothing on screen to judge, by the agent's answer or
   because the QA policy found no changed path matching any selected playbook's `paths` and no
   `## User walkthrough`) MUST be recorded `pass` only when the pass started the app (a
-  `ui_start_app` that succeeded); otherwise it is `inconclusive`. An `inconclusive` pass is the QA
+  `ui_start_app` that succeeded; in a stepped pass, a build step that passed and a launch step that
+  started the app and found it healthy); otherwise it is `inconclusive`, saying which is missing. An `inconclusive` pass is the QA
   run's omission, never an environment fault: it MUST be rerun once on the same change and then
   pause the ticket on a Needs Decision hold, and MUST NOT reach the self-heal lane. With the
   Conductor's `after_qa_blocked` junction on, its turn runs first and its route or question takes

@@ -96,6 +96,10 @@ defmodule SymphonyElixir.Conductor.Facts do
   Every run of the ticket and of its sub-tickets finds them in its sandbox and is told so, so a plan names
   the ones a piece of work follows. A message sent with files names them (`files`).
 
+  Every document holds `reachable_hosts`, what the runs' sandboxes reach
+  (`SymphonyElixir.RemoteRuns.ReachableHosts.facts/2`): `always`, the hosts every run reaches, in words; `hosts`,
+  the ones the repository names; and its `internet_access` (`open`: any public host).
+
   Every check in the document (the ticket's and each sub-ticket's) carries, once proved, how it was
   proved (`proved_by`: `by`, the `test` or `details`, and the proof's `event_id`); a split ticket
   whose final check passed has its checks proved `by: sub_tickets` (`SymphonyElixir.Conductor.Tree`).
@@ -112,6 +116,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
   alias SymphonyElixir.{QaPages, RepoManifest}
+  alias SymphonyElixir.RemoteRuns.ReachableHosts
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketFiles, TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
@@ -285,12 +290,17 @@ defmodule SymphonyElixir.Conductor.Facts do
     record = TicketState.normalize(record)
     events = Keyword.get_lazy(opts, :events, fn -> events(record.issue_id) end)
 
+    # Read once: the map the document names its parts from says what the runs reach too.
+    map = map(record, opts)
+    opts = Keyword.put(opts, :map, map)
+
     cond do
       junction == @grooming -> grooming(record, events, opts)
       junction in @tree_junctions and TicketPlan.groomed?(events) -> tree(record, junction, events, opts)
       junction in @message_junctions and TicketPlan.groomed?(events) -> conversation(record, junction, events, opts)
       true -> junction_facts(record, junction, events, opts)
     end
+    |> Map.put(:reachable_hosts, ReachableHosts.facts(record.repo_key, map))
   end
 
   # A groomed ticket and its sub-tickets: what was planned, where each piece stands, what merged.
@@ -887,12 +897,17 @@ defmodule SymphonyElixir.Conductor.Facts do
       summary: plan.summary,
       text: cut(plan.text, @plan_text_max),
       size: Map.get(plan, :size),
-      sub_tickets: for(entry <- Map.get(plan, :sub_tickets, []), do: Map.take(entry, [:key, :title, :after, :identifier])),
+      sub_tickets: Enum.map(Map.get(plan, :sub_tickets, []), &planned_sub_ticket/1),
       parts: Map.get(plan, :parts),
       limits: Map.get(plan, :limits)
     }
     |> drop_nil()
   end
+
+  # A sub-ticket of the plan: `filed` once it exists as a ticket, under its `identifier`. The ask of
+  # one not filed yet is only here, so a turn that writes it again reads it.
+  defp planned_sub_ticket(%{identifier: _identifier} = entry), do: entry |> Map.take([:key, :title, :after, :identifier]) |> Map.put(:filed, true)
+  defp planned_sub_ticket(entry), do: entry |> Map.take([:key, :title, :after, :ask]) |> Map.put(:filed, false)
 
   # The parent's other sub-tickets that hold a note a run tagged.
   defp siblings(_record, nil, _records), do: []
