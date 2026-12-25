@@ -92,7 +92,7 @@ defmodule SymphonyElixir.MainWorkflows do
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
-  alias SymphonyElixir.{TicketRecord, TicketState}
+  alias SymphonyElixir.{TicketRecord, TicketState, ToolNames}
 
   @key :main_workflow_fixes
   # The newest pass seen of each workflow, per repo: a failure recorded after it is green at once.
@@ -931,7 +931,7 @@ defmodule SymphonyElixir.MainWorkflows do
   end
 
   defp failed_log_call(%{job_id: id, attempt: attempt}) when is_binary(id) and is_integer(attempt),
-    do: " Why it failed is in the log of attempt #{attempt}, not the rerun's: read it with Symphony's `github_ci_log` tool, `job_id` #{id}."
+    do: " Why it failed is in the log of attempt #{attempt}, not the rerun's: read it with #{ci_log_tool()}, `job_id` #{id}."
 
   defp failed_log_call(_fix), do: ""
 
@@ -997,24 +997,28 @@ defmodule SymphonyElixir.MainWorkflows do
     named = Enum.map_join(left_out, ", ", &"job “#{&1.name}” (`job_id` #{&1.id})")
 
     "* #{length(jobs) + length(left_out)} jobs failed in all. This ticket quotes #{length(jobs)} of them, not #{named}. " <>
-      "Symphony's `github_ci_log` tool reads each by its `job_id`."
+      "#{ci_log_tool()} reads each by its `job_id`."
   end
 
   # The evidence of the job the run's failure names.
   defp evidence_of_run(run, jobs), do: Enum.find(jobs, &(&1.job == job(run)))
 
+  # A ticket's text is stored once, for people and for a run of any harness, and is given to an agent as
+  # it is: it names the tool for no harness.
+  defp ci_log_tool, do: "Symphony's `#{ToolNames.call_name(nil, "github_ci_log")}` tool"
+
   # How a run reads the same logs whole: a job id is the failed attempt's own, whatever ran after it.
   defp log_calls(run, jobs) do
     case for(%{job_id: id, unread: nil} = job when is_binary(id) <- jobs, do: "`job_id` #{id} (#{evidence_place(job)})") do
       [] -> nil
-      calls -> "* Read the whole log with Symphony's `github_ci_log` tool: #{Enum.join(calls, ", ")}. #{attempt_words(run)}"
+      calls -> "* Read the whole log with #{ci_log_tool()}: #{Enum.join(calls, ", ")}. #{attempt_words(run)}"
     end
   end
 
   # A log GitHub did not give is named with why, so a failure is never missing from the ticket without a word.
   defp unread_log(job) do
     "* The log of #{evidence_place(job)} could not be read, so what it says is not here " <>
-      "(Symphony's `github_ci_log` tool tries again with `job_id` #{job.job_id}). #{job.unread}"
+      "(#{ci_log_tool()} tries again with `job_id` #{job.job_id}). #{job.unread}"
   end
 
   defp attempt_words(%{run_id: run_id, attempt: attempt}) when is_integer(attempt), do: "The failure is attempt #{attempt} of run #{run_id}."

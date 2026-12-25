@@ -170,14 +170,15 @@ defmodule SymphonyElixir.EpicReview.CiRerun do
     end
   end
 
-  # What the rerun's attempt will replace: the failed jobs' names and the tests that failed in them.
+  # What the rerun's attempt will replace: the failed jobs' names and the tests that failed in them, looked
+  # for in all the lines of their failed steps.
   defp rerun_entry(run, opts) do
     {jobs, tests} = failed_names(run, opts)
     %{id: run.id, workflow: run.workflow_name, url: run.url, jobs: jobs, tests: tests}
   end
 
   defp failed_names(run, opts) do
-    case CiLog.read(CiLog.repo_from_url(run.url) || "", {:run, run.id}, [failed_only: true] ++ gh_opts(nil, opts)) do
+    case CiLog.read(CiLog.repo_from_url(run.url) || "", {:run, run.id}, [failed_only: true, whole: true, annotations: false] ++ gh_opts(nil, opts)) do
       {:ok, %{jobs: jobs}} ->
         names = for %{name: name} <- jobs, is_binary(name), do: name
         {names, jobs |> Enum.map_join("\n", & &1.log) |> test_names()}
