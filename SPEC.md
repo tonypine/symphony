@@ -6261,7 +6261,9 @@ limit of their own, which asks the person. An agent step that records `failed` a
 `fast_checks` MUST apply what the manifest's own fixes (`fix`) can settle before it fails: when a check finds something it
 runs them, commits the files they rewrote on the run's branch, names those files on its `step.completed`
 (`signal_details.formatted_files`) and checks again. The steps after it MUST run on that commit. A file that had
-uncommitted changes before is not committed. Only what is left goes back to the agent step.
+uncommitted changes before, or any file when those cannot be read, MUST NOT be committed. What the fixes rewrote MUST be on
+the ticket's record, each file with a digest, before the commit, and a resumed step MUST commit exactly the recorded files that
+still hold it. Only what is left goes back to the agent step.
 
 The answer to an agent's `step.completed` that ends `code` as `passed` or `skipped` MUST name the plan's `test` checks that are
 open with no waiver asked for, in the words the plan's checks step uses, and MUST NOT be refused for them.

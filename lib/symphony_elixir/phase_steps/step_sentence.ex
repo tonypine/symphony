@@ -20,6 +20,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   """
 
   alias SymphonyElixir.PhaseSteps.StepAnswer
+  alias SymphonyElixir.StaticChecks
 
   # The files a sentence names; the rest are counted.
   @files_named 3
@@ -104,6 +105,10 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
     )
   end
 
+  @doc "What a checks step's fixes rewrote, `files`, as it is recorded before Symphony commits them."
+  @spec fixes_written([String.t()]) :: String.t()
+  def fixes_written(files), do: StepAnswer.reason("Applied the repository's fixes to #{counted(length(files), "file")}, which Symphony commits next: #{named(files)}")
+
   @doc "What a checks step says when its fixes rewrote `files` and git did not take the commit."
   @spec fixes_not_committed([String.t()]) :: String.t()
   def fixes_not_committed(files), do: StepAnswer.reason("Applied the repository's fixes to #{counted(length(files), "file")}, and could not commit: #{named(files)}")
@@ -115,7 +120,8 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   defp box_sentence(%{box: box, findings: findings} = outcome) do
     counts_files? = box in [:format, :generated]
     named_none? = &(is_map_key(&1, :silent) or is_map_key(&1, :unread))
-    {failed, found} = Enum.split_with(findings, &(named_none?.(&1) or (counts_files? and &1.file == nil)))
+    names_no_file? = &(counts_files? and &1.file == nil and not is_map_key(&1, :not_printed))
+    {failed, found} = Enum.split_with(findings, &(named_none?.(&1) or names_no_file?.(&1)))
     found_sentence(%{outcome | findings: found}) ++ Enum.map(failed, &failed_command/1)
   end
 
@@ -129,7 +135,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   defp found_sentence(%{box: :format, findings: findings}) do
     unreadable = Enum.filter(findings, &is_map_key(&1, :unreadable))
     unformatted = files(findings) -- files(unreadable)
-    if(unformatted == [], do: [], else: ["#{counted(length(unformatted), "file")} not formatted: #{named(unformatted)}"]) ++ could_not_read(unreadable)
+    unformatted(unformatted, not_printed(findings), findings) ++ could_not_read(unreadable)
   end
 
   defp found_sentence(%{box: :generated, findings: findings}) do
@@ -137,11 +143,26 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
     ["#{counted(length(files), "generated file")} out of date: #{named(files)}"]
   end
 
-  defp found_sentence(%{box: :types, findings: findings}), do: ["#{counted(length(findings), "type warning")}#{in_file(findings)}"]
+  defp found_sentence(%{box: :types, findings: findings}), do: ["#{counted(StaticChecks.count(findings), "type warning")}#{in_file(findings)}"]
 
   defp found_sentence(%{findings: findings}) do
-    for {check, found} <- Enum.group_by(findings, &(Map.get(&1, :check) || "lint")), do: "#{counted(length(found), "#{check} issue")}#{in_file(found)}"
+    for {check, found} <- Enum.group_by(findings, &(Map.get(&1, :check) || "lint")), do: "#{counted(StaticChecks.count(found), "#{check} issue")}#{in_file(found)}"
   end
+
+  defp unformatted([], 0, _findings), do: []
+  defp unformatted([], not_printed, _findings), do: [more_not_printed(not_printed)]
+  defp unformatted(files, 0, _findings), do: ["#{counted(length(files), "file")} not formatted: #{named(files)}"]
+
+  # A finding not printed is one more file while the printed ones are a file each; else it may be another of the same.
+  defp unformatted(files, not_printed, findings) do
+    if Enum.count(findings, & &1.file) == length(files),
+      do: ["#{length(files) + not_printed} files not formatted: #{named(files, not_printed)}"],
+      else: ["at least #{counted(length(files), "file")} not formatted: #{named(files)}; #{more_not_printed(not_printed)}"]
+  end
+
+  defp more_not_printed(count), do: "#{counted(count, "finding")} counted by the tool and not named"
+
+  defp not_printed(findings), do: findings |> Enum.map(&Map.get(&1, :not_printed, 0)) |> Enum.sum()
 
   defp could_not_read([]), do: []
 
@@ -155,18 +176,20 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
 
   defp files(findings), do: for(%{file: file} when is_binary(file) <- findings, uniq: true, do: file)
 
+  # Findings the tool did not print are in files nobody knows, so the files are said of the printed ones alone.
   defp in_file(findings) do
-    case files(findings) do
-      [] -> ""
-      files -> " in #{named(files)}"
+    case {files(findings), not_printed(findings)} do
+      {[], _count} -> ""
+      {files, 0} -> " in #{named(files)}"
+      {files, not_printed} -> ", the first #{StaticChecks.count(findings) - not_printed} in #{named(files)}"
     end
   end
 
-  defp named(files) do
-    case Enum.split(files, @files_named) do
-      {files, []} -> Enum.join(files, ", ")
-      {files, rest} -> "#{Enum.join(files, ", ")} and #{length(rest)} more"
-    end
+  # The first files by name and how many more there are, `not_named` ones nobody named included.
+  defp named(files, not_named \\ 0) do
+    {first, rest} = Enum.split(files, @files_named)
+    more = length(rest) + not_named
+    if more == 0, do: Enum.join(first, ", "), else: "#{Enum.join(first, ", ")} and #{more} more"
   end
 
   defp more([_one]), do: ""

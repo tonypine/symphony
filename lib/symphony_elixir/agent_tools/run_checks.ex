@@ -148,10 +148,11 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   end
 
   # Each box with what ran, or that the manifest has nothing for these files, and its findings while the limit lasts.
+  # The ones a tool counted and did not print are among the hidden (`more_findings`).
   defp box_json(%{empty?: true, box: box}, left), do: {%{"box" => Atom.to_string(box), "result" => "empty"}, left}
 
   defp box_json(outcome, left) do
-    shown = outcome.findings |> Enum.take(left) |> Enum.map(&finding_text/1)
+    shown = outcome.findings |> Enum.reject(&is_map_key(&1, :not_printed)) |> Enum.take(left) |> Enum.map(&finding_text/1)
 
     json =
       %{"box" => Atom.to_string(outcome.box), "ran" => outcome.ran, "result" => result(outcome)}

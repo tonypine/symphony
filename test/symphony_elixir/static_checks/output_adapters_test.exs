@@ -91,6 +91,22 @@ defmodule SymphonyElixir.StaticChecks.OutputAdaptersTest do
     assert StepSentence.checks([%{box: :format, findings: findings, unrun: []}]) == "The formatter could not read a.ts:3: parse: expected `,`"
   end
 
+  test "Biome's report of 23 files counts 23, also when Biome printed 20 of them and only counted the rest" do
+    report = File.read!("test/fixtures/static_checks/biome_format_23_files.json")
+    sentence = fn output -> StepSentence.checks([%{box: :format, findings: BiomeJson.read(output, 1), unrun: []}]) end
+    all = BiomeJson.read(report, 1)
+    assert length(all) == 23
+    assert sentence.(report) == "23 files not formatted: src/f10.ts, src/f11.ts, src/f12.ts and 20 more"
+
+    # The same report as a Biome that stops printing at 20 gives it.
+    {:ok, document} = OutputAdapter.json(report)
+    cut = document |> Map.update!("diagnostics", &Enum.take(&1, 20)) |> put_in(["summary", "diagnosticsNotPrinted"], 3) |> Jason.encode!()
+    read = BiomeJson.read(cut, 1)
+    assert List.last(read) == %{file: nil, line: nil, message: "Biome counted 3 more and did not print them", not_printed: 3}
+    assert StaticChecks.count(read) == 23
+    assert sentence.(cut) == sentence.(report)
+  end
+
   test "ESLint's JSON report: each message of each file, named by its rule" do
     assert EslintJson.name() == "eslint"
     assert OutputAdapter.report_arguments(EslintJson) == ["-f", "json"]

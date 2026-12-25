@@ -30,7 +30,7 @@ defmodule SymphonyElixir.StaticChecks do
   A `generated` entry runs its `run` and fails on each file of its `paths` the run rewrote
   (`git status`); with `fix?: true` those files are the outcome's `formatted` instead. With
   `fix?: true` the other boxes' `formatted` are the given files whose contents the fixes changed,
-  and any other file `git status --porcelain` lists only afterwards (a formatter may rewrite a file
+  and any other file `git status` lists only afterwards (a formatter may rewrite a file
   outside the change). Without it, an entry that has only a `fix` still runs it: each file it
   rewrote, read the same way, is a finding.
 
@@ -47,6 +47,8 @@ defmodule SymphonyElixir.StaticChecks do
 
   @timeout_ms 300_000
   @fallback_lines 30
+  @git_status "git status --porcelain --untracked-files=all --no-renames -z 2>/dev/null"
+  @git_status_record ~r/\A[ MTADRCU?!]{2} ./s
   @git_timeout_ms 30_000
   @boxes [:format, :lint, :types, :generated]
   @adapters [BiomeJson, EslintJson, Credo, MixFormat, MixCompile, Dialyzer, Prettier, Tsc, PlainLines]
@@ -60,7 +62,8 @@ defmodule SymphonyElixir.StaticChecks do
   nil when it named none), its `line` (nil when none) and what it says; in an outcome, with the
   `check` that found it. A `silent` one is a command that failed and printed nothing: its message says so.
   An `unread` one is a command that failed (its exit status) and printed nothing its adapter reads: its message has the
-  lines. An `unreadable` one is a file the tool itself could not read (a syntax error).
+  lines. An `unreadable` one is a file the tool itself could not read (a syntax error). One with `not_printed` stands for
+  that many findings the tool counts and did not print, whose files nobody knows.
   """
   @type finding :: %{
           required(:file) => String.t() | nil,
@@ -69,7 +72,8 @@ defmodule SymphonyElixir.StaticChecks do
           optional(:check) => String.t(),
           optional(:silent) => true,
           optional(:unread) => integer(),
-          optional(:unreadable) => true
+          optional(:unreadable) => true,
+          optional(:not_printed) => pos_integer()
         }
 
   @typedoc """
@@ -88,7 +92,7 @@ defmodule SymphonyElixir.StaticChecks do
 
   @typedoc """
   What `run_fixing/4` says: the last check's outcomes, the files the fixes rewrote (`formatted`), and
-  the ones among those that had uncommitted changes before (`uncommitted`).
+  the ones among those that had uncommitted changes before (`uncommitted`; every one when git could not say).
   """
   @type fixed :: %{outcomes: [outcome()], formatted: [String.t()], uncommitted: [String.t()]}
 
@@ -178,7 +182,9 @@ defmodule SymphonyElixir.StaticChecks do
   Runs `checks` (each a box with the `cost` of its entries, nil for any) on `files` as `run/4` does. When one
   finds something and an entry has a `fix`, the fixes run, the first box's (the format) last, so what a lint
   fix wrote is formatted too, and every check runs again: what is left is what no fix settles. The entries' `check` is
-  always the judge, never what a `fix` printed. `opts` are `run/4`'s, one deadline for all of it.
+  always the judge, never what a `fix` printed. `opts` are `run/4`'s, one deadline for all of it, and
+  `:on_fixed`, called once the fixes ran and before the checks run again, with the files they rewrote that had no
+  uncommitted changes, when there are any.
   """
   @spec run_fixing(Toolchain.t(), [{box(), String.t() | nil}], [String.t()], keyword()) :: fixed()
   def run_fixing(%Toolchain{} = toolchain, checks, files, opts) do
@@ -197,12 +203,18 @@ defmodule SymphonyElixir.StaticChecks do
         found
       else
         toolchain |> only_fixes(checks) |> run_all(Enum.reverse(checks), files, [fix?: true] ++ opts)
+        fixed = before |> rewritten(files, setup) |> Enum.reject(&uncommitted?(&1, dirty))
+        if fixed != [], do: Keyword.get(opts, :on_fixed, fn _files -> :ok end).(fixed)
         run_all(toolchain, checks, files, opts)
       end
 
     formatted = rewritten(before, files, setup)
-    %{outcomes: outcomes, formatted: formatted, uncommitted: Enum.filter(formatted, &(&1 in dirty))}
+    %{outcomes: outcomes, formatted: formatted, uncommitted: Enum.filter(formatted, &uncommitted?(&1, dirty))}
   end
+
+  # Git that could not list the uncommitted files leaves none to be taken for a committed one.
+  defp uncommitted?(_file, :unread), do: true
+  defp uncommitted?(file, dirty), do: file in dirty
 
   defp run_all(toolchain, checks, files, opts), do: Enum.map(checks, fn {box, cost} -> run(toolchain, box, files, [cost: cost] ++ opts) end)
 
@@ -258,8 +270,12 @@ defmodule SymphonyElixir.StaticChecks do
   # The given files whose contents changed since `snapshot/2`, and any other file git lists only now.
   defp rewritten({digests, dirty}, files, setup) do
     changed = Enum.filter(files, &(digest(setup.workspace, &1) != Map.fetch!(digests, &1)))
-    Enum.uniq(changed ++ (dirty_files(setup) -- dirty))
+    Enum.uniq(changed ++ listed_since(dirty_files(setup), dirty))
   end
+
+  # A name that is not text could be put in no record.
+  defp listed_since(now, before) when is_list(now) and is_list(before), do: Enum.filter(now -- before, &String.valid?/1)
+  defp listed_since(_now, _before), do: []
 
   # Without `fix?`, an entry with only a `fix` still rewrites files: each one it rewrote is a finding.
   defp run_check(entry, files, setup) do
@@ -313,8 +329,8 @@ defmodule SymphonyElixir.StaticChecks do
 
   # The files of a generated entry's paths git lists as changed, each with its contents' digest.
   defp generated_state(pathspecs, setup) do
-    command = ProjectFiles.command_line(["git", "status", "--porcelain", "--" | pathspecs])
-    Map.new(dirty_files(setup, command), &{&1, digest(setup.workspace, &1)})
+    listed = with :unread <- dirty_files(setup, " " <> ProjectFiles.command_line(["--" | pathspecs])), do: []
+    Map.new(listed, &{&1, digest(setup.workspace, &1)})
   end
 
   # How a command ended: `{:ran, findings}`; `{:silent, status}` when it failed and printed nothing; or
@@ -371,13 +387,20 @@ defmodule SymphonyElixir.StaticChecks do
     %{finding | file: relative}
   end
 
-  # The files `command` lists in the workspace, as `git status --porcelain` does (one with a space in quotes); none
-  # when git can't say.
-  defp dirty_files(setup, command \\ "git status --porcelain") do
-    case setup.runner.(command, setup.workspace, %{}, @git_timeout_ms) do
-      {:ok, {output, 0}} -> for line <- String.split(output, "\n", trim: true), do: line |> String.slice(3..-1//1) |> String.split(" -> ") |> List.last() |> String.trim("\"")
-      _unreadable -> []
+  # The files git lists as changed or not tracked, in `pathspecs` alone when given; `:unread` when it can't say. Each
+  # is `XY <path>`, ended by a NUL, the one form in which git never quotes or escapes a name.
+  defp dirty_files(setup, pathspecs \\ "") do
+    case setup.runner.(@git_status <> pathspecs, setup.workspace, %{}, @git_timeout_ms) do
+      {:ok, {output, 0}} -> output |> String.split(<<0>>, trim: true) |> listed_paths()
+      _unreadable -> :unread
     end
+  end
+
+  # Anything else in the output (a warning of the shell's) may hide a file, so the list is not trusted.
+  defp listed_paths(records) do
+    if Enum.all?(records, &(&1 =~ @git_status_record)),
+      do: Enum.map(records, &binary_part(&1, 3, byte_size(&1) - 3)),
+      else: :unread
   end
 
   defp digest(workspace, file) do
@@ -389,7 +412,11 @@ defmodule SymphonyElixir.StaticChecks do
 
   @doc "How many findings `outcomes` hold."
   @spec findings_count([outcome()]) :: non_neg_integer()
-  def findings_count(outcomes), do: outcomes |> Enum.map(&length(&1.findings)) |> Enum.sum()
+  def findings_count(outcomes), do: outcomes |> Enum.map(&count(&1.findings)) |> Enum.sum()
+
+  @doc "How many findings `findings` stand for, the ones a tool counted and did not print included."
+  @spec count([finding()]) :: non_neg_integer()
+  def count(findings), do: findings |> Enum.map(&Map.get(&1, :not_printed, 1)) |> Enum.sum()
 
   @doc """
   `outcomes` as the text a machine step keeps: a line for each box with what ran and how many
@@ -417,7 +444,7 @@ defmodule SymphonyElixir.StaticChecks do
 
   defp box_lines(%{box: box, ran: ran, findings: findings, unrun: unrun}) do
     ran_text = if ran == [], do: [], else: ["ran #{Enum.join(ran, ", ")}"]
-    count = if findings == [], do: "no findings", else: count_text(length(findings))
+    count = if findings == [], do: "no findings", else: count_text(count(findings))
     unrun_text = if unrun == [], do: [], else: ["#{length(unrun)} not run"]
 
     ["#{box}: #{Enum.join(ran_text ++ [count] ++ unrun_text, ", ")}"] ++

@@ -6,6 +6,8 @@ defmodule SymphonyElixir.StaticChecksTest do
 
   @biome ~s({"diagnostics":[{"category":"lint/suspicious/noExplicitAny","description":"Unexpected any.","location":{"path":{"file":"src/a.ts"},"start":{"line":12}}}]})
 
+  @git_status "git status --porcelain --untracked-files=all --no-renames -z 2>/dev/null"
+
   setup do
     workspace = Path.join(System.tmp_dir!(), "static-checks-#{System.unique_integer([:positive])}")
 
@@ -159,9 +161,13 @@ defmodule SymphonyElixir.StaticChecksTest do
       assert commands() == ["fmt", "lint"]
     end
 
-    test "a file with uncommitted changes, its name quoted by git or not, is said apart", ctx do
+    test "a file with uncommitted changes is said apart, and so is every file when git's list can't be read", ctx do
       fields = [format: [entry("fmt", %{"fix" => "fmt --write"})]]
-      assert %{formatted: ["lib/app.ex"], uncommitted: ["lib/app.ex"]} = run_fixing(ctx, checked_by_content(ctx, ~s( M "lib/app.ex"\n)), fields)
+
+      for listed <- [" M lib/app.ex\0", "warning: a line of the shell's\n M lib/app.ex\0"] do
+        File.write!(Path.join(ctx.workspace, "lib/app.ex"), "before")
+        assert %{formatted: ["lib/app.ex"], uncommitted: ["lib/app.ex"]} = run_fixing(ctx, checked_by_content(ctx, listed), fields)
+      end
     end
 
     test "a formatter with no fix is checked once and rewrites nothing; one with only a fix rewrote on the first pass", ctx do
@@ -256,8 +262,8 @@ defmodule SymphonyElixir.StaticChecksTest do
           File.write!(Path.join(ctx.workspace, "lib/app.ex"), "after")
           {:ok, {"", 0}}
 
-        "git status --porcelain" ->
-          if File.exists?(Path.join(ctx.workspace, "lib/app.ex.orig")), do: {:ok, {" M lib/app.ex\n?? lib/new.ex\n R a -> lib/moved.ex\n", 0}}, else: {:ok, {" M lib/app.ex\n", 0}}
+        @git_status ->
+          if File.exists?(Path.join(ctx.workspace, "lib/app.ex.orig")), do: {:ok, {" M lib/app.ex\0?? lib/new.ex\0A  lib/moved.ex\0", 0}}, else: {:ok, {" M lib/app.ex\0", 0}}
 
         "mix credo" <> _rest ->
           File.write!(Path.join(ctx.workspace, "lib/app.ex.orig"), "")
@@ -267,7 +273,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert %{ran: ["mix format", "credo"], findings: [], formatted: ["lib/app.ex", "lib/new.ex", "lib/moved.ex"]} =
              StaticChecks.run(toolchain(format: format), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner, fix?: true)
 
-    assert ["git status --porcelain", "mix format", "mix credo --strict lib/app.ex --format oneline", "git status --porcelain"] = Enum.map(ran(), &elem(&1, 0))
+    assert [@git_status, "mix format", "mix credo --strict lib/app.ex --format oneline", @git_status] = Enum.map(ran(), &elem(&1, 0))
 
     # A fixer with no check mode runs its fix in a check too; git that can't say lists nothing.
     fix_only = [%{"fix" => "gofmt -w {files}", "cost" => "fast", "tool" => "other", "source" => "s"}]
@@ -279,7 +285,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert %{ran: ["gofmt -w {files}"], findings: [], formatted: []} =
              StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: quiet)
 
-    assert ["git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain", "git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain"] = Enum.map(ran(), &elem(&1, 0))
+    assert [@git_status, "gofmt -w lib/app.ex", @git_status, @git_status, "gofmt -w lib/app.ex", @git_status] = Enum.map(ran(), &elem(&1, 0))
   end
 
   test "without fix?, each file a fix-only entry rewrites is a finding, and nothing is formatted", ctx do
@@ -292,8 +298,8 @@ defmodule SymphonyElixir.StaticChecksTest do
           File.write!(Path.join(ctx.workspace, "rewrote"), "")
           {:ok, {"", 0}}
 
-        "git status --porcelain" ->
-          if File.exists?(Path.join(ctx.workspace, "rewrote")), do: {:ok, {" M lib/app.ex\n M lib/other.ex\n", 0}}, else: {:ok, {"", 0}}
+        @git_status ->
+          if File.exists?(Path.join(ctx.workspace, "rewrote")), do: {:ok, {" M lib/app.ex\0 M lib/other.ex\0", 0}}, else: {:ok, {"", 0}}
       end)
 
     assert StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner) == %{
@@ -314,8 +320,8 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     runner =
       recording(fn
-        "git status --porcelain -- " <> _paths ->
-          if File.exists?(Path.join(ctx.workspace, "ran")), do: {:ok, {" M priv/schema.json\n M priv/old.json\n", 0}}, else: {:ok, {" M priv/old.json\n", 0}}
+        @git_status <> " -- " <> _paths ->
+          if File.exists?(Path.join(ctx.workspace, "ran")), do: {:ok, {" M priv/schema.json\0 M priv/old.json\0", 0}}, else: {:ok, {" M priv/old.json\0", 0}}
 
         "mix gen.schema" ->
           File.write!(Path.join(ctx.workspace, "ran"), "")
@@ -331,7 +337,7 @@ defmodule SymphonyElixir.StaticChecksTest do
              formatted: []
            }
 
-    assert ["git status --porcelain -- ':(glob)priv/*.json'", "mix gen.schema", "git status --porcelain -- ':(glob)priv/*.json'"] = Enum.map(ran(), &elem(&1, 0))
+    assert [@git_status <> " -- ':(glob)priv/*.json'", "mix gen.schema", @git_status <> " -- ':(glob)priv/*.json'"] = Enum.map(ran(), &elem(&1, 0))
 
     File.rm!(Path.join(ctx.workspace, "ran"))
 

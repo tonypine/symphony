@@ -45,7 +45,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
         command =~ "merge-base" ->
           {:ok, {Process.get(:listing, @listing), 0}}
 
-        command == "git status --porcelain" ->
+        command =~ "git status --porcelain" ->
           {:ok, {"", 0}}
 
         command =~ "mix format" ->
@@ -136,6 +136,17 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     Process.put(:credo, {:timeout, ""})
     assert {true, %{"checks" => [_format, %{"result" => "not_run", "not_run" => ["credo: stopped: no result within " <> _seconds]}, _types]}} = call(session(ctx))
+  end
+
+  test "findings a tool counted and did not print are among the ones it says are more", ctx do
+    diagnostic = %{"category" => "lint/a", "message" => "Bad.", "location" => %{"path" => "lib/new.ex"}}
+    report = Jason.encode!(%{"summary" => %{"diagnosticsNotPrinted" => 4}, "diagnostics" => [diagnostic]})
+    Process.put(:credo, {:ok, {report, 1}})
+    manifest = put_in(@manifest, [Access.key!(:toolchains), Access.at(0), Access.key!(:lint), Access.at(0), "tool"], "biome")
+
+    assert {true, %{"checks" => [_format, lint, _types], "more_findings" => "and 4 more"}} = call(session(ctx, manifest: manifest))
+    assert %{"result" => "findings", "findings" => ["credo: lib/new.ex: lint/a: Bad."]} = lint
+    assert [%{payload: %{findings: 5}}] = RunStore.list_ticket_events(@issue_id, types: ["checks.ran"])
   end
 
   test "it runs as often as the agent asks, each call formatting and checking, and recorded", ctx do

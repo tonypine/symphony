@@ -13,7 +13,8 @@ defmodule SymphonyElixir.PhaseSteps do
   (`SymphonyElixir.StaticChecks.run_fixing/4`, the ones `run_checks` runs) and commits the files they rewrote on the
   run's branch, so only what no tool settles goes back to the agent, and the steps after it run on the commit. A file
   that had uncommitted changes is formatted and left uncommitted, since its changes are the agent's to commit. The
-  step's end names the files (`signal_details`: `formatted_files`).
+  step's end names the files (`signal_details`: `formatted_files`). A `note` keeps what the fixes wrote before the
+  commit, so a run cut off in between is resumed with a commit of those files alone (`recorded_fixes/2`).
   It is `skipped` when nothing of its box applies, and `skipped` as `empty: ...` when the manifest
   leaves its box empty, never passed; with no manifest at all it is `skipped` saying so. The
   central list's own steps (`findings`, `plan_checks`, `e2e_tests`, `failed_check`) run the
@@ -139,6 +140,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # What Symphony commits the files the repository's own fixes rewrote with, and the most of them a step's end names.
   @format_commit "style: apply the repository's format and lint fixes"
   @formatted_files_max 100
+  # The signal of the note that names what those fixes rewrote, before the commit (`record_fixes/3`).
+  @fixes_written_signal "fixes_written"
   # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
   @reason_detail_max_bytes 4_000
   @failed_files_max 100
@@ -161,16 +164,18 @@ defmodule SymphonyElixir.PhaseSteps do
   }
   @back_to_code "Send it back to the code"
   # The files changed between the head a step passed on and the workspace's head, both sides of a rename.
-  @changed_since_script ~S(git diff --name-only --no-renames "$SYMPHONY_PASSED_HEAD" HEAD)
+  @changed_since_script ~S(git diff --name-only --no-renames -z "$SYMPHONY_PASSED_HEAD" HEAD)
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
   # then `T\t<path>` for each test file the workspace tracks,
   # `Y\t<base64>` with each of its GitHub workflow files, which the failed-check step reads,
   # `H\t<sha>` with the head commit and `C\tclean` when nothing is uncommitted (`git status`).
+  # Git escapes no name with `-z`, whose NULs are the line ends here; a line end inside a name is a NUL.
   @changes_script """
+  as_lines() { LC_ALL=C tr '\\000\\012' '\\012\\000'; }
   base=$(git merge-base HEAD "origin/$SYMPHONY_BASE_BRANCH" 2>/dev/null || git rev-parse HEAD 2>/dev/null)
-  if [ -n "$base" ]; then git diff --name-status --no-renames "$base" 2>/dev/null; fi
-  git ls-files --others --exclude-standard 2>/dev/null | sed 's/^/A\t/'
-  git ls-files 'test/*_test.exs' 2>/dev/null | sed 's/^/T\t/'
+  if [ -n "$base" ]; then git diff --name-status --no-renames -z "$base" 2>/dev/null | as_lines | LC_ALL=C paste - -; fi
+  git ls-files --others --exclude-standard -z 2>/dev/null | as_lines | LC_ALL=C sed 's/^/A\t/'
+  git ls-files -z 'test/*_test.exs' 2>/dev/null | as_lines | LC_ALL=C sed 's/^/T\t/'
   for f in .github/workflows/*.yml .github/workflows/*.yaml; do
     if [ -f "$f" ]; then printf 'Y\t'; base64 < "$f" | tr -d '\r\n'; printf '\n'; fi
   done
@@ -380,7 +385,7 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp parse_changes(output) do
-    lines = for line <- String.split(output, "\n", trim: true), [status, path] <- [String.split(line, "\t", parts: 2)], do: {status, path}
+    lines = for line <- String.split(output, "\n", trim: true), [status, path] <- [String.split(line, "\t", parts: 2)], String.valid?(path), do: {status, String.replace(path, <<0>>, "\n")}
     changed = for {status, path} <- lines, status not in @listing_statuses, uniq: true, do: path
     existing = for {status, path} <- lines, status not in ["D" | @listing_statuses], uniq: true, do: path
     changes = %{changed: changed, existing: existing, tests: for({"T", path} <- lines, do: path)}
@@ -641,7 +646,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp files_changed_since(passed_head, context) do
     case runner(context).(@changed_since_script, %{"SYMPHONY_PASSED_HEAD" => passed_head}, 60_000) do
-      {:ok, {output, 0}} -> {:ok, String.split(output, "\n", trim: true)}
+      {:ok, {output, 0}} -> {:ok, String.split(output, <<0>>, trim: true)}
       _unread -> :error
     end
   end
@@ -859,9 +864,18 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp run_box(%ListStep{box: :fast} = step, context, env, deadline_ms) do
-    opts = box_opts(step, context, env, deadline_ms)
-    fixed = StaticChecks.run_fixing(toolchain(context), StepList.checks(step), context.changes.existing, opts)
-    fixed.outcomes |> checks_result() |> with_fixes(fixed, commit_fixes(fixed, context), context)
+    recorded = recorded_fixes(step, context)
+
+    case commit_files(recorded, context) do
+      {:ok, committed} ->
+        opts = [on_fixed: &record_fixes(step, &1, context)] ++ box_opts(step, context, env, deadline_ms)
+        fixed = StaticChecks.run_fixing(toolchain(context), StepList.checks(step), context.changes.existing, opts)
+        result = with {:ok, files} <- commit_files(fixed.formatted -- fixed.uncommitted, context), do: {:ok, Enum.uniq(committed ++ files)}
+        fixed.outcomes |> checks_result() |> with_fixes(%{fixed | formatted: Enum.uniq(committed ++ fixed.formatted)}, result, context)
+
+      {:error, said} ->
+        with_fixes({:failed, "", %{}}, %{formatted: recorded}, {:error, said}, context)
+    end
   end
 
   defp run_box(%ListStep{} = step, context, env, deadline_ms) do
@@ -885,10 +899,11 @@ defmodule SymphonyElixir.PhaseSteps do
   # The files the fixes rewrote, committed on the branch by path, so nothing else the agent left staged or
   # changed goes with them: the ones committed, or what git said when it took none. One git does not track is no
   # file of the branch (a tool's cache), and one with uncommitted changes of the agent's stays as it is.
-  defp commit_fixes(%{formatted: formatted, uncommitted: uncommitted}, context) do
-    with [_ | _] = files <- formatted -- uncommitted,
-         {:ok, listed} <- git(["-c", "core.quotePath=false", "--literal-pathspecs", "diff", "--name-only", "HEAD", "--" | files], context),
-         [_ | _] = tracked <- String.split(listed, "\n", trim: true),
+  defp commit_files([], _context), do: {:ok, []}
+
+  defp commit_files(files, context) do
+    with {:ok, listed} <- git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", "HEAD", "--" | files], context),
+         [_ | _] = tracked <- listed |> String.split(<<0>>, trim: true) |> Enum.filter(&(&1 in files)),
          {:ok, _said} <- git(["--literal-pathspecs", "commit", "--quiet", "--no-verify", "-m", @format_commit, "--" | tracked], context) do
       {:ok, tracked}
     else
@@ -896,6 +911,44 @@ defmodule SymphonyElixir.PhaseSteps do
       {:error, said} -> {:error, said}
     end
   end
+
+  # Records what the fixes of the step rewrote, each file with the digest of what they wrote, before it is
+  # committed: a run cut off in between leaves them uncommitted, and its next one finds nothing left to fix.
+  defp record_fixes(%_{id: id}, files, context) do
+    text = StepSentence.fixes_written(files)
+    written = Enum.map(files, &%{path: &1, digest: file_digest(&1, context)})
+    details = %{step_id: id, written: written}
+    record(context, "note", %{text: text, signal: @fixes_written_signal, signal_details: details}, [])
+  end
+
+  # The files a run cut off before their commit had fixed (`record_fixes/3`, with no end of the step since) that still
+  # hold what the fixes wrote. One changed meanwhile is whoever changed it's to commit.
+  defp recorded_fixes(%_{id: id}, context) do
+    since_the_end =
+      sink(context).step_events(context)
+      |> Enum.sort_by(&event_order/1, :desc)
+      |> Enum.take_while(&(not match?(%{type: "step.completed", payload: %{step_id: ^id}}, &1)))
+
+    notes = Enum.filter(since_the_end, &match?(%{type: "note", payload: %{signal: @fixes_written_signal}}, &1))
+
+    with [%{payload: %{signal_details: details}} | _older] <- notes,
+         %{step_id: ^id, written: written} <- TicketContext.with_atom_keys(details) do
+      for %{path: path, digest: digest} <- written, file_digest(path, context) == digest, do: path
+    else
+      _none -> []
+    end
+  end
+
+  defp file_digest(path, context) do
+    case context.workspace |> Path.join(path) |> File.read() do
+      {:ok, contents} -> :sha256 |> :crypto.hash(contents) |> Base.encode16(case: :lower)
+      {:error, _gone} -> nil
+    end
+  end
+
+  @doc "The signal of the note that names what the Format and lint step's fixes rewrote, before their commit."
+  @spec fixes_written_signal() :: String.t()
+  def fixes_written_signal, do: @fixes_written_signal
 
   defp git(arguments, context) do
     case runner(context).(ProjectFiles.command_line(["git" | arguments]), %{}, 60_000) do

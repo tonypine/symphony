@@ -424,6 +424,125 @@ defmodule SymphonyElixir.PhaseStepsTest do
     end
   end
 
+  describe "the Format and lint step's commit, in a real repository" do
+    # An accent and a space in the names; a fixer that writes `fixed` over `loose`, and touches no other file.
+    @named_files ["lib/ação.ex", "lib/two words.ex"]
+
+    setup ctx do
+      git = fn args ->
+        {output, 0} = System.cmd("git", ["-C", ctx.workspace, "-c", "core.quotePath=true" | args], stderr_to_stdout: true)
+        output
+      end
+
+      git.(["init", "-q", "-b", "main"])
+      for {key, value} <- [{"user.email", "test@example.com"}, {"user.name", "Test"}], do: git.(["config", key, value])
+      git.(["commit", "-q", "--allow-empty", "-m", "base"])
+      git.(["update-ref", "refs/remotes/origin/main", "HEAD"])
+      for file <- @named_files, do: write_in!(ctx, file, "loose\n")
+      git.(["add", "."])
+      git.(["commit", "-q", "-m", "work"])
+
+      check = ~S(perl -ne 'die "$ARGV:$.: not formatted\n" if /loose/' {files})
+      format = [%{"name" => "fmt", "check" => check, "fix" => "perl -pi -e 's/loose/fixed/' {files}", "files" => ["lib/**"], "cost" => "fast", "tool" => "other", "source" => "s"}]
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, format: format}]}
+      steps = StepList.steps(:implementation, manifest)
+
+      # A run of the step, with `runner` in place of the shell when given.
+      run = fn extra ->
+        context = ctx |> context(%{}, Map.merge(%{manifest: manifest, steps: steps}, extra)) |> Map.delete(:on_step)
+        context = if is_map_key(extra, :command_runner), do: context, else: Map.delete(context, :command_runner)
+        context = Map.put(context, :changes, PhaseSteps.changes(context))
+        PhaseSteps.run_machine_step(step(steps, "fast_checks"), context)
+      end
+
+      committed = fn -> ["-c", "core.quotePath=false", "show", "--name-only", "--format=%s", "HEAD"] |> git.() |> String.split("\n", trim: true) end
+      %{git: git, run: run, committed: committed}
+    end
+
+    defp write_in!(ctx, file, text) do
+      path = Path.join(ctx.workspace, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+    end
+
+    @fix_commit "style: apply the repository's format and lint fixes"
+
+    test "files whose names git would escape are read, fixed and committed", ctx do
+      assert Enum.sort(PhaseSteps.changes(%{workspace: ctx.workspace, base_branch: "main"}).existing) == Enum.sort(@named_files)
+      assert ctx.run.(%{}) == :passed
+      assert [@fix_commit | files] = ctx.committed.()
+      assert Enum.sort(files) == Enum.sort(@named_files)
+      assert [%{payload: %{signal_details: %{formatted_files: named}}}] = events("step.completed")
+      assert Enum.sort(named) == Enum.sort(@named_files)
+      assert ctx.git.(["status", "--porcelain"]) == ""
+    end
+
+    test "one with the agent's uncommitted changes is fixed and never committed, whichever its name", ctx do
+      for {theirs, clean} <- [{"lib/ação.ex", "lib/two words.ex"}, {"lib/two words.ex", "lib/ação.ex"}] do
+        for file <- @named_files, do: write_in!(ctx, file, "loose\n")
+        ctx.git.(["commit", "-q", "--allow-empty", "-am", "unformatted again"])
+        write_in!(ctx, theirs, "loose\nthe agent's\n")
+
+        assert ctx.run.(%{run_id: "run-" <> theirs}) == :passed
+        assert ctx.committed.() == [@fix_commit, clean]
+        assert ctx.git.(["show", "HEAD:" <> theirs]) == "loose\n"
+        assert File.read!(Path.join(ctx.workspace, theirs)) == "fixed\nthe agent's\n"
+        ctx.git.(["commit", "-q", "-am", "the agent's"])
+      end
+    end
+
+    # The shell until the commit, where the run is cut off.
+    defp cut_off_before_commit(ctx) do
+      runner = fn command, env, timeout_ms ->
+        if command =~ " commit ", do: exit(:cut_off)
+        Workspace.run_step_command(command, ctx.workspace, nil, env, timeout_ms)
+      end
+
+      assert catch_exit(ctx.run.(%{command_runner: runner})) == :cut_off
+    end
+
+    test "a run cut off between the fixes and their commit is resumed with one commit of exactly the fixed files", ctx do
+      before = ctx.git.(["rev-parse", "HEAD"])
+      cut_off_before_commit(ctx)
+      assert ctx.git.(["rev-parse", "HEAD"]) == before
+      assert [%{payload: %{signal: "fixes_written", text: text}}] = events("note")
+      assert text =~ "Applied the repository's fixes to 2 files, which Symphony commits next: "
+      write_in!(ctx, "lib/other.ex", "someone else's\n")
+
+      assert ctx.run.(%{run_id: "run-next"}) == :passed
+      assert [@fix_commit | files] = ctx.committed.()
+      assert Enum.sort(files) == Enum.sort(@named_files)
+      assert ctx.git.(["rev-parse", "HEAD~1"]) == before
+      assert ctx.git.(["status", "--porcelain"]) == "?? lib/other.ex\n"
+      assert %{payload: %{reason: "Applied the repository's fixes to 2 files and committed: " <> _names}} = List.last(events("step.completed"))
+
+      # The step has ended since: what it wrote is nobody's to commit again.
+      write_in!(ctx, "lib/ação.ex", "loose\n")
+      ctx.git.(["commit", "-q", "-am", "loose again"])
+      write_in!(ctx, "lib/ação.ex", "fixed\n")
+      head = ctx.git.(["rev-parse", "HEAD"])
+      assert ctx.run.(%{run_id: "run-later"}) == :passed
+      assert ctx.git.(["rev-parse", "HEAD"]) == head
+    end
+
+    test "a file changed or deleted since the run was cut off is not swept into the commit", ctx do
+      cut_off_before_commit(ctx)
+      write_in!(ctx, "lib/ação.ex", "fixed\nthe agent's\n")
+
+      assert ctx.run.(%{run_id: "run-next"}) == :passed
+      assert ctx.committed.() == [@fix_commit, "lib/two words.ex"]
+      assert ctx.git.(["show", "HEAD:lib/ação.ex"]) == "loose\n"
+    end
+
+    test "a resumed commit git does not take fails the step with what git said", ctx do
+      cut_off_before_commit(ctx)
+      File.write!(Path.join(ctx.workspace, ".git/index.lock"), "")
+      assert {:failed, output} = ctx.run.(%{run_id: "run-next"})
+      assert output =~ "Applied the repository's fixes to 2 files, and could not commit: "
+      assert output =~ "index.lock"
+    end
+  end
+
   describe "a box step of the central list" do
     # Elixir checks at the root and Go checks in `tools/`, each with a changed file, a slow lint
     # check, an Elixir test runner and an install command; no generated check and no wider run.
@@ -548,7 +667,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       answer = fn command ->
         cond do
           command =~ "status --porcelain" -> Map.get(git, :status, {:ok, {"", 0}})
-          command =~ " diff --name-only HEAD " -> Map.get(git, :diff, {:ok, {"lib/a.ex\n", 0}})
+          command =~ " diff --name-only " -> Map.get(git, :diff, {:ok, {"lib/a.ex\0", 0}})
           command =~ " commit " -> Map.get(git, :commit, {:ok, {"", 0}})
           command == "fmt --write" -> {:ok, {to_string(File.write(path, "formatted") == :ok), 0}}
           command == "fmt" and File.read!(path) == "unformatted" -> {:ok, {"lib/a.ex:1: not formatted\n", 1}}
@@ -582,7 +701,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
     end
 
     test "a fixed file with uncommitted changes is left to commit, and one git does not track is no file of the branch", ctx do
-      assert run_box(fixing_context(ctx, %{status: {:ok, {" M lib/a.ex\n", 0}}}), "fast_checks") == :passed
+      assert run_box(fixing_context(ctx, %{status: {:ok, {" M lib/a.ex\0", 0}}}), "fast_checks") == :passed
       refute Enum.any?(box_runs(), fn {command, _env} -> command =~ " commit " end)
       assert [%{payload: %{reason: "Applied the repository's fixes to 1 file not committed yet, left to commit: lib/a.ex"} = passed}] = events("step.completed")
       refute Map.has_key?(passed, :signal_details)
@@ -1621,7 +1740,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         runner = fn
           "git diff --name-only" <> _rest = command, env, _timeout ->
             send(parent, {:diff, command, env})
-            if changed_since, do: {:ok, {Enum.join(changed_since, "\n") <> "\n", 0}}, else: {:ok, {"fatal: bad object\n", 128}}
+            if changed_since, do: {:ok, {Enum.join(changed_since, "\0") <> "\0", 0}}, else: {:ok, {"fatal: bad object\n", 128}}
 
           command, _env, _timeout ->
             send(parent, {:ran, command})
@@ -1650,9 +1769,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
         context(ctx, %{}, %{manifest: manifest, steps: steps, changes: changes, command_runner: runner})
       end
 
-      assert PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", true))
-      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("mix.lock\n", true))
-      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\n", false))
+      assert PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\0", true))
+      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("mix.lock\0", true))
+      refute PhaseSteps.reads_nothing_changed_since?(step(steps, "fast_checks"), "1111111122222222", diffed.("docs/notes.md\0", false))
       # What failed in CI is the run's own; what the ticket holds changes with no file changed.
       failed_check = %ListStep{id: "failed_check", title: "The failed check", mode: "machine"}
       assert PhaseSteps.rests_on_workspace?(failed_check, diffed.("", true))

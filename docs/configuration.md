@@ -4104,8 +4104,10 @@ manifest has for the files the change touches that still exist, as the
 Each runs from its entry's `dir`. When a check finds something and an entry has a `fix`, Symphony runs the fixes
 (the format last), commits the files they rewrote on the run's branch (`style: apply the repository's format and
 lint fixes`) and checks again, with no agent turn; the step names the files (`signal_details.formatted_files`)
-and the steps after it run on that commit. A file that already had uncommitted changes is fixed and left
-uncommitted. With no `fix` nothing is rewritten. What is left then, a finding no tool fixes or a file the formatter
+and the steps after it run on that commit. Before the commit, a `note` (signal `fixes_written`) keeps each rewritten
+file with the digest of what the fixes wrote, so a run cut off in between is resumed with a commit of exactly those
+files; one changed since is left to whoever changed it. A file that already had uncommitted changes is fixed and left
+uncommitted, as is every file when git cannot list the uncommitted ones. With no `fix` nothing is rewritten. What is left then, a finding no tool fixes or a file the formatter
 cannot read, is the agent's: the step fails back to `code` with the findings as its output (per
 box, the checks that ran and their `check: file:line: message` lines). A check that checked nothing
 (the host lacks its tool, it timed out or could not start) is listed as not run, never as a finding:

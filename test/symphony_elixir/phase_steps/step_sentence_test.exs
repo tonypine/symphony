@@ -91,6 +91,19 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
              "The formatter could not read b.ts: Expected a semicolon (and 1 more file)"
   end
 
+  test "findings a tool counted and did not print are in the count, and never given a file" do
+    printed = fn file -> %{check: "biome", file: file, line: 1, message: "m"} end
+    not_printed = %{check: "biome", file: nil, line: nil, message: "Biome counted 3 more and did not print them", not_printed: 3}
+    said = fn box, findings -> StepSentence.checks([%{box: box, findings: findings ++ [not_printed], unrun: []}]) end
+
+    assert said.(:format, Enum.map(~w(a.ts b.ts), printed)) == "5 files not formatted: a.ts, b.ts and 3 more"
+    assert said.(:lint, Enum.map(~w(a.ts b.ts), printed)) == "5 biome issues, the first 2 in a.ts, b.ts"
+    assert said.(:types, [printed.("a.ts")]) == "4 type warnings, the first 1 in a.ts"
+    # Two of one file: a finding not printed need not be another file.
+    assert said.(:format, Enum.map(~w(a.ts a.ts), printed)) == "At least 1 file not formatted: a.ts; 3 findings counted by the tool and not named"
+    assert said.(:format, []) == "3 findings counted by the tool and not named"
+  end
+
   test "the fixes of a step are said by file, committed or left" do
     assert StepSentence.fixed([], []) == nil
     assert StepSentence.fixed(["a.ts"], []) == "Applied the repository's fixes to 1 file and committed: a.ts"
@@ -99,6 +112,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
     assert StepSentence.fixed(["a.ts"], ["b.ts"]) ==
              "Applied the repository's fixes to 1 file and committed: a.ts; and to 1 file not committed yet, left to commit: b.ts"
 
+    assert StepSentence.fixes_written(["a.ts"]) == "Applied the repository's fixes to 1 file, which Symphony commits next: a.ts"
     assert StepSentence.fixes_not_committed(["a.ts", "b.ts"]) == "Applied the repository's fixes to 2 files, and could not commit: a.ts, b.ts"
   end
 
