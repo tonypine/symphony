@@ -1,8 +1,8 @@
 import Combine
 import Foundation
 
-/// The Infrastructure section's reads and writes: the environments and the one picked, the page that makes or edits
-/// one, and the sheets that deploy, move and remove.
+/// The Infrastructure section's reads and writes: the environments and the one that is open, with its variables, the
+/// page that makes or edits one, and the sheets that deploy, move and remove.
 @MainActor
 public final class RepoInfrastructureModel: ObservableObject {
     /// How long the page waits after the last change before it asks Symphony about the draft.
@@ -26,9 +26,16 @@ public final class RepoInfrastructureModel: ObservableObject {
     @Published public private(set) var retrying: String?
     /// What stood in the way of the last Try Again, by its environment.
     @Published public private(set) var retryProblems: [String: [InfrastructureProblem]] = [:]
-    /// The repository shown, and the environment picked in each.
+    /// The repository shown.
     @Published public private(set) var repository: String?
-    @Published private var picked: [String: String] = [:]
+    /// The environment whose page shows; nil while the repository's environments do.
+    @Published private var openedID: String?
+    /// The part of its page that shows.
+    @Published public private(set) var tab = EnvironmentTab.releases
+    /// The values being typed for its variables that nobody has set, by name.
+    @Published public private(set) var variableDrafts: [String: EnvironmentVariableDraft] = [:]
+    /// The variable being given another value.
+    @Published public private(set) var variableSheet: EnvironmentVariableSheet?
 
     /// Each is bumped by a question asked or given up, so an answer to an earlier one changes nothing.
     private var readGeneration = 0
@@ -47,44 +54,65 @@ public final class RepoInfrastructureModel: ObservableObject {
     private let api: InfrastructureAPI
     private let clock: () -> Date
     private let person: () -> String
+    private let copy: (String) -> Void
     private let sleep: (Duration) async throws -> Void
 
-    /// `person` names who starts a deploy or a removal.
+    /// `person` names who starts a deploy or a removal; `copy` puts a generated secret on the pasteboard.
     public init(
         api: InfrastructureAPI, now: @escaping () -> Date = Date.init, person: @escaping () -> String = { NSUserName() },
+        copy: @escaping (String) -> Void = { _ in },
         sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.api = api
         clock = now
         self.person = person
+        self.copy = copy
         self.sleep = sleep
     }
 
     // MARK: Reads
 
-    /// Shows `repository`: its first environment unless another was picked. A page open on another repository closes.
+    /// Shows `repository`: its environments. A page open on another repository closes.
     public func show(repository: String?) async {
         guard repository != self.repository else { return }
         self.repository = repository
         if let form, form.repositoryID != repository { closeForm() }
+        closeEnvironment()
+    }
+
+    /// The environment that is open.
+    public var environment: InfrastructureEnvironment? {
+        guard let openedID, let repository else { return nil }
+        return section?.environments(of: repository).first { $0.id == openedID }
+    }
+
+    /// An environment's card: its page, on what it needs first.
+    public func openEnvironment(_ environmentID: String) async {
+        guard let environment = section?.environment(environmentID) else { return }
+        closeEnvironment()
+        openedID = environmentID
+        tab = .first(of: environment)
         await readDetail()
     }
 
-    /// The environment the versions and the services are of.
-    public var environment: InfrastructureEnvironment? { repository.flatMap(environment(of:)) }
-
-    public func environment(of repository: String) -> InfrastructureEnvironment? {
-        let own = section?.environments(of: repository) ?? []
-        return own.first { $0.id == picked[repository] } ?? own.first
+    /// Back to the repository's environments: what was typed and not saved is forgotten.
+    public func closeEnvironment() {
+        detailGeneration += 1
+        openedID = nil
+        detail = nil
+        detailError = nil
+        forgetVariableValues()
     }
 
-    public func pick(_ environmentID: String) async {
-        guard let repository, environmentID != environment?.id else { return }
-        picked[repository] = environmentID
-        await readDetail()
+    /// What was typed or generated and not saved is held no longer than its page shows.
+    private func forgetVariableValues() {
+        variableDrafts = [:]
+        variableSheet = nil
     }
 
-    /// Reads the environments and the one picked again; a failed read shows why, and no earlier read.
+    public func show(tab: EnvironmentTab) { self.tab = tab }
+
+    /// Reads the environments and the one that is open again; a failed read shows why, and no earlier read.
     public func read() async {
         readGeneration += 1
         let generation = readGeneration
@@ -101,6 +129,8 @@ public final class RepoInfrastructureModel: ObservableObject {
             }
             section = RepoInfrastructure(environments: environments, hosts: hosts, now: clock())
             readError = nil
+            // It was removed.
+            if openedID != nil, repository != nil, environment == nil { closeEnvironment() }
             settleDeploy()
             settleMove()
         case let (.failure(error), _), let (_, .failure(error)):
@@ -128,7 +158,6 @@ public final class RepoInfrastructureModel: ObservableObject {
         case let .success(data):
             detail = EnvironmentDetail.decode(data)
             detailError = detail == nil ? .failed("\(environment.name) couldn't be read") : nil
-            nameWhatIsLost()
         case let .failure(error):
             detail = nil
             detailError = error
@@ -138,7 +167,10 @@ public final class RepoInfrastructureModel: ObservableObject {
     /// The section came on screen: it reads, and Symphony's notices read it again until it leaves.
     public func appeared() async { await liveReads.appeared() }
 
-    public func disappeared() { liveReads.disappeared() }
+    public func disappeared() {
+        liveReads.disappeared()
+        forgetVariableValues()
+    }
 
     public func listen(to stream: EventStream) { liveReads.listen(to: stream) }
 
@@ -211,6 +243,7 @@ public final class RepoInfrastructureModel: ObservableObject {
             switch answer {
             case .success:
                 deploySheet = nil
+                tab = .releases
                 retryProblems[sheet.environmentID] = nil
             case let .failure(refusal) where refusal.unanswered: deploySheet?.phase = .unanswered(plan)
             case let .failure(refusal): deploySheet?.phase = .refused(refusal.problems)
@@ -224,6 +257,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         guard let sheet = deploySheet, case .unanswered = sheet.phase, let deploy = section?.environment(sheet.environmentID)?.deploy,
             deploy.id != deployBefore
         else { return }
+        tab = .releases
         dismissDeploy()
     }
 
@@ -301,7 +335,9 @@ public final class RepoInfrastructureModel: ObservableObject {
         let answer = await api.sendDeploy(.move(environmentID: sheet.environmentID, hostID: sheet.targetID, confirmed: plan.digest, by: person()))
         if generation == moveGeneration {
             switch answer {
-            case .success: moveSheet = nil
+            case .success:
+                moveSheet = nil
+                tab = .releases
             case let .failure(refusal) where refusal.unanswered: moveSheet?.phase = .unanswered
             case let .failure(refusal): moveSheet?.phase = .refused(refusal.problems.map(\.message))
             }
@@ -351,23 +387,93 @@ public final class RepoInfrastructureModel: ObservableObject {
         oldCopySheet = nil
     }
 
+    // MARK: Variables
+
+    private func variable(_ name: String) -> EnvironmentVariables.SetByPerson? { detail?.variables.setByPerson.first { $0.name == name } }
+
+    /// Typing in the field of a variable nobody has set.
+    public func writeVariable(_ name: String, _ value: String) { variableDrafts[name, default: EnvironmentVariableDraft()].write(value) }
+
+    /// Generate, beside that field: the value shows, and is on the pasteboard.
+    public func generateVariable(_ name: String) {
+        guard let variable = variable(name) else { return }
+        variableDrafts[name] = generated(variable.minLength)
+    }
+
+    private func generated(_ minLength: Int) -> EnvironmentVariableDraft {
+        let draft = EnvironmentVariableDraft.generate(minLength: minLength)
+        copy(draft.value)
+        return draft
+    }
+
+    /// Save, on a variable nobody has set.
+    public func saveVariable(_ name: String) async {
+        guard let variable = variable(name), let environmentID = environment?.id, let draft = variableDrafts[name], draft.offReason(minLength: variable.minLength) == nil
+        else { return }
+        variableDrafts[name]?.saving = true
+        let problem = await set(name, to: draft.saved, in: environmentID)
+        if openedID == environmentID {
+            if let problem {
+                variableDrafts[name]?.saving = false
+                variableDrafts[name]?.problem = problem
+            } else {
+                variableDrafts[name] = nil
+            }
+        }
+    }
+
+    /// Replace…: the sheet, on the variable it is of.
+    public func openVariableSheet(_ name: String) {
+        guard let variable = variable(name), let environment else { return }
+        variableSheet = EnvironmentVariableSheet(environmentID: environment.id, variable: variable)
+    }
+
+    public func writeReplacement(_ value: String) { variableSheet?.draft.write(value) }
+
+    public func generateReplacement() {
+        guard let sheet = variableSheet else { return }
+        variableSheet?.draft = generated(sheet.minLength)
+    }
+
+    /// Save and Restart…: the services that read it start again with it.
+    public func saveReplacement() async {
+        guard let sheet = variableSheet, sheet.draft.offReason(minLength: sheet.minLength) == nil else { return }
+        variableSheet?.draft.saving = true
+        let problem = await set(sheet.name, to: sheet.draft.saved, in: sheet.environmentID)
+        guard variableSheet?.id == sheet.id else { return }
+        if let problem {
+            variableSheet?.draft.saving = false
+            variableSheet?.draft.problem = problem
+        } else {
+            variableSheet = nil
+        }
+    }
+
+    public func dismissVariableSheet() {
+        guard variableSheet?.draft.saving != true else { return }
+        variableSheet = nil
+    }
+
+    /// Why Symphony did not take it, nil when it did; what it changed is read before the answer is used.
+    private func set(_ name: String, to value: String, in environmentID: String) async -> String? {
+        let answer = await api.send(.setVariable(environmentID: environmentID, name: name, value: value))
+        await read()
+        return switch answer {
+        case .done: nil
+        case let .refused(message), let .failed(message): message
+        }
+    }
+
     // MARK: Remove
 
     /// Remove…: the sheet, on the environment it is about.
-    public func openRemoval(_ environmentID: String) async {
+    public func openRemoval(_ environmentID: String) {
         guard let section, let environment = section.environment(environmentID) else { return }
         removalSheet = EnvironmentRemovalSheet(
-            environmentID: environmentID, name: environment.name, hostnames: environment.serves ? environment.hostnames : [],
+            environmentID: environmentID, name: environment.name, dataServices: environment.services.filter(\.kind.keepsData).map(\.name),
+            hostnames: environment.serves ? environment.hostnames : [],
             hostName: section.hostLabel(environment)?.phrase, freedMB: environment.memoryMB
         )
-        nameWhatIsLost()
-        await pick(environmentID)
-    }
-
-    /// The services whose data goes are known once the environment is read.
-    private func nameWhatIsLost() {
-        guard let detail, removalSheet?.environmentID == detail.environmentID else { return }
-        removalSheet?.dataServices = detail.services.filter(\.kind.keepsData).map(\.name)
     }
 
     public func typeRemovalName(_ name: String) { removalSheet?.typedName = name }
@@ -379,7 +485,9 @@ public final class RepoInfrastructureModel: ObservableObject {
         let answer = await api.send(.removeEnvironment(environmentID: sheet.environmentID, name: sheet.typedName, by: person()))
         if removalSheet?.environmentID == sheet.environmentID {
             switch answer {
-            case .done: removalSheet = nil
+            case .done:
+                removalSheet = nil
+                tab = .releases
             case let .refused(message), let .failed(message):
                 removalSheet?.removing = false
                 removalSheet?.problem = message
@@ -473,24 +581,26 @@ public final class RepoInfrastructureModel: ObservableObject {
     /// The last question asked about the draft, answered or given up.
     func settleCheck() async { await checkTask?.value }
 
-    /// Create Environment, or Save: the environment shows, picked.
+    /// Create Environment, or Save: the environment opens.
     public func saveForm() async {
         guard let form, form.canSave, let draft = form.draft else { return }
         let generation = formGeneration
         self.form?.saving = true
         self.form?.saveProblem = nil
+        var savedID: String?
         let answer = await api.send(.saveEnvironment(draft))
         if generation == formGeneration {
             self.form?.saving = false
             switch answer {
             case let .done(data):
                 closeForm()
-                if let saved = Self.savedEnvironmentID(data) { picked[draft.repositoryID] = saved }
+                savedID = Self.savedEnvironmentID(data)
             case let .refused(message), let .failed(message):
                 self.form?.saveRefused(message)
             }
         }
         await read()
+        if let savedID, repository == draft.repositoryID, self.form == nil { await openEnvironment(savedID) }
     }
 
     private static func savedEnvironmentID(_ data: Data) -> String? {

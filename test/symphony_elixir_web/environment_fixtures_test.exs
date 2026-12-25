@@ -81,7 +81,11 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
         {:ok, revision, []}
       end)
 
-    manifest = DeployWorld.manifest() |> String.replace("command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
+    manifest =
+      DeployWorld.manifest()
+      |> String.replace("command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
+      |> String.replace("needs: [postgres, redis]}", "needs: [postgres, redis], secrets: {SETUP_SECRET: {min_length: 16}}, address_env: {PUBLIC_ORIGIN: {service: site, value: origin}}}")
+
     File.mkdir_p!(Path.join(world.upstream, "db"))
     File.write!(Path.join(world.upstream, "db/0001_products.sql"), "")
     first = DeployWorld.commit!(world.upstream, manifest, "Products")
@@ -94,6 +98,8 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
     plan = fn query -> asked!("environments/#{world.environment_id}/plan" <> query) end
     page = fn -> {read!("environments"), read!("environments/" <> world.environment_id)} end
     drafted = page.()
+    unset = control() |> get("/api/v1/control/infrastructure/environments/#{world.environment_id}/plan") |> json_response(422)
+    told!("environments/#{world.environment_id}/variables", %{name: "SETUP_SECRET", value: String.duplicate("s", 16)})
     plans = [plan.("")]
     running = DeployWorld.start!(world)
     DeployWorld.advance(running)
@@ -140,7 +146,7 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
       [
         {lists, "environments"},
         {pages, "environment"},
-        {[refused, unread | plans], "plan"},
+        {[unset, refused, unread | plans], "plan"},
         {[setup.(""), setup.("&environment_id=" <> world.environment_id)], "setup"},
         {checks, "check"}
       ]

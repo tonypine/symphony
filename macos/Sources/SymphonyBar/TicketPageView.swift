@@ -93,8 +93,8 @@ extension SymphonyWindowModel {
         showPlace()
     }
 
-    /// ⌘[: the peek's page before, while the Inbox shows one; the environments from the page of one; else the place
-    /// before.
+    /// ⌘[: the peek's page before, while the Inbox shows one; the environments from one, or what the page that makes or
+    /// edits one was opened from; else the place before.
     func goBack() {
         if peekCanGoBack {
             peek.goBack()
@@ -104,14 +104,21 @@ extension SymphonyWindowModel {
             reposPage?.infrastructure.closeForm()
             return
         }
+        if environmentShown {
+            reposPage?.infrastructure.closeEnvironment()
+            return
+        }
         guard history.goBack() != nil else { return }
         showPlace()
     }
 
-    var canGoBack: Bool { peekCanGoBack || environmentFormShown || history.canGoBack }
+    var canGoBack: Bool { peekCanGoBack || environmentFormShown || environmentShown || history.canGoBack }
 
     /// The Repos page shows the page that makes or edits an environment.
     private var environmentFormShown: Bool { !showsPage && selection == .repos && repoInfrastructurePlace?.formTitle != nil }
+
+    /// The Repos page shows one environment.
+    private var environmentShown: Bool { !showsPage && selection == .repos && repoInfrastructurePlace?.environmentName != nil }
 
     /// ⌘[ in the drawer's peek returns to the page under it first.
     private var peekCanGoBack: Bool { inboxDrawerShown && peek.canGoBack }

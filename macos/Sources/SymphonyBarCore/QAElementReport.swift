@@ -242,6 +242,8 @@ public enum QAElementNames {
     public static func infrastructureHost(_ id: String) -> String { "infrastructure-host-card-" + slug(id) }
     public static func infrastructureVersion(_ hash: String) -> String { "infrastructure-version-" + slug(hash) }
     public static func infrastructureService(_ service: String) -> String { "infrastructure-service-" + slug(service) }
+    public static func infrastructureVariable(_ name: String) -> String { "infrastructure-variable-" + slug(name) }
+    public static let infrastructureVariableSheet = "infrastructure-variable-sheet"
     public static func infrastructureEnvironment(_ name: String) -> String { "infrastructure-environment-" + slug(name) }
     public static func settingsGroup(_ title: String) -> String { "settings-group-" + slug(title) }
     public static func settingsRow(_ label: String) -> String { "settings-row-" + slug(label) }

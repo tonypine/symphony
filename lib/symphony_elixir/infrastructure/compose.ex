@@ -19,7 +19,9 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   No password is in a command line, an environment variable or the compose file: postgres makes its
   database from the file and starts without it, redis reads its configuration from its standard input,
-  and the app reads each connection address from a file (`DATABASE_URL_FILE`, `REDIS_URL_FILE`).
+  and the app reads each connection address from a file (`DATABASE_URL_FILE`, `REDIS_URL_FILE`). So it does each
+  secret a person set for the environment (`SymphonyElixir.Infrastructure.EnvironmentVariables`): `NAME_FILE` names the
+  file `NAME` is in.
 
   Each container has the memory limit the environment was saved with (`memory_mb/2`), and may use no more. A rollback
   that also undoes migrations has their command as one more service, `undo`, from the image that ran them.
@@ -27,6 +29,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   The compose file is JSON, which Compose reads as YAML, so the rendering is a plain, ordered encode.
   """
 
+  alias SymphonyElixir.Infrastructure.EnvironmentVariables
   alias SymphonyElixir.RepoManifest
 
   @images %{"postgres" => "postgres:17-alpine", "redis" => "redis:7-alpine"}
@@ -60,8 +63,8 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   What `app/1` renders: the deploy `id` of the environment `name` of `repository_id`, its manifest's `deploy`
   block, the app services that run (`services`), each one's `images` by digest, the `data` services that are
   on and the project they run in (`data_project`). `limits` are the services as the environment was saved with them
-  (`memory_mb/2`), and `undo` the command that undoes migrations: the `service` as the version that ran them has it, its
-  `image` by digest and the `command`.
+  (`memory_mb/2`), `hostnames` the address each web app has, and `undo` the command that undoes migrations: the `service`
+  as the version that ran them has it, its `image` by digest and the `command`.
   """
   @type app :: %{
           :id => String.t(),
@@ -73,6 +76,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
           :data => [String.t()],
           :data_project => String.t(),
           optional(:limits) => map(),
+          optional(:hostnames) => %{optional(String.t()) => String.t()},
           optional(:undo) => %{service: RepoManifest.Deploy.Service.t(), image: String.t(), command: [String.t()]} | nil
         }
 
@@ -193,20 +197,20 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     running = Map.new(app.services, &{app_service(&1, app.id), app_container(deploy.services[&1], app)})
     migration = migration(app)
     undo = undo(app)
-    urls = for data <- Enum.sort(app.data), do: url(app, data)
+    secrets = for(data <- Enum.sort(app.data), do: url(app, data)) ++ person_secrets(app)
 
     compose = %{
       "name" => app_project_name(app),
       "services" => running |> Map.merge(migration || %{}) |> Map.merge(undo || %{}),
       "networks" => networks(app),
-      "secrets" => Map.new(urls, &{Path.basename(&1.file), %{"file" => "./" <> &1.file}})
+      "secrets" => Map.new(secrets, &{Path.basename(&1.file), %{"file" => "./" <> &1.file}})
     }
 
     rendered = %{
       project: %{
         name: compose["name"],
         files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n"},
-        secrets: urls,
+        secrets: secrets,
         services: running |> Map.keys() |> Enum.sort(),
         images: (Map.values(app.images) ++ List.wrap(app[:undo] && app.undo.image)) |> Enum.uniq() |> Enum.sort(),
         memory_mb: app.services |> Enum.map(&memory_mb(&1, limits(app))) |> Enum.sum()
@@ -307,13 +311,34 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   defp service_container(service, app) do
     data = Enum.sort(for need <- service.needs, need in app.data, do: need)
-    files = for need <- data, into: %{}, do: {"#{url_variable(need)}_FILE", "/run/secrets/#{url_file(need)}"}
+    set = service.secrets |> Map.keys() |> Enum.sort()
+    files = for variable <- Enum.map(data, &url_variable/1) ++ set, into: %{}, do: {variable <> "_FILE", "/run/secrets/" <> String.downcase(variable)}
+    hostnames = app[:hostnames] || %{}
+
+    addresses =
+      for {variable, %{service: web_app, value: value}} <- service.address_env,
+          hostname = hostnames[web_app],
+          into: %{} do
+        {variable, address_value(value, hostname)}
+      end
 
     Map.merge(common(memory_mb(service.name, limits(app))), %{
       "image" => app.images[service.name],
-      "environment" => service.env |> Map.new(fn {name, value} -> {name, literal(value)} end) |> Map.merge(files),
-      "secrets" => Enum.map(data, &url_file/1)
+      "environment" => service.env |> Map.new(fn {name, value} -> {name, literal(value)} end) |> Map.merge(addresses) |> Map.merge(files),
+      "secrets" => Enum.map(data, &url_file/1) ++ Enum.map(set, &String.downcase/1)
     })
+  end
+
+  @doc "What a variable made from a web app's address says: its `origin` or its `hostname`."
+  @spec address_value(String.t(), String.t()) :: String.t()
+  def address_value("origin", hostname), do: "https://" <> hostname
+  def address_value("hostname", hostname), do: hostname
+
+  # Of every service with a container in the project, those run once too.
+  defp person_secrets(app) do
+    once = List.wrap(app.deploy.migrate && app.deploy.services[app.deploy.migrate.service]) ++ List.wrap(app[:undo] && app.undo.service)
+    names = for service <- Enum.map(app.services, &app.deploy.services[&1]) ++ once, {name, _limits} <- service.secrets, uniq: true, do: name
+    for name <- Enum.sort(names), do: %{name: EnvironmentVariables.secret_name(app.repository_id, app.name, name), file: "secrets/" <> String.downcase(name)}
   end
 
   defp limits(app), do: app[:limits] || %{}

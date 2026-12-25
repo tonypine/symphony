@@ -813,7 +813,9 @@ a secret's value.
 
 Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
 on a host a person picks, with a memory limit for each service and an address for each of its web apps. Symphony MUST NOT
-deploy, roll back or remove one by itself, and no agent has a tool for it. What an environment was promised of its host's
+deploy, roll back or remove one by itself, and no agent has a tool for it. A secret the manifest names for a service is set by a
+person for each environment, before a deploy; Symphony MUST NOT deploy while one is missing, MUST NOT answer or record its
+value, and gives its name no meaning. What an environment was promised of its host's
 memory is taken from the host's run slots from the moment the environment is saved.
 
 Symphony's public address (where GitHub's and Linear's webhooks arrive and hosts enrol) is state the

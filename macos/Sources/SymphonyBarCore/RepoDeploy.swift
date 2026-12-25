@@ -8,12 +8,13 @@ import Foundation
 /// What stands in the way of a deploy: the sentence that says what to do, and where in Symphony it is done.
 public struct InfrastructureProblem: Equatable {
     public enum Fix: String, Equatable {
-        case environment, settings
+        case environment, settings, variables
 
         public var title: String {
             switch self {
             case .environment: "Edit…"
             case .settings: "Open Settings…"
+            case .variables: "Set…"
             }
         }
     }

@@ -229,6 +229,24 @@ func TestAFailedStepTakesAwayOnlyWhatTheDeployStartedAndSaysWhatItPrinted(t *tes
 	}
 }
 
+// A secret that starts with another is blanked whole, and one of several lines a line at a time.
+func TestNoPartOfASecretIsLeftInWhatIsKept(t *testing.T) {
+	root := t.TempDir()
+	project := manifest.Project{Name: "p"}
+	for name, value := range map[string]string{"short": "hunter2", "long": "hunter2-extra\n", "key": "-----BEGIN KEY-----\nabcdefghij\nxy\n"} {
+		file := filepath.Join("secrets", name)
+		_ = os.MkdirAll(filepath.Join(root, "p", "secrets"), 0o700)
+		if err := os.WriteFile(filepath.Join(root, "p", file), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		project.Secrets = append(project.Secrets, manifest.Secret{Name: name, File: file})
+	}
+	redact := (&Deployer{Applier: Applier{Root: root}}).redactor(project)
+	if got := redact("a=hunter2-extra b=hunter2 abcdefghij proxy"); got != "a=… b=… … proxy" {
+		t.Fatalf("kept %q", got)
+	}
+}
+
 // A connector of another version starts beside the old one. Requests to whichever answers, as Cloudflare's edge
 // sends them, never find none, and one that never gets healthy leaves the old one alone.
 func TestAProjectKeptUntilHealthyIsReplacedWithoutAMomentUnanswered(t *testing.T) {

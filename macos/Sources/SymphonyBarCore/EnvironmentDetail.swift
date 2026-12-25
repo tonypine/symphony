@@ -1,7 +1,7 @@
 import Foundation
 
 // One environment read in full (`GET /api/v1/infrastructure/environments/:id`): the versions of its repository with
-// what each is here, and what each of its services uses.
+// what each is here, what each of its services uses, and its variables.
 
 /// A version of the repository: a commit of its main branch, and where it stands in this environment.
 public struct EnvironmentVersion: Equatable, Identifiable {
@@ -95,6 +95,17 @@ public struct ServiceUsage: Equatable {
     }
 
     static let day: TimeInterval = 24 * 60 * 60
+
+    /// Several usages as one: at each moment any of them was read, what they used together; the highest is of those sums.
+    public static func total(_ usages: [ServiceUsage]) -> ServiceUsage {
+        let points = Dictionary(grouping: usages.flatMap(\.points), by: \.at)
+            .map { Point(at: $0, value: $1.map(\.value).reduce(0, +)) }
+            .sorted { $0.at < $1.at }
+        let nows = usages.compactMap(\.now)
+        let now = nows.isEmpty ? nil : nows.reduce(0, +)
+        let peak = points.max { $0.value < $1.value }
+        return ServiceUsage(now: now, highest: max(peak?.value ?? 0, now ?? 0), highestAt: peak?.at, points: points)
+    }
 }
 
 /// The kinds a service of an environment can be, each with its glyph; one Symphony names later is a service.
@@ -150,12 +161,17 @@ public struct EnvironmentDetail: Equatable {
     /// Why what is published could not be read, in Symphony's words.
     public var versionsProblem: String?
     public var services: [EnvironmentService]
+    public var variables: EnvironmentVariables
 
-    public init(environmentID: String, versions: [EnvironmentVersion] = [], versionsProblem: String? = nil, services: [EnvironmentService] = []) {
+    public init(
+        environmentID: String, versions: [EnvironmentVersion] = [], versionsProblem: String? = nil, services: [EnvironmentService] = [],
+        variables: EnvironmentVariables = EnvironmentVariables()
+    ) {
         self.environmentID = environmentID
         self.versions = versions
         self.versionsProblem = versionsProblem
         self.services = services
+        self.variables = variables
     }
 
     public static func path(_ environmentID: String) -> String { "\(InfrastructureEnvironments.path)/\(environmentID)" }
@@ -164,7 +180,7 @@ public struct EnvironmentDetail: Equatable {
         guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
         return EnvironmentDetail(
             environmentID: payload.environment.id, versions: payload.versions.list.map(\.version), versionsProblem: payload.versions.problem,
-            services: payload.services.map(\.service)
+            services: payload.services.map(\.service), variables: payload.variables?.variables ?? EnvironmentVariables()
         )
     }
 
@@ -255,5 +271,6 @@ public struct EnvironmentDetail: Equatable {
         let environment: Environment
         let versions: Versions
         let services: [Service]
+        let variables: EnvironmentVariables.Payload?
     }
 }

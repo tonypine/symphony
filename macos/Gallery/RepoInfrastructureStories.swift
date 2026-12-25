@@ -40,14 +40,21 @@ func galleryRepoInfrastructurePage() -> ReposPage {
     return ReposPage(window: window, queued: ReposPage.queuedCounts(OverviewState.decode(stateData)?.slotWaiting ?? []))
 }
 
-/// The section with the environments of `environments`, on the one whose page is `detail`.
+/// The section with the environments of `environments`, and the one whose page is `detail` open.
 private func infrastructureContent(_ environments: String, detail: String? = nil, hosts: String = "hosts") -> RepoInfrastructureContent {
     let read = infrastructureAnswer("environments/\(environments)", InfrastructureEnvironments.decode)
     let page = infrastructureAnswer("environment/\(detail ?? environments)", EnvironmentDetail.decode)
     let section = RepoInfrastructure(
         environments: read, hosts: infrastructureAnswer(hosts, InfrastructureHosts.decode), now: infrastructureNow, calendar: infrastructureCalendar
     )
-    return RepoInfrastructureContent(repository: "shop", section: section, pickedID: page.environmentID, detail: page)
+    return RepoInfrastructureContent(repository: "shop", section: section, openedID: page.environmentID, detail: page)
+}
+
+/// The cards of the environments of `environments`.
+private func infrastructureCards(_ environments: String) -> RepoInfrastructureContent {
+    var content = infrastructureContent(environments, detail: "behind")
+    (content.openedID, content.detail) = (nil, nil)
+    return content
 }
 
 /// The page that makes an environment, or edits production, as Symphony answers `check` about what `write` writes.
@@ -210,7 +217,41 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         (move.state, move.oldCopy) = (.done, .kept)
         environment.hostID = "hst_sites_2"
     }
+    let secret = "SETUP_SECRET"
+    let missing = infrastructureContent("variable-missing")
+    let set = infrastructureContent("behind")
+    let generated = EnvironmentVariableDraft(value: "q7RkW2mXv9TzB4nLc8HsY3dPf6JgA5eU", generated: true)
+    var refused = generated
+    refused.problem = "Symphony isn't answering."
+    var restarting = set
+    for place in restarting.detail?.variables.setByPerson.indices ?? 0..<0 where restarting.detail?.variables.setByPerson[place].name == secret {
+        restarting.detail?.variables.setByPerson[place].restarting = true
+    }
+    let replace = { (draft: EnvironmentVariableDraft) in
+        EnvironmentVariableSheet(environmentID: "env_01M8X6R", variable: .init(name: secret, services: ["api"], minLength: 16, restarts: ["api"]), draft: draft)
+    }
     return [
+        // The environments, and the tabs of one.
+        .init("environments", infrastructureCards("behind")),
+        .init("environments-variable-missing", infrastructureCards("variable-missing")),
+        .init("environments-deploying", infrastructureCards("deploying")),
+        .init("environments-hover", infrastructureCards("behind"), still: .init(hoveredEnvironment: "production")),
+        .init("environments-menu", infrastructureCards("behind"), still: .init(openMenu: .environment("production"))),
+        .init("variables", set.on(.variables)),
+        .init("variables-missing", missing.on(.variables)),
+        .init("variables-too-short", missing.on(.variables, drafts: [secret: EnvironmentVariableDraft(value: "too short")])),
+        .init("variables-generated", missing.on(.variables, drafts: [secret: generated])),
+        .init("variables-refused", missing.on(.variables, drafts: [secret: refused])),
+        .init("variables-restarting", restarting.on(.variables)),
+        .init("variables-replace", set.on(.variables, variableSheet: replace(EnvironmentVariableDraft()))),
+        .init("variables-replace-generated", set.on(.variables, variableSheet: replace(generated))),
+        .init("variables-replace-refused", set.on(.variables, variableSheet: replace(refused))),
+        .init("metrics", set.on(.metrics)),
+        .init("metrics-hover", set.on(.metrics), still: .init(hoveredChart: .init("api memory", at: 0.68))),
+        .init("metrics-not-deployed", infrastructureContent("created").on(.metrics)),
+        .init("deploy-variable-missing", infrastructureDeploy("variable-missing", plan: "deploy-latest") {
+            $0.phase = .refused([InfrastructureProblem("SETUP_SECRET is not set.", fix: .variables)])
+        }),
         // The walk, in its order.
         .init("new-environment", newForm),
         .init("two-web-apps", infrastructureForm("two-web-apps", check: "two-web-apps")),
@@ -304,7 +345,7 @@ let infrastructureWindowHeight: CGFloat = 1500
 @MainActor
 func repoInfrastructureWindow(_ story: RepoInfrastructureStory, window: CGFloat) -> some View {
     let content = story.content
-    let place = RepoInfrastructurePlace(repository: content.repository, formTitle: content.form?.title)
+    let place = RepoInfrastructurePlace(repository: content.repository, environmentName: content.section?.environment(content.openedID)?.name, formTitle: content.form?.title)
     let dispatch = DispatchControl(window: .connected, paused: false, state: nil, now: infrastructureNow)
     let line = HealthLine(
         window: .connected, dispatch: dispatch, build: DiagnosticsPayload.Build(version: "0.0.1.1308", sha: "2905ee5b0d1e2f34"), appVersion: "0.0.1.1308",
@@ -341,7 +382,7 @@ func repoInfrastructureWindow(_ story: RepoInfrastructureStory, window: CGFloat)
 @MainActor @ViewBuilder
 private func repoInfrastructureSheet(_ content: RepoInfrastructureContent) -> some View {
     let shape = RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.sheetRadius, style: .continuous)
-    if content.deploySheet != nil || content.removalSheet != nil || content.moveSheet != nil || content.oldCopySheet != nil {
+    if content.deploySheet != nil || content.removalSheet != nil || content.moveSheet != nil || content.oldCopySheet != nil || content.variableSheet != nil {
         ZStack {
             DesignTokens.ColorToken.surfaceOverlay.color
             Group {
@@ -349,6 +390,8 @@ private func repoInfrastructureSheet(_ content: RepoInfrastructureContent) -> so
                     InfrastructureDeploySheetView(sheet: sheet, section: content.section, actions: .none)
                 } else if let sheet = content.removalSheet {
                     EnvironmentRemovalSheetView(sheet: sheet, actions: .none)
+                } else if let sheet = content.variableSheet {
+                    EnvironmentVariableSheetView(sheet: sheet, actions: .none)
                 } else if let sheet = content.moveSheet {
                     InfrastructureMoveSheetView(sheet: sheet, confirm: {}, cancel: {}).background(DesignTokens.Surface.window.color)
                 } else if let sheet = content.oldCopySheet {

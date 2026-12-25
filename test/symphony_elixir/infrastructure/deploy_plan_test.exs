@@ -220,6 +220,25 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["The manifest's deploy block names no public service for the address to reach: add it and merge it."]
   end
 
+  test "a secret nobody has set is named, with its place, and so is an address there is none of", world do
+    api =
+      "needs: [postgres, redis], secrets: {SETUP_SECRET: {min_length: 16}, MAIL_KEY: {}}, address_env: {ADMIN_HOST: {service: admin, value: hostname}, SITE_HOST: {service: site, value: hostname}}}"
+
+    two = deploy_block([{"public: site", "public: [site, admin]"}, {~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002}\n    api: {"}, {"needs: [postgres, redis]}", api}])
+    DeployWorld.commit!(world.upstream, two, "With an admin")
+
+    assert problems(world) == [
+             %{message: "api's ADMIN_HOST is the address of admin, which is off: turn it on.", fix: "environment"},
+             %{message: "MAIL_KEY is not set.", fix: "variables", variable: "MAIL_KEY"},
+             %{message: "SETUP_SECRET is not set.", fix: "variables", variable: "SETUP_SECRET"}
+           ]
+
+    {:ok, _secret} = Infrastructure.put_secret("application_secret", "shop/production/variables/MAIL_KEY", "key")
+    # Another environment's is not this one's.
+    {:ok, _secret} = Infrastructure.put_secret("application_secret", "shop/preview/variables/SETUP_SECRET", "0123456789abcdef")
+    assert ["api's ADMIN_HOST" <> _, "SETUP_SECRET is not set."] = refused(world)
+  end
+
   test "a web app that runs with no address is refused: the live one's would be taken away", world do
     DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{}})
     assert refused(world) == ["site has no address: set one."]

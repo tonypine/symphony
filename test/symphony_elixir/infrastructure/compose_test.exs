@@ -88,6 +88,31 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
       for {_name, service} <- compose["services"], do: refute(Map.has_key?(service, "ports"))
     end
 
+    test "a secret a person sets is a file of each container that reads it, and an address a plain variable" do
+      api = %{
+        @api
+        | needs: [],
+          secrets: %{"SETUP_SECRET" => %{min_length: 16}},
+          address_env: %{"PUBLIC_ORIGIN" => %{service: "site", value: "origin"}, "PUBLIC_HOST" => %{service: "site", value: "hostname"}}
+      }
+
+      undone = %{api | name: "api", secrets: %{"OLD_KEY" => %{min_length: 1}}}
+      undo = %{service: undone, image: "ghcr.io/acme/shop-api@sha256:c", command: ["bin/undo"]}
+      deploy = %{@deploy | services: %{"site" => @web, "api" => api}}
+      app = app(%{deploy: deploy, data: [], hostnames: %{"site" => "shop.example.com"}, undo: undo})
+      compose = compose(app)
+
+      given = %{"PUBLIC_ORIGIN" => "https://shop.example.com", "PUBLIC_HOST" => "shop.example.com", "SETUP_SECRET_FILE" => "/run/secrets/setup_secret"}
+      for name <- ["api-abcdefghjk", "migrate-abcdefghjk"], do: assert(%{"environment" => ^given, "secrets" => ["setup_secret"]} = compose["services"][name])
+      assert compose["services"]["site-abcdefghjk"]["secrets"] == []
+      assert compose["secrets"] == %{"setup_secret" => %{"file" => "./secrets/setup_secret"}, "old_key" => %{"file" => "./secrets/old_key"}}
+
+      assert app.project.secrets == [
+               %{name: "shop/production/variables/OLD_KEY", file: "secrets/old_key"},
+               %{name: "shop/production/variables/SETUP_SECRET", file: "secrets/setup_secret"}
+             ]
+    end
+
     test "with no data, no public service and no migration it joins no other network" do
       deploy = %{@deploy | public: [], migrate: nil, services: %{"api" => %{@api | needs: []}}}
       app = app(%{deploy: deploy, services: ["api"], data: []})

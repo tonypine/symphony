@@ -28,7 +28,7 @@ final class RepoInfrastructureModelTests: XCTestCase {
     private let production = "env_01M8X6R"
     private let preview = "env_01M8X6T"
 
-    private func model(_ symphony: Symphony, fixture: String = "repos-infrastructure") -> RepoInfrastructureModel {
+    private func model(_ symphony: Symphony, fixture: String = "repos-infrastructure", copy: @escaping (String) -> Void = { _ in }) -> RepoInfrastructureModel {
         RepoInfrastructureModel(
             api: InfrastructureAPI(
                 endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "control") },
@@ -42,7 +42,7 @@ final class RepoInfrastructureModelTests: XCTestCase {
                     }
                     if let code = symphony.fails[name] { throw URLError(code) }
                     if let (status, body) = symphony.answers[name] { return answer(status, body) }
-                    if name == "deploy" || name == "remove" { return answer(200, Data("{}".utf8)) }
+                    if name == "deploy" || name == "remove" || name == "variables" { return answer(200, Data("{}".utf8)) }
                     let file = String(path.drop { $0 == "/" })
                     let query = request.url!.query.map { ".\($0)" } ?? ""
                     let candidates = ["\(fixture)/\(file)\(query)", "\(fixture)/\(file)", "_base/\(file)"]
@@ -51,14 +51,15 @@ final class RepoInfrastructureModelTests: XCTestCase {
                     return answer(200, try Data(contentsOf: XCTUnwrap(found, path)))
                 }
             ),
-            now: { ISO8601DateFormatter().date(from: "2026-12-17T23:24:00Z")! }, person: { "someone" }, sleep: { symphony.waits.append($0) }
+            now: { ISO8601DateFormatter().date(from: "2026-12-17T23:24:00Z")! }, person: { "someone" }, copy: copy, sleep: { symphony.waits.append($0) }
         )
     }
 
-    private func shown(_ symphony: Symphony, fixture: String = "repos-infrastructure") async -> RepoInfrastructureModel {
-        let model = model(symphony, fixture: fixture)
+    private func shown(_ symphony: Symphony, fixture: String = "repos-infrastructure", copy: @escaping (String) -> Void = { _ in }) async -> RepoInfrastructureModel {
+        let model = model(symphony, fixture: fixture, copy: copy)
         await model.show(repository: "shop")
         await model.read()
+        await model.openEnvironment(production)
         return model
     }
 
@@ -68,17 +69,37 @@ final class RepoInfrastructureModelTests: XCTestCase {
 
     // MARK: Reads
 
-    func testTheFirstEnvironmentShowsAndAnotherIsPicked() async {
+    func testACardOpensItsEnvironmentAndAnotherRepositoryClosesIt() async {
         let symphony = Symphony()
-        let model = await shown(symphony, fixture: "repos-infrastructure-provisioning")
-        XCTAssertEqual(model.environment?.name, "production")
-        XCTAssertEqual(model.detail?.environmentID, production)
-        await model.pick(preview)
-        XCTAssertEqual(model.detail?.environmentID, preview)
-        await model.show(repository: "docs-site")
-        XCTAssertNil(model.detail)
+        let model = model(symphony, fixture: "repos-infrastructure-provisioning")
         await model.show(repository: "shop")
-        XCTAssertEqual(model.environment?.id, preview, "each repository keeps the one picked")
+        await model.read()
+        XCTAssertNil(model.environment, "the cards show first")
+        XCTAssertTrue(symphony.sent(production).isEmpty)
+        await model.openEnvironment(production)
+        XCTAssertEqual(model.detail?.environmentID, production)
+        model.show(tab: .metrics)
+        await model.openEnvironment(preview)
+        XCTAssertEqual(model.detail?.environmentID, preview)
+        XCTAssertEqual(model.tab, .releases, "each opens on what it needs first")
+        model.closeEnvironment()
+        XCTAssertNil(model.environment)
+        XCTAssertNil(model.detail)
+        await model.openEnvironment(preview)
+        await model.show(repository: "docs-site")
+        await model.show(repository: "shop")
+        XCTAssertNil(model.environment)
+    }
+
+    func testAnEnvironmentThatWasRemovedCloses() async throws {
+        let symphony = Symphony()
+        let model = await shown(symphony)
+        symphony.answers["environments"] = (200, try RepoInfrastructureTests.data("environments/none"))
+        await model.read()
+        XCTAssertNil(model.environment)
+        XCTAssertNil(model.detail)
+        await model.openEnvironment(production)
+        XCTAssertNil(model.environment)
     }
 
     func testAFailedReadSaysWhyAndShowsNoEarlierOne() async {
@@ -103,10 +124,11 @@ final class RepoInfrastructureModelTests: XCTestCase {
         await model.show(repository: "shop")
         XCTAssertNil(model.noticed(step), "nothing reads before it shows")
         await model.appeared()
-        XCTAssertEqual(symphony.requests.map(\.url!.lastPathComponent).sorted(), [production, "environments", "hosts"].sorted())
+        XCTAssertEqual(symphony.requests.map(\.url!.lastPathComponent).sorted(), ["environments", "hosts"])
+        await model.openEnvironment(production)
         await model.noticed(step)?.value
         XCTAssertEqual(symphony.sent("environments").count, 2)
-        XCTAssertEqual(symphony.sent(production).count, 2, "what the picked one runs is read with it")
+        XCTAssertEqual(symphony.sent(production).count, 2, "the one that is open is read with it")
         await model.channelChanged(.connected)?.value
         XCTAssertEqual(symphony.sent("environments").count, 3)
         model.disappeared()
@@ -217,12 +239,73 @@ final class RepoInfrastructureModelTests: XCTestCase {
         XCTAssertEqual(symphony.sent("deploy").count, 2, "only a deploy that failed is tried again")
     }
 
+    // MARK: Variables
+
+    private let secret = "SETUP_SECRET"
+
+    func testASecretNobodySetIsWrittenSavedAndForgottenByTheApp() async throws {
+        let symphony = Symphony()
+        var copied: [String] = []
+        let model = await shown(symphony, fixture: "repos-infrastructure-variables", copy: { copied.append($0) })
+        XCTAssertEqual(model.tab, .variables, "what it needs first")
+        model.writeVariable(secret, "too short")
+        await model.saveVariable(secret)
+        XCTAssertTrue(symphony.sent("variables").isEmpty)
+        model.generateVariable(secret)
+        let draft = try XCTUnwrap(model.variableDrafts[secret])
+        XCTAssertEqual([draft.saved], copied)
+        symphony.fails["variables"] = .cannotConnectToHost
+        await model.saveVariable(secret)
+        XCTAssertEqual(model.variableDrafts[secret]?.value, draft.value, "a value Symphony did not take stays")
+        XCTAssertNotNil(model.variableDrafts[secret]?.problem)
+        symphony.fails = [:]
+        await model.saveVariable(secret)
+        XCTAssertNil(model.variableDrafts[secret])
+        XCTAssertEqual(symphony.body("variables") as? [String: String], ["name": secret, "value": draft.value])
+        XCTAssertEqual(symphony.sent("variables").last?.url?.path, "/api/v1/control/infrastructure/environments/\(production)/variables")
+        model.generateVariable(secret)
+        model.disappeared()
+        XCTAssertEqual(model.variableDrafts, [:], "a value nobody saved is not kept behind another page")
+        XCTAssertEqual(model.environment?.id, production)
+        model.writeVariable(secret, "typed and left")
+        model.closeEnvironment()
+        XCTAssertTrue(model.variableDrafts.isEmpty)
+    }
+
+    func testReplaceSaysWhyItWasNotTakenAndClosesOnceItWas() async throws {
+        let symphony = Symphony()
+        let model = await shown(symphony)
+        model.openVariableSheet("NOT_ONE")
+        XCTAssertNil(model.variableSheet)
+        model.openVariableSheet(secret)
+        XCTAssertEqual(model.variableSheet?.title, "Replace SETUP_SECRET")
+        XCTAssertEqual(model.variableSheet?.confirmTitle, "Save and Restart api")
+        model.writeReplacement("short")
+        await model.saveReplacement()
+        XCTAssertTrue(symphony.sent("variables").isEmpty)
+        model.generateReplacement()
+        symphony.answers["variables"] = refusal("A deploy is running.")
+        symphony.before = { [weak model] request in
+            // Escape while it is on its way.
+            if request.url!.lastPathComponent == "variables" { await model?.dismissVariableSheet() }
+        }
+        await model.saveReplacement()
+        XCTAssertEqual(model.variableSheet?.draft.problem, "A deploy is running.")
+        XCTAssertEqual(model.variableSheet?.draft.saving, false)
+        symphony.answers = [:]
+        await model.saveReplacement()
+        XCTAssertNil(model.variableSheet)
+        model.openVariableSheet(secret)
+        model.dismissVariableSheet()
+        XCTAssertNil(model.variableSheet)
+    }
+
     // MARK: Remove
 
     func testAnEnvironmentIsRemovedOnlyOnceItsNameIsTyped() async throws {
         let symphony = Symphony()
         let model = await shown(symphony)
-        await model.openRemoval(production)
+        model.openRemoval(production)
         let sheet = try XCTUnwrap(model.removalSheet)
         XCTAssertEqual(sheet.title, "Remove production?")
         XCTAssertEqual(sheet.dataLine, "The data of postgres and redis")
@@ -314,15 +397,15 @@ final class RepoInfrastructureModelTests: XCTestCase {
         XCTAssertNil(model.form?.setupProblem)
     }
 
-    func testCreateSendsTheDraftAndShowsTheEnvironmentPicked() async throws {
+    func testCreateSendsTheDraftAndOpensTheEnvironment() async throws {
         let symphony = Symphony()
         let model = await shown(symphony)
         await model.openNewForm(in: "shop")
         await model.settleCheck()
+        // Symphony lists it from then on.
+        let created = try RepoInfrastructureTests.data("environments/created")
         symphony.before = { request in
-            if request.httpMethod == "POST", request.url!.lastPathComponent == "environments" {
-                symphony.answers["environments"] = nil
-            }
+            if request.httpMethod != "POST", request.url!.lastPathComponent == "environments" { symphony.answers["environments"] = (200, created) }
         }
         await model.saveForm()
         XCTAssertNil(model.form)
@@ -332,9 +415,8 @@ final class RepoInfrastructureModelTests: XCTestCase {
         XCTAssertEqual(body["host_id"] as? String, "hst_01M8X6G")
         XCTAssertEqual((body["services"] as? [String: [String: Int]])?["postgres"], ["memory_mb": 1024])
         XCTAssertEqual((body["addresses"] as? [String: [String: String]])?["site"], ["subdomain": "preview", "domain": "example.com", "account_id": "dpa_01M8X6E"])
-        symphony.answers["environments"] = (200, try RepoInfrastructureTests.data("environments/created"))
-        await model.read()
         XCTAssertEqual(model.environment?.name, "preview")
+        XCTAssertEqual(model.detail?.environmentID, preview)
     }
 
     func testARefusedSaveStaysOnThePage() async {

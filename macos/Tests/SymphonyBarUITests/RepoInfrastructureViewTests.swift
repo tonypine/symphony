@@ -27,7 +27,7 @@ final class RepoInfrastructureViewTests: XCTestCase {
     /// A table's columns fill its width, the fixed ones at theirs.
     func testATablesColumnsFillItsWidth() {
         let tokens = DesignTokens.RepoInfrastructure.self
-        for columns in [tokens.environmentColumns, tokens.versionColumns, tokens.serviceColumns] {
+        for columns in [tokens.versionColumns, tokens.variableColumns] {
             for width in [700.0, 922, 1018] {
                 XCTAssertEqual(DesignTokens.RepoInfrastructure.Column.widths(columns, in: width).reduce(0, +), width, accuracy: 0.5)
             }
@@ -45,13 +45,15 @@ final class RepoInfrastructureViewTests: XCTestCase {
         )
         var form = EnvironmentForm(repositoryID: "shop", setup: EnvironmentSetup.decode(try data("setup/two-web-apps")))
         form.answered(try XCTUnwrap(EnvironmentCheck.decode(data("check/two-web-apps"))), about: try XCTUnwrap(form.draft))
-        let environments = RepoInfrastructureContent(repository: "shop", section: section, detail: EnvironmentDetail.decode(try data("environment/behind")))
-        for content in [environments, RepoInfrastructureContent(repository: "shop", section: section, form: form)] {
+        let detail = try XCTUnwrap(EnvironmentDetail.decode(data("environment/variable-missing")))
+        let environment = RepoInfrastructureContent(repository: "shop", section: section, openedID: detail.environmentID, detail: detail)
+        let cards = RepoInfrastructureContent(repository: "shop", section: section)
+        for content in EnvironmentTab.allCases.map({ environment.on($0) }) + [cards, RepoInfrastructureContent(repository: "shop", section: section, form: form)] {
             for width in [920.0, 1145, 2165] {
                 let page = RepoInfrastructureView(content: content, actions: .none, scrolls: false).environment(\.offscreenSnapshot, true)
                 let size = fittingSize(page.frame(width: width))
                 XCTAssertLessThanOrEqual(Double(size.width), width + 0.5)
-                XCTAssertGreaterThan(size.height, 500)
+                XCTAssertGreaterThan(size.height, 400)
             }
         }
     }

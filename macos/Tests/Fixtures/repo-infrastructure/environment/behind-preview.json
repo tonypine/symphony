@@ -195,7 +195,8 @@
     "addresses": [
       "preview.example.com"
     ],
-    "memory_mb": 2944
+    "memory_mb": 2944,
+    "missing_variables": []
   },
   "versions": {
     "problem": null,
@@ -1024,5 +1025,18 @@
       },
       "storage_mb": 1
     }
-  ]
+  ],
+  "variables": {
+    "set_by_person": [
+      {"name": "MAIL_API_KEY", "services": ["worker"], "min_length": 1, "set_at": "2026-12-09T20:42:00Z", "restarts": ["worker"], "restarting": false},
+      {"name": "SETUP_SECRET", "services": ["api"], "min_length": 16, "set_at": "2026-12-09T20:44:00Z", "restarts": ["api"], "restarting": false}
+    ],
+    "given": [
+      {"name": "PUBLIC_HOSTNAME", "services": ["api"], "value": "preview.example.com", "secret": false, "from": "address"},
+      {"name": "PUBLIC_ORIGIN", "services": ["api"], "value": "https://preview.example.com", "secret": false, "from": "address"},
+      {"name": "API_URL", "services": ["site"], "value": "http://api:3001", "secret": false, "from": "manifest"},
+      {"name": "DATABASE_URL", "services": ["api", "worker"], "value": null, "secret": true, "from": "postgres"},
+      {"name": "REDIS_URL", "services": ["api", "worker"], "value": null, "secret": true, "from": "redis"}
+    ]
+  }
 }

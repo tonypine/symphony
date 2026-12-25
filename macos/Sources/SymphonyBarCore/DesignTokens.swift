@@ -1318,6 +1318,8 @@ public enum DesignTokens {
         public static let paddingScale: Double = 0.9
         /// The thumb's hairline and the track's.
         public static let hairline: Double = 0.5
+        /// Between a segment's word and its count.
+        public static let countGap: Double = 7
 
         /// The thumb's leading offset from the track's inner edge for segment `index` of `count` in `width` (the
         /// track's inner width): each segment takes an equal share.
@@ -1756,10 +1758,30 @@ public enum DesignTokens {
         public static let stateGlyph: Double = 13
         public static let stateGap: Double = 7
         public static let stateWeight = 600
-        public static let environmentColumns: [Column] = [.share(0.18), .rest, .share(0.22), .share(0.28), .fixed(56)]
         public static let versionColumns: [Column] = [.rest, .fixed(86), .fixed(196), .fixed(124), .fixed(116)]
-        public static let serviceColumns: [Column] = [.share(0.15), .share(0.17), .share(0.11), .rest, .share(0.14), .share(0.11)]
+        public static let variableColumns: [Column] = [.share(0.24), .rest, .fixed(150), .fixed(116), .fixed(132)]
         public static let environmentMenuWidth: Double = 150
+
+        /// An environment's card: its facts beside its charts, which share it in two halves.
+        public static let environmentGap = Space.s5
+        public static let environmentColumnGap = Space.s6
+        public static let environmentLabelWidth: Double = 88
+        public static let environmentFactHeight: Double = 38
+        /// An environment's page: its dot, and the line of facts under its name.
+        public static let headDot: Double = 10
+        public static let headFactsGap = Space.s1
+        public static let factLineHeight: Double = 28
+        /// The same with a count beside a tab as without.
+        public static let tabsWidth: Double = 380
+        /// A day's chart: its head, the least height of its line, and the reading under the pointer.
+        public static let chartHeadHeight: Double = 26
+        public static let chartHeight: Double = 64
+        public static let chartStroke: Double = 2
+        public static let chartDot: Double = 7
+        public static let metricsNameWidth: Double = 130
+        /// A secret's field in its row, and the sheet that replaces one.
+        public static let secretFieldWidth: Double = 280
+        public static let variableSheetWidth: Double = 560
 
         /// A column's width: fixed, a share of the table, or what the others leave.
         public enum Column: Equatable {

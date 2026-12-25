@@ -262,7 +262,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             },
             transport: AppStores.current.apiTransport
         )
-        reposPage.infrastructure = RepoInfrastructureModel(api: infrastructureAPI)
+        reposPage.infrastructure = RepoInfrastructureModel(
+            api: infrastructureAPI,
+            copy: { secret in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(secret, forType: .string)
+                // Clipboard histories leave out what is marked so (nspasteboard.org).
+                NSPasteboard.general.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            }
+        )
         vmSessionWindows = VmSessionWindows(sessions: VmSessionAPI(api: infrastructureAPI, connect: EventStream.streaming()), api: infrastructureAPI)
         reposPage.openInfrastructureSettings = { [weak self] in
             guard let self else { return }

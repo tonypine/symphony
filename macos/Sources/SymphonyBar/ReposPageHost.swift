@@ -145,6 +145,7 @@ final class ReposPageHost {
     func windowClosed() {
         shown = false
         poll = nil
+        infrastructure.disappeared()
         closeSheets()
     }
 
@@ -156,6 +157,7 @@ final class ReposPageHost {
         model.banner = nil
         model.stopFailures = [:]
         infrastructure.closeForm()
+        infrastructure.closeEnvironment()
     }
 
     func closeSheets() {

@@ -113,6 +113,23 @@ func TestAProjectIsWrittenWithItsSecretsAndBroughtUp(t *testing.T) {
 	if len(f.fetched) != 1 {
 		t.Fatalf("fetched = %v", f.fetched)
 	}
+
+	// Told to (its manifest is another), it writes a value that was set again over the old one, before Compose runs.
+	a.Secret = func(context.Context, string) (string, error) { return "another", nil }
+	started := ""
+	a.Run = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "up") {
+			held, _ := os.ReadFile(secret)
+			started = string(held)
+		}
+		return f.run(ctx, dir, args...)
+	}
+	if err := a.Apply(context.Background(), manifest.Manifest{ID: "hmf_2", Projects: []manifest.Project{staging}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if started != "another" {
+		t.Fatalf("Compose ran with %q", started)
+	}
 }
 
 func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {

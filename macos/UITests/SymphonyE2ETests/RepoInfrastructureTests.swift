@@ -1,7 +1,7 @@
 import XCTest
 
 // A repository's Infrastructure page in the Director's window, driven as a person drives it: an environment is made,
-// its deploy is looked at and left, and it is about to be removed. The fixture (director-app/repos-infrastructure)
+// its secret is set, its deploy is looked at and left, and it is about to be removed. The fixture (director-app/repos-infrastructure)
 // answers the reads after the environment is made with it in the list, as Symphony does. How a hover, a focus and an
 // open menu look in a live window is kept as pictures with the result; the words and the rules are unit tests.
 
@@ -45,8 +45,19 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertTrue(page.wait(for: create, "isEnabled == true"), "Symphony checked the draft, and it can't be made")
         create.click()
 
-        // It is the one picked, and nothing of it was deployed.
-        _ = try page.found("label == 'Versions on preview' OR value == 'Versions on preview'", "the new environment, picked")
+        // Its page opens on what it needs first: the secret nobody has set. Saved, it is asked for no more.
+        let secret = try page.named("infrastructure-variable-setup-secret")
+        XCTAssertFalse(try page.button("Save SETUP_SECRET").isEnabled, "Save is on with no value")
+        try page.button("Generate SETUP_SECRET").click()
+        page.keepPicture("a generated secret")
+        XCTAssertTrue(page.wait(for: try page.button("Save SETUP_SECRET"), "isEnabled == true"), "Save stays off with a generated secret")
+        try page.button("Save SETUP_SECRET").click()
+        _ = try page.found("label == 'Replace SETUP_SECRET…'", "the secret, set")
+        XCTAssertTrue(secret.exists)
+
+        // Back leads to the environments, and a card to its page, on the releases now.
+        try page.crumb("Infrastructure").click()
+        try page.open("infrastructure-environment-preview")
         try page.button("Deploy Latest…").click()
         XCTAssertTrue(page.wait(for: try page.button("Deploy"), "isEnabled == true"), "the plan never came")
         page.keepPicture("the deploy's sheet")
@@ -104,6 +115,13 @@ private struct InfrastructurePage {
 
     func field(_ label: String, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
         try found("label == '\(label)' AND elementType == \(XCUIElement.ElementType.textField.rawValue)", "the field \(label)", file: file, line: line)
+    }
+
+    /// A link of the window bar's breadcrumb.
+    func crumb(_ title: String, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
+        let link = try named("breadcrumb", file: file, line: line).descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        guard link.exists(within: 15) else { throw stop("the breadcrumb does not show \(title)", file: file, line: line) }
+        return link
     }
 
     // MARK: Doing

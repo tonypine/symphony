@@ -49,6 +49,7 @@ defmodule SymphonyElixir.Infrastructure do
     EnvironmentMove,
     EnvironmentRemoval,
     EnvironmentRevision,
+    EnvironmentVariables,
     Host,
     HostCommand,
     HostContents,
@@ -1309,7 +1310,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
   def refusal_message({tag, sentences}) when tag in [:cannot_adopt, :cannot_move, :cannot_save], do: Enum.join(sentences, "\n")
   def refusal_message({tag, sentence}) when tag in [:deploy_running, :move_running, :plan_outdated, :no_undo_to_end], do: sentence
-  def refusal_message({tag, sentence}) when tag in [:environment_deployed, :environment_removing, :cannot_remove], do: sentence
+  def refusal_message({tag, sentence}) when tag in [:environment_deployed, :environment_removing, :cannot_remove, :cannot_set_variable], do: sentence
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(reason), do: "Symphony couldn't do that: " <> cause(reason)
@@ -1355,13 +1356,13 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Every environment (`:all`) or those of the repository `repository_id`, oldest first, each with its
-  current revision, its host and its deploys.
+  current revision, its host, its deploys and what it used in the last day (`usage`).
   """
   @spec environments(:all | String.t()) :: [environment_view()] | error()
-  def environments(:all), do: Store.read(fn -> Environment |> Store.all() |> Enum.map(&environment_view/1) end)
+  def environments(:all), do: Store.read(fn -> Environment |> Store.all() |> Enum.map(&used_environment_view/1) end)
 
   def environments(repository_id) when is_binary(repository_id),
-    do: Store.read(fn -> Environment |> Store.where(:repository_id, repository_id) |> Enum.map(&environment_view/1) end)
+    do: Store.read(fn -> Environment |> Store.where(:repository_id, repository_id) |> Enum.map(&used_environment_view/1) end)
 
   @doc "The environment `environment_id`, with its current revision, its host, its deploys (`deploys`, oldest first) and what it used in the last day (`usage`)."
   @spec environment(String.t()) :: {:ok, map()} | error()
@@ -1369,7 +1370,7 @@ defmodule SymphonyElixir.Infrastructure do
     Store.read(fn ->
       case Store.get(Environment, environment_id) do
         nil -> {:error, {:not_found, environment_id}}
-        environment -> {:ok, Map.merge(environment_view(environment), %{deploys: Deploys.of_environment(environment_id), usage: Store.where(ServiceUsage, :environment_id, environment_id)})}
+        environment -> {:ok, environment |> used_environment_view() |> Map.put(:deploys, Deploys.of_environment(environment_id))}
       end
     end)
   end
@@ -1399,6 +1400,10 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "Ends as not undone the undo of migrations the environment's host is late with (`SymphonyElixir.Infrastructure.Deploys.end_undo/2`)."
   @spec end_undo(String.t(), String.t() | nil) :: {:ok, record()} | error()
   defdelegate end_undo(environment_id, by), to: Deploys
+
+  @doc "Sets a variable of an environment that a person sets, for the first time or again: `SymphonyElixir.Infrastructure.EnvironmentVariables.put/3`."
+  @spec set_environment_variable(String.t(), String.t(), String.t()) :: :ok | error()
+  defdelegate set_environment_variable(environment_id, name, value), to: EnvironmentVariables, as: :put
 
   @doc """
   What the host `host_id` must run, as its agent fetches it: what the deploys placed on it need
@@ -1873,6 +1878,16 @@ defmodule SymphonyElixir.Infrastructure do
       key = if kind == "application_secret", do: {:name, owner_or_name}, else: {:owner_id, owner_or_name}
       store_secret(kind, key, value, now())
     end
+  end
+
+  @doc """
+  Stores an application secret as `put_secret/3` does, if `check` still answers `:ok` in the transaction that writes it;
+  its error is the answer when it does not, and the secret keeps the value it had.
+  """
+  @spec put_application_secret(String.t(), String.t(), (-> :ok | {:error, term()})) ::
+          {:ok, String.t()} | {:error, term()}
+  def put_application_secret(name, value, check) when is_binary(name) and is_function(check, 0) do
+    with :ok <- putable("application_secret", name), do: store_secret("application_secret", {:name, name}, value, now(), %{}, check)
   end
 
   @doc "The names of the application secrets of the repositories with an environment on `host_id`, sorted."
@@ -2589,6 +2604,8 @@ defmodule SymphonyElixir.Infrastructure do
 
   # Environments
 
+  defp used_environment_view(environment), do: environment |> environment_view() |> Map.put(:usage, Store.where(ServiceUsage, :environment_id, environment.id))
+
   defp environment_view(environment) do
     deploys = Deploys.of_environment(environment.id)
 
@@ -2627,13 +2644,22 @@ defmodule SymphonyElixir.Infrastructure do
   defp putable(_kind, owner_id), do: if(filled?(owner_id), do: :ok, else: {:error, :missing_owner})
 
   # `fields` are the index row's own (the Claude token's `expires_at`), set again at each put.
-  defp store_secret(kind, {field, value_of_key} = key, value, now, fields \\ %{}) do
+  # One at a time for each secret, so that two first puts make one row.
+  defp store_secret(kind, key, value, now, fields \\ %{}, check \\ fn -> :ok end) do
+    :global.trans({{__MODULE__, :store_secret, kind, key}, self()}, fn -> write_secret(kind, key, value, now, fields, check) end, [node()])
+  end
+
+  defp write_secret(kind, {field, value_of_key} = key, value, now, fields, check) do
     existing = Store.read(fn -> Enum.find(Store.where(Secret, :kind, kind), &(Map.get(&1, field) == value_of_key)) end)
     secret_id = (existing && existing.id) || Entity.new_id("sec", now)
     secret = Entity.new(Secret, Map.merge(fields, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}), now)
     payload = %{secret_id: secret_id, kind: kind, owner_id: secret.owner_id, name: secret.name}
 
-    with_value(secret_id, value, fn -> index_secret(existing, secret, fields, event("infrastructure.secret_put", payload, now), now) end)
+    event = event("infrastructure.secret_put", payload, now)
+
+    with_value(secret_id, value, fn ->
+      with :ok <- check.(), do: index_secret(existing, secret, fields, event, now)
+    end)
   end
 
   defp index_secret(nil, secret, _fields, event, _now) do

@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "infrastructure_refused",
+    "message": "SETUP_SECRET is not set.",
+    "problems": [
+      {
+        "message": "SETUP_SECRET is not set.",
+        "fix": "variables",
+        "variable": "SETUP_SECRET"
+      }
+    ]
+  }
+}
