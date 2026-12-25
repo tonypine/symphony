@@ -1110,7 +1110,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
     test "a draft the ledger refuses is refused, not published later", ctx do
       draft = %TicketEvents.Event{id: "d1", type: "plan.drafted", payload: %{shape: "single", summary: 1}}
-      assert {:error, {:refused, "its plan could not be recorded: {:invalid_payload" <> _fields}} = Grooming.publish("default", ctx.issue, draft, [])
+      assert {:error, {:refused, "its plan could not be recorded: invalid payload: " <> _fields}} = Grooming.publish("default", ctx.issue, draft, [])
     end
 
     test "a plan that can't be recorded says so" do

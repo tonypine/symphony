@@ -119,6 +119,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   alias SymphonyElixir.Conductor.{Facts, Message}
   alias SymphonyElixir.{Config, DirectorMoves, DirectorQueue, Orchestrator, RepoTeams, RunStore}
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses.Dependencies
 
@@ -379,7 +380,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     case TicketRecord.fetch(issue_id, record_opts(opts)) do
       {:ok, %Issue{} = issue} -> {:ok, issue}
       {:error, :ticket_record_not_found} -> {:error, "the ticket has no record"}
-      {:error, reason} -> {:error, "the ticket could not be read: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "the ticket could not be read: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -444,7 +445,7 @@ defmodule SymphonyElixir.Conductor.Tree do
       {:ok, Enum.map(children, &%{id: &1.id, identifier: &1.identifier, title: Map.get(filed, &1.identifier, &1.title)})}
     else
       [] -> {:ok, []}
-      {:error, reason} -> {:error, if(is_binary(reason), do: reason, else: "the ticket's sub-tickets could not be read: #{inspect(reason)}")}
+      {:error, reason} -> {:error, if(is_binary(reason), do: reason, else: "the ticket's sub-tickets could not be read: #{FailureCause.describe(reason)}")}
     end
   end
 
@@ -550,7 +551,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
       case TicketPlan.write(repo_key, issue_id, next) do
         {:ok, _event} -> :ok
-        {:error, reason} -> {:error, "the sub-tickets' identifiers could not be written on the plan: #{inspect(reason)}"}
+        {:error, reason} -> {:error, "the sub-tickets' identifiers could not be written on the plan: #{FailureCause.describe(reason)}"}
       end
     end
   end
@@ -566,7 +567,7 @@ defmodule SymphonyElixir.Conductor.Tree do
       {:ok, children}
     else
       [_ | _] = missing -> {:error, "Symphony's records do not list #{Enum.join(missing, ", ")} under the ticket yet"}
-      {:error, reason} -> {:error, "the sub-tickets could not be read: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "the sub-tickets could not be read: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -591,7 +592,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     Enum.reduce_while(wanted, :ok, fn {blocker, child}, :ok ->
       case RunStore.add_dependency(child.id, blocker.id, :done) do
         :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, "#{child.identifier} could not be made to depend on #{blocker.identifier}: #{inspect(reason)}"}}
+        {:error, reason} -> {:halt, {:error, "#{child.identifier} could not be made to depend on #{blocker.identifier}: #{FailureCause.describe(reason)}"}}
       end
     end)
   end
@@ -613,7 +614,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
       case TransitionGuard.perform(child.id, :sub_ticket_promote, ctx, tracker: tracker(opts)) do
         :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, "#{child.identifier} could not be moved to #{@todo}: #{inspect(reason)}"}}
+        {:error, reason} -> {:halt, {:error, "#{child.identifier} could not be moved to #{@todo}: #{FailureCause.describe(reason)}"}}
       end
     end)
   end
@@ -625,7 +626,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
     case TransitionGuard.perform(issue_id, :groomed_split, ctx, tracker: tracker(opts)) do
       :ok -> :ok
-      {:error, reason} -> {:error, "the ticket could not be moved to the waiting state: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "the ticket could not be moved to the waiting state: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -800,7 +801,7 @@ defmodule SymphonyElixir.Conductor.Tree do
         {:error, "it has no record"}
 
       {:error, reason} ->
-        {:error, "it could not be read (#{inspect(reason)})"}
+        {:error, "it could not be read (#{FailureCause.describe(reason)})"}
     end
   end
 
@@ -1513,7 +1514,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   defp stop(child, reason, ctx, opts) do
     case Keyword.get(opts, :stop, &Orchestrator.stop_running/1).(child.identifier) do
       {:ok, %{stopped: true}} -> intervene(child, "stopped", reason, ctx)
-      other -> {:error, "its run was not stopped (#{inspect(other)})"}
+      {:ok, _not_stopped} -> {:error, "its run was not stopped (no run works on it)"}
+      reason -> {:error, "its run was not stopped (#{FailureCause.describe(reason)})"}
     end
   end
 
@@ -1583,7 +1585,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     current = for %{issue_id: on} <- dependencies(child.id), MapSet.member?(siblings, on), do: on
 
     with [] <- for(%{id: id, identifier: identifier} <- blockers, id not in current, {:error, reason} <- [RunStore.add_dependency(child.id, id, :done)], do: dependency_why(identifier, reason)),
-         [] <- for(on <- current, not MapSet.member?(wanted, on), {:error, reason} <- [RunStore.remove_dependency(child.id, on)], do: inspect(reason)) do
+         [] <- for(on <- current, not MapSet.member?(wanted, on), {:error, reason} <- [RunStore.remove_dependency(child.id, on)], do: FailureCause.describe(reason)) do
       # A removed dependency ends the wait a run's block report put on it, in this call.
       _lifted = Dependencies.lift_ticket(child.id)
       :ok
@@ -1593,7 +1595,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   end
 
   defp dependency_why(identifier, reason) do
-    why = if reason == :dependency_cycle, do: "would make a cycle: #{identifier} already waits on it", else: "could not be stored (#{inspect(reason)})"
+    why = if reason == :dependency_cycle, do: "would make a cycle: #{identifier} already waits on it", else: "could not be stored (#{FailureCause.describe(reason)})"
     "waiting on #{identifier} #{why}"
   end
 
@@ -1640,7 +1642,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   defp normalize(state), do: state |> to_string() |> String.trim() |> String.downcase()
 
   defp text(reason) when is_binary(reason), do: reason
-  defp text(reason), do: inspect(reason)
+  defp text(reason), do: FailureCause.describe(reason)
 
   defp by(%{issue: issue}), do: issue.identifier || issue.id
 
@@ -1666,12 +1668,12 @@ defmodule SymphonyElixir.Conductor.Tree do
   end
 
   defp link_and_promote(child, blockers, opts) do
-    case for(blocker <- blockers, {:error, reason} <- [depend(child, blocker)], do: "its dependency on #{blocker.identifier} (#{inspect(reason)})") do
+    case for(blocker <- blockers, {:error, reason} <- [depend(child, blocker)], do: "its dependency on #{blocker.identifier} (#{FailureCause.describe(reason)})") do
       [] ->
         ctx = %{repo_key: child.repo, issue_identifier: child.identifier}
 
         with {:error, reason} <- TransitionGuard.perform(child.id, :sub_ticket_promote, ctx, tracker: tracker(opts)),
-             do: {:error, "its move to #{@todo} (#{inspect(reason)})"}
+             do: {:error, "its move to #{@todo} (#{FailureCause.describe(reason)})"}
 
       failed ->
         {:error, Enum.join(failed, " or ")}

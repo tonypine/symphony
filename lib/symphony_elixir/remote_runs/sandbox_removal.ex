@@ -83,6 +83,7 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
   require Logger
 
   alias SymphonyElixir.{Config, Infrastructure, PrRun, RunStore, TicketEvents, TicketState, WorkspaceRemoval}
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, Places, SavedWork}
 
@@ -537,10 +538,10 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemoval do
     end
   end
 
-  defp sentence({:events, reason}), do: "its events could not be read (#{inspect(reason)})."
-  defp sentence({:run_specs, reason}), do: "the runs Symphony keeps could not be read (#{inspect(reason)})."
-  defp sentence({:hosts, reason}), do: "the hosts could not be read (#{inspect(reason)})."
-  defp sentence(reason), do: "a removal was not sent (#{inspect(reason)})."
+  defp sentence({:events, reason}), do: "its events could not be read (#{FailureCause.describe(reason)})."
+  defp sentence({:run_specs, reason}), do: "the runs Symphony keeps could not be read (#{FailureCause.describe(reason)})."
+  defp sentence({:hosts, reason}), do: "the hosts could not be read (#{FailureCause.describe(reason)})."
+  defp sentence(reason), do: "a removal was not sent (#{FailureCause.describe(reason)})."
 
   defp listed(host), do: get_in(host, [:last_report, "capacity", "sandboxes"]) || []
 

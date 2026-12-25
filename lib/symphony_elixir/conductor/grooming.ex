@@ -40,6 +40,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
 
   alias SymphonyElixir.Conductor.{Facts, Tree}
   alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection, TicketRecord}
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TicketEvents.Event
@@ -243,7 +244,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
     end
   end
 
-  defp unrecorded(reason), do: "its plan could not be recorded: #{inspect(reason)}"
+  defp unrecorded(reason), do: "its plan could not be recorded: #{FailureCause.describe(reason)}"
 
   defp shaped(repo_key, issue, %{shape: "split"} = plan, opts) do
     entries = Map.get(plan, :sub_tickets, [])

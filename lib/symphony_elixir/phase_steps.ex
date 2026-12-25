@@ -103,6 +103,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.{Artifacts, CheckProof, CheckSearch, ChecksHold, PromptSafety, Questions, TicketJourney}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
@@ -684,7 +685,7 @@ defmodule SymphonyElixir.PhaseSteps do
       {:ok, {text, status}} when details != %{} -> {:failed, [output, kept(text), "\n(exit status #{status})\n"], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
-      {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
+      {:error, reason} -> {:failed, [output, "(could not run: #{FailureCause.describe(reason)})\n"], %{}}
     end
   end
 

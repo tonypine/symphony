@@ -52,6 +52,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   """
 
   alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.FailureCause
 
   alias SymphonyElixir.{
     Artifacts,
@@ -770,7 +771,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     Enum.reduce_while(sources, {:ok, []}, fn path, {:ok, ids} ->
       case ingest_file(path, Map.merge(meta, %{label: Path.basename(path), kind: kind(path)}), roots) do
         {:ok, id} -> {:cont, {:ok, ids ++ [id]}}
-        {:error, reason} -> {:halt, artifact_refusal(type, path, "it could not be kept (#{FailureAnswer.cause(reason)})")}
+        {:error, reason} -> {:halt, artifact_refusal(type, path, "it could not be kept (#{FailureCause.describe(reason)})")}
       end
     end)
   end

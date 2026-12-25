@@ -18,6 +18,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   Each fact is cut to a bounded size.
   """
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.RepoManifest.LaunchSettings
 
@@ -83,7 +84,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   def gallery({:ok, _listing}), do: "- The Component Gallery: the built app's gallery lists no entry."
 
   def gallery({:error, {:qa_tool, code, message}}), do: "- The Component Gallery: its entries could not be listed (#{code}: #{message})."
-  def gallery({:error, reason}), do: "- The Component Gallery: its entries could not be listed (#{inspect(reason)})."
+  def gallery({:error, reason}), do: "- The Component Gallery: its entries could not be listed (#{FailureCause.describe(reason)})."
 
   defp entry_line(%{"id" => id} = entry) do
     kind = if is_binary(entry["kind"]), do: " (#{entry["kind"]})", else: ""

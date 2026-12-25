@@ -203,7 +203,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
              ] = FailedCheck.plan(%{name: "checks / macos checks"}, {:ok, job(%{failed_steps: steps})}, changes())
 
       assert [{:unknown, "GitHub names no failed step of lint"}] = FailedCheck.plan(%{name: "lint"}, {:ok, job(%{})}, changes())
-      assert [{:unknown, "Symphony could not read the result of lint on GitHub (:boom)"}] = FailedCheck.plan(%{name: "lint"}, {:error, :boom}, changes())
+      assert [{:unknown, "Symphony could not read the result of lint on GitHub (boom)"}] = FailedCheck.plan(%{name: "lint"}, {:error, :boom}, changes())
       assert FailedCheck.step_commands()[{"lint", "Run lint"}] == "mix lint"
     end
 
@@ -341,7 +341,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       checks = [%{name: "lint"}, %{name: "backend-ci", job_id: "102"}]
       assert {:turn, %{id: "handoff"}, nil} = walk(context(checks, %{}))
       assert [%{outcome: "passed"} = passed] = completed()
-      assert output(passed) =~ "(left to CI, which runs it again on the push: Symphony could not read the result of lint on GitHub (:no_job))
+      assert output(passed) =~ "(left to CI, which runs it again on the push: Symphony could not read the result of lint on GitHub (the check has no job to read))
 "
     end
 
@@ -383,7 +383,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       refute_received {:ran, "mix format --check-formatted"}
       assert output =~ "- coverage report: the modules below 100% coverage, in lib/app/thing.ex\n"
       assert output =~ "- format: its failed step, `mix format --check-formatted`\n"
-      assert output =~ "$ mix lint\n(could not run: :enoent)\n"
+      assert output =~ "$ mix lint\n(could not run: no such file or directory)\n"
 
       timeout = fn _command, _ms -> {:timeout, "still going"} end
       assert {:timeout, output} = FailedCheck.run(context([%{name: "format", job_id: "4"}], jobs), 60_000, timeout)
@@ -397,8 +397,8 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert {:turn, %{id: "handoff"}, nil} = walk(context(checks, jobs))
       assert [%{outcome: "passed"} = passed] = completed()
       assert output(passed) =~ "(left to CI, which runs it again on the push: Symphony has no way to run the step Run the Seatbelt tests of sandbox-ci tests outside GitHub; "
-      assert output(passed) =~ "Symphony could not read the result of lint on GitHub (:no_job); "
-      assert output(passed) =~ "Symphony could not read the result of audit on GitHub (:gh_down))"
+      assert output(passed) =~ "Symphony could not read the result of lint on GitHub (the check has no job to read); "
+      assert output(passed) =~ "Symphony could not read the result of audit on GitHub (GitHub could not be reached))"
       assert Questions.open({:ticket, @repo_key, @issue_id}) == []
     end
 
@@ -407,11 +407,11 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       context = context([], %{"2" => job(%{failed_steps: ["Run lint"]})}, overrides)
       assert {:ok, {output, 0}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end)
       assert output =~ "What failed on GitHub, run again on this run's commit:\n"
-      assert output =~ "(:no_pull_request)"
+      assert output =~ "(no pull request)"
 
       context = context([%{name: "lint", job_id: "5"}], %{})
       assert {:ok, {output, 0}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end)
-      assert output =~ "Symphony could not read the result of lint on GitHub (:no_job)"
+      assert output =~ "Symphony could not read the result of lint on GitHub (the check has no job to read)"
     end
 
     test "a failed step that drives an app's window never runs here: CI and the End-to-end tests step run it" do
@@ -454,7 +454,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert_received {:ran, "mix format --check-formatted"}
       assert output =~ "What failed on GitHub on #{String.slice(@head, 0, 8)}"
       assert output =~ "(left to CI, which runs it again on the push: Symphony could not read the result of lint on GitHub"
-      assert output =~ "Symphony could not read the result of audit on GitHub (:no_job)"
+      assert output =~ "Symphony could not read the result of audit on GitHub (the check has no job to read)"
     end
 
     test "with no failed check there is nothing to read or carry" do

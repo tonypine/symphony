@@ -39,6 +39,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   require Logger
 
   alias SymphonyElixir.Config.Schema.Phases
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.GitHub.{CiLog, CiRefusal}
 
   # The checks renamed on `main`, by their old names (as `normalize/1` reads them): a run from before
@@ -203,7 +204,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     case {ci_only(name), summary(name, Map.get(changes, :workflows, [])), read} do
       {%{why: why}, _summary, _read} -> [{:ci_only, name, why}]
       {nil, [_job | _more] = reported, _read} -> [{:summary, name, reported}]
-      {nil, nil, {:error, reason}} -> [{:unknown, "Symphony could not read the result of #{name} on GitHub (#{inspect(reason)})"}]
+      {nil, nil, {:error, reason}} -> [{:unknown, "Symphony could not read the result of #{name} on GitHub (#{FailureCause.describe(reason)})"}]
       {nil, nil, {:ok, job}} -> plan_job(name, job, changes)
     end
   end
@@ -392,7 +393,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
       {:ok, {text, 0}} -> run_shells(rest, shell, deadline, output <> line_ended(text))
       {:ok, {text, status}} -> {:failed, output <> line_ended(text) <> "(exit status #{status})\n"}
       {:timeout, text} -> {:timeout, output <> line_ended(text)}
-      {:error, reason} -> {:failed, output <> "(could not run: #{inspect(reason)})\n"}
+      {:error, reason} -> {:failed, output <> "(could not run: #{FailureCause.describe(reason)})\n"}
     end
   end
 

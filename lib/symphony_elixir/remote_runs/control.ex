@@ -28,6 +28,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   require Logger
 
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, DataCopy, HostCommand}
@@ -163,7 +164,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     else
       %{} -> {:refused, "run #{run_id} is on no host yet"}
       nil -> {:refused, "run #{run_id} has ended on its host"}
-      {:error, reason} -> {:refused, "Symphony could not keep it: #{inspect(reason)}"}
+      {:error, reason} -> {:refused, "Symphony could not keep it: #{FailureCause.describe(reason)}"}
     end
   end
 

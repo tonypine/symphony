@@ -40,7 +40,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
   (`without_left_to_ci/2`), `run_tests` refuses them (`refusal/2`), and the agent is told (`words/1`).
   """
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.ToolHomes
   alias SymphonyElixir.TestRunner
@@ -183,7 +183,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
       {:ok, {_output, 0}} -> :ok
       {:ok, {output, status}} -> {:error, "its installer ended with exit status #{status}: #{output |> String.trim() |> String.slice(-300, 300)}"}
       {:timeout, _output} -> {:error, "its installer did not end in #{div(@download_timeout_ms, 60_000)} minutes"}
-      {:error, reason} -> {:error, "its installer could not start: #{FailureAnswer.cause(reason)}"}
+      {:error, reason} -> {:error, "its installer could not start: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -346,7 +346,7 @@ defmodule SymphonyElixir.Runner.PlaywrightBrowser do
     port = Port.open({:spawn_executable, shell}, [:binary, :exit_status, :stderr_to_stdout, args: ["--headless", "--no-sandbox", "--disable-gpu", "--dump-dom", "data:,symphony-probe"]])
     probe_result(port, "", System.monotonic_time(:millisecond) + timeout_ms)
   rescue
-    error in ErlangError -> {:error, "its headless shell could not start for this sandbox's user (#{FailureAnswer.cause(error.original)})"}
+    error in ErlangError -> {:error, "its headless shell could not start for this sandbox's user (#{FailureCause.describe(error.original)})"}
   end
 
   defp probe_result(port, output, deadline) do

@@ -1423,7 +1423,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
       assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), opts)
 
       assert_received {:review_agent_sequence_call, 1, prompt, _opts}
-      assert prompt =~ "Pull request: Symphony could not read its title and description ({:gh_failed"
+      assert prompt =~ "Pull request: Symphony could not read its title and description (GitHub answered: HTTP 502 (gh ended with status 1))."
       assert prompt =~ "Read them with the `github_get_pull_request` tool"
     end
 

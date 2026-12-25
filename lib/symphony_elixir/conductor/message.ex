@@ -107,6 +107,7 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Steer, Tree, Watch}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.DependsOn
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.RunQuestions
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
@@ -527,7 +528,7 @@ defmodule SymphonyElixir.Conductor.Message do
       :ok
     else
       {:error, {:invalid_plan, reasons}} -> {:error, "its plan was refused: " <> Enum.join(reasons, "; ")}
-      {:error, reason} -> {:error, "its plan could not be recorded: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "its plan could not be recorded: #{FailureCause.describe(reason)}"}
     end
   end
 

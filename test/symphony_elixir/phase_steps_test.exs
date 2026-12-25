@@ -1320,7 +1320,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
           assert {:turn, %ListStep{id: "code"}, %{step: %ListStep{id: "findings"}, output: output}} =
                    PhaseSteps.run_machine_steps(steps, step(steps, "findings"), context)
 
-          assert output =~ "(could not run: :invalid_issue_id)"
+          assert output =~ "(could not run: invalid issue id)"
           refute output =~ "No open findings"
         end)
 
@@ -1569,9 +1569,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:end, %{step: %Step{id: "lint"}, output: output}} =
                PhaseSteps.run_machine_steps(steps, step(steps, "lint"), context(ctx, %{"lint" => [{:error, :enoent}]}))
 
-      assert output =~ "could not run: :enoent"
+      assert output =~ "could not run: no such file or directory"
       assert [%{payload: %{outcome: "failed", returns_to: "end", returns_to_title: "the end of the run"} = payload}] = events("step.completed")
-      assert payload.reason == "`lint` could not run: :enoent"
+      assert payload.reason == "`lint` could not run: no such file or directory"
     end
 
     test "a failed step's reason names the command that ended it, how it ended and the last line it printed" do

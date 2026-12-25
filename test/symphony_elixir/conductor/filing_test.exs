@@ -209,7 +209,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   test "a filing the record refuses is the error, and nothing is recorded", ctx do
     Process.put(:create_result, {:error, :disk_full})
-    assert {:error, "the ticket could not be filed: {:file_ticket_failed, :disk_full}"} = file(ctx, route())
+    assert {:error, "the ticket could not be filed: the disk is full"} = file(ctx, route())
     assert events(ctx.issue_id, "ticket.filed") == []
   end
 
@@ -218,9 +218,9 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{relation: "blocks", existing: false, unheld: ":store_down"} = filed} = file(ctx, route(), @settings, hold: hold)
+        assert {:ok, %{relation: "blocks", existing: false, unheld: "store down"} = filed} = file(ctx, route(), @settings, hold: hold)
 
-        assert Filing.message(filed, "Cycle has no Mac app.") =~ "This ticket could not be held on it (:store_down), so it goes on for now."
+        assert Filing.message(filed, "Cycle has no Mac app.") =~ "This ticket could not be held on it (store down), so it goes on for now."
       end)
 
     assert log =~ "could not hold it"
@@ -337,7 +337,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
       assert Filing.message(filed, nil) ==
                "I filed `#{identifier}` as a sub-ticket to do first: #{route().title}. This ticket waits for it to be Done, then continues where it stopped."
 
-      assert Filing.message(Map.put(filed, :unheld, ":boom"), nil) =~ "This ticket could not be held on it (:boom), so it goes on for now."
+      assert Filing.message(Map.put(filed, :unheld, "boom"), nil) =~ "This ticket could not be held on it (boom), so it goes on for now."
 
       facts = Filing.facts(Facts.events(ctx.issue_id), @settings, repos: ["default"])
       assert facts.relations == ["before", "after"]
@@ -403,7 +403,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     test "a sub-ticket whose hold can't be set is logged, and stays filed with its ask", ctx do
       hold = fn _repo_key, _issue, _identifier -> {:error, :store_down} end
       first = route(%{relation: "before", title: "Held badly"})
-      log = capture_log(fn -> assert {:ok, %{unheld: ":store_down"}} = file(ctx, first, @settings, hold: hold) end)
+      log = capture_log(fn -> assert {:ok, %{unheld: "store down"}} = file(ctx, first, @settings, hold: hold) end)
       assert log =~ "could not hold"
       {id, _identifier} = new_ticket()
       assert %{phase: "Todo"} = record(id)

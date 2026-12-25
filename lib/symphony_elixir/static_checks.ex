@@ -34,7 +34,7 @@ defmodule SymphonyElixir.StaticChecks do
   rewrote, read the same way, is a finding.
   """
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.{ProjectFiles, TestRunner, Workspace}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest.Toolchain
@@ -276,7 +276,7 @@ defmodule SymphonyElixir.StaticChecks do
       {:ok, {_output, 0}} -> {:ran, []}
       {:ok, {output, status}} -> ended(String.replace(output, @ansi, ""), status, adapter, dirs)
       {:timeout, _output} -> {:unrun, "stopped: no result within #{ceil(remaining_ms / 1000)} s"}
-      {:error, reason} -> {:unrun, "could not run: #{FailureAnswer.cause(reason)}"}
+      {:error, reason} -> {:unrun, "could not run: #{FailureCause.describe(reason)}"}
     end
   end
 

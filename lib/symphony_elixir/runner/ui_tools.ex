@@ -82,6 +82,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   require Logger
 
   alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
@@ -1591,7 +1592,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp unreadable_picture(state, entry, reason),
-    do: {{:error, "adapter_fault", "the picture of #{entry.product.name}'s window could not be read: #{FailureAnswer.cause(reason)}"}, state}
+    do: {{:error, "adapter_fault", "the picture of #{entry.product.name}'s window could not be read: #{FailureCause.describe(reason)}"}, state}
 
   defp locator_usage(tool) do
     "#{ToolNames.marker_or_given(tool)} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
@@ -2696,7 +2697,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     else
       refused ->
         Logger.warning("A file the UI adapter wrote on the host was not brought back: file=#{relative} reason=#{inspect(refused)}")
-        {:error, "it was not brought back from the host: #{FailureAnswer.cause(refused)}"}
+        {:error, "it was not brought back from the host: #{FailureCause.describe(refused)}"}
     end
   end
 

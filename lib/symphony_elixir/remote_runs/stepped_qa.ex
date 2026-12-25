@@ -20,6 +20,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   """
 
   alias SymphonyElixir.Config.Schema.Phases.Step
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.{QaAgent, TicketJourney}
   alias SymphonyElixir.QaAgent.Verdict
 
@@ -81,7 +82,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQa do
   def result({:ok, %{result: result, tokens: tokens} = run}),
     do: %{"result" => Verdict.to_map(result), "app_check" => Map.get(result, :app_check), "tokens" => tokens_map(tokens), "session_id" => Map.get(run, :session_id)}
 
-  def result({:error, reason, tokens}), do: %{"error" => inspect(reason, limit: 50, printable_limit: 2_000), "tokens" => tokens_map(tokens)}
+  def result({:error, reason, tokens}), do: %{"error" => FailureCause.describe(reason), "tokens" => tokens_map(tokens)}
 
   @doc """
   The pass `run.finished`'s `qa.stepped` reports (`result/1`), as `Steps.run/6` answers it, read

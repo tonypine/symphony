@@ -130,7 +130,7 @@ defmodule SymphonyElixir.RemoteRuns.SteppedQaTest do
   test "a pass that could not end, or a report Symphony cannot read, is an error" do
     reported = {:error, {:qa_agent_failed, :port_exit}, QaAgent.empty_tokens()} |> SteppedQa.result() |> Jason.encode!() |> Jason.decode!()
     assert {:error, {:host_qa_steps, error}, %{total_tokens: 0}} = SteppedQa.read_result(reported)
-    assert error =~ "port_exit"
+    assert error == "qa agent failed: port exit"
 
     assert {:error, {:host_qa_steps, "the pass's verdict could not be read: `verdict` must be one of pass, fail or blocked."}, tokens} =
              SteppedQa.read_result(%{"result" => %{"verdict" => "maybe"}, "tokens" => nil})

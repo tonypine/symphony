@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Runner.AppServices do
   (`SymphonyElixir.Runner.UiTools`).
   """
 
-  alias SymphonyElixir.AgentTools.FailureAnswer
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Product}
   alias SymphonyElixir.Runner.AgentSocket
@@ -304,7 +304,7 @@ defmodule SymphonyElixir.Runner.AppServices do
     case AgentSocket.request(socket, "POST", @path, body, timeout_ms: timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, {:refused, status, String.trim(body)}}
-      {:error, reason} -> {:error, {:unreachable, FailureAnswer.cause(reason)}}
+      {:error, reason} -> {:error, {:unreachable, FailureCause.describe(reason)}}
     end
   end
 
@@ -316,7 +316,7 @@ defmodule SymphonyElixir.Runner.AppServices do
     case AgentSocket.request(socket, "DELETE", path, nil, timeout_ms: @stop_timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, "the host could not remove the app services (#{status}): #{String.trim(body)}"}
-      {:error, reason} -> {:error, "the app services could not be removed: #{FailureAnswer.cause(reason)}"}
+      {:error, reason} -> {:error, "the app services could not be removed: #{FailureCause.describe(reason)}"}
     end
   end
 

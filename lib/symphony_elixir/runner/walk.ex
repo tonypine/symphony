@@ -74,6 +74,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.AgentTools.WorkspaceState
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps
@@ -415,7 +416,7 @@ defmodule SymphonyElixir.Runner.Walk do
     Enum.reduce_while(encoded, {:ok, []}, fn step, {:ok, steps} ->
       case Step.decode(step) do
         {:ok, decoded} -> {:cont, {:ok, steps ++ [decoded]}}
-        {:error, reason} -> {:halt, {:failed, @prepare_step, "The spec's step list could not be read: #{inspect(reason)}"}}
+        {:error, reason} -> {:halt, {:failed, @prepare_step, "The spec's step list could not be read: #{FailureCause.describe(reason)}"}}
       end
     end)
   end
@@ -1101,7 +1102,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
       {:error, reason} ->
         tell_usage_limit(reason, context)
-        {:failed, step.id, "The agent's turn failed: #{inspect(reason)}"}
+        {:failed, step.id, "The agent's turn failed: #{FailureCause.describe(reason)}"}
     end
   end
 
@@ -1584,7 +1585,7 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp delivered(:ok), do: :ok
-  defp delivered({:error, reason}), do: {:error, "Symphony did not take the run's reports: #{inspect(reason)}"}
+  defp delivered({:error, reason}), do: {:error, "Symphony did not take the run's reports: #{FailureCause.describe(reason)}"}
 
   defp head(context) do
     with true <- File.dir?(context.workspace),

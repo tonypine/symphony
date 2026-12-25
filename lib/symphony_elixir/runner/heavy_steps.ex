@@ -14,6 +14,7 @@ defmodule SymphonyElixir.Runner.HeavySteps do
 
   require Logger
 
+  alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Runner.AgentSocket
 
   @path "/run/heavy-step"
@@ -154,7 +155,7 @@ defmodule SymphonyElixir.Runner.HeavySteps do
   defp none(request, asker, wait, reason) do
     Logger.warning("The host gives no turn for the heavy step #{request.name}, so it runs now: #{inspect(reason)}")
     waited_ms = if wait.waited?, do: now() - wait.started, else: 0
-    asker.on_wait.({:started, request.name, waited_ms, "The host gives no turn for heavy steps: #{String.slice(inspect(reason), 0, 400)}"})
+    asker.on_wait.({:started, request.name, waited_ms, "The host gives no turn for heavy steps: #{String.slice(FailureCause.describe(reason), 0, 400)}"})
     nil
   end
 
