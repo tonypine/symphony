@@ -716,7 +716,8 @@ Symphony's tools that read the code, its CI and its services and none that reads
 request, traces the newest draft from end to end (`plan.traced`: the segments of its
 path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
 closed or open by the same session in the same turn, told of them only once its own trace is written and
-stored, `plan.trace_read`, so marks that fail are asked again alone; an answer that holds no trace
+stored, `plan.trace_read`, so marks that fail are asked again alone, and a draft that an ask or a message has changed first is given what
+that trace found; an answer that holds no trace
 Symphony can read goes back once in the same turn), a draft with an open major gap is drafted again, and
 one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
@@ -757,7 +758,9 @@ draft of a split may hold each new sub-ticket's own `plan` (left out of `plan.wr
 trace reads), recorded on the sub-ticket as its first `plan.drafted` when it is created, so its loop starts with the
 trace, at the dispatch it starts at; an ask or a message that comes after makes it drafted again as any
 draft, and a sub-ticket with no plan, or whose plan is refused by then (said in a note on it), is drafted from
-its ask. The first trace of a sub-ticket reads its parent's segments that it owns (`parent_segments`) as read:
+its ask. A draft turn that its time limit or the model's length limit cut (`signal_details.cut_by` of its
+`run.ended`, from the run's own end or the harness's stop reason) is taken again asking for no sub-ticket's `plan`,
+and the first such cut does not count toward the 2 failed steps. The first trace of a sub-ticket reads its parent's segments that it owns (`parent_segments`) as read:
 one with no gap stands when the parent's trace read the code at the commit the sub-ticket's workspace is at, or when it
 names its `files` and git lists none of them as changed since that commit; any other is marked
 `read_again`, and a trace that says it stands is refused. On

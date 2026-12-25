@@ -114,7 +114,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   tokens.
   """
 
-  alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
+  alias SymphonyElixir.Conductor.{Filing, Grooming, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.FailingTests
@@ -659,6 +659,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       budget: budget(record, events, opts)
     }
     |> put_present(:main_runs, main_runs(events))
+    |> put_present(:leave_sub_ticket_plans_out, if(Grooming.cut_drafts(events) != [], do: true))
     |> Map.merge(drafted(PlanTrace.draft(events), events))
     |> put_map(map(record, opts), PlanTrace.draft(events))
   end
@@ -768,7 +769,7 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The newest trace of an earlier draft, when the slice did not change since it.
   defp earlier_round(%Event{id: id} = drafted, events, map, slice) do
-    traced = Enum.find(Enum.reverse(events), &(&1.type == "plan.traced"))
+    traced = events |> Enum.reverse() |> Enum.find(&trace_before?(&1, id))
     earlier = traced && Enum.find(events, &(&1.type == "plan.drafted" and &1.id == payload(traced, :draft_id)))
 
     if slice && earlier && earlier.id != id && slice(map, earlier.payload) == slice do
@@ -776,6 +777,10 @@ defmodule SymphonyElixir.Conductor.Facts do
       %{segments: flagged_segments(traced.payload), changed: changed(before, now)}
     end
   end
+
+  # A trace that was only read counts once its draft was changed: until then it is the one being marked.
+  defp trace_before?(%Event{type: "plan.trace_read"} = read, draft_id), do: payload(read, :draft_id) != draft_id
+  defp trace_before?(event, _draft_id), do: event.type == "plan.traced"
 
   defp flagged_segments(traced) do
     flagged = for gap <- payload_field(traced, :gaps) || [], into: MapSet.new(), do: payload_field(gap, :segment)
@@ -881,13 +886,14 @@ defmodule SymphonyElixir.Conductor.Facts do
   defp drafted(nil, _events), do: %{}
 
   defp drafted(%Event{id: id} = draft, events) do
-    trace = Enum.find(events, &(&1.type == "plan.traced" and payload(&1, :draft_id) == id))
+    # A trace that was read and never marked is the freshest reading of the draft all the same.
+    trace = events |> Enum.reverse() |> Enum.find(&(&1.type in ["plan.traced", "plan.trace_read"] and payload(&1, :draft_id) == id))
     refused = Enum.find(events, &(&1.type == "plan.publish_refused" and payload(&1, :draft_id) == id))
 
     drop_nil(%{
-      last_draft: last_draft(draft),
+      last_draft: draft |> last_draft() |> drafted_again(events),
       last_trace: trace && Map.take(trace.payload, [:segments, :gaps]),
-      open_gaps: PlanTrace.open_majors(events),
+      open_gaps: PlanTrace.found_majors(events),
       publish_refused: refused && payload(refused, :reason)
     })
   end
@@ -904,6 +910,10 @@ defmodule SymphonyElixir.Conductor.Facts do
     |> Map.replace_lazy(:checks, &draft_checks/1)
     |> Map.replace_lazy(:sub_tickets, fn entries -> Enum.map(entries, &Map.replace_lazy(&1, :plan, fn plan -> %{plan | checks: draft_checks(plan.checks)} end)) end)
   end
+
+  @doc "The `last_draft` as the next draft changes it: without its sub-tickets' plans once a limit cut a draft (`Grooming.cut_drafts/1`)."
+  @spec drafted_again(map(), [Event.t()]) :: map()
+  def drafted_again(last_draft, events), do: if(Grooming.cut_drafts(events) == [], do: last_draft, else: TicketPlan.without_sub_ticket_plans(last_draft))
 
   # A draft's checks in the words an answer gives them in: the app state a check needs is its `needs`.
   defp draft_checks(checks) do
