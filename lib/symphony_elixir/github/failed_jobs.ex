@@ -11,6 +11,9 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   adds no evidence of its own, as a gate that sums up the others' results (`needs:` them,
   `if: always()`) does. Jobs whose times GitHub does not give are all causes.
 
+  A job whose runner's disk was full (`full_disk` on it, in words: `SymphonyElixir.MainWorkflows` puts it there) failed for the
+  disk: it is no cause and is never read, and a job that waited for it is judged as one that waited for a cause.
+
   Each failed job's log is read whole (`SymphonyElixir.GitHub.PullRequest.job_log/3`), and its
   failed step's lines are cut out of it by their times (`SymphonyElixir.GitHub.StepLog.isolate/2`).
   When they cannot be, the job's lines up to its first `##[error]` line stand in, and the evidence
@@ -89,9 +92,12 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   """
   @spec causes([map()]) :: [map()]
   def causes(jobs) when is_list(jobs) do
-    failed = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions))
-    Enum.reject(failed, fn job -> Enum.any?(failed, &(&1 != job and held_up?(job, &1))) end)
+    failed = Enum.filter(jobs, &failed?/1)
+    Enum.reject(failed, fn job -> full_disk?(job) or Enum.any?(failed, &(&1 != job and held_up?(job, &1))) end)
   end
+
+  defp failed?(job), do: Map.get(job, :conclusion) in @failed_conclusions
+  defp full_disk?(job), do: is_map_key(job, :full_disk)
 
   # Whether `job` started at or after `other` completed: it waited for it.
   defp held_up?(job, other) do
@@ -124,7 +130,7 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   @spec read(String.t(), [map()], keyword()) :: [evidence()]
   def read(repo, jobs, opts) when is_binary(repo) and is_list(jobs) do
     causes = causes(jobs)
-    later = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions and &1 not in causes))
+    later = Enum.filter(jobs, &(failed?(&1) and not full_disk?(&1) and &1 not in causes))
     {evidence_opts, gh_opts} = Keyword.split(opts, [:manifest])
 
     # The causes first, whatever order the API lists them in, so a later job never takes a cause's place.
@@ -140,9 +146,20 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   """
   @spec left_out([map()], [evidence()]) :: [map()]
   def left_out(jobs, evidence) do
-    failed = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions))
+    failed = Enum.filter(jobs, &(failed?(&1) and not full_disk?(&1)))
     shown = Enum.map(evidence, & &1.job_id)
     if length(failed) > @max_jobs, do: Enum.reject(failed, &(Map.get(&1, :id) in shown)), else: []
+  end
+
+  @doc """
+  `jobs` without the failed ones whose runner's disk was full (`full_disk`), nor those that only sum them up: no failed job is left
+  when nothing else failed. Reads the logs `read/3` reads, with its `opts`.
+  """
+  @spec reject_full_disks(String.t(), [map()], keyword()) :: [map()]
+  def reject_full_disks(repo, jobs, opts) do
+    evidence = read(repo, jobs, opts)
+    ids = Enum.map(evidence, & &1.job_id) ++ Enum.map(left_out(jobs, evidence), & &1.id)
+    Enum.filter(jobs, &(not failed?(&1) or &1.id in ids))
   end
 
   defp read_evidence(job, {:ok, log}, opts) do

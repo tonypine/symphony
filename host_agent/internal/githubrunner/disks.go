@@ -2,6 +2,7 @@ package githubrunner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,13 +12,15 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 // A job's Docker and caches are each an ext4 file system in a file of the VM's, its size a share of its place's disk, on a
 // loop device a Docker volume of the runner's mounts. The VM's own file system is ext4 with no project quotas (Ubuntu's
 // cloud image), and Docker caps a container's disk only on XFS with them: a file of a fixed size is the cap that needs
 // nothing of the VM's file system. It is sparse, so it takes only what the job wrote. The files stay for the repository's
-// next job in the place, as the volumes did; the loop devices and the volumes go with the runner.
+// next job in the place while they have room for it (prepareDisk), and one that a job filled goes with that job's runner; the
+// loop devices and the volumes always do.
 //
 // All the files together may never grow past the VM's disk less its reserve (capacity.DiskReserveGB), nor past what is
 // free less its floor (capacity.DiskFloorGB), counted full whatever they hold now: sizeDisks removes the files unused longest for that,
@@ -50,11 +53,14 @@ var cacheVariables = []struct{ name, folder string }{
 	{"SYMPHONY_BUILD_STORE", "builds"}, {"SYMPHONY_BUILD_KEPT", "build-folders"},
 }
 
-// diskParts are a job's disks, where they are mounted in its container, and the quarters of its place's share each takes.
+// diskParts are a job's disks, where they are mounted in its container, the quarters of its place's share each takes, and the
+// share of its bytes and of its files that has to be free for the next job to start from it (prepareDisk). How much an image
+// build needs is not known: 40% of the Docker disk leaves it 18 GB of a 60 GB place's 45. The cache disk's tools write less.
 var diskParts = []struct {
 	name, mountedAt string
 	quarters        int64
-}{{"docker", "/var/lib/docker", 3}, {"cache", cacheMount, 1}}
+	keptFreePercent int64
+}{{"docker", "/var/lib/docker", 3, 40}, {"cache", cacheMount, 1, 20}}
 
 func (c *Containers) disks() string {
 	if c.Disks != "" {
@@ -68,6 +74,15 @@ func (c *Containers) fileSystem() (sizeGB, freeGB float64) {
 		return c.FileSystem()
 	}
 	return machine.DiskGB(), machine.DiskFreeGB()
+}
+
+// mountedUse is the use of the file system mounted at path, false when none is.
+func (c *Containers) mountedUse(path string) (manifest.DiskUse, bool) {
+	if c.MountedUse != nil {
+		return c.MountedUse(path)
+	}
+	use, mounted := machine.MountedUse(path)
+	return manifest.DiskUse(use), mounted
 }
 
 // keptDisks are the files of one repository's and place's disks, by their volumes' name.
@@ -220,7 +235,12 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareG
 		if err := detachLoops(ctx, file); err != nil {
 			return nil, err
 		}
-		if err := makeDisk(ctx, file, size); err != nil {
+		disk, err := prepareDisk(ctx, part.name, file, size, part.keptFreePercent)
+		if err != nil {
+			return nil, err
+		}
+		start, err := json.Marshal(disk)
+		if err != nil {
 			return nil, err
 		}
 		// Which are unused longest is told by it.
@@ -233,6 +253,7 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareG
 		}
 		volume := containerName(id) + "-" + part.name
 		if _, err := run(ctx, nil, "docker", "volume", "create", "--label", runnerLabel+"="+id, "--label", diskLabel+"="+file,
+			"--label", startLabel+"="+string(start),
 			"--driver", "local", "--opt", "type=ext4", "--opt", "device="+strings.TrimSpace(device), volume); err != nil {
 			return nil, err
 		}
@@ -241,11 +262,51 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareG
 	return mounts, nil
 }
 
-// makeDisk has an ext4 file system of size bytes in file. One of another size is made again: the cache in it is lost.
-func makeDisk(ctx context.Context, file string, size int64) error {
-	if info, err := os.Stat(file); err == nil && info.Size() == size {
-		return nil
+// prepareDisk has the disk of name and size bytes in file for a job that starts, and answers what is known of it. The one the
+// repository's last job in the place left is kept only when keptFreePercent of its bytes and of its files are free: nothing on
+// it is needed, as the job's tools fetch or make it again, and a job must not fail for what the ones before it left.
+func prepareDisk(ctx context.Context, name, file string, size, keptFreePercent int64) (manifest.GitHubRunnerDisk, error) {
+	disk := manifest.GitHubRunnerDisk{Name: name, SizeBytes: size}
+	start, why := readKeptUse(ctx, file, size, keptFreePercent)
+	if why == "" {
+		disk.Reused, disk.Start = true, start
+		return disk, nil
 	}
+	disk.MadeWhy = why
+	if err := makeDisk(ctx, file, size); err != nil {
+		return disk, err
+	}
+	start, err := readFileUse(ctx, file)
+	if err != nil {
+		disk.Problem = "What it held at the job's start could not be read: " + err.Error()
+	}
+	disk.Start = start
+	return disk, nil
+}
+
+// readKeptUse is what the disk kept in file holds, or why a job of size can't start from it (prepareDisk).
+func readKeptUse(ctx context.Context, file string, size, keptFreePercent int64) (use *manifest.DiskUse, why string) {
+	info, err := os.Stat(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "none was kept"
+	}
+	if err == nil && info.Size() != size {
+		return nil, fmt.Sprintf("the one kept was of %.1f GB", inGB(info.Size()))
+	}
+	if err == nil {
+		use, err = readFileUse(ctx, file)
+	}
+	if err != nil {
+		return nil, "the one kept could not be read: " + err.Error()
+	}
+	if lack := getLackOfRoom(*use, keptFreePercent); lack != "" {
+		return nil, "the one kept " + lack
+	}
+	return use, ""
+}
+
+// makeDisk makes an empty ext4 file system of size bytes in file, in place of the one there.
+func makeDisk(ctx context.Context, file string, size int64) error {
 	part := file + ".part"
 	made, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -297,6 +358,10 @@ func volumesOf(ctx context.Context, label string) (map[string][2]string, error) 
 	for _, name := range strings.Fields(names) {
 		said, err := run(ctx, nil, "docker", "volume", "inspect", "--format",
 			`{{index .Labels "`+runnerLabel+`"}} {{index .Labels "`+diskLabel+`"}}`, name)
+		// Another runner's end removed it since it was listed.
+		if isMissingVolume(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -306,12 +371,19 @@ func volumesOf(ctx context.Context, label string) (map[string][2]string, error) 
 	return volumes, nil
 }
 
-// removeDisks removes runner id's volumes, then the loop devices on their files; the files stay.
+// isMissingVolume is whether err is Docker's for a volume that is not there, however it words it.
+func isMissingVolume(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such volume")
+}
+
+// removeDisks removes runner id's volumes, then the loop devices on their files. The files stay, but for those the job filled:
+// the next job of the repository, that one run again among them, starts from an empty disk.
 func (c *Containers) removeDisks(ctx context.Context, id string) error {
 	volumes, err := volumesOf(ctx, runnerLabel+"="+id)
 	if err != nil {
 		return err
 	}
+	filled := c.listFilledDisks(id)
 	for name, of := range volumes {
 		if _, err := run(ctx, nil, "docker", "volume", "rm", "--force", name); err != nil {
 			return err
@@ -321,7 +393,13 @@ func (c *Containers) removeDisks(ctx context.Context, id string) error {
 				return err
 			}
 		}
+		if filled[of[1]] {
+			if err := removeIfThere(of[1]); err != nil {
+				return err
+			}
+		}
 	}
+	c.forgetDisks(id)
 	return nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -252,9 +253,11 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 		t.Fatal("updated over a job")
 	}
 
-	machine.put(Found{ID: "rnr_1", Status: 137, Why: "It was killed.", Output: "last"})
+	disks := []manifest.GitHubRunnerDisk{{Name: "docker", SizeBytes: 12 << 30, Reused: true, Full: true, Start: &manifest.DiskUse{UsedBytes: 3 << 30, UsedInodes: 7},
+		Peak: &manifest.DiskUse{UsedBytes: 12 << 30, UsedInodes: 9}}, {Name: "cache", SizeBytes: 4 << 30, MadeWhy: "none was kept"}}
+	machine.put(Found{ID: "rnr_1", Status: 137, Why: "It was killed.", Output: "last", Disks: disks})
 	reported := runners.Reported(ctx)
-	if want := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, Broke: true, Why: "It was killed.", Output: "last"}); len(reported) != 1 || reported[0] != want {
+	if want := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, Broke: true, Why: "It was killed.", Output: "last", Disks: disks}); len(reported) != 1 || !reflect.DeepEqual(reported[0], want) {
 		t.Fatalf("reported %+v", reported)
 	}
 	machine.removes = errors.New("busy")
@@ -263,7 +266,14 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 		t.Fatal("not removed, and no longer said")
 	}
 	machine.removes = nil
+	logs := &strings.Builder{}
+	runners.Log.SetOutput(logs)
 	runners.Taken(ctx, reported)
+	const said = "GitHub runner rnr_1 ended: docker disk of 12.0 GB, kept from the last job, 3.0 GB and 7 files at the start, 12.0 GB and 9 files at most, FULL; " +
+		"cache disk of 4.0 GB, made new (none was kept)"
+	if !strings.Contains(logs.String(), said) {
+		t.Fatalf("logs %s", logs)
+	}
 	if reported := runners.Reported(ctx); reported == nil || len(reported) != 0 {
 		t.Fatalf("reported %+v", reported)
 	}
@@ -329,7 +339,7 @@ func TestTheEndOfARunnerIsReportedAtOnceWithWhetherItTookAJob(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("its end waits for the next report")
 	}
-	if want, reported := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, TookJob: true}), runners.Reported(ctx); len(reported) != 1 || reported[0] != want {
+	if want, reported := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, TookJob: true}), runners.Reported(ctx); len(reported) != 1 || !reflect.DeepEqual(reported[0], want) {
 		t.Fatalf("reported %+v", reported)
 	}
 	if len(changed) != 0 {

@@ -828,6 +828,13 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   of the VM, 20 GB or a quarter of a larger disk: 60 GB of 80 with one place, 30 GB with two. The files stay for the
   repository's next job in the place, and the job's environment points its tools at the cache one (`cacheVariables` in
   `disks.go`: GitHub's tool cache, `XDG_CACHE_HOME`, npm's cache, pnpm's store, turbo's cache, `symphony-build`'s builds).
+  A kept disk is used again only while it has room for the next job, for bytes and for files (inodes): 40% free of the Docker
+  one, 20% of the cache one (`diskParts`). The agent reads that from the file before anyone mounts it (`dumpe2fs -h`), and makes
+  the disk again when it has less or can't be read; nothing on it is needed, as the job's tools fetch or make it again. While the job runs, the
+  disk watch's look, every two seconds, reads how full each is (`diskuse.go`). The runner's end reports each disk's `size_bytes`,
+  `reused` or `made_why`, use at the `start`, `peak` and `end`, and `full` (less than 5% of its bytes or files left at any time:
+  a docker build that fails for want of room gives it back at once, so the end alone would not show it). They stay on the runner's row as `disks`
+  (`GitHubRunners.Disks`), its `ended_why` names a full one, and the log has them. A disk its job filled goes with the runner.
   They count: all of them full may not pass the disk less the reserve, nor leave less
   free than half of it. A start first removes the files of jobs that ended, those unused longest first, then gives the job
   less, and under 5 GB it is refused and the runner says why. The volumes and loop devices go with the runner, and the
@@ -919,7 +926,9 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
 - The agent says whether a runner took a job, from what GitHub's program prints (`Running job: `), and reports a runner's end at
   once. Symphony then asks GitHub for the repository's jobs, unless a delivery said it already, and starts the next one's runner in the
   same look. A runner that took a job is no failed start.
-- A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person. A job whose
+- A job whose runner broke, or that filled a disk of its runner's, runs again once. One that fills its disk on a later attempt
+  too is recorded, once, as `infrastructure.github_job_not_rerun`, with the disk and the attempt; no one is asked, and no fix
+  ticket is filed on the repository for either attempt (`MainWorkflows`). A job of `release.yml` never does by itself: a question asks a person. A job whose
   workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is
   asked: `infrastructure.github_job_not_rerun` records it, with the cause.
 - The third runner in a row that fails on a VM for the same reason with no job yet is recorded, once, as

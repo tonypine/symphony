@@ -1,7 +1,9 @@
 defmodule SymphonyElixir.GitHubRunners.Reruns do
   @moduledoc """
-  A job whose runner broke, or whose VM did, runs again: once, when GitHub has called it failed and its workflow run is over,
-  since GitHub reruns no job before. A job on its second attempt already is left failed.
+  A job whose runner broke, or whose VM did, or that filled a disk of its runner's (`SymphonyElixir.GitHubRunners.Disks`), runs
+  again: once, when GitHub has called it failed and its workflow run is over, since GitHub reruns no job before. The disk it filled
+  went with its runner, so it starts on an empty one. A job on its second attempt already is left failed; when it filled a disk,
+  `infrastructure.github_job_not_rerun` says so on the infrastructure stream, with the disk.
 
   A job whose workflow Symphony has not read yet is neither rerun nor asked about: it may be a release's. A release's job is never rerun by itself,
   as it may have published something before it broke: Symphony asks a person
@@ -17,40 +19,52 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
 
   alias SymphonyElixir.{BuildInfo, Questions, TicketEvents}
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
-  alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Runners}
+  alias SymphonyElixir.GitHubRunners.{Api, Demand, Disks, Jobs, Runners}
   alias SymphonyElixir.Infrastructure.{GitHubJob, Store}
 
   @asker %{kind: :rule, name: "github_runners"}
   @most_workflow_read_failures 3
 
-  @doc "Reruns, or asks about, each job of `repositories` (key and GitHub name) that a broken runner had."
+  @doc "Reruns, or asks about, each job of `repositories` (key and GitHub name) that had a broken runner or a full disk."
   @spec look([%{key: String.t(), github: String.t()}], keyword()) :: :ok
   def look(repositories, opts) do
-    lost = for %{lost: true, id: name} <- Runners.list(), into: MapSet.new(), do: name
+    runners = Runners.list()
+    # What each job that filled a disk of its runner's filled, by the runner's id, which is its name on GitHub.
+    full = for runner <- runners, sentence = Disks.describe_full(runner[:disks]), into: %{}, do: {runner.id, sentence}
+    broken = MapSet.new(for(%{lost: true, id: id} <- runners, do: id) ++ Map.keys(full))
     githubs = Map.new(repositories, &{&1.key, &1.github})
-    for {job, github} <- list_broken_jobs(lost, githubs), job.workflow_path == nil, do: read_workflow(job, github, opts)
+    for {%{workflow_path: nil} = job, github} <- list_broken_jobs(broken, githubs), do: read_workflow(job, github, opts)
 
     # A job whose workflow is not read yet may be a release's: it waits for the next look.
-    for {job, github} <- list_broken_jobs(lost, githubs), job.workflow_path != nil, do: rerun_or_ask(job, github, opts)
+    for {job, github} <- list_broken_jobs(broken, githubs), job.workflow_path != nil do
+      rerun_or_ask(job, full[job.runner_name], github, opts)
+    end
+
     :ok
   end
 
-  # The failed jobs of the `lost` runners that were not rerun yet, each with its repository's GitHub name.
-  defp list_broken_jobs(lost, githubs) do
+  # The failed jobs of the `broken` runners that were not rerun yet, each with its repository's GitHub name.
+  defp list_broken_jobs(broken, githubs) do
     for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- Jobs.list(),
         rerun in [nil, "question"],
-        name in lost,
+        name in broken,
         github = githubs[job.repository_id],
         do: {job, github}
   end
 
-  defp rerun_or_ask(job, github, opts) do
+  defp rerun_or_ask(job, full, github, opts) do
     cond do
-      (job.run_attempt || 1) > 1 -> :ok
+      (job.run_attempt || 1) > 1 -> if full, do: tell_full_again(job, full, github)
       not Demand.release?(job) -> rerun(job, github, opts)
       own?(github, opts) -> :ok
-      true -> ask(job, github, opts)
+      true -> ask(job, full, github, opts)
     end
+  end
+
+  # An empty disk was too small for it, or its job fills any: a third attempt would end the same way.
+  defp tell_full_again(job, full, github) do
+    Logger.warning("A GitHub job run again already filled its disk github_job_id=#{job.github_job_id} repository=#{github} run_attempt=#{job.run_attempt} reason=#{full}")
+    update(job, %{rerun: "disk_full"}, [build_not_rerun_event(job, %{cause: full, run_attempt: job.run_attempt})])
   end
 
   # Its queued delivery, which has it read, may have been lost.
@@ -76,9 +90,13 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
   end
 
   defp give_up(job, failures, cause) do
-    payload = Map.reject(%{github_job_id: job.github_job_id, repository_id: job.repository_id, cause: cause, name: job.name}, &match?({_key, nil}, &1))
+    update(job, %{rerun: "unreadable", workflow_read_failures: failures}, [build_not_rerun_event(job, %{cause: cause})])
+  end
+
+  defp build_not_rerun_event(job, why) do
+    payload = %{github_job_id: job.github_job_id, repository_id: job.repository_id, name: job.name} |> Map.merge(why) |> Map.reject(&match?({_key, nil}, &1))
     {:ok, event} = TicketEvents.build_subject(:infrastructure, "infrastructure.github_job_not_rerun", payload, [])
-    update(job, %{rerun: "unreadable", workflow_read_failures: failures}, [event])
+    event
   end
 
   # What GitHub answered, in its own words: `gh`'s last line.
@@ -119,14 +137,14 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     update(job, %{rerun_refusal: refusal}, [])
   end
 
-  defp ask(%{rerun: nil} = job, github, _opts) do
-    case Questions.ask(:symphony, request(job, github), asked_by: @asker, step: step(job)) do
+  defp ask(%{rerun: nil} = job, full, github, _opts) do
+    case Questions.ask(:symphony, request(job, full, github), asked_by: @asker, step: step(job)) do
       {:ok, _question} -> mark(job, "question")
       {:error, reason} -> Logger.warning("Could not ask about the release job github_job_id=#{job.github_job_id} reason=#{inspect(reason)}")
     end
   end
 
-  defp ask(job, github, opts) do
+  defp ask(job, _full, github, opts) do
     case Enum.find(Questions.answered(:symphony), &(&1.step == step(job))) do
       %{answer: %{option: 1}} -> rerun(job, github, opts)
       _open_or_left -> :ok
@@ -135,10 +153,10 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
 
   defp step(job), do: "github_job:" <> job.id
 
-  defp request(job, github) do
+  defp request(job, full, github) do
     %{
       title: "#{github}'s release broke off",
-      question: "The VM running \"#{job.name}\" broke before the job ended. Should Symphony run it again?",
+      question: "#{if full, do: "\"#{job.name}\" failed. #{full}", else: "The VM running \"#{job.name}\" broke before the job ended."} Should Symphony run it again?",
       why: "It may have published something before it broke, so Symphony doesn't run it again by itself. The workflow's page on GitHub has its log.",
       if_unanswered: "The release stays failed.",
       options: [

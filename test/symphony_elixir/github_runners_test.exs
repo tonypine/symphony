@@ -1778,6 +1778,35 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
     end
 
+    test "a job that filled its runner's disk is rerun once, and a second attempt that fills its too is an event", %{github: github} = world do
+      log = capture_log(fn -> filled!(world, job(1, "queued")) end)
+      [runner] = Enum.filter(Runners.list(), &(&1.disks != nil))
+      assert log =~ "lost=false reason=The job's Docker disk was full: 11.9 of 12.0 GB. docker_disk_size_gb=12.0 docker_disk_reused=true docker_disk_full=true"
+      assert log =~ "docker_disk_start_gb=6.0 docker_disk_start_files=10 docker_disk_peak_gb=11.9 docker_disk_peak_files=40"
+      assert %{lost: false, ended_why: "The job's Docker disk was full: 11.9 of 12.0 GB.", disks: [%{"name" => "docker", "start" => %{"used_inodes" => 10}}, %{"name" => "cache"}]} = runner
+      look!()
+      assert [%{rerun: "asked"}] = Jobs.list()
+      assert Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+      assert not_run_again_events() == []
+
+      record!(job(5, "completed", %{"conclusion" => "failure", "run_attempt" => 2, "runner_name" => runner.id}))
+      assert capture_log(fn -> look!() end) =~ "A GitHub job run again already filled its disk github_job_id=5 repository=acme/web run_attempt=2"
+      look!()
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
+      assert [%{payload: payload}] = not_run_again_events()
+      assert payload == %{github_job_id: 5, repository_id: "web", name: "test 5", run_attempt: 2, cause: "The job's Docker disk was full: 11.9 of 12.0 GB."}
+      assert %{rerun: "disk_full"} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
+    end
+
+    test "a release's job that filled its runner's disk asks, with the disk", %{github: github} = world do
+      Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
+      filled!(world, job(1, "queued"))
+      look!()
+      assert [%{question: question}] = Questions.open(:symphony)
+      assert question == "\"test 1\" failed. The job's Docker disk was full: 11.9 of 12.0 GB. Should Symphony run it again?"
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+    end
+
     test "a release's job is never rerun by itself: it asks, and the answer has it run again", %{github: github} = world do
       Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
       broken!(world, job(1, "queued"))
@@ -2008,13 +2037,29 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   end
 
   # A runner that ran `said` and broke, and GitHub's word that the job failed.
-  defp broken!(world, said) do
+  defp broken!(world, said), do: failed!(world, said, %{"broke" => true, "why" => "It was killed."})
+
+  # A runner that ended by itself, its job having filled its Docker disk, as the agent reports it
+  # (`manifest.GitHubRunnerDisk` in host_agent/), and GitHub's word that the job failed.
+  defp filled!(world, said) do
+    size = 12_884_901_888
+
+    use = fn used_gb, files ->
+      %{"used_bytes" => round(used_gb * 1_073_741_824), "size_bytes" => size, "used_inodes" => files, "inodes" => 1000}
+    end
+
+    uses = %{"start" => use.(6, 10), "peak" => use.(11.9, 40), "end" => use.(5, 30)}
+    docker = Map.merge(uses, %{"name" => "docker", "size_bytes" => size, "reused" => true, "full" => true})
+    failed!(world, said, %{"disks" => [docker, %{"name" => "cache", "size_bytes" => 4_294_967_296, "made_why" => "none was kept"}]})
+  end
+
+  defp failed!(world, said, ended) do
     host = host!("linux-1")
     github!(world.github, [said])
     start!(world)
     [runner] = Runners.list_unended()
     report!(host, [%{"id" => runner.id, "state" => "running"}])
-    report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
+    report!(host, [Map.merge(%{"id" => runner.id, "state" => "ended"}, ended)])
     record!(Map.merge(said, %{"status" => "completed", "conclusion" => "failure", "runner_name" => runner.id}))
     github!(world.github, [])
     %{host: host, runner: runner}

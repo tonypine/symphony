@@ -757,6 +757,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
           name: String.t() | nil,
           conclusion: String.t() | nil,
           url: String.t() | nil,
+          runner_name: String.t() | nil,
           started_at: String.t() | nil,
           completed_at: String.t() | nil,
           steps: [StepLog.step()]
@@ -765,7 +766,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   @doc """
   The jobs of attempt `attempt` of workflow run `run_id` of `repo` (`owner/repo` or
   `host/owner/repo`), from the jobs API in one request (at most 100 jobs): each job's id, name,
-  conclusion (upcased), page, start and end times and steps (`SymphonyElixir.GitHub.StepLog.steps/1`).
+  conclusion (upcased), page, the name of the runner it ran on, start and end times and steps (`SymphonyElixir.GitHub.StepLog.steps/1`).
   An attempt that is not a positive whole number reads the run's latest attempt. A later rerun of
   the run does not change what an attempt's jobs read.
   """
@@ -789,6 +790,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
       name: job["name"],
       conclusion: upcase(job["conclusion"]),
       url: job["html_url"],
+      runner_name: job["runner_name"],
       started_at: job["started_at"],
       completed_at: job["completed_at"],
       steps: StepLog.steps(job["steps"])

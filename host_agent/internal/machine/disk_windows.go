@@ -25,3 +25,6 @@ func disk(path string) (total, used uint64, ok bool) {
 
 // AllocatedBytes is what the file of info takes of the disk, counted as its whole size.
 func AllocatedBytes(info os.FileInfo) int64 { return info.Size() }
+
+// MountedUse is false: a Windows machine mounts no job's disk.
+func MountedUse(string) (FileSystemUse, bool) { return FileSystemUse{}, false }

@@ -12,6 +12,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
   alias SymphonyElixir.{BuildInfo, MainWorkflows, Questions, TicketEvents, TicketState}
   alias SymphonyElixir.Conductor.{Facts, PlanTrace}
   alias SymphonyElixir.Config.SystemSchema
+  alias SymphonyElixir.GitHubRunners.{Disks, Runners}
+  alias SymphonyElixir.Infrastructure.{Entity, Runner, Store}
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.TestSupport.{JobLogs, RerunRun}
 
@@ -863,6 +865,67 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert attrs.title == "backend-ci failed on main: a job GitHub does not name"
       assert attrs.description =~ "* GitHub does not say which job"
       assert attrs.description =~ "* What made the workflow `backend-ci` fail is fixed at its cause."
+    end
+
+    # A job of `runner`'s that failed, and the runner's row as Symphony has it: `disks` as its VM's agent reports them.
+    defp job_on(runner, name, fields), do: job(name, "Build", Map.merge(%{runner_name: runner}, fields))
+
+    defp put_runner(state, disks \\ []) do
+      now = DateTime.utc_now()
+      place = %{host_id: "hst_1", repository_id: "symphony", github: @repo, labels: ["symphony-linux"]}
+      fields = Map.merge(place, %{state: state, state_at: DateTime.to_iso8601(now), lost: false})
+      runner = Runner |> Entity.new(fields, now) |> Map.put(:disks, Disks.read(disks))
+      {:ok, _runner, []} = Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end)
+      runner.id
+    end
+
+    defp full_disk do
+      peak = %{"used_bytes" => 17_000_000_000, "size_bytes" => 17_000_000_000, "used_inodes" => 5, "inodes" => 100}
+      %{"name" => "docker", "size_bytes" => 17_179_869_184, "full" => true, "peak" => peak}
+    end
+
+    test "a job that filled its runner's disk files nothing, nor the gate that sums it up; another failed job is filed for alone", %{opts: opts} do
+      runner = put_runner("ended", [full_disk()])
+      images = job_on(runner, "images", %{id: 7001})
+      gate = job("ci", "Summarize", %{id: 7002, started_at: "2026-11-13T16:00:05Z", completed_at: "2026-11-13T16:00:09Z", steps: [%{name: "Summarize", number: 2, conclusion: "failure"}]})
+      gate_log = {"2026-11-13T16:00:06.0Z ##[error]Process completed with exit code 1.\n", 0}
+
+      log = capture_log(fn -> assert deliver(event(), Keyword.put(opts, :gh_runner, gh(%{jobs: jobs([images, gate]), log: gate_log}))) == :started end)
+      assert log =~ "failed for their runner's disk, which is no failure of the repository's: images: The job's Docker disk was full: 15.8 of 15.8 GB."
+      refute_received {:create, _attrs, _opts}
+      assert MainWorkflows.red_workflows(opts) == []
+
+      # The runner of the other job is GitHub's own.
+      lint = job_on("GitHub Actions 7", "lint", %{id: 7003})
+      capture_log(fn -> assert deliver(event(), Keyword.put(opts, :gh_runner, gh_jobs(jobs([images, lint, gate])))) == :started end)
+      assert_received {:create, attrs, _opts}
+      assert attrs.title == "backend-ci failed on main: Build"
+      assert attrs.description =~ "* Job “lint”"
+      refute attrs.description =~ "images"
+    end
+
+    test "a failed job whose runner has not ended is judged once its VM says how it ended", %{opts: opts} do
+      runner = put_runner("busy")
+      github = gh_jobs(jobs([job_on(runner, "images", %{})]))
+
+      # The end is written once the jobs were read, as a report that comes after GitHub's delivery.
+      report =
+        Task.async(fn ->
+          said = Runners.read_report([%{"id" => runner, "state" => "ended", "disks" => [full_disk()]}], nil)
+          receive do: (:jobs_read -> Runners.after_report("hst_1", said, DateTime.utc_now()))
+        end)
+
+      gh_runner = fn args, gh_opts -> tap(github.(args, gh_opts), fn _answer -> send(report.pid, :jobs_read) end) end
+      capture_log(fn -> assert deliver(event(), Keyword.put(opts, :gh_runner, gh_runner)) == :started end)
+      assert Task.await(report) == :ok
+      refute_received {:create, _attrs, _opts}
+
+      # One whose VM never says it is filed for with what is known.
+      runner = put_runner("busy")
+      opts = Keyword.merge(opts, gh_runner: gh_jobs(jobs([job_on(runner, "images", %{})])), runner_end_timeout_ms: 0)
+      log = capture_log(fn -> assert deliver(event(), opts) == :started end)
+      assert log =~ "whether their disks were full is not known runner_ids=#{runner}"
+      assert_received {:create, _attrs, _opts}
     end
 
     test "a failure no test is named for is quoted with the line that names its cause, and points at the failed attempt once a rerun passes (MA-20)", %{opts: opts} do
