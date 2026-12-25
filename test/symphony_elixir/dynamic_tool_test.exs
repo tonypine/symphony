@@ -2568,7 +2568,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         ["fetch" | _rest], _opts -> {"", 0}
         ["ls-tree" | _rest], _opts -> {"", 0}
         ["merge-base" | _rest], _opts -> {base <> "\n", 0}
-        ["diff", "--name-only", _range, "--", ".symphony/manifest.yml"], _opts -> {".symphony/manifest.yml\n", 0}
+        ["diff", "--name-only", _range], _opts -> {".symphony/manifest.yml\n", 0}
         ["diff" | _rest], _opts -> {"", 0}
         ["show", "refs/heads/auto/ACME-3051:.symphony/manifest.yml"], _opts -> {"version: 6\nstatus: mapped\n", 0}
         ["push" | _rest], _opts -> flunk("the push should be refused")

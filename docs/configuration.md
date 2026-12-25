@@ -4642,7 +4642,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   services, needs and builds, the UI adapter); and the `services`. In a git workspace the file is
   also checked against the files a push would carry (tracked and untracked, ignored ones left out).
 - `upgraded_from`: the older version Symphony upgraded the file from in memory, else null; the map's
-  rules apply once it is written as version 7.
+  rules apply once it is written as version 7, and `next` says so: an older one cannot say who owns a
+  file outside its products, so a change to one runs every QA playbook.
 - `in_use`: whether this run's steps and tools already use this manifest. They use the manifest the
   run started with, so a manifest the run changed takes effect for the runs that start after it is
   on the base branch. The test runners it adds are the exception, which `run_tests` and `list_tests`

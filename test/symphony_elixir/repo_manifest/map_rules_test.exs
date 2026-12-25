@@ -227,7 +227,12 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
     end
 
     test "a file no entry owns, naming the first ones", %{manifest: manifest} do
-      assert ["#/parts: no part, shared entry, scenario or unmapped entry owns infra/main.tf; give each an owner"] = tree_problems(manifest, ["infra/main.tf" | @tree])
+      assert [problem] = tree_problems(manifest, ["infra/main.tf" | @tree])
+
+      assert problem ==
+               "#/parts: no part, shared entry, scenario or unmapped entry owns infra/main.tf; give each an owner: " <>
+                 "add it to the `paths` of the part it belongs to, or, when it is part of no product (docs, ignore files, agent instructions, this manifest), " <>
+                 "to a `shared` entry that names the parts a change to it reaches, with `reaches: []` for none"
 
       many = for n <- 1..25, do: "infra/#{n}.tf"
       assert [problem] = tree_problems(manifest, many ++ @tree)

@@ -147,15 +147,14 @@ defmodule SymphonyElixir.QaAgent.Selection do
         {:run, unplaced(playbooks), "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"}
 
       true ->
-        decide_by_reach(playbooks, issue, paths, reach)
+        decide_by_reach(playbooks, issue, paths, reach, Keyword.get(opts, :manifest))
     end
   end
 
-  defp decide_by_reach(playbooks, issue, paths, reach) do
+  defp decide_by_reach(playbooks, issue, paths, reach, manifest) do
     cond do
       reach.unowned_files != [] ->
-        {:run, unplaced(playbooks),
-         "the manifest's map owns no part of #{Enum.join(Enum.take(reach.unowned_files, 5), ", ")}, so Symphony cannot say what the change reaches and every enabled playbook runs"}
+        {:run, unplaced(playbooks), unowned_reason(reach.unowned_files, manifest)}
 
       reach.parts == [] and not Enum.any?(playbooks, &reached?(&1, paths)) ->
         {:skip, unreached_reason(reach)}
@@ -165,6 +164,21 @@ defmodule SymphonyElixir.QaAgent.Selection do
 
       true ->
         {:skip, unreached_reason(reach)}
+    end
+  end
+
+  @unowned_shown 5
+
+  # A manifest written as v7 has an owner for every file a push adds or changes
+  # (`SymphonyElixir.AgentTools.GitHub`), so this is mostly an older one's, which has no place to say one.
+  defp unowned_reason(files, %RepoManifest{raw: raw}) do
+    {shown, rest} = Enum.split(files, @unowned_shown)
+    more = if rest == [], do: "", else: " and #{length(rest)} more"
+    owns_none = "the manifest's map owns no part of #{Enum.join(shown, ", ")}#{more}, so Symphony cannot say what the change reaches and every enabled playbook runs"
+
+    case raw do
+      %{"upgraded_from" => version} -> owns_none <> " (the manifest is version #{version}, which cannot say who owns a file: written as version 7, it can)"
+      _written_as_a_map -> owns_none
     end
   end
 

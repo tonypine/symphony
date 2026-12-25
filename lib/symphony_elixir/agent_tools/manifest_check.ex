@@ -124,9 +124,22 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "in_use" => in_use(manifest, Map.get(context, :manifest)),
       "derived" => derived(manifest)
     }
+    |> put_next(manifest.raw["upgraded_from"])
   end
 
   defp checked({:error, {:invalid, problems}}, _context), do: rejected(Enum.map(problems, &error_json/1))
+
+  defp put_next(answer, nil), do: answer
+
+  defp put_next(answer, version) do
+    Map.put(
+      answer,
+      "next",
+      "The file is version #{version}, which cannot say who owns a file outside its products, so a change to one runs every QA playbook. " <>
+        "Written as version #{answer["version"]}, each file has an owner: a part, or a `shared` entry (`reaches: []` for one that reaches no part, such as docs and ignore files). " <>
+        "The format: {{tool:manifest_check}} with show: \"format\"."
+    )
+  end
 
   defp rejected(errors) do
     %{
