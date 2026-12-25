@@ -1153,7 +1153,7 @@ defmodule SymphonyElixir.Conductor do
 
   defp draft(%{issue_id: issue_id} = plan, issue, events, opts) do
     # What a redraft given as a change is a change of, as its facts show it.
-    last_draft = if drafted = PlanTrace.draft(events), do: drafted |> Facts.last_draft() |> Jason.encode!() |> Jason.decode!()
+    last_draft = if drafted = PlanTrace.draft(events), do: drafted |> Facts.last_draft() |> Facts.drafted_again(events) |> Jason.encode!() |> Jason.decode!()
     {exit, held, _route} = plan |> Map.put(:last_draft, last_draft) |> in_workspace(issue, opts) |> turn(issue, opts)
 
     cond do
@@ -1162,7 +1162,21 @@ defmodule SymphonyElixir.Conductor do
       held == :held -> :held
       # The ticket moved: the new stage is dispatched.
       held == :moved or issue_id |> Facts.events() |> PlanTrace.draft() != PlanTrace.draft(events) -> :again
-      true -> step_failed(plan, issue, why_ungroomed(exit))
+      true -> step_failed(plan, issue, exit |> why_ungroomed() |> with_next_try(events, Facts.events(issue_id)))
+    end
+  end
+
+  # The first draft a limit cut is asked for again without the plans of a split's sub-tickets
+  # (`Grooming.cut_drafts/1`). An answer given back before the cut has its own reason, told before the limit's.
+  defp with_next_try(why, before, events) do
+    case {Grooming.cut_drafts(before), Grooming.cut_drafts(events)} do
+      {[], [%Event{payload: %{signal_details: %{cut_by: limit}}} | _later]} ->
+        cut = why_ungroomed(exit_text(if limit == "time_limit", do: :timeout, else: :answer_cut))
+        why = if why == cut, do: why, else: "#{why}; asked again, #{cut}"
+        why <> ". The next try leaves the plan of each sub-ticket of a split to that sub-ticket's own Grooming"
+
+      _none_or_already_shorter ->
+        why
     end
   end
 
@@ -1967,10 +1981,20 @@ defmodule SymphonyElixir.Conductor do
   # be gone on with (`session_id`, nil for none), for an answer that goes back to it.
   defp bounded_texts(plan, issue, run_id, prompt, turn) do
     {run, reading} = {self(), make_ref()}
-    plan = Map.put(plan, :report_usage, &send(run, {:conductor_usage, run_id, reading, &1}))
+    also_told = Map.get(plan, :usage_told, fn _reading, _usage -> :ok end)
+
+    report_usage = fn usage ->
+      send(run, {:conductor_usage, run_id, reading, usage})
+      also_told.(reading, usage)
+    end
+
+    plan = Map.put(plan, :report_usage, report_usage)
     task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> turn.(plan, issue, run_id, prompt) end)
 
-    case Task.yield(task, plan.timeout_ms) || Task.shutdown(task, :brutal_kill) do
+    ended = Task.yield(task, plan.timeout_ms) || Task.shutdown(task, :brutal_kill)
+    if limit = cut_by(ended), do: send(run, {:conductor_cut, run_id, limit})
+
+    case ended do
       {:ok, {:ok, texts, tokens, session_id}} -> {{:ok, texts, tokens}, said(texts, session_id)}
       {:ok, {:ok, texts, _tokens} = outcome} -> {outcome, said(texts, nil)}
       {:ok, failed} -> {failed, said([], nil)}
@@ -1978,6 +2002,12 @@ defmodule SymphonyElixir.Conductor do
       nil -> {timed_out(plan, run_id), said([], nil)}
     end
   end
+
+  # The limit that cut the prompt, which the run's end names.
+  defp cut_by(nil), do: "time_limit"
+  defp cut_by({:ok, {:error, :timeout, _tokens}}), do: "time_limit"
+  defp cut_by({:ok, {:error, :answer_cut, _tokens}}), do: "answer_length"
+  defp cut_by(_ended), do: nil
 
   defp said(texts, session_id), do: %{answer: List.first(texts, "(nothing)"), session_id: session_id}
 
@@ -2110,6 +2140,7 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp why_unanswered(:timeout), do: "the turn ran past its time limit"
+  defp why_unanswered(:answer_cut = reason), do: exit_text(reason)
   defp why_unanswered({:unreadable_answer, why}), do: "Symphony refused its answer: #{why}"
   defp why_unanswered({:plan_refused, why}), do: why
   defp why_unanswered(_reason), do: "the turn failed"
@@ -2445,6 +2476,7 @@ defmodule SymphonyElixir.Conductor do
   defp instructions_payload(plan, answer, route), do: %{junction: plan.junction, text: answer.instructions, route: route.to}
 
   defp exit_text(:timeout), do: "timed out"
+  defp exit_text(:answer_cut), do: "its answer ran past the model's length limit"
   defp exit_text({:unreadable_answer, why}), do: "unreadable answer: " <> why
   defp exit_text({:plan_refused, why}), do: why
   defp exit_text({:unrecorded_trace, why}), do: "the trace of its plan could not be recorded: " <> why
@@ -2523,7 +2555,8 @@ defmodule SymphonyElixir.Conductor do
   the first of `runs.conductor` whose provider takes work now. The turn's `run.started` records the look
   (`SymphonyElixir.Conductor.Watch.look/4`), and `:ok` says the ticket holds it, whatever the turn did. `:not_run`:
   nothing was looked at (no provider takes work now, the provider's limit cut the turn, Symphony is about to
-  restart), and the watch looks again at its timer.
+  restart), and the watch looks again at its timer. `opts[:usage_told]` hears what the turn used so far, as it goes
+  (each prompt's reference and its tokens by kind), for who records a turn stopped from outside.
   """
   @spec watch(map(), String.t(), keyword()) :: :ok | :not_run
   def watch(%{issue_id: issue_id, run_id: run_id} = run, trigger, opts) do
@@ -2565,6 +2598,7 @@ defmodule SymphonyElixir.Conductor do
     plan = %{junction: "during_run", issue_id: issue_id, repo_key: repo_key, run_profile: run_profile, watch: watch}
     plan = Map.put(plan, :timeout_ms, settings.timeout_ms)
     plan = if requests == [], do: plan, else: Map.put(plan, :waiver_requests, requests)
+    plan = Map.merge(plan, Map.new(Keyword.take(opts, [:usage_told])))
     issue = %Issue{id: issue_id, identifier: Map.get(run, :identifier) || record.issue_identifier, title: record.title, state: record.phase}
     _left = run(plan, issue, Keyword.put(opts, :facts, facts))
     if Watch.looked(Facts.events(issue_id), run_id).looks > Watch.looked(events, run_id).looks, do: :ok, else: :not_run
@@ -2573,10 +2607,11 @@ defmodule SymphonyElixir.Conductor do
   @doc """
   Records the end of the watch turn on `run` whose task was stopped from outside with `reason`, which it could not
   record itself: a `run.ended` that names the cause and says the turn was not taken, so it is no look
-  (`SymphonyElixir.Conductor.Watch.looked/2`). A turn stopped before its `run.started` leaves nothing to end.
+  (`SymphonyElixir.Conductor.Watch.looked/2`), and holds what the turn had used, `usage` by prompt as it told
+  it (`watch/3`'s `:usage_told`). A turn stopped before its `run.started` leaves nothing to end.
   """
-  @spec record_stopped_watch(map(), term()) :: :ok
-  def record_stopped_watch(%{issue_id: issue_id, run_id: run_id} = run, reason) do
+  @spec record_stopped_watch(map(), term(), map()) :: :ok
+  def record_stopped_watch(%{issue_id: issue_id, run_id: run_id} = run, reason, usage) do
     cause = "its task was stopped: " <> Exception.format_exit(reason)
     Logger.error("Conductor watch turn ended without an answer issue_id=#{issue_id} run_id=#{run_id}: #{cause}")
     events = Facts.events(issue_id)
@@ -2588,7 +2623,7 @@ defmodule SymphonyElixir.Conductor do
       run_profile = %{model: payload(started, :model), effort: payload(started, :effort), provider: nil}
       plan = %{issue_id: issue_id, repo_key: Map.get(run, :repo_key) || record.repo_key, run_profile: run_profile, watch: %{}}
       issue = %Issue{id: issue_id, identifier: record.issue_identifier, title: record.title}
-      how = %{exit: cause, tokens: 0, details: %{not_taken: "task_stopped"}, started_at: started.at, phase: payload(started, :state)}
+      how = %{exit: cause, tokens: 0, usage: usage, details: %{not_taken: "task_stopped"}, started_at: started.at, phase: payload(started, :state)}
       record_run_ended(plan, issue, started.run_id, how)
     end
 
@@ -2787,10 +2822,13 @@ defmodule SymphonyElixir.Conductor do
     ended_at = DateTime.utc_now()
     duration_ms = max(DateTime.diff(ended_at, started_at, :millisecond), 0)
     profile = plan.run_profile
+    usage = ended |> Map.get_lazy(:usage, fn -> reported_usage(run_id, %{}) end) |> used_by_kind()
+    # One count: the kinds a harness told of, whatever ended the run, else what the turn came back with.
+    tokens = if usage == %{}, do: tokens, else: usage |> Map.values() |> Enum.sum()
 
     payload =
       %{run_id: run_id, exit: exit, run_kind: "conductor", model: profile.model, effort: profile.effort, duration_ms: duration_ms, tokens: tokens, counted: false}
-      |> Map.put(:signal_details, ended |> Map.get(:details) |> with_usage(reported_usage(run_id, %{})))
+      |> Map.put(:signal_details, ended |> Map.get(:details) |> with_usage(usage) |> with_cut(run_id))
       |> compact()
 
     record_event(plan, "run.ended", payload, run_id)
@@ -2826,15 +2864,26 @@ defmodule SymphonyElixir.Conductor do
   defp with_usage(details, usage) when usage == %{}, do: details
   defp with_usage(details, usage), do: Map.put(details || %{}, :usage, usage)
 
+  # The limit that cut the run's newest cut prompt, in the same map.
+  defp with_cut(details, run_id) do
+    receive do
+      {:conductor_cut, ^run_id, limit} -> details |> Kernel.||(%{}) |> Map.put(:cut_by, limit) |> with_cut(run_id)
+    after
+      0 -> details
+    end
+  end
+
   # What the run's prompts used: each reports its session's total so far (`:report_usage`), a prompt cut at
   # the time limit too, so its last report counts.
   defp reported_usage(run_id, by_prompt) do
     receive do
       {:conductor_usage, ^run_id, prompt, usage} -> reported_usage(run_id, Map.put(by_prompt, prompt, usage))
     after
-      0 -> by_prompt |> Map.values() |> Enum.reduce(%{}, &Map.merge(&1, &2, fn _kind, one, other -> one + other end))
+      0 -> by_prompt
     end
   end
+
+  defp used_by_kind(by_prompt), do: by_prompt |> Map.values() |> Enum.reduce(%{}, &Map.merge(&1, &2, fn _kind, one, other -> one + other end))
 
   defp head(plan), do: with(%{commit_sha: head} <- CiPoller.observed_head(plan.issue_id, repo_key: plan.repo_key), do: head)
 
@@ -2909,9 +2958,13 @@ defmodule SymphonyElixir.Conductor do
   # messages it streamed.
   @spec turn_result({:ok, term()} | {:error, term()}, [term()]) ::
           {:ok, [String.t()], non_neg_integer()} | {:error, term(), non_neg_integer()}
+  def turn_result({:ok, %{answer_cut: true}}, messages), do: {:error, :answer_cut, turn_tokens(messages)}
+
   def turn_result({:ok, result}, messages),
     do: {:ok, ReviewAgent.response_candidates(result, messages), turn_tokens(messages)}
 
+  # The harness keeps the turn's limit too, and may be the first to end it.
+  def turn_result({:error, :turn_timeout}, messages), do: {:error, :timeout, turn_tokens(messages)}
   def turn_result({:error, reason}, messages), do: {:error, reason, turn_tokens(messages)}
 
   defp drain_messages(acc) do
@@ -2946,11 +2999,14 @@ defmodule SymphonyElixir.Conductor do
         %{}
 
       largest ->
-        %{
+        by_kind = %{
           new_input_tokens: used(largest, :uncached_input) + used(largest, :cache_creation_input),
           cached_input_tokens: used(largest, :cached_input),
           output_tokens: used(largest, :output)
         }
+
+        # A harness that tells only a total tells no kinds.
+        if Enum.all?(by_kind, &match?({_kind, 0}, &1)), do: %{}, else: by_kind
     end
   end
 

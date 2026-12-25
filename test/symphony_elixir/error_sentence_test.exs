@@ -106,6 +106,7 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       {{:resume_not_found, %{session_id: "s-0", message: "No conversation found with session ID: s-0"}},
        "The agent could not resume its saved session s-0: Claude Code found no conversation with that id."},
       {:turn_timeout, "The agent's turn took longer than its time limit."},
+      {:answer_cut, "The agent's answer ran past the model's length limit."},
       {:response_timeout, "The agent stopped answering."},
       {{:turn_failed, %{"error" => "x"}}, "The agent's turn failed."},
       {{:turn_cancelled, nil}, "The agent's turn was cancelled."},

@@ -3223,7 +3223,8 @@ ticket through Symphony only: with its `move` at any junction and with its route
 `after_qa_blocked` (below); a ticket it files that blocks this one
 holds it, as a question does. Its own
 run is recorded on the ticket (`run.started`, `run.ended` with its model, its time (`duration_ms`) and its tokens, those by kind in
-`signal_details.usage`: `new_input_tokens`, `cached_input_tokens` and `output_tokens`; `counted: false`
+`signal_details.usage`: `new_input_tokens`, `cached_input_tokens` and `output_tokens`, whose sum `tokens` is, also for a turn that was cut; `signal_details.cut_by`
+is the limit that cut one: `time_limit` or `answer_length`, the model's for one answer; `counted: false`
 so the dispatch-loop guard ignores it), and its tokens count toward the ticket under the phase it ran
 in. A dispatch pause stops it as it stops any run. Read on each dispatch, so a change applies without
 a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
@@ -3274,7 +3275,10 @@ exactly as before.
   new or go). Symphony makes the whole plan of it, reads it as any plan and stores it whole, so what the
   change does not name stands word for word, its checks under the same ids. A split's draft may hold the
   `plan` of each new sub-ticket, in the same form without `shape` and `sub_tickets`, and with the `services` its
-  runs start with: Symphony checks it as it checks any plan, against the map of that sub-ticket's repository. A draft is not the ticket's plan: no run
+  runs start with: Symphony checks it as it checks any plan, against the map of that sub-ticket's repository. Once a
+  limit cut a draft of the ticket (`cut_by`), the next ones are asked for without those plans (`leave_sub_ticket_plans_out` in the
+  facts, and why in `earlier_tries`), so each sub-ticket is drafted by its own Grooming; the first cut does not count
+  toward the two failed steps after which the person is asked. A draft is not the ticket's plan: no run
   reads it, it files no sub-ticket, and the person gets no update yet.
 - **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
   with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
@@ -3285,7 +3289,8 @@ exactly as before.
   gaps, the same session is asked about them once its own trace is written, in the same turn, and marks each one
   closed, partly closed or open. An answer that holds no trace Symphony can read goes back to its session
   once, with why, in the same turn. The trace is stored as soon as it is read (`plan.trace_read`), so when the
-  turn ends without the marks, the next step asks a fresh session for those alone. A trace after a redraft that cuts the same slice of the map gets the segments
+  turn ends without the marks, the next step asks a fresh session for those alone; when an ask or a message comes first,
+  the next draft reads what the stored trace found, and the trace after it marks those gaps too. A trace after a redraft that cuts the same slice of the map gets the segments
   read before and the passages the redraft changed: it reads again what those touch and what had a gap, and
   the other segments stand as they were read. The trace holds the commit it read the code at (`commit`), and a segment
   may name the `files` its evidence rests on. A draft with an open major gap is

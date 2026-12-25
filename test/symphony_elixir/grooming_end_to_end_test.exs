@@ -100,6 +100,13 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     Cache.clear()
   end
 
+  # What the `claude` command prints for a turn whose answer the model's output limit cut.
+  defp cut_stream(session) do
+    [init, said, result] = session |> stream("The answer ran over.") |> String.split("\n", trim: true)
+    said = said |> Jason.decode!() |> Map.put("error", "max_output_tokens") |> Jason.encode!()
+    Enum.map_join([init, said, String.replace(result, ~s("is_error":false), ~s("is_error":true))], &(&1 <> "\n"))
+  end
+
   # What the `claude` command prints for one turn that ends with `text`.
   defp stream(session, text) do
     init = %{
@@ -220,7 +227,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
   end
 
   # The facts (JSON) a prompt closes with.
-  defp facts(prompt), do: prompt |> String.split("The facts (JSON):") |> List.last() |> String.trim() |> Jason.decode!()
+  defp facts(prompt), do: prompt |> String.split(~r/The facts \(JSON[^\n]*\):/) |> List.last() |> String.trim() |> Jason.decode!()
 
   # The plan as the ledger takes it.
   defp plan_fields, do: %{reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "One.", text: "Do it.", checks: [], size: %{tokens: 1, runs: 1}}
@@ -612,6 +619,30 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     state = Orchestrator.dispatch_chosen_issues_for_test([second], orchestrator_state())
     assert {_spec, {_run_id, :normal}} = dispatched_and_decided(state, second)
     assert %{version: 1, text: "Read the filter from the API.", checks: [%{id: "c1", statement: "The list reads the filter."}]} = TicketPlan.current(second.id)
+  end
+
+  test "a split whose answer the model's length limit cut is written again without its sub-tickets' plans, and a sub-ticket is groomed at its slot", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+    File.write!(Path.join(ctx.root, "first-grooming.jsonl"), cut_stream("sess-cut"))
+    grooming_answers!(ctx.root, plan(%{"shape" => "split", "sub_tickets" => [%{"title" => "The API", "ask" => "Add the filter."}]}))
+    step_through(issue, 1)
+    assert events(issue_id, "plan.drafted") == []
+    assert [%{payload: %{tokens: 2, signal_details: %{cut_by: "answer_length"}}}] = events(issue_id, "run.ended")
+
+    File.rm_rf!(ctx.prompts)
+    File.mkdir_p!(ctx.prompts)
+    step_through(issue, 3)
+    [again] = prompts(ctx.prompts, "this turn is Grooming")
+    assert %{"leave_sub_ticket_plans_out" => true, "earlier_tries" => [%{"reason" => reason}]} = facts(again)
+    assert reason =~ "its answer ran past the model's length limit. The next try leaves the plan of each sub-ticket"
+
+    # The sub-ticket has no draft yet: its own Grooming writes it at its slot.
+    assert [%{identifier: identifier}] = TicketPlan.current(issue_id).sub_tickets
+    sub_ticket = filed(identifier)
+    assert events(sub_ticket.id, "plan.drafted") == []
+    grooming_answers!(ctx.root, plan())
+    step_through(sub_ticket, 1)
+    assert [_own_draft] = events(sub_ticket.id, "plan.drafted")
   end
 
   # TP-1566: Start reads the ticket by identifier, with no repo key, and runs it in its record's

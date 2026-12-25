@@ -49,6 +49,8 @@ What you have:
 - `earlier_tries` in the facts: each earlier Grooming try on this ticket that wrote no plan, with
   the reason Symphony gave. When it holds one, an earlier answer was refused or did not finish for
   that reason: read it first, and do not give an answer that repeats it.
+- `leave_sub_ticket_plans_out` in the facts, sometimes: a limit cut an earlier try before it could answer. If you
+  split, write no sub-ticket's `plan`, whatever step 3 says: each one's own Grooming plans it from its `ask`.
 - The code, when `code` in the facts says the repository is in your working directory. You can
   read, search and list; you cannot change anything. Read code only if you need it to plan: to
   learn where the change lands, how big it is, or whether something the ask names already exists.

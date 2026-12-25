@@ -142,7 +142,13 @@ defmodule SymphonyElixir.Opencode.AppServer do
 
   defp decoded_event("step_finish", %{"part" => part}, _line) when is_map(part) do
     usage = {:token_usage_delta, token_usage(Map.get(part, "tokens"))}
-    if Map.get(part, "reason") == "tool-calls", do: usage, else: {:multi, [usage, {:turn_completed, %{}}]}
+
+    case Map.get(part, "reason") do
+      "tool-calls" -> usage
+      # The model reached its output limit.
+      "length" -> {:multi, [usage, {:answer_cut, "length"}, {:turn_completed, %{}}]}
+      _ended -> {:multi, [usage, {:turn_completed, %{}}]}
+    end
   end
 
   defp decoded_event("error", %{"error" => error}, _line), do: {:turn_failed, error_text(error)}
