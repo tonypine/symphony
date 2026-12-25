@@ -23,8 +23,9 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `workflow_run` completed on `main` of a configured repo, any other workflow, not a pull request's | none | a failed run files its workflow's fix ticket, or adds to the open one; a passed run turns its workflow green (`SymphonyElixir.MainWorkflows.delivered/2`) |
   | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base, its `WORKFLOW.md` is read from it, and the repository gets a dispatch cycle at once, so a ticket held for its manifest or a workflow that did not render moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
   | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`), and whether its images are published is asked again (`SymphonyElixir.Infrastructure.PublishedImages`) |
+  | `workflow_run` requested, in progress or completed on the base branch of a repository that has an environment | none | the build of that version (`SymphonyElixir.Infrastructure.VersionBuilds`), whether or not a watcher runs |
   | `workflow_job` queued, started or ended, of a job that asks for one of Symphony's runners | none | kept, and the runners that are missing start (`SymphonyElixir.GitHubRunners.delivered/2`), whether or not a watcher runs |
-  | `ping` | none | none: every watched PR is read now, catching up on what the relay missed |
+  | `ping` | none | none: every watched PR is read now, and the versions of each repository that has an environment, catching up on what the relay missed |
 
   Each delivery also counts for its repository's health (`SymphonyElixir.PrWatch.Health`), and a
   delivery whose signature failed counts as a signature failure.
@@ -37,7 +38,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.{GitHubRunners, MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
-  alias SymphonyElixir.Infrastructure.PublishedImages
+  alias SymphonyElixir.Infrastructure.{PublishedImages, VersionBuilds}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
   alias SymphonyElixir.RemoteRuns.{BasePush, FinishedRun}
 
@@ -56,6 +57,8 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     if released?, do: Release.record_published(elem(delivery, 1), opts)
     release_build(delivery, opts)
     main_workflow(delivery, opts)
+    # Before the images are asked for again: an answer older than the build's end is no answer.
+    built? = VersionBuilds.delivered(delivery) == :ok
     ci_finished(delivery)
     head_reported(delivery)
     opened? = opened(delivery) == :ok
@@ -64,7 +67,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     job? = GitHubRunners.delivered(delivery, Keyword.get(opts, :github_runners, GitHubRunners)) == :ok
 
     case watchers(opts) do
-      [] -> if released? or opened? or base_fetched? or job?, do: :ok, else: :unavailable
+      [] -> if released? or opened? or base_fetched? or job? or built?, do: :ok, else: :unavailable
       watchers -> Enum.each(watchers, &Repo.ingest(&1, delivery, repo_url))
     end
   end

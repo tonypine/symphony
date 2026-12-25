@@ -58,7 +58,7 @@ final class RepoInfrastructureTests: XCTestCase {
         // Back leads to the environments, and a card to its page, on the releases now.
         try page.crumb("Infrastructure").click()
         try page.open("infrastructure-environment-preview")
-        try page.button("Deploy Latest…").click()
+        try page.button("Deploy Latest c749c2d…").click()
         XCTAssertTrue(page.wait(for: try page.button("Deploy"), "isEnabled == true"), "the plan never came")
         page.keepPicture("the deploy's sheet")
         try page.found("label == 'Version' AND elementType == \(XCUIElement.ElementType.popUpButton.rawValue)", "the version's pop-up").click()

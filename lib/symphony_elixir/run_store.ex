@@ -60,6 +60,8 @@ defmodule SymphonyElixir.RunStore do
     :symphony_infrastructure_github_jobs,
     :symphony_infrastructure_runners,
     :symphony_infrastructure_published_images,
+    :symphony_infrastructure_repository_versions,
+    :symphony_infrastructure_workflow_runs,
     :symphony_infrastructure_service_usage,
     :symphony_infrastructure_usage_hours,
     :symphony_infrastructure_usage_warnings,

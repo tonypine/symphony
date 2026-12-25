@@ -168,11 +168,16 @@ struct RepoInfrastructureStory {
     let name: String
     let content: RepoInfrastructureContent
     var still = RepoInfrastructureStill()
+    /// The height its window is drawn at: what the longest page takes, or the app's own when that shows all of it.
+    var height = infrastructureWindowHeight
 
-    init(_ name: String, _ content: RepoInfrastructureContent, still: RepoInfrastructureStill = RepoInfrastructureStill()) {
+    init(
+        _ name: String, _ content: RepoInfrastructureContent, still: RepoInfrastructureStill = RepoInfrastructureStill(), height: CGFloat = infrastructureWindowHeight
+    ) {
         self.name = "repos-infrastructure-\(name)"
         self.content = content
         self.still = still
+        self.height = height
     }
 }
 
@@ -227,6 +232,14 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
     for place in restarting.detail?.variables.setByPerson.indices ?? 0..<0 where restarting.detail?.variables.setByPerson[place].name == secret {
         restarting.detail?.variables.setByPerson[place].restarting = true
     }
+    var versionsUnread = infrastructureContent("builds")
+    versionsUnread.detail = nil
+    var versionsBeingRead = infrastructureContent("builds", detail: "versions-being-read")
+    versionsBeingRead.section = versionsBeingRead.section.map { section in
+        var environments = section.environments
+        for place in environments.environments.indices { environments.environments[place].deployableCommit = nil }
+        return RepoInfrastructure(environments: environments, hosts: section.hosts, now: section.now, calendar: section.calendar)
+    }
     let replace = { (draft: EnvironmentVariableDraft) in
         EnvironmentVariableSheet(environmentID: "env_01M8X6R", variable: .init(name: secret, services: ["api"], minLength: 16, restarts: ["api"]), draft: draft)
     }
@@ -252,6 +265,11 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("deploy-variable-missing", infrastructureDeploy("variable-missing", plan: "deploy-latest") {
             $0.phase = .refused([InfrastructureProblem("SETUP_SECRET is not set.", fix: .variables)])
         }),
+        // What each version came to: published, building, failed with its check and time, refused another run.
+        .init("versions-builds", infrastructureContent("builds"), height: CGFloat(DesignTokens.Layout.minWindowHeight)),
+        .init("versions-build-asked-again", infrastructureContent("builds").rerunning("03d49927be1f4a0c8d3e5f60718293a4b5c6d7e8", problems: [:]), height: CGFloat(DesignTokens.Layout.minWindowHeight)),
+        .init("versions-first-load", versionsUnread, height: CGFloat(DesignTokens.Layout.minWindowHeight)),
+        .init("versions-being-read", versionsBeingRead, height: CGFloat(DesignTokens.Layout.minWindowHeight)),
         // The walk, in its order.
         .init("new-environment", newForm),
         .init("two-web-apps", infrastructureForm("two-web-apps", check: "two-web-apps")),
@@ -371,7 +389,7 @@ func repoInfrastructureWindow(_ story: RepoInfrastructureStory, window: CGFloat)
             StatusLine(line) { DispatchStatusControl(dispatch) {} }
         }
     }
-    .frame(width: window, height: infrastructureWindowHeight)
+    .frame(width: window, height: story.height)
     .windowBackdrop()
     .overlay { repoInfrastructureSheet(content) }
     .environment(\.offscreenSnapshot, true)

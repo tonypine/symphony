@@ -39,7 +39,8 @@ struct ReposContent: View {
                 retrying: infrastructure.retrying, retryProblems: infrastructure.retryProblems
             )
             .on(infrastructure.tab, drafts: infrastructure.variableDrafts, variableSheet: infrastructure.variableSheet)
-            .moving(infrastructure.moveSheet, oldCopy: infrastructure.oldCopySheet, stopRefusal: infrastructure.stopRefusal),
+            .moving(infrastructure.moveSheet, oldCopy: infrastructure.oldCopySheet, stopRefusal: infrastructure.stopRefusal)
+            .rerunning(infrastructure.rerunning, problems: infrastructure.rerunProblems),
             infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
         .task(id: repository) { await infrastructure.show(repository: repository) }
@@ -128,6 +129,7 @@ struct ReposContent: View {
         actions.dismissRemoveOldCopy = { [weak infrastructure] in infrastructure?.dismissRemoveOldCopy() }
         actions.retryDeploy = { id in run { await $0.retryDeploy(id) } }
         actions.endUndo = { id in run { await $0.endUndo(id) } }
+        actions.rerunVersion = { commit in run { await $0.rerunVersion(commit) } }
         actions.openRemoval = { [weak infrastructure] in infrastructure?.openRemoval($0) }
         actions.typeRemovalName = { [weak infrastructure] in infrastructure?.typeRemovalName($0) }
         actions.confirmRemoval = { run { await $0.confirmRemoval() } }

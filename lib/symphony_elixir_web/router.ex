@@ -196,6 +196,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/environments/:id/variables", InfrastructureController, :set_environment_variable, log: false)
     get("/infrastructure/environments/:id/plan", InfrastructureController, :plan_deploy)
     post("/infrastructure/environments/:id/deploy", InfrastructureController, :start_deploy, log: false)
+    post("/infrastructure/environments/:id/versions/:commit/rerun", InfrastructureController, :rerun_version, log: false)
     post("/infrastructure/environments/:id/undo/end", InfrastructureController, :end_undo, log: false)
     get("/infrastructure/environments/:id/adoption", InfrastructureController, :read_adoption)
     post("/infrastructure/environments/:id/adoption", InfrastructureController, :adopt, log: false)

@@ -927,6 +927,8 @@ public enum InfrastructureControl: Equatable {
     case setVariable(environmentID: String, name: String, value: String)
     /// Ends as not undone the undo of migrations the environment's host is late with.
     case endUndo(environmentID: String, by: String)
+    /// Runs again what failed of the version's build at GitHub.
+    case rerunVersion(environmentID: String, commit: String, by: String)
     /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
     case planDeploy(environmentID: String, commit: String?, undoMigrations: Bool)
     /// Deploys `plan`'s commit to the environment, as `by` pressed it; refused when what the plan was read with changed.
@@ -995,6 +997,7 @@ public enum InfrastructureControl: Equatable {
         case let .removeEnvironment(id, _, _): Self.prefix + "environments/\(id)/remove"
         case let .setVariable(id, _, _): Self.prefix + "environments/\(id)/variables"
         case let .endUndo(id, _): Self.prefix + "environments/\(id)/undo/end"
+        case let .rerunVersion(id, commit, _): Self.prefix + "environments/\(id)/versions/\(commit)/rerun"
         case let .planDeploy(id, _, _): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
         case let .planMove(id, _), let .move(id, _, _, _): Self.prefix + "environments/\(id)/move"
@@ -1041,7 +1044,7 @@ public enum InfrastructureControl: Equatable {
             return ["name": name, "by": by]
         case let .setVariable(_, name, value):
             return ["name": name, "value": value]
-        case let .endUndo(_, by):
+        case let .endUndo(_, by), let .rerunVersion(_, _, by):
             return ["by": by]
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
@@ -1138,6 +1141,7 @@ public enum InfrastructureControl: Equatable {
         case .removeEnvironment: "Couldn't remove the environment"
         case let .setVariable(_, name, _): "Couldn't set \(name)"
         case .endUndo: "Couldn't end the undo"
+        case .rerunVersion: "Couldn't run the build again"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"
         case .planMove: "Couldn't plan the move"
