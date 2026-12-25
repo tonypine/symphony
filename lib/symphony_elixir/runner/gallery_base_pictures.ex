@@ -19,9 +19,18 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
     * the day, by the sandbox's clock: a story that shows how long ago something was is another picture tomorrow.
 
   When a version can't be told there is no key: the pictures are drawn, and not kept.
+
+  The secrets' values are read from the runner's own environment, where the run already holds them, and go with every
+  other fact into the one SHA-256 that is the key. They are in no other hash, and neither they nor the facts are sent,
+  written, logged or part of an answer: what leaves `key/3` is the key, or a sentence that names a version command. The
+  day, the tree and the rest being in the same hash, two keys tell nothing of which fact differs.
+
+  The pictures go to Symphony as one tar, in pieces one request carries each
+  (`SymphonyElixir.RemoteRuns.TransferLimits.body_max_bytes/0`), and are kept once every piece and the whole's SHA-256 are in.
   """
 
   alias SymphonyElixir.FailureCause
+  alias SymphonyElixir.RemoteRuns
   alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaSteps, RunApiClient}
@@ -125,7 +134,8 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   defp keep(key, pictures, file, run_api) do
     with :ok <- write(file, pictures),
          :ok <- within_limit(File.stat!(file).size),
-         :ok <- RunApiClient.put_gallery_base_pictures(key, file, digest(file), run_api) do
+         {:ok, pieces} <- send_pieces(key, file, run_api),
+         :ok <- RunApiClient.keep_gallery_base_pictures(key, pieces, digest(file), run_api) do
       :ok
     else
       {:too_large, why} -> {:error, why}
@@ -135,15 +145,34 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
     File.rm(file)
   end
 
+  # Sends the file in pieces, and answers how many they were.
+  defp send_pieces(key, file, run_api) do
+    piece_file = file <> ".piece"
+
+    file
+    |> File.stream!(TransferLimits.body_max_bytes())
+    |> Enum.reduce_while({:ok, 0}, fn bytes, {:ok, sent} ->
+      with :ok <- File.write(piece_file, bytes),
+           :ok <- RunApiClient.put_gallery_base_piece(key, sent + 1, piece_file, digest(piece_file), run_api) do
+        {:cont, {:ok, sent + 1}}
+      else
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+    |> tap(fn _sent -> File.rm(piece_file) end)
+  end
+
   defp write(file, pictures) do
     entries = for {name, bytes} <- pictures, do: {String.to_charlist(name), bytes}
     with {:error, reason} <- :erl_tar.create(String.to_charlist(file), entries), do: {:error, "they could not be written: #{:erl_tar.format_error(reason)}"}
   end
 
   defp within_limit(size) do
-    most = TransferLimits.body_max_bytes()
-    if size <= most, do: :ok, else: {:too_large, "they take #{size} bytes, and one request carries at most #{most}"}
+    most = RemoteRuns.GalleryBasePictures.max_bytes()
+    if size <= most, do: :ok, else: {:too_large, "they take #{size} bytes, and Symphony keeps at most #{most} of one base"}
   end
 
-  defp digest(file), do: :sha256 |> :crypto.hash(File.read!(file)) |> Base.encode16(case: :lower)
+  defp digest(file) do
+    file |> File.stream!(65_536) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1)) |> :crypto.hash_final() |> Base.encode16(case: :lower)
+  end
 end

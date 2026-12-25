@@ -4224,11 +4224,12 @@ is asked for and the product does not declare is refused, and the step ends as a
   and not judged. The base is drawn once: Symphony keeps its pictures for the repository's later QA passes, of any
   ticket and on any host, under a key made of the base's git tree, the part, each window size (name, width, height) and
   appearance, the run image and architecture, the adapters', the runner's and the runtimes' versions, the run's internet access and
-  allowed hosts, its services' images, its secrets' values and the day (and, for a part that is no web page or a host with no run
+  allowed hosts, its services' images, its secrets' values (hashed inside the run with all the rest, and never sent) and the day (and, for a part that is no web page or a host with no run
   image, the host and its system's version). A pass whose key is kept checks out, prepares and draws nothing of the base. With none kept, or
-  damaged ones (which are removed), it draws the base and keeps it. The step's output says whether the base's pictures
-  came from the store or were drawn, why, and the seconds each side took. Pictures kept two days ago are removed at the
-  next keep. The pictures to judge are copied into the pass's evidence folder, kept on the
+  damaged ones (which are removed), it draws the base and keeps it, 500 MB at most, sent in pieces of 95 MB at most and kept once every piece and the
+  whole's SHA-256 are in. The step's output says whether the base's pictures
+  came from the store or were drawn, why, and the seconds each side took. Pictures kept two days ago are removed when the
+  next ones are sent. The pictures to judge are copied into the pass's evidence folder, kept on the
   ticket, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)

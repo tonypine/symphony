@@ -25,55 +25,111 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePicturesTest do
     %{root: root}
   end
 
-  defp keep(run_id, key, bytes, digest \\ nil) do
+  defp put_piece(run_id, key, piece, bytes, digest \\ nil) do
     received = GalleryBasePictures.receiving_file()
     File.write!(received, bytes)
-    {GalleryBasePictures.keep(run_id, key, received, digest || digest(bytes)), received}
+    {GalleryBasePictures.put_piece(run_id, key, piece, received, digest || digest(bytes)), received}
   end
+
+  # Pictures of one piece, sent and kept.
+  defp keep(run_id, key, bytes) do
+    with {:ok, _received} <- put_piece(run_id, key, "1", bytes), do: GalleryBasePictures.keep(run_id, key, 1, digest(bytes))
+  end
+
+  defp receiving(root), do: root |> Path.join(".receiving") |> File.ls!()
 
   defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
   test "what one ticket's QA run kept, another ticket's of the same repository reads, and no other repository's" do
     assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :none}
-    assert {:ok, _received} = keep("qa-1", @key, "pictures")
+    assert keep("qa-1", @key, "pictures") == :ok
     assert {:ok, path} = GalleryBasePictures.fetch_path("qa-2", @key)
     assert File.read!(path) == "pictures"
     assert GalleryBasePictures.fetch_path("qa-other", @key) == {:error, :none}
     assert GalleryBasePictures.fetch_path("qa-2", String.duplicate("b", 64)) == {:error, :none}
   end
 
-  test "a run that is no QA run, one Symphony does not know, a key that is none and other bytes are refused, and leave nothing" do
-    for {run_id, key, digest, refusal} <- [
-          {"code", @key, nil, :not_a_qa_run},
-          {"gone", @key, nil, :unknown_run},
-          {"qa-1", "../" <> @key, nil, :invalid_key},
-          {"qa-1", @key, digest("other"), :sha256_differs}
+  test "pictures sent in pieces are kept once every piece and the SHA-256 of the whole are in, and never before", %{root: root} do
+    whole = digest("onetwothree")
+    # In any order, one of them again.
+    for {piece, bytes} <- [{"3", "three"}, {"1", "one"}, {"1", "one"}] do
+      assert {:ok, _received} = put_piece("qa-1", @key, piece, bytes)
+    end
+
+    assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :none}
+    assert GalleryBasePictures.keep("qa-1", @key, 3, whole) == {:error, :piece_missing}
+    assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :none}
+    assert receiving(root) == []
+
+    send_all = fn run_id ->
+      for {piece, bytes} <- [{"1", "one"}, {"2", "two"}, {"3", "three"}], do: {:ok, _received} = put_piece(run_id, @key, piece, bytes)
+    end
+
+    for {pieces, sha256} <- [{2, whole}, {3, digest("other")}, {3, "../../" <> whole}] do
+      send_all.("qa-1")
+      assert GalleryBasePictures.keep("qa-1", @key, pieces, sha256) == {:error, :sha256_differs}
+      assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :none}
+    end
+
+    # Another run's pieces of the same key are its own.
+    send_all.("qa-1")
+    assert GalleryBasePictures.keep("qa-2", @key, 3, whole) == {:error, :piece_missing}
+    assert GalleryBasePictures.keep("qa-1", @key, 3, whole) == :ok
+    assert {:ok, path} = GalleryBasePictures.fetch_path("qa-2", @key)
+    assert File.read!(path) == "onetwothree"
+    # An answer that was lost is asked for again.
+    assert GalleryBasePictures.keep("qa-1", @key, 3, whole) == :ok
+    assert receiving(root) == []
+  end
+
+  test "pieces that together pass the most an entry may take are refused", %{root: root} do
+    Application.put_env(:symphony_elixir, :gallery_base_pictures_max_bytes, 6)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :gallery_base_pictures_max_bytes) end)
+    assert {:ok, _received} = put_piece("qa-1", @key, "1", "1234")
+    assert {:ok, _received} = put_piece("qa-1", @key, "1", "123456")
+    assert {{:error, :too_large}, received} = put_piece("qa-1", @key, "2", "7")
+    refute File.exists?(received)
+    assert [_the_first] = receiving(root)
+  end
+
+  test "a run that is no QA run, one Symphony does not know, a key or a piece that is none and other bytes are refused, and leave nothing" do
+    for {run_id, key, piece, digest, refusal} <- [
+          {"code", @key, "1", nil, :not_a_qa_run},
+          {"gone", @key, "1", nil, :unknown_run},
+          {"qa-1", "../" <> @key, "1", nil, :invalid_key},
+          {"qa-1", @key, "0", nil, :invalid_piece},
+          {"qa-1", @key, "100", nil, :invalid_piece},
+          {"qa-1", @key, "../1", nil, :invalid_piece},
+          {"qa-1", @key, "1", digest("other"), :sha256_differs}
         ] do
-      assert {{:error, ^refusal}, received} = keep(run_id, key, "pictures", digest)
+      assert {{:error, ^refusal}, received} = put_piece(run_id, key, piece, "pictures", digest)
       refute File.exists?(received)
     end
+
+    assert GalleryBasePictures.keep("code", @key, 1, digest("pictures")) == {:error, :not_a_qa_run}
+    assert GalleryBasePictures.keep("qa-1", @key, nil, digest("pictures")) == {:error, :invalid_piece}
 
     assert GalleryBasePictures.fetch_path("code", @key) == {:error, :not_a_qa_run}
     assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :none}
   end
 
   test "pictures whose bytes changed on the disk are removed when asked for, never served" do
-    {:ok, _received} = keep("qa-1", @key, "pictures")
+    :ok = keep("qa-1", @key, "pictures")
     {:ok, path} = GalleryBasePictures.fetch_path("qa-1", @key)
     File.write!(path, "pict")
     assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :damaged}
     assert GalleryBasePictures.fetch_path("qa-1", @key) == {:error, :none}
   end
 
-  test "pictures kept two days ago, and an upload cut off then, are removed; newer ones stay", %{root: root} do
+  test "pictures kept two days ago, and a sending cut off then, are removed; newer ones stay", %{root: root} do
     now = System.os_time(:second)
-    {:ok, _received} = keep("qa-1", @key, "old")
+    :ok = keep("qa-1", @key, "old")
     {:ok, old} = GalleryBasePictures.fetch_path("qa-1", @key)
     cut_off = GalleryBasePictures.receiving_file()
     File.write!(cut_off, "half")
     for path <- [old, cut_off], do: File.touch!(path, now - 2 * @day)
 
-    {:ok, _received} = keep("qa-1", String.duplicate("b", 64), "new")
+    :ok = keep("qa-1", String.duplicate("b", 64), "new")
     refute File.exists?(old) or File.exists?(cut_off)
     assert {:ok, new} = GalleryBasePictures.fetch_path("qa-1", String.duplicate("b", 64))
     :ok = GalleryBasePictures.remove_old(now + @day)
@@ -82,7 +138,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePicturesTest do
     File.chmod!(Path.join(root, "mayor"), 0o500)
     on_exit(fn -> File.chmod(Path.join(root, "mayor"), 0o700) end)
     assert capture_log(fn -> GalleryBasePictures.remove_old(now + 3 * @day) end) =~ "Couldn't remove the Gallery pictures of a base"
-    assert {{:error, {:unwritten, :eacces}}, _received} = keep("qa-1", @key, "unwritten")
+    assert keep("qa-1", @key, "unwritten") == {:error, {:unwritten, :eacces}}
   end
 
   test "they are kept in Symphony's state folder" do

@@ -13,7 +13,8 @@ defmodule SymphonyElixirWeb.RunApiController do
       POST /run-api/:run_id/waiver_answers {check_ids} -> {"refused", "unanswered"}, or 202 {"call_id"}
       PUT  /run-api/:run_id/saved_work/:piece  the piece's bytes, `x-sha256` -> {"kept": true}
       GET  /run-api/:run_id/saved_work/:piece  -> the bytes of the piece of the saved work the run's spec puts back
-      PUT  /run-api/:run_id/gallery_base_pictures/:key  a tar of pictures, `x-sha256` -> {"kept": true}
+      PUT  /run-api/:run_id/gallery_base_pictures/:key/:piece  a piece of a tar of pictures, from 1, `x-sha256` -> {"received": true}
+      POST /run-api/:run_id/gallery_base_pictures/:key  {pieces, sha256}, how many and the whole tar's -> {"kept": true}
       GET  /run-api/:run_id/gallery_base_pictures/:key  -> the tar kept under the key
       GET  /run-api/:run_id/ticket_files/:sha256  -> the bytes of a file attached to the run's ticket
 
@@ -25,8 +26,10 @@ defmodule SymphonyElixirWeb.RunApiController do
 
   The pictures of a base's Gallery (`SymphonyElixir.RemoteRuns.GalleryBasePictures`), for a QA run alone (`403` for
   another): read, `404` when none are kept under the key and `410` when the ones kept were damaged, which removes them;
-  written, `422` for a key that is none or a body whose SHA-256 is not `x-sha256`, `413` over
-  `SymphonyElixir.RemoteRuns.TransferLimits.body_max_bytes/0`.
+  written, `422` for a key or a piece that is none, a piece whose SHA-256 is not `x-sha256`, or a whole that misses a
+  piece or whose SHA-256 is not the one named; `413` for a piece over
+  `SymphonyElixir.RemoteRuns.TransferLimits.body_max_bytes/0`, or pieces over
+  `SymphonyElixir.RemoteRuns.GalleryBasePictures.max_bytes/0` together.
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this
@@ -280,27 +283,34 @@ defmodule SymphonyElixirWeb.RunApiController do
     end
   end
 
-  @doc "Keeps the pictures of a base's Gallery a QA run drew, read from the body into a file, under the run's key for them."
-  @spec put_gallery_base_pictures(Conn.t(), map()) :: Conn.t()
-  def put_gallery_base_pictures(conn, %{"key" => key}) do
+  @doc "Receives a piece of the pictures of a base's Gallery a QA run drew, read from the body into a file."
+  @spec put_gallery_base_piece(Conn.t(), map()) :: Conn.t()
+  def put_gallery_base_piece(conn, %{"key" => key, "piece" => piece}) do
     received = GalleryBasePictures.receiving_file()
+    sha256 = conn |> get_req_header("x-sha256") |> List.first("")
 
     with {:ok, conn} <- receive_body(conn, received, TransferLimits.body_max_bytes(), 0),
-         :ok <- GalleryBasePictures.keep(conn.assigns.run_id, key, received, conn |> get_req_header("x-sha256") |> List.first("")) do
-      json(conn, %{kept: true})
+         :ok <- GalleryBasePictures.put_piece(conn.assigns.run_id, key, piece, received, sha256) do
+      json(conn, %{received: true})
     else
       {:too_large, conn} ->
         File.rm(received)
-        refuse(conn, 413, "too_large", "The pictures of a base's Gallery are at most #{TransferLimits.body_max_bytes()} bytes")
-
-      {:error, {:unwritten, reason}} ->
-        refuse_unreceived(conn, received, "The pictures", {:unwritten, reason})
+        refuse(conn, 413, "too_large", "A piece of the pictures of a base's Gallery is at most #{TransferLimits.body_max_bytes()} bytes")
 
       {:error, reason} ->
         refuse_pictures(conn, reason)
 
       {failed, reason, conn} ->
         refuse_unreceived(conn, received, "The pictures", {failed, reason})
+    end
+  end
+
+  @doc "Keeps the pieces a QA run sent as the pictures of a base's Gallery, under the run's key for them."
+  @spec keep_gallery_base_pictures(Conn.t(), map()) :: Conn.t()
+  def keep_gallery_base_pictures(conn, %{"key" => key} = params) do
+    case GalleryBasePictures.keep(conn.assigns.run_id, key, params["pieces"], params["sha256"] || "") do
+      :ok -> json(conn, %{kept: true})
+      {:error, reason} -> refuse_pictures(conn, reason)
     end
   end
 
@@ -318,7 +328,15 @@ defmodule SymphonyElixirWeb.RunApiController do
   defp refuse_pictures(conn, :damaged), do: refuse(conn, 410, "damaged", "The pictures kept under this key were damaged, and are removed")
   defp refuse_pictures(conn, :not_a_qa_run), do: refuse(conn, 403, "not_a_qa_run", "Only a QA run reads or keeps the pictures of a base's Gallery")
   defp refuse_pictures(conn, :invalid_key), do: refuse(conn, 422, "invalid_key", "A key is 64 hexadecimal digits")
-  defp refuse_pictures(conn, :sha256_differs), do: refuse(conn, 422, "sha256_differs", "The body's SHA-256 is not x-sha256")
+  defp refuse_pictures(conn, :invalid_piece), do: refuse(conn, 422, "invalid_piece", "Pieces are numbered from 1 to 99")
+  defp refuse_pictures(conn, :piece_missing), do: refuse(conn, 422, "piece_missing", "A piece of the pictures is not here")
+  defp refuse_pictures(conn, :sha256_differs), do: refuse(conn, 422, "sha256_differs", "The bytes' SHA-256 is not the one named")
+
+  defp refuse_pictures(conn, :too_large),
+    do: refuse(conn, 413, "too_large", "The pictures of a base's Gallery are at most #{GalleryBasePictures.max_bytes()} bytes")
+
+  defp refuse_pictures(conn, {:unwritten, reason}),
+    do: refuse(conn, 500, "unwritten", "The pictures could not be written: #{:file.format_error(reason)}")
 
   @doc "Sends a file attached to the run's ticket, one the run's spec names."
   @spec ticket_file(Conn.t(), map()) :: Conn.t()

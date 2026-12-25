@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
-  use ExUnit.Case, async: true
+  # Not async: it sets the application's limits.
+  use ExUnit.Case, async: false
 
-  alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.GalleryBasePictures
 
@@ -137,27 +137,42 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
       GalleryBasePictures.store(%{run_api: symphony, workspace: ctx.workspace})
     end
 
-    test "what it keeps it reads back, picture by picture, and leaves no file beside the clone", ctx do
-      {:ok, kept} = Agent.start_link(fn -> nil end)
+    defp set_limit(name, bytes) do
+      Application.put_env(:symphony_elixir, name, bytes)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, name) end)
+    end
+
+    defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+
+    test "what it keeps goes in pieces one request carries, is read back picture by picture, and leaves no file beside the clone", ctx do
+      set_limit(:transfer_body_max_bytes, 4_000)
+      {:ok, sent} = Agent.start_link(fn -> [] end)
+      whole = fn -> sent |> Agent.get(& &1) |> Enum.reverse() |> Enum.join() end
 
       store =
         store(ctx, fn conn ->
-          assert conn.request_path == "/gallery_base_pictures/key-1"
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
 
-          case conn.method do
-            "PUT" ->
-              {:ok, body, conn} = Plug.Conn.read_body(conn)
-              assert Plug.Conn.get_req_header(conn, "x-sha256") == [:sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)]
-              Agent.update(kept, fn _none -> body end)
+          case {conn.method, conn.request_path} do
+            {"PUT", "/gallery_base_pictures/key-1/" <> piece} ->
+              assert piece == Integer.to_string(length(Agent.get(sent, & &1)) + 1)
+              assert byte_size(body) <= 4_000
+              assert Plug.Conn.get_req_header(conn, "x-sha256") == [digest(body)]
+              Agent.update(sent, &[body | &1])
+              Req.Test.json(conn, %{received: true})
+
+            {"POST", "/gallery_base_pictures/key-1"} ->
+              assert Jason.decode!(body) == %{"pieces" => length(Agent.get(sent, & &1)), "sha256" => digest(whole.())}
               Req.Test.json(conn, %{kept: true})
 
-            "GET" ->
-              Plug.Conn.send_resp(conn, 200, Agent.get(kept, & &1))
+            {"GET", "/gallery_base_pictures/key-1"} ->
+              Plug.Conn.send_resp(conn, 200, whole.())
           end
         end)
 
       pictures = %{"button-default-1.png" => <<1, 2, 3>>, (String.duplicate("long-", 40) <> "1.png") => <<4>>}
       assert store.keep.("key-1", pictures) == :ok
+      assert length(Agent.get(sent, & &1)) > 1
       assert store.fetch.("key-1") == {:ok, pictures}
       assert File.ls!(ctx.root) == []
     end
@@ -173,10 +188,12 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
       assert {:error, "Symphony could not be reached" <> _why} = away.keep.("key-1", %{"a.png" => "a"})
     end
 
-    test "pictures past what one request carries, or that cannot be written, are not sent", ctx do
+    test "pictures past the most Symphony keeps of one base, or that cannot be written, are not sent", ctx do
       never = fn _conn -> flunk("nothing is sent") end
-      large = %{"a.png" => :binary.copy(<<0>>, TransferLimits.body_max_bytes())}
-      assert {:error, "they take " <> _bytes} = store(ctx, never).keep.("key-1", large)
+      set_limit(:gallery_base_pictures_max_bytes, 1_000)
+      assert {:error, "they take " <> bytes} = store(ctx, never).keep.("key-1", %{"a.png" => "a"})
+      assert bytes =~ "and Symphony keeps at most 1000 of one base"
+      set_limit(:gallery_base_pictures_max_bytes, 1_000_000)
 
       nowhere = store(%{workspace: Path.join(ctx.root, "none/workspace")}, never)
       assert {:error, "they could not be written: " <> _why} = nowhere.keep.("key-1", %{"a.png" => "a"})

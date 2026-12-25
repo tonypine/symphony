@@ -4,7 +4,8 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
   # pass's UI sessions are a double, which writes the pictures.
   use SymphonyElixir.TestSupport
 
-  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, put: 3, json_response: 2, response: 2]
+  import ExUnit.CaptureLog
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.PngFixture
@@ -75,12 +76,19 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
   defp digest(body), do: :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
 
   describe "the Run API" do
-    defp put_pictures(token, run_id, key, body, sha256) do
+    defp put_piece(token, run_id, key, piece, body, sha256) do
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
       |> put_req_header("content-type", "application/octet-stream")
       |> put_req_header("x-sha256", sha256)
-      |> put("/run-api/#{run_id}/gallery_base_pictures/#{key}", body)
+      |> put("/run-api/#{run_id}/gallery_base_pictures/#{key}/#{piece}", body)
+    end
+
+    defp keep_pictures(token, run_id, key, pieces, sha256) do
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("content-type", "application/json")
+      |> post("/run-api/#{run_id}/gallery_base_pictures/#{key}", Jason.encode!(%{pieces: pieces, sha256: sha256}))
     end
 
     defp get_pictures(token, run_id, key), do: build_conn() |> put_req_header("authorization", "Bearer " <> token) |> get("/run-api/#{run_id}/gallery_base_pictures/#{key}")
@@ -90,7 +98,13 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
     test "one run's pictures are the next one's to read; damaged ones are gone, and say so once" do
       [first, second] = [run!("qa-1"), run!("qa-2")]
       assert get_pictures(first, "qa-1", @key) |> code(404) == "not_found"
-      assert put_pictures(first, "qa-1", @key, "pictures", digest("pictures")) |> json_response(200) == %{"kept" => true}
+
+      for {piece, body} <- [{1, "pic"}, {2, "tures"}] do
+        assert put_piece(first, "qa-1", @key, piece, body, digest(body)) |> json_response(200) == %{"received" => true}
+      end
+
+      assert get_pictures(second, "qa-2", @key) |> code(404) == "not_found"
+      assert keep_pictures(first, "qa-1", @key, 2, digest("pictures")) |> json_response(200) == %{"kept" => true}
       assert get_pictures(second, "qa-2", @key) |> response(200) == "pictures"
 
       {:ok, path} = GalleryBasePictures.fetch_path("qa-1", @key)
@@ -99,27 +113,33 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       assert get_pictures(second, "qa-2", @key) |> code(404) == "not_found"
     end
 
-    test "another run than a QA run, a key that is none, other bytes, too many of them and a full disk are refused, and leave no file", %{root: root} do
+    test "another run than a QA run, a key or a piece that is none, one that is missing, other bytes, too many of them and a full disk are refused, and leave no file", %{root: root} do
       qa = run!("qa-1")
-      assert put_pictures(run!("code-1", "implementation"), "code-1", @key, "x", digest("x")) |> code(403) == "not_a_qa_run"
-      assert put_pictures(qa, "qa-1", "key", "x", digest("x")) |> code(422) == "invalid_key"
-      assert put_pictures(qa, "qa-1", @key, "x", digest("y")) |> code(422) == "sha256_differs"
+      assert put_piece(run!("code-1", "implementation"), "code-1", @key, 1, "x", digest("x")) |> code(403) == "not_a_qa_run"
+      assert put_piece(qa, "qa-1", "key", 1, "x", digest("x")) |> code(422) == "invalid_key"
+      assert put_piece(qa, "qa-1", @key, 0, "x", digest("x")) |> code(422) == "invalid_piece"
+      assert put_piece(qa, "qa-1", @key, 1, "x", digest("y")) |> code(422) == "sha256_differs"
+      assert keep_pictures(qa, "qa-1", @key, 1, digest("x")) |> code(422) == "piece_missing"
 
       :ok = RunStore.put_run(%{repo_key: "mayor", run_id: "qa-9", issue_id: "issue-9", started_at: DateTime.utc_now()})
       {unrecorded, _digest} = RunToken.mint("qa-9")
       assert get_pictures(unrecorded, "qa-9", @key) |> code(404) == "not_found"
 
       large = :binary.copy(<<0>>, TransferLimits.body_max_bytes() + 1)
-      assert put_pictures(qa, "qa-1", @key, large, digest(large)) |> code(413) == "too_large"
+      assert put_piece(qa, "qa-1", @key, 1, large, digest(large)) |> code(413) == "too_large"
+      Application.put_env(:symphony_elixir, :gallery_base_pictures_max_bytes, 1)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :gallery_base_pictures_max_bytes) end)
+      assert put_piece(qa, "qa-1", @key, 1, "xy", digest("xy")) |> code(413) == "too_large"
 
       # The repository's folder can't be made, then the body can't be received.
       receiving = Path.join(root, "kept/.receiving")
       File.write!(Path.join(root, "kept/mayor"), "a file")
-      assert put_pictures(qa, "qa-1", @key, "x", digest("x")) |> code(500) == "unwritten"
+      assert put_piece(qa, "qa-1", @key, 1, "x", digest("x")) |> json_response(200) == %{"received" => true}
+      assert keep_pictures(qa, "qa-1", @key, 1, digest("x")) |> code(500) == "unwritten"
       assert File.ls!(receiving) == []
       File.chmod!(receiving, 0o500)
       on_exit(fn -> File.chmod(receiving, 0o700) end)
-      assert put_pictures(qa, "qa-1", @key, "x", digest("x")) |> code(500) == "unwritten"
+      assert put_piece(qa, "qa-1", @key, 1, "x", digest("x")) |> code(500) == "unwritten"
     end
   end
 
@@ -151,8 +171,13 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       repository
     end
 
-    # The Gallery step of a pass of its own run and ticket: what it answers, and which sides it drew, by width.
+    # The Gallery step of a pass of its own run and ticket: where the base's pictures came from, and the sides it drew.
     defp compared!(root, name, options \\ []) do
+      {changes, sides} = gallery_changes!(root, name, options)
+      {changes["base_pictures"], sides}
+    end
+
+    defp gallery_changes!(root, name, options) do
       token = run!(name)
       directory = Path.join(root, name)
       repository = clone!(root, name, Keyword.get(options, :story, "one"))
@@ -165,7 +190,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       start_supervised!({RunApiClient, client_options ++ through_router}, id: client)
 
       {:ok, manifest} = RepoManifest.parse(@manifest)
-      spec = %{"run_id" => name, "image" => "run:1", "runner_tree" => "runner-1", "manifest" => %{}}
+      spec = %{"run_id" => name, "image" => "run:1", "runner_tree" => "runner-1", "manifest" => Keyword.get(options, :spec_manifest, %{})}
       [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: PngFixture.encode(1, 1, pixel, 2)
       {:ok, sessions} = Sessions.start(:change, blue, Path.join(directory, "evidence"), self())
       context = %{ui_sessions: sessions, workspace: repository, host: :linux, base_branch: "main", run_api: client}
@@ -185,7 +210,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       # Nothing of the base stays, in the clone or beside it.
       assert File.ls!(directory) |> Enum.reject(&(&1 in ~w(base-evidence reports))) |> Enum.sort() == ~w(clone evidence)
       assert git!(repository, ["status", "--porcelain"]) == ""
-      {changes["base_pictures"], drawn_sides()}
+      {changes, drawn_sides()}
     end
 
     defp drawn_sides(sides \\ []) do
@@ -197,6 +222,9 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
     end
 
     test "a base one ticket's pass drew is read by another's, and drawn again for another tree, size, appearance or day, or once damaged", %{root: root} do
+      # Less than their tar takes, so it goes in pieces.
+      Application.put_env(:symphony_elixir, :transfer_body_max_bytes, 4_000)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :transfer_body_max_bytes) end)
       assert {%{"from" => "drawn", "why" => "none are kept" <> _rest} = first, [:change, :base]} = compared!(root, "qa-1")
       refute Map.has_key?(first, "not_kept")
 
@@ -210,6 +238,40 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")), do: File.write!(kept, "damaged")
       assert {%{"from" => "drawn", "why" => "the ones kept were damaged, and are removed"}, [:change, :base]} = compared!(root, "qa-damaged")
       assert {%{"from" => "store"}, [:change]} = compared!(root, "qa-after")
+    end
+
+    test "of a secret's value, what is kept, what the step answers and what is logged carry nothing but the one key", %{root: root} do
+      on_exit(fn -> System.delete_env("GALLERY_BASE_API_SECRET") end)
+
+      [one, two] =
+        for {name, secret} <- [{"qa-one", "first-secret-value"}, {"qa-two", "second-secret-value"}] do
+          System.put_env("GALLERY_BASE_API_SECRET", secret)
+          before = Path.wildcard(Path.join(root, "kept/mayor/*"))
+          options = [spec_manifest: %{"parts" => [%{"app" => %{"secrets" => ["GALLERY_BASE_API_SECRET"]}}]}]
+          {{changes, [:change, :base]}, log} = with_log(fn -> gallery_changes!(root, name, options) end)
+
+          [kept] = Path.wildcard(Path.join(root, "kept/mayor/*")) -- before
+          [key, sha256, "tar"] = kept |> Path.basename() |> String.split(".")
+          tar = File.read!(kept)
+          assert sha256 == digest(tar)
+          {:ok, pictures} = :erl_tar.extract({:binary, tar}, [:memory])
+
+          hashes = for kind <- [:md5, :sha, :sha256], do: :crypto.hash(kind, secret)
+          encodings = [& &1, &Base.encode16/1, &Base.encode16(&1, case: :lower), &Base.encode64/1]
+          forms = for bytes <- [secret | hashes], encode <- encodings, do: encode.(bytes)
+          answer = inspect(changes, limit: :infinity, printable_limit: :infinity)
+          for text <- [Path.basename(kept), tar, answer, log], do: refute(String.contains?(text, forms))
+
+          # The step does not even name the key.
+          refute inspect(changes) =~ key
+          # Each clone has commits of its own, and each draw its time.
+          answered = changes |> Map.drop(["base", "change_seconds"]) |> Map.update!("base_pictures", &Map.delete(&1, "seconds"))
+          {key, %{pictures: pictures, answered: answered |> inspect() |> String.replace(name, "the run")}}
+        end
+
+      # Two values make two keys, and all else is the same.
+      refute elem(one, 0) == elem(two, 0)
+      assert elem(one, 1) == elem(two, 1)
     end
   end
 end
