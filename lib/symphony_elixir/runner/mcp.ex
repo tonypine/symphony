@@ -39,6 +39,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       naming why, and nothing is sent.
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.MachinePlatform
@@ -449,5 +450,5 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   defp failure({:error, {:status, _status, %{"error" => error}}}), do: %{"output" => Jason.encode!(%{error: error}), "success" => false}
-  defp failure(other), do: %{"output" => Jason.encode!(%{error: %{code: "run_api_unreachable", message: "Symphony did not answer the tool: #{inspect(other)}"}}), "success" => false}
+  defp failure(other), do: %{"output" => Jason.encode!(%{error: %{code: "run_api_unreachable", message: "The call to Symphony failed: #{FailureAnswer.cause(other)}."}}), "success" => false}
 end

@@ -1038,7 +1038,15 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       {:pending, crashing} = ToolCalls.run("run-1", fn -> receive(do: (:never -> :ok), after: (50 -> exit(:boom))) end, 0)
       capture_log(fn -> assert eventually(fn -> get_call.(crashing).status == 500 end) end)
-      assert %{"error" => %{"code" => "tool_failed"}} = get_call.(crashing) |> json_response(500)
+
+      log =
+        capture_log(fn ->
+          assert %{"error" => %{"code" => "tool_failed", "message" => message}} = get_call.(crashing) |> json_response(500)
+          assert message =~ "Symphony itself failed while it ran"
+          refute message =~ "boom"
+        end)
+
+      assert log =~ ~r/run_api.tool_call_crashed run_id=run-1 tool= reference=[0-9A-F]{8} reason=:boom/
     end
 
     test "the plan's open checks are read now, with what a refusal of them answers; a run with no spec is 404", %{token: token, repo_key: repo_key} do

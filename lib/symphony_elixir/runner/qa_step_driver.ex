@@ -64,6 +64,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   use Agent
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.Png
   alias SymphonyElixir.RepoManifest
@@ -259,7 +260,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       {:ok, 200, body} -> read_controlled(body)
       {:ok, 404, _body} -> {:ok, %{"controlled" => false}}
       {:ok, status, body} -> {:error, {:qa_tool, "desktop_unreadable", "the host agent answered #{status}: #{String.slice(String.trim(body), 0, 200)}"}}
-      {:error, reason} -> {:error, {:qa_tool, "desktop_unreadable", inspect(reason)}}
+      {:error, reason} -> {:error, {:qa_tool, "desktop_unreadable", FailureAnswer.cause(reason)}}
     end
   end
 
@@ -640,7 +641,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         gallery_failed("the base's checkout could not be prepared (#{part}):\n#{kept}")
 
       {:error, reason} ->
-        gallery_failed("the base's app could not be started: #{inspect(reason)}")
+        gallery_failed("the base's app could not be started: #{FailureAnswer.cause(reason)}")
     end
   end
 

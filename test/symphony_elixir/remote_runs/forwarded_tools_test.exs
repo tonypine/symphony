@@ -362,25 +362,30 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     refute_received {:gh, _args}
   end
 
-  test "a tool that crashes or runs out of time is an error with a fixed text, never the error itself" do
+  test "a tool that crashes or runs out of time is an error that says so with a reference, never the error itself" do
     crashing = fn _query, _variables, _opts -> raise "token ghp_secret leaked in /Users/someone/path" end
     slow = fn _query, _variables, _opts -> Process.sleep(1_000) && {:ok, %{}} end
     arguments = %{"body" => "Done"}
 
     log =
       capture_log(fn ->
-        for {client, timeout_ms} <- [{crashing, 5_000}, {slow, 50}] do
+        for {client, timeout_ms, code, said} <- [
+              {crashing, 5_000, "tool_failed", "Symphony itself failed while it ran `{{tool:linear_add_comment}}`"},
+              {slow, 50, "tool_timeout", "Symphony ran out of time for `{{tool:linear_add_comment}}`"}
+            ] do
           assert {:ok, %{"isError" => true} = result} =
                    ForwardedTools.call("run-1", "linear_add_comment", arguments, linear_client: client, timeout_ms: timeout_ms)
 
-          assert %{"content" => [%{"text" => text}]} = result
-          assert text =~ "The tool failed inside Symphony"
-          refute text =~ "ghp_secret"
+          assert %{"error" => %{"code" => ^code, "message" => message, "reference" => reference}} = output(result)
+          assert message =~ said
+          assert message =~ reference
+          refute message =~ "ghp_secret"
         end
       end)
 
-    assert log =~ "remote_runs.forwarded_tool_failed issue_id=issue-1 issue_identifier=SY-1 run_id=run-1 tool=linear_add_comment"
-    assert log =~ "reason=timeout"
+    assert log =~ "remote_runs.forwarded_tool_failed issue_id=issue-1 issue_identifier=SY-1 run_id=run-1 tool=linear_add_comment reference="
+    assert log =~ ~r/tool=linear_add_comment reference=[0-9A-F]{8} reason=an exception was raised/
+    assert log =~ ~r/tool=linear_add_comment reference=[0-9A-F]{8} reason=timeout/
   end
 
   test "a run whose ticket's repository is not configured has no GitHub repository: a GitHub read refuses" do

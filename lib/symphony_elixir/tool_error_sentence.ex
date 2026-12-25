@@ -23,7 +23,6 @@ defmodule SymphonyElixir.ToolErrorSentence do
   alias SymphonyElixir.Runner.SecretRedaction
 
   @unknown_sentence "The tool failed."
-  @own_code "Symphony's tool hit an error in its own code."
   @commands ~w(bash shell)
   @short_line_chars 80
   # A Symphony tool's message before every error had its sentence: it says nothing.
@@ -67,8 +66,6 @@ defmodule SymphonyElixir.ToolErrorSentence do
       if String.length(line) in 1..@short_line_chars and line =~ ~r/[[:alpha:]]{2,}.*\s.*[[:alpha:]]{2,}/u, do: line
     end)
   end
-
-  defp tool_sentence("Internal MCP handler error" <> _rest), do: @own_code
 
   defp tool_sentence(output) do
     with nil <- harness_error(output),

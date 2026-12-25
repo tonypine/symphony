@@ -13,6 +13,9 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
     * Any other error has its tag as `code`, and as message its sentence
       (`SymphonyElixir.ErrorSentence`), else the tag in words with the text it carries. That error is
       logged whole.
+
+  A tool that says what failed itself takes why from here: `cause/1`, the reason inside its own sentence,
+  or `words/1`. One whose own code failed answers `crashed/1`, with the reference its log line carries.
   """
 
   require Logger
@@ -60,7 +63,10 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
     end
   end
 
-  def words({tag, _id} = reason) when tag in [:ticket_has_no_repo, :repo_not_configured], do: ErrorSentence.describe({:ticket_repo, reason})
+  def words({tag, _id} = reason) when tag in [:ticket_has_no_repo, :repo_not_configured], do: words({:ticket_repo, reason})
+  def words({:ticket_repo, {:ticket_has_no_repo, _issue_id}}), do: "The run's ticket names no repository."
+  def words({:ticket_repo, {:repo_not_configured, _repo_key}}), do: "The repository of the run's ticket is not set up in Symphony."
+  def words({:ticket_repo, _reason}), do: "Symphony could not tell which repository the run's ticket belongs to."
 
   def words(reason) do
     sentence = ErrorSentence.describe(reason)
@@ -71,6 +77,65 @@ defmodule SymphonyElixir.AgentTools.FailureAnswer do
     else
       sentence
     end
+  end
+
+  @doc """
+  Why something failed with `reason`, in words that go inside a caller's own sentence (no capital added,
+  no full stop). The reason is logged whole, so nothing of it has to be in the words.
+  """
+  @spec cause(term()) :: String.t()
+  def cause(reason) when is_binary(reason), do: String.trim_trailing(reason, ".")
+
+  def cause(reason) do
+    Logger.warning("agent_tool.failure_cause reason=#{inspect(reason, limit: 20, printable_limit: 500)}")
+    cause_words(reason)
+  end
+
+  @doc """
+  The answer for a tool whose own code in Symphony failed: `tool` as the agent calls it, that the fault is
+  Symphony's, and a `reference` to quote. The caller logs the error with its stacktrace and that `reference`.
+  """
+  @spec crashed(String.t()) :: %{String.t() => String.t()}
+  def crashed(tool) do
+    reference = 4 |> :crypto.strong_rand_bytes() |> Base.encode16()
+
+    %{
+      "code" => @unnamed_code,
+      "message" =>
+        "Symphony itself failed while it ran `#{tool}`: the fault is in Symphony's code, not in what you sent. " <>
+          "Its log holds the error under the reference #{reference}: quote it if you report this. The same call will most likely fail again.",
+      "reference" => reference
+    }
+  end
+
+  defp cause_words(reason) when is_binary(reason), do: cause(reason)
+  defp cause_words({:error, reason}), do: cause_words(reason)
+  defp cause_words({:agent_unreachable, detail}) when is_binary(detail), do: detail
+  defp cause_words({:relay_unanswered, :timeout}), do: "it gave no answer in the time it had"
+  defp cause_words({:relay_unanswered, :closed}), do: "it closed the connection before it answered"
+  defp cause_words({:relay_unanswered, reason}), do: "it gave no answer (#{cause_words(reason)})"
+  defp cause_words({:relay_refused, status, body}) when is_binary(body), do: "it answered HTTP #{status}: #{body}"
+  defp cause_words({:status, status}), do: "it answered HTTP #{status}"
+  defp cause_words({:status, status, _body}), do: "it answered HTTP #{status}"
+  defp cause_words({:invalid_capabilities, problems}) when is_list(problems), do: "invalid capabilities: #{Enum.join(problems, "; ")}"
+  defp cause_words({tag, status, said}) when is_atom(tag) and is_integer(status) and is_binary(said), do: "#{ErrorSentence.name(tag)} #{status}: #{cause(said)}"
+  defp cause_words(%module{} = error) when module in [Req.TransportError, Req.HTTPError], do: Exception.message(error)
+  defp cause_words(%{__exception__: true}), do: "an error in Symphony's own code"
+
+  defp cause_words(reason) do
+    posix = if is_atom(reason), do: reason |> :file.format_error() |> to_string(), else: "unknown"
+    sentence = ErrorSentence.describe(reason)
+
+    cond do
+      not String.starts_with?(posix, "unknown") -> posix
+      sentence == ErrorSentence.unknown_reason_sentence() -> ErrorSentence.name(reason)
+      true -> sentence |> String.trim_trailing(".") |> mid_sentence()
+    end
+  end
+
+  # A sentence as part of another: its first letter small, unless it opens with a name.
+  defp mid_sentence(sentence) do
+    if sentence =~ ~r/\A(?:Symphony|GitHub|Linear)/, do: sentence, else: Regex.replace(~r/\A[A-Z](?=[a-z ])/, sentence, &String.downcase/1)
   end
 
   defp command_words(reason) do

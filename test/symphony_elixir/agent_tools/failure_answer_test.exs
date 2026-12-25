@@ -83,6 +83,52 @@ defmodule SymphonyElixir.AgentTools.FailureAnswerTest do
     assert log =~ "agent_tool.failure_without_sentence reason={:never_heard_of_it, 500, %{"
 
     assert FailureAnswer.answer({:file_stat_failed, :enoent}) == %{"code" => "file_stat_failed", "message" => "A file or command Symphony needed is missing."}
-    assert FailureAnswer.words({:repo_not_configured, "shop"}) == "Its ticket's repository is not set up in Symphony."
+    assert FailureAnswer.words({:repo_not_configured, "shop"}) == "The repository of the run's ticket is not set up in Symphony."
+  end
+
+  test "a ticket whose repository Symphony cannot name says which way" do
+    assert FailureAnswer.words({:ticket_repo, {:ticket_has_no_repo, "issue-1"}}) == "The run's ticket names no repository."
+    assert FailureAnswer.words({:ticket_repo, :store_down}) == "Symphony could not tell which repository the run's ticket belongs to."
+  end
+
+  test "a cause reads inside another sentence, never as a term, and is logged whole" do
+    log =
+      capture_log(fn ->
+        for {reason, words} <- [
+              {"it is busy.", "it is busy"},
+              {:enoent, "no such file or directory"},
+              {{:error, :econnrefused}, "connection refused"},
+              {{:error, "no list"}, "no list"},
+              {:timeout, "it took longer than its time limit"},
+              {:gh_down, "GitHub could not be reached"},
+              {:never_heard_of_it, "never heard of it"},
+              {{:agent_unreachable, "this sandbox has no host agent socket"}, "this sandbox has no host agent socket"},
+              {{:relay_unanswered, :timeout}, "it gave no answer in the time it had"},
+              {{:relay_unanswered, :closed}, "it closed the connection before it answered"},
+              {{:relay_unanswered, :enotconn}, "it gave no answer (socket is not connected)"},
+              {{:relay_refused, 503, "no slot"}, "it answered HTTP 503: no slot"},
+              {{:status, 404}, "it answered HTTP 404"},
+              {{:status, 500, %{"body" => @body}}, "it answered HTTP 500"},
+              {{:evidence_refused, 404, "no such file"}, "evidence refused 404: no such file"},
+              {{:invalid_capabilities, ["a", "b"]}, "invalid capabilities: a; b"},
+              {%Req.TransportError{reason: :econnrefused}, "connection refused"},
+              {%RuntimeError{message: @body}, "an error in Symphony's own code"}
+            ] do
+          assert FailureAnswer.cause(reason) == words
+        end
+      end)
+
+    assert log =~ "agent_tool.failure_cause reason={:status, 500, %{"
+  end
+
+  test "a crash says Symphony failed and which tool it ran, with a reference of its own" do
+    assert %{"code" => "tool_failed", "message" => message, "reference" => reference} = FailureAnswer.crashed("run_tests")
+    assert reference =~ ~r/\A[0-9A-F]{8}\z/
+
+    assert message ==
+             "Symphony itself failed while it ran `run_tests`: the fault is in Symphony's code, not in what you sent. " <>
+               "Its log holds the error under the reference #{reference}: quote it if you report this. The same call will most likely fail again."
+
+    refute FailureAnswer.crashed("run_tests")["reference"] == reference
   end
 end

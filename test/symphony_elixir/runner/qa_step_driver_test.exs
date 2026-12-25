@@ -768,7 +768,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       end
 
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, catalog, command: checks_out))
-      assert detail =~ "the base's app could not be started: :no_base"
+      assert detail =~ "the base's app could not be started: no base"
 
       not_installed = {:not_prepared, "install", "no lockfile\n`pnpm install` exited with status 1"}
       open_base = fn _checkout, _manifest -> {:error, not_installed} end

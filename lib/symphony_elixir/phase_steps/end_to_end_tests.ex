@@ -42,6 +42,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   code step. The Question of a step that ran out of time (`timeout_question/3`) offers the same two.
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
@@ -181,7 +182,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
         {:timeout, output <> line_ended(printed) <> "(#{scenario.id}'s suite gave no result before the step's timeout)\n"}
 
       {:error, reason} ->
-        {:could_not_run, "the #{scenario.id} end-to-end suite could not start: #{inspect(reason)}", output}
+        {:could_not_run, "the #{scenario.id} end-to-end suite could not start: #{FailureAnswer.cause(reason)}", output}
     end
   end
 
@@ -221,7 +222,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
         {:halt, {:timeout, output <> line_ended(printed) <> "(`#{command}` gave no result before the step's timeout)\n"}}
 
       {:error, reason} ->
-        {:halt, {:could_not_run, "`#{command}` could not start: #{inspect(reason)}", output}}
+        {:halt, {:could_not_run, "`#{command}` could not start: #{FailureAnswer.cause(reason)}", output}}
     end
   end
 

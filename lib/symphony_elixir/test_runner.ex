@@ -51,6 +51,7 @@ defmodule SymphonyElixir.TestRunner do
   check failed (`coverage_gap`).
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.QaAgent.Selection
@@ -726,7 +727,7 @@ defmodule SymphonyElixir.TestRunner do
         {:ok, {_output, 0}} -> :ok
         {:ok, {output, status}} -> {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
         {:timeout, output} -> {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
-        {:error, reason} -> {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", "", :no_result}
+        {:error, reason} -> {:failed_before, "`#{step["run"]}` could not run: #{FailureAnswer.cause(reason)}", "", :no_result}
       end
     end
   end
@@ -755,7 +756,7 @@ defmodule SymphonyElixir.TestRunner do
   defp command_outcome({:timeout, output}, command, _finished, _elapsed_ms, timeout_ms),
     do: unrun(command, "stopped after #{ceil(timeout_ms / 1000)} s with no result", output)
 
-  defp command_outcome({:error, reason}, command, _finished, _elapsed_ms, _timeout_ms), do: unrun(command, "could not run: #{inspect(reason)}", "")
+  defp command_outcome({:error, reason}, command, _finished, _elapsed_ms, _timeout_ms), do: unrun(command, "could not run: #{FailureAnswer.cause(reason)}", "")
 
   defp missing_tool({output, status}, command), do: unrun(command, "not installed on this host (exit status #{status})", output)
 

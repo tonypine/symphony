@@ -38,6 +38,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   use GenServer
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.Runner.{AgentSocket, HeavySteps, QaEvidence, SecretRedaction, UiTools}
@@ -207,7 +208,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     else
       {:ok, 404, _body} -> {:not_checked, "the host agent is older than this runner and does not check (HTTP 404 to #{@end_path})"}
       {:ok, status, body} -> {:not_checked, "the host agent refused #{@end_path} (HTTP #{status}): #{String.trim(body)}"}
-      {:error, {_kind, reason}} -> {:not_checked, "the host agent did not say: #{inspect(reason)}"}
+      {:error, {_kind, _detail} = reason} -> {:not_checked, "the host agent did not say: #{FailureAnswer.cause(reason)}"}
       _unreadable -> {:not_checked, "the host agent's answer to #{@end_path} could not be read"}
     end
   end
@@ -636,7 +637,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     case read do
       {:ok, bytes} -> SecretRedaction.redact_file(bytes, :text)
       {:error, :enoent} -> {:error, "#{Path.basename(path)} is not in the evidence directory"}
-      {:error, reason} -> {:error, "#{Path.basename(path)}: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "#{Path.basename(path)}: #{FailureAnswer.cause(reason)}"}
     end
   end
 
@@ -738,10 +739,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp open_error({:environment_fault, _fault} = fault), do: fault
   defp open_error({:relay_refused, status, body}), do: {:environment_fault, %{detail: "the host could not start the adapter (#{status}): #{body}"}}
   defp open_error({:agent_unreachable, detail}), do: {:environment_fault, %{detail: detail}}
-  defp open_error({:relay_unanswered, reason}), do: {:environment_fault, %{detail: "the host agent did not answer the session request: #{inspect(reason)}"}}
+  defp open_error({:relay_unanswered, _reason} = unanswered), do: {:environment_fault, %{detail: "the host agent did not answer the session request: #{FailureAnswer.cause(unanswered)}"}}
   defp open_error({:hello_failed, %{code: :environment_fault} = error}), do: {:environment_fault, error}
   defp open_error({:hello_failed, %{code: :adapter_gone, detail: detail}}), do: {"adapter_fault", "the adapter ended before it answered hello: #{detail}"}
   defp open_error({"no_adapter", _detail} = error), do: error
   defp open_error({:protocol_mismatch, detail}), do: {"adapter_fault", detail}
-  defp open_error(reason), do: {"adapter_fault", "the adapter's session could not open: #{inspect(reason)}"}
+  defp open_error(reason), do: {"adapter_fault", "the adapter's session could not open: #{FailureAnswer.cause(reason)}"}
 end

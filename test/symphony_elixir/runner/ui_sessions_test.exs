@@ -288,7 +288,9 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
     File.rm!(context.socket)
     start_agent(context.socket, &:gen_tcp.close/1)
-    assert {:error, {:environment_fault, %{detail: "the host agent did not answer the session request: :closed"}}} = UiSessions.open_session(desktop_app(), options(context))
+
+    assert {:error, {:environment_fault, %{detail: "the host agent did not answer the session request: it closed the connection before it answered"}}} =
+             UiSessions.open_session(desktop_app(), options(context))
   end
 
   test "an adapter whose hello names a missing grant is an environment fault with that grant", context do

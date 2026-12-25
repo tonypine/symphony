@@ -91,6 +91,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   """
 
   alias SymphonyElixir.AgentTools.{CodeStep, ManifestWriteEntry, TicketRepo, WorkspaceState}
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
   alias SymphonyElixir.Runner.{MissingRuntimes, PlaywrightBrowser}
@@ -586,7 +587,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp ticket(context) do
     case CodeStep.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
-      {:error, reason} -> refusal("no_repo", "The run's ticket names no configured repository (#{inspect(reason)}).")
+      {:error, reason} -> refusal("no_repo", FailureAnswer.words({:ticket_repo, reason}))
     end
   end
 

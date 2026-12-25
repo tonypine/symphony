@@ -36,6 +36,7 @@ defmodule SymphonyElixir.Runner.AppServices do
   (`SymphonyElixir.Runner.UiTools`).
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Product}
   alias SymphonyElixir.Runner.AgentSocket
@@ -303,7 +304,7 @@ defmodule SymphonyElixir.Runner.AppServices do
     case AgentSocket.request(socket, "POST", @path, body, timeout_ms: timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, {:refused, status, String.trim(body)}}
-      {:error, reason} -> {:error, {:unreachable, describe(reason)}}
+      {:error, reason} -> {:error, {:unreachable, FailureAnswer.cause(reason)}}
     end
   end
 
@@ -315,13 +316,9 @@ defmodule SymphonyElixir.Runner.AppServices do
     case AgentSocket.request(socket, "DELETE", path, nil, timeout_ms: @stop_timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, "the host could not remove the app services (#{status}): #{String.trim(body)}"}
-      {:error, reason} -> {:error, "the app services could not be removed: #{describe(reason)}"}
+      {:error, reason} -> {:error, "the app services could not be removed: #{FailureAnswer.cause(reason)}"}
     end
   end
 
   defp names(services), do: Enum.map_join(services, ", ", & &1.name)
-
-  defp describe({:agent_unreachable, detail}), do: detail
-  defp describe({:relay_unanswered, :timeout}), do: "it gave no answer in the time it had"
-  defp describe(reason), do: inspect(reason)
 end

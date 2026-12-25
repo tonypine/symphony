@@ -5,6 +5,7 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.AgentTools.RunEndToEndTests
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
@@ -746,7 +747,7 @@ defmodule SymphonyElixir.McpServer do
   defp safe_handle_payload(payload, context, request_meta, {_socket, buffer} = connection) do
     dispatch_payload(payload, context, request_meta, connection)
   catch
-    kind, reason -> {handler_failure(kind, reason, __STACKTRACE__, payload, request_meta), buffer}
+    kind, reason -> {handler_failure(kind, reason, __STACKTRACE__, payload, context, request_meta), buffer}
   end
 
   defp dispatch_payload(%{"id" => id, "method" => "tools/call", "params" => params} = payload, context, request_meta, connection) do
@@ -762,7 +763,7 @@ defmodule SymphonyElixir.McpServer do
         {tool_response(id, tool_timeout_output(called, timeout_ms), true), buffer}
 
       {{:raised, kind, reason, stacktrace}, buffer} ->
-        {handler_failure(kind, reason, stacktrace, payload, request_meta), buffer}
+        {handler_failure(kind, reason, stacktrace, payload, context, request_meta), buffer}
 
       # MCP: the receiver of a cancel does not answer the cancelled request.
       {:cancelled, buffer} ->
@@ -777,31 +778,30 @@ defmodule SymphonyElixir.McpServer do
     {handle_payload(payload, context, request_meta), buffer}
   end
 
-  defp handler_failure(:error, reason, stacktrace, payload, request_meta) do
-    error = Exception.normalize(:error, reason, stacktrace)
+  # The agent is told that Symphony failed, with a reference; the error and its stacktrace go to the log under it.
+  defp handler_failure(kind, reason, stacktrace, payload, context, request_meta) do
+    called = payload |> mcp_tool_name() |> called_name(payload, context)
+    %{"reference" => reference} = answer = FailureAnswer.crashed(called)
+    outcome = if kind == :error, do: "crashed", else: "exited"
 
     Logger.error(
-      "MCP handler crashed #{format_request_meta(request_meta)} " <>
-        format_exception_fields(:error, error, stacktrace)
-    )
-
-    crash_response(payload, error)
-  end
-
-  defp handler_failure(kind, reason, stacktrace, payload, request_meta) do
-    Logger.error(
-      "MCP handler exited #{format_request_meta(request_meta)} " <>
+      "MCP handler #{outcome} reference=#{reference} #{format_request_meta(request_meta)} " <>
         format_exception_fields(kind, reason, stacktrace)
     )
 
-    crash_response(payload, {kind, reason})
+    crash_response(payload, answer)
   end
+
+  defp called_name(nil, payload, _context), do: if(is_binary(payload["method"]), do: payload["method"], else: "the request")
+  defp called_name(tool, _payload, context), do: ToolNames.call_name_or_given(harness(context), tool)
 
   defp mcp_tool_name(%{"params" => %{"name" => name}}) when is_binary(name), do: name
   defp mcp_tool_name(_payload), do: nil
 
-  defp crash_response(%{"id" => id}, error) when not is_nil(id) do
-    error_response(id, -32_603, "Internal MCP handler error: #{inspect(error)}")
+  defp crash_response(%{"id" => id} = payload, answer) when not is_nil(id) do
+    if mcp_tool_name(payload),
+      do: tool_response(id, Jason.encode!(%{"error" => answer}), true),
+      else: error_response(id, -32_603, answer["message"])
   end
 
   defp crash_response(_payload, _error), do: nil

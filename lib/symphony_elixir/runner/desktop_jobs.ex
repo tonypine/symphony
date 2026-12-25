@@ -106,5 +106,6 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   defp status_line(status), do: "(failed: exit status #{status})\n"
 
   defp error(%{"error" => error}) when is_binary(error), do: error
-  defp error(body), do: inspect(body)
+  defp error(body) when is_binary(body) and body != "", do: String.slice(body, 0, 300)
+  defp error(_body), do: "it gave no reason"
 end

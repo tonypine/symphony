@@ -54,8 +54,10 @@ defmodule SymphonyElixir.ToolErrorSentenceTest do
   end
 
   test "Symphony's own crash, unknown output and no output read as short sentences, bounded" do
-    assert ToolErrorSentence.describe("mcp__symphony__run_tests", "Internal MCP handler error: %Jason.EncodeError{}") ==
-             "Symphony's tool hit an error in its own code."
+    crashed = Jason.encode!(%{"error" => SymphonyElixir.AgentTools.FailureAnswer.crashed("run_tests")})
+
+    assert ToolErrorSentence.describe("mcp__symphony__run_tests", crashed) ==
+             "Symphony itself failed while it ran run_tests: the fault is in Symphony's code, not in what you sent."
 
     assert ToolErrorSentence.describe(nil, nil) == ToolErrorSentence.unknown_sentence()
     assert ToolErrorSentence.describe("Read", "[1, 2]") == ToolErrorSentence.unknown_sentence()

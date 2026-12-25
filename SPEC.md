@@ -6591,6 +6591,8 @@ Scoped GitHub tool extension contract:
 - A tool that fails MUST answer a named `code` and a `message` in plain words, never a term of the
   implementation, the command it ran or the text the agent sent. For a failed `gh` or git command the
   message MUST carry what GitHub or git said and how the command ended.
+- A tool whose own code failed MUST answer that Symphony failed, with the tool's name and a reference
+  that the log line holding the error also carries.
 - When GitHub refuses to open a pull request, `github_create_pull_request`, if exposed, MUST say so with
   its own code when, read from GitHub, the branch's pull request is already open (with its URL,
   recording no handoff), the branch is not on GitHub, or the branch has no commits its base lacks; for

@@ -16,6 +16,7 @@ defmodule SymphonyElixir.AgentTools.Report do
   `execute/3` runs a call and returns the text the model reads back and the run's new state.
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
   alias SymphonyElixir.{Questions, RunStore, TicketEvents}
   alias SymphonyElixir.Reports.Material
   alias SymphonyElixir.TicketEvents.Event
@@ -224,7 +225,7 @@ defmodule SymphonyElixir.AgentTools.Report do
   # A refusal in words: the standard's or the tool's own message, else the reason as it came.
   defp reason_text({:invalid_question, message}), do: message
   defp reason_text(reason) when is_binary(reason), do: reason
-  defp reason_text(reason), do: inspect(reason)
+  defp reason_text(reason), do: FailureAnswer.words(reason)
 
   defp clock(at), do: Calendar.strftime(at, "%-d %B %H:%M")
 end

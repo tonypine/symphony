@@ -1513,7 +1513,7 @@ defmodule SymphonyElixir.McpServerTest do
     end
   end
 
-  test "a tool that exits is answered with an internal error, as a handler crash is" do
+  test "a tool that exits answers that Symphony failed, with the reference its log line carries" do
     server = unique_server()
     start_supervised!({McpServer, name: server})
 
@@ -1526,10 +1526,16 @@ defmodule SymphonyElixir.McpServerTest do
       log =
         capture_log([level: :error], fn ->
           response = request!(socket, 1, "tools/call", %{"name" => "linear_get_document", "arguments" => %{}})
-          assert response["error"]["message"] =~ "Internal MCP handler error: {:exit, :linear_gone}"
+          assert %{"isError" => true, "content" => [%{"text" => text}]} = response["result"]
+          refute text =~ "linear_gone"
+          assert %{"error" => %{"code" => "tool_failed", "message" => message, "reference" => reference}} = Jason.decode!(text)
+          assert message =~ "Symphony itself failed while it ran `linear_get_document`"
+          send(self(), {:reference, reference})
         end)
 
-      assert log =~ "MCP handler exited"
+      assert_received {:reference, reference}
+      assert log =~ "MCP handler exited reference=#{reference} "
+      assert log =~ "exception_message=\":linear_gone\""
       assert log =~ ~s(tool="linear_get_document")
     after
       close_socket(socket)
@@ -1557,7 +1563,7 @@ defmodule SymphonyElixir.McpServerTest do
       assert_receive {:crash_response, {:ok, response}}
       assert response["id"] == 77
       assert response["error"]["code"] == -32_603
-      assert response["error"]["message"] =~ "Internal MCP handler error"
+      assert response["error"]["message"] =~ "Symphony itself failed while it ran `tools/call`"
 
       assert log =~ "MCP handler crashed"
       assert log =~ ~s(method="tools/call")

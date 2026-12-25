@@ -51,6 +51,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   before its first call.
   """
 
+  alias SymphonyElixir.AgentTools.FailureAnswer
+
   alias SymphonyElixir.{
     Artifacts,
     CheckType,
@@ -381,7 +383,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp repo_refusal(:missing_issue_id), do: refusal("no_ticket", "This session has no current ticket.")
-  defp repo_refusal(reason), do: refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
+  defp repo_refusal(reason), do: refusal("no_repo", FailureAnswer.words({:ticket_repo, reason}))
 
   # What the ticket waited on says nothing of its work, so a read that names no types leaves it
   # out; a read that names the types gets them.
@@ -768,7 +770,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     Enum.reduce_while(sources, {:ok, []}, fn path, {:ok, ids} ->
       case ingest_file(path, Map.merge(meta, %{label: Path.basename(path), kind: kind(path)}), roots) do
         {:ok, id} -> {:cont, {:ok, ids ++ [id]}}
-        {:error, reason} -> {:halt, artifact_refusal(type, path, "it could not be kept (#{inspect(reason)})")}
+        {:error, reason} -> {:halt, artifact_refusal(type, path, "it could not be kept (#{FailureAnswer.cause(reason)})")}
       end
     end)
   end
