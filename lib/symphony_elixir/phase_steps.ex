@@ -216,8 +216,9 @@ defmodule SymphonyElixir.PhaseSteps do
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
   the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
   (`heavy_steps`, given the step's name and what runs it), what starts the services a test runner needs
-  (`start_test_services`; a run on a host has one) and its pull request (`pr_url`), which the
-  failed-check step reads. A caller keeps keys of its own in it too (the runner's walk does).
+  (`start_test_services`; a run on a host has one), its pull request (`pr_url`), which the
+  failed-check step reads, and whether a step that failed now ends the run instead of going back to an
+  agent (`failure_ends_run?`; without it, none with an `on_fail` does). A caller keeps keys of its own in it too (the runner's walk does).
   """
   @type context :: %{
           required(:repo_key) => String.t(),
@@ -246,6 +247,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:last_failures) => [String.t()],
           optional(:start_test_services) => TestRunner.service_starter(),
           optional(:heavy_steps) => (String.t(), (-> term()) -> term()),
+          optional(:failure_ends_run?) => (step() -> boolean()),
           optional(:harness_id) => ToolNames.harness(),
           optional(atom()) => term()
         }
@@ -1088,10 +1090,14 @@ defmodule SymphonyElixir.PhaseSteps do
   defp how_ended("(exit status " <> status), do: "exited " <> String.trim_trailing(status, ")")
   defp how_ended(how), do: how |> String.trim_leading("(") |> String.trim_trailing(")")
 
-  defp failed_to(context, %_{on_fail: on_fail}) do
-    case Enum.find(Map.get(context, :steps, []), &(&1.id == on_fail)) do
-      %_{id: id, title: title} -> %{outcome: "failed", returns_to: id, returns_to_title: title}
-      nil -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
+  defp failed_to(context, %_{on_fail: on_fail} = step) do
+    ends_run? = Map.get(context, :failure_ends_run?, fn _step -> false end)
+
+    with %_{id: id, title: title} <- Enum.find(Map.get(context, :steps, []), &(&1.id == on_fail)),
+         false <- ends_run?.(step) do
+      %{outcome: "failed", returns_to: id, returns_to_title: title}
+    else
+      _no_step_or_ended -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
     end
   end
 
@@ -1838,6 +1844,10 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc "The signal of the note `record_base_merged/4` writes."
   @spec base_merged_signal() :: String.t()
   def base_merged_signal, do: @base_merged_signal
+
+  @doc "What a failed step's `returns_to` says when the run ends there."
+  @spec ended() :: String.t()
+  def ended, do: @ended
 
   @doc "The label of the option that sends a machine step's Question to the agent step it fails to."
   @spec back_to_code() :: String.t()

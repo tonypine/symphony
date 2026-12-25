@@ -114,6 +114,22 @@ defmodule SymphonyElixir.Runner.Git do
     end
   end
 
+  @doc """
+  Whether `origin/<branch>`, as the clone last fetched it, has commits the branch checked out in `directory`
+  lacks and they merge with no conflict: what `take_origin_branch/2` would take. The checkout is not touched.
+  """
+  @spec takes_origin_branch?(Path.t(), String.t()) :: boolean()
+  def takes_origin_branch?(directory, branch) do
+    origin = "refs/remotes/origin/#{branch}"
+
+    with {:ok, _sha} <- run(["rev-parse", "--verify", "--quiet", origin], directory, nil),
+         {:error, _behind} <- run(["merge-base", "--is-ancestor", origin, "HEAD"], directory, nil) do
+      match?({:ok, _tree}, run(["merge-tree", "--write-tree", "HEAD", origin], directory, nil))
+    else
+      _absent_or_held -> false
+    end
+  end
+
   defp merge_origin_branch(directory, branch, origin) do
     case run(["merge", "--no-verify", "--no-edit", "-m", "Merge GitHub's #{branch} into the run's branch", origin], directory, nil) do
       {:ok, _output} ->

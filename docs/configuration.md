@@ -3597,16 +3597,19 @@ The Conductor looks at a running run when:
 - the same step failed again after an agent's turn (two failures with no turn between are one);
 - a step ended `failed` and nothing has decided what comes next, as in a QA pass. A coding run's
   failed step names the step the run goes on at (`returns_to`), so its first failure gets no turn: the
-  run is already on its way to fix it;
+  run is already on its way to fix it. One that ends the run (`returns_to: end`, such as a second
+  failure on the same inputs) gets none either: no turn is left to steer;
 - a step of a stepped QA pass answered `plan_mismatch` or `blocked`;
 - the run passed `run_minutes` or `run_tokens`: once at the limit, then once each time it doubled
   (30, 60, 120 minutes).
 
 It looks as the step's end is recorded, or as the turn under way ends, and only while the failure
 stands: a step that passed since is no reason. `min_interval_minutes` holds only another look for the
-same reason (the same step failing again and again); a different one is never held. A run gets at most
-`max_turns_per_run` turns, one at a time. A turn that no provider could take is not counted, and its
-reason is looked at again within 30 seconds. The Conductor also looks at once when the run asked to
+same reason (the same step failing again and again); a different one is never held. `max_turns_per_run`
+is how many looks at failures and QA answers a run gets, one turn at a time. A look at the run's minutes or tokens
+is not counted: their doubling bounds them. A turn that no provider could take, or that its provider's
+usage limit cut, is no look, and its reason is looked at again within 30 seconds. What was looked at is read from
+the ticket's record (each turn's `run.started` holds it), so a restart of Symphony changes nothing. The Conductor also looks at once when the run asked to
 waive a check of the plan (`waiver_requested`), which neither limit holds nor counts; one that came
 during a turn is looked at as that turn ends, and one that waited over a restart after it. The turn reads the facts at the junction
 `during_run` plus the live run (its kind and model, steps so far with results, the step it is on,
@@ -3631,7 +3634,9 @@ A ticket's coding run works on a host, so its steer goes down the host's command
 off sends the run back to the step that writes the code. One that answers a failed step
 (`failed_step` on the command: a turn that looked at that failure sent it, with no new version of the plan)
 does not once that step passed: the walk goes on, and its next agent turn, at the latest the
-handoff's, reads the steer and that the step passed since, and may still send the work back to the code. The steer is stored as pending when it is sent, so a restart
+handoff's, reads the steer and that the step passed since, and may still send the work back to the code.
+A stepped QA pass's next step opens with it too. One that came after the run's last agent turn had started is
+read by nobody, and a note on the ticket says so with its text as the run ends. The steer is stored as pending when it is sent, so a restart
 does not lose it: it goes down the host's stream again at startup and whenever the host's agent
 connects, until the agent answers it. It is recorded as delivered once the agent acks it. The agent
 declines a steer no runner of the run will take (the run's ticket moved on to another run, or its
@@ -3929,7 +3934,8 @@ through Symphony and Symphony opens the pull request.
 the agent, and runs again once the agent's step ends. When that step changed nothing the machine step
 reads and it fails again, one more round would only say the same: the run on a host ends as failed,
 `The "<step>" step failed twice on the same inputs: the "<agent step>" step changed nothing it reads`, with
-how it failed and what the agent recorded, and the Conductor reads it as any failed run. The agent may
+how it failed and what the agent recorded, and the Conductor reads it as any failed run. That second failure's
+`step.completed` says so (`returns_to: end`), so the Conductor's watch does not steer a run that is ending. The agent may
 still try anything, a service or a tool outside the workspace included: the second try shows whether it helped.
 Two kinds of step are not covered:
 

@@ -103,7 +103,7 @@ struct ConductorSection: View {
             limitField("Look at a run after minutes", key: "run_minutes", value: \.runMinutes)
             limitField("Look at a run after tokens", key: "run_tokens", value: \.runTokens)
             limitField("Minutes between looks at the same thing", key: "min_interval_minutes", value: \.minIntervalMinutes)
-            limitField("Looks per run", key: "max_turns_per_run", value: \.maxTurnsPerRun)
+            limitField("Looks at failures and answers per run", key: "max_turns_per_run", value: \.maxTurnsPerRun)
             switchRow(
                 "May stop a run, with a question to you", key: "conductor.watch.allow_stop", reason: watchReason,
                 isOn: $settings.watch.allowStop

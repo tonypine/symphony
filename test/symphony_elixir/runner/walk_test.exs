@@ -4,10 +4,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.{AgentProcesses, HeavyStepsAgent, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.Conductor
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Control, Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, Prepare, QaEvidence, ReportBuffer, RunApiClient}
   alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
@@ -1289,7 +1291,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     result = run_walk(%{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}, script)
-    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types", "outcome" => outcome}} <- ReportBuffer.journal(context.names.buffer), do: outcome
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "types"} = ended} <- ReportBuffer.journal(context.names.buffer), do: {ended["outcome"], ended["returns_to"]}
     {result, ends, length(Agent.get(left, & &1))}
   end
 
@@ -1301,7 +1303,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       {"docs/why.md", "never reached\n", true, %{}}
     ]
 
-    assert {{:failed, "types", why}, ["failed", "failed"], 1} = walk_notes_check(context, turns)
+    # The failure that ends the run says so as it is recorded.
+    assert {{:failed, "types", why}, [{"failed", "code"}, {"failed", "end"}], 1} = walk_notes_check(context, turns)
     assert why =~ ~r/^The "Types and slow checks" step failed twice on the same inputs: the "Write the code" step changed nothing it reads\. How it failed: .+ What the agent said: /
     assert why =~ "What the agent said: No change: the sandbox lacks a browser."
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "failed", "error" => ^why}} = List.last(ReportBuffer.journal(context.names.buffer))
@@ -1309,7 +1312,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
   test "a check that fails twice on the same uncommitted files ends the run too, also when the agent gave no reason", context do
     turns = [{"notes/n.txt", "broken\n", false, %{}}, {"notes/n.txt", "broken\n", false, %{}}]
-    assert {{:failed, "types", why}, ["failed", "failed"], 0} = walk_notes_check(context, turns)
+    assert {{:failed, "types", why}, [{"failed", "code"}, {"failed", "end"}], 0} = walk_notes_check(context, turns)
     assert why =~ "What the agent said: nothing."
   end
 
@@ -1321,7 +1324,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       {"notes/ok.txt", "fixed\n", true, %{}}
     ]
 
-    assert walk_notes_check(context, turns) == {{:done, :handed_off}, ["failed", "failed", "failed", "passed"], 0}
+    assert walk_notes_check(context, turns) == {{:done, :handed_off}, [{"failed", "code"}, {"failed", "code"}, {"failed", "code"}, {"passed", nil}], 0}
   end
 
   test "an agent that fails a step back to one the list lacks, or records no end twice, fails the walk", context do
@@ -1473,6 +1476,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       # The failure before the merge counts against the branch before it: the first one after it is no repeat.
       assert {:failed, "tests_wider", why} = run_walk(context, script)
       assert why =~ "failed twice on the same inputs"
+      ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "tests_wider", "returns_to" => to}} <- ReportBuffer.journal(context.names.buffer), do: to
+      assert ends == ["code", "code", "end"]
       assert :counters.get(turns, 1) == 3
       assert_received {:turn, "code", _session, _first}
       assert_received {:turn, "code", _session, merged}
@@ -3054,6 +3059,60 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert %{"result" => %{"verdict" => "pass"}} = stepped
       assert {:ok, %{result: %{verdict: :pass, steps: [%{name: "Open it", status: "pass"} | _]}}} = SteppedQa.read_result(Jason.decode!(Jason.encode!(stepped)))
       assert Enum.any?(journal, &(&1["type"] == "agent.event"))
+    end
+
+    # What the Conductor's watch says to the pass, down the way it goes: Symphony's command to the run's host, and
+    # the line the host's agent writes to the runner's control socket.
+    defp steer_as_the_conductor!(context, words) do
+      answer = Jason.encode!(%{instructions: nil, steer: %{message: words, when: "now"}})
+      profile = %{kind: :qa, model: "m", harness: "claude"}
+      run = %{issue_id: context.issue_id, run_id: "run-1", repo_key: "default", run_profile: profile}
+      {:ok, _pending} = Control.connect(context.host_id, nil)
+      assert Conductor.watch(run, "qa_step_answer", turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [answer], 5} end) == :ok
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", run_id: "run-1"} = command}
+      send_line(context.control, command |> Map.take([:text, :failed_step]) |> Map.put(:type, "steer"))
+      wait_for_steer(context.names.steers)
+      assert {:ok, _command} = Control.acknowledge(context.host_id, id)
+    end
+
+    test "the Conductor's words open the pass's next step, and what came during its last one is said in a note", context do
+      issue_id = "issue-walk-steer-#{System.unique_integer([:positive])}"
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: "TP-1", phase: "QA"})
+      context = Map.merge(context, %{issue_id: issue_id, host_id: "hst_#{issue_id}"})
+      ticket = %{repo_key: "default", issue_id: issue_id}
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: context.host_id, ticket: ticket})
+
+      on_exit(fn ->
+        RunStore.delete_run_spec("run-1")
+        RunStore.delete_ticket_state(issue_id)
+      end)
+
+      script = fn step, _prompt, session, _turn_options ->
+        case step do
+          "plan" ->
+            steer_as_the_conductor!(context, "Judge the empty state too.")
+            answer = %{needs_app: false, walk: [], screens: []}
+            File.write!(Path.join(session.options[:agent_tmp_dir], "symphony-step-answer-plan.json"), Jason.encode!(answer))
+
+          "review" ->
+            steer_as_the_conductor!(context, "Look at the footer.")
+            verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
+            assert %{"success" => true} = session.options[:runner_tools].call.("qa_verdict", verdict)
+        end
+
+        {:ok, %{session_id: "session-1"}}
+      end
+
+      plan = Enum.find(Phases.app_qa_steps("web"), &(&1.id == "plan"))
+      assert run_walk(%{context | spec: stepped_spec(context, [plan, review_step()])}, script) == {:done, :handed_off}
+
+      assert_received {:turn, "plan", _session, planned}
+      refute planned =~ "Guidance from the Conductor"
+      assert_received {:turn, "review", _session, reviewed}
+      assert reviewed =~ "<conductor_guidance>\nJudge the empty state too.\n</conductor_guidance>"
+
+      notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+      assert ["The Conductor's guidance came after this run's last agent turn had started, so the agent never read it: Look at the footer."] = Enum.filter(notes, &(&1 =~ "guidance"))
     end
 
     test "a pass that cannot end, or cannot be read, fails the run", context do

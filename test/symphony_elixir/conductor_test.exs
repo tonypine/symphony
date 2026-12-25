@@ -1653,7 +1653,7 @@ defmodule SymphonyElixir.ConductorTest do
       ask_waivers!(ctx, ["c2"])
       gate = start_supervised!({ConductorGate, name: :"gate_#{ctx.issue_id}"})
       :ok = ConductorGate.handover(gate)
-      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [], gate: gate)
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [], gate: gate, ran: :not_run)
 
       assert {_log, [%{state: :waiting, failed_turns: 1}]} = watch!(ctx, [{:error, :boom, 0}])
       assert {_log, [%{state: :unanswered, failed_turns: 2}]} = watch!(ctx, [:crash])
@@ -1663,7 +1663,8 @@ defmodule SymphonyElixir.ConductorTest do
       ask_waivers!(ctx, ["c2"])
       seen = fn _info, _identifier -> :ok end
       limited = {:error, {:usage_limited, %{provider: "anthropic"}}, 0}
-      assert {_log, [%{state: :waiting, failed_turns: 0}]} = watch!(ctx, [limited], usage_limit_seen: seen)
+      cut = watch!(ctx, [limited], usage_limit_seen: seen, ran: :not_run)
+      assert {_log, [%{state: :waiting, failed_turns: 0}]} = cut
       assert_received {:prompt, _asked}
 
       on_exit(fn -> RunStore.put_usage_limits(%{}) end)

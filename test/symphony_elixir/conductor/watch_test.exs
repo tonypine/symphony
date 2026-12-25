@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Conductor.WatchTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Artifacts, Questions, TicketEvents, UsageLimit, WaiverRequests}
+  alias SymphonyElixir.{Artifacts, Conductor, Questions, TicketEvents, UsageLimit, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer, Watch}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.TicketEvents.Event
@@ -30,6 +30,14 @@ defmodule SymphonyElixir.Conductor.WatchTest do
     Cache.clear()
   end
 
+  # The limits `watch_on!/1` set, with these in their place.
+  defp watch_on_again!(limits) do
+    path = Workflow.symphony_file_path()
+    [before, _watch] = path |> File.read!() |> String.split("conductor:\n  enabled: true\n", parts: 2)
+    File.write!(path, before)
+    watch_on!(limits)
+  end
+
   defp step(id, step_id, outcome, mode \\ "machine"), do: %Event{id: id, type: "step.completed", payload: %{step_id: step_id, outcome: outcome, mode: mode}}
 
   defp start_watch!(opts) do
@@ -46,6 +54,16 @@ defmodule SymphonyElixir.Conductor.WatchTest do
     pid = start_supervised!({Watch, Keyword.merge(defaults, opts)}, id: name)
     %{pid: pid, name: name}
   end
+
+  # What the turn the watch started does: the Conductor's own, with the model's answer given, reported to the watch
+  # as its task reports it.
+  defp take_turn!(pid, run, trigger, answer \\ {:ok, [~s({"instructions": null, "update": "It goes on."})], 5}) do
+    ran = Conductor.watch(run, trigger, turn: fn _plan, _issue, _run_id, _prompt -> answer end, usage_limit_seen: fn _info, _identifier -> :ok end)
+    send(pid, {if(ran == :ok, do: :watch_done, else: :turn_not_run), run.run_id})
+    ran
+  end
+
+  defp looked(run), do: run.issue_id |> Facts.events() |> Watch.looked(run.run_id)
 
   # A failed step as a coding run's walk records it: with the step it goes on at.
   defp sent_back(id, step_id, returns_to \\ "code"), do: put_in(step(id, step_id, "failed").payload[:returns_to], returns_to)
@@ -102,8 +120,11 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       # A run stored with its kind as text reads the same.
       assert reasons.([sent_back("e1", "tests")], put_in(run.run_profile.kind, "rework")) == []
 
-      # A failure that ends the run, one that names no step and a QA pass's, which only goes on to its next step.
-      assert reasons.([sent_back("e1", "tests", "end")], run) == [{"step_failed", "tests"}]
+      # A failure that ends the run leaves no turn to steer, the second one too.
+      assert reasons.([sent_back("e1", "tests", "end")], run) == []
+      assert reasons.([sent_back("e1", "tests"), turn, sent_back("e2", "tests", "end")], run) == []
+      # One that names no step, and a QA pass's, which only goes on to its next step.
+      assert reasons.([sent_back("e1", "walk_1", "end")], qa_run(run)) == [{"step_failed", "walk_1"}]
       assert reasons.([step("e1", "tests", "failed")], run) == [{"step_failed", "tests"}]
       assert reasons.([sent_back("e1", "walk_1", "walk_2")], qa_run(run)) == [{"step_failed", "walk_1"}]
     end
@@ -156,20 +177,21 @@ defmodule SymphonyElixir.Conductor.WatchTest do
     assert Watch.running_in(:timeout) == []
   end
 
-  test "a reason is due while the run has turns left, and again only once the interval passed since its last look" do
+  test "a failure is due while the run has counted looks left, and again only once the interval passed since its last look" do
     failed = {"step_failed_twice", "tests"}
-    fresh = %{turns: 0, looked_ms: %{}, seen: MapSet.new(), busy: false}
-    assert Watch.due?(failed, fresh, @watch, 0)
-    refute Watch.due?(failed, %{fresh | turns: 2}, @watch, 0)
+    now = ~U[2026-12-24 10:00:00Z]
+    fresh = %{looks: 0, counted: 0, reasons: %{}, seen: MapSet.new()}
+    assert Watch.due?(failed, fresh, @watch, now)
+    refute Watch.due?(failed, %{fresh | counted: 2}, @watch, now)
 
-    looked = %{fresh | turns: 1, looked_ms: %{failed => 0, {"run_minutes", 0} => 0}}
-    refute Watch.due?(failed, looked, @watch, 60_000)
-    assert Watch.due?(failed, looked, @watch, 600_000)
+    looked = %{fresh | counted: 1, reasons: %{failed => now, {"run_minutes", 0} => now}}
+    refute Watch.due?(failed, looked, @watch, DateTime.add(now, 1, :minute))
+    assert Watch.due?(failed, looked, @watch, DateTime.add(now, 10, :minute))
     # Another reason waits for nothing.
-    assert Watch.due?({"step_failed_twice", "build"}, looked, @watch, 1)
-    # A limit is looked at once for each doubling, whatever time passed.
-    refute Watch.due?({"run_minutes", 0}, looked, @watch, 6_000_000)
-    assert Watch.due?({"run_minutes", 1}, looked, @watch, 1)
+    assert Watch.due?({"step_failed_twice", "build"}, looked, @watch, now)
+    # A limit is looked at once for each doubling, whatever time passed and however many looks the run had.
+    refute Watch.due?({"run_minutes", 0}, looked, @watch, DateTime.add(now, 100, :minute))
+    assert Watch.due?({"run_minutes", 1}, %{looked | counted: 2}, @watch, now)
   end
 
   test "the live state names the run's steps, the step it is on, its newest lines, minutes and tokens", %{run: run} do
@@ -241,12 +263,12 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       refute_receive {:turn, _run_id, _trigger, _watch}, 100
     end
 
-    test "looks at a run that needs it, one turn at a time and no more than its limit", %{run: run, issue_id: issue_id} do
-      watch_on!()
+    test "looks at a run past its limits once for each doubling, one turn at a time, however many looks that is", %{run: run, issue_id: issue_id} = ctx do
+      watch_on!(max_turns_per_run: 1)
       # The run's minutes come from the test: past the limit, still under twice it, then doubled again and again.
       {:ok, minutes} = Agent.start_link(fn -> 31 end)
-      running = fn -> [%{run | started_at: DateTime.add(DateTime.utc_now(), -Agent.get(minutes, & &1) * 60, :second)}, %{issue_id: issue_id, run_id: nil}] end
-      %{pid: pid} = start_watch!(running: running)
+      now = fn -> %{run | started_at: DateTime.add(DateTime.utc_now(), -Agent.get(minutes, & &1) * 60, :second)} end
+      %{pid: pid} = start_watch!(running: fn -> [now.(), %{issue_id: issue_id, run_id: nil}] end)
 
       send(pid, :tick)
       assert_receive {:turn, run_id, "run_minutes", ^pid}
@@ -257,42 +279,51 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       Agent.update(minutes, fn _ -> 45 end)
 
       # A limit looked at and left is not looked at again until the run doubled it.
-      send(pid, {:watch_done, run_id})
+      assert take_turn!(pid, now.(), "run_minutes") == :ok
       send(pid, {:watch_done, "another-run"})
       send(pid, {:turn_not_run, "another-run"})
       send(pid, :tick)
-      assert %{runs: %{^run_id => %{turns: 1, busy: false}}} = :sys.get_state(pid)
+      assert %{runs: %{^run_id => %{busy: false}}} = :sys.get_state(pid)
       refute_received {:turn, _run_id, _trigger, _watch}
 
-      Agent.update(minutes, fn _ -> 61 end)
-      send(pid, {:ticket_event, %{type: "step.completed", issue_id: issue_id}})
-      assert_receive {:turn, ^run_id, "run_minutes", ^pid}
+      for {spent, looks} <- [{61, 2}, {121, 3}] do
+        Agent.update(minutes, fn _ -> spent end)
+        send(pid, {:ticket_event, %{type: "step.completed", issue_id: issue_id}})
+        assert_receive {:turn, ^run_id, "run_minutes", ^pid}
+        take_turn!(pid, now.(), "run_minutes")
+        assert %{looks: ^looks, counted: 0} = looked(run)
+      end
 
-      Agent.update(minutes, fn _ -> 121 end)
-      send(pid, {:watch_done, run_id})
+      # Those looks left the run its one look at a failure.
+      for outcome <- [{"tests", "failed"}, {"code", "passed"}, {"tests", "failed"}], do: failed_or_turned!(ctx, outcome)
       send(pid, :tick)
-      refute_receive {:turn, _run_id, _trigger, _watch}, 100, "two turns is the run's limit"
+      assert_receive {:turn, ^run_id, "step_failed_twice", ^pid}
+      take_turn!(pid, now.(), "step_failed_twice")
+      for outcome <- [{"build", "failed"}, {"code", "passed"}, {"build", "failed"}], do: failed_or_turned!(ctx, outcome)
+      send(pid, :tick)
       send(pid, :unrelated)
-      assert Process.alive?(pid)
+      :sys.get_state(pid)
+      refute_received {:turn, _run_id, _trigger, _watch}, "one look at a failure is the run's limit"
     end
 
     test "leaves a first failure to the run and looks at the second as it is recorded, however recent another look", %{run: run} = ctx do
       watch_on!(min_interval_minutes: 10, max_turns_per_run: 3)
       over = %{run | total_tokens: 30_000_000}
-      %{pid: pid} = start_watch!(subscribe: true, running: fn -> [over] end, now_ms: fn -> 0 end)
+      %{pid: pid} = start_watch!(subscribe: true, running: fn -> [over] end)
       send(pid, :tick)
       assert_receive {:turn, run_id, "run_tokens", ^pid}
-      send(pid, {:watch_done, run_id})
+      take_turn!(pid, over, "run_tokens")
 
       record_step!(ctx, "tests", "failed", %{returns_to: "code"})
       record_step!(ctx, "code", "passed", %{mode: "delegated"})
-      assert %{runs: %{^run_id => %{turns: 1, busy: false}}} = :sys.get_state(pid)
+      assert %{runs: %{^run_id => %{busy: false}}} = :sys.get_state(pid)
       refute_received {:turn, _run_id, _trigger, _watch}
 
       record_step!(ctx, "tests", "failed", %{returns_to: "code"})
       assert_receive {:turn, ^run_id, "step_failed_twice", ^pid}
 
-      # What failed twice while that turn ran is taken up as it ends.
+      # What failed twice after that turn read the run is taken up as it ends.
+      Conductor.watch(over, "step_failed_twice", turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [~s({"instructions": null})], 5} end)
       for outcome <- [{"build", "failed"}, {"code", "passed"}, {"build", "failed"}], do: failed_or_turned!(ctx, outcome)
       :sys.get_state(pid)
       refute_received {:turn, _run_id, _trigger, _watch}
@@ -300,44 +331,83 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       assert_receive {:turn, ^run_id, "step_failed_twice", ^pid}
     end
 
-    test "the same step that fails on is looked at again after the interval, and not once it passed", %{run: run} = ctx do
-      watch_on!(min_interval_minutes: 10, max_turns_per_run: 5)
-      {:ok, now_ms} = Agent.start_link(fn -> 0 end)
-      %{pid: pid} = start_watch!(running: fn -> [run] end, now_ms: fn -> Agent.get(now_ms, & &1) end)
+    test "the same step that fails on is looked at again after the interval, over a restart of Symphony too, and not once it passed", %{run: run} = ctx do
+      watch_on!(min_interval_minutes: 10, max_turns_per_run: 2)
+      {:ok, minutes_later} = Agent.start_link(fn -> 0 end)
       run_id = run.run_id
-      look = fn -> send(pid, :tick) && :sys.get_state(pid) end
+      # A watch started anew holds nothing of the looks before it, as after a restart.
+      watch! = fn -> start_watch!(running: fn -> [run] end, now: fn -> DateTime.add(DateTime.utc_now(), Agent.get(minutes_later, & &1), :minute) end).pid end
+      look = fn pid -> send(pid, :tick) && :sys.get_state(pid) end
+
       for outcome <- [{"tests", "failed"}, {"code", "passed"}, {"tests", "failed"}], do: failed_or_turned!(ctx, outcome)
-      look.()
+      pid = watch!.()
+      look.(pid)
       assert_receive {:turn, ^run_id, "step_failed_twice", ^pid}
-      send(pid, {:watch_done, run_id})
+      take_turn!(pid, run, "step_failed_twice")
+
+      restarted = watch!.()
+      for watch <- [pid, restarted], do: look.(watch)
+      refute_received {:turn, _run_id, _trigger, _watch}, "the failure was looked at"
 
       for outcome <- [{"code", "passed"}, {"tests", "failed"}], do: failed_or_turned!(ctx, outcome)
-      look.()
-      refute_received {:turn, _run_id, _trigger, _watch}
-      Agent.update(now_ms, fn _ -> 600_000 end)
-      look.()
-      assert_receive {:turn, ^run_id, "step_failed_twice", ^pid}
-      send(pid, {:watch_done, run_id})
+      for watch <- [pid, restarted], do: look.(watch)
+      refute_received {:turn, _run_id, _trigger, _watch}, "the interval holds the same step"
+      Agent.update(minutes_later, fn _ -> 11 end)
+      look.(restarted)
+      assert_receive {:turn, ^run_id, "step_failed_twice", ^restarted}
+      take_turn!(restarted, run, "step_failed_twice")
 
-      for outcome <- [{"code", "passed"}, {"tests", "failed"}, {"tests", "passed"}], do: failed_or_turned!(ctx, outcome)
-      Agent.update(now_ms, fn _ -> 6_000_000 end)
-      look.()
+      # The run's two looks are spent, for a watch that starts now too.
+      for outcome <- [{"build", "failed"}, {"code", "passed"}, {"build", "failed"}], do: failed_or_turned!(ctx, outcome)
+      for watch <- [restarted, watch!.()], do: look.(watch)
+      refute_received {:turn, _run_id, _trigger, _watch}
+
+      # With looks left, a step that passed since is no reason.
+      watch_on_again!(max_turns_per_run: 5)
+      for step_id <- ["build", "tests"], do: failed_or_turned!(ctx, {step_id, "passed"})
+      Agent.update(minutes_later, fn _ -> 100 end)
+      look.(watch!.())
       refute_received {:turn, _run_id, _trigger, _watch}
     end
 
-    test "a turn no provider took spends nothing, and the timer looks for the same reason again", %{run: run} do
+    test "a turn its provider's usage limit cut looked at nothing, and the timer looks for the same reason again", %{run: run} do
       watch_on!()
       over = %{run | total_tokens: 30_000_000}
       %{pid: pid} = start_watch!(running: fn -> [over] end)
       run_id = run.run_id
+      cut = {:error, {:usage_limited, %{provider: "anthropic"}}, 900}
 
       for _held <- 1..3 do
         send(pid, :tick)
         assert_receive {:turn, ^run_id, "run_tokens", ^pid}
-        send(pid, {:turn_not_run, run_id})
-        assert %{runs: %{^run_id => %{turns: 0, busy: false}}} = :sys.get_state(pid)
+        assert take_turn!(pid, over, "run_tokens", cut) == :not_run
+        assert %{runs: %{^run_id => %{busy: false}}} = :sys.get_state(pid)
         refute_received {:turn, _run_id, _trigger, _watch}
       end
+
+      assert %{looks: 0} = looked(run)
+      # One that failed of itself, or crashed, looked at the run.
+      assert take_turn!(pid, over, "run_tokens", {:error, :boom, 5}) == :ok
+      capture_log(fn -> assert Conductor.watch(over, "run_tokens", turn: fn _plan, _issue, _run_id, _prompt -> raise "boom" end) == :ok end)
+      assert %{looks: 2} = looked(run)
+    end
+
+    test "a turn Symphony stopped in the middle of looked at nothing", %{run: run, issue_id: issue_id} do
+      look = %{run_id: run.run_id, trigger: "run_minutes", reasons: [%{trigger: "run_minutes", about: 0}], read_to: nil}
+      started = %{run_id: "conductor-1", run_kind: "conductor", junction: "during_run", signal_details: %{watch: look}}
+      {:ok, _started} = TicketEvents.record("default", issue_id, "run.started", started, run_id: "conductor-1")
+      assert %{looks: 0, reasons: reasons} = looked(run)
+      assert reasons == %{}
+
+      {:ok, _ended} = TicketEvents.record("default", issue_id, "run.ended", %{run_id: "conductor-1", exit: "answered"}, run_id: "conductor-1")
+      assert %{looks: 1, counted: 0, reasons: %{{"run_minutes", 0} => %DateTime{}}} = looked(run)
+      assert %{looks: 0} = issue_id |> Facts.events() |> Watch.looked("another-run")
+
+      # A turn on a request to waive a check is a look, and spends none of the run's.
+      waiver = put_in(started.signal_details.watch.trigger, "waiver_requested")
+      {:ok, _started} = TicketEvents.record("default", issue_id, "run.started", %{waiver | run_id: "conductor-2"}, run_id: "conductor-2")
+      {:ok, _ended} = TicketEvents.record("default", issue_id, "run.ended", %{run_id: "conductor-2", exit: "answered"}, run_id: "conductor-2")
+      assert %{looks: 2, counted: 0} = looked(run)
     end
 
     defp failed_or_turned!(ctx, {step_id, "failed"}), do: record_step!(ctx, step_id, "failed", %{returns_to: "code"})
@@ -358,30 +428,22 @@ defmodule SymphonyElixir.Conductor.WatchTest do
     defp unanswered!(ctx, cause), do: WaiverRequests.record_unanswered(ctx.issue_id, ctx.run.run_id, WaiverRequests.waiting(Facts.events(ctx.issue_id), ctx.run.run_id), cause)
 
     test "a request to waive a check is looked at past the run's limits, and one that came during a turn as it ends", %{run: run, issue_id: issue_id} = ctx do
-      watch_on!()
+      watch_on!(max_turns_per_run: 1)
       planned!(issue_id)
-      {:ok, minutes} = Agent.start_link(fn -> 0 end)
-      %{pid: pid} = start_watch!(running: fn -> [%{run | started_at: DateTime.add(DateTime.utc_now(), -Agent.get(minutes, & &1) * 60, :second)}] end, now_ms: fn -> 0 end)
+      %{pid: pid} = start_watch!(running: fn -> [run] end)
       asked = fn -> send(pid, {:ticket_event, %{type: "check.waiver_requested", issue_id: issue_id}}) end
 
-      # The run's two turns are spent.
-      for spent <- [31, 61] do
-        Agent.update(minutes, fn _ -> spent end)
-        send(pid, :tick)
-        assert_receive {:turn, _run_id, "run_minutes", ^pid}
-        send(pid, {:watch_done, run.run_id})
-      end
-
-      # A failed step read by the turn on the request is no reason to look again.
-      {:ok, _failed} =
-        TicketEvents.record("default", issue_id, "step.completed", %{step_id: "plan_checks", title: "Checks", mode: "machine", outcome: "failed", returns_to: "code"}, run_id: run.run_id)
+      # The run's one look at a failure is spent.
+      for outcome <- [{"tests", "failed"}, {"code", "passed"}, {"tests", "failed"}], do: failed_or_turned!(ctx, outcome)
+      send(pid, :tick)
+      assert_receive {:turn, _run_id, "step_failed_twice", ^pid}
+      take_turn!(pid, run, "step_failed_twice")
 
       ask_waiver!(ctx)
       asked.()
       assert_receive {:turn, run_id, "waiver_requested", ^pid}
       assert run_id == run.run_id
-      assert %{runs: %{^run_id => %{turns: 2, busy: true, seen: seen}}} = :sys.get_state(pid)
-      assert MapSet.size(seen) == 1
+      assert %{runs: %{^run_id => %{busy: true}}} = :sys.get_state(pid)
 
       # One turn at a time: the second request waits for the first's turn to end.
       ask_waiver!(ctx, "c2")
@@ -488,16 +550,16 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       send(pid, :tick)
       assert :sys.get_state(pid).runs == %{}
 
-      # A turn on a repository Symphony doesn't know fails at once; the watch still hears it is done.
+      # A turn on a repository Symphony doesn't know fails before it starts; the watch still hears it is over.
       run = %{issue_id: "issue-none", run_id: "run-none", repo_key: "no-such-repo", started_at: DateTime.add(DateTime.utc_now(), -3_600, :second)}
 
       capture_log(fn ->
         %{pid: watch} = start_watch!(running: fn -> [run] end, start_turn: nil)
         send(watch, :tick)
-        eventually(fn -> match?(%{"run-none" => %{turns: 1, busy: false}}, :sys.get_state(watch).runs) end)
+        eventually(fn -> match?(%{"run-none" => %{busy: false}}, :sys.get_state(watch).runs) end)
       end)
 
-      # With every provider at its limit no turn runs, and none is counted.
+      # With every provider at its limit no turn runs.
       on_exit(fn -> RunStore.put_usage_limits(%{}) end)
       now = DateTime.utc_now()
       limit = [now: now, config: Config.settings!().execution.usage_limit]
@@ -513,7 +575,7 @@ defmodule SymphonyElixir.Conductor.WatchTest do
         capture_log([level: :info], fn ->
           %{pid: watch} = start_watch!(running: fn -> [%{run | repo_key: "default"}] end, start_turn: nil)
           send(watch, :tick)
-          eventually(fn -> match?(%{"run-none" => %{turns: 0, busy: false}}, :sys.get_state(watch).runs) end)
+          eventually(fn -> match?(%{"run-none" => %{busy: false}}, :sys.get_state(watch).runs) end)
         end)
 
       assert log =~ "Conductor watch waits"

@@ -1382,15 +1382,13 @@ defmodule SymphonyElixir.Conductor do
     record_run_started(plan, run_id, phase)
     Logger.info("Conductor turn started #{context(issue, plan)} run_id=#{run_id} junction=#{junction} model=#{plan.run_profile.model}")
 
-    turn = turn_fun(opts)
-    architecture = Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end)
-    prompt = prompt(junction, facts, architecture, Map.get(plan.run_profile, :harness))
-    outcome = accepted_turn(plan, issue, run_id, {prompt, turn}, opts)
-    tokens = elem(outcome, 2)
-    seen_usage_limit(outcome, issue, opts)
-    {exit, held, route} = record_outcome(outcome, plan, %{issue | state: phase}, run_id, {facts, record, opts})
+    ended = %{started_at: started_at, phase: phase}
+    taking = fn -> take_turn(plan, issue, run_id, {facts, record, phase}, opts) end
+    said = record_crash(plan, issue, run_id, ended, taking)
+    %{outcome: outcome, exit: exit, held: held, route: route} = said
     leave_unanswered(outcome, plan)
-    record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase})
+    how = %{exit: exit, tokens: elem(outcome, 2), details: not_taken_details(plan, outcome)}
+    record_run_ended(plan, issue, run_id, Map.merge(ended, how))
     held = rerouted(route, held, plan, issue, run_id, opts)
     held = waited(outcome, held, plan, issue, run_id)
     # The move goes last, once the turn is recorded: a move into Backlog or a closed stage stops the
@@ -1400,6 +1398,28 @@ defmodule SymphonyElixir.Conductor do
     Message.settle(plan, outcome, held, issue, opts)
     {left(outcome, exit, plan, {held, phase}), held, route}
   end
+
+  # What the turn answered, and what Symphony did of it.
+  defp take_turn(%{junction: junction} = plan, issue, run_id, {facts, record, phase}, opts) do
+    turn = turn_fun(opts)
+    architecture = Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end)
+    prompt = prompt(junction, facts, architecture, Map.get(plan.run_profile, :harness))
+    outcome = accepted_turn(plan, issue, run_id, {prompt, turn}, opts)
+    seen_usage_limit(outcome, issue, opts)
+    {exit, held, route} = record_outcome(outcome, plan, %{issue | state: phase}, run_id, {facts, record, opts})
+    %{outcome: outcome, exit: exit, held: held, route: route}
+  end
+
+  # A watch turn that crashed ended all the same: its look counts, so what crashes it is not looked at again at once.
+  defp record_crash(%{watch: _watch} = plan, issue, run_id, ended, work) do
+    work.()
+  catch
+    kind, reason ->
+      record_run_ended(plan, issue, run_id, Map.merge(ended, %{exit: exit_text(reason), tokens: 0}))
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp record_crash(_plan, _issue, _run_id, _ended, work), do: work.()
 
   # How the turn ended, for its caller: a turn the next run waits for that could not run now says so
   # (`waiting/1`), and so does one after a failed run that meant to stop the next run and did not.
@@ -2399,8 +2419,10 @@ defmodule SymphonyElixir.Conductor do
   (`SymphonyElixir.WaiverRequests`) are under `waiver_requests`, and the turn answers each: it waives
   it, or refuses with what the run should do instead. A steer that answers a failed step names it
   (`failed_step`), so the run knows when it is out of date. It runs on
-  the first of `runs.conductor` whose provider takes work now, `:ok` whatever the turn did; with none, no turn runs and nothing is
-  recorded (`:not_run`), and the watch looks again at its timer.
+  the first of `runs.conductor` whose provider takes work now. The turn's `run.started` records the look
+  (`SymphonyElixir.Conductor.Watch.look/4`), and `:ok` says the ticket holds it, whatever the turn did. `:not_run`:
+  nothing was looked at (no provider takes work now, the provider's limit cut the turn, Symphony is about to
+  restart), and the watch looks again at its timer.
   """
   @spec watch(map(), String.t(), keyword()) :: :ok | :not_run
   def watch(%{issue_id: issue_id, run_id: run_id} = run, trigger, opts) do
@@ -2429,13 +2451,22 @@ defmodule SymphonyElixir.Conductor do
     requests = WaiverRequests.waiting(events, run_id)
     live = Watch.live(run, Enum.filter(events, &(&1.run_id == run_id)))
     facts = record |> Facts.build("during_run", Keyword.put(opts, :events, events)) |> Map.put(:live, live) |> with_waiver_requests(requests)
-    watch = %{run: run, trigger: trigger, failed_step: answered_failure(trigger, live), allow_stop: settings.watch.allow_stop, stop: Keyword.get(opts, :stop, &Orchestrator.stop_for_conductor/1)}
+
+    watch = %{
+      run: run,
+      trigger: trigger,
+      look: Watch.look(events, run, trigger, settings.watch),
+      failed_step: answered_failure(trigger, live),
+      allow_stop: settings.watch.allow_stop,
+      stop: Keyword.get(opts, :stop, &Orchestrator.stop_for_conductor/1)
+    }
+
     plan = %{junction: "during_run", issue_id: issue_id, repo_key: repo_key, run_profile: run_profile, watch: watch}
     plan = Map.put(plan, :timeout_ms, settings.timeout_ms)
     plan = if requests == [], do: plan, else: Map.put(plan, :waiver_requests, requests)
     issue = %Issue{id: issue_id, identifier: Map.get(run, :identifier) || record.issue_identifier, title: record.title, state: record.phase}
-    _ran = run(plan, issue, Keyword.put(opts, :facts, facts))
-    :ok
+    _left = run(plan, issue, Keyword.put(opts, :facts, facts))
+    if Watch.looked(Facts.events(issue_id), run_id).looks > Watch.looked(events, run_id).looks, do: :ok, else: :not_run
   end
 
   # The failed step a turn looks at the run for: the one its facts show it (`live.failed_step`).
@@ -2609,20 +2640,31 @@ defmodule SymphonyElixir.Conductor do
         head: head(plan),
         junction: plan.junction,
         model: plan.run_profile.model,
-        effort: plan.run_profile.effort
+        effort: plan.run_profile.effort,
+        signal_details: look_details(plan)
       }
       |> compact()
 
     record_event(plan, "run.started", payload, run_id)
   end
 
-  defp record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase}) do
+  # What a watch turn looks at, which the watch reads back (`Watch.looked/2`). It rides in the event's free map:
+  # a Symphony of the build before refuses a field it does not know.
+  defp look_details(%{watch: %{look: look}}), do: %{watch: look}
+  defp look_details(_plan), do: nil
+
+  # A watch turn its provider did not take to its end looked at nothing.
+  defp not_taken_details(%{watch: _watch}, {:error, {held, %{}}, _tokens}) when held in @provider_held, do: %{not_taken: Atom.to_string(held)}
+  defp not_taken_details(_plan, _outcome), do: nil
+
+  defp record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase} = ended) do
     ended_at = DateTime.utc_now()
     duration_ms = max(DateTime.diff(ended_at, started_at, :millisecond), 0)
     profile = plan.run_profile
 
     payload =
       %{run_id: run_id, exit: exit, run_kind: "conductor", model: profile.model, effort: profile.effort, duration_ms: duration_ms, tokens: tokens, counted: false}
+      |> Map.put(:signal_details, ended[:details])
       |> compact()
 
     record_event(plan, "run.ended", payload, run_id)

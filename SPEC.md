@@ -677,7 +677,8 @@ newest one is the ticket read's `brief`), `conductor.update` and `conductor.inst
 what the Conductor's turn at a junction wrote, naming the junction: an update for the person, markdown in the Conductor's voice, at most
 1,200 characters, with the ids of the events it rests on in `refs`, which the timeline shows as an
 entry titled Update (a watch turn's update also carries `watch`: the watched `run_id`, `trigger`, `steered`,
-`when` and `stopped`), and the `blocks` the Conductor picked, resolved from the ticket's records
+`when` and `stopped`; the look itself, with its trigger and every reason that stood, is on the turn's
+`run.started` under `signal_details.watch`, which the watch reads back, so a restart forgets no look), and the `blocks` the Conductor picked, resolved from the ticket's records
 (`docs/control-api.md`); and advice for the next run, at most 3,000 characters, which the next run's
 prompt carries as its own section, marked as advice and wrapped as untrusted data, and which
 carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass that could not judge
@@ -6009,7 +6010,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   run's runner, which opens the agent's next turn with it; it never interrupts a turn there. One still
   waiting when the code step's work would be checked or handed off sends the run back to that step
   first, so no guidance is left untaken. One that answers a failed step (`failed_step`, optional on the
-  command) MUST NOT send the run back once that step passed: the run's next agent turn takes it. It is
+  command) MUST NOT send the run back once that step passed: the run's next agent turn takes it. A stepped
+  QA pass's next step opens with it too. One that no turn was left to read MUST be said in a note, with its text,
+  as the run ends. It is
   stored as pending when sent and sent again at startup and on each connect of the host's agent
   until the agent answers it. It is recorded as delivered once the agent acks it, and as undelivered,
   with the reason, when the agent declines it (`POST /agent/commands/:id/decline`: no runner of the
