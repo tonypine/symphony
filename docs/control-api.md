@@ -372,7 +372,7 @@ merged ticket still reads its PR.
 | `review_rounds` | How many heads Code Review judged. |
 | `files_changed`, `additions`, `deletions` | The PR's size. |
 | `checks` | The head's checks grouped by workflow, in the order GitHub lists them. `workflow` is null for a status from outside GitHub Actions. |
-| `red_kind` | Why the head is red, as the watcher reads it: `failure`, `cancelled`, `human_only`, `also_red_on_base` or `run_in_progress` (`docs/pr-ci-decisions.md`); null when it isn't, or the watcher doesn't watch the ticket. |
+| `red_kind` | Why the head is red, as the watcher reads it: `failure`, `cancelled`, `human_only`, `also_red_on_base`, `run_in_progress` or `runner_failure` (`docs/pr-ci-decisions.md`); null when it isn't, or the watcher doesn't watch the ticket. |
 | `next_action` | What the watcher decided on its last read, with the `watch` block's words: `rule`, `action`, `reason`, `owner`, `clears_when`, `since`, `outcome`. Null without a decision, or when the watcher doesn't watch the ticket. |
 | `read_at` | When the watcher read it. |
 
@@ -1060,7 +1060,8 @@ split off (`ticket.filed`); a ticket shipped (entered Done) or cancelled; a rele
 (Symphony's pause lost an update's build reason); the factory paused or resumed (Symphony's own pause
 set or cleared); a `situation.changed` to `waiting_on_you`, `retrying` or `blocked_by_ticket`; the
 third GitHub runner in a row that failed the same way on a VM (`infrastructure.github_runners_failing`);
-a GitHub job whose runner broke that is not run again (`infrastructure.github_job_not_rerun`).
+a GitHub job that failed for its runner on a second attempt, whose rerun GitHub refused, or whose workflow run could not be
+read, that is not run again (`infrastructure.github_job_not_rerun`).
 
 ## The `rule.action` event
 
@@ -1362,8 +1363,8 @@ At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is th
 
 A watch turn (`during_run`) reads the same document plus `live`: the run's `run_id`, `kind`, `model`,
 `harness`, its `steps` and their outcomes, `failed_step` (the newest step that ended `failed`: `step_id`,
-`title`, `reason` and `output`, the last 40 lines of the step's `step_output` artifact cut to 3,000
-characters; null `output` for an agent step, which keeps none), `current_step`, `newest_lines`,
+`title`, `reason` and `output`, the start and the end, 3,000 characters in all, of its report
+(`reason_detail`), else of its `step_output` artifact; null `output` for an agent step, which keeps none), `current_step`, `newest_lines`,
 `elapsed_minutes` and `tokens`.
 
 A recorded `conductor.update` carries the blocks the Conductor picked, resolved from the ticket's

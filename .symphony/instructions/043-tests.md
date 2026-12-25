@@ -3,7 +3,10 @@
 {% if run.step_runner %}- This run follows a step list. When a step comes back with failures, fix every
   one it returned in one pass.
 - While you work, run the tests of what you change with `{{ "run_tests" | tool_name }}`: whole files, or
-  single tests by name. They run again whenever something changed since their last run.
+  single tests by name where the file's runner can pick them (one Symphony has no reader for, such as a shell
+  script, runs the whole file, and the tool says so). A Playwright test runs by its title, in every project and
+  describe that has it, or alone by the `name` a failure gave (`[desktop] › states › opens`): after a failure,
+  give back the failures' `file` and `name` while you fix them. They run again whenever something changed since their last run.
   Before you end the step, run each test file you changed or that failed, whole. The step
   list then runs the build, the checks and the full test and coverage pass.
 - To try an idea or prove that a test fails, write a throwaway test file or break the
@@ -19,8 +22,10 @@
 - For a new kind of test file, which no test runner of the manifest takes, give
   `{{ "run_tests" | tool_name }}` the file and `runner`, how to run it. Once a test passes or fails,
   Symphony writes the runner to `.symphony/manifest.yml`: commit that file with your change.
-- `{{ "run_tests" | tool_name }}` returns the counts and the failures only, and records them on
-  the ticket as `tests.ran`: never record that event yourself.
+- `{{ "run_tests" | tool_name }}` returns the counts and the failures, and records them on
+  the ticket as `tests.ran`: never record that event yourself. When a test fails, its `whole_output` names
+  the file that holds everything the command printed, and a step that comes back names its own the same way.
+  Read that file when the lines you were given do not say why; never run the test again only to see more of its output.
 - The code step does not end `passed` while your last `{{ "run_tests" | tool_name }}` of a file in
   the step failed or left a coverage gap: fix it and run the file again first.
   When a module is below 100% only because the tests that run its lines don't

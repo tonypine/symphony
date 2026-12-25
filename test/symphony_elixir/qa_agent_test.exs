@@ -787,7 +787,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert checked =~ "sizes, gaps and alignments of elements with `{{tool:ui_measure}}`"
 
       unchecked = prompt.(%{playbooks: [macos_app]})
-      assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size when it declares one, in each appearance it declares, if any, since no check names one."
+
+      assert unchecked =~
+               "The QA target, for every start no check names them for: the size the app itself opens at when it declares any (its `minimum`, else the first it lists), in each appearance it declares, if any, since no check names one."
 
       # A web app has a window to size too, and no page checks of a Mac app; a command line has none.
       web = prompt.(%{playbooks: [%{kind: "web", paths: [], prompt: "Drive the app."}]})
@@ -850,6 +852,7 @@ defmodule SymphonyElixir.QaAgentTest do
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
 
+      assert Map.fetch!(playbooks, "web") =~ "when the app's launch settings have an `appearance`, switch with `{{tool:ui_appearance}}`"
       assert Map.fetch!(playbooks, "web") =~ "`{{tool:ui_appearance}}` with `mode: \"dark\"`"
       assert Map.fetch!(playbooks, "web") =~ "dark is not applicable: judge light alone and say so in the step"
       refute Map.fetch!(playbooks, "cli") =~ "Design check"

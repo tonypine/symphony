@@ -49,11 +49,16 @@ The release notes list the commit subjects since the previous `v*` tag, headed
 [`scripts/release/package.sh`](../scripts/release/package.sh), which you can run
 locally on a built app.
 
+The host agent in the release changes only with its source, so hosts update theirs only then: `make host-agent`
+builds with one exact Go (`HOST_AGENT_GO` in the `Makefile`, which `go` fetches when another is installed) and puts no
+build number, commit or time in it. Raising that version makes every host update once.
+
 ## Signing
 
 The workflow signs every Mach-O in the embedded release first (ERTS's executables,
 NIFs and port programs), then the app bundle, without the hardened runtime, and
-checks the app with `codesign --verify --strict --deep`. Two sets of repository secrets are
+checks the app with `codesign --verify --strict --deep`. The host agent for Macs is signed without
+the time of signing, which would make it another program in every release. Two sets of repository secrets are
 optional; without them the release still publishes:
 
 - `MACOS_SIGNING_P12_BASE64`, `MACOS_SIGNING_P12_PASSWORD`, `MACOS_SIGNING_IDENTITY`:
@@ -250,7 +255,10 @@ Todo, through Symphony's record, with the commit, the workflow, job and step tha
 error line and the end of the step's log, and what done means. A later failure of the same
 workflow is added to that ticket while it is open, as a comment and on its history, and a plan not
 yet written is drafted again with it; another workflow's failure files its own. A
-cancelled run, a run no machine took, and a pull request's run file nothing.
+cancelled run, a run no machine took, and a pull request's run file nothing. Nor does a job that failed
+for its Symphony runner (the runner broke, or its disk was full): Symphony runs it again itself, once, and
+the Journal says when that attempt fails for its runner too. A release gate that failed only for its
+runner files none either: Symphony reruns the build once, and asks you when that attempt fails so too.
 
 A fix ticket holds nothing back: every other ticket is dispatched as usual. It is filed at the top
 of the dispatch queue, and moved back there when a later failure reuses it, so it starts first.

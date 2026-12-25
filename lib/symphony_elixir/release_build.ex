@@ -32,6 +32,12 @@ defmodule SymphonyElixir.ReleaseBuild do
       ticket still open, once per attempt of the run (`SymphonyElixir.MainWorkflows.failed/2`, which
       does the same for every other workflow's failed run on `main`). A pause would hold the very
       ticket that repairs it.
+    * a job that failed for Symphony's own runner (`SymphonyElixir.GitHubRunners.JobFailures`: the
+      runner broke, or its disk was full) is no failure of the code: a run where nothing else failed files no
+      fix ticket. When that job is the gate's, nothing was published: Symphony reruns the run once, unless a newer one replaced
+      it. When its second attempt fails so too, GitHub refuses the rerun, or a job past the gate failed so, a person is asked,
+      as above, saying why. While the VM has not said how a failed job's runner ended, two minutes at most, the run is judged
+      at the next check.
     * a run that publishes tells `SymphonyElixir.MainWorkflows.passed/2` once,
       when the check first finds it built: a later build passing the gate, or a rerun of the failed
       run passing on the same commit (the record goes from `:failed` to `:built` on the rerun's
@@ -77,7 +83,9 @@ defmodule SymphonyElixir.ReleaseBuild do
     UpdateHold
   }
 
-  alias SymphonyElixir.GitHub.{PullRequest, Repo}
+  alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, Repo}
+  alias SymphonyElixir.GitHubRunners.JobFailures
+  alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrDecision.Apply
 
@@ -135,8 +143,12 @@ defmodule SymphonyElixir.ReleaseBuild do
               question_id: String.t()
             }
 
-  @typedoc "Where a failed build failed: the job, and the step when GitHub names one."
-  @type failure :: %{job: String.t() | nil, step: String.t() | nil}
+  @typedoc "Where a failed build failed: the job, the step when GitHub names one, and why when it failed for its runner alone."
+  @type failure :: %{
+          required(:job) => String.t() | nil,
+          required(:step) => String.t() | nil,
+          optional(:runner_failure) => String.t()
+        }
 
   @type t :: %{
           sha: String.t(),
@@ -169,10 +181,14 @@ defmodule SymphonyElixir.ReleaseBuild do
 
   @doc "Whether the step that failed `build`'s run is in the release gate's job."
   @spec gate_failure?(t() | term()) :: boolean()
-  def gate_failure?(%{failure: %{job: @gate_job}}), do: true
-  # The gate calls a reusable workflow, whose jobs GitHub names `<calling job> / <job>`.
-  def gate_failure?(%{failure: %{job: @gate_job <> " / " <> _called}}), do: true
+  def gate_failure?(%{failure: %{runner_failure: _reason}}), do: false
+  def gate_failure?(%{failure: %{job: job}}), do: gate_job?(job)
   def gate_failure?(_build), do: false
+
+  defp gate_job?(@gate_job), do: true
+  # The gate calls a reusable workflow, whose jobs GitHub names `<calling job> / <job>`.
+  defp gate_job?(@gate_job <> " / " <> _called), do: true
+  defp gate_job?(_job), do: false
 
   @doc """
   Whether the step that failed `build`'s run is in the gate's macOS end-to-end test, which no pull
@@ -503,6 +519,7 @@ defmodule SymphonyElixir.ReleaseBuild do
   defp words(_record, _now), do: nil
 
   defp rerun_note(%{reruns: reruns}) when reruns > 0, do: "; #{@lack_of_machine}, rerun #{reruns} of #{@max_reruns}"
+  defp rerun_note(%{failure: %{job: job, runner_failure: _reason}}), do: "; the job “#{PlainWords.scrub(job)}” failed for its runner, not for the code, so Symphony reran it"
   defp rerun_note(_record), do: ""
 
   defp duration(%DateTime{} = since, now) do
@@ -581,10 +598,64 @@ defmodule SymphonyElixir.ReleaseBuild do
       {:ok, jobs} ->
         if cancelled?(jobs, run),
           do: cancelled(record, run, jobs),
-          else: failed_at(record, run, MainWorkflows.failure(jobs))
+          else: judge(record, run, jobs)
 
       {:error, _reason} ->
         record
+    end
+  end
+
+  # A job that failed for its runner is no failure of the build's code (`SymphonyElixir.GitHubRunners.JobFailures`).
+  defp judge(record, run, jobs) do
+    failed = Enum.filter(jobs, &(&1.conclusion == "FAILURE" and is_binary(&1.runner_name)))
+    ended_at = Map.new(failed, &{&1.runner_name, ended_at(&1)})
+    reasons = JobFailures.find(ended_at, now_of(record))
+
+    cond do
+      # Its VM says it within seconds: the next check judges the run.
+      :not_ended in Map.values(reasons) -> record
+      reasons == %{} -> failed_at(record, run, MainWorkflows.failure(jobs))
+      true -> judge_own_failures(record, run, JobFailures.put_reasons(jobs, reasons))
+    end
+  end
+
+  defp ended_at(job) do
+    case DateTime.from_iso8601(job.completed_at || "") do
+      {:ok, ended_at, _offset} -> ended_at
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp judge_own_failures(record, run, jobs) do
+    [{job, reason} | _rest] = failed = for %{runner_failure: reason, name: name} <- jobs, do: {name, reason}
+
+    Logger.warning(
+      "Jobs of the release build of #{record.sha} failed for their runner, which is no failure of the code: run_id=#{run.id} " <>
+        Enum.map_join(failed, " ", fn {name, reason} -> "#{name}: #{reason}" end)
+    )
+
+    own = FailedJobs.reject_runner_failures(record.repo, jobs, gh_opts(record))
+
+    case MainWorkflows.failure(own) do
+      nil -> rerun_or_fail(record, run, %{job: job, step: nil, runner_failure: reason})
+      # Its fix ticket quotes the other jobs alone.
+      failure -> record |> Map.put(:jobs, own) |> failed_at(run, failure) |> Map.delete(:jobs)
+    end
+  end
+
+  # The gate publishes nothing, so its run may start again by itself, once; a run past it may have published something.
+  defp rerun_or_fail(record, run, failure) do
+    case gate_job?(failure.job) && superseded?(record, run) do
+      true -> %{record | state: :superseded}
+      :unknown -> record
+      false -> if gate_job?(failure.job) and run.attempt == 1, do: rerun_for_runner(record, run, failure), else: failed_at(record, run, failure)
+    end
+  end
+
+  defp rerun_for_runner(record, run, failure) do
+    case rerun(record, run, &Map.put(&1, :failure, failure)) do
+      %{state: :queued} = reran -> reran
+      _refused -> failed_at(record, run, failure)
     end
   end
 
@@ -901,10 +972,16 @@ defmodule SymphonyElixir.ReleaseBuild do
   defp failure_words(%{conclusion: "STARTUP_FAILURE"}), do: "it failed to start"
   defp failure_words(record), do: failure_place(Map.get(record, :failure), record.conclusion)
 
-  defp failure_place(%{job: job, step: step}, _conclusion) when is_binary(step), do: "the step “#{step}” of the job “#{job}” failed"
-  defp failure_place(%{job: job}, _conclusion) when is_binary(job), do: "the job “#{job}” failed"
+  defp failure_place(%{job: job, runner_failure: reason}, _conclusion),
+    do: "the job “#{PlainWords.scrub(job)}” failed for its runner, not for the code: #{reason |> PlainWords.scrub() |> String.trim_trailing(".")}"
+
+  defp failure_place(%{job: job, step: step}, _conclusion) when is_binary(step), do: "the step “#{PlainWords.scrub(step)}” of the job “#{PlainWords.scrub(job)}” failed"
+  defp failure_place(%{job: job}, _conclusion) when is_binary(job), do: "the job “#{PlainWords.scrub(job)}” failed"
   defp failure_place(_failure, "CANCELLED"), do: "it was cancelled while building"
   defp failure_place(_failure, _conclusion), do: "GitHub doesn't say which step failed"
+
+  defp failure_kind(%{failure: %{runner_failure: _reason}}), do: "Symphony's own machine failed the build, so nothing in the code has to change."
+  defp failure_kind(_record), do: "The build itself failed, which is not a shortage of machines."
 
   defp waiting_names(%{tickets: tickets}) do
     case for(%{identifier: identifier} when is_binary(identifier) <- tickets, do: identifier) do
@@ -955,7 +1032,7 @@ defmodule SymphonyElixir.ReleaseBuild do
       title: "The #{build} failed",
       question: "GitHub's #{build} failed: #{failure_words(record)}. #{names} #{verb(record, "waits", "wait")} for that build. Should Symphony rerun it, or wait for a fix?",
       why:
-        "The build itself failed, which is not a shortage of machines. " <>
+        "#{failure_kind(record)} " <>
           "Symphony paused on the failure so the chain doesn't wait without saying why. " <>
           "The run's page on GitHub has the failed step's log.",
       if_unanswered: "#{names} #{verb(record, "stays", "stay")} in Todo, and Symphony stays paused on the failed build.",
@@ -989,8 +1066,7 @@ defmodule SymphonyElixir.ReleaseBuild do
              "Symphony reran the build #{@max_reruns} times, and GitHub cancelled it again each time."}
 
         :failed ->
-          {"The #{build} failed", "GitHub's #{build} failed: #{failure_words(record)}.",
-           "The build itself failed, which is not a shortage of machines. The run's page on GitHub has the failed step's log."}
+          {"The #{build} failed", "GitHub's #{build} failed: #{failure_words(record)}.", "#{failure_kind(record)} The run's page on GitHub has the failed step's log."}
       end
 
     %{

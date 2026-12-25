@@ -315,6 +315,15 @@ defmodule SymphonyElixir.PrDecision do
         build: &wait_for_failed_run/1
       },
       %{
+        id: "R19c",
+        phases: @pr_phases,
+        when:
+          "Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it",
+        then: "`decision`: run it again, or leave it to the person; no CI Fix, no attempt spent",
+        guard: &red_for_runner?/1,
+        build: &ask_about_runner_failure/1
+      },
+      %{
         id: "R20a",
         phases: @pr_phases,
         when:
@@ -455,6 +464,7 @@ defmodule SymphonyElixir.PrDecision do
   defp cancelled_red?(facts), do: red?(facts, :cancelled) and facts.cancel_reruns < @max_cancel_reruns
   defp cancelled_again?(facts), do: red?(facts, :cancelled) and facts.cancel_reruns >= @max_cancel_reruns
   defp red_run_in_progress?(facts), do: red?(facts, :run_in_progress)
+  defp red_for_runner?(facts), do: red?(facts, :runner_failure)
 
   defp red_backstop?(facts) do
     repeating? = facts.same_failure_streak >= @max_same_failures
@@ -684,8 +694,34 @@ defmodule SymphonyElixir.PrDecision do
     ])
   end
 
+  defp wait_for_failed_run(%{runner_failure: %{}} = facts) do
+    {reason, _clears_when} = describe_awaited_rerun(facts)
+    wait("R19b", "#{reason} #{subject(check(facts))} failed too: Symphony acts on it once its workflow run finishes", :ci, "the workflow run finishes")
+  end
+
   defp wait_for_failed_run(facts) do
     wait("R19b", "Checks are still running on #{pr(facts)}'s head, and #{check(facts)} already failed: Symphony acts once its workflow run finishes", :ci, "the workflow run finishes")
+  end
+
+  defp ask_about_runner_failure(facts), do: decision("R19c", describe_runner_failure(facts), ["Run it again", "Leave it to me"])
+
+  defp describe_runner_failure(%{runner_failure: %{} = failure} = facts) do
+    "#{subject(runner_failed(failure))} on #{pr(facts)} failed for the runner, not for the code. #{failure.reason} " <>
+      "Symphony does not run #{them(failure)} again: #{failure.no_rerun}"
+  end
+
+  defp describe_runner_failure(facts) do
+    "#{subject(check(facts))} on #{pr(facts)} failed for the runner, not for the code, and Symphony does not run it again"
+  end
+
+  # The checks whose rerun is still to report, and what ends the wait for it.
+  defp describe_awaited_rerun(%{runner_failure: %{reason: nil} = failure} = facts) do
+    {"#{subject(runner_failed(failure))} failed on #{pr(facts)}, and the VM has not said yet how the runner ended: " <>
+       "Symphony waits for it before it reads the failure as the code's.", "the VM says how the runner ended, or two minutes pass"}
+  end
+
+  defp describe_awaited_rerun(%{runner_failure: failure} = facts) do
+    {"#{subject(runner_failed(failure))} on #{pr(facts)} failed for the runner, not for the code, and Symphony has GitHub run #{them(failure)} again. #{failure.reason}", "the rerun reports"}
   end
 
   defp file_fix_ticket(facts) do
@@ -720,6 +756,12 @@ defmodule SymphonyElixir.PrDecision do
 
   defp rerun_red(facts), do: Action.new!("R22", :rerun_failed, reason: "#{subject(check(facts))} failed on #{pr(facts)}: rerunning it once before CI Fix")
   defp wait_for_base(facts), do: wait("R23", "#{subject(check(facts))} is red on the base branch too#{base_compared(facts)}", :ci, "the check goes green on the base branch")
+
+  defp wait_for_checks(%{runner_failure: %{}} = facts) do
+    {reason, clears_when} = describe_awaited_rerun(facts)
+    wait("R24", reason, :ci, clears_when)
+  end
+
   defp wait_for_checks(facts), do: wait("R24", "Checks are running on #{pr(facts)}'s head", :ci, "the checks finish")
 
   defp return_to_origin(facts) do
@@ -745,6 +787,12 @@ defmodule SymphonyElixir.PrDecision do
   defp merge_now(facts), do: Action.new!("R29", :merge_now, reason: "#{subject(pr(facts))} is green and can merge")
   defp arm(facts), do: Action.new!("R30", :arm, reason: "#{subject(pr(facts))} is waiting on checks or branch protection: GitHub auto-merge lands it")
   defp land_agent(facts), do: Action.new!("R31", :land_agent, reason: "Branch protection kept #{pr(facts)} from merging past the merge wait")
+
+  defp wait_for_auto_merge_checks(%{runner_failure: %{}} = facts) do
+    {reason, clears_when} = describe_awaited_rerun(facts)
+    wait("R32", "#{reason} Auto-merge lands it when its checks pass", :ci, clears_when)
+  end
+
   defp wait_for_auto_merge_checks(facts), do: wait("R32", "Checks are running on #{pr(facts)}: auto-merge lands it when they pass", :ci, "the checks finish")
 
   defp wait_for_branch_protection(facts) do
@@ -772,7 +820,14 @@ defmodule SymphonyElixir.PrDecision do
   defp pr(%{pr_number: number}) when is_integer(number), do: "PR ##{number}"
   defp pr(_facts), do: "the PR"
 
+  defp runner_failed(%{checks: [check]}), do: "the `#{check}` check"
+  defp runner_failed(%{checks: checks}), do: "the #{Enum.map_join(checks, " and ", &"`#{&1}`")} checks"
+
+  defp them(%{checks: [_check]}), do: "it"
+  defp them(_failure), do: "them"
+
   # CI's state, beside the review's.
+  defp ci_words(%{ci: :red, red_kind: :runner_failure} = facts), do: "#{check(facts)} failed for its runner, not for the code"
   defp ci_words(%{ci: :red, failing_check: check}) when is_binary(check), do: "CI red on `#{check}`"
   defp ci_words(%{ci: :red}), do: "CI red"
   defp ci_words(%{ci: :pending}), do: "checks still running"

@@ -884,6 +884,30 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert %{action: %{reason: "A person chose to wait on the `specs` check, which GitHub keeps cancelling on PR #7"}} = Apply.apply(action, none)
     end
 
+    test "checks that failed for Symphony's runner are asked about in plain words, once for the same jobs (R19c)" do
+      action = action("R19c", :decision, args: %{question: "q", options: []}, owner: :person)
+      failure = %{reason: "The job's runner broke.", no_rerun: "GitHub refused: gh: See https://docs.github.com/rest (HTTP 403)"}
+      job = fn id, name -> %{name: name, job_id: id, completed_at: nil, runner_failure: failure} end
+      long = String.duplicate("a matrix of images ", 6)
+      facts = [ci: :red, red_kind: :runner_failure, runner_failure: Map.put(failure, :checks, ["images", long])]
+      read = read(red_kind: :runner_failure, not_rerun_jobs: [job.(1, "images"), job.(2, long)])
+      ctx = ctx(:code_review, facts: facts, read: read)
+
+      assert %{outcome: :applied, attempts: attempts} = Apply.apply(action, ctx)
+      assert %{title: "A check failed for its runner on TP-7", options: options} = decision = deciding()
+      assert decision.question =~ "The checks images, #{String.trim(long)} on PR #7 of TP-7 failed for Symphony's runner, not for the code. The job's runner broke."
+      refute decision.question =~ "https"
+      assert Enum.map(options, &{&1.label, &1.recommended?}) == [{"Run it again", true}, {"Leave it to me", false}]
+      assert attempts.runner_question == %{head_sha: "head-1", jobs: [1, 2], title: decision.title, prior: 0}
+
+      assert %{outcome: :recorded, action: ^action} = Apply.apply(action, %{ctx | attempts: attempts})
+      refute Attempts.asks_about_runner?(attempts, read(red_kind: :runner_failure, not_rerun_jobs: [job.(3, "images")]))
+
+      assert Apply.runner_failure_answer(%{answer: "once more", option: "Run it again"}) == :rerun
+      assert Apply.runner_failure_answer("2") == :leave
+      assert Apply.runner_failure_answer("hmm") == :leave
+    end
+
     test "an answer to R19a picks keep retrying or wait by number or label, or none" do
       assert Apply.cancelled_answer("1") == :rerun
       assert Apply.cancelled_answer("Keep retrying") == :rerun

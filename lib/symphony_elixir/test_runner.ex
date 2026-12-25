@@ -11,7 +11,9 @@ defmodule SymphonyElixir.TestRunner do
   - `:changed`: each runner on a host its `hosts` allow (default every host) with the changed files
     that are its `test_files` and under its `dir`; a runner with none of them does not run, even
     when its `when` matched: a whole suite runs only in `:wider`;
-  - `:last_failures`: the same with the test files the last run failed (`:last_failures`);
+  - `:last_failures`: the same with the test files the last run failed (`:last_failures`). A file whose
+    failed tests are all named (`:failed_tests`) and can run alone runs only those, in a command of its
+    own (`run_picked/3`), and whole when that command finds none of them;
   - `:related`: each runner's `related` command on the changed files that are no runner's test
     files, no end-to-end suite's files (`:e2e_test_files`, the globs of `scenarios[].test_files`),
     not ignored and under its `dir`, and on its own test files that are helpers (below);
@@ -51,6 +53,7 @@ defmodule SymphonyElixir.TestRunner do
   check failed (`coverage_gap`).
   """
 
+  alias SymphonyElixir.CommandOutput
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.ProjectFiles
@@ -58,7 +61,7 @@ defmodule SymphonyElixir.TestRunner do
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TestRunner.{Adapter, ExitStatus, ExUnit, GoTest, Gradle, Jest}
-  alias SymphonyElixir.TestRunner.{PythonUnittest, SwiftPackage, Vitest}
+  alias SymphonyElixir.TestRunner.{Playwright, PythonUnittest, SwiftPackage, Vitest}
   alias SymphonyElixir.Workspace
 
   @timeout_ms 600_000
@@ -67,7 +70,10 @@ defmodule SymphonyElixir.TestRunner do
   # What a ticket's event keeps of the tests that did not run (`SymphonyElixir.TicketEvents.Types`).
   @named_not_run 100
   @name_max 500
-  @adapters [ExUnit, Gradle, SwiftPackage, GoTest, Vitest, Jest, PythonUnittest, ExitStatus]
+  # Each file whose failed tests run alone is a command of its own, with its runner's `before` steps: past this
+  # many files, one command that runs them all whole is the shorter way.
+  @files_run_in_part 5
+  @adapters [ExUnit, Gradle, SwiftPackage, GoTest, Vitest, Jest, Playwright, PythonUnittest, ExitStatus]
   @tiers [:last_failures, :changed, :related, :wider]
   @no_tests %{passed: 0, failed: 0, skipped: 0, excluded: 0}
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
@@ -109,7 +115,9 @@ defmodule SymphonyElixir.TestRunner do
   (`not_built_here`), the files given to a command that may have left them out of its build
   (`maybe_not_built`, a build condition Symphony cannot tell: never among `ran`), and the tests that
   did not run, skipped or excluded (`not_run`, their files relative to the workspace; nil when some
-  did not and their command does not name them).
+  did not and their command does not name them), the tests that failed and passed when their runner itself ran
+  them again (`flaky`, counted as passed), and all that each command with a failure or an error
+  printed (`failed_outputs`, never cut: too long for a prompt or an event).
   """
   @type outcome :: %{
           counts: Adapter.counts() | nil,
@@ -125,8 +133,13 @@ defmodule SymphonyElixir.TestRunner do
           notes: [note()],
           not_built_here: [String.t()],
           maybe_not_built: [String.t()],
-          not_run: [Adapter.test_not_run()] | nil
+          not_run: [Adapter.test_not_run()] | nil,
+          flaky: [Adapter.failure()],
+          failed_outputs: [failed_output()]
         }
+
+  @typedoc "A command with a failure or an error, as it ran, and the whole of what it printed."
+  @type failed_output :: %{command: String.t(), output: String.t()}
 
   @typedoc "Runs a shell command in a directory with an environment and a timeout, as `SymphonyElixir.Workspace.run_step_command/5`."
   @type command_runner :: (String.t(), Path.t(), map(), pos_integer() -> command_result())
@@ -169,7 +182,7 @@ defmodule SymphonyElixir.TestRunner do
   Runs `tier` for `files` (relative to the workspace), see the moduledoc. `opts`: `:workspace`
   (required), `:host` (required: the platform of the machine the commands run on,
   `SymphonyElixir.MachinePlatform`), `:last_failures` (the test files the last run
-  failed, for `:last_failures`), `:timeout_ms` (for all the commands, default `timeout_ms/0`), `:command_runner` (`t:command_runner/0`, default the workspace's
+  failed, for `:last_failures`), `:failed_tests` (the failed tests of those files, `failed_tests/3`), `:timeout_ms` (for all the commands, default `timeout_ms/0`), `:command_runner` (`t:command_runner/0`, default the workspace's
   step command runner), `:start_services` (`t:service_starter/0`; without it no service is started:
   the commands have what the machine has), `:report_dir`, where report files are written and removed (default the
   system's temporary directory), `:machine` (`t:SymphonyElixir.TestRunner.Adapter.machine/0`,
@@ -186,11 +199,21 @@ defmodule SymphonyElixir.TestRunner do
       commands ->
         workspace = Path.expand(Keyword.fetch!(opts, :workspace))
         deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
-        outcome = commands |> Enum.map(&run_command(&1, toolchain, workspace, deadline, opts)) |> merge()
+        outcome = commands |> Enum.map(&run_planned(&1, toolchain, workspace, deadline, opts)) |> merge()
         maybe_not_built = commands |> Enum.flat_map(& &1.maybe_not_built) |> Enum.uniq()
         {:ok, Map.merge(outcome, %{not_built_here: not_built_here(toolchain, tier, files, opts), maybe_not_built: maybe_not_built})}
     end
   end
+
+  # A failed test that is gone (renamed, or its story removed) leaves its command nothing to run: its file runs whole.
+  defp run_planned(%{picked: [_ | _]} = command, toolchain, workspace, deadline, opts) do
+    case run_picked_command(command, toolchain, workspace, deadline, opts) do
+      %{broken: [_ | _]} -> run_command(command.whole, toolchain, workspace, deadline, opts)
+      outcome -> outcome
+    end
+  end
+
+  defp run_planned(command, toolchain, workspace, deadline, opts), do: run_command(command, toolchain, workspace, deadline, opts)
 
   @doc "The test files `tier` picks of `files` that this machine does not build (`c:SymphonyElixir.TestRunner.Adapter.built_source/3`), so it cannot run. `opts` as `run/4`'s."
   @spec not_built_here(Toolchain.t(), tier(), [String.t()], keyword()) :: [String.t()]
@@ -245,14 +268,14 @@ defmodule SymphonyElixir.TestRunner do
     with {:ok, commands} <- picked_commands(toolchain, picked, workspace, opts) do
       deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
 
-      outcomes =
-        for {command, tests} <- commands do
-          outcome = run_command(%{command | picked: tests}, toolchain, workspace, deadline, opts)
-          counted_of(outcome, length(tests) - length(outcome.tests_without_result))
-        end
-
+      outcomes = Enum.map(commands, &run_picked_command(&1, toolchain, workspace, deadline, opts))
       {:ok, Map.merge(merge(outcomes), %{not_built_here: [], maybe_not_built: []})}
     end
+  end
+
+  defp run_picked_command(command, toolchain, workspace, deadline, opts) do
+    outcome = run_command(command, toolchain, workspace, deadline, opts)
+    counted_of(outcome, length(command.picked) - length(outcome.tests_without_result))
   end
 
   @doc """
@@ -276,7 +299,7 @@ defmodule SymphonyElixir.TestRunner do
   defp picked_commands(toolchain, picked, workspace, opts) do
     Enum.reduce_while(picked, {:ok, []}, fn {file, tests}, {:ok, commands} ->
       case picked_command(toolchain, file, tests, workspace, opts) do
-        {:ok, command} -> {:cont, {:ok, commands ++ [{command, tests}]}}
+        {:ok, command} -> {:cont, {:ok, commands ++ [command]}}
         {:error, why} -> {:halt, {:error, file, why}}
       end
     end)
@@ -291,7 +314,7 @@ defmodule SymphonyElixir.TestRunner do
          path when path != nil <- path_in_dir(runner, file) || {:error, "it is not under its runner's `dir`"},
          {:ok, read} <- tests_in(toolchain, file, workspace),
          {:ok, pick} <- adapter.pick(runner, path, %{read | tests: tests}) do
-      {:ok, runner |> command(pick.template, [file], []) |> Map.merge(%{names: pick.names, files: pick.files, arguments: pick.arguments})}
+      {:ok, runner |> command(pick.template, [file], []) |> Map.merge(%{names: pick.names, files: pick.files, arguments: pick.arguments, picked: tests})}
     end
   end
 
@@ -305,8 +328,8 @@ defmodule SymphonyElixir.TestRunner do
 
   @doc """
   The test of `files` (relative to the workspace) that `failure` is, with its file, by the name
-  `tests_in/3` gives it; nil when the results do not say for certain
-  (`c:SymphonyElixir.TestRunner.Adapter.failed_test/3`).
+  `tests_in/3` gives it, or the closer one its results do (`c:SymphonyElixir.TestRunner.Adapter.reported_name/1`);
+  nil when the results do not say for certain (`c:SymphonyElixir.TestRunner.Adapter.failed_test/3`).
   """
   @spec failed_test(Toolchain.t(), Adapter.failure(), [String.t()], Path.t()) :: {String.t(), Adapter.test()} | nil
   def failed_test(%Toolchain{} = toolchain, failure, files, workspace) do
@@ -315,12 +338,36 @@ defmodule SymphonyElixir.TestRunner do
           adapter = adapter(runner_of(toolchain, file)["tool"]),
           exports?(adapter, :failed_test, 3),
           test = adapter.failed_test(failure, file, read_for_failures(toolchain, file, workspace).tests),
-          do: {file, test}
+          do: {file, by_reported_name(test, failure, adapter)}
 
     case found do
       [only] -> only
       _none_or_unsure -> nil
     end
+  end
+
+  defp by_reported_name(test, failure, adapter),
+    do: if(exports?(adapter, :reported_name, 1), do: %{name: adapter.reported_name(failure), line: test.line}, else: test)
+
+  @doc """
+  The test of `file` (relative to the workspace) that `name` names, of its `tests` (`tests_in/3`): one of them, or
+  one its runner's results named closer (`c:SymphonyElixir.TestRunner.Adapter.named_test/2`); nil when it names none.
+  """
+  @spec named_test(Toolchain.t(), String.t(), String.t(), [Adapter.test()]) :: Adapter.test() | nil
+  def named_test(%Toolchain{} = toolchain, file, name, tests) do
+    adapter = adapter(runner_of(toolchain, file)["tool"])
+    if exports?(adapter, :named_test, 2), do: adapter.named_test(name, tests), else: Enum.find(tests, &(&1.name == name))
+  end
+
+  @doc """
+  The failed tests of `outcome`, each its file (relative to the workspace) and its name, for a later run of
+  `:last_failures`: only when its results name every one of them for certain, else none. A file whose command
+  failed as a whole has none.
+  """
+  @spec failed_tests(Toolchain.t(), outcome(), Path.t()) :: [{String.t(), String.t()}]
+  def failed_tests(%Toolchain{} = toolchain, outcome, workspace) do
+    named = Enum.map(outcome.failures, &failed_test(toolchain, &1, outcome.ran, workspace))
+    if nil in named, do: [], else: for({file, test} <- named, file not in outcome.broken, uniq: true, do: {file, test.name})
   end
 
   defp read_for_failures(toolchain, file, workspace) do
@@ -432,7 +479,12 @@ defmodule SymphonyElixir.TestRunner do
   # Each command of a tier: its runner's entry, its name, its template, its reader, the test files
   # and source files it is given, and the names of those files' tests (`:none` to run without them).
   defp plan(:changed, _toolchain, runners, files, opts), do: given_tests(runners, files, opts)
-  defp plan(:last_failures, _toolchain, runners, _files, opts), do: given_tests(runners, Keyword.get(opts, :last_failures, []), opts)
+
+  defp plan(:last_failures, toolchain, runners, _files, opts) do
+    failed_files = Keyword.get(opts, :last_failures, [])
+    in_part = failed_tests_commands(toolchain, runners, failed_files, opts)
+    given_tests(runners, failed_files -- Enum.flat_map(in_part, & &1.tests), opts) ++ in_part
+  end
 
   defp plan(:related, toolchain, runners, files, opts) do
     not_sources = toolchain.ignore ++ Keyword.get(opts, :e2e_test_files, [])
@@ -447,6 +499,25 @@ defmodule SymphonyElixir.TestRunner do
 
   defp plan(:wider, toolchain, _runners, files, _opts) do
     for wider <- toolchain.wider, matches_when?(wider, files), do: command(wider, wider["run"], [], [])
+  end
+
+  # The commands that run only the failed tests of `failed_files`, one for each file whose tests are named and still
+  # declared, whose one runner can run them alone. Each keeps the command that runs its file whole (`whole`).
+  defp failed_tests_commands(toolchain, runners, failed_files, opts) do
+    named = opts |> Keyword.get(:failed_tests, []) |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)) |> Map.take(failed_files)
+
+    if map_size(named) <= @files_run_in_part do
+      for {file, names} <- named,
+          workspace = Path.expand(Keyword.fetch!(opts, :workspace)),
+          {:ok, %{tests: declared}} <- [tests_in(toolchain, file, workspace)],
+          tests = Enum.map(names, &named_test(toolchain, file, &1, declared)),
+          nil not in tests,
+          [whole] <- [given_tests(runners, [file], opts)],
+          {:ok, command} <- [picked_command(toolchain, file, tests, workspace, opts)],
+          do: %{command | whole: whole}
+    else
+      []
+    end
   end
 
   # Each runner with some of `files` among its test files and under its dir; a dir it can't read
@@ -571,6 +642,8 @@ defmodule SymphonyElixir.TestRunner do
       arguments: [],
       # The tests of its one file it runs, for a run of some tests.
       picked: nil,
+      # The command that runs that file whole, for a run of the tests that failed last.
+      whole: nil,
       maybe_not_built: []
     }
   end
@@ -596,7 +669,7 @@ defmodule SymphonyElixir.TestRunner do
         started_at = System.os_time(:second)
         started_ms = System.monotonic_time(:millisecond)
         command_line = ProjectFiles.command_line(argv ++ command.arguments ++ report_arguments(command.adapter, setup))
-        result = runner.(command_line, project_dir, env, deadline - started_ms)
+        result = runner.(command_line, project_dir, Map.merge(env, report_environment(command.adapter, setup)), deadline - started_ms)
         elapsed_ms = System.monotonic_time(:millisecond) - started_ms
         finished = Map.merge(setup, %{runner: command.name, command: command_line, started_at: started_at})
         outcome = command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
@@ -607,19 +680,37 @@ defmodule SymphonyElixir.TestRunner do
           outcome
           | ran: outcome.ran ++ others,
             failed_files: failed ++ others ++ outcome.broken,
-            tests_run: tests_run(outcome, command.adapter, finished)
+            tests_run: tests_run(outcome, command.adapter, finished),
+            flaky: flaky_tests(outcome, command.adapter, finished)
         }
 
-        not_reached(outcome, result, command, finished, toolchain)
+        outcome
+        |> not_reached(result, command, finished, toolchain)
+        |> keep_failed_output(command_line, printed(result))
       else
-        {:error, reason} -> unrun(command, reason, "")
-        {:failed_before, reason, output, :no_result} -> unrun(command, reason, output)
-        {:failed_before, reason, output, status} -> failed_command(command, reason, {output, status})
+        {:error, reason} ->
+          unrun(command, reason, "")
+
+        {:failed_before, before, reason, output, :no_result} ->
+          command |> unrun(reason, output) |> keep_failed_output(before, output)
+
+        {:failed_before, before, reason, output, status} ->
+          command |> failed_command(reason, {output, status}) |> keep_failed_output(before, output)
       end
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
     outcome
   end
+
+  defp keep_failed_output(outcome, command_line, output) do
+    if output == "" or (outcome.errors == [] and outcome_failures(outcome) == []),
+      do: outcome,
+      else: %{outcome | failed_outputs: [%{command: command_line, output: String.replace_invalid(output)}]}
+  end
+
+  defp printed({:ok, {output, _status}}), do: output
+  defp printed({:timeout, output}), do: output
+  defp printed({:error, _reason}), do: ""
 
   defp finished_with(finished, {:ok, {output, status}}), do: Map.merge(finished, %{output: output, exit_status: status})
   defp finished_with(finished, _no_end), do: finished
@@ -688,6 +779,9 @@ defmodule SymphonyElixir.TestRunner do
   defp tests_run(%{results: {_counts, _failures, _duration_ms}}, adapter, finished), do: if(exports?(adapter, :tests_run, 1), do: adapter.tests_run(finished), else: [])
   defp tests_run(_no_results, _adapter, _finished), do: []
 
+  defp flaky_tests(%{results: {_counts, _failures, _duration_ms}}, adapter, finished), do: if(exports?(adapter, :flaky_tests, 1), do: adapter.flaky_tests(finished), else: [])
+  defp flaky_tests(_no_results, _adapter, _finished), do: []
+
   defp reached(deadline) do
     if System.monotonic_time(:millisecond) < deadline,
       do: :ok,
@@ -700,6 +794,8 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   defp report_arguments(adapter, setup), do: if(exports?(adapter, :report_arguments, 1), do: adapter.report_arguments(setup), else: [])
+
+  defp report_environment(adapter, setup), do: if(exports?(adapter, :report_environment, 1), do: adapter.report_environment(setup), else: %{})
 
   defp exports?(adapter, function, arity), do: Code.ensure_loaded?(adapter) and function_exported?(adapter, function, arity)
 
@@ -725,9 +821,9 @@ defmodule SymphonyElixir.TestRunner do
 
       case runner.(step["run"], step_dir, Map.merge(env, Map.get(step, "env", %{})), max(deadline - System.monotonic_time(:millisecond), 1)) do
         {:ok, {_output, 0}} -> :ok
-        {:ok, {output, status}} -> {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
-        {:timeout, output} -> {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
-        {:error, reason} -> {:failed_before, "`#{step["run"]}` could not run: #{FailureCause.describe(reason)}", "", :no_result}
+        {:ok, {output, status}} -> {:failed_before, step["run"], "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
+        {:timeout, output} -> {:failed_before, step["run"], "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
+        {:error, reason} -> {:failed_before, step["run"], "`#{step["run"]}` could not run: #{FailureCause.describe(reason)}", "", :no_result}
       end
     end
   end
@@ -831,7 +927,7 @@ defmodule SymphonyElixir.TestRunner do
   defp coverage_gap_error(command, status, output) do
     command
     |> runner_error("every test passed, and the runner's coverage check of what changed failed (exit status #{status})", output, :failed)
-    |> Map.merge(%{coverage_gap: true, exit_status: status})
+    |> Map.merge(%{coverage_gap: true, exit_status: status, lines: last_error_lines(output)})
   end
 
   @doc """
@@ -846,7 +942,7 @@ defmodule SymphonyElixir.TestRunner do
 
   # What a command that ended with `results` says, before what is particular to how it ended.
   defp ended(command, results) do
-    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_without_result, :tests_run, :errors, :notes, :not_run], &{&1, []})
+    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_without_result, :tests_run, :errors, :notes, :not_run, :flaky, :failed_outputs], &{&1, []})
     Map.merge(nothing, %{results: results, ran: command.tests -- command.maybe_not_built})
   end
 
@@ -883,7 +979,9 @@ defmodule SymphonyElixir.TestRunner do
       tests_run: Enum.flat_map(outcomes, & &1.tests_run),
       errors: Enum.flat_map(outcomes, & &1.errors),
       notes: Enum.flat_map(outcomes, & &1.notes),
-      not_run: merge_not_run(Enum.map(outcomes, & &1.not_run))
+      not_run: merge_not_run(Enum.map(outcomes, & &1.not_run)),
+      flaky: Enum.flat_map(outcomes, & &1.flaky),
+      failed_outputs: Enum.flat_map(outcomes, & &1.failed_outputs)
     }
   end
 
@@ -932,17 +1030,32 @@ defmodule SymphonyElixir.TestRunner do
 
     names = failures |> Enum.take(@named_failures) |> Enum.map_join(", ", & &1.test)
     more = if length(failures) > @named_failures, do: " and #{length(failures) - @named_failures} more", else: ""
-    "\nFailed tests, read from the output above:\n#{listed}#{length(failures)} test(s) failed: #{names}#{more}\n"
+    "\nFailed tests, read from the command's output:\n#{listed}#{length(failures)} test(s) failed: #{names}#{more}\n"
   end
 
-  @doc "The last #{@error_line_limit} lines of `output` that say something: colours and blank lines left out."
+  @doc "All that the commands of `outcome` with a failure or an error printed, each after its `$ <command>` line; nil when they printed nothing."
+  @spec whole_failed_output(outcome()) :: String.t() | nil
+  def whole_failed_output(%{failed_outputs: []}), do: nil
+  def whole_failed_output(%{failed_outputs: outputs}), do: Enum.map_join(outputs, "\n", &"$ #{&1.command}\n#{&1.output}\n")
+
+  @doc """
+  The lines of `output` that say something, colours and blank lines left out: at most #{@error_line_limit}, its first
+  and its last with a line between them that says how many were left out (`SymphonyElixir.CommandOutput`).
+  """
   @spec error_lines(String.t()) :: [String.t()]
-  def error_lines(output) do
+  def error_lines(output), do: output |> printed_lines() |> CommandOutput.keep_head_and_tail_lines(@error_line_limit)
+
+  @doc "The last #{@error_line_limit} lines of `output` that say something, for a tool known to end with why it failed."
+  @spec last_error_lines(String.t()) :: [String.t()]
+  def last_error_lines(output), do: output |> printed_lines() |> Enum.take(-@error_line_limit)
+
+  @doc "The lines of `output` that say something: colours and blank lines left out."
+  @spec printed_lines(String.t()) :: [String.t()]
+  def printed_lines(output) do
     output
     |> String.replace(@ansi, "")
     |> String.split(["\r\n", "\n"])
     |> Enum.map(&String.trim_trailing/1)
     |> Enum.reject(&(String.trim(&1) == ""))
-    |> Enum.take(-@error_line_limit)
   end
 end

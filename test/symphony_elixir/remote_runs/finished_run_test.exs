@@ -962,6 +962,15 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
       log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same") == :awaiting end)
       assert log =~ "Not parking issue_id=issue-progress issue_identifier=TP-337; waiting for CI on its pushed head sha-same"
+      assert {"run.awaiting", %{reason: "CI runs on the run's head", ends_on: "github"}} = remote_decision()
+
+      # A check that failed for Symphony's own runner is no failure of the fix: it has to run again.
+      :ok = PrWatchSupport.put_broken_job!(1, 2, "sha-same")
+      broken = %{name: "images", status: "COMPLETED", conclusion: "FAILURE", job_id: 1, run_id: nil}
+      status = %{commit_sha: "sha-same", pr_url: @pr_url, checks: @green_checks ++ [broken]}
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, status})
+      capture_log(fn -> FinishedRun.redecide_reported(%{head: "sha-same", pr_urls: []}, github: ProgressGitHub) end)
+      assert {"run.awaiting", %{reason: "A check failed on the run's head for its runner, not for the code, and has to run again"}} = remote_decision()
 
       pr_head("sha-same", @green_checks)
       capture_log(fn -> FinishedRun.redecide_reported(%{head: "sha-same", pr_urls: []}, github: ProgressGitHub) end)

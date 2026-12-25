@@ -98,6 +98,32 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     refute Infrastructure.host_draining?(get(host))
   end
 
+  # scripts/ci/host-agent-build-test.sh proves that the same source builds the same bytes under every build number.
+  test "a release whose agent is the same program asks no host to update and holds none; one whose agent differs does", %{served: served, tmp_dir: tmp_dir} do
+    host = host!()
+    report!(host, %{"agent_digest" => served, "agent_version" => "0.0.1-1001"})
+    serve_release!(tmp_dir, "0.0.1-1002", "the served build")
+    report!(host, %{"agent_digest" => served, "agent_version" => "0.0.1-1001"})
+
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    refute AgentUpdate.updating?(get(host))
+    refute Infrastructure.host_draining?(get(host))
+    assert updates() == []
+
+    serve_release!(tmp_dir, "0.0.1-1003", "another agent")
+    another = digest("another agent")
+    assert Infrastructure.host_draining?(get(host))
+    report!(host, %{"agent_digest" => served})
+    assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^another}}
+  end
+
+  defp serve_release!(tmp_dir, release, agent) do
+    folder = Path.join(tmp_dir, release)
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "symphony-agent-linux-amd64"), agent)
+    Application.put_env(:symphony_elixir, :host_agent, binary_dir: folder, url: "http://symphony.test:4100")
+  end
+
   test "an agent on the served build, or one that says nothing of its build, is left alone", %{served: served} do
     host = host!()
     report!(host, %{"agent_digest" => served})

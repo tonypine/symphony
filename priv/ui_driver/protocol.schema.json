@@ -142,6 +142,11 @@
         "launch_arguments": { "type": "array", "items": { "type": "string" }, "description": "The app's launch arguments: macos passes them to the app, android as its start intent's arguments. The target's own, then those its launch settings set (ui_start_app settings)." },
         "environment": { "type": "object", "additionalProperties": { "type": "string" }, "description": "macos: the variables the app starts with: app.env, then those its launch settings set." },
         "start_route": { "type": "string", "pattern": "^/", "description": "web: the path under base_url the first page opens, as a launch setting picked it. Left out: /." },
+        "local_storage": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "web: what the local storage of base_url's origin holds before the first page loads, as the launch settings set it. Kept through a relaunch, with what appearance stored since. Left out, it holds nothing."
+        },
         "executable": {
           "type": "string",
           "minLength": 1,
@@ -578,15 +583,31 @@
       "type": "object",
       "required": ["mode"],
       "additionalProperties": false,
-      "description": "Switches the platform's own light or dark under the running app, which is never started again for it.",
-      "properties": { "mode": { "enum": ["light", "dark"] }, "reduced_motion": { "type": "boolean" } }
+      "description": "Switches the platform's own light or dark under the running app, which is never started again for it. With local_storage it switches the app's own instead.",
+      "properties": {
+        "mode": { "enum": ["light", "dark"] },
+        "reduced_motion": { "type": "boolean" },
+        "local_storage": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": ["string", "null"] },
+          "description": "web: the app keeps its appearance in its page's local storage, and this is what mode is there: each key with its value, null for a key to remove. The adapter stores it and loads the page the tab is on again (a tab outside the app opens the app's first page instead); it loads nothing when the storage held it already. The platform's own light or dark stays as it is."
+        }
+      }
     },
     "appearance_result": {
       "type": "object",
-      "required": ["mode", "was"],
+      "required": ["mode"],
+      "oneOf": [{ "required": ["was"] }, { "required": ["stored_before"] }],
       "additionalProperties": false,
       "properties": {
         "mode": { "enum": ["light", "dark"] },
+        "stored_before": {
+          "type": "object",
+          "additionalProperties": { "type": ["string", "null"] },
+          "description": "In place of was, when the call gave local_storage: what the storage held before under each of its keys, null for nothing."
+        },
+        "page": { "$ref": "#/definitions/page", "description": "Only with stored_before, when the tab was outside the app: the app's first page, which it opened instead." },
         "was": { "enum": ["light", "dark"], "description": "The one the app was shown in before the switch: the same as mode, and there is nothing to draw again." }
       }
     },

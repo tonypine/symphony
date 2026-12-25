@@ -1,0 +1,975 @@
+{
+ "config": {
+  "configFile": "/private/work/site/playwright.gallery.config.ts",
+  "rootDir": "/private/work/site/a11y",
+  "failOnFlakyTests": false,
+  "version": "1.66.1"
+ },
+ "suites": [
+  {
+   "title": "stories.spec.ts",
+   "file": "stories.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "the gallery has stories",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 10,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.055Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 8,
+         "parallelIndex": 5,
+         "status": "passed",
+         "duration": 2,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.442Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-9292579fb06478b34de2",
+     "file": "stories.spec.ts",
+     "line": 4,
+     "column": 1
+    },
+    {
+     "title": "button--default in light renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 1,
+         "parallelIndex": 1,
+         "status": "passed",
+         "duration": 3,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.105Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 9,
+         "parallelIndex": 1,
+         "status": "passed",
+         "duration": 7,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.428Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-09085f3dcaa4c4d67d50",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "button--default in dark renders and passes axe",
+     "ok": false,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 2,
+         "parallelIndex": 2,
+         "status": "failed",
+         "duration": 13,
+         "errors": [
+          {
+           "location": {
+            "file": "/private/work/site/a11y/story.ts",
+            "column": 132,
+            "line": 3
+           },
+           "message": "Error: button, desktop: axe violations\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious): Elements must meet minimum color contrast\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at story.ts:3\n\n  1 | import { expect } from \"@playwright/test\";\n  2 | export function check(passes: boolean, size: string) {\n> 3 |   expect(passes ? [] : [\"color-contrast (serious): Elements must meet minimum color contrast\"], `button, ${size}: axe violations`).toEqual([]);\n    |                                                                                                                                    ^\n  4 | }\n  5 |\n    at check (/private/work/site/a11y/story.ts:3:132)\n    at /private/work/site/a11y/stories.spec.ts:9:7"
+          }
+         ],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.045Z",
+         "errorLocation": {
+          "file": "/private/work/site/a11y/story.ts",
+          "column": 132,
+          "line": 3
+         }
+        },
+        {
+         "workerIndex": 10,
+         "parallelIndex": 2,
+         "status": "failed",
+         "duration": 6,
+         "errors": [
+          {
+           "location": {
+            "file": "/private/work/site/a11y/story.ts",
+            "column": 132,
+            "line": 3
+           },
+           "message": "Error: button, desktop: axe violations\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious): Elements must meet minimum color contrast\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at story.ts:3\n\n  1 | import { expect } from \"@playwright/test\";\n  2 | export function check(passes: boolean, size: string) {\n> 3 |   expect(passes ? [] : [\"color-contrast (serious): Elements must meet minimum color contrast\"], `button, ${size}: axe violations`).toEqual([]);\n    |                                                                                                                                    ^\n  4 | }\n  5 |\n    at check (/private/work/site/a11y/story.ts:3:132)\n    at /private/work/site/a11y/stories.spec.ts:9:7"
+          }
+         ],
+         "retry": 1,
+         "startTime": "2026-12-25T17:21:12.433Z",
+         "errorLocation": {
+          "file": "/private/work/site/a11y/story.ts",
+          "column": 132,
+          "line": 3
+         }
+        }
+       ],
+       "status": "unexpected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 9,
+         "parallelIndex": 1,
+         "status": "failed",
+         "duration": 2,
+         "errors": [
+          {
+           "location": {
+            "file": "/private/work/site/a11y/story.ts",
+            "column": 132,
+            "line": 3
+           },
+           "message": "Error: button, phone: axe violations\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious): Elements must meet minimum color contrast\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at story.ts:3\n\n  1 | import { expect } from \"@playwright/test\";\n  2 | export function check(passes: boolean, size: string) {\n> 3 |   expect(passes ? [] : [\"color-contrast (serious): Elements must meet minimum color contrast\"], `button, ${size}: axe violations`).toEqual([]);\n    |                                                                                                                                    ^\n  4 | }\n  5 |\n    at check (/private/work/site/a11y/story.ts:3:132)\n    at /private/work/site/a11y/stories.spec.ts:9:7"
+          }
+         ],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.471Z",
+         "errorLocation": {
+          "file": "/private/work/site/a11y/story.ts",
+          "column": 132,
+          "line": 3
+         }
+        },
+        {
+         "workerIndex": 12,
+         "parallelIndex": 1,
+         "status": "failed",
+         "duration": 8,
+         "errors": [
+          {
+           "location": {
+            "file": "/private/work/site/a11y/story.ts",
+            "column": 132,
+            "line": 3
+           },
+           "message": "Error: button, phone: axe violations\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 3\u001b[39m\n\n\u001b[32m- Array []\u001b[39m\n\u001b[31m+ Array [\u001b[39m\n\u001b[31m+   \"color-contrast (serious): Elements must meet minimum color contrast\",\u001b[39m\n\u001b[31m+ ]\u001b[39m\n\n   at story.ts:3\n\n  1 | import { expect } from \"@playwright/test\";\n  2 | export function check(passes: boolean, size: string) {\n> 3 |   expect(passes ? [] : [\"color-contrast (serious): Elements must meet minimum color contrast\"], `button, ${size}: axe violations`).toEqual([]);\n    |                                                                                                                                    ^\n  4 | }\n  5 |\n    at check (/private/work/site/a11y/story.ts:3:132)\n    at /private/work/site/a11y/stories.spec.ts:9:7"
+          }
+         ],
+         "retry": 1,
+         "startTime": "2026-12-25T17:21:12.827Z",
+         "errorLocation": {
+          "file": "/private/work/site/a11y/story.ts",
+          "column": 132,
+          "line": 3
+         }
+        }
+       ],
+       "status": "unexpected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-bca52b06fccf60f2a362",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "button--default-wide in light renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 3,
+         "parallelIndex": 3,
+         "status": "passed",
+         "duration": 5,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.056Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 8,
+         "parallelIndex": 5,
+         "status": "passed",
+         "duration": 1,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.481Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-92495bf98ceb026b0fd7",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "button--default-wide in dark renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 4,
+         "parallelIndex": 4,
+         "status": "passed",
+         "duration": 3,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.068Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 16,
+         "parallelIndex": 3,
+         "status": "passed",
+         "duration": 3,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.830Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-4aa51e89fd3497ebd0fa",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "header--phone (400px) in light renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 5,
+         "parallelIndex": 5,
+         "status": "passed",
+         "duration": 7,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.079Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 15,
+         "parallelIndex": 2,
+         "status": "passed",
+         "duration": 3,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.850Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-939f5b2f9bf5b8d1500d",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    },
+    {
+     "title": "header--phone (400px) in dark renders and passes axe",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 3,
+         "parallelIndex": 3,
+         "status": "passed",
+         "duration": 0,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.090Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 8,
+         "parallelIndex": 5,
+         "status": "passed",
+         "duration": 0,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.486Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4a7870dab9f2beb54560-c7911504ff35460c47df",
+     "file": "stories.spec.ts",
+     "line": 8,
+     "column": 5
+    }
+   ],
+   "suites": [
+    {
+     "title": "states",
+     "file": "stories.spec.ts",
+     "line": 14,
+     "column": 6,
+     "specs": [
+      {
+       "title": "opens",
+       "ok": false,
+       "tags": [
+        "slow"
+       ],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [
+          {
+           "workerIndex": 0,
+           "parallelIndex": 0,
+           "status": "failed",
+           "duration": 2,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 60,
+              "line": 15
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Object {\u001b[22m\n\u001b[32m-   \"a\": 2,\u001b[39m\n\u001b[31m+   \"a\": 1,\u001b[39m\n\u001b[2m  }\u001b[22m\n\n  13 |\n  14 | test.describe(\"states\", () => {\n> 15 |   test(\"opens\", { tag: \"@slow\" }, () => { expect({ a: 1 }).toEqual({ a: 2 }); });\n     |                                                            ^\n  16 |   test(\"now and then\", ({}, testInfo) => { expect(testInfo.retry).toBe(1); });\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n    at /private/work/site/a11y/stories.spec.ts:15:60"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.094Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 60,
+            "line": 15
+           }
+          },
+          {
+           "workerIndex": 6,
+           "parallelIndex": 0,
+           "status": "failed",
+           "duration": 10,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 60,
+              "line": 15
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Object {\u001b[22m\n\u001b[32m-   \"a\": 2,\u001b[39m\n\u001b[31m+   \"a\": 1,\u001b[39m\n\u001b[2m  }\u001b[22m\n\n  13 |\n  14 | test.describe(\"states\", () => {\n> 15 |   test(\"opens\", { tag: \"@slow\" }, () => { expect({ a: 1 }).toEqual({ a: 2 }); });\n     |                                                            ^\n  16 |   test(\"now and then\", ({}, testInfo) => { expect(testInfo.retry).toBe(1); });\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n    at /private/work/site/a11y/stories.spec.ts:15:60"
+            }
+           ],
+           "retry": 1,
+           "startTime": "2026-12-25T17:21:12.454Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 60,
+            "line": 15
+           }
+          }
+         ],
+         "status": "unexpected"
+        },
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "phone",
+         "projectName": "phone",
+         "results": [
+          {
+           "workerIndex": 8,
+           "parallelIndex": 5,
+           "status": "failed",
+           "duration": 2,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 60,
+              "line": 15
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Object {\u001b[22m\n\u001b[32m-   \"a\": 2,\u001b[39m\n\u001b[31m+   \"a\": 1,\u001b[39m\n\u001b[2m  }\u001b[22m\n\n  13 |\n  14 | test.describe(\"states\", () => {\n> 15 |   test(\"opens\", { tag: \"@slow\" }, () => { expect({ a: 1 }).toEqual({ a: 2 }); });\n     |                                                            ^\n  16 |   test(\"now and then\", ({}, testInfo) => { expect(testInfo.retry).toBe(1); });\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n    at /private/work/site/a11y/stories.spec.ts:15:60"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.488Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 60,
+            "line": 15
+           }
+          },
+          {
+           "workerIndex": 14,
+           "parallelIndex": 5,
+           "status": "failed",
+           "duration": 5,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 60,
+              "line": 15
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Object {\u001b[22m\n\u001b[32m-   \"a\": 2,\u001b[39m\n\u001b[31m+   \"a\": 1,\u001b[39m\n\u001b[2m  }\u001b[22m\n\n  13 |\n  14 | test.describe(\"states\", () => {\n> 15 |   test(\"opens\", { tag: \"@slow\" }, () => { expect({ a: 1 }).toEqual({ a: 2 }); });\n     |                                                            ^\n  16 |   test(\"now and then\", ({}, testInfo) => { expect(testInfo.retry).toBe(1); });\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n    at /private/work/site/a11y/stories.spec.ts:15:60"
+            }
+           ],
+           "retry": 1,
+           "startTime": "2026-12-25T17:21:12.860Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 60,
+            "line": 15
+           }
+          }
+         ],
+         "status": "unexpected"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-b454d190c8414681feba",
+       "file": "stories.spec.ts",
+       "line": 15,
+       "column": 3
+      },
+      {
+       "title": "now and then",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [
+          {
+           "workerIndex": 3,
+           "parallelIndex": 3,
+           "status": "failed",
+           "duration": 1,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 67,
+              "line": 16
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m\n\n  14 | test.describe(\"states\", () => {\n  15 |   test(\"opens\", { tag: \"@slow\" }, () => { expect({ a: 1 }).toEqual({ a: 2 }); });\n> 16 |   test(\"now and then\", ({}, testInfo) => { expect(testInfo.retry).toBe(1); });\n     |                                                                   ^\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n  19 |   test(\"known fault\", () => { test.fail(); expect(1).toBe(2); });\n    at /private/work/site/a11y/stories.spec.ts:16:67"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.101Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 67,
+            "line": 16
+           }
+          },
+          {
+           "workerIndex": 7,
+           "parallelIndex": 3,
+           "status": "passed",
+           "duration": 2,
+           "errors": [],
+           "retry": 1,
+           "startTime": "2026-12-25T17:21:12.451Z"
+          }
+         ],
+         "status": "flaky"
+        },
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "phone",
+         "projectName": "phone",
+         "results": [
+          {
+           "workerIndex": 13,
+           "parallelIndex": 0,
+           "status": "failed",
+           "duration": 7,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 67,
+              "line": 16
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m\n\n  14 | test.describe(\"states\", () => {\n  15 |   test(\"opens\", { tag: \"@slow\" }, () => { expect({ a: 1 }).toEqual({ a: 2 }); });\n> 16 |   test(\"now and then\", ({}, testInfo) => { expect(testInfo.retry).toBe(1); });\n     |                                                                   ^\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n  19 |   test(\"known fault\", () => { test.fail(); expect(1).toBe(2); });\n    at /private/work/site/a11y/stories.spec.ts:16:67"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.822Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 67,
+            "line": 16
+           }
+          },
+          {
+           "workerIndex": 16,
+           "parallelIndex": 3,
+           "status": "passed",
+           "duration": 0,
+           "errors": [],
+           "retry": 1,
+           "startTime": "2026-12-25T17:21:12.880Z"
+          }
+         ],
+         "status": "flaky"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-7e1515c3ee6394112a6c",
+       "file": "stories.spec.ts",
+       "line": 16,
+       "column": 3
+      },
+      {
+       "title": "left out",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [
+          {
+           "type": "skip",
+           "location": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "line": 17,
+            "column": 8
+           }
+          }
+         ],
+         "expectedStatus": "skipped",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [
+          {
+           "workerIndex": -1,
+           "parallelIndex": -1,
+           "status": "skipped",
+           "duration": 0,
+           "errors": [],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.106Z"
+          }
+         ],
+         "status": "skipped"
+        },
+        {
+         "timeout": 30000,
+         "annotations": [
+          {
+           "type": "skip",
+           "location": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "line": 17,
+            "column": 8
+           }
+          }
+         ],
+         "expectedStatus": "skipped",
+         "projectId": "phone",
+         "projectName": "phone",
+         "results": [
+          {
+           "workerIndex": -1,
+           "parallelIndex": -1,
+           "status": "skipped",
+           "duration": 0,
+           "errors": [],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.826Z"
+          }
+         ],
+         "status": "skipped"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-70856d87c457be1761f0",
+       "file": "stories.spec.ts",
+       "line": 17,
+       "column": 8
+      },
+      {
+       "title": "times out",
+       "ok": false,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 200,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [
+          {
+           "workerIndex": 4,
+           "parallelIndex": 4,
+           "status": "timedOut",
+           "duration": 201,
+           "errors": [
+            {
+             "message": "\u001b[31mTest timeout of 200ms exceeded.\u001b[39m"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.107Z"
+          },
+          {
+           "workerIndex": 11,
+           "parallelIndex": 4,
+           "status": "timedOut",
+           "duration": 202,
+           "errors": [
+            {
+             "message": "\u001b[31mTest timeout of 200ms exceeded.\u001b[39m"
+            }
+           ],
+           "retry": 1,
+           "startTime": "2026-12-25T17:21:12.595Z"
+          }
+         ],
+         "status": "unexpected"
+        },
+        {
+         "timeout": 200,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "phone",
+         "projectName": "phone",
+         "results": [
+          {
+           "workerIndex": 17,
+           "parallelIndex": 4,
+           "status": "timedOut",
+           "duration": 202,
+           "errors": [
+            {
+             "message": "\u001b[31mTest timeout of 200ms exceeded.\u001b[39m"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:13.087Z"
+          },
+          {
+           "workerIndex": 15,
+           "parallelIndex": 2,
+           "status": "timedOut",
+           "duration": 200,
+           "errors": [
+            {
+             "message": "\u001b[31mTest timeout of 200ms exceeded.\u001b[39m"
+            }
+           ],
+           "retry": 1,
+           "startTime": "2026-12-25T17:21:13.307Z"
+          }
+         ],
+         "status": "unexpected"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-0e18f54aa1eb1d207b24",
+       "file": "stories.spec.ts",
+       "line": 18,
+       "column": 3
+      },
+      {
+       "title": "known fault",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [
+          {
+           "type": "fail",
+           "location": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "line": 19,
+            "column": 36
+           }
+          }
+         ],
+         "expectedStatus": "failed",
+         "projectId": "desktop",
+         "projectName": "desktop",
+         "results": [
+          {
+           "workerIndex": 5,
+           "parallelIndex": 5,
+           "status": "failed",
+           "duration": 2,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 54,
+              "line": 19
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m2\u001b[39m\nReceived: \u001b[31m1\u001b[39m\n\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n> 19 |   test(\"known fault\", () => { test.fail(); expect(1).toBe(2); });\n     |                                                      ^\n  20 | });\n  21 |\n    at /private/work/site/a11y/stories.spec.ts:19:54"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:12.120Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 54,
+            "line": 19
+           }
+          }
+         ],
+         "status": "expected"
+        },
+        {
+         "timeout": 30000,
+         "annotations": [
+          {
+           "type": "fail",
+           "location": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "line": 19,
+            "column": 36
+           }
+          }
+         ],
+         "expectedStatus": "failed",
+         "projectId": "phone",
+         "projectName": "phone",
+         "results": [
+          {
+           "workerIndex": 18,
+           "parallelIndex": 1,
+           "status": "failed",
+           "duration": 4,
+           "errors": [
+            {
+             "location": {
+              "file": "/private/work/site/a11y/stories.spec.ts",
+              "column": 54,
+              "line": 19
+             },
+             "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m2\u001b[39m\nReceived: \u001b[31m1\u001b[39m\n\n  17 |   test.skip(\"left out\", () => {});\n  18 |   test(\"times out\", async () => { test.setTimeout(200); await new Promise(() => {}); });\n> 19 |   test(\"known fault\", () => { test.fail(); expect(1).toBe(2); });\n     |                                                      ^\n  20 | });\n  21 |\n    at /private/work/site/a11y/stories.spec.ts:19:54"
+            }
+           ],
+           "retry": 0,
+           "startTime": "2026-12-25T17:21:13.133Z",
+           "errorLocation": {
+            "file": "/private/work/site/a11y/stories.spec.ts",
+            "column": 54,
+            "line": 19
+           }
+          }
+         ],
+         "status": "expected"
+        }
+       ],
+       "id": "4a7870dab9f2beb54560-0a2755e1024ba6c05dfc",
+       "file": "stories.spec.ts",
+       "line": 19,
+       "column": 3
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "sub/opens.spec.ts",
+   "file": "sub/opens.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "opens",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "desktop",
+       "projectName": "desktop",
+       "results": [
+        {
+         "workerIndex": 5,
+         "parallelIndex": 5,
+         "status": "passed",
+         "duration": 0,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.129Z"
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "phone",
+       "projectName": "phone",
+       "results": [
+        {
+         "workerIndex": 16,
+         "parallelIndex": 3,
+         "status": "passed",
+         "duration": 0,
+         "errors": [],
+         "retry": 0,
+         "startTime": "2026-12-25T17:21:12.875Z"
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "a63899f49f166d09b10c-b7fa048b85852abb4770",
+     "file": "sub/opens.spec.ts",
+     "line": 2,
+     "column": 1
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "duration": 1754.751,
+  "expected": 16,
+  "skipped": 2,
+  "unexpected": 6,
+  "flaky": 2
+ }
+}

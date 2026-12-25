@@ -124,6 +124,25 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert [_coverage, %{job: "backend-ci", own_evidence: true, tests: [%{test: "test a (M)"}]}] = FailedJobs.read(@repo, jobs(), gh_runner: runner.(tests))
   end
 
+  test "a job that failed for its runner is no cause and never read, and one that only sums it up goes with it" do
+    [coverage, gate] = [job("coverage (2/4)"), job("backend-ci")]
+    passed = %{coverage | id: "1", conclusion: "SUCCESS"}
+    full = Map.put(coverage, :runner_failure, "The job's Docker disk was full: 17.0 of 17.0 GB.")
+    gate_url = "repos/tonypine/symphony/actions/jobs/149721859241/logs"
+    log = fn text -> [gh_runner: fn ["api", ^gate_url], _opts -> {text, 0} end] end
+
+    assert FailedJobs.causes([full, gate]) == []
+    assert FailedJobs.reject_runner_failures(@repo, [passed, full, gate], log.(gate_log([]))) == [passed]
+    # A later job with a failure of its own stays, and so does one whose log says nothing yet.
+    assert FailedJobs.reject_runner_failures(@repo, [full, gate], log.(gate_log(["error: the coverage report is missing"]))) == [gate]
+    assert FailedJobs.reject_runner_failures(@repo, [full, gate], log.("")) == [gate]
+
+    # More failed than are read: the ones left out stay, and the full one is none of them.
+    others = for n <- 1..5, do: %{coverage | id: "other-#{n}"}
+    opts = [gh_runner: fn _args, _opts -> {coverage_log(), 0} end]
+    assert FailedJobs.reject_runner_failures(@repo, [full | others], opts) == others
+  end
+
   test "the causes are read first, so later jobs listed before them never take their place" do
     runner = fn
       ["api", "repos/tonypine/symphony/actions/jobs/149720024670/logs"], _opts -> {coverage_log(), 0}

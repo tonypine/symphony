@@ -114,21 +114,30 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
     end
   end
 
-  # QA switches the platform's light and dark under a running app, so the setting only says that the
-  # app follows it: a value that sets something would pin the app to one.
+  # QA switches light and dark under a running app: the platform's, when the setting's values set nothing,
+  # or the one the app keeps in its page's storage, when they say what it holds. A value that sets anything
+  # else would pin the app to one.
   defp appearance_problems(document) do
     for {part, _index} <- indexed(document["parts"]),
         {platform, %{"launch_settings" => %{"appearance" => setting}}} <- (is_map(part["ui"]) && part["ui"]) || %{},
-        not follows_system?(setting) do
+        not follows_system?(setting),
+        not keeps_in_storage?(setting) do
       "#/parts: #{part["id"]}'s ui.#{platform}.launch_settings.appearance must be `values: {light: {}, dark: {}}`: it says the app follows the system's light and dark, which QA switches while the app runs. " <>
+        "A web app that keeps its own light or dark in its page's storage says what each stores instead, as `values: {light: {}, dark: {local_storage: {theme: dark}}}`. " <>
         "Nothing it sets reaches the app any more: remove what it sets (an env, args or a route) and the app's own reading of it, so nothing pins the app to one"
     end
   end
 
-  defp follows_system?(%{"values" => values} = setting) when is_map(values),
-    do: setting |> Map.keys() |> Enum.all?(&(&1 in ~w(description values))) and values |> Map.keys() |> Enum.sort() == ~w(dark light) and Enum.all?(values, &(elem(&1, 1) == %{}))
-
+  defp follows_system?(%{"values" => %{"light" => light, "dark" => dark} = values}), do: map_size(values) == 2 and light == %{} and dark == %{}
   defp follows_system?(_setting), do: false
+
+  # Each value sets the page's storage alone, and the two differ: the same in both would switch nothing.
+  defp keeps_in_storage?(%{"values" => %{"light" => light, "dark" => dark} = values}) do
+    stored = for effect <- [light, dark], do: Map.get(effect, "local_storage", %{})
+    map_size(values) == 2 and Enum.all?([light, dark], &(Map.keys(&1) -- ["local_storage"] == [])) and Enum.uniq(stored) == stored
+  end
+
+  defp keeps_in_storage?(_setting), do: false
 
   # A package the map leaves out (`unmapped`) is run by nothing here.
   defp runtime_problems(document, files) do

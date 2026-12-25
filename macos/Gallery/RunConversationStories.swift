@@ -264,7 +264,7 @@ let failedSentenceStepRun: RunGroupModel = {
     step.reasonOutput = """
         412 passed, 1 failed, 0 skipped
 
-        Failed tests, read from the output above:
+        Failed tests, read from the command's output:
         - test the audit keeps the actor's name (SymphonyElixir.Linear.AuditTest)
             test/linear/audit_test.exs:416
             Assertion with == failed

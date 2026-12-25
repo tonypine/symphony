@@ -1002,7 +1002,7 @@ joined by `; `. The log line names the kind too (`Dispatch pause active kind=bui
   run's, goes on: at a step that started and did not end (an agent step in the interrupted turn's
   session, resumed by its id kept on the run's record, so its conversation goes on; a machine step
   runs again), or at the step after one that ended (the step a failed machine step fails to, with
-  its kept output; the step a failed agent step returns to). The turn's prompt says Symphony
+  its kept output and the base branch merged in since the failure; the step a failed agent step returns to). The turn's prompt says Symphony
   restarted. What is kept: the workspace and its changes, every step that ended (none runs again),
   and the session's conversation when the agent can resume it (Claude, opencode); a session that
   can't be resumed is replaced, once, by a new session at the same step with the ticket's history.
@@ -1819,7 +1819,9 @@ Fields:
     the VM's tickets. One that asks for `symphony-macos` gets a runner on a Mac, in the job VM of its
     repository that the Mac's own agent makes (`SymphonyElixir.Infrastructure.JobVmSettings`); a Mac
     holds one job VM at a time, and placement tries first the Mac that has the repository's, with a
-    runner in it or kept idle for a job that waits. The job
+    runner in it or kept idle for a job that waits. No runner starts on a host that waits for an update
+    of its agent, which Symphony asks for only when the agent it serves is another program (its SHA-256),
+    not at each release. A job that waits names each host that could have taken it and why it did not. The job
     VM is the wall between repositories and between a job and the Mac; the jobs of one repository
     trust each other, as they run as one administrator user in it, side by side and one after the
     other while it lives: what one leaves running as root, or writes to the repository's cache
@@ -2780,8 +2782,10 @@ The QA agent:
   time drives the screen, in the order they asked; the host reports who has the desktop and who waits (`desktop`). Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A pass opens the app for each QA check at the window size and in the appearance the check names,
-  and anywhere no check says at its QA target: its first check's, else the app's `minimum` size when it
-  declares one. Symphony MUST NOT put in a size or an appearance neither a check nor the app names. In a
+  and anywhere no check says at its QA target: its first check's, else the size the app itself opens at,
+  its `minimum` when it declares one, else the first size its manifest lists. With no size named by a check,
+  the catalog is drawn at that `minimum`, else at every size the app declares, each picture named by its size;
+  an app that declares none has its catalog's comparison refused, saying what to declare. Symphony MUST NOT put in a size or an appearance neither a check nor the app names. In a
   pass with no check to walk, what no one names is left to the app when Symphony opens it to see that it
   starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
@@ -2792,7 +2796,11 @@ The QA agent:
   checkout does not hold MUST NOT be named. For a repository that declares none, the prompt MUST say so and
   name what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
   `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
-  allows, and `ui_resize` sizes its window.
+  allows, and `ui_resize` sizes its window. For an app whose `appearance` setting says what its page's local
+  storage holds in each appearance, `ui_start_app` MUST store exactly that before the first page loads, and
+  `ui_appearance` MUST store it in the running app and load its page again, saying so; neither switches the
+  system's light and dark for it. Whether the page drew the switch MUST be told from two pictures of it freshly
+  loaded, one in each appearance, never from what a load alone changes.
 - A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
   cannot open without, the test data that holds its params' examples, one way to open it (`url`,
   `deep_link`, `request` or `steps`) and a proof. Opening one MUST be the same on every platform:
@@ -2827,8 +2835,8 @@ The QA agent:
   holds elsewhere fails. It names each place that failed and why.
 - A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
   appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
-  client declares. A stored check that names no size runs at the app's `minimum`, when it
-  declares one. When a pass's checks leave a size or an appearance the app has unnamed, the pass MUST end
+  client declares. A stored check that names no size runs at the size the app itself opens at,
+  when it declares any. When a pass's checks leave a size or an appearance the app has unnamed, the pass MUST end
   `blocked` before a host is taken, its reason naming each check and what the app declares, and the
   Conductor's `after_qa_blocked` turn names them in a new version of the plan, once per change; a second
   such pass asks the person.
@@ -3730,12 +3738,24 @@ prompts of the run's later turns. A machine step runs each command whose `when` 
 the workspace hook runner, with the step's `timeout_ms` and the agent allow-list environment plus
 the changed files, and records `step.started` and `step.completed` with its output as a
 `step_output` artifact. `passed` goes to the next step; `failed` to its `on_fail`, the next turn's
-prompt carrying the output; no result runs it again, up to `no_result_limit` in a row, then ends it
+prompt carrying the output. An output too long for the prompt MUST be cut to its start and its end, saying
+how many lines were left out between, never to its end alone. When the step ran tests or a command of the repository's, the
+whole output, without the run's secrets, MUST be in a file the agent can read, which the prompt names, and
+in the step's artifact (which MAY be cut the same way past 2 MB). No result runs it again, up to `no_result_limit` in a row, then ends it
 `paused` on a Question (go on past it, run it again, or the person's own words) that pauses the
-ticket; a `when` that doesn't match the change skips it with the reason. A machine step whose last
+ticket, and an answer that sends it to its `on_fail` step gives that turn the output as a failure does; a `when` that doesn't match the change skips it with the reason. A machine step whose last
 run of the same commands passed on the workspace's current head, with nothing uncommitted then and
 now, MUST NOT run again: it is `skipped`, naming that pass, and the walk goes on (a restarted run on
 the same head). A step of Symphony's own commands, which read the ticket, always runs.
+
+When a step that runs tests the change did not write (`tests_last_failures`, `tests_related`,
+`tests_wider`, `e2e_tests`) fails in a run on a host and the base branch moved since the run took it in,
+the runner MUST merge the base branch in and MUST hand the failure to the agent in that same turn, before
+any step runs again: the step's output, that the base branch was merged in after the failure, the files the
+merge brought in, and that the failed test is to be run first. The failure counts against the inputs the step
+ran on, the branch before the merge. A base branch that conflicts is left out, and the agent is told the files.
+The merge MUST be on the ticket's record before anything else runs, with the step it followed and the files it
+brought in, and a run that takes over before the agent's turn MUST tell the agent the same.
 
 An agent step MAY set what its turn runs with (`model`, `effort`), the session it continues
 (`session`: steps with one name continue one session; `fresh` starts one for that step alone) and
@@ -4054,6 +4074,17 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   the base (the same update-branch call, no agent run) instead of rerunning the check (R22) or
   sending it to `CI Fix` (R21); the next rules read the new head, so only a head still red after the
   update goes to `CI Fix`. A head GitHub can't update loses the mark and follows R22 and R21.
+- A check that failed for Symphony's own runner, not for the code (the runner or its VM broke, or the job
+  filled a disk of the runner's, as the runner's record says), MUST NOT count as a failed check: no rerun
+  (R22), no `CI Fix` run (R21), no attempt spent. While Symphony's own rerun of the job is to report, or
+  the VM has yet to say how the runner ended (two minutes at most from the job's end), the check reads as
+  one still to report, and the decision's reason says why it waits. A job that is not run again leaves
+  the head red (`red_kind: runner_failure`) without a `CI Fix` run, and R19c MUST ask a person whether to run it
+  again, naming the check, the pull request and the cause. Asked to, Symphony has GitHub rerun the job as it does its own
+  reruns, whatever the attempt; else it runs nothing again and the ticket waits on the person. An open question
+  is withdrawn once the head no longer waits on the job. A check of
+  the same workflow run that only sums it up counts with it. What reads a pull request's checks for a run (its CI wait,
+  its landing, its tools) MUST NOT report such a check as failed either.
 - An action is applied at most once per head and rule in a stay in the phase (the phase a move of
   the watcher put the ticket in starts a new stay), so a repeated poll never repeats a move, a
   rerun, an update-branch or a fix-ticket filing. An action that fails is not recorded, and the
@@ -4200,12 +4231,18 @@ every published build.
   quotes, it MUST say how many failed in all and name the others with their job ids. Then what done
   means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
-  configured for file nothing.
+  configured for file nothing. A job that failed for its Symphony runner (the runner or its VM broke, or
+  the job filled a disk of the runner's, as the runner's record says it, never a log) MUST be left out, and so MUST a job that only sums it up: the
+  ticket is filed for the other failed jobs, and none is when nothing else failed. When the runner of a
+  failed job has not ended yet, its end is waited for, two minutes at most.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
   evidence to it as a comment and leaves it where it is in the queue; a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
 - The release build watch names the gate's failed job and step from the same jobs API, with the
-  jobs' times, so a job that only waited on a failed one is not the one named. A release run cancelled
+  jobs' times, so a job that only waited on a failed one is not the one named. A gate's job that failed
+  for its Symphony runner MUST be left out in the same way: when nothing else failed, no fix ticket is
+  filed and the run is rerun once, unless a newer one replaced it. A person is asked when the second
+  attempt fails so too, when GitHub refuses the rerun, or when the job is past the gate. A release run cancelled
   while a newer one exists on `main` was replaced by it, whether or not a job had started: it files
   nothing, asks nothing and is not run again, and the tickets held for it wait for the newer build.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it is filed right before the
@@ -4894,12 +4931,18 @@ Slots:
 - The holders are stored on the ticket records (`slot_held_since`), so a restart keeps them. Each
   slot has a number from 1, stored with its holder (`slot_number`), so a restart keeps it: a new
   holder gets the lowest number no holder uses, and a sub-ticket running through its ancestor's slot
-  shares its number.
+  shares its number. A holder that runs through a slot lent to it (below) has the lender's issue id
+  stored with it (`slot_lent_by`), so a restart keeps the loan.
 - A person's Start takes a slot: the one it names, else a free one, else the one taken most
   recently. A slot that is held is taken over: the runs working through it stop (the pull request
   stays open), and its holder gives it up and goes to the head of the queue, not paused. A ticket
   that holds a slot, or runs through its ancestor's slot at no cost, starts in it; a sub-ticket whose
-  ancestor's slot another sub-ticket works through swaps with it, which becomes the next to come.
+  ancestor's slot another sub-ticket works through swaps with it, which becomes the next to come. A
+  Start never puts two runs in one slot: when another ticket's run works side by side in the slot the
+  ticket would start in (below), it is refused, and the answer names that ticket and its run and says
+  that the ticket goes on by itself once the run ends. A started ticket never shares a number with a
+  ticket it does not run through: a named slot whose number a sub-ticket on an extra slot holds,
+  while another slot is free, gives the lowest number no holder uses.
 - A person's Stop frees the ticket's slot in the same call. A stopped sub-ticket goes back to the
   head of its epic, and the epic to the head of the queue. A Start or a Stop that changes a slot or
   the order sends the queue notice (`order`, `slots`) on the stream at once.
@@ -4928,13 +4971,22 @@ Slots:
   counts as that epic's sub-ticket in progress), and is not in progress on its own slot; the
   holder's own ancestor borrows nothing. It keeps the loan while the holder waits on it. So a holder
   never waits on a ticket no slot is free for: with one slot, the blocker runs on the holder's slot,
-  and the two count as one used slot.
+  and the two count as one used slot. The loan is written on the borrower's record as it takes the
+  slot, and cleared when the holder no longer waits on it or either gives its slot up. A borrower
+  stored with no lender keeps the loan when it has the slot number of the holder that waits on it and
+  took it later; the lender is then written on its record.
+- Two tickets never work one slot side by side. When the slots taken pass the count and two holders,
+  neither running through the other, have the same slot number (a loan that ended while the borrower
+  still worked, or one lost by an older build's restart), no run is stopped: neither starts a run
+  while the other has one, and of the two that run through the same ticket (or through none) the one
+  that took the number later gives it up, with the tickets working through it, once none of them has
+  a run. It keeps its place in the queue.
 - `available_slots = max(max_concurrent_agents - taken, 0)`, where `taken` counts the tickets in
   progress (those that hold a slot and every other run under way: a PR run with no ticket takes a
   slot while it runs) less, for each ticket in progress that a sub-ticket (or a ticket it lends its
   slot to) in progress runs through, that ticket's own slot. The reads' `used` is that count.
-- A ticket that holds a slot always starts its next run (the worker hosts' own capacity still
-  applies), and so does a sub-ticket whose nearest ancestor in progress has no other sub-ticket in
+- A ticket that holds a slot starts its next run whatever the slots taken (the worker hosts' own
+  capacity and the rule above on one slot worked side by side still apply), and so does a sub-ticket whose nearest ancestor in progress has no other sub-ticket in
   progress. Any other ticket starts only when a slot is free, and takes it at dispatch. No agent
   turn and no machine step runs for a ticket that holds no slot; its Grooming turn runs inside its
   first dispatched run, after it took the slot. A QA build is asked for only for a ticket that holds
@@ -4956,8 +5008,8 @@ Slots:
 
 Giving a slot up:
 
-- A ticket gives up its slot only when it is done (a terminal state), when it leaves the active
-  states (a person moved it to `Backlog`, it was removed, or unassigned from this worker), or when
+- Besides the slot worked side by side above, a ticket gives up its slot only when it is done (a
+  terminal state), when it leaves the active states (a person moved it to `Backlog`, it was removed, or unassigned from this worker), or when
   a person stops it. A stop that comes with a Question waits on the person and keeps the slot.
   Every wait on another ticket keeps it, and the ticket it waits on runs through it (above). One
   exception: a ticket that has not started (still in `Todo`) and gets a stored dependency on a
@@ -5839,6 +5891,18 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
   `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
+- A GitHub job on a Linux VM has two disks of its own, for its Docker and for its caches. One the repository's last job in the
+  place left is used again only while it has room: 40% of the Docker disk's bytes and of its files free, 20% of the cache
+  disk's. Otherwise, or when it can't be read, the job MUST start on an empty one. A disk its job filled (less than 5% of its
+  bytes or files left at any time) goes with the runner. The runner's end carries what each disk held at the start, at most and
+  at the end, whether it was reused, and whether it was full (`disks`, absent from an older agent), and Symphony keeps it on
+  the runner's row and logs it.
+- A failed GitHub job that filled a disk is treated as one whose runner broke: it runs again once, on an empty disk, and a
+  release's asks a person first. When a later attempt fails for its runner too (it broke, or its disk was full) it is not run
+  again, and `infrastructure.github_job_not_rerun` says so, with why as its `cause` and the attempt (`run_attempt`).
+- A rerun GitHub refuses, on a pull request or on the default branch, MUST be recorded as `infrastructure.github_job_not_rerun`
+  with GitHub's words as its `cause` and the `http_status`, once while GitHub says the same; it is asked for again at each look.
+  A run still going, a rate limit and an answer that never came are no refusal.
 - The third GitHub runner in a row that fails on a host VM or a Mac for the same reason before it got a job (its start failed or was
   declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
@@ -6691,8 +6755,11 @@ Scoped GitHub tool extension contract:
   and MUST be refused, naming each, when it is one in several) and single tests, each a file and a name the service itself lists for it: another name MUST be
   refused with the ones the file holds, and a test its runner cannot run alone with why. It MUST bound
   the files and tests of a call (20) and say so. It MUST find each file's test framework from the
-  repository's manifest and MUST return the counts and the failures only, bounded, never the full output,
-  each failure with the file and name the tool takes back when the results name the test for certain.
+  repository's manifest and MUST return the counts and the failures, bounded, and name a file the agent can read
+  that holds all a command with a failure printed. A runner whose results the service cannot read gives the start and the end of its output. Each failure comes with the file and name the tool takes back when the results name the test for certain; a
+  name the results give (a project, a title made as the tests run) MUST be taken as one the service lists. A test
+  that failed and passed when its framework itself ran it again counts as passed, MUST be named in the answer and
+  MUST fail a repeat.
   A file or a test MUST run again when a file of the workspace (uncommitted and untracked ones included,
   ignored ones not) or the run's services changed since its last run in the round of the run's `code`
   step (from the latest `step.started` of `code`, else the run's `run.started`), and an identical rerun
@@ -6706,7 +6773,7 @@ Scoped GitHub tool extension contract:
   with no failing test, or ran none of the tests it was given, MUST count as a failure of every file and
   test it was given, and one that gave no result, in any repeat, as no pass of them: for the counts, the
   rerun rule, the `code` step and a proof alike. The answer MUST carry the command's exit status and the
-  end of its output, and the record why it failed (`command_errors`, `files_without_result`,
+  start and the end of its output, and the record why it failed (`command_errors`, `files_without_result`,
   `tests_without_result`). A non-zero exit with every test passed MUST count as a coverage gap only for whole
   files of a runner whose `coverage` is on and whose output names the gap; such a run MUST NOT prove a check.
   A failure whose file the results do not tell MUST fail every file of its
@@ -6751,8 +6818,8 @@ Scoped GitHub tool extension contract:
   round of the `code` step and one whose last run failed at most 3 more times, a class run counting for
   each of its tests and a test run for its class whatever form names them, read from the
   `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
-  and the failing tests with their messages only, bounded. A call with no result MUST be recorded too, with
-  its tests as `tests_without_result` and why, the exit status and the end of the output as
+  and the failing tests with their messages, bounded, and name the file that holds the whole output of a run that did not pass. A call with no result MUST be recorded too, with
+  its tests as `tests_without_result` and why, the exit status and the start and the end of the output as
   `command_errors`; it MUST NOT count for those limits, and a test the output does not show a pass of MUST
   NOT count as passed.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
@@ -9357,7 +9424,8 @@ infrastructure.
   parent is at the top, and comes back when that sub-ticket is done
 - A fix ticket filed for a ticket in the middle of its work is its sub-ticket and runs through its slot
 - With 1 slot, the ticket a holder waits on outside its own tree (a block report's ticket, a stored
-  dependency added mid-work) runs through the holder's slot, and the two count as one used slot
+  dependency added mid-work) runs through the holder's slot, and the two count as one used slot, also
+  after a restart
 - A `Merging` ticket keeps its slot and gets no allowance of its own
 - A retry that finds no slot keeps its attempt, gets no backoff, and starts on the first poll after
   a slot frees

@@ -26,7 +26,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   Every suite's output is the step's output. All passing passes the step; an XCUITest suite that
   exits 0 but says it ran no test, or only skipped ones, has not passed. Any failing suite fails the step back
   to its `on_fail` (`code`) with the output, which ends with each failing suite's failing tests and
-  their messages (its last lines when it names none), which the code step's prompt carries; the
+  their messages (its first and last lines when it names none), which the code step's prompt carries; the
   step's `step.completed` names each failing suite in its `reason` and keeps them in `failures`
   (`details/1`).
 
@@ -42,6 +42,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   code step. The Question of a step that ran out of time (`timeout_question/3`) offers the same two.
   """
 
+  alias SymphonyElixir.CommandOutput
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.StepAnswer
@@ -52,7 +53,6 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   alias SymphonyElixir.TestRunner.XcodeOutput
   alias SymphonyElixir.ToolNames
 
-  @printed_lines 12
   @printed_chars 1_200
   @failures_max 10
   @run_again "Run it again"
@@ -285,11 +285,11 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   end
 
   # The line that says why a suite failed, nil when it printed nothing, and its failing tests with
-  # their messages: the tests its tool named, else the last lines it printed.
+  # their messages: the tests its tool named, else the first and the last lines it printed.
   defp said(failure) do
     case tests(failure) do
       [] ->
-        {last_line(failure.printed), last_lines(failure.printed)}
+        {last_line(failure.printed), start_and_end(failure.printed)}
 
       tests ->
         lines = Enum.map(tests, &String.slice(&1, 0, @test_chars))
@@ -319,21 +319,15 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   defp indent(text), do: text |> String.split("\n") |> Enum.map_join("", &"    #{&1}\n")
 
   defp last_line(printed) do
-    case last_lines(printed) do
-      "" -> nil
-      lines -> lines |> String.split("\n") |> List.last()
-    end
+    if line = List.last(printed_lines(printed)), do: SecretRedaction.last_characters(line, @printed_chars)
   end
 
-  # The last lines a suite printed, bounded.
-  defp last_lines(printed) do
-    printed
-    |> String.split(["\r\n", "\n"])
-    |> Enum.reject(&(String.trim(&1) == ""))
-    |> Enum.take(-@printed_lines)
-    |> Enum.join("\n")
-    |> SecretRedaction.last_characters(@printed_chars)
+  # The first and the last lines a suite printed, bounded.
+  defp start_and_end(printed) do
+    printed |> printed_lines() |> Enum.join("\n") |> CommandOutput.keep_head_and_tail(@printed_chars)
   end
+
+  defp printed_lines(printed), do: printed |> String.replace_invalid() |> String.split(["\r\n", "\n"]) |> Enum.reject(&(String.trim(&1) == ""))
 
   defp failures(failing) do
     for failure <- Enum.take(failing, @failures_max) do
@@ -349,7 +343,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @doc """
   What the step's failed `step.completed` says of the suites that failed: `reason`, one line naming
   each suite (its scenario and tool) and how it ended, and `failures` (`t:failure/0`), each with its
-  failing tests, or the last lines it printed.
+  failing tests, or the first and the last lines it printed.
   """
   @spec details([failure()]) :: %{reason: String.t(), failures: [failure()]}
   def details(failures) do

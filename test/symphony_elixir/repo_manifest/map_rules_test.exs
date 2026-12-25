@@ -216,12 +216,24 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       {:ok, manifest} = load(pinned.(Map.put(follows, "description", "The app follows the system")))
       assert :ok = RepoManifest.check_tree(manifest, @tree)
 
+      stores = fn light, dark -> %{"values" => %{"light" => light, "dark" => dark}} end
+      in_dark = %{"local_storage" => %{"theme" => "dark"}}
+
+      for setting <- [stores.(%{}, in_dark), stores.(%{"local_storage" => %{"theme" => "light"}}, in_dark)] do
+        {:ok, manifest} = load(pinned.(Map.put(setting, "description", "The reader's choice")))
+        assert :ok = RepoManifest.check_tree(manifest, @tree)
+      end
+
       one_route = %{"values" => %{"light" => %{}, "dark" => %{"route" => "/?theme=dark"}}}
 
-      for setting <- [one_route, %{"pattern" => "light|dark", "effect" => %{"route" => "/?theme={value}"}}, %{"values" => %{"dark" => %{}}}] do
+      # Stored the same in both it switches nothing, and beside a route or a third value it is no light and dark.
+      storing = [stores.(in_dark, in_dark), stores.(%{}, Map.put(in_dark, "route", "/dark")), put_in(stores.(%{}, in_dark), ["values", "sepia"], %{})]
+
+      for setting <- storing ++ [one_route, %{"pattern" => "light|dark", "effect" => %{"route" => "/?theme={value}"}}, %{"values" => %{"dark" => %{}}}] do
         {:ok, older} = load(pinned.(Map.put(setting, "description", "The theme")))
         assert {:error, {:invalid, [problem]}} = RepoManifest.check_tree(older, @tree)
         assert problem =~ "web's ui.web.launch_settings.appearance must be `values: {light: {}, dark: {}}`"
+        assert problem =~ "`values: {light: {}, dark: {local_storage: {theme: dark}}}`"
       end
     end
 

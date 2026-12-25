@@ -852,7 +852,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp drawn_at(changes) do
     appearances = if changes["appearances"] in [nil, []], do: [], else: ["in #{Enum.join(changes["appearances"], " and ")}"]
-    Enum.join(["at the QA target" | appearances] ++ for(width <- List.wrap(changes["width"]), do: "#{width} px wide"), ", ")
+
+    case List.wrap(changes["sizes"]) do
+      [_first, _second | _rest] = sizes ->
+        listed = Enum.map_join(sizes, " and ", &"`#{&1["name"]}` (#{&1["width"]} px wide)")
+        Enum.join(["at each size the app declares, #{listed}, named in each picture's file name" | appearances], ", ")
+
+      sizes ->
+        Enum.join(["at the QA target" | appearances] ++ for(size <- sizes, do: "#{size["width"]} px wide"), ", ")
+    end
   end
 
   defp record_pictures(_state, %{"files" => []}), do: ""

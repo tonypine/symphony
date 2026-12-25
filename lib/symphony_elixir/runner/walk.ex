@@ -35,9 +35,10 @@ defmodule SymphonyElixir.Runner.Walk do
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
-    * Tests that fail at a step that runs more than the change's own (`tests_wider`, say) are run again on the base
-      branch as GitHub holds it now, when it moved since the run took it in: the walk merges it into the branch and
-      goes through the checks again before the agent is asked to fix anything.
+    * Tests that fail at a step that runs more than the change's own (`tests_wider`, say) may fail for a fault the
+      base branch has fixed since the run took it in. When it moved, the walk merges it into the branch as GitHub
+      holds it now, and the agent gets the failure at once with what the merge brought in, to run the failed test
+      first. The steps run again only after its turn.
     * Each commit's builds are made in the background from the next step on (`SymphonyElixir.Runner.CommitBuilds`), so
       the QA pass after the run finds them made.
     * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
@@ -112,7 +113,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # The most of a failed install's output the agent is given.
   @install_output_max 4_000
   # The steps that run tests the change did not write.
-  @reruns_on_new_base ~w(tests_last_failures tests_related tests_wider e2e_tests)
+  @tests_beyond_the_change ~w(tests_last_failures tests_related tests_wider e2e_tests)
   # The most uncommitted files a refusal names.
   @files_named_max 10
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
@@ -589,7 +590,7 @@ defmodule SymphonyElixir.Runner.Walk do
       report_buffer: report_buffer,
       run_api: Keyword.get(options, :run_api, RunApiClient),
       answers: Keyword.get(options, :answers, Answers),
-      # What each machine step that went back to the agent failed on (`back_to_agent/4`), by its id.
+      # What each machine step that went back to the agent failed on (`back_to_agent/5`), by its id.
       failed_inputs: %{},
       steers: Keyword.get(options, :steers, Steers),
       harness: Keyword.get(options, :harness, AppServer),
@@ -950,40 +951,68 @@ defmodule SymphonyElixir.Runner.Walk do
     RunServices.start_for_tests(context.agent_socket, context.run_id, runner, files, timeout_ms, options)
   end
 
-  # Tests the change did not write may fail for a fault the base branch has fixed since this run took it in: the
-  # base as GitHub holds it now goes into the branch, and the checks run again before the agent is asked to fix
-  # anything. Only a base that moved is taken, so the same failure on the same base goes to the agent. A base that
-  # conflicts is left out, and the agent is told with the failure.
-  defp after_machine_steps(steps, next_step, %{step: %{id: id} = failed} = carry, context) when id in @reruns_on_new_base do
+  # Tests the change did not write may fail for a fault the base branch has fixed since this run took it in: a base
+  # that moved goes into the branch, and the agent gets the failure with what the merge brought in. Nothing runs again
+  # before its turn: it sees by the failed test alone whether the merge fixed it, where every check would take minutes.
+  # The failure is kept against what the step ran on, the branch before the merge. A base that conflicts is left out,
+  # and the agent is told with the failure.
+  defp after_machine_steps(steps, next_step, %{step: %{id: id} = failed} = carry, context) when id in @tests_beyond_the_change do
+    context = Map.put(context, :changes, PhaseSteps.changes(context))
+    inputs = failed_inputs(failed, context)
+    head_before = head(context)
+
     case fetch_and_take(context, context.base_branch) do
       :taken ->
-        text = "#{failed.title} failed, and #{context.base_branch} had moved since this run took it in: Symphony merged it into #{context.branch} and runs the checks again."
-        RemoteSink.record_event(context, "note", %{text: text}, [])
-        # Its own failure is on the ticket, as the step it is reported as; the checks then say what is missing.
-        _installed_or_told = Prepare.install_dependencies(context.spec, context.workspace, context.prepare_options)
-        walk(steps, first_check_step(steps) || next_step, nil, %{}, context)
+        text =
+          "#{failed.title} failed, and #{context.base_branch} had moved since this run took it in. Symphony " <>
+            "merged it into #{context.branch} and gave the failure to the agent with the files the merge brought in."
+
+        # Recorded before anything else is done, so a run that takes over here tells the agent too.
+        files = files_changed_since(head_before, context)
+        merge = %{branch: context.base_branch, files: files, head_before: head_before}
+        merged = PhaseSteps.record_base_merged(failed, merge, text, context)
+        carry = carry |> Map.put(:merged_base, merged) |> Map.update!(:output, &(&1 <> install_after_merge(context)))
+        walk(steps, next_step, carry, %{}, put_in(context.failed_inputs[failed.id], inputs))
 
       {:conflict, [_ | _] = files} ->
-        back_to_agent(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, context)
+        back_to_agent(steps, next_step, %{carry | output: carry.output <> "\n\n" <> conflict_words(context.base_branch, files)}, inputs, context)
 
       _current_or_not_taken ->
-        back_to_agent(steps, next_step, carry, context)
+        back_to_agent(steps, next_step, carry, inputs, context)
     end
   end
 
-  defp after_machine_steps(steps, next_step, %{step: _failed} = carry, context) when not is_map_key(carry, :asked_by_review),
-    do: back_to_agent(steps, next_step, carry, context)
+  defp after_machine_steps(steps, next_step, %{step: failed} = carry, context) when not is_map_key(carry, :asked_by_review) do
+    context = Map.put(context, :changes, PhaseSteps.changes(context))
+    back_to_agent(steps, next_step, carry, failed_inputs(failed, context), context)
+  end
 
   defp after_machine_steps(steps, next_step, carry, context), do: walk(steps, next_step, carry, %{}, context)
 
-  # A failed step goes back to the agent, once on the same inputs: when the agent's step changed nothing
-  # the step reads and it failed again, one more round would only say it a third time, so the run ends
-  # with both, for whoever can act on what the agent cannot. The second try is what tells a failure that
-  # comes and goes, or that the agent settled outside the workspace, from one that stays.
-  defp back_to_agent(steps, next_step, %{step: failed} = carry, context) do
-    context = Map.put(context, :changes, PhaseSteps.changes(context))
-    inputs = failed_inputs(failed, context)
+  defp files_changed_since(head, context) do
+    {read, files} = Git.run(["diff", "--name-only", "--no-renames", head, "HEAD"], context.workspace, nil)
+    if read == :ok, do: String.split(files, "\n", trim: true), else: []
+  end
 
+  # What the merge brought in may need other dependencies. Why they did not install, as the agent is told it.
+  defp install_after_merge(context) do
+    case Prepare.install_dependencies(context.spec, context.workspace, context.prepare_options) do
+      :ok ->
+        ""
+
+      {:error, _step, output} ->
+        "\n\nAfter #{context.base_branch} was merged in, installing the repository's dependencies " <>
+          "failed, so they may be missing. Run the repository's own install command until it passes. " <>
+          "The end of its output:\n" <>
+          SecretRedaction.last_characters(output, @install_output_max)
+    end
+  end
+
+  # A failed step goes back to the agent, once on the same inputs (`inputs`, `failed_inputs/2`): when the agent's
+  # step changed nothing the step reads and it failed again, one more round would only say it a third time, so
+  # the run ends with both, for whoever can act on what the agent cannot. The second try is what tells a failure
+  # that comes and goes, or that the agent settled outside the workspace, from one that stays.
+  defp back_to_agent(steps, next_step, %{step: failed} = carry, inputs, context) do
     if inputs && same_inputs?(context.failed_inputs[failed.id], inputs, failed, context) do
       {:failed, failed.id, same_failure_words(failed, next_step, context)}
     else
@@ -1037,7 +1066,7 @@ defmodule SymphonyElixir.Runner.Walk do
         end
 
       {:words, {:ok, %{mode: mode} = on_fail}} when mode != "machine" ->
-        walk(steps, on_fail, nil, %{resume: resume_note(step, answer)}, context)
+        walk(steps, on_fail, PhaseSteps.paused_carry(step, context), %{resume: resume_note(step, answer)}, context)
 
       _again ->
         walk(steps, step, nil, %{}, context)

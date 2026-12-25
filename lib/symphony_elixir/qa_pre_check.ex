@@ -85,7 +85,9 @@ defmodule SymphonyElixir.QaPreCheck do
     with true <- file in files,
          {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
       said = CheckProof.test_name(test)
-      Enum.any?(tests, &(one_line(&1.name) in [one_line(said), said |> unquote_part() |> one_line()]))
+
+      Enum.any?(tests, &(one_line(&1.name) in [one_line(said), said |> unquote_part() |> one_line()])) or
+        TestRunner.named_test(toolchain, file, said, tests) != nil
     else
       _not_listed -> false
     end

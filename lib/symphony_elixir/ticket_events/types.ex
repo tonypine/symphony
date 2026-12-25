@@ -142,7 +142,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`), which the next pass runs first. The plan's checks step, passed, names the plan
+  the central list names the test files that failed (`failed_files`), which the next pass runs first, and in `signal_details` the failed tests its results name (`failed_tests`). The plan's checks step, passed, names the plan
   version whose checks it read (`plan_version`). An event from before 2026-12-24, or from a runner of before it, also
   names what the step ran (`test_files`, `files_without_result`, `coverage_gap`, `tests_skipped`, `tests_not_run`), which nothing reads. The outcome's fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
@@ -1781,7 +1781,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [github_job_id: :non_neg_integer, repository_id: :string, cause: {:string, 500}],
-      optional: [name: {:string, 300}] ++ @signal,
+      optional: [name: {:string, 300}, run_attempt: :non_neg_integer, http_status: :non_neg_integer] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.github_runners_failing" => %{

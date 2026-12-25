@@ -8,14 +8,15 @@
 #   scripts/build-agent-installer.sh
 #
 # Prints the installer's path. The installer has no version of its own: it downloads the agent of
-# the Symphony that served it.
+# the Symphony that served it. A machine fetches it again when its SHA-256 changes, so nothing of the
+# commit is in it (-buildvcs=false).
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 out="$repo/host_agent/dist/symphony-agent-installer-windows-amd64.exe"
 
 cd "$repo/host_agent"
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false \
   -ldflags "-s -w -H windowsgui" \
   -o "$out" ./cmd/symphony-agent-installer
 echo "$out"

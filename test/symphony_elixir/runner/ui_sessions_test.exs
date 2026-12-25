@@ -124,7 +124,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     Session.close(session)
   end
 
-  @targeted %{qa_target: %{window: %{width: 2560, height: 1440}, appearance: nil}}
+  @targeted %{gallery_windows: [], qa_target: %{window: %{width: 2560, height: 1440}, appearance: nil}}
 
   test "a stepped pass's driver on 2 UI products builds and launches the main app through the host agent", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
@@ -145,7 +145,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"state" => "running"} = Jason.decode!(output)
 
     # With no size named by a check or the app, the app opens as it does by itself.
-    unnamed = %{qa_target: %{window: nil, appearance: nil}}
+    unnamed = %{gallery_windows: [], qa_target: %{window: nil, appearance: nil}}
     {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, unnamed, app.name))
     assert {:ok, %{"pid" => 1, "opening_note" => note} = launched} = QaStepDriver.call_tool(driver, "qa_launch_app", %{})
     assert note =~ "No check of the plan names a window size"

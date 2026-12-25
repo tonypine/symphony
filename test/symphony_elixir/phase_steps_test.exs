@@ -7,6 +7,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
+  alias SymphonyElixir.PlaywrightRun
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.StepList
@@ -602,6 +603,44 @@ defmodule SymphonyElixir.PhaseStepsTest do
       refute Map.has_key?(payload, :failed_files)
     end
 
+    test "a failed test step of a tool Symphony cannot read gives the agent where its output began and ended, and the whole of it in a file and on the ticket", ctx do
+      noise = Enum.map_join(1..700, "\n", &"    at frame #{&1} of a long trace")
+      printed = "Rule: color-contrast, 2 nodes\n" <> noise <> "\n1 failed\n"
+      context = box_context(ctx, fn _command -> {:ok, {printed, 1}} end, %{answer_dir: Path.join(ctx.workspace, "run")})
+
+      assert {:turn, %ListStep{id: "code"} = code, carry} = PhaseSteps.run_machine_steps(context.steps, step(context.steps, "tests_changed"), context)
+
+      prompt = PhaseSteps.prompt_section(code, carry, %{}, nil)
+      path = Path.join([ctx.workspace, "run", "symphony-step-output-tests_changed.log"])
+      assert prompt =~ "Rule: color-contrast, 2 nodes"
+      assert prompt =~ "at frame 700 of a long trace\n    1 failed"
+      assert prompt =~ ~r/\[\.\.\. \d+ lines left out \.\.\.\]/
+      assert prompt =~ "The whole output is in #{path}."
+      assert byte_size(prompt) < 16_000
+
+      whole = File.read!(path)
+      assert String.starts_with?(whole, "$ run-tests {files}\n$ run-tests test/a_test.exs\n" <> printed)
+
+      assert [%{payload: payload, artifacts: [artifact_id]}] = events("step.completed")
+      assert payload.reason == "1 test failed: unit"
+      assert payload.reason_detail =~ "Rule: color-contrast, 2 nodes" and payload.reason_detail =~ "1 failed"
+      {:ok, kept} = Artifacts.path(artifact_id)
+      assert File.read!(kept) == whole
+
+      # The run that takes over after a restart has none of the first one's files: its own holds the ticket's.
+      File.rm!(path)
+      interrupted_run!("run-steps")
+      assert %{step: %ListStep{id: "code"}, carry: %{output_path: ^path} = carry} = PhaseSteps.restart_point(context.steps, context)
+      assert File.read!(path) == whole
+      refute is_map_key(carry, :merged_base)
+
+      # The base branch the first run merged in after the failure is told as the first run would have told it.
+      files = for n <- 1..32, do: "lib/f#{n}.ex"
+      merged = PhaseSteps.record_base_merged(carry.step, %{branch: "main", files: files, head_before: "abc123"}, "Merged.", context)
+      assert %{carry: %{merged_base: ^merged} = carry} = PhaseSteps.restart_point(context.steps, context)
+      assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "lib/f30.ex and 2 more (`git diff --name-only abc123 HEAD` lists them)"
+    end
+
     test "the last failures' tier runs the test files the last run failed", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{last_failures: ["test/old_test.exs"]})
 
@@ -621,13 +660,48 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert run_box(context, "tests_last_failures") == :skipped
       assert {:failed, _output} = run_box(context, "tests_changed")
       assert [%{payload: %{step_id: "tests_changed", failed_files: ["test/a_test.exs"], reason: "1 test failed: unit"} = failed} | _rest] = Enum.reverse(events("step.completed"))
-      assert failed.reason_detail =~ "Failed tests, read from the output above:\n- unit\n    boom\n"
+      assert failed.reason_detail =~ "Failed tests, read from the command's output:\n- unit\n    boom\n"
 
       assert run_box(context, "tests_last_failures") == :passed
       assert Enum.map(box_runs(), &elem(&1, 0)) == ["run-tests test/a_test.exs", "run-tests test/a_test.exs"]
 
       # Once a tier passed after it, nothing failed last: the tier is skipped again.
       assert run_box(context, "tests_last_failures") == :skipped
+    end
+
+    test "a Playwright file's failed tests are named to the agent, and only they run first on the next pass", ctx do
+      file = write_file!(ctx, "a11y/stories.spec.ts", PlaywrightRun.source())
+      gallery = %{"name" => "gallery", "test_files" => ["a11y/**/*.spec.ts"], "run" => "pnpm exec playwright test {files}", "tool" => "playwright", "source" => "s"}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [gallery]}]}
+      parent = self()
+
+      box = fn mended ->
+        runner = fn command, env, timeout_ms ->
+          send(parent, {:ran, command, env, timeout_ms})
+          if command =~ "merge-base", do: {:ok, {"A\t#{file}\n", 0}}, else: {:ok, PlaywrightRun.run(command, Path.expand(ctx.workspace), env, mended)}
+        end
+
+        box_context(ctx, nil, %{command_runner: runner, manifest: manifest, steps: box_steps(manifest)})
+      end
+
+      assert {:failed, output} = run_box(box.([]), "tests_changed")
+      assert output =~ "18 passed, 6 failed, 2 skipped\n"
+      assert output =~ "- [desktop] › a11y/stories.spec.ts › button--default in dark renders and passes axe (a11y/story.ts:3)\n    Error: button, desktop: axe violations\n"
+      failed = List.last(events("step.completed")).payload
+      assert failed.reason == "6 tests failed: [desktop] › a11y/stories.spec.ts › button--default in dark renders and passes axe and 5 more"
+      assert failed.failed_files == [file]
+      assert length(failed.signal_details.failed_tests) == 6
+
+      # Those of the ones that still fail are the next pass's; the pass after runs those alone.
+      assert {:failed, output} = run_box(box.(["button--default"]), "tests_last_failures")
+      assert output =~ "2 passed, 4 failed, 0 skipped\n"
+      assert [_whole, {alone, _env}] = box_runs()
+      assert alone =~ "pnpm exec playwright test a11y/stories.spec.ts '--grep=/^(?: ?desktop "
+
+      assert :passed = run_box(box.(["opens", "times out"]), "tests_last_failures")
+      assert [{alone, _env}] = box_runs()
+      refute alone =~ "button--default"
+      assert run_box(box.([]), "tests_last_failures") == :skipped
     end
 
     test "prepare runs the manifest's install commands in the workspace", ctx do
@@ -959,6 +1033,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       watch = %SymphonyElixir.Config.Schema.Conductor.Watch{}
       run = %{run_id: "run-steps", total_tokens: 0}
       assert {"step_failed", seen} = SymphonyElixir.Conductor.Watch.trigger([failed], run, watch, MapSet.new())
+      :ok = PhaseSteps.record_turn_passed(step(steps(@guard), "code"), context(ctx, %{}), 5)
       assert {:turn, %Step{id: "code"}, _again} = run_guard(ctx)
       assert {"step_failed_twice", _seen} = SymphonyElixir.Conductor.Watch.trigger(events("step.completed"), run, watch, seen)
     end
@@ -1571,20 +1646,38 @@ defmodule SymphonyElixir.PhaseStepsTest do
       passed = String.duplicate("Test Case '-[CoreTests.BTests testTwo]' passed (0.001 seconds).\n", 12_000)
       printed = failure <> passed <> "Note: Some test targets reported failures:\n  - CoreTests (XCTest)\n"
 
+      context = context(ctx, %{"make build" => [{:ok, {printed, 1}}]}, %{answer_dir: ctx.workspace})
+
       assert {:turn, %Step{id: "code"} = code, %{output: output} = carry} =
-               PhaseSteps.run_machine_steps(steps, step(steps, "build"), context(ctx, %{"make build" => [{:ok, {printed, 1}}]}))
+               PhaseSteps.run_machine_steps(steps, step(steps, "build"), context)
 
       # More than the step keeps: the output is cut, and still starts at the command that failed.
       assert byte_size(printed) > 512 * 1024
       assert byte_size(output) <= 512 * 1024
       assert String.starts_with?(output, "$ make build\n")
-      assert output =~ "Failed tests, read from the output above:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    XCTAssertTrue failed\n"
+      assert output =~ "Failed tests, read from the command's output:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    XCTAssertTrue failed\n"
 
       assert [%{payload: payload}] = events("step.completed")
       assert payload.reason == "`make build` exited 1: 1 test(s) failed: CoreTests.ATests testOne"
 
-      # The next turn's prompt carries the last bytes of the output, which now hold the failure.
-      assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "XCTAssertTrue failed"
+      # The next turn's prompt carries both ends of the output, which hold the failure, and names the whole of it.
+      prompt = PhaseSteps.prompt_section(code, carry, %{}, nil)
+      assert prompt =~ "XCTAssertTrue failed"
+      assert prompt =~ "lines left out"
+      assert File.read!(carry.output_path) =~ printed
+      assert prompt =~ "The whole output is in #{carry.output_path}."
+    end
+
+    test "a failure after which the base branch was merged in says so, with the files it brought in and what to run first" do
+      steps = steps()
+      failed = %{step: step(steps, "tests"), output: "boom"}
+      merged = &Map.put(failed, :merged_base, %{branch: "main", files: &1, file_count: length(&1), head_before: "abc123"})
+      prompt = &PhaseSteps.prompt_section(step(steps, "code"), merged.(&1), %{}, nil)
+
+      few = prompt.(["lib/a.ex", "lib/b.ex"])
+      assert few =~ "After that failure Symphony merged main into this branch"
+      assert few =~ "The merge brought in lib/a.ex, lib/b.ex. Run the failed test first"
+      refute prompt.([]) =~ "brought in"
     end
 
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do

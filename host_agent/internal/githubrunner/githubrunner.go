@@ -48,7 +48,7 @@ type Start struct {
 }
 
 // Found is a runner on the host: Running, or ended with Status (0 for one that ended by itself, its job done) and the last it
-// printed. TookJob is whether GitHub gave it a job (SaysItTookAJob).
+// printed. TookJob is whether GitHub gave it a job (SaysItTookAJob). Disks are the job's own disks, of one that ended.
 type Found struct {
 	ID      string
 	Running bool
@@ -56,6 +56,7 @@ type Found struct {
 	Status  int
 	Why     string
 	Output  string
+	Disks   []manifest.GitHubRunnerDisk
 }
 
 // Machine is where the host's system runs them.
@@ -380,7 +381,7 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerRunning, TookJob: runner.TookJob})
 		default:
 			runner = judge(runner)
-			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output})
+			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output, Disks: runner.Disks})
 		}
 	}
 	return reported
@@ -458,6 +459,9 @@ func (r *Runners) Taken(ctx context.Context, said []manifest.GitHubRunner) {
 		if err := r.remove(ctx, runner.ID); err != nil {
 			r.Log.Printf("GitHub runner %s could not be removed: %v", runner.ID, err)
 			continue
+		}
+		if len(runner.Disks) > 0 {
+			r.Log.Printf("GitHub runner %s ended: %s", runner.ID, describeDisks(runner.Disks))
 		}
 		r.mu.Lock()
 		delete(r.ended, runner.ID)

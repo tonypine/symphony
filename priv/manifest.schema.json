@@ -1174,6 +1174,17 @@
           "type": "string",
           "pattern": "^/",
           "description": "web: the path under base_url the first page opens."
+        },
+        "local_storage": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "web: what the page's local storage holds before the app's first page loads, each key with its value, as the app's own code would have stored it."
         }
       }
     },
@@ -1713,7 +1724,7 @@
         },
         "launch_settings": {
           "type": "object",
-          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root. `appearance` is the one setting the app is told nothing of: declared as values {light: {}, dark: {}} (a push and manifest_check refuse any other), it says the app follows the system's light and dark, and QA switches the platform's own under it, at the start and while it runs (macos: the desktop's; web: prefers-color-scheme; android: night mode).",
+          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) and local_storage (web: what the page's local storage holds before it loads) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root. `appearance` says how the app takes light and dark, which QA switches at the start and while the app runs, in one of two forms (a push and manifest_check refuse any other). Values {light: {}, dark: {}}: the app follows the system's, is told nothing, and QA switches the platform's own under it (macos: the desktop's; web: prefers-color-scheme; android: night mode). Values that set local_storage alone (web), as {light: {}, dark: {local_storage: {theme: dark}}}: the app keeps its own in its page's storage, whatever the system prefers; QA stores what the value says, removes a key only the other value stores, and loads the page again, and leaves the browser's prefers-color-scheme as it is.",
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_]*$"
           },
@@ -1721,10 +1732,17 @@
             "$ref": "#/$defs/launch_setting"
           }
         },
+        "window_sizes_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Written by Symphony alone, when it reads the file: the names of window_sizes in the order the file lists them. Never written in a file."
+        },
         "window_sizes": {
           "type": "object",
           "minProperties": 1,
-          "description": "macos and web: the sizes the app's window is made for, by name, in the px the app is laid out in (a browser's CSS px), whatever the screen's density. `minimum` is the size it opens at and the least it takes. Whoever opens the app in a QA pass names one, or gives a size (ui_start_app's window): no tool has a size of its own.",
+          "description": "macos and web: the sizes the app's window is made for, by name, in the px the app is laid out in (a browser's CSS px), whatever the screen's density. Whoever opens the app in a QA pass names one, or gives a size (ui_start_app's window): no tool has a size of its own. Where no check names one, Symphony opens the app at its `minimum`, the least it takes, when it declares one, else at the first size listed, and draws its gallery at that `minimum`, else at every size listed.",
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_]*$"
           },

@@ -351,11 +351,29 @@ exit 3`}
 	return ""
 }
 
-// withDisks gives containers a folder for its jobs' disks and stand-ins for mkfs.ext4 and losetup, losetup's as given.
+// summary is what dumpe2fs -h prints of a file system of 1,000,000 blocks of 4 KiB a job can use, and of 1000 files, with
+// those free.
+func summary(freeBlocks, freeInodes int) string {
+	return fmt.Sprintf(`Filesystem volume name:   <none>
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg metadata_csum
+Filesystem state:         clean
+Inode count:              1000
+Block count:              1060000
+Reserved block count:     50000
+Overhead clusters:        10000
+Free blocks:              %d
+Free inodes:              %d
+Block size:               4096
+`, freeBlocks+50000, freeInodes)
+}
+
+// withDisks gives containers a folder for its jobs' disks and stand-ins for mkfs.ext4, dumpe2fs and losetup, losetup's as
+// given. Every disk is nearly empty, but one that sayUse says otherwise of.
 func withDisks(t *testing.T, containers *Containers, losetup string) string {
 	t.Helper()
 	bin := filepath.Dir(containers.Firewall)
-	for name, body := range map[string]string{"mkfs.ext4": "exit 0\n", "losetup": losetup} {
+	for name, body := range map[string]string{"mkfs.ext4": "exit 0\n", "losetup": losetup,
+		"dumpe2fs": "[ -f \"" + bin + "/$(basename \"$2\").summary\" ] && exec cat \"" + bin + "/$(basename \"$2\").summary\"\ncat <<'END'\n" + summary(990000, 990) + "END\n"} {
 		text := "#!/bin/sh\necho " + name + " \"$*\" >> " + bin + "/calls\n" + body
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
@@ -396,6 +414,8 @@ exit 0
 		"mkfs.ext4 -q -F " + docker + ".part",
 		"losetup --find --show " + docker,
 		"docker volume create --label symphony.github-runner=rnr_1 --label symphony.github-disk=" + docker +
+			` --label symphony.github-disk-start={"name":"docker","size_bytes":12884901888,"reused":false,"made_why":"none was kept",` +
+			`"start":{"used_bytes":40960000,"size_bytes":4096000000,"used_inodes":10,"inodes":1000}}` +
 			" --driver local --opt type=ext4 --opt device=/dev/loop7 symphony-github-rnr_1-docker",
 		"type=volume,src=symphony-github-rnr_1-docker,dst=/var/lib/docker",
 		"type=volume,src=symphony-github-rnr_1-cache,dst=/opt/cache",

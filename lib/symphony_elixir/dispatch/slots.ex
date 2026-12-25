@@ -32,7 +32,17 @@ defmodule SymphonyElixir.Dispatch.Slots do
     ticket's parent in the map it gives `through/3`, `used/2` and `cost/3`, so with one slot the
     holder never waits on a ticket no slot is free for. A sibling under the same ancestor borrows it
     too: the holder already counts as that ancestor's sub-ticket in progress, so inside one epic one
-    sub-ticket waiting on another never blocks it. The holder's own ancestor borrows nothing.
+    sub-ticket waiting on another never blocks it. The holder's own ancestor borrows nothing. The
+    loan is stored on the borrower's record as it takes the slot (`slot_lent_by`), and cleared when
+    the holder no longer waits on it, when the holder gives its slot up or when the borrower does. A
+    borrower stored before loans were is known by its slot: it has the number of the holder that
+    waits on it and took it later (`shares_lent_slot?/2`), as only a borrower is given a number
+    another ticket holds.
+  - Two tickets never work one slot side by side. When the slots in use pass the count and two
+    holders that run through neither one have the same number (a loan that ended while its borrower
+    still worked, or one a restart lost before loans were stored), no run is stopped: neither starts
+    a run while the other has one (`list_side_by_side_holders/3`), and the one that took the number later gives it
+    up, with the tickets that work through it, once none of them has a run (`list_late_takers/2`).
   - No agent turn and no machine step runs for a ticket that holds no slot. A ticket without one
     starts only on a free slot or through its ancestor's; one that holds a slot always starts its
     next run.
@@ -67,8 +77,8 @@ defmodule SymphonyElixir.Dispatch.Slots do
     the queue. The open streams hear of the end and of each slot given then
     (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_queue_change/2`).
 
-  The holders are kept on the ticket records (`slot_held_since` and `slot_number`,
-  `SymphonyElixir.RunStore`), so a restart keeps them and their numbers; the orchestrator holds its
+  The holders are kept on the ticket records (`slot_held_since`, `slot_number` and `slot_lent_by`,
+  `SymphonyElixir.RunStore`), so a restart keeps them, their numbers and their loans; the orchestrator holds its
   copy and decides with it. Everything else asks
   `held?/1` of the record: the pull request upkeep acts only for a ticket that holds a slot
   (`SymphonyElixir.PrWatch.Repo`), and a ticket without one has its upkeep recorded as a wait for
@@ -262,6 +272,58 @@ defmodule SymphonyElixir.Dispatch.Slots do
   def working_through(holder, in_progress, parents) when is_map(parents) do
     set = in_progress |> MapSet.new() |> MapSet.put(holder)
     set |> Enum.filter(&(&1 == holder or holder in through_chain(&1, set, parents))) |> Enum.sort()
+  end
+
+  @doc """
+  Whether the holder `borrower` works in the slot `lender` took before it: they have the same number
+  and `borrower` took it later. With `lender` waiting on `borrower`, that is a loan, also for a
+  borrower stored before its record named the lender.
+  """
+  @spec shares_lent_slot?(map() | nil, map()) :: boolean()
+  def shares_lent_slot?(%{slot: number, since: %DateTime{} = borrowed}, %{slot: number, since: %DateTime{} = taken}) when is_integer(number),
+    do: DateTime.after?(borrowed, taken)
+
+  def shares_lent_slot?(_borrower, _lender), do: false
+
+  @doc """
+  The other `holders` (issue id to a holder with `slot`) with the number of `issue_id`'s slot that it
+  neither runs through nor has running through it (`parents` as for `through/3`): the tickets it would
+  work side by side with in one slot.
+  """
+  @spec list_side_by_side_holders(String.t(), %{String.t() => map()}, %{String.t() => String.t()}) :: [String.t()]
+  def list_side_by_side_holders(issue_id, holders, parents) when is_map(holders) and is_map(parents) do
+    set = holders |> Map.keys() |> MapSet.new()
+    number = get_slot_number(holders, issue_id)
+
+    for {id, %{slot: ^number}} <- holders,
+        is_integer(number) and id != issue_id,
+        id not in through_chain(issue_id, set, parents),
+        issue_id not in through_chain(id, set, parents),
+        do: id
+  end
+
+  @doc """
+  The `holders` that took a slot number while another ticket already worked in that slot: of the
+  holders that run through the same ticket (or through none) with the same number, each one but the
+  first that took it.
+  """
+  @spec list_late_takers(%{String.t() => map()}, %{String.t() => String.t()}) :: [String.t()]
+  def list_late_takers(holders, parents) when is_map(holders) and is_map(parents) do
+    set = holders |> Map.keys() |> MapSet.new()
+
+    holders
+    |> Enum.filter(fn {id, _holder} -> get_slot_number(holders, id) end)
+    |> Enum.group_by(fn {id, holder} -> {through(id, set, parents), holder.slot} end)
+    |> Enum.flat_map(fn {_place, sharing} ->
+      sharing |> Enum.sort_by(fn {id, holder} -> {since_key(Map.get(holder, :since)), id} end) |> Enum.drop(1) |> Enum.map(&elem(&1, 0))
+    end)
+  end
+
+  defp get_slot_number(holders, issue_id) do
+    case Map.get(holders, issue_id) do
+      %{slot: number} when is_integer(number) -> number
+      _none -> nil
+    end
   end
 
   # The tickets `issue_id` runs through, nearest first: its nearest ancestor in progress, that one's, and so on.

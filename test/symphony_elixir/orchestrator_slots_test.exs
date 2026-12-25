@@ -535,6 +535,135 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
     end
   end
 
+  describe "a slot lent to the ticket its holder waits on, over a restart" do
+    test "the loan is stored as the borrower takes the slot, and a restart keeps it: one used slot, and no sub-ticket of the lender starts beside the borrower's", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      %{tickets: [lender, borrower, _late, _leaf]} = family = lender_and_borrower()
+      tracked(family.tickets)
+
+      :ok = RunStore.put_slot_holder("h", @since, 1)
+      unsplit = %{borrower | labels: [], sub_issues: []}
+      lent = Orchestrator.dispatch_chosen_issues_for_test([lender, unsplit], restarted())
+      assert Map.keys(lent.running) == ["b"]
+      assert %{slot: 1, lent_by: "h"} = lent.slot_holders["b"]
+      assert %{slot_number: 1, slot_lent_by: "h"} = stored("b")
+      assert %{slot_lent_by: nil} = stored("h")
+      stop_orchestrator_agent_tasks()
+
+      # The borrower split and waits on its sub-ticket as Symphony restarts.
+      state = Orchestrator.release_slots_for_test(restarted(), family.tickets, true)
+      assert Map.keys(state.slot_holders) == ["b", "h"]
+      assert %{used: 1, free: 0} = Orchestrator.put_dispatch_order_for_test(state, family.tickets).dispatch_order.slots
+
+      dispatched = Orchestrator.dispatch_chosen_issues_for_test(family.tickets, state)
+      assert Map.keys(dispatched.running) == ["leaf"]
+      assert %{reason: "work slots full"} = dispatched.slot_waiting["late"]
+    end
+
+    test "the loan is cleared when the lender no longer waits on the borrower and when the lender holds no slot", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 2)
+      %{tickets: [lender, borrower | _subs]} = lender_and_borrower()
+      :ok = RunStore.put_slot_holder("h", @since, 1)
+      :ok = RunStore.put_slot_holder("b", DateTime.add(@since, 60), 1, "h")
+
+      state = Orchestrator.release_slots_for_test(restarted(2), [lender, borrower], true)
+      assert %{lent_by: "h"} = state.slot_holders["b"]
+      assert %{slot_lent_by: "h"} = stored("b")
+
+      :ok = RunStore.remove_dependency("h", "b")
+      state = Orchestrator.release_slots_for_test(restarted(2), [lender, borrower], true)
+      assert %{lent_by: nil, slot: 1} = state.slot_holders["b"]
+      assert %{slot_held_since: %DateTime{}, slot_lent_by: nil} = stored("b")
+
+      # The lender gone while Symphony was stopped: the borrower keeps the slot as its own.
+      :ok = RunStore.add_dependency("h", "b", :done)
+      :ok = RunStore.put_slot_holder("b", DateTime.add(@since, 60), 1, "h")
+      :ok = RunStore.put_slot_holder("h", nil)
+      state = Orchestrator.release_slots_for_test(restarted(1), [borrower], true)
+      assert %{"b" => %{lent_by: nil, slot: 1}} = state.slot_holders
+      assert map_size(state.slot_holders) == 1
+      assert %{slot_lent_by: nil} = stored("b")
+      assert Orchestrator.available_slots_for_test(state) == 0
+    end
+
+    test "2026-12-25: holders stored with no loan are put back on one slot; no run in progress is stopped and none starts beside it", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      %{tickets: [_lender, _borrower, late, leaf] = tickets} = lender_and_borrower()
+      tracked(tickets)
+      for {id, minutes} <- [{"h", 0}, {"b", 60}, {"late", 97}, {"leaf", 106}], do: :ok = RunStore.put_slot_holder(id, DateTime.add(@since, minutes, :minute), 1)
+
+      # Both sub-tickets' runs are in progress: both go on, and the loan is written from the number.
+      both = restarted() |> live_run(late) |> live_run(leaf) |> Orchestrator.release_slots_for_test(tickets, true)
+      assert Enum.sort(Map.keys(both.running)) == ["late", "leaf"]
+      assert map_size(both.slot_holders) == 4
+      assert %{slot_lent_by: "h"} = stored("b")
+
+      # One run left: the other ticket holds its slot, and its next run waits for that one's end.
+      one = restarted() |> live_run(late) |> Orchestrator.release_slots_for_test(tickets, true)
+      one = Orchestrator.dispatch_chosen_issues_for_test(tickets, one)
+      assert Map.keys(one.running) == ["late"]
+      assert %{reason: "work slots full"} = one.slot_waiting["leaf"]
+
+      # That run ended: the ticket that took the lent slot later gives it up, and one ticket works.
+      ended = Orchestrator.release_slots_for_test(%{one | running: %{}, claimed: MapSet.new()}, tickets, true)
+      assert Enum.sort(Map.keys(ended.slot_holders)) == ["b", "h", "leaf"]
+      assert %{slot_held_since: nil} = stored("late")
+      assert %{used: 1} = Orchestrator.put_dispatch_order_for_test(ended, tickets).dispatch_order.slots
+      dispatched = Orchestrator.dispatch_chosen_issues_for_test(tickets, ended)
+      assert Map.keys(dispatched.running) == ["leaf"]
+      assert %{reason: "work slots full"} = dispatched.slot_waiting["late"]
+    end
+
+    test "a wait lifted while the borrower still works: no run is stopped, and the two take turns in the slot", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      lender = recorded(issue("h", "MT-H", "In Progress"))
+      borrower = recorded(issue("b", "MT-B", "In Progress"))
+      tickets = [lender, borrower]
+      tracked(tickets)
+      :ok = RunStore.add_dependency("h", "b", :done)
+      :ok = RunStore.put_slot_holder("h", @since, 1)
+      :ok = RunStore.put_slot_holder("b", DateTime.add(@since, 60), 1, "h")
+      state = restarted() |> live_run(borrower) |> Orchestrator.release_slots_for_test(tickets, true)
+      %{pid: worker} = state.running["b"]
+
+      # The wait is lifted: the borrower's run goes on, and the lender's next run waits for its end.
+      :ok = RunStore.remove_dependency("h", "b")
+      state = Orchestrator.release_slots_for_test(state, tickets, true)
+      waiting = Orchestrator.dispatch_chosen_issues_for_test(tickets, state)
+      assert Map.keys(waiting.running) == ["b"]
+      assert Process.alive?(worker)
+      assert Enum.sort(Map.keys(waiting.slot_holders)) == ["b", "h"]
+      assert %{reason: "work slots full"} = waiting.slot_waiting["h"]
+
+      # The borrower's run ended: it gives the slot back, and the lender works in it.
+      ended = Orchestrator.release_slots_for_test(%{waiting | running: %{}, claimed: MapSet.new()}, tickets, true)
+      assert Map.keys(ended.slot_holders) == ["h"]
+      next = Orchestrator.dispatch_chosen_issues_for_test(tickets, ended)
+      assert Map.keys(next.running) == ["h"]
+      assert %{reason: "work slots full"} = next.slot_waiting["b"]
+
+      # The lender is done: the borrower goes on.
+      stop_orchestrator_agent_tasks()
+      :ok = RunStore.update_ticket_state("h", %{phase: "Done"})
+      done = Orchestrator.release_slots_for_test(%{next | running: %{}, claimed: MapSet.new()}, [borrower], true)
+      assert Map.keys(Orchestrator.dispatch_chosen_issues_for_test([borrower], done).running) == ["b"]
+    end
+
+    test "the orchestrator's start reads the loan back before its first cycle", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      %{tickets: tickets} = lender_and_borrower()
+      tracked(tickets)
+      :ok = RunStore.put_slot_holder("h", @since, 1)
+      :ok = RunStore.put_slot_holder("b", DateTime.add(@since, 60), 1, "h")
+      {:ok, _pause} = Pauses.set(:symphony, Pauses.dispatch_reason("restart test"))
+
+      {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, Boot))
+      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+      assert %{slot_parents: %{"b" => "h"}, slot_loans: %{"b" => "h"}} = :sys.get_state(pid)
+    end
+  end
+
   describe "TP-1635 the dependency goes first" do
     test "c1: with 1 slot, a ticket that never ran and waits on a dependency that is not done takes no slot; the dependency starts on it", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 1)
@@ -1027,6 +1156,22 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
     middle = recorded(%{epic("m", "MT-M", leaves) | parent: sub("m", "MT-M", "In Progress", "MT-E").parent})
     {epic, middle, for({id, identifier, state} <- leaves, do: recorded(sub(id, identifier, state, "MT-M")))}
   end
+
+  # A holder (`h`) that waits on another top-level ticket (`b`), and a sub-ticket of each.
+  defp lender_and_borrower do
+    lender = recorded(epic("h", "MT-H", [{"late", "MT-L", "In Progress"}]))
+    borrower = recorded(issue("b", "MT-B", "Todo"))
+    :ok = RunStore.add_dependency("h", "b", :done)
+    late = recorded(sub("late", "MT-L", "In Progress", "MT-H"))
+    leaf = recorded(sub("leaf", "MT-F", "In Progress", "MT-B"))
+    borrower = %{epic("b", "MT-B", [{"leaf", "MT-F", "In Progress"}]) | state: borrower.state}
+    %{tickets: [lender, borrower, late, leaf]}
+  end
+
+  # The state a start has: the holders read from the records, and nothing else known of the slots.
+  defp restarted(max_total \\ 1), do: %{orchestrator_state(max_total) | slot_holders: Orchestrator.hydrate_slot_holders_for_test()}
+
+  defp stored(issue_id), do: issue_id |> RunStore.get_ticket_state() |> TicketState.normalize()
 
   defp holding(state, %Issue{} = issue) do
     %{state | slot_holders: Map.put(state.slot_holders, issue.id, %{identifier: issue.identifier, state: issue.state, repo_key: "default", since: @since})}

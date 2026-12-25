@@ -84,7 +84,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
     How the QA tools drive a product (its part's `ui` for its platform): its UI adapter (nil: the platform's
     default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
     start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`)
-    and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name;
+    and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name, and
+    `window_sizes_order`, their names as the manifest lists them;
     `SymphonyElixir.RepoManifest.WindowSizes`) and its named `places` (`SymphonyElixir.RepoManifest.Places`), with the files of the code that opens them (`places_opened_by`).
     """
 
@@ -95,6 +96,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
               target: %{},
               launch_settings: %{},
               window_sizes: %{},
+              window_sizes_order: [],
               places: %{},
               places_opened_by: []
 
@@ -121,12 +123,14 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     @typedoc """
     What a launch setting's value sets when the app starts: variables (`env`, macOS), launch
-    arguments (`arguments`, macOS and Android) and the path the first page opens (`route`, web).
+    arguments (`arguments`, macOS and Android), the path the first page opens (`route`, web) and what
+    the page's local storage holds before it loads (`local_storage`, web).
     """
     @type launch_effect :: %{
             env: %{optional(String.t()) => String.t()},
             arguments: [String.t()],
-            route: String.t() | nil
+            route: String.t() | nil,
+            local_storage: %{optional(String.t()) => String.t()}
           }
 
     @typedoc """
@@ -148,6 +152,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
             target: target(),
             launch_settings: %{optional(String.t()) => launch_setting()},
             window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}},
+            window_sizes_order: [String.t()],
             places: %{optional(String.t()) => Places.place()},
             places_opened_by: [String.t()]
           }
@@ -313,6 +318,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
       target: with_test_id_attribute(target, platform),
       launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end),
       window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end),
+      window_sizes_order: ui["window_sizes_order"] || [],
       places: Map.new(ui["places"] || %{}, fn {name, place} -> {name, Places.from_document(name, place)} end),
       places_opened_by: ui["places_opened_by"] || []
     }
@@ -328,7 +334,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
     }
   end
 
-  defp launch_effect(effect), do: %{env: effect["env"] || %{}, arguments: effect["arguments"] || [], route: effect["route"]}
+  defp launch_effect(effect),
+    do: %{env: effect["env"] || %{}, arguments: effect["arguments"] || [], route: effect["route"], local_storage: effect["local_storage"] || %{}}
 
   defp with_test_id_attribute(target, :web), do: Map.put_new(target, :test_id_attribute, @default_test_id_attribute)
   defp with_test_id_attribute(target, _platform), do: target

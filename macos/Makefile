@@ -65,6 +65,8 @@ app:
 # bin/symphony-app) at Contents/Resources/symphony, the path the app runs. Every
 # Mach-O in the release (ERTS's executables, NIFs, port programs) is signed first,
 # innermost first, then the bundle, without --deep. Hardened runtime stays off.
+# The host agent it serves (priv/host_agent) is signed without the time of signing: a Mac's agent is updated when its
+# SHA-256 differs, and the same program signed at another time would differ in every release.
 bundle: app
 	@if [ -n "$(SYMPHONY_ESCRIPT)" ]; then \
 		if [ ! -f "$(SYMPHONY_ESCRIPT)" ]; then echo "ERROR: SYMPHONY_ESCRIPT $(SYMPHONY_ESCRIPT) does not exist"; exit 1; fi; \
@@ -91,7 +93,8 @@ bundle: app
 		test -s "$(BUILD_DIR)/macho.txt" || { echo "ERROR: no Mach-O files found in $$release"; exit 1; }; \
 		echo "Signing $$(wc -l < "$(BUILD_DIR)/macho.txt" | tr -d ' ') Mach-O files in symphony-release"; \
 		while IFS= read -r file; do \
-			codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$$file" || exit 1; \
+			case "$$file" in */priv/host_agent/*) signing_time="--signing-time none" ;; *) signing_time= ;; esac; \
+			codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) $$signing_time "$$file" || exit 1; \
 		done < "$(BUILD_DIR)/macho.txt"; \
 	else \
 		codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(APP)/Contents/Resources/symphony"; \

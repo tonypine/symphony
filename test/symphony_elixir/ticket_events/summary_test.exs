@@ -1172,6 +1172,16 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       assert render("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}) ==
                %{title: "GitHub job 7 was not run again", detail: "GitHub could not show its workflow run: GitHub's answer could not be read"}
+
+      full = %{github_job_id: 7, repository_id: "web", name: "images", run_attempt: 2, cause: "The job's Docker disk was full: 17.0 of 17.0 GB."}
+
+      assert render("infrastructure.github_job_not_rerun", full) ==
+               %{title: "images was not run again", detail: "It had been run again already. The job's Docker disk was full: 17.0 of 17.0 GB."}
+
+      refused = %{github_job_id: 7, repository_id: "web", name: "images", http_status: 403, cause: "gh: Must have admin rights (HTTP 403)"}
+
+      assert render("infrastructure.github_job_not_rerun", refused) ==
+               %{title: "images was not run again", detail: "GitHub refused (HTTP 403): gh: Must have admin rights (HTTP 403)"}
     end
 
     test "the design files kept at filing are counted and named" do

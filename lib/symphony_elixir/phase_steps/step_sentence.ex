@@ -6,14 +6,14 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
 
     * failing tests: "1 test failed: test/a_test.exs:416", "3 tests failed: test/a_test.exs:4 and 2
       more"; a failure whose command still passed (the runner ran it again, alone, and it passed)
-      adds ", passed when run alone";
+      adds ", passed when run alone"; one whose place other tests share (made in a loop) is named by its title;
     * a coverage gap of what changed: "MainWorkflows is below 100% coverage (99.58%)";
     * a runner that failed with no failing test: its name and what it says;
     * static checks, by box: "3 files not formatted", "2 credo issues in lib/x.ex", "4 type
       warnings", "1 generated file out of date"; a check that did not run says so.
 
   A test tier that passed and ran no test, or not all it was given, says so ("Passed, no tests to
-  run", `tests_passed/1`). Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
+  run", `tests_passed/1`), and one names the tests that passed only when their runner ran them again. Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
   rides on the step as `reason_detail`, which the app shows when the step unfolds.
   """
 
@@ -24,7 +24,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   @doc "The sentence for a test tier's `outcome` (`t:SymphonyElixir.TestRunner.outcome/0`)."
   @spec tests(map()) :: String.t() | nil
   def tests(%{failures: [_ | _] = failures}) do
-    places = failures |> Enum.map(&(&1.location || &1.test)) |> Enum.uniq()
+    places = failures |> Enum.map(&place/1) |> Enum.uniq()
     alone = if Enum.all?(failures, &Map.get(&1, :unsteady, false)), do: ", passed when run alone", else: ""
     sentence("#{counted(length(failures), "test")} failed: #{hd(places)}#{more(places)}#{alone}")
   end
@@ -36,10 +36,13 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
     end
   end
 
-  @doc "What a passed test tier's `outcome` did not run, in a sentence; nil when it ran what it was given."
+  defp place(%{place_shared: true, test: test}), do: test
+  defp place(failure), do: failure.location || failure.test
+
+  @doc "What a passed test tier's `outcome` did not run, and its flaky tests, in a sentence; nil when it ran what it was given and none was."
   @spec tests_passed(map()) :: String.t() | nil
   def tests_passed(outcome) do
-    case Enum.reject([ran_none(outcome), not_built_here(outcome), maybe_not_built(outcome)], &is_nil/1) do
+    case Enum.reject([ran_none(outcome), not_built_here(outcome), maybe_not_built(outcome), flaky(outcome)], &is_nil/1) do
       [] -> nil
       said -> said |> Enum.join(". ") |> StepAnswer.reason()
     end
@@ -54,6 +57,13 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
 
   defp maybe_not_built(%{maybe_not_built: []}), do: nil
   defp maybe_not_built(%{maybe_not_built: files}), do: "Not counted as run, behind a build condition: #{Enum.join(files, ", ")}"
+
+  defp flaky(%{flaky: [_ | _] = flaky}) do
+    tests = flaky |> Enum.map(& &1.test) |> Enum.uniq()
+    "#{counted(length(tests), "flaky test")} failed, then passed when the runner ran it again: #{hd(tests)}#{more(tests)}"
+  end
+
+  defp flaky(_none), do: nil
 
   # A coverage gap names its modules as `mix cover.changed` prints them.
   defp coverage(error) do

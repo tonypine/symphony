@@ -2,6 +2,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Paths, TicketEvents, TicketPlan}
+  alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{Findings, LocalSink}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.TicketEvents.Event
@@ -139,6 +140,14 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert context.interrupted_run == %{run_id: "run-gone", session_id: "sess-gone", state: "In Progress"}
     assert context.artifacts == %{artifact_id => "1 test failed\n"}
 
+    # So does the note that the run merged the base branch in after that failure, and no other note.
+    merge = %{"step_id" => "tests", "branch" => "main", "files" => ["a.txt"], "file_count" => 1, "head_before" => "abc123"}
+    record!(issue_id, "note", %{text: "Merged.", signal: PhaseSteps.base_merged_signal(), signal_details: merge}, run_id: "run-gone")
+    record!(issue_id, "note", %{text: "Another.", signal: "ci_flake"}, run_id: "run-gone")
+    context = round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress"))
+    assert [%{payload: %{signal_details: %{step_id: "tests", files: ["a.txt"]}}}] = Enum.filter(context.events, &(&1.type == "note"))
+    assert context.artifacts == %{artifact_id => "1 test failed\n"}
+
     other_phase = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "Rework")
     assert other_phase.interrupted_run == nil and other_phase.artifacts == %{}
   end
@@ -174,6 +183,16 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
 
     record!(issue_id, "step.completed", %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", returns_to: "code"}, run_id: "run-gone", artifacts: ["gone-artifact"])
     assert %{artifacts: %{}} = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress")
+  end
+
+  test "the output of a step that paused on a question rides along, for the answer that sends it back", %{issue_id: issue_id, ticket: ticket} do
+    sink = %{repo_key: @repo_key, issue_id: issue_id, run_id: "run-gone"}
+    [artifact_id] = LocalSink.keep_artifact(sink, "still running\n", %{kind: "step_output", label: "Tests output", extension: ".log"})
+    payload = %{step_id: "tests", title: "Tests", mode: "machine", outcome: "paused", question_id: "q-1"}
+    record!(issue_id, "step.completed", payload, run_id: "run-gone", artifacts: [artifact_id])
+
+    assert %{interrupted_run: nil, artifacts: %{^artifact_id => "still running\n"}} =
+             round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress"))
   end
 
   test "the open checks and the answer a refusal of this run would get ride along", %{issue_id: issue_id, ticket: ticket} do

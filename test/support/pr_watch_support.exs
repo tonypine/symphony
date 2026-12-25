@@ -6,6 +6,8 @@ defmodule SymphonyElixir.PrWatchSupport do
   landing files.
   """
 
+  alias SymphonyElixir.GitHubRunners.Jobs
+  alias SymphonyElixir.Infrastructure.{Entity, Runner, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.PrWatch.Attempts
@@ -39,6 +41,28 @@ defmodule SymphonyElixir.PrWatchSupport do
     }
 
     :ok = RunStore.put_ticket_pr_watch(repo_key, issue_id, Keyword.get(attrs, :identifier), watch)
+  end
+
+  @doc "Keeps the failed job `github_job_id`, of the head `head_sha`, whose runner broke, as GitHub's delivery and the VM's report leave it."
+  def put_broken_job!(github_job_id, run_attempt, head_sha) do
+    at = ~U[2026-12-24 12:00:00Z]
+    place = %{host_id: "hst_1", repository_id: "app", github: "acme/app", labels: ["symphony-linux"]}
+    runner = Entity.new(Runner, Map.merge(place, %{state: "ended", state_at: DateTime.to_iso8601(at), lost: true}), at)
+    {:ok, _runner, []} = Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end)
+
+    said = %{
+      "id" => github_job_id,
+      "run_id" => 100,
+      "run_attempt" => run_attempt,
+      "name" => "images",
+      "labels" => ["symphony-linux"],
+      "status" => "completed",
+      "conclusion" => "failure",
+      "head_sha" => head_sha,
+      "runner_name" => runner.id
+    }
+
+    :ok = said |> Jobs.read() |> Jobs.record("app")
   end
 
   @doc """

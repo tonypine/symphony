@@ -380,6 +380,34 @@ type GitHubRunner struct {
 	Broke   bool   `json:"broke,omitempty"`
 	Why     string `json:"why,omitempty"`
 	Output  string `json:"output,omitempty"`
+	// Disks are the job's own disks, told once it ended: none from a Mac, or of a runner the agent itself ended.
+	Disks []GitHubRunnerDisk `json:"disks,omitempty"`
+}
+
+// GitHubRunnerDisk is one of a job's own disks (package githubrunner, disks.go), of SizeBytes: Name is docker or cache.
+type GitHubRunnerDisk struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+	// Reused is whether the job started from what the repository's last job in the place left, and MadeWhy why not.
+	Reused  bool   `json:"reused"`
+	MadeWhy string `json:"made_why,omitempty"`
+	// Start is what the disk held as the job started, End as it ended, and Peak the most it was seen to hold, bytes and
+	// files each at its own moment. One that could not be measured is nil, and Problem says why.
+	Start   *DiskUse `json:"start,omitempty"`
+	Peak    *DiskUse `json:"peak,omitempty"`
+	End     *DiskUse `json:"end,omitempty"`
+	Problem string   `json:"problem,omitempty"`
+	// Full is whether the job had next to no room left on it, for bytes or for files, at any time.
+	Full bool `json:"full,omitempty"`
+}
+
+// DiskUse is what a file system holds and the most a program that is not the system's own can have it hold, in bytes and
+// in files (inodes).
+type DiskUse struct {
+	UsedBytes  int64 `json:"used_bytes"`
+	SizeBytes  int64 `json:"size_bytes"`
+	UsedInodes int64 `json:"used_inodes"`
+	Inodes     int64 `json:"inodes"`
 }
 
 // Desktop is whose turn it is on a macOS host's one desktop, nil for no one's, and who waits for one, the next first.

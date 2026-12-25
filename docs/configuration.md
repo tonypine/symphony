@@ -2259,22 +2259,57 @@ whoever opens the app names them. Each QA check of a plan carries its own (`sett
 `setting.appearance`), from the `window_sizes` and the `appearance` launch setting the client declares in
 `.symphony/manifest.yml`, and Symphony refuses a plan whose new check names none, listing what the app
 declares. The pass's QA target, where Symphony opens the app when no check says, is its first check's, or
-else the app's `minimum` size when it declares one; nothing else is put in. When checks written before this
+else the size the app itself opens at: its `minimum` when it declares one, else the first of its
+`window_sizes`, in the order the manifest lists them. Nothing else is put in. When checks written before this
 rule leave a size or an appearance the app has unnamed, QA takes no host: the pass ends `blocked` with the
 checks and what the app declares, and the Conductor's turn after it writes the plan again and runs QA again,
 once; a second time Symphony asks a person. A pass with no check to walk opens the app to see that it starts:
 what no one names is left to the app, as when a person opens it, and the step's output says so. The Component
-Gallery is then drawn in every appearance the app declares. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
+Gallery is then drawn in every appearance the app declares. It is drawn at the target's size when a check
+names one; when none does, at the app's `minimum`, or, for an app that declares no `minimum` (a responsive
+site with a `desktop` and a `phone`), at every size it declares, each picture carrying its size's name
+(`button-default-phone-1.png`). An app that declares no size at all has the comparison refused, with what to
+declare. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
 
 A QA pass is told what its app can be opened in from the manifest alone. Its plan, each session that drives
 the app and the single session's prompt list the launch settings the app declares
 (`ui.<platform>.launch_settings`), each with its description and the values it takes, and the sizes its window
-is made for (`window_sizes`). An app that declares no launch settings is said to have none: its briefs name
+is made for (`window_sizes`), with the one it opens at when no check names a size. An app that declares no launch settings is said to have none: its briefs name
 none, and it is started without `settings`. The fixtures in the checkout, whether the pass runs the live
 server, and the check's `source` are said only of an app that has the choice: one that declares
 `environment`, or a setting that takes a folder. A verdict's step names `fixture` or `live` as its `environment` for
 such an app, and `host` for any other. The instructions the QA steps read (`priv/qa_steps/`) name no
 product's settings.
+
+A launch setting's value sets what its platform takes at launch: variables (`env`, macOS), launch arguments
+(`arguments`, macOS and Android), the path the first page opens (`route`, web) and what the page's local storage
+holds before it loads (`local_storage`, web: each key with its value). A manifest that gives a platform another's
+is refused when it is read.
+
+The `appearance` setting says how the app takes light and dark:
+
+- `values: {light: {}, dark: {}}`: the app follows the system's. `ui_start_app` starts it with the system in the
+  one asked for, and `ui_appearance` switches the system's under the running app (the desktop's, the browser's
+  `prefers-color-scheme`, the device's night mode).
+- values that set `local_storage` (web): the app keeps its own in its page's storage, whatever the system prefers.
+  `ui_start_app` puts it there before the first page loads. `ui_appearance` stores what the value says, removes a
+  key only the other value stores, and loads the page the tab is on again; its answer says so (`reloaded`), and
+  comes once the page has drawn. The page is loaded in the other appearance too, and the two pictures of a freshly
+  loaded page are compared: a page that does not read the declared key fails with `app_not_redrawn`, however far
+  it was scrolled, and what it stored before is put back. The browser's `prefers-color-scheme` is left as it is.
+
+```yaml
+launch_settings:
+  appearance:
+    description: Light or dark, as the reader chose it; light by default, whatever the system prefers
+    values:
+      light: {}
+      dark: {local_storage: {theme: dark}}
+```
+
+An app that declares no `appearance` is switched by the system's, and one that does not draw it again fails with
+`app_not_redrawn`, which says that its manifest declares none. The entries of a catalog are drawn in the appearance
+their address or the browser's `prefers-color-scheme` says, never by a stored one.
 
 The Director's **Settings → Project server** shows the project's server as one group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
@@ -2513,7 +2548,10 @@ else the one taken most recently. Slots have numbers that survive a restart. A s
 taken over: the runs working through it stop (the pull request stays open), and the ticket that held
 it goes to the head of the queue, number 1, not paused, so it takes the next free slot. A ticket
 that holds a slot already, or a sub-ticket whose epic's slot is idle, starts in it; a sub-ticket
-started while a sibling works through its epic's slot swaps with it, and the sibling comes next. The
+started while a sibling works through its epic's slot swaps with it, and the sibling comes next. When
+another ticket's run already works in the ticket's slot, the start is refused (409) with that ticket
+and its run, and the ticket goes on by itself, in its turn, once that run ends. Naming a slot that a
+sub-ticket holds as an extra one, while another slot is free, gives a free number instead. The
 answer adds the slot's number (`slot`) and, when it took one over, the ticket that held it
 (`displaced_issue_identifier`); the open streams get a queue notice at once.
 It does not override what a person or Symphony chose to stop: it is refused while Symphony is
@@ -3555,15 +3593,15 @@ key. The shapes are in `docs/control-api.md`. An inline code span holding exactl
 
 **Watching running runs** (`conductor.watch`, off by default; `conductor.enabled` must be on too).
 The Conductor looks at a running run when one of its steps ended `failed`, the same step failed
-twice, a step of a stepped QA pass answered `plan_mismatch` or `blocked`, or the run passed
+again after an agent's turn (two failures with no turn between are one), a step of a stepped QA pass answered `plan_mismatch` or `blocked`, or the run passed
 `run_minutes` or `run_tokens`; never more often than `min_interval_minutes` per run, and at most
 `max_turns_per_run` times per run, one turn at a time. It also looks at once when the run asked to
 waive a check of the plan (`waiver_requested`), which neither limit holds nor counts; one that came
 during a turn is looked at as that turn ends, and one that waited over a restart after it. The turn reads the facts at the junction
 `during_run` plus the live run (its kind and model, steps so far with results, the step it is on,
 its newest lines, elapsed time and tokens, and `failed_step`, the newest step that ended `failed`
-with its `step_id`, `title`, `reason` and `output`, the last 40 lines of its `step_output` artifact
-cut to 3,000 characters) and may answer:
+with its `step_id`, `title`, `reason` and `output`, the start and the end, 3,000 characters
+in all, of its report, else of its `step_output` artifact) and may answer:
 
 - `steer` with `when: next_turn`: the message waits on the run and opens its next agent turn (the
   next step's prompt, a stepped QA pass's included, or the next continuation turn), marked as
@@ -3885,6 +3923,22 @@ Two kinds of step are not covered:
 - An agent step that records `failed` and returns to an earlier step: that is the agent's own decision, not a
   machine's answer on some inputs, and nothing limits how often it does.
 
+**Tests that fail after the base branch moved go to the agent at once.** When `tests_last_failures`,
+`tests_related`, `tests_wider` or `e2e_tests` fails in a run on a host and the base branch moved since the run took it in,
+Symphony merges the base branch in and hands the failure to the agent in the same turn, before any step runs
+again: the failed step's output, that the merge came after the failure, the files it brought in, and to run
+the failed test first, which tells in seconds whether the merge fixed it. A `note` on the ticket says so,
+and a run that takes over before the agent's turn, after a restart, reads the merge from it and tells the agent the same. The
+failure counts against the branch as the step ran on it, before the merge. A base branch that conflicts is left out,
+and the agent is told the files in conflict.
+
+**What the agent gets of a failed step.** Its prompt carries the output, up to 12,000 bytes: a longer one
+keeps its start and its end, with a line that says how many lines were left out between. The whole output of a failed
+test step, or of a command, without the run's secrets, is in a file the prompt names ("The whole output is
+in <path>", `symphony-step-output-<step>.log` in the run's own folder), and is the step's `step_output` artifact
+on the ticket, cut the same way only past 2 MB. A step that paused on a Question whose answer sends it back to the
+code (**Send it back to the code**, or the person's own words) gives the agent the same beside the answer.
+
 **A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
 it is now) is `skipped` when none of the files changed since that head is one it reads, with the
@@ -3979,7 +4033,7 @@ runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild 
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host leaves it to CI, which runs the scenarios a pull request
 reaches, and the step says so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
-failing suite sends the run back to `code` with its failing tests and their messages (the last lines
+failing suite sends the run back to `code` with its failing tests and their messages (the first and last lines
 it printed when it names none), and the step's
 result on the ticket names each failed suite in its reason and keeps that list. The manifest's
 `prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
@@ -4073,8 +4127,7 @@ Each step has:
 When a command of a machine step fails, the tests its output names as failed are listed after it:
 each test adapter reads its own framework's output (today the Swift package one: XCTest's and Swift
 Testing's lines), and the list ends on one line that counts and names them. So the step's reason, the
-last bytes the next turn is given and the output the step keeps (its last 512 KB, from the failed
-command's own line) name what failed, even when the framework printed the failure early and
+last lines the next turn is given and the output the step keeps name what failed, even when the framework printed the failure early and
 thousands of lines after it.
 
 A machine step whose last run of the same commands passed on the commit the workspace holds now,
@@ -4516,7 +4569,8 @@ the manifest owns (`src/map.test.ts` in `apps/site`) is that file; in several, i
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why, and, when
 the results name the test for certain, the `file` and `name` that `tests` takes back; plus
 `more_failures`) and, for a runner whose command broke or gave no result, `errors` with why, its
-`exit_status` and its last 40 lines: never the full output. On a host, the services a file's runner needs start
+`exit_status` and 40 of its lines, the first and the last with how many were left out between. A runner whose results
+Symphony cannot read (`tool: shell`, `other`) is one test, whose failure gives the first and last 8,000 bytes in all. On a host, the services a file's runner needs start
 before it; one that does not start is such an error, which names it, and no test counts as failed. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
@@ -4557,9 +4611,14 @@ results or the test's name say, never the helper's it failed in. When that canno
 command was given counts as failed, but one whose tests the results all name as passed. Such a failure
 may then be of no file the call knows: it is in the answer, and holds no file.
 Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
-status and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
-on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list
-that fails keeps its `failed_files` on its `step.completed`, which the next pass runs first.
+status and the first and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
+on the `tests.ran` keeps why, with the start and the end of what the command printed. When anything failed, the answer's `whole_output` names the
+file that holds all the commands printed, which the agent reads when the lines do not say enough. A test step of the step list
+that fails keeps its `failed_files` on its `step.completed`, which the next pass runs first. When the results name
+every failed test for certain, it keeps them too (`signal_details.failed_tests`, each `file: name`, at most 100),
+and the next pass runs only those of a file whose runner can run them alone, then the changed files whole as
+always. A file runs whole when one of its tests is gone or its command finds none of them, and all do when more
+than 5 files have failed tests.
 
 A runner whose `coverage` is on leaves a coverage gap (`coverage_gap`) only when its output names one (`mix
 cover.changed`'s uncovered lines, "coverage below", a "coverage threshold" not met) after every test of whole
@@ -4629,8 +4688,20 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
 | `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
+| `playwright` | the JSON report, its path given in `PLAYWRIGHT_JSON_OUTPUT_FILE` (and `PLAYWRIGHT_JSON_OUTPUT_NAME`, which older versions read); the exit status when the command wrote none | `--reporter=list,json` |
 | `unittest` | the text output; no test by name in `{test_names}` | nothing |
 | any other | the exit status: one passed or one failed test named after the runner | nothing |
+
+A Playwright test is named as its report names it, `[desktop] › a11y/stories.spec.ts › states › opens`: its
+project, its file, its describes and its title. Each failure has the message and the place Playwright gives,
+which may be a helper's, so a step's reason names such a failure by its title. A failure's `name`,
+`[desktop] › states › opens`, runs that one test; a title alone, as `list_tests` reads it in the file, runs
+every test with it, in each project and describe, and a title with values in it (`${story.id} in ${theme}`)
+every test it makes. Symphony runs them with the file and an exact `--grep`, not `file:line`, since every test
+made in a loop has the same line. A test that failed and passed on Playwright's own second try (`retries`)
+counts as passed: the answer of `run_tests` lists it in `flaky`, the step's reason names it, and with `repeat` it
+fails the repeat. With Playwright's `failOnFlakyTests` it is a failure. The agent's shell still runs
+`npx playwright test`.
 
 Symphony picks the tests of the files it is given. A runner whose command
 names `{files}` runs them by path. For one whose command names `{test_names}`, it reads the names in
@@ -4684,11 +4755,11 @@ minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused 
 
 It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
 messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
-never the full output, and records the result on the ticket as `tests.ran`, with the `scenario`, the
+names the file that holds the whole output of a run that did not pass (`whole_output`), and records the result on the ticket as `tests.ran`, with the `scenario`, the
 `tests` it was given and the `failed_tests`. A call that reached no result (a prepare or build that
 failed, no test of those names, every test skipped, a timeout, a host that could not run the job) answers
-why with its exit status and last 40 lines, and is recorded too, with its tests in
-`tests_without_result` and the reason and last lines in `command_errors`. So is a test the output does not
+why with its exit status and 40 lines, the first and the last, and is recorded too, with its tests in
+`tests_without_result` and the reason and the first and last lines in `command_errors`. So is a test the output does not
 show a pass of beside others that ran (`no_result`). None of those passed, and no limit counts them. Its limits are
 by test, a count since each run holds the host's one desktop: a test whose last run passed runs once per round of the `code` step
 (`passed_before`), and a failed one at most 3 more times (`not_run`, then refused). A run of a class

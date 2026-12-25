@@ -51,8 +51,10 @@ and dark (step 5); (c) the console check (step 6).
    parent's Screens, then, when no Screens cover it, what that list names next.
    - Size: when the design names a viewport size, set it with `{{tool:ui_resize}}` (`width`, `height`, in
      px) before the pictures.
-   - Appearance: the browser starts light. Switch to dark with the page's own theme control when it
-     has one; otherwise `{{tool:ui_appearance}}` with `mode: "dark"`, and `mode: "light"` to go back. When
+   - Appearance: when the app's launch settings have an `appearance`, switch with
+     `{{tool:ui_appearance}}` with `mode: "dark"`, and `mode: "light"` to go back: it switches the app the
+     way its manifest says. When they have none, the browser starts light: switch with the page's own
+     theme control when it has one; otherwise with `{{tool:ui_appearance}}` too. When
      the page has no dark appearance (no theme control, and nothing changes in dark), dark is not
      applicable: judge light alone and say so in the step.
    - Keep one `{{tool:ui_look}}` picture per appearance.

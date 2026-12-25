@@ -296,7 +296,7 @@ defmodule SymphonyElixir.StaticChecks do
       status == 127 -> missing_tool(status)
       (read = adapter.read(output, status)) != [] -> {:ran, read |> Enum.map(&in_workspace(&1, dirs)) |> Enum.uniq()}
       ProjectFiles.tool_missing?(output, status) -> missing_tool(status)
-      true -> unparsed(TestRunner.error_lines(output), status)
+      true -> unparsed(TestRunner.last_error_lines(output), status)
     end
   end
 

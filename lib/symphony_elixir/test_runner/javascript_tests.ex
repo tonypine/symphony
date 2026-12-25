@@ -1,8 +1,9 @@
 defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   @moduledoc """
   Lists the tests a JavaScript or TypeScript test file declares, for
-  `SymphonyElixir.TestRunner.Vitest` and `SymphonyElixir.TestRunner.Jest`: the calls of `test` and
-  `it` (`test.only`, `it.each`), outside comments and strings.
+  `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest` and
+  `SymphonyElixir.TestRunner.Playwright`: the calls of `test` and `it` (`test.only`, `it.each`), outside
+  comments and strings.
   """
 
   alias SymphonyElixir.ProjectFiles
@@ -16,13 +17,27 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
            "s"
          )
 
+  # Playwright's calls that declare a test. `test.describe`, `test.step` and the like hold none of their own, and
+  # `test.skip` with a condition in place of a title skips the test it is in.
+  @playwright_test ~r/^\w+(?:\.only|\.fail\.only)?\s*\(|^\w+\.(?:skip|fixme|fail)\s*\(\s*["'`]/
+
   @doc "The tests of the test file `source`, each named by its title as the file writes it; one whose title is computed says so."
   @spec read(String.t()) :: [Adapter.test()]
   def read(source) do
+    for {call, title, line} <- calls(source), do: test(title, Regex.match?(~r/^\w+(?:\.\w+)*\.(?:each|for)\b/, call), line)
+  end
+
+  @doc "As `read/1`, for a test file of Playwright's, whose `test` has other calls that declare no test (`test.describe`, `test.step`)."
+  @spec read_playwright(String.t()) :: [Adapter.test()]
+  def read_playwright(source) do
+    for {call, title, line} <- calls(source), Regex.match?(@playwright_test, call), do: test(title, false, line)
+  end
+
+  defp calls(source) do
     for [{offset, length}] <- Regex.scan(@token, source, return: :index, capture: :first),
         text = binary_part(source, offset, length),
         %{"call" => call, "title" => title} when call != "" <- [Regex.named_captures(@token, text)],
-        do: test(title, Regex.match?(~r/^\w+(?:\.\w+)*\.(?:each|for)\b/, call), SourceCode.line(source, offset))
+        do: {call, title, SourceCode.line(source, offset)}
   end
 
   defp test(title, each?, line) do

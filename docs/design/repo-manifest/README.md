@@ -177,7 +177,10 @@ the product itself; v7 keeps `app`, `ui` and `catalog` on the part, and moves `e
   one `effect` whose `{value}` is the value picked (a directory's: the folder's path from the
   repository root). What a value sets is what the platform takes at launch: `env` (macOS: variables
   over `app.env`), `arguments` (macOS and Android, which passes them on the start intent) and
-  `route` (web: the path the first page opens). A pass picks nothing outside the list.
+  `route` (web: the path the first page opens) and `local_storage` (web: what the page's local
+  storage holds before it loads). A pass picks nothing outside the list. `appearance` says how the
+  app takes light and dark: values that set nothing for one that follows the system's, or values that
+  set `local_storage` alone for one that keeps its own there.
   `places` names the app's places: its pages, and what else a check is made on (a record's page, a
   tab, a sheet). Each has a `description`; its `params` (each a `pattern` and an `example` that exists
   in the place's data); the `launch_settings` it cannot open without (the app is started again in

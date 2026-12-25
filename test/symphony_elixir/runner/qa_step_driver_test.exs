@@ -250,8 +250,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     defp launches_over_sessions(ctx, fixture \\ []) do
       evidence = Path.join(ctx.root, "evidence")
       adapter = FixtureApp.start([evidence_directory: evidence] ++ fixture)
-      effect = %{env: %{}, arguments: ["--page", "{value}"], route: nil}
-      none = %{env: %{}, arguments: [], route: nil}
+      effect = %{env: %{}, arguments: ["--page", "{value}"], route: nil, local_storage: %{}}
+      none = %{env: %{}, arguments: [], route: nil, local_storage: %{}}
 
       settings = %{
         "page" => %{description: "The page", values: nil, pattern: "[a-z]+", directory: nil, effect: effect},
@@ -530,7 +530,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert changes == %{
                "base" => "base1234567890abc",
                "appearances" => ["dark"],
-               "width" => 1400,
+               "sizes" => [%{"name" => nil, "width" => 1400}],
                "changed" => ["button-hover-state-1.png"],
                "new" => ["new-default-1.png"],
                "removed" => ["gone-default-1.png"],
@@ -589,6 +589,58 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         assert [%{"window" => %{"width" => 1400}, "settings" => settings}] = starts
         assert settings == %{}
       end
+    end
+
+    test "with no size named by a check, draws every entry at each one the app declares, each picture under its size's name", ctx do
+      [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: png(pixel)
+      # A state named as a size's end is still told from it.
+      list = {:ok, %{"entries" => [%{"component" => "Button", "states" => ["default", "default large"]}]}}
+      [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
+
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      draws = fn directory, narrow ->
+        wide = drawing(directory, [{"1.png", red}, {"2.png", red}])
+        %{"ui_catalog_list" => list, "ui_catalog_draw" => [wide, drawing(directory, [{"3.png", red}, {"4.png", narrow}])]}
+      end
+
+      windows = [
+        %{name: "large_phone", width: 430, height: 932},
+        %{name: "phone", width: 390, height: 844},
+        # Of the width of another: the same pictures.
+        %{name: "short_phone", width: 390, height: 600}
+      ]
+
+      base = draws.(base_dir, red)
+      options = [gallery_windows: windows, command: checks_out, open_base: fn _checkout, _manifest -> FakeSessions.start(:base, base, base_dir) end]
+      assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, draws.(head_dir, blue), options))
+
+      assert changes["sizes"] == [%{"name" => "large_phone", "width" => 430}, %{"name" => "phone", "width" => 390}]
+      assert changes["changed"] == ["button-default-large-phone-1.png"]
+      assert changes["same"] == ["button-default-large-large_phone-1.png", "button-default-large_phone-1.png", "button-default-phone-1.png"]
+      assert File.read!(Path.join(head_dir, "gallery/button-default-large-phone-1.png")) == blue
+
+      recorded = calls()
+
+      for label <- [:head, :base] do
+        assert [430, 390] = for({^label, false, "ui_catalog_draw", %{"width" => width}} <- recorded, do: width)
+        assert [_one_start] = for({^label, false, "ui_start_app", started} <- recorded, do: started)
+      end
+
+      # One not drawn says at which size, and with two appearances a name holds both.
+      undrawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => [drawing(head_dir, [{"1.png", red}, {"2.png", red}]), {:error, "adapter_fault", "crashed"}]}
+
+      assert QaStepDriver.gallery_changes(driver(ctx, undrawn, options)) ==
+               {:error, {:qa_tool, "adapter_fault", "crashed (drawn at `phone`, 390 px wide)"}}
+
+      one = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      both = %{"ui_catalog_list" => one, "ui_catalog_draw" => drawing(head_dir, [{"1.png", red}, {"2.png", red}])}
+      base_of_both = fn _checkout, _manifest -> FakeSessions.start(:base, %{both | "ui_catalog_draw" => drawing(base_dir, [{"1.png", red}, {"2.png", red}])}, base_dir) end
+      assert {:ok, %{"same" => same}} = QaStepDriver.gallery_changes(driver(ctx, both, (options ++ [catalog_appearances: ["dark", "light"]]) |> Keyword.put(:open_base, base_of_both)))
+      assert same == for(size <- ["large_phone", "phone"], appearance <- ["dark", "light"], do: "button-default-#{size}-#{appearance}-1.png")
     end
 
     test "compares whatever the walks left: an app they stopped themselves, or one still running in their settings", ctx do
@@ -733,7 +785,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     test "with no width to name, nothing is drawn and the step says why", ctx do
       driver = driver(ctx, %{}, target: nil, left_to_app: [:window])
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver)
-      assert detail =~ "no check of the plan names a window size and the app declares no `minimum`"
+      assert detail =~ "no check of the plan names a window size and the app declares none"
+      assert detail =~ "declare the sizes its window is made for in .symphony/manifest.yml (its part's `ui.<platform>.window_sizes`"
       assert calls() == []
     end
 
