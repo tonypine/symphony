@@ -427,7 +427,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "github_get_pull_request",
-      "description" => "Read the pull request for the current workspace branch in the configured origin repo. A branch with no pull request yet answers `pull_request: null`.",
+      "description" =>
+        "Read this run's pull request, the current workspace branch's: its title, description (`body`), state, URL and branches. A branch with no pull request yet answers `pull_request: null`.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{

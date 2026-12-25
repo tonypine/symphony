@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
 import { describeObstacle, inPageElementHit } from "./click_obstacle.mjs";
 import { AdapterError } from "./errors.mjs";
+import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
 import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
@@ -40,7 +41,6 @@ const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 // How long the page has to answer one evaluate (the page model, finding an element).
 const EVALUATE_TIMEOUT_MS = ACTION_TIMEOUT_MS;
-const MODIFIERS = { shift: "Shift", control: "Control", alt: "Alt", meta: "Meta" };
 const LOG_LEVELS = { debug: "debug", log: "info", info: "info", warning: "warning", error: "error" };
 const API_REQUESTS = new Set(["fetch", "xhr"]);
 const MAX_REQUESTS = 500;
@@ -816,7 +816,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async key({ key, modifiers = [] }) {
       const { keyboard } = running();
-      return actingOnPage(() => keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+")));
+      return actingOnPage(() => pressKey(keyboard, key, modifiers));
     },
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:

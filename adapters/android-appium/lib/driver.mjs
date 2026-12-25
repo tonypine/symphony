@@ -22,7 +22,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
-import { keyPress } from "./keys.mjs";
+import { characterText, keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { createNightMode } from "./night_mode.mjs";
 import { changedBy } from "./screen_change.mjs";
@@ -692,7 +692,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     },
 
     async key({ key, modifiers = [] }) {
-      return acted(() => execute("mobile: pressKey", keyPress(key, modifiers)));
+      const text = characterText(key, modifiers);
+      return acted(() => (text === null ? execute("mobile: pressKey", keyPress(key, modifiers)) : typeKeys(text)));
     },
 
     // A swipe of the area by the distance asked, answering how far the content moved: by the texts

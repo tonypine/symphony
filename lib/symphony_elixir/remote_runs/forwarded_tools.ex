@@ -167,12 +167,19 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   # The session a tool of this run would have on the Mac, from the spec alone. A coding run's session
   # has no tool scope; a QA pass's (an epic review's pass too) has the QA scope it has on the Mac
   # (`SymphonyElixir.QaAgent.Steps`): the QA tools and the ticket's, and the parent's documents to
-  # read (`linear_get_document`). A pull request
+  # read (`linear_get_document`). It runs on a branch of its own (`qa/<ticket>`), so its reads of the pull
+  # request name the one it judges (`pull_request_url`). A pull request
   # is opened from the run's branch (`current_branch`) into its ticket's repository's base, with
   # `gh` run in Symphony's clone of that repository (`cwd`, `SymphonyElixir.RemoteRuns.RepoClone`).
   defp session(run_id, %{ticket: ticket} = spec, repository) do
     github = repository && Status.github_repo(repository)
-    security = %{origin_repo: github, origin_gh_repo: github, current_branch: get_in(spec, [:repo, :branch])}
+
+    security = %{
+      origin_repo: github,
+      origin_gh_repo: github,
+      current_branch: get_in(spec, [:repo, :branch]),
+      pull_request_url: get_in(spec, [:qa, :pr_url])
+    }
 
     [
       issue: %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier), repo_key: ticket.repo_key},

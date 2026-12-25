@@ -359,6 +359,9 @@ test("typing replaces a field's text through the element, or types keys into the
 
   await driver.key({ key: "Tab" });
   assert.deepEqual(world.executed.at(-1), ["mobile: pressKey", { keycode: 61, metastate: 0 }]);
+
+  await driver.key({ key: "é" });
+  assert.deepEqual(world.called.at(-1)[1][0].actions.map((action) => `${action.type}:${action.value}`), ["keyDown:é", "keyUp:é"], "a character no key types is entered as text");
 });
 
 // The fixture's Item 30 as a row below the list's view: its bounds clipped at the list's bottom edge,

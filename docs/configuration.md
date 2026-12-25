@@ -4402,7 +4402,7 @@ others to the implementation runs.
 
 | Tool | What it does |
 | --- | --- |
-| `github_get_pull_request` | Reads the current branch's pull request. |
+| `github_get_pull_request` | Reads the run's pull request (the current branch's; in QA, the one it judges): title, description, state, URL and branches. |
 | `github_get_pr_checks` | Reads its checks: names, status and conclusions. |
 | `github_list_pr_comments`, `github_list_pr_review_comments`, `github_list_pr_reviews` | Read its comments and reviews. |
 | `github_get_failed_run_log` | Reads the failed log of its latest failing run, clamped to `github.failed_run_log_max_bytes`. |

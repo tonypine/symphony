@@ -353,6 +353,7 @@ func TestAStoppedVMThatIsGoneIsMadeOnlyOnceStarted(t *testing.T) {
 // An update waits for no VM's change and lets none begin; one it can't have leaves every other free.
 func TestAnUpdateHoldsEveryVM(t *testing.T) {
 	a, _, _ := machineWithTwoVMs(t, &symphony{})
+	a.runs.Restore(context.Background())
 	android := a.knownVM("android")
 	android.changing.Lock()
 	var declined *commands.Declined

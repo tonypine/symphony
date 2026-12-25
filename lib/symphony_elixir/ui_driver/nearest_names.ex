@@ -120,6 +120,17 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
     if length(names) > @most_of_role, do: told <> " and others", else: told
   end
 
+  @doc "The at most five of `names` most like `asked`, nearest first; none when none is like it."
+  @spec nearest_names(String.t(), [String.t()]) :: [String.t()]
+  def nearest_names(asked, names) do
+    names
+    |> Enum.map(&{alike(plain(asked), plain(&1)), &1})
+    |> Enum.filter(fn {likeness, _name} -> likeness >= @least_likeness end)
+    |> Enum.sort_by(&elem(&1, 0), :desc)
+    |> Enum.take(@most)
+    |> Enum.map(&elem(&1, 1))
+  end
+
   defp likeness(element, asked) do
     for(wanted <- asked, field <- @named_fields, is_binary(element[field]), do: alike(wanted, plain(element[field]))) |> Enum.max(fn -> 0.0 end)
   end
