@@ -8,11 +8,12 @@ defmodule SymphonyElixir.UiDriver.Element do
   `accessibilityIdentifier` on macOS, `resource-id` on Android). `frame` is `{x, y, width, height}`
   in px. `url` is where a link goes or the file an image shows, `opens_new_tab` says a link opens another tab, and
   `placeholder` is what an empty field shows of what to type: each only where the platform says it. `handle` is opaque and valid for one view generation: after the view changes
-  it is `stale`. No field outside these crosses.
+  it is `stale`. The state `current` is the web's (`aria-current`): the page marks the element as the current one of its
+  set, as a navigation's link to the open page, which is not `selected`. No field outside these crosses.
   """
 
   @roles ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)a
-  @states ~w(enabled selected focused expanded checked visible out_of_view)a
+  @states ~w(enabled selected current focused expanded checked visible out_of_view)a
   @role_names Map.new(@roles, &{Atom.to_string(&1), &1})
   @state_names Map.new(@states, &{Atom.to_string(&1), &1})
   @fields ~w(role name test_id text value url opens_new_tab placeholder states frame handle children)
@@ -40,7 +41,7 @@ defmodule SymphonyElixir.UiDriver.Element do
           | :group
           | :window
           | :other
-  @type state :: :enabled | :selected | :focused | :expanded | :checked | :visible | :out_of_view
+  @type state :: :enabled | :selected | :current | :focused | :expanded | :checked | :visible | :out_of_view
   @type t :: %__MODULE__{
           role: role(),
           name: String.t() | nil,

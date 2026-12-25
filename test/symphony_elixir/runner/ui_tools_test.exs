@@ -318,12 +318,46 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {detail, state} = wait.(state, %{"test_id" => "item-20"})
     assert String.ends_with?(detail, ~s|It is there, hidden: {"name":"Item 20","role":"listitem","test_id":"item-20"}|)
     {detail, state} = wait.(state, %{"test_id" => "save", "state" => "checked"})
-    assert String.ends_with?(detail, ~s|It is there, not checked: {"name":"Save","role":"button","test_id":"save"}|)
+    assert String.ends_with?(detail, ~s|It is there, not checked, but enabled, visible: {"name":"Save","role":"button","test_id":"save"}|)
 
     # Below the fold, under another role.
     {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
     {detail, _state} = wait.(state, %{"role" => "heading", "name" => "The end"})
     assert detail =~ "It is there as role text"
+  end
+
+  test "a navigation's link to the open page is waited for as current, and a wait for another state says it is current", context do
+    link = fn states -> {"find", {:result, %{"elements" => [Map.merge(element("1:data"), %{"role" => "link", "name" => "Data", "states" => states})]}}} end
+    current = link.(["enabled", "current", "visible"])
+
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+        current,
+        current,
+        current,
+        {"status", {:result, %{"state" => "running"}}},
+        link.([]),
+        link.([])
+      ])
+
+    state = new_state(context, [web("Web")], %{"Web" => fake})
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"element" => %{"name" => "Data"}}, true, state} = call!(state, "ui_wait_for", %{"name" => "Data", "state" => "current"})
+
+    # Each wait asks once, sleeps to its bound and asks what is there.
+    in_vain = fn state ->
+      arguments = %{"name" => "Data", "state" => "selected", "timeout_ms" => 50}
+      {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, state} = call!(put_in(state.waits.poll_ms, 1_000), "ui_wait_for", arguments)
+      {detail, state}
+    end
+
+    {detail, state} = in_vain.(state)
+    assert detail =~ "It is there, not selected, but enabled, current, visible: "
+    {detail, _state} = in_vain.(state)
+    assert detail =~ "It is there, not selected, and in no state: "
   end
 
   test "a wait in vain on an app that then answers no find says why, and a fault is the fault", context do
@@ -497,7 +531,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert starts(fake) == 1
     end
 
-    test "are refused before anything opens when the name, a param or the call is wrong, and need an app started", context do
+    test "are refused before anything opens when the name, a param or the call is wrong, and one opens only in an app started", context do
       {fake, state, _app} = placed(context)
       opens = fn -> Enum.count(methods(fake), &(&1 == "open")) end
       before = opens.()
@@ -510,10 +544,23 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert opens.() == before
 
       stopped = new_state(context, [placed_app()], %{"Web" => fake})
+      assert {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, "ui_open", %{"place" => "home"})
+    end
 
-      for {tool, arguments} <- [{"ui_open", %{"place" => "home"}}, {"ui_places", %{}}] do
-        assert {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, tool, arguments)
-      end
+    test "are listed before any app starts, for each product the pass drives, as the workspace's manifest names them now", context do
+      other = web("Other", ui: %Ui{target: %{base_url: "http://other.test"}})
+      stopped = new_state(context, [placed_app(), other], %{}, subjects: ["Web"])
+      assert {%{"products" => [%{"product" => "Web", "places" => places}], "app" => "not started", "next" => next}, true, _state} = call!(stopped, "ui_places")
+      assert Enum.map(places, & &1["place"]) == ["busy", "home", "nowhere", "other"]
+      assert next =~ "{{tool:ui_start_app}}"
+
+      # A coding run's agent added a product; a manifest that is refused is the answer.
+      added = fn _workspace -> {:ok, %{manifest: manifest([placed_app(), other]), subjects: ["Web", "Other"]}} end
+      coding = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: added)
+      assert {%{"products" => [%{"product" => "Web"}, %{"product" => "Other", "places" => []}]}, true, _state} = call!(coding, "ui_places")
+      no_parts = fn _workspace -> {:error, "parts is missing"} end
+      refused = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: no_parts)
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => "parts is missing"}}, false, _state} = call!(refused, "ui_places")
     end
 
     test "one that needs a launch setting the app runs without starts it again in it, and says so, once", context do

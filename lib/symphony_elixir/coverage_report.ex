@@ -10,7 +10,7 @@ defmodule SymphonyElixir.CoverageReport do
   - Without `:base` (a push to main), every module below 100% fails.
   - With `:base` (a pull request: the merge commit's first parent), a module below 100% fails when
     the pull request touches it: it changes the module's file, or changes or deletes a test file
-    that names it (`SymphonyElixir.ChangedCoverage.names?/2`). One it doesn't touch fails when main's
+    that names it (`SymphonyElixir.ChangedCoverage.touch/3`, which `mix cover.changed` checks by too). One it doesn't touch fails when main's
     baseline (`:baseline`, written with `:write_baseline` by the report of the last merge's pull request) doesn't have
     it at 100%: it was short on main already, new, or there is no baseline. A module the pull
     request doesn't touch and main had at 100% is a warning, not the pull request's failure: the
@@ -147,28 +147,23 @@ defmodule SymphonyElixir.CoverageReport do
 
       base ->
         with {:ok, files} <- ChangedCoverage.changed_files(base, deps.git),
-             {:ok, deleted} <- ChangedCoverage.deleted_tests(base, deps.git) do
-          tests = changed_tests(files, deps) ++ Enum.map(deleted, &elem(&1, 1))
+             {:ok, tests} <- ChangedCoverage.touched_tests(files, base, deps.git, deps.read_file) do
           baseline = read_baseline(Keyword.get(opts, :baseline), deps)
           {:ok, Map.new(short, &{&1.module, blame_one(&1, files, tests, baseline)})}
         end
     end
   end
 
-  defp changed_tests(files, deps) do
-    for file <- files,
-        String.starts_with?(file, "test/"),
-        String.ends_with?(file, ".exs"),
-        {:ok, source} <- [deps.read_file.(file)],
-        do: source
+  defp blame_one(result, files, tests, baseline) do
+    case ChangedCoverage.touch({result.module, result.file}, files, tests) do
+      :file -> :touched
+      {:test, _how, _test} -> :test_touched
+      nil -> blame_untouched(inspect(result.module), baseline)
+    end
   end
 
-  defp blame_one(result, files, tests, baseline) do
-    name = inspect(result.module)
-
+  defp blame_untouched(name, baseline) do
     cond do
-      result.file != nil and result.file in files -> :touched
-      Enum.any?(tests, &ChangedCoverage.names?(&1, name)) -> :test_touched
       baseline == :none -> :no_baseline
       MapSet.member?(baseline, name) -> :excused
       true -> :short_on_main

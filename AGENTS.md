@@ -46,11 +46,12 @@ mix cover.changed
 CI fails a push when any module is below 100% line coverage, so check the modules you changed
 before pushing: `mix cover.changed` runs the changed test files and the tests for the `lib/`
 modules changed since `origin/main` once, in several processes at once, and fails when a test
-fails or, naming the uncovered lines, when one of the modules is below 100%. It is the test run
+fails or, naming the uncovered lines, when one of the modules it checks is below 100%. It is the test run
 and the coverage run in one: don't run `mix test` on the same files before it. It skips `mix.exs`'s `ignore_modules`, as CI does. It picks the changed test files, the
 `test/<path>_test.exs` of each changed `lib/<path>.ex` and the test files that name a changed
-module. When the branch deletes a test file, it also checks every module that test named at the
-merge-base, since the deleted file may have been their only coverage. When the tests that cover a
+module. When the branch edits or deletes a test file, it also checks every module that file names (a
+deleted one, at the merge-base), since the file may have been their only coverage: the modules it
+checks are the ones CI's coverage report fails the change on. When the tests that cover a
 module don't name it, map its `lib/` file to them in `mix.exs`'s `cover_changed` `covering_tests`:
 they then run whenever the file changes, here and in a run's Changed tests step
 (`mix cover.changed <test files>` checks them once by hand). It cover-compiles only the modules it checks, so it costs no more

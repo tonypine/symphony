@@ -29,7 +29,9 @@ defmodule SymphonyElixir.Runner.RunServices do
   The variables of the running services reach every command of the run: the agent's shell through
   its env file (`SymphonyElixir.Runner.Runtimes.set_variables/2`), and the commands the runner
   starts (machine steps, `run_tests`, `run_checks`) through the runner's own environment
-  (`SymphonyElixir.AgentEnv.pass_through/1`).
+  (`SymphonyElixir.AgentEnv.pass_through/1`). With them goes `NO_PROXY` with the services' names: one
+  that speaks HTTP (minio, elasticsearch) is on the sandbox's own network, and the host agent's proxy,
+  which every other host is reached by, serves only what is outside it.
   """
 
   require Logger
@@ -342,7 +344,7 @@ defmodule SymphonyElixir.Runner.RunServices do
   # one with none, writes nothing.
   defp export(running, options) do
     home = home(options)
-    variables = variables(running)
+    variables = running |> variables() |> Map.merge(reached_straight(running))
 
     with true <- running(home) != running,
          :ok <- File.mkdir_p(Path.dirname(list_file(home))),
@@ -360,6 +362,14 @@ defmodule SymphonyElixir.Runner.RunServices do
   @doc "The variables the clients of the `running` services read (`AppServices.connection_env/1`)."
   @spec variables([running()]) :: %{String.t() => String.t()}
   def variables(running), do: Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
+
+  defp reached_straight([]), do: %{}
+
+  defp reached_straight(running) do
+    already = "NO_PROXY" |> System.get_env("") |> String.split(",", trim: true)
+    hosts = Enum.join(Enum.uniq(already ++ Enum.map(running, & &1.service.name)), ",")
+    %{"NO_PROXY" => hosts, "no_proxy" => hosts}
+  end
 
   defp set_runner_env(variables) do
     System.put_env(variables)

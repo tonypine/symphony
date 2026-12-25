@@ -43,7 +43,6 @@ const (
 	// AgentSocket is the socket beside the control socket that the runner asks for the desktop on.
 	AgentSocket = "desktop.sock"
 	runnerLog   = "runner.log"
-	loopback    = "localhost,127.0.0.1,::1"
 )
 
 // Driver is the VM's one sandbox.
@@ -222,12 +221,7 @@ func (d *Driver) userEnv(path string) []string {
 
 // WayOut is the environment that leads a program out of the VM: the proxy and the roots.
 func (d *Driver) WayOut() []string {
-	return append(d.proxyEnv(), "HEX_CACERTS_PATH="+d.CABundle, "SSL_CERT_FILE="+d.CABundle, "NODE_EXTRA_CA_CERTS="+d.CABundle, "GIT_SSL_CAINFO="+d.CABundle)
-}
-
-func (d *Driver) proxyEnv() []string {
-	return []string{"HTTPS_PROXY=" + d.Proxy, "https_proxy=" + d.Proxy, "HTTP_PROXY=" + d.Proxy, "http_proxy=" + d.Proxy,
-		"NO_PROXY=" + loopback, "no_proxy=" + loopback}
+	return append(sandbox.ProxyEnvironment(d.Proxy), "HEX_CACERTS_PATH="+d.CABundle, "SSL_CERT_FILE="+d.CABundle, "NODE_EXTRA_CA_CERTS="+d.CABundle, "GIT_SSL_CAINFO="+d.CABundle)
 }
 
 // writeSpec writes the run spec where User reads it: in the control folder, made anew, as User may have put a link there.
@@ -358,7 +352,7 @@ func (d *Driver) runMise(ctx context.Context, fresh string, env []string, stdout
 	command.Env = append([]string{"HOME=" + home, "TMPDIR=" + temporary, "PATH=" + searchPath, "LANG=en_US.UTF-8", "SSL_CERT_FILE=" + d.CABundle,
 		"MISE_DATA_DIR=" + filepath.Join(fresh, "data"), "MISE_CACHE_DIR=" + filepath.Join(fresh, "cache"), "MISE_CONFIG_DIR=" + filepath.Join(fresh, "config"),
 		"MISE_SHARED_INSTALL_DIRS=" + filepath.Join(fresh, "installs") + ":" + d.Runtimes.Installs(),
-		"MISE_DISABLE_BACKENDS=" + runtimecache.CodeBackends}, d.proxyEnv()...)
+		"MISE_DISABLE_BACKENDS=" + runtimecache.CodeBackends}, sandbox.ProxyEnvironment(d.Proxy)...)
 	command.Env = append(append(command.Env, runtimecache.FillSettings...), env...)
 	command.Stdout, command.Stderr = stdout, stderr
 	command.WaitDelay = 5 * time.Second

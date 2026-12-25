@@ -116,11 +116,13 @@ When more than one holds, the first in this order is the situation:
 | `unknown` | Not known | null |
 
 `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot:
-one in `slot_waiting`, or one whose run is due with every slot in use. With a slot free, a due run
+one in `slot_waiting`, one whose run is due with every slot in use, or one the PR watcher holds back for a slot. With a slot free, a due run
 reads "Starting" until it starts. Some tickets have no kind of their own in the design, and read the
 closest one:
 
-- A ticket `dispatch_skipped` lists never reads `waiting_for_slot`. One a rule passed over (Symphony's
+- A ticket `dispatch_skipped` lists reads `waiting_for_slot` only when the PR watcher holds back what it
+  would do on the PR (a CI Fix run, an update of the branch) until the ticket has a slot; its cause is that
+  rule's own. One a rule passed over (Symphony's
   or its repository's pause, the usage limit, a spent token budget, the priority
   filter, a reviewer turned off) reads `paused_by_rule`, unless a run works on it. Any other skip is
   told by its `gate`, what closed: a run on it (`working`), a claim in flight (`working`,

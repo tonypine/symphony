@@ -539,9 +539,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     end
 
     test "an argument the tool does not take is refused before anything is written", ctx do
-      response = DynamicTool.execute("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "files" => ["a.png"]}, session(ctx))
+      response = DynamicTool.execute("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "tag" => "discovery"}, session(ctx))
       refute response["success"]
-      assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
+      assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => ["tag"], "takes" => takes, "message" => message}} = Jason.decode!(response["output"])
+      assert "payload" in takes and "type" in takes
+      assert message =~ "Unexpected argument(s): tag. This tool takes `"
+
+      none_taken = DynamicTool.execute("ticket_items", %{"type" => "note"}, session(ctx))
+      assert %{"error" => %{"takes" => [], "message" => "Unexpected argument(s): type. This tool takes no arguments."}} = Jason.decode!(none_taken["output"])
       nothing_written()
     end
 

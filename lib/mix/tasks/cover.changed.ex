@@ -4,8 +4,9 @@ defmodule Mix.Tasks.Cover.Changed do
   alias SymphonyElixir.ChangedCoverage
 
   @moduledoc """
-  Runs the tests of what the branch changes and checks that every `lib/` module it changes is at
-  100% line coverage, in one pass, before a push.
+  Runs the tests of what the branch changes and checks that every `lib/` module it touches is at
+  100% line coverage, in one pass, before a push. It touches a module when it changes the module's
+  file, or edits or deletes a test file that names it: the modules CI's `mix coverage.report` fails it on.
 
       mix cover.changed [--all] [--base origin/main] [--file lib/PATH.ex ...] [--parts N] [TEST_FILES...]
 

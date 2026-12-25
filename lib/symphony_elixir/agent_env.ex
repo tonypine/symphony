@@ -34,7 +34,8 @@ defmodule SymphonyElixir.AgentEnv do
   cannot resolve any name. They hold no credential: the runner refuses a credentialed proxy at
   start. A proxy URL that carries userinfo (`user[:password]@host`) is dropped as if unset
   (`credentialed_proxy?/2`), so a credential never reaches an agent. A local agent that has none
-  set sees no change.
+  set sees no change. `NODE_USE_ENV_PROXY` passes with them: the host agent sets it, since Node reads
+  the proxy variables only when it says so.
 
   `TMPPREFIX` goes with `TMPDIR`: zsh writes a here-document's temporary file beside that prefix
   (`/tmp/zsh` when unset) and never reads `TMPDIR`, and a macOS host's sandbox can't write `/tmp`,
@@ -80,6 +81,7 @@ defmodule SymphonyElixir.AgentEnv do
     https_proxy
     http_proxy
     no_proxy
+    NODE_USE_ENV_PROXY
   )
 
   @proxy_urls ~w(HTTPS_PROXY HTTP_PROXY https_proxy http_proxy)

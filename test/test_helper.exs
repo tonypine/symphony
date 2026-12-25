@@ -12,7 +12,15 @@ ExUnit.start(assert_receive_timeout: 15_000)
 # What must outlive the run (the evidence CI reads after it) goes in the folder it was started with.
 Application.put_env(:symphony_elixir, :kept_tmp_dir, System.tmp_dir!())
 own_tmp_dir = Path.join(System.tmp_dir!(), "t#{System.pid()}")
-File.rm_rf!(own_tmp_dir)
+
+# A run that was killed leaves its folder, with the read-only folders the product makes in it (a
+# ticket's files), and the OS gives its pid to a later one: what is left is made writable, then removed.
+remove_own_tmp_dir = fn ->
+  if File.dir?(own_tmp_dir), do: System.cmd("chmod", ["-R", "u+w", own_tmp_dir], stderr_to_stdout: true)
+  File.rm_rf(own_tmp_dir)
+end
+
+{:ok, _removed} = remove_own_tmp_dir.()
 File.mkdir_p!(own_tmp_dir)
 System.put_env("TMPDIR", own_tmp_dir)
 
@@ -259,5 +267,5 @@ System.at_exit(fn _status ->
   File.rm_rf(run_store_dir)
   File.rm_rf(agent_cache_dir)
   File.rm_rf(agent_run_tmp_root)
-  File.rm_rf(own_tmp_dir)
+  remove_own_tmp_dir.()
 end)

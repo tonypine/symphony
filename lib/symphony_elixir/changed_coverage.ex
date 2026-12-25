@@ -6,8 +6,10 @@ defmodule SymphonyElixir.ChangedCoverage do
   Finds the files changed since the merge-base with the base branch (committed, uncommitted and
   untracked), the modules compiled from the changed `lib/` files, and the test files for them: the
   changed test files, `test/<path>_test.exs` for `lib/<path>.ex`, and every test file that names
-  the module. A test file the branch deletes may have been the only coverage of a module the branch
-  doesn't touch, so every app module the deleted file named at the merge-base is checked too. It
+  the module. A test file the branch edits or deletes may have been the only coverage of a module
+  whose own file it leaves alone, so every app module that file names (a deleted one, at the
+  merge-base) is checked too. CI's report blames a module on the change by the same function
+  (`touch/3`), so what is checked here is what fails there. It
   runs those tests once and fails when one of them fails, or when a changed module, outside
   `mix.exs`'s `test_coverage` `ignore_modules`, has a line they don't run.
 
@@ -57,6 +59,10 @@ defmodule SymphonyElixir.ChangedCoverage do
   @numbered ~r/^ {2,}\d+\) (?:test |.+: failure on setup_all callback)/
 
   @type git_runner :: ([String.t()] -> {:ok, String.t()} | {:error, String.t()})
+  @typedoc "A test file a change edits or deletes: which, its path, and its source (a deleted one's at the merge-base)."
+  @type touched_test :: {:edited | :deleted, Path.t(), String.t()}
+  @typedoc "How a change touches a module: its own file, or a test file that names it."
+  @type touch :: :file | {:test, :edited | :deleted, Path.t()}
   @type line_results :: [{{module(), non_neg_integer()}, {non_neg_integer(), non_neg_integer()}}]
   @typedoc "One `mix test` process: its name, exit status, whole output, the lines that name the tests it did not run and the test files it was given."
   @type part_result :: %{
@@ -94,15 +100,12 @@ defmodule SymphonyElixir.ChangedCoverage do
     ignores = Keyword.get(opts, :ignore_modules, [])
 
     with {:ok, files} <- files(Keyword.get(opts, :files, []), base, deps.git),
-         {:ok, deleted} <- deleted_tests(base, deps.git) do
-      app_modules = deps.modules.()
-      changed = changed_modules(files, app_modules)
-      named = named_modules(deleted, app_modules, changed)
+         {:ok, tests} <- touched_tests(files, base, deps.git, &{:ok, deps.read_file.(&1)}) do
+      touched = touched_modules(deps.modules.(), files, tests)
+      {ignored, checked} = Enum.split_with(touched, fn {{module, _file}, _touch} -> ignored?(module, ignores) end)
 
-      Enum.each(named, fn {{module, _file}, test} -> deps.info.("checking #{inspect(module)}: named by deleted #{test}") end)
-
-      {ignored, checked} =
-        (changed ++ Enum.map(named, &elem(&1, 0))) |> Enum.sort_by(fn {module, file} -> {file, inspect(module)} end) |> Enum.split_with(&ignored?(elem(&1, 0), ignores))
+      for {{module, _file}, {:test, how, test}} <- checked, do: deps.info.("checking #{inspect(module)}: named by #{how} #{test}")
+      {ignored, checked} = {Enum.map(ignored, &elem(&1, 0)), Enum.map(checked, &elem(&1, 0))}
 
       Enum.each(ignored, fn {module, _file} -> deps.info.("skipped #{inspect(module)}: in mix.exs test_coverage ignore_modules") end)
       covering = Keyword.get(opts, :covering_tests, %{})
@@ -504,15 +507,46 @@ defmodule SymphonyElixir.ChangedCoverage do
     end
   end
 
-  # The app modules outside `changed` that a deleted test names, each with the first test naming it.
-  defp named_modules(deleted, app_modules, changed) do
-    changed_set = MapSet.new(changed, &elem(&1, 0))
+  @doc """
+  The tests a change touches: the `test/**/*.exs` among its changed `files`, as they are now, and the
+  test files deleted since `base` forked, as they were.
+  """
+  @spec touched_tests([Path.t()], String.t(), git_runner(), (Path.t() -> {:ok, String.t()} | {:error, term()})) ::
+          {:ok, [touched_test()]} | {:error, String.t()}
+  def touched_tests(files, base, git, read_file) do
+    with {:ok, deleted} <- deleted_tests(base, git) do
+      edited =
+        for file <- files,
+            String.starts_with?(file, "test/") and String.ends_with?(file, ".exs"),
+            {:ok, source} <- [read_file.(file)],
+            do: {:edited, file, source}
 
-    for {module, source} <- app_modules,
-        not MapSet.member?(changed_set, module),
-        {test, _test_source} <- [Enum.find(deleted, {nil, nil}, fn {_test, test_source} -> names?(test_source, inspect(module)) end)],
-        test != nil,
-        do: {{module, Path.relative_to_cwd(source)}, test}
+      {:ok, edited ++ Enum.map(deleted, fn {file, source} -> {:deleted, file, source} end)}
+    end
+  end
+
+  @doc """
+  How a change touches a `module` compiled from `file` (nil when unknown): `:file` when the file is
+  among its changed `files`, `{:test, how, test}` for the first of its `tests` (`touched_tests/4`) that
+  names the module, nil when it does neither. What a change touches has to be at 100%, in
+  `mix cover.changed` and in CI's report (`SymphonyElixir.CoverageReport`) alike.
+  """
+  @spec touch({module(), Path.t() | nil}, [Path.t()], [touched_test()]) :: touch() | nil
+  def touch({module, file}, files, tests), do: if(file in files, do: :file, else: touch_of_test(inspect(module), tests))
+
+  defp touch_of_test(name, tests) do
+    with {how, test, _source} <- Enum.find(tests, fn {_how, _test, source} -> names?(source, name) end), do: {:test, how, test}
+  end
+
+  # The app modules the change touches, `{module, file}` with how, by file then module.
+  defp touched_modules(app_modules, files, tests) do
+    touched =
+      for {module, source} <- app_modules,
+          compiled = {module, Path.relative_to_cwd(source)},
+          touch = touch(compiled, files, tests),
+          do: {compiled, touch}
+
+    Enum.sort_by(touched, fn {{module, file}, _touch} -> {file, inspect(module)} end)
   end
 
   defp git_step(git, args, action) do
@@ -523,20 +557,6 @@ defmodule SymphonyElixir.ChangedCoverage do
   end
 
   defp lines(output), do: String.split(output, "\n", trim: true)
-
-  @doc """
-  The modules compiled from the changed `lib/*.ex` files, as `{module, file}` sorted by file then
-  module. `modules` lists every module of the app with its source path.
-  """
-  @spec changed_modules([Path.t()], [{module(), Path.t()}]) :: [{module(), Path.t()}]
-  def changed_modules(files, modules) do
-    lib_files = files |> Enum.filter(&(String.starts_with?(&1, "lib/") and String.ends_with?(&1, ".ex"))) |> MapSet.new()
-
-    modules
-    |> Enum.map(fn {module, source} -> {module, Path.relative_to_cwd(source)} end)
-    |> Enum.filter(fn {_module, file} -> MapSet.member?(lib_files, file) end)
-    |> Enum.sort_by(fn {module, file} -> {file, inspect(module)} end)
-  end
 
   @doc """
   Whether `ignore_modules` (modules or regexes matched against the inspected name) lists `module`.

@@ -903,17 +903,10 @@ func (d *Driver) caBundleEnv() []string {
 		"GIT_SSL_CAINFO=" + d.CABundle}
 }
 
-// proxyEnv sends what goes out of the machine to the sandbox's proxy, and what goes to the loopback
-// (the sandbox's own servers: a QA app, a test's) straight there: the proxy serves only CONNECT to
-// its allowlist.
+// proxyEnv is the way out by the sandbox's own proxy, on port of the loopback.
 func proxyEnv(port int) []string {
-	proxy := "http://127.0.0.1:" + strconv.Itoa(port)
-	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy,
-		"NO_PROXY=" + loopbackHosts, "no_proxy=" + loopbackHosts}
+	return sandbox.ProxyEnvironment("http://127.0.0.1:" + strconv.Itoa(port))
 }
-
-// loopbackHosts are the loopback's names, NO_PROXY's.
-const loopbackHosts = "localhost,127.0.0.1,::1"
 
 // serveDesktop has the agent listen on the sandbox's desktop socket, once, and gives the socket to
 // the user: its folder is the user's alone, so no other sandbox reaches it.

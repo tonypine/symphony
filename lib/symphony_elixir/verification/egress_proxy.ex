@@ -16,6 +16,7 @@ defmodule SymphonyElixir.Verification.EgressProxy do
   # How many connections may wait to be accepted. Hex opens dozens at once, and past the default of 5
   # macOS resets them.
   @backlog 1024
+  @no_proxy "localhost,127.0.0.1,::1,[::1]"
   @head_limit_bytes 16_384
   @head_timeout_ms 10_000
   @connect_timeout_ms 10_000
@@ -27,6 +28,26 @@ defmodule SymphonyElixir.Verification.EgressProxy do
   @doc "The loopback port the proxy listens on."
   @spec port(pid()) :: :inet.port_number()
   def port(pid), do: GenServer.call(pid, :port)
+
+  @doc """
+  The variables that send a program's HTTP(S) through the proxy, and what goes to the loopback
+  straight there. Node reads them only when `NODE_USE_ENV_PROXY` says so (from 22.21 and 24.5; an
+  older one ignores it), and its `fetch` knows the IPv6 loopback only as a URL writes it, `[::1]`.
+  """
+  @spec environment(pid()) :: %{String.t() => String.t()}
+  def environment(pid) do
+    url = "http://127.0.0.1:#{port(pid)}"
+
+    %{
+      "HTTP_PROXY" => url,
+      "HTTPS_PROXY" => url,
+      "http_proxy" => url,
+      "https_proxy" => url,
+      "NO_PROXY" => @no_proxy,
+      "no_proxy" => @no_proxy,
+      "NODE_USE_ENV_PROXY" => "1"
+    }
+  end
 
   @spec stop(pid()) :: :ok
   def stop(pid) when is_pid(pid) do

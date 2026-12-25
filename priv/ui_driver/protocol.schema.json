@@ -75,8 +75,8 @@
       "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
     },
     "state": {
-      "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible", "out_of_view"],
-      "description": "visible: some of it is in view. out_of_view: it is shown, and scrolled out of the window or a scroll area, so a scroll brings it into view; left out by a platform that does not tell that from hidden (Android). Neither: hidden."
+      "enum": ["enabled", "selected", "current", "focused", "expanded", "checked", "visible", "out_of_view"],
+      "description": "current: the page marks it as the current one of its set (aria-current), as a navigation's link to the page that is open; the web's alone, left out by the other platforms and by an adapter from before it was added. selected: picked among others (a tab, an option, a row). visible: some of it is in view. out_of_view: it is shown, and scrolled out of the window or a scroll area, so a scroll brings it into view; left out by a platform that does not tell that from hidden (Android). Neither: hidden."
     },
     "frame": {
       "type": "object",

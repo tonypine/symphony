@@ -16,7 +16,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   primary current again. A place (`SymphonyElixir.RepoManifest.Places`) opens as its manifest says and
   answers once its proof is on screen (`SymphonyElixir.UiDriver.PlaceOpening`): the app stays open,
   unless the place needs other `launch_settings`, when it is started again in them and the answer says
-  so (`restarted`). `ui_places` lists them, with the one `showing`.
+  so (`restarted`). `ui_places` lists them, with the one `showing`;
+  with no app started it lists those of each product the pass drives, which the manifest alone says.
   `ui_appearance` waits until the app drew the switch; on a catalog entry whose address carries its
   appearance (`{appearance}` in the catalog's `url_template`), which no switch of the system draws again, it
   opens the entry again in the one asked for (`opened_again`).
@@ -107,7 +108,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # the most pixels a px is drawn with for that.
   @readable_crop_pixels 400
   @most_crop_density 16
-  @element_states ~w(enabled selected focused expanded checked visible)
+  @element_states ~w(enabled selected current focused expanded checked visible)
   @wait_fields ~w(state absent timeout_ms)
   # The roles that say no kind of element: whoever asks for one sees the words and not what holds them.
   @kindless_roles ~w(other text)
@@ -419,15 +420,21 @@ defmodule SymphonyElixir.Runner.UiTools do
   # (`read_software`): one the agent just added is one it can open.
   defp run_on_current_build("ui_stop_app", arguments, %{rebuild: %{}} = state), do: remembering_start("ui_stop_app", arguments, state)
 
-  defp run_on_current_build(name, arguments, %{rebuild: %{}} = state) when name in ["ui_start_app", "ui_open", "ui_catalog_list", "ui_catalog_draw"] do
+  defp run_on_current_build(name, arguments, %{rebuild: %{}} = state) when name in ["ui_start_app", "ui_open", "ui_catalog_list", "ui_catalog_draw"],
+    do: with({:ok, state} <- with_current_software(state), do: run_on_build_of(state, name, arguments))
+
+  defp run_on_current_build("ui_places", arguments, %{rebuild: %{}, sessions: sessions} = state) when sessions == %{},
+    do: with({:ok, state} <- with_current_software(state), do: run_guarded("ui_places", arguments, state))
+
+  defp run_on_current_build(name, arguments, state), do: run_guarded(name, arguments, state)
+
+  defp with_current_software(state) do
     case state.rebuild.read_software.(state.workspace) do
-      {:ok, %{manifest: _manifest, subjects: _subjects} = software} -> state |> Map.merge(software) |> run_on_build_of(name, arguments)
-      :unchanged -> run_on_build_of(state, name, arguments)
+      {:ok, %{manifest: _manifest, subjects: _subjects} = software} -> {:ok, Map.merge(state, software)}
+      :unchanged -> {:ok, state}
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
     end
   end
-
-  defp run_on_current_build(name, arguments, state), do: run_guarded(name, arguments, state)
 
   defp run_on_build_of(state, name, arguments) do
     if changed_since_start?(state), do: rebuilt(name, arguments, state), else: remembering_start(name, arguments, state)
@@ -834,7 +841,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_places", _arguments, state) do
     case state.sessions[state.primary] do
-      nil -> no_session(state)
+      nil -> {{:ok, places_before_start(state)}, state}
       entry -> on_session(state, entry, "ui_places", [], &list_places(&2, &1))
     end
   end
@@ -1374,6 +1381,12 @@ defmodule SymphonyElixir.Runner.UiTools do
          do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown}}, state}
   end
 
+  # Which places there are is the manifest's to say; which one shows, only the app's.
+  defp places_before_start(state) do
+    products = for product <- driven_products(state), do: %{"product" => product.name, "places" => Places.list(product)}
+    %{"products" => products, "app" => "not started", "next" => "{{tool:ui_start_app}} starts a product's app; {{tool:ui_open}} then opens one of its places by name."}
+  end
+
   # Asked by role alone, which elements there are is the question, and that there are none is its answer:
   # the same list as when there are some, empty. A name, a test id or a text says one is expected.
   defp find_told(state, entry, locator) do
@@ -1878,11 +1891,13 @@ defmodule SymphonyElixir.Runner.UiTools do
   # With no product named, the one app with a UI that is no catalog (among the pass's subjects, when
   # it has some); with several, the agent names one.
   defp unnamed_product(state) do
-    case Enum.filter(state.manifest.products, &(&1.ui != nil and &1.kind != :catalog and (state.subjects == [] or &1.name in state.subjects))) do
+    case driven_products(state) do
       [product] -> {:ok, product}
       products -> {:error, "invalid_params", "Name the product to start: one of #{Enum.map_join(products, ", ", & &1.name)}."}
     end
   end
+
+  defp driven_products(state), do: Enum.filter(state.manifest.products, &(&1.ui != nil and &1.kind != :catalog and (state.subjects == [] or &1.name in state.subjects)))
 
   # A catalog no `app` of its own serves has nothing to start: its components open through the app that shows them.
   defp subject(state, %{kind: :catalog, name: name} = product) do
@@ -2984,6 +2999,12 @@ defmodule SymphonyElixir.Runner.UiTools do
     {{:error, "timeout", detail <> told}, state}
   end
 
+  # What the element is in place of the state waited for: the states it does have, since the one the caller
+  # is after may go by another name (a navigation's link to the open page is current, not selected).
+  defp states_said("visible", _states), do: "hidden"
+  defp states_said(wanted, []), do: "not #{wanted}, and in no state"
+  defp states_said(wanted, states), do: "not #{wanted}, but #{Enum.join(states, ", ")}"
+
   # What a find of the same locator says now: the names nearest to it, as its not_found does, or the element
   # that is there and never reached the state.
   defp with_names_after_wait({{:error, "timeout", detail}, state}, entry, %{locator: locator, state: wanted}) do
@@ -2993,7 +3014,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         {{:error, "timeout", told}, state}
 
       {{:ok, %{"elements" => [element | _more]}}, state} ->
-        {{:error, "timeout", "#{detail}. It is there, #{if wanted == "visible", do: "hidden", else: "not #{wanted}"}: #{NearestNames.describe_element(element, locator)}"}, state}
+        {{:error, "timeout", "#{detail}. It is there, #{states_said(wanted, element["states"])}: #{NearestNames.describe_element(element, locator)}"}, state}
 
       {{:error, code, why}, state} ->
         {{:error, "timeout", "#{detail}. What is on the screen could not be read: #{code}: #{why}"}, state}
@@ -3247,7 +3268,12 @@ defmodule SymphonyElixir.Runner.UiTools do
       )
 
   defp tool_spec("ui_places"),
-    do: spec("ui_places", "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name.", %{})
+    do:
+      spec(
+        "ui_places",
+        "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name. With no app started yet, the places of each product you drive.",
+        %{}
+      )
 
   defp tool_spec("ui_look"),
     do:
@@ -3325,7 +3351,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_wait_for",
-        "For something that appears later, after an action: {{tool:ui_open}} has already waited for its page. Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
+        "For something that appears later, after an action: {{tool:ui_open}} has already waited for its page. Wait until an element matching the locator is in a state (visible by default: shown, in view or scrolled out of it, as {{tool:ui_find}} finds it; current: the web page marks it as the current one, as a navigation's link to the open page, which is not selected), or is gone (absent: true): no match is shown, hidden ones count as gone, and one whose name differs only in case or holds the name as whole words does not. Bounded: timeout_ms, at most #{@wait_max_ms}. A locator matching more than #{Protocol.find_limit()} elements, none of the first in the state, is invalid_params: make it more specific. A timeout on a browser says the page it waited on.",
         Map.merge(@locator, %{"state" => @element_state, "absent" => %{"type" => "boolean"}, "timeout_ms" => %{"type" => "integer", "minimum" => 1, "maximum" => @wait_max_ms}})
       )
 

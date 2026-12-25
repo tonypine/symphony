@@ -217,6 +217,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     const states = [];
     if (!node.disabled && node.getAttribute("aria-disabled") !== "true") states.push("enabled");
     if (node.getAttribute("aria-selected") === "true" || node.selected === true) states.push("selected");
+    if (!["", "false"].includes(node.getAttribute("aria-current")?.trim() ?? "")) states.push("current");
     if (document.activeElement === node) states.push("focused");
     if (node.getAttribute("aria-expanded") === "true" || (node.tagName === "DETAILS" && node.open)) states.push("expanded");
     if (node.checked === true || node.getAttribute("aria-checked") === "true") states.push("checked");

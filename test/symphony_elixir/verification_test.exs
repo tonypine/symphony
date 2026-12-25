@@ -457,7 +457,8 @@ defmodule SymphonyElixir.VerificationTest do
       env = File.read!(Path.join(workspace, "dev-server-env.txt"))
       assert env =~ "SYMPHONY_VERIFICATION_PORT=#{port}\n"
       assert [_line, proxy_port] = Regex.run(~r/^HTTPS_PROXY=http:\/\/127\.0\.0\.1:(\d+)$/m, env)
-      assert env =~ "NO_PROXY=localhost,127.0.0.1,::1\n"
+      assert env =~ "NO_PROXY=localhost,127.0.0.1,::1,[::1]\n"
+      assert env =~ "NODE_USE_ENV_PROXY=1\n"
       assert [_line, tmp_dir] = Regex.run(~r/^TMPDIR=(.+)$/m, env)
       assert File.dir?(tmp_dir)
       assert env =~ "SYMPHONY_VERIFICATION_SOCKET=#{Path.join(real_path(tmp_dir), "serve.sock")}\n"

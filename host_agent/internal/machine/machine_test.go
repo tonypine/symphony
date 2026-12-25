@@ -116,8 +116,13 @@ func TestAMacReadsItsFiguresWithoutProc(t *testing.T) {
 	if figures.RAMUsedMB == nil || *figures.RAMUsedMB <= 0 || figures.CPUPercent != nil {
 		t.Fatalf("figures %+v", figures)
 	}
-	// This loop keeps a core busy, so the CPU use since the first reading is above zero.
-	for started := time.Now(); time.Since(started) < 300*time.Millisecond; {
+	// This loop keeps a core busy until the kernel counts time not idle since the first reading, so the CPU
+	// use since then is above zero. A Mac under load adds to its counts late: for a second they may not move.
+	busyAt := func() uint64 {
+		times, _ := kernelCPUTimes()
+		return times.Total - times.Idle
+	}
+	for first, started := busyAt(), time.Now(); time.Since(started) < 300*time.Millisecond || (busyAt() == first && time.Since(started) < 10*time.Second); {
 	}
 	if busy := sampler.Read().CPUPercent; busy == nil || *busy <= 0 || *busy > 100 {
 		t.Fatalf("cpu use %v", busy)

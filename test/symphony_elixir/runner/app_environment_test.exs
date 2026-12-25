@@ -596,7 +596,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     root = Path.join(System.tmp_dir!(), "app-environment-proxy-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
 
-    saved = for name <- ~w(HTTPS_PROXY https_proxy TMPPREFIX SYMPHONY_RUN_TOKEN ANTHROPIC_API_KEY), do: {name, System.get_env(name)}
+    saved = for name <- ~w(HTTPS_PROXY https_proxy NODE_USE_ENV_PROXY TMPPREFIX SYMPHONY_RUN_TOKEN ANTHROPIC_API_KEY), do: {name, System.get_env(name)}
 
     on_exit(fn ->
       File.rm_rf(root)
@@ -604,6 +604,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     end)
 
     System.put_env("HTTPS_PROXY", "http://proxy.test:3128")
+    System.put_env("NODE_USE_ENV_PROXY", "1")
     System.put_env("TMPPREFIX", "/tmp/run/zsh")
     System.put_env("https_proxy", "http://user:fake-pass@proxy.test:3128")
     System.put_env("SYMPHONY_RUN_TOKEN", "fake-run-token")
@@ -616,6 +617,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     variables = root |> Path.join("app.env") |> File.read!() |> String.split("\n", trim: true) |> Map.new(&List.to_tuple(String.split(&1, "=", parts: 2)))
 
     assert variables["HTTPS_PROXY"] == "http://proxy.test:3128"
+    assert variables["NODE_USE_ENV_PROXY"] == "1"
     assert variables["TMPPREFIX"] == "/tmp/run/zsh"
     refute Map.has_key?(variables, "https_proxy")
     refute Map.has_key?(variables, "SYMPHONY_RUN_TOKEN")

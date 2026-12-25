@@ -8,7 +8,7 @@ defmodule SymphonyElixir.QaSeedTest do
   alias SymphonyElixir.Conductor.PlanTrace
   alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload, VmUsage}
   alias SymphonyElixir.QaSeed
-  alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
+  alias SymphonyElixir.{Questions, RunStore, Situation, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.TicketEvents.Journal
   alias SymphonyElixir.Workflow
   alias SymphonyElixirWeb.ControlApiController
@@ -156,8 +156,6 @@ defmodule SymphonyElixir.QaSeedTest do
 
   test "TP-1560: a merged parent waits on its one sub-ticket, and closes once the Director cancels it", %{repo_key: repo_key, dir: dir} do
     assert QaSeed.load(dir, now: @now) == :ok
-    settings = Config.settings!()
-    terminal_states = settings.tracker.terminal_states
 
     # A merged parent that is no plan, waiting on its one open sub-ticket: its status names that
     # sub-ticket and never the epic review.
@@ -171,7 +169,7 @@ defmodule SymphonyElixir.QaSeedTest do
       limit: 4,
       symphony_pause: nil,
       max_tries: 3,
-      terminal_states: terminal_states
+      terminal_states: Config.settings!().tracker.terminal_states
     }
 
     status = Situation.compute(waiting, [], live, RunStore.list_all_ticket_states())
@@ -197,9 +195,8 @@ defmodule SymphonyElixir.QaSeedTest do
     # the seed keeps Symphony paused.
     assert %{"to_state" => "Canceled"} = control(:cancel, %{"issue_identifier" => "QA-115"}, orchestrator, moves)
     assert {:ok, %{parent: %{done: 0, total: 0}}} = Tracker.fetch_issue_by_identifier("QA-115")
-    assert {:ok, parent} = Tracker.fetch_issue_by_identifier("QA-114")
-    assert SubIssueWait.close?(parent, terminal_states, settings)
 
+    # The orchestrator may have polled already, and closed QA-114, by the time the move answers.
     send(orchestrator, :run_poll_cycle)
     assert_receive {:memory_tracker_state_update, "qa-seed-114", "Done"}, 5_000
     assert {:ok, %{state: "Done"}} = Tracker.fetch_issue_by_identifier("QA-114")

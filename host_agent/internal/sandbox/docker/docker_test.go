@@ -373,7 +373,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"--mount type=bind,src=/usr/local/bin/symphony-agent,dst=/usr/local/bin/symphony-build,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
-		"-e NO_PROXY=localhost,127.0.0.1,::1 -e no_proxy=localhost,127.0.0.1,::1 ",
+		"-e NO_PROXY=localhost,127.0.0.1,::1,[::1] -e no_proxy=localhost,127.0.0.1,::1,[::1] -e NODE_USE_ENV_PROXY=1 ",
 		"-e SYMPHONY_PACKAGE_CACHE=http://127.0.0.1:",
 		"-e TMPDIR=/tmp ",
 		"--pull never ",
