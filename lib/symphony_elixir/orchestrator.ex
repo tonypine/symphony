@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Orchestrator do
     Connected,
     DispatchLoop,
     ErrorSentence,
+    FailureCause,
     Handoff,
     Harnesses,
     IdlePark,
@@ -89,9 +90,10 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Infrastructure.HostVmReplace
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
+  alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss, SetupSteps}
-  alias SymphonyElixir.RemoteRuns.SandboxRemoval
+  alias SymphonyElixir.RemoteRuns.{SandboxRemoval, SessionTranscripts}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -6607,8 +6609,14 @@ defmodule SymphonyElixir.Orchestrator do
 
     case run_transcript(issue_id, run_id, running_entry) do
       {:ok, path} -> record_run_ended_with_transcript(repo_key, issue_id, path, payload, opts)
-      :none -> TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+      :none -> record_run_ended_without_transcript(repo_key, issue_id, payload, opts)
     end
+  end
+
+  # A run on a host had its runner send its sessions, before its end or, a stopped one, after it.
+  defp record_run_ended_without_transcript(repo_key, issue_id, payload, opts) do
+    TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+    SessionTranscripts.attach_after_run_ended(issue_id)
   end
 
   # What a run that changed code changed, as its `run.changed` event, read from git alone
@@ -6674,30 +6682,44 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The transcript is copied and hashed in a task, so a large one never holds up the orchestrator;
-  # the event keeps the time the run ended. A transcript the store refuses, or a task that can't
-  # start, leaves the event without it.
+  # the event keeps the time the run ended. One larger than an artifact goes in parts. A transcript the
+  # store refuses, or a task that can't start, leaves the event without it, and the ticket says why.
   defp record_run_ended_with_transcript(repo_key, issue_id, path, payload, opts) do
     case start_task_supervisor_child(fn -> ingest_run_transcript(repo_key, issue_id, path, payload, opts) end) do
-      {:ok, _pid} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Recording run.ended without its transcript on issue_id=#{issue_id} run_id=#{payload.run_id}: #{inspect(reason)}")
-        TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+      {:ok, _pid} -> :ok
+      {:error, reason} -> record_run_ended_and_why(repo_key, issue_id, reason, payload, opts)
     end
   end
 
   defp ingest_run_transcript(repo_key, issue_id, path, payload, opts) do
-    meta = %{repo_key: repo_key, issue_id: issue_id, kind: "transcript", run_id: payload.run_id}
-
-    case Artifacts.ingest(path, meta, roots: [Transcript.root(:claude)]) do
-      {:ok, %{id: id}} ->
-        TicketSignals.record_event(repo_key, issue_id, "run.ended", Map.put(payload, :transcript, id), [artifacts: [id]] ++ opts)
+    case keep_run_transcript(path, %{repo_key: repo_key, issue_id: issue_id, kind: "transcript", run_id: payload.run_id}) do
+      {:ok, [first | _parts] = ids} ->
+        TicketSignals.record_event(repo_key, issue_id, "run.ended", Map.put(payload, :transcript, first), [artifacts: ids] ++ opts)
 
       {:error, reason} ->
-        Logger.warning("Recording run.ended without its transcript on issue_id=#{issue_id} run_id=#{payload.run_id}: #{inspect(reason)}")
-        TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+        record_run_ended_and_why(repo_key, issue_id, reason, payload, opts)
     end
+  end
+
+  # Only a file under Claude Code's projects folder is read: `Artifacts.ingest/3` looks at where it is before its size.
+  defp keep_run_transcript(path, meta) do
+    case Artifacts.ingest(path, meta, roots: [Transcript.root(:claude)]) do
+      {:ok, %{id: id}} ->
+        {:ok, [id]}
+
+      {:error, reason} when reason in [:too_large, :unsupported_mime] ->
+        with {:ok, bytes} <- File.read(path), do: LocalSink.ingest_session(meta, bytes, "Agent session #{Path.basename(path, ".jsonl")}")
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp record_run_ended_and_why(repo_key, issue_id, reason, payload, opts) do
+    Logger.warning("Recording run.ended without its transcript on issue_id=#{issue_id} run_id=#{payload.run_id}: #{inspect(reason)}")
+    TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, opts)
+    text = "The agent's session of run #{payload.run_id} could not be kept: #{FailureCause.describe(reason)}."
+    TicketSignals.record_event(repo_key, issue_id, "note", %{text: String.slice(text, 0, 2_000)}, run_id: payload.run_id, idempotency: "session_not_kept:#{payload.run_id}")
   end
 
   defp run_events(issue_id, type, keep?) do
@@ -8961,7 +8983,12 @@ defmodule SymphonyElixir.Orchestrator do
       transcript_buffer_size: length(lines)
     }
     |> Map.merge(kept_run_tokens(Map.get(record, :tokens)))
+    |> Map.merge(kept_reported_tokens(Map.get(record, :reported_tokens)))
   end
+
+  # A row an earlier build wrote says nothing of how far the count was read.
+  defp kept_reported_tokens(%{usage_series: series} = reported), do: reported |> last_reported_fields() |> Map.put(:usage_series, series)
+  defp kept_reported_tokens(_none), do: %{}
 
   defp kept_run_tokens(%{} = tokens) do
     count = fn key -> if is_integer(tokens[key]) and tokens[key] > 0, do: tokens[key], else: 0 end
@@ -9276,6 +9303,7 @@ defmodule SymphonyElixir.Orchestrator do
       codex_app_server_pid: Map.get(running_entry, :codex_app_server_pid),
       turn_count: Map.get(running_entry, :turn_count, 0),
       tokens: run_tokens(running_entry),
+      reported_tokens: reported_tokens(running_entry),
       reviewer_tokens: reviewer_tokens(running_entry),
       transcript_buffer: transcript_buffer_list(running_entry),
       transcript_buffer_size: transcript_buffer_size(running_entry),
@@ -9308,6 +9336,7 @@ defmodule SymphonyElixir.Orchestrator do
       codex_app_server_pid: Map.get(running_entry, :codex_app_server_pid),
       turn_count: Map.get(running_entry, :turn_count, 0),
       tokens: run_tokens(running_entry),
+      reported_tokens: reported_tokens(running_entry),
       reviewer_tokens: reviewer_tokens(running_entry),
       transcript_buffer: transcript_buffer_list(running_entry),
       transcript_buffer_size: transcript_buffer_size(running_entry),
@@ -9327,6 +9356,20 @@ defmodule SymphonyElixir.Orchestrator do
       cache_creation_input_tokens: entry_cache_creation_input_tokens(running_entry),
       output_tokens: entry_output_tokens(running_entry),
       total_tokens: entry_total_tokens(running_entry)
+    }
+  end
+
+  # How far the run's current count was read (`usage_series` names it, `start_usage_series/2`): what the
+  # next report of that count is measured against. It is written with the totals it is part of
+  # (`run_tokens/1`), so a run taken back adds only what came since (`kept_reported_tokens/1`).
+  defp reported_tokens(running_entry) when is_map(running_entry) do
+    %{
+      usage_series: Map.get(running_entry, :usage_series),
+      uncached_input_tokens: last_reported_token(running_entry, :uncached_input),
+      cached_input_tokens: last_reported_token(running_entry, :cached_input),
+      cache_creation_input_tokens: last_reported_token(running_entry, :cache_creation_input),
+      output_tokens: last_reported_token(running_entry, :output),
+      total_tokens: last_reported_token(running_entry, :total)
     }
   end
 
@@ -10998,22 +11041,26 @@ defmodule SymphonyElixir.Orchestrator do
     else
       running_entry
       |> Map.put(:usage_series, series)
-      |> Map.merge(%{
-        last_reported_uncached_input_tokens: 0,
-        last_reported_cached_input_tokens: 0,
-        last_reported_cache_creation_input_tokens: 0,
-        last_reported_output_tokens: 0,
-        last_reported_total_tokens: 0,
-        codex_last_reported_input_tokens: 0,
-        codex_last_reported_cached_input_tokens: 0,
-        codex_last_reported_cache_creation_input_tokens: 0,
-        codex_last_reported_output_tokens: 0,
-        codex_last_reported_total_tokens: 0
-      })
+      |> Map.merge(last_reported_fields(%{uncached_input_tokens: 0, cached_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, total_tokens: 0}))
     end
   end
 
   defp start_usage_series(running_entry, _update), do: running_entry
+
+  defp last_reported_fields(reported) do
+    %{
+      last_reported_uncached_input_tokens: reported.uncached_input_tokens,
+      last_reported_cached_input_tokens: reported.cached_input_tokens,
+      last_reported_cache_creation_input_tokens: reported.cache_creation_input_tokens,
+      last_reported_output_tokens: reported.output_tokens,
+      last_reported_total_tokens: reported.total_tokens,
+      codex_last_reported_input_tokens: reported.uncached_input_tokens,
+      codex_last_reported_cached_input_tokens: reported.cached_input_tokens,
+      codex_last_reported_cache_creation_input_tokens: reported.cache_creation_input_tokens,
+      codex_last_reported_output_tokens: reported.output_tokens,
+      codex_last_reported_total_tokens: reported.total_tokens
+    }
+  end
 
   defp last_reported_token(running_entry, :uncached_input) do
     case Map.get(running_entry, :last_reported_uncached_input_tokens) do

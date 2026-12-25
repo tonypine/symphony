@@ -6,6 +6,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Inbox.Item
   alias SymphonyElixir.{Pauses, Questions, TicketEvents, TicketSignals, TicketState}
+  alias SymphonyElixir.PhaseSteps.LocalSink
 
   @repo_key "loop-repo"
   @issue_id "issue-dispatch-loop"
@@ -764,6 +765,8 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       %{root: root, own: Path.join([root, "-Users-tonypine-symphony-workspaces-symphony-TP-1082", @session <> ".jsonl"])}
     end
 
+    defp not_kept_notes, do: for(%{payload: %{text: text}} <- TicketEvents.query(@issue_id, types: ["note"], limit: :all), text =~ "could not be kept", do: text)
+
     test "a Claude Code run ends naming its transcript, which opens from the artifacts directory", %{own: own} do
       write!(own, @transcript)
       pid = start_orchestrator(:TranscriptKept)
@@ -802,6 +805,20 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       end
 
       assert Artifacts.list() == []
+    end
+
+    test "a run on a host ends with the session its runner sent, on this Mac or not" do
+      run = %{repo_key: @repo_key, issue_id: @issue_id, run_id: "run-1"}
+      {:ok, [id]} = LocalSink.ingest_artifact(run, @transcript, %{kind: "transcript", label: "Session", extension: ".jsonl"})
+      session = %{"session_id" => @session}
+      reported = &TicketEvents.record(@repo_key, @issue_id, "agent.event", %{run_id: "run-1", kind: &1, data: &2}, [run_id: "run-1"] ++ &3)
+      {:ok, _event} = reported.("session", session, [])
+      {:ok, _event} = reported.("transcript", Map.put(session, "run_ids", ["run-1"]), artifacts: [id])
+      pid = start_orchestrator(:TranscriptSent)
+
+      send_down(pid, "run-1", "In Progress", :normal, Keyword.put(claude_run(), :worker_host, "linux-vm"))
+
+      assert [%{artifacts: [^id]}] = run_ended()
     end
 
     test "a reported path outside Claude Code's projects folder, or not .jsonl, is not ingested", %{root: root} do
@@ -871,6 +888,23 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert DateTime.compare(at, before_end) != :lt and DateTime.compare(at, released) != :gt
     end
 
+    test "a transcript larger than one artifact is kept in parts, all on run.ended", %{own: own} do
+      write_workflow_file!(Workflow.workflow_file_path())
+      File.write!(Workflow.symphony_file_path(), "ledger:\n  artifact_max_bytes: 200\n", [:append])
+      Cache.clear()
+      entries = for number <- 1..3, do: Jason.encode!(%{n: number, text: String.duplicate("x", 100)}) <> "\n"
+      write!(own, Enum.join(entries))
+      pid = start_orchestrator(:TranscriptInParts)
+
+      log = await_tasks(fn -> send_down(pid, "run-1", "In Progress", :normal, claude_run()) end)
+
+      assert [%{artifacts: [first | _rest] = ids, payload: %{transcript: first}}] = run_ended()
+      kept = for id <- ids, {:ok, path} = Artifacts.path(id), do: File.read!(path)
+      assert kept == entries
+      assert {:ok, %{kind: "transcript", label: "Agent session #{@session}, part 1 of 3"}} = Artifacts.get(first)
+      refute log =~ "without its transcript"
+    end
+
     test "a transcript the store refuses leaves run.ended without it, logged once", %{own: own} do
       write!(own, "not json lines\n")
       pid = start_orchestrator(:TranscriptRefused)
@@ -880,6 +914,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert [%{artifacts: [], payload: payload}] = run_ended()
       refute Map.has_key?(payload, :transcript)
       assert Artifacts.list() == []
+      assert ["The agent's session of run run-1 could not be kept: " <> _why] = not_kept_notes()
     end
 
     test "a copy that can't start leaves run.ended without the transcript, logged", %{own: own} do
@@ -892,6 +927,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert log =~ "Recording run.ended without its transcript on issue_id=#{@issue_id} run_id=run-1: :task_supervisor_unavailable"
       assert [%{artifacts: [], payload: payload}] = run_ended()
       refute Map.has_key?(payload, :transcript)
+      assert ["The agent's session of run run-1 could not be kept: " <> _why] = not_kept_notes()
     end
   end
 

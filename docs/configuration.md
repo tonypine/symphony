@@ -2493,7 +2493,7 @@ audit stream (NDJSON) is available from `/api/v1/audit`, and each day's chain ve
 `/api/v1/audit/verify?date=YYYY-MM-DD` (see SPEC §13.8.2). Per-issue transcripts are available in
 the Mac app and as JSON at
 `/api/v1/repos/<repo_key>/issues/<issue_identifier>/transcript` (or
-`/api/v1/issues/<issue_identifier>/transcript` for the default repository).
+`/api/v1/issues/<issue_identifier>/transcript` for the default repository), a finished ticket's too.
 
 **Control plane.** CLI commands (`mix symphony.pause`, `symphony.resume`, `symphony.stop`,
 `symphony.pr`) reach the running daemon over a loopback HTTP control plane on the dashboard port.
@@ -3666,7 +3666,8 @@ ledger:
 ```
 
 - `artifact_max_bytes` (default `52428800`, 50 MB): the largest file Symphony stores as an
-  artifact; a larger one is refused. A picture of a whole 5120×2880 QA screen is 14 to 19 MB.
+  artifact; a larger one is refused, but for a run's agent session, which is kept whole in several
+  artifacts (of at most 90% of it when the run's runner sent them). A picture of a whole 5120×2880 QA screen is 14 to 19 MB.
 
 - `prompt_brief_enabled` (default `true`): every agent prompt that carries the ticket's state also
   carries a summary of the ticket's whole history, read from its ledger, after the ticket state:

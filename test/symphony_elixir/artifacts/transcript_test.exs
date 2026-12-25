@@ -114,6 +114,21 @@ defmodule SymphonyElixir.Artifacts.TranscriptTest do
     end
   end
 
+  describe "a session file split in parts" do
+    test "stays whole while it fits, and is cut between entries when it does not" do
+      assert Transcript.split(~s({"n":1}\n{"n":2}\n), 16) == [~s({"n":1}\n{"n":2}\n)]
+      assert Transcript.split(~s({"n":1}\n{"n":2}\n), 10) == [~s({"n":1}\n), ~s({"n":2}\n)]
+      assert Enum.map(1..2, &Transcript.part_label("Session", &1, 2)) == ["Session, part 1 of 2", "Session, part 2 of 2"]
+      assert Transcript.part_label("Session", 1, 1) == "Session"
+    end
+
+    test "says in the place of an entry cut off inside a character how large it was, and keeps the rest" do
+      assert [kept] = Transcript.split(~s({"n":1}\n{"n":"\xC3), 1_000)
+      assert [~s({"n":1}), left_out] = String.split(kept, "\n", trim: true)
+      assert %{"subtype" => "entry_left_out", "content" => "An entry of 7 bytes is left out here: it is not text."} = Jason.decode!(left_out)
+    end
+  end
+
   test "a Codex session, or one of no known runtime, has none", %{root: root} do
     reported = write!(root, "-w/#{@session}.jsonl")
 

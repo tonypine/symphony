@@ -92,7 +92,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.Runner.{Answers, AppServices, CommitBuilds, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
   alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
   alias SymphonyElixir.Runner.{PackageCache, PlaywrightBrowser}
-  alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers, TicketFiles}
+  alias SymphonyElixir.Runner.{Runtimes, SavedWork, SessionTranscripts, Steers, TicketFiles}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
@@ -168,6 +168,8 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk(%{"kind" => "save_work"} = spec, options) do
     context = context(spec, options)
     :ok = save_work(context, "passed")
+    # Its ticket may have ended, and its sandbox go once this run does: the sessions only it holds go to the ticket.
+    :ok = SessionTranscripts.send_earlier(context)
     _seq = ReportBuffer.append("run.finished", %{run_id: context.run_id, outcome: "passed"}, nil, server: context.report_buffer)
     {:done, :handed_off}
   end
@@ -188,6 +190,7 @@ defmodule SymphonyElixir.Runner.Walk do
              context = playwright_browser(context, manifest, options),
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
+          :ok = SessionTranscripts.send_earlier(context)
           manifest = driven_manifest(manifest, context.kind, spec)
 
           context =
@@ -352,6 +355,7 @@ defmodule SymphonyElixir.Runner.Walk do
     else
       facts = end_facts(context, outcome)
       save_work(context, outcome)
+      :ok = SessionTranscripts.send_own(context)
 
       payload =
         %{run_id: context.run_id, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}

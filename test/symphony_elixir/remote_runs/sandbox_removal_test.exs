@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemovalTest do
   # host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Infrastructure, TicketEvents, TicketSignals}
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, TicketEvents, TicketSignals}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
   alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedPullRequestRun, Placement, SandboxRemoval, SavedWork}
 
@@ -553,6 +553,75 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemovalTest do
       assert %{"run_id" => "t19-10-1"} = SavedWork.latest(@repo, "t19")
     end
 
+    test "of a run that was lost first has its agent's session saved from the sandbox, whose removal comes with that run's end" do
+      host = host!("linux")
+      ended!("t40")
+      :ok = RunStore.update_ticket_state("t40", %{issue_identifier: "SY-40"})
+      dispatched!("t40", "t40-10-1", host)
+      session!("t40", "t40-10-1", "s-1")
+      finished!("t40", "t40-10-1")
+
+      # The host has no place for the run now: the sandbox stays, and the next report asks again.
+      HostDispatchDouble.answer({:held, :no_free_slot})
+      log = capture_log(fn -> report!(host, sandboxes: ["default-t40"], runs: [gone("t40-10-1")]) end)
+      assert_received {:save_asked, _held, _ticket, ^host}
+      assert log =~ "The sandbox of ended ticket t40 on host #{host} stays until its agent's session is kept"
+      assert commands(host) == []
+
+      HostDispatchDouble.answer(:placed)
+      report!(host, sandboxes: ["default-t40"], runs: [gone("t40-10-1")])
+      assert_received {:save_asked, save_run, %{identifier: "SY-40"}, ^host}
+      report!(host, sandboxes: ["default-t40"], runs: [gone("t40-10-1")])
+      refute_received {:save_asked, _again, _ticket, _host}
+      assert commands(host) == []
+
+      # It sent the session, and its end takes the sandbox.
+      sent = %{run_id: save_run, kind: "transcript", data: %{"session_id" => "s-1", "run_ids" => ["t40-10-1"], "part" => 1, "parts" => 1}}
+      {:ok, _event} = TicketEvents.record(@repo, "t40", "agent.event", sent, run_id: save_run)
+      assert Dispatcher.finish(save_run) == :ok
+      assert [{"run.stop", _run}, {"run.remove", _same_run}] = commands(host)
+      assert notes("t40") == []
+    end
+
+    test "names on the ticket a session its sandbox did not hold either, and one of a sandbox its host no longer lists" do
+      host = host!("linux")
+      ended!("t41")
+      dispatched!("t41", "t41-10-1", host)
+      session!("t41", "t41-10-1", "s-1")
+      finished!("t41", "t41-10-1")
+      report!(host, sandboxes: ["default-t41"], runs: [gone("t41-10-1")])
+      assert_received {:save_asked, save_run, %{identifier: "t41"}, ^host}
+
+      {:ok, _event} = TicketEvents.record(@repo, "t41", "work.save_failed", %{run_id: save_run, error: "No clone."}, run_id: save_run)
+      assert Dispatcher.finish(save_run) == :ok
+      assert [{"run.stop", _run}, {"run.remove", _same_run}] = commands(host)
+      assert notes("t41") == ["The agent's session s-1 (run t41-10-1) was never sent to Symphony, and its sandbox on host #{host} is removed."]
+
+      ended!("t42")
+      dispatched!("t42", "t42-10-1", host)
+      session!("t42", "t42-10-1", "s-2")
+      finished!("t42", "t42-10-1")
+      assert SandboxRemoval.after_ticket_ended(@repo, "t42") == :ok
+      refute_received {:save_asked, _run, _ticket, _host}
+      assert ["The agent's session s-2 (run t42-10-1) was never sent" <> _rest] = notes("t42")
+    end
+
+    test "keeps the saved work, saying why, while a session in it can't be put on the ticket", %{saved_work_root: root} do
+      ended!("t43")
+      saved!(root, "t43")
+      File.write!(Path.join([root, @repo, "t43", "t43-10-1", "session.jsonl"]), "{}\n")
+      ended = fn -> SandboxRemoval.after_ticket_ended(@repo, "t43") end
+
+      log = capture_log(fn -> run_store_table_unreadable(Infrastructure.Secret.table(), ended) end)
+      assert log =~ "A session in the saved work of ticket t43 is not on it yet: the agent's session run t43-10-1 saved"
+      assert log =~ "The saved work of ended ticket t43 was not removed:"
+      assert %{"run_id" => "t43-10-1"} = SavedWork.latest(@repo, "t43")
+
+      assert ended.() == :ok
+      assert SavedWork.latest(@repo, "t43") == nil
+      assert [%{payload: %{kind: "transcript"}, artifacts: [_id]}] = TicketEvents.query("t43", types: ["agent.event"])
+    end
+
     test "says what it could not read, and what it could not record, and goes on" do
       host = host!("linux")
       ended!("t9")
@@ -890,6 +959,12 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemovalTest do
   defp finished!(issue_id, run_id) do
     {:ok, _event} = TicketEvents.record(repo_of(issue_id), issue_id, "run.finished", %{run_id: run_id, outcome: "passed"}, run_id: run_id)
   end
+
+  defp session!(issue_id, run_id, session_id) do
+    {:ok, _event} = TicketEvents.record(@repo, issue_id, "agent.event", %{run_id: run_id, kind: "session", data: %{"session_id" => session_id}}, run_id: run_id)
+  end
+
+  defp notes(issue_id), do: for(%{payload: %{text: text}} <- TicketEvents.query(issue_id, types: ["note"]), do: text)
 
   defp repo_of(_issue_id), do: @repo
 

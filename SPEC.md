@@ -297,6 +297,12 @@ Fields:
 - `last_reported_cache_creation_input_tokens` (integer)
 - `last_reported_output_tokens` (integer)
 - `last_reported_total_tokens` (integer)
+- `usage_series` (integer or null)
+  - The count the `last_reported_*` figures belong to. A report of the same count adds what it gained
+    since them; a report of another count starts from zero.
+  - The run's durable record MUST keep `usage_series` and the `last_reported_*` figures
+    (`reported_tokens`) in the same write as the run's totals, and a run taken back after a restart
+    MUST start from all of them, so the next report adds only what came since.
 - `codex_*_tokens` compatibility aliases for older callers
 - `turn_count` (integer)
   - Number of coding-agent turns started within the current worker lifetime.
@@ -1105,10 +1111,36 @@ letter or a digit as "-">/<session id>.jsonl`, when that file exists, else the o
 A Code Review or QA run, which starts its agent itself, has one when its run profile's harness is
 `claude`. That folder is a sensitive
 path, so only a `.jsonl` file under it is ingested; a reported path anywhere else is ignored and
-logged. A Codex run, a run on a remote worker and a run with no session id have none. The copy is
+logged. A Codex run, a run on an SSH worker and a run with no session id have none. The copy is
 made in a task the orchestrator does not wait for, and the event keeps the time the run ended. A
-transcript the store refuses (over the size cap, not JSON lines, gone) leaves the event without
-one, logged once; the run still records exactly one `run.ended`.
+transcript over the size cap is kept in several artifacts, cut between entries, all in the event's
+`artifacts` in order and the first in `payload.transcript`; an entry too large for one by itself, or that
+is no text, is replaced by an entry that says its size and why. A transcript the store refuses all the same
+(not JSON lines, gone) leaves the event without one, logged once, and a note on the ticket says why; the run
+still records exactly one `run.ended`.
+
+A run on a host has the same, whatever its kind and however it ended: its runner sends each session the run
+was in, whole, before it reports the run's end, as an `agent.event` of kind `transcript` whose artifact is the
+session file (`data`: `session_id`, `run_ids`, `part`, `parts`), the run's secrets taken out of it as out of
+any report. Symphony puts those artifacts on the `run.ended` of the runs the event names that reported
+that session themselves, whichever of the two is written first; `payload.transcript` stays empty for them. A
+session over 90% of the size cap goes in several artifacts, cut between entries; an entry too large for one
+by itself is replaced by an entry that says its size and why it is left out. A session that cannot be sent is a
+note on the ticket with why. A walk that crashed, or that its runner killed as it did not stop in time, has its
+sessions sent by the runner before the run's end. The sessions of a run whose runner was gone before it could
+send them are kept from wherever they are:
+
+- from the run's saved work, which Symphony holds: as the run's end is applied, and before a save is removed (by a
+  newer one, the ticket's end or Start over), a session file in it that Symphony was not sent whole goes on the ticket in
+  the same parts and events, without the values of the repository's secrets Symphony keeps. A save whose session
+  can't be put there stays, and is tried again at the next of those moments;
+- from the sandbox that holds them, by the ticket's next run there, or by a run that saves its work
+  (`unsent_sessions` of the run spec's context). When the ticket ended, a sandbox its host lists that may hold one is
+  sent such a run first, and is removed at that run's end; while the host has no place for it, each report of the host
+  asks again.
+
+A session that a removed sandbox held all the same (that run did not find it, Start over, a VM a person deleted) MUST be
+named by a note on the ticket.
 
 On a host a pass works in the ticket's own clone, and writes nothing there. Every file of it (the
 pictures and reports of the QA tools, the Gallery pictures to judge, what its agents write, the files
@@ -5755,7 +5787,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   failing the save, named), each sent with its SHA-256 to
   Symphony, which keeps them outside every clone (a run's pieces together at most 8 GB; a piece whose upload was cut off
   is removed), then `work.saved` (or `work.save_failed` with why). Only the ticket's last save is kept, and the ticket's
-  end or Start over removes it. A run placed on a host of the same system that does not hold the ticket's sandbox puts
+  end or Start over removes it, once each session in it is on the ticket (section 4.1.11's `run.ended`). A run placed on a host of the same system that does not hold the ticket's sandbox puts
   the last save back in a clone made new; one placed on a host whose sandbox of the ticket is older than the last save
   (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
   whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
@@ -5789,7 +5821,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   that was never saved or pushed, so it stays on every host the ticket ran on until the ticket ends. One module
   decides what is garbage, and only this is: the sandboxes of a ticket that ended (its record holds a terminal state
   of its repository, and is settled in it) and that Symphony keeps no run spec of, on every host its events or the hosts' last reports
-  place it; a pull request's own sandbox once its run finished; and a sandbox whose removal was decided (a
+  place it (one that may hold an agent session Symphony was never sent, once a run saved it); a pull request's own sandbox once its run finished; and a sandbox whose removal was decided (a
   `run.removed` on that host with no run sent there since: the ticket's end, Start over; the event says which, as
   `reason`) and that its host still lists. A removal decided for a ticket's end is carried no further once the ticket
   is open again: its saved work was forgotten at that end, so a sandbox a host still lists stays until the ticket
@@ -8493,7 +8525,10 @@ Minimum endpoints:
     transcript buffer, in chronological order where possible.
   - `GET /api/v1/issues/<issue_identifier>/transcript` MAY be supported as a current/default-repository
     shortcut.
-  - If no matching issue/transcript is known to the current state, return `404` with an error response.
+  - An issue that is not in the current state (a finished one) MUST be answered from its record: `events` of
+    the newest run that kept a transcript, its `run_id`, and `runs`, every ended run that kept one, newest
+    first, each with its `transcripts`' artifacts.
+  - If neither the current state nor the issue's record holds a transcript, return `404` with an error response.
 
 - `POST /api/v1/refresh`
   - Queues an immediate tracker poll + reconciliation cycle (best-effort trigger; implementations

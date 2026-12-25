@@ -231,6 +231,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{"stage" => "save", "waiting" => "saving 1 ticket's work"} = replacing.vm_replace
       assert_receive {CommandStream, :command, %{type: "run.start", run_id: save_run, spec: %{kind: "save_work"} = spec}}
       assert %{ticket: %{issue_id: @issue_id}, session: %{resume_id: "session-0"}, host_id: ^host_id, repo: %{branch: "auto/SY-1"}} = spec
+      assert %{"unsent_sessions" => []} = spec.context
       assert [%{payload: %{run_id: ^save_run, host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["work.save_asked"])
       # Asked once, however often the replace goes on meanwhile.
       {:ok, _host} = HostVmReplace.advance(host_id, DateTime.utc_now())

@@ -116,7 +116,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"runtime.not_added", %{run_id: "run-4", runtime: "python@3.9", error: "The host did not install python@3.9 (500): no"}, [],
      %{title: "Runtime not added", detail: "python@3.9 · The host did not install python@3.9 (500): no"}},
     {"service.started", %{run_id: "run-4", service: "redis", image: "redis:7-alpine", by: "agent"}, [], %{title: "Service started", detail: "redis:7-alpine · started by the agent"}},
-    {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}, [], %{title: "Saving the work before its VM is replaced", detail: nil}},
+    {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}, [], %{title: "Saving the work before its sandbox is removed", detail: nil}},
     {"desktop.control_taken", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1"}, [], %{title: "A person took control of the VM's desktop", detail: nil}},
     {"desktop.control_released", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1", why: "connection"}, [],
      %{title: "A person gave the VM's desktop back", detail: "The Watch window's connection was lost"}},
@@ -353,6 +353,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "a run that started a new session because its saved one could not be resumed says so, naming the session and why" do
     text = "Started a new session: saved session s-0 could not be resumed (No conversation found with session ID: s-0)."
+    assert render("agent.event", %{run_id: "run-1", kind: "transcript"}) == %{title: "Agent's session kept", detail: nil}
     assert render("agent.event", %{run_id: "run-1", kind: "session_not_resumed", text: text}) == %{title: "Started a new session", detail: text}
   end
 

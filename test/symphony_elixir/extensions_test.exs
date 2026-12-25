@@ -4,9 +4,10 @@ defmodule SymphonyElixir.ExtensionsTest do
   import Phoenix.ConnTest
 
   alias Mix.Tasks.Symphony.Audit
-  alias SymphonyElixir.{AuditLog, RetiredStates, StrayProcesses, TicketEvents, TicketMoves, TicketState}
+  alias SymphonyElixir.{Artifacts, AuditLog, RetiredStates, StrayProcesses, TicketEvents, TicketMoves, TicketState}
   alias SymphonyElixir.Linear.{Adapter, Client, Usage}
   alias SymphonyElixir.Pauses.Backfill, as: PauseBackfill
+  alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.Tracker.Memory
 
@@ -1224,6 +1225,41 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert retry_payload["issue_identifier"] == "MT-RETRY"
     assert retry_payload["state"] == "retrying"
     assert [%{"event" => "turn_ended_with_error"}] = retry_payload["events"]
+
+    # A finished ticket answers the sessions its runs kept: the newest run's events, and where each run's is.
+    ended = fn run_id, at, contents ->
+      sessions =
+        for {text, name} <- contents do
+          run = %{repo_key: "default", issue_id: "issue-done", run_id: run_id}
+          LocalSink.ingest_artifact(run, text, %{kind: "transcript", label: name, extension: ".jsonl"})
+        end
+
+      ids = for {:ok, [id]} <- sessions, do: id
+      payload = %{run_id: run_id, exit: "ended", run_number: 1}
+      opts = [run_id: run_id, at: at, artifacts: ids]
+      {:ok, _event} = TicketEvents.record("default", "issue-done", "run.ended", payload, opts)
+      ids
+    end
+
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-done", issue_identifier: "MT-DONE", phase: "Done"})
+    assert json_response(get(build_conn(), "/api/v1/issues/MT-DONE/transcript"), 404)
+
+    [first] = ended.("run-1", ~U[2026-12-24 10:00:00.000000Z], [{~s({"event":"first"}\n), "one"}])
+    parts = [{~s({"event":"second"}\n), "part 1"}, {~s({"event":"third"}\n), "part 2"}]
+    [part, rest] = ended.("run-2", ~U[2026-12-24 11:00:00.000000Z], parts)
+    ended.("run-3", ~U[2026-12-24 12:00:00.000000Z], [])
+
+    done = json_response(get(build_conn(), "/api/v1/repos/default/issues/MT-DONE/transcript"), 200)
+    assert %{"issue_identifier" => "MT-DONE", "state" => "Done", "run_id" => "run-2"} = done
+    assert Enum.map(done["events"], & &1["event"]) == ["second", "third"]
+    assert [%{"run_id" => "run-2"} = newest, %{"run_id" => "run-1", "transcripts" => [%{"id" => ^first}]}] = done["runs"]
+    assert %{"transcripts" => [%{"id" => ^part}, %{"id" => ^rest, "url" => url}]} = newest
+    assert url == "/api/v1/artifacts/" <> rest
+    assert json_response(get(build_conn(), "/api/v1/repos/other/issues/MT-DONE/transcript"), 404)
+
+    # Bytes gone from the store: the run is still named, with no events.
+    for id <- [part, rest], {:ok, path} <- [Artifacts.path(id)], do: File.rm!(path)
+    assert %{"events" => [], "runs" => [_newest, _first]} = json_response(get(build_conn(), "/api/v1/issues/MT-DONE/transcript"), 200)
 
     assert json_response(get(build_conn(), "/api/v1/repos/default/issues/MT-MISSING/transcript"), 404) == %{
              "error" => %{"code" => "transcript_not_found", "message" => "Transcript not found"}

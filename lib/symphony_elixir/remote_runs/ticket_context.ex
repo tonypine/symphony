@@ -32,7 +32,10 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     * `pull_request`: the ticket's pull request as Symphony recorded it (`url`, `state`), nil when
       it has none yet, which the agent is told up front (`SymphonyElixir.Runner.KnownFacts`);
     * `pull_request_owed`: whether an earlier run pushed the ticket's work and opened no pull request
-      (`SymphonyElixir.RemoteRuns.FinishedRun.pull_request_owed?/1`), so this one is told to open it.
+      (`SymphonyElixir.RemoteRuns.FinishedRun.pull_request_owed?/1`), so this one is told to open it;
+    * `unsent_sessions`: the agent sessions of the ticket's ended runs that Symphony was never sent
+      (`SymphonyElixir.RemoteRuns.SessionTranscripts.unsent_sessions/1`), which the runner sends when
+      its sandbox holds them.
 
   `encode/1` makes it JSON (artifacts as base64) and `decode/1` reads it back as the walker reads
   its stores: events as `SymphonyElixir.TicketEvents.Event`, maps with atom keys.
@@ -42,7 +45,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{FinishedRun, TransferLimits}
+  alias SymphonyElixir.RemoteRuns.{FinishedRun, SessionTranscripts, TransferLimits}
   alias SymphonyElixir.TicketEvents.Event
 
   @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed tests.ran)
@@ -61,7 +64,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
           answered_questions: [%{asked_at: DateTime.t(), options: [%{label: String.t()}]}],
           handoff_state: String.t() | nil,
           pull_request: %{url: String.t(), state: String.t()} | nil,
-          pull_request_owed: boolean()
+          pull_request_owed: boolean(),
+          unsent_sessions: [SessionTranscripts.session()]
         }
 
   @doc "The context of a ticket with no past."
@@ -77,7 +81,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       answered_questions: [],
       handoff_state: nil,
       pull_request: nil,
-      pull_request_owed: false
+      pull_request_owed: false,
+      unsent_sessions: []
     }
   end
 
@@ -106,7 +111,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       answered_questions: {:ticket, repo_key, issue_id} |> Questions.answered() |> Enum.map(&answered_question/1),
       handoff_state: handoff_state(repo_key),
       pull_request: pull_request(repo_key, issue_id),
-      pull_request_owed: FinishedRun.pull_request_owed?(issue_id)
+      pull_request_owed: FinishedRun.pull_request_owed?(issue_id),
+      unsent_sessions: SessionTranscripts.unsent_sessions(issue_id)
     }
   end
 
@@ -154,7 +160,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       answered_questions: encoded |> Map.get("answered_questions", []) |> Enum.map(&decode_answered_question/1),
       handoff_state: Map.get(encoded, "handoff_state"),
       pull_request: encoded |> Map.get("pull_request") |> with_atom_keys(),
-      pull_request_owed: Map.get(encoded, "pull_request_owed") == true
+      pull_request_owed: Map.get(encoded, "pull_request_owed") == true,
+      unsent_sessions: encoded |> Map.get("unsent_sessions", []) |> with_atom_keys()
     }
   end
 

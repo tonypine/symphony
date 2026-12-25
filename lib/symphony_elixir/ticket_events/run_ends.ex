@@ -27,6 +27,7 @@ defmodule SymphonyElixir.TicketEvents.RunEnds do
 
   require Logger
 
+  alias SymphonyElixir.RemoteRuns.SessionTranscripts
   alias SymphonyElixir.{RunStore, TicketSignals}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -209,7 +210,9 @@ defmodule SymphonyElixir.TicketEvents.RunEnds do
 
   defp close(%Event{repo_key: repo_key, issue_id: issue_id, payload: %{run_id: run_id}} = started, ended_at, kept) do
     payload = end_payload(started, ended_at, kept)
-    TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, run_id: run_id, at: ended_at)
+    recorded = TicketSignals.record_event(repo_key, issue_id, "run.ended", payload, run_id: run_id, at: ended_at)
+    :ok = SessionTranscripts.attach_after_run_ended(issue_id)
+    recorded
   end
 
   @doc """

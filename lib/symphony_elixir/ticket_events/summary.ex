@@ -233,7 +233,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("runtime.not_added", payload, _event), do: {"Runtime not added", [text(payload, :runtime), text(payload, :error)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
-  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its VM is replaced", []}
+  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its sandbox is removed", []}
   defp summary("desktop.control_taken", _payload, %Event{actor: actor}), do: {"#{person_name(actor)} took control of the VM's desktop", []}
   defp summary("desktop.control_released", payload, %Event{actor: actor}), do: {"#{person_name(actor)} gave the VM's desktop back", [released_why(text(payload, :why))]}
   defp summary("work.saved", _payload, _event), do: {"Work saved", []}
@@ -252,6 +252,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "session_not_resumed"} = payload, _event), do: {"Started a new session", [text(payload, :text)]}
+  defp summary("agent.event", %{kind: "transcript"}, _event), do: {"Agent's session kept", []}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}

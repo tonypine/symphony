@@ -73,6 +73,53 @@ defmodule SymphonyElixir.Artifacts.Transcript do
 
   defp reported(_path), do: :none
 
+  @doc """
+  A session file's `bytes` in parts of at most `max_bytes` each, cut between entries: one part, as it is, when it fits.
+  An entry that is too large for a part by itself, or that is no text (a session cut off as it was written), is replaced by
+  one that says its size and why; nothing else is left out.
+  """
+  @spec split(binary(), pos_integer()) :: [binary()]
+  def split(bytes, max_bytes) do
+    if byte_size(bytes) <= max_bytes and String.valid?(bytes), do: [bytes], else: split_entries(bytes, max_bytes)
+  end
+
+  defp split_entries(bytes, max_bytes) do
+    bytes
+    |> String.split("\n", trim: true)
+    |> Enum.map(&fitting_entry(&1, max_bytes))
+    |> Enum.chunk_while({[], 0}, &add_entry(&1, &2, max_bytes), &last_part/1)
+  end
+
+  defp last_part({entries, _size}), do: {:cont, joined(entries), {[], 0}}
+
+  defp add_entry(entry, {entries, size}, max_bytes) do
+    size_with = size + byte_size(entry) + 1
+
+    if entries != [] and size_with > max_bytes,
+      do: {:cont, joined(entries), {[entry], byte_size(entry) + 1}},
+      else: {:cont, {[entry | entries], size_with}}
+  end
+
+  defp joined(entries), do: entries |> Enum.reverse() |> Enum.map_join(&(&1 <> "\n"))
+
+  defp fitting_entry(entry, max_bytes) do
+    cond do
+      byte_size(entry) >= max_bytes -> left_out(entry, "Symphony keeps at most #{max_bytes} bytes of a session in one file")
+      not String.valid?(entry) -> left_out(entry, "it is not text")
+      true -> entry
+    end
+  end
+
+  @doc "The entry that stands where `entry` was: how large that was, and `why` it is not there."
+  @spec left_out(binary(), String.t()) :: String.t()
+  def left_out(entry, why),
+    do: Jason.encode!(%{type: "system", subtype: "entry_left_out", content: "An entry of #{byte_size(entry)} bytes is left out here: #{why}."})
+
+  @doc "The label of part `number` of the `count` a session was split in: `label` itself when it is in one."
+  @spec part_label(String.t(), pos_integer(), pos_integer()) :: String.t()
+  def part_label(label, _number, 1), do: label
+  def part_label(label, number, count), do: "#{label}, part #{number} of #{count}"
+
   @doc "Where Claude Code keeps the session file of `session_id` run in `cwd`, whether or not it is there."
   @spec session_path(:claude, Path.t(), String.t()) :: Path.t()
   def session_path(:claude, cwd, session_id), do: Path.join([root(:claude), project_folder(cwd), session_id <> ".jsonl"])
