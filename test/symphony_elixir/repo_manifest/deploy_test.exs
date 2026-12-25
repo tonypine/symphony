@@ -35,6 +35,18 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
     assert {:ok, %RepoManifest{deploy: %Deploy{public: [], migrate: nil}}} = RepoManifest.from_document(only_api)
   end
 
+  test "the workflow that builds the images may be named, by its file" do
+    assert {:ok, %RepoManifest{deploy: %Deploy{workflow: nil}}} = RepoManifest.from_document(document(@deploy))
+
+    for version <- [7, 6] do
+      assert {:ok, %RepoManifest{deploy: %Deploy{workflow: ".github/workflows/images.yml"}}} =
+               @deploy |> Map.put("workflow", ".github/workflows/images.yml") |> document(version) |> RepoManifest.from_document()
+    end
+
+    assert [problem] = problems(Map.put(@deploy, "workflow", "images"))
+    assert problem =~ "#/deploy/workflow"
+  end
+
   test "a service named and not declared is refused, at its place" do
     assert problems(%{@deploy | "services" => %{"site" => @web}}) == [
              "#/deploy/migrate/service: api is no service of this deploy",

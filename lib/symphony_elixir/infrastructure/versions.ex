@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Infrastructure.Versions do
             commit: commit,
             committed_at: at,
             images: images(facts[commit], revision, untagged[commit]),
-            built_at: VersionStatus.ended_at(runs[commit] || [])
+            built_at: (runs[commit] || []) |> VersionStatus.builders(facts[commit].workflow) |> VersionStatus.ended_at()
           }
         end
 
@@ -156,6 +156,7 @@ defmodule SymphonyElixir.Infrastructure.Versions do
         images_checked_at: at.checked_at[commit],
         runs: runs,
         runs_read?: facts.runs_read_at != nil,
+        workflow: facts.workflow,
         unanswered?: at.unanswered?
       })
 

@@ -94,6 +94,7 @@ defmodule SymphonyElixir.Infrastructure.VersionBuilds do
       run_id: run_id,
       run_attempt: event.run_attempt || 1,
       workflow: event.workflow,
+      workflow_path: file(event.workflow_path),
       url: event.url,
       state: if(kind == :ci, do: "completed", else: "running"),
       conclusion: if(kind == :ci, do: event.conclusion),
@@ -124,6 +125,8 @@ defmodule SymphonyElixir.Infrastructure.VersionBuilds do
   end
 
   defp builds?(trigger), do: trigger not in @other_triggers
+  # GitHub may add the ref it read the file at: `.github/workflows/ci.yml@main`.
+  defp file(path), do: path && path |> String.split("@") |> hd()
   defp iso8601(at), do: at && DateTime.to_iso8601(at)
 
   # The repositories with an environment that are on GitHub.
@@ -240,6 +243,7 @@ defmodule SymphonyElixir.Infrastructure.VersionBuilds do
       run_id: to_string(run["id"]),
       run_attempt: run["run_attempt"] || 1,
       workflow: run["name"],
+      workflow_path: file(run["path"]),
       url: run["html_url"],
       state: if(completed?, do: "completed", else: "running"),
       conclusion: run["conclusion"],
@@ -337,14 +341,15 @@ defmodule SymphonyElixir.Infrastructure.VersionBuilds do
   # Run again
 
   @doc """
-  Has GitHub run the failed workflow runs of the version `commit` again, or the cancelled ones when none failed: `by` asked for
-  it. The version is being built from then on. A refusal is kept on the run, in GitHub's words, until it runs again.
+  Has GitHub run the failed workflow runs of the version `commit` again, or the cancelled ones when none failed, of the workflow its
+  manifest names when it names one (`VersionStatus.builders/2`): `by` asked for it. The version is being built from then on. A refusal is kept on the run, in GitHub's words, until it runs again.
   """
   @spec rerun(String.t(), String.t(), String.t() | nil) ::
           :ok | {:error, {:nothing_to_rerun | :rerun_refused, String.t()}}
   def rerun(repository_id, commit, by) do
     if by_commit(repository_id)[commit] == nil, do: read(repository_id, commit)
-    runs = by_commit(repository_id)[commit] || []
+    workflow = RepositoryVersions.workflow(repository_id, commit)
+    runs = VersionStatus.builders(by_commit(repository_id)[commit] || [], workflow)
 
     case VersionStatus.runs_to_rerun(runs) do
       [] -> if Enum.any?(runs, &(&1.state == "running")), do: :ok, else: {:error, {:nothing_to_rerun, "No workflow run of #{String.slice(commit, 0, 7)} failed: there is nothing to run again."}}

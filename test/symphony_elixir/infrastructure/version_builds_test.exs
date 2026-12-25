@@ -176,6 +176,19 @@ defmodule SymphonyElixir.Infrastructure.VersionBuildsTest do
       assert %{status: "building"} = newest(world)
     end
 
+    test "only the workflow the manifest names to build the images is shown and run again", world do
+      images = ".github/workflows/images.yml"
+      commit = DeployWorld.commit!(world.upstream, DeployWorld.manifest() <> "  workflow: #{images}\n", "Names its workflow")
+      DeployWorld.change(world, &%{&1 | images: %{{"shop-site", commit} => 404, {"shop-api", commit} => 404}})
+      :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
+      world = %{world | commit: commit}
+      runs(world, [failed(%{"path" => ".github/workflows/lint.yml"}), failed(%{"id" => 2, "name" => "images", "path" => images <> "@main"})])
+      assert %{build: %{workflow: "images"}} = newest(world, "build_failed")
+      assert VersionBuilds.rerun("shop", commit, "tony") == :ok
+      calls = DeployWorld.outside(world).github_calls
+      assert "runs/2/rerun-failed-jobs" in calls and "runs/1/rerun-failed-jobs" not in calls
+    end
+
     test "one GitHub runs again already is being built", world do
       runs(world, [failed()])
       DeployWorld.change(world, &%{&1 | rerun: {"gh: The workflow run is already running (HTTP 403)", 1}})
@@ -223,7 +236,7 @@ defmodule SymphonyElixir.Infrastructure.VersionBuildsTest do
     test "of a version without images says whether it is being built, failed or never was", world do
       short = String.slice(world.commit, 0, 7)
       refused = fn -> with({:error, {:cannot_deploy, problems}} <- Infrastructure.plan_deploy(world.environment_id, world.commit), do: Enum.map(problems, & &1.message)) end
-      assert refused.() == ["#{short} was not built: GitHub ran no workflow on it."]
+      assert refused.() == ["#{short} was not built: GitHub lists no workflow run on it."]
       runs(world, [DeployWorld.workflow_run(%{"status" => "in_progress", "conclusion" => nil})])
       assert [building] = refused.()
       assert building =~ "#{short} is still being built: ci started at 18:41 UTC"

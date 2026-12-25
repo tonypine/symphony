@@ -281,7 +281,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   defp image_problem(reason, image), do: reason |> Registry.reason_message(image) |> problem()
 
   # GitHub is asked now how the version's builds went, as a person reads the refusal.
-  defp with_builds({images, problems}, repository_id, %{version: %{"commit" => commit}}) do
+  defp with_builds({images, problems}, repository_id, %{version: %{"commit" => commit}, deploy: %{workflow: workflow}}) do
     case for({:not_published, services} <- problems, do: services) do
       [] ->
         {images, problems}
@@ -291,8 +291,19 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
         unanswered = if unanswered != :ok, do: unanswered
         now = DateTime.to_iso8601(DateTime.utc_now())
         runs = VersionBuilds.by_commit(repository_id)[commit] || []
-        decided = VersionStatus.decide(%{deploys?: true, images: "none", images_checked_at: now, runs: runs, runs_read?: unanswered == nil, unanswered?: unanswered != nil})
-        sentences = missing |> Enum.map(&VersionStatus.refusal(decided, commit, &1, unanswered)) |> Enum.uniq()
+
+        facts = %{
+          deploys?: true,
+          images: "none",
+          images_checked_at: now,
+          runs: runs,
+          runs_read?: unanswered == nil,
+          workflow: workflow,
+          unanswered?: unanswered != nil
+        }
+
+        decided = VersionStatus.decide(facts)
+        sentences = missing |> Enum.map(&VersionStatus.refusal(decided, commit, &1, %{unanswered: unanswered, workflow: workflow})) |> Enum.uniq()
         {images, Enum.map(sentences, &problem/1) ++ Enum.reject(problems, &match?({:not_published, _services}, &1))}
     end
   end

@@ -811,6 +811,9 @@ which belongs to no ticket and of which the Journal reads two types alone: the G
 GitHub job not run again. Their payloads carry ids and names, never
 a secret's value.
 
+A version of a repository without its images says why from what GitHub delivered of the workflow runs on it: of the workflow the
+manifest's `deploy.workflow` names, or of every one when it names none.
+
 Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
 on a host a person picks, with a memory limit for each service and an address for each of its web apps. Symphony MUST NOT
 deploy, roll back or remove one by itself, and no agent has a tool for it. A secret the manifest names for a service is set by a

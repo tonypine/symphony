@@ -43,6 +43,7 @@ defmodule SymphonyElixir.Infrastructure.RepositoryVersions do
           commit: commit,
           services: deploy && Map.new(deploy.services, fn {name, service} -> {name, service.image} end),
           public: if(deploy, do: deploy.public, else: []),
+          workflow: deploy && deploy.workflow,
           migrations: migrations(clone, commit, deploy)
         },
         now
@@ -64,6 +65,10 @@ defmodule SymphonyElixir.Infrastructure.RepositoryVersions do
 
   defp migrations(clone, commit, %{migrate: %{files: glob}}) when is_binary(glob), do: RepositoryHistory.added_files(clone, commit, 1, glob)[commit] || []
   defp migrations(_clone, _commit, _deploy), do: []
+
+  @doc "The workflow file that builds the images of `commit`, as its manifest names it; nil when it names none, or the version is not kept."
+  @spec workflow(String.t(), String.t()) :: String.t() | nil
+  def workflow(repository_id, commit), do: Store.read(fn -> (Store.get(RepositoryVersion, id(repository_id, commit)) || %{})[:workflow] end)
 
   @doc "GitHub said which workflows ran on `commit`. Runs inside a transaction; a version not kept is left alone."
   @spec put_runs_read(String.t(), String.t(), DateTime.t()) :: :ok
