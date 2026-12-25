@@ -9,7 +9,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{CiFix, Inbox, Pauses, PrWatch, Questions, TicketEvents, TicketPullRequest, TicketState}
-  alias SymphonyElixir.GitHubRunners.{Jobs, Runners}
+  alias SymphonyElixir.GitHubRunners.{Jobs, Reruns, Runners}
   alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Runner, Store}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Repo}
@@ -988,7 +988,19 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert "CI failed" not in for({^issue_id, label} <- World.calls(:label), do: label)
     end
 
-    test "walkthrough: a rerun that fills its disk again holds the head for a person with no CI Fix, while a failure of the code beside it is rerun and repaired as ever" do
+    # Symphony's runners look, with GitHub answering `answer` to a rerun it is asked for.
+    defp look_for_reruns!(answer) do
+      test = self()
+
+      gh = fn ["api", "repos/acme/app/actions/jobs/" <> job_and_rerun | _method], _opts ->
+        send(test, {:rerun_asked, job_and_rerun})
+        answer
+      end
+
+      Reruns.look([%{key: "app", github: "acme/app"}], gh_runner: gh)
+    end
+
+    test "walkthrough: a rerun that fills its disk again asks a person with no CI Fix, and the answer has it run again or leaves it, while a failure of the code beside it is rerun and repaired as ever" do
       issue_id = ticket!("1", "QA")
       runner_id = failed_on_runner!(1, 1)
       ended_full!(runner_id)
@@ -1000,20 +1012,81 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       # What the second attempt's end records has the heads that wait for a rerun read again.
       second = failed_on_runner!(5, 2)
       ended_full!(second)
+      mark_job!(1, %{rerun: "asked"})
+      mark_job!(5, %{workflow_path: ".github/workflows/ci.yml"})
       serve_checks!([rollup_check("images", "FAILURE", 5), rollup_check("ci", "FAILURE", 6)])
-      SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_event(%{type: "infrastructure.github_job_not_rerun"})
+      :ok = look_for_reruns!({"", 0})
+      refute_received {:rerun_asked, _path}
       read_again!(pid)
 
-      assert %{rule: "R19c", kind: :wait, owner: :person, reason: reason} = decision(issue_id)
-      assert reason == "The `images` check on PR #1 failed for the runner, not for the code. #{@image_runner_full} Symphony does not run it again: this was a second attempt already"
+      title = "Check images failed for its runner on TP-1"
+      assert %{title: ^title, question: question, options: options} = deciding(issue_id)
+
+      assert question ==
+               "The images check on PR #1 of TP-1 failed for Symphony's runner, not for the code. #{@image_runner_full} " <>
+                 "Symphony does not run it again by itself: it had been run again already. Should it run again on a fresh runner?"
+
+      assert Enum.map(options, & &1.label) == ["Run it again", "Leave it to me"]
       assert %{ci: :red, red_kind: :runner_failure, failing_check: "images"} = watch(issue_id).facts
       tick!(pid, 2)
+      assert %{rule: "R4", owner: :person} = decision(issue_id)
+      assert asked(issue_id, title) == 1
+
+      again = "The `images` check on PR #1 failed for the runner, not for the code, and Symphony has GitHub run it again. #{@image_runner_full}"
+
+      # "Run it again": the check waits at once, on the read the watcher holds and on a new one.
+      pick!(issue_id, title, "Go for it", "Run it again")
+      tick!(pid)
+      assert %{owner: :ci, reason: ^again <> _gate} = decision(issue_id)
+
+      # GitHub refuses: the person is asked again, with its words.
+      capture_log(fn -> :ok = look_for_reruns!({"gh: Must have admin rights to the repository. (HTTP 403)", 1}) end)
+      assert_received {:rerun_asked, "5/rerun"}
+      read_again!(pid)
+      assert %{title: ^title, question: question} = deciding(issue_id)
+      assert question =~ "Symphony does not run it again by itself: GitHub refused: gh: Must have admin rights to the repository. (HTTP 403). Should it"
+      assert asked(issue_id, title) == 2
+
+      pick!(issue_id, title, "Run it again", "Run it again")
+      tick!(pid)
+      :ok = look_for_reruns!({"", 0})
+      assert_received {:rerun_asked, "5/rerun"}
+      assert %{rerun: "asked", rerun_refusal: nil} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
+      tick!(pid)
+      assert %{owner: :ci} = decision(issue_id)
+
+      # It fills the third disk too. "Leave it to me": nothing is run or asked any more.
+      third = failed_on_runner!(8, 3)
+      ended_full!(third)
+      serve_checks!([rollup_check("images", "FAILURE", 8), rollup_check("ci", "FAILURE", 9)])
+      tick!(pid)
+      assert asked(issue_id, title) == 3
+      pick!(issue_id, title, "I give the machine a bigger disk first", "Leave it to me")
+      tick!(pid, 2)
+      assert %{rule: "R19c", kind: :wait, owner: :person, reason: reason} = decision(issue_id)
+      assert reason == "A person takes care of the `images` check on PR #1, which failed for the runner, not for the code: Symphony runs nothing again"
+      :ok = look_for_reruns!({"", 0})
+      refute_received {:rerun_asked, _path}
+      assert asked(issue_id, title) == 3
+
+      # Their own rerun fails for its runner too, and is asked about. They run it again on GitHub:
+      # nobody needs to answer.
+      fourth = failed_on_runner!(10, 4)
+      ended_full!(fourth)
+      serve_checks!([rollup_check("images", "FAILURE", 10)])
+      tick!(pid)
+      assert %{title: ^title} = deciding(issue_id)
+      serve_checks!([rollup_check("images", nil, 11)])
+      tick!(pid, 2)
+      assert deciding(issue_id) == nil
+      assert %{rule: "R24", reason: "Checks are running" <> _rest} = decision(issue_id)
+
       assert World.calls(:rerun) == []
       assert moves(issue_id) == []
       assert %{red: 0} = attempts(issue_id)
 
       # Another workflow's check failed for the code: the watcher acts on that one.
-      serve_checks!([rollup_check("images", "FAILURE", 5), rollup_check("ci", "FAILURE", 6), rollup_check("lint", "FAILURE", 7, 200)])
+      serve_checks!([rollup_check("images", "FAILURE", 10), rollup_check("ci", "FAILURE", 6), rollup_check("lint", "FAILURE", 7, 200)])
       tick!(pid)
       assert World.calls(:rerun) == ["200"]
       tick!(pid)

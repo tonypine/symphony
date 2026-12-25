@@ -80,7 +80,9 @@ defmodule SymphonyElixir.PrDecision.Apply do
       person must clear (R18: allow the change, an option that unlocks the protected paths the PR
       changes for the ticket (`SymphonyElixir.PathUnlock`), or drop the change in Rework), and a run
       GitHub cancelled again after its reruns (R19a: keep retrying, or wait; `cancelled_answer/1`
-      reads the answer back, and once a person chose to wait nothing more is asked on the head).
+      reads the answer back, and once a person chose to wait nothing more is asked on the head), and
+      a check that failed for Symphony's own runner and is not run again (R19c: run it again, or leave
+      it to the person; `runner_failure_answer/1`), asked once about each failed job.
       Answering an R17 or R18 Rework option moves the ticket there.
 
   The CI rows with `pull_requests.checks` off and the landing rows with auto-merge off are recorded
@@ -122,7 +124,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
   alias SymphonyElixir.HumanActions.{PlainWords, Request}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrDecision.{Action, Facts}
-  alias SymphonyElixir.PrWatch.{Attempts, Fetch}
+  alias SymphonyElixir.PrWatch.{Attempts, Fetch, RunnerFailures}
 
   @rework_state "Rework"
   @other_branch "another branch"
@@ -146,6 +148,10 @@ defmodule SymphonyElixir.PrDecision.Apply do
   # R19a's options, and what each answer does to the head's cancelled runs (`cancelled_answer/1`).
   @keep_retrying "Keep retrying"
   @wait "Wait"
+  # R19c's options, and what each answer does to the jobs that failed for their runner (`runner_failure_answer/1`).
+  @run_again "Run it again"
+  @leave "Leave it to me"
+  @most_title_length 120
 
   @typedoc "One action done in the stay: the head and rule it was for, its kind and when."
   @type entry :: %{head_sha: String.t() | nil, rule: String.t(), kind: Action.kind(), at: DateTime.t()}
@@ -228,6 +234,15 @@ defmodule SymphonyElixir.PrDecision.Apply do
     if waiting_by_choice?(ctx), do: chose_to_wait(ctx), else: applied_action(action, ctx)
   end
 
+  # The ledger knows the head only, and a job that ran again and failed for its runner too is asked about anew.
+  defp already_done(%Action{rule: "R19c"} = action, ctx) do
+    cond do
+      RunnerFailures.left?(not_rerun_jobs(ctx)) -> left_to_person(ctx)
+      Attempts.asks_about_runner?(ctx.attempts, ctx.read) -> action
+      true -> nil
+    end
+  end
+
   defp already_done(action, ctx), do: applied_action(action, ctx)
 
   defp applied_action(action, ctx), do: if(applied?(ctx, action.rule), do: action)
@@ -241,6 +256,14 @@ defmodule SymphonyElixir.PrDecision.Apply do
       reason: "A person chose to wait on #{cancelled_checks(ctx)}, which GitHub keeps cancelling on #{pr_name(ctx)}",
       owner: :person,
       clears_when: "a person reruns the check or new changes are pushed"
+    )
+  end
+
+  defp left_to_person(ctx) do
+    Action.new!("R19c", :wait,
+      reason: "A person takes care of #{runner_failed_checks(ctx)} on #{pr_name(ctx)}, which failed for the runner, not for the code: Symphony runs nothing again",
+      owner: :person,
+      clears_when: "a person runs the job again on GitHub or new changes are pushed"
     )
   end
 
@@ -541,6 +564,15 @@ defmodule SymphonyElixir.PrDecision.Apply do
     with :ok <- ask(request, "check_cancelled", ctx, nil) do
       prior = Enum.count(Map.get(ctx, :decisions, []), &same_title?(&1, request.title))
       {:ok, %{attempts: Attempts.cancel_asked(ctx.attempts, head(ctx), request.title, prior)}}
+    end
+  end
+
+  defp perform(%Action{kind: :decision, rule: "R19c"}, ctx) do
+    request = runner_failure_request(ctx)
+
+    with :ok <- ask(request, "runner_failure", ctx, nil) do
+      prior = Enum.count(Map.get(ctx, :decisions, []), &same_title?(&1, request.title))
+      {:ok, %{attempts: Attempts.runner_asked(ctx.attempts, ctx.read, request.title, prior)}}
     end
   end
 
@@ -1101,6 +1133,53 @@ defmodule SymphonyElixir.PrDecision.Apply do
     end
   end
 
+  defp runner_failure_request(ctx) do
+    label = label(ctx)
+    pr = pr_name(ctx)
+    %{checks: checks, reason: reason, no_rerun: no_rerun} = ctx.facts.runner_failure
+    names = checks |> Enum.map_join(", ", &(&1 || "a check")) |> PlainWords.scrub()
+    subject = if length(checks) == 1, do: "The #{names} check", else: "The checks #{names}"
+
+    %{
+      title: runner_failure_title(names, label),
+      question:
+        "#{subject} on #{pr} of #{label} failed for Symphony's runner, not for the code. #{PlainWords.scrub(reason)} " <>
+          "Symphony does not run it again by itself: #{PlainWords.scrub(no_rerun)}. Should it run again on a fresh runner?",
+      why:
+        "Nothing in the change has to be fixed, so no fix run is spent on it. " <>
+          "Symphony runs such a check again once by itself; after that, or when GitHub refuses, a person decides.",
+      if_unanswered: "#{label} stays in #{ctx.issue.state} and #{pr} isn't merged.",
+      options: [
+        %{
+          label: @run_again,
+          effect: "Symphony has GitHub run the check again on a fresh runner with an empty disk, and #{label} goes on once it passes",
+          recommended: true,
+          tradeoffs: [%{kind: "good", text: "nothing to do by hand"}, %{kind: "cost", text: "a job that needs more than the whole disk fails the same way, and you are asked again"}]
+        },
+        %{
+          label: @leave,
+          effect: "Symphony doesn't run the check again on these changes; #{label} waits until you run it on GitHub or new changes are pushed",
+          tradeoffs: [%{kind: "good", text: "you can give the runner more room first"}, %{kind: "cost", text: "the ticket waits until then"}]
+        }
+      ],
+      recommendation_reason: "A fresh runner is often enough, and another try costs only the time the check takes."
+    }
+  end
+
+  # The names of a matrix can be longer than a title may be.
+  defp runner_failure_title(names, label) do
+    title = "Check #{names} failed for its runner on #{label}"
+    if String.length(title) <= @most_title_length, do: title, else: "A check failed for its runner on #{label}"
+  end
+
+  @doc """
+  What a person's answer to R19c picks: `:rerun` (run it again), or `:leave`, as an answer that picks
+  neither also reads: Symphony runs nothing again that a person did not ask for. The pick is read as
+  `cancelled_answer/1` reads R19a's.
+  """
+  @spec runner_failure_answer(map() | String.t() | nil) :: :rerun | :leave
+  def runner_failure_answer(answer), do: if(MergeConfirmation.picked_answer([@run_again, @leave], answer) == 1, do: :rerun, else: :leave)
+
   @doc "Whether a recorded decision answers a question with `title`, ignoring case, spacing and Linear's escapes."
   @spec same_title?(map(), String.t()) :: boolean()
   def same_title?(%{title: recorded}, title) when is_binary(recorded), do: comparable(recorded) == comparable(title)
@@ -1154,12 +1233,14 @@ defmodule SymphonyElixir.PrDecision.Apply do
     end
   end
 
-  defp cancelled_checks(ctx) do
-    case cancelled_names(ctx) do
-      [name] -> "the `#{name}` check"
-      names -> "the #{Enum.map_join(names, ", ", &"`#{&1}`")} checks"
-    end
-  end
+  defp cancelled_checks(ctx), do: ctx |> cancelled_names() |> name_checks()
+
+  defp runner_failed_checks(ctx), do: name_checks(ctx.facts.runner_failure.checks)
+
+  defp name_checks([name]), do: "the `#{name}` check"
+  defp name_checks(names), do: "the #{Enum.map_join(names, ", ", &"`#{&1}`")} checks"
+
+  defp not_rerun_jobs(ctx), do: read_field(ctx, :not_rerun_jobs) || []
 
   defp run_ids(checks), do: checks |> Enum.map(&Map.get(&1, :run_id)) |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
 

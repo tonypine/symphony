@@ -99,8 +99,16 @@ it too (R19b), and one of another run is acted on as usual. When GitHub's word t
 the VM's word on how the runner ended, the check waits for that, two minutes at most from the job's end;
 the notice of the runner's end has the head read again at once. A job that is not run again (its second
 attempt failed for its runner too, or GitHub refuses the rerun) leaves the head red with
-`red_kind: runner_failure`: R19c waits on a person, with why, and still no CI Fix run starts. A check of
+`red_kind: runner_failure`, and still no CI Fix run starts: R19c asks a person, naming the check, the pull
+request and the measured cause, with the ticket held in its phase. **Run it again** has GitHub rerun the
+job through the code of Symphony's own rerun, whatever its attempt, and the check waits for it as above; a
+job that fails for its runner once more, or that GitHub refuses to rerun, is asked about again. **Leave it to me**, or an answer
+that picks no option, runs nothing again: R19c waits on the person until they run the job on GitHub or a new
+head is pushed. A question nobody answered is withdrawn once the head no longer waits on its job. A check of
 its run that only sums it up counts with it; one that failed for the code goes to R22 and R21.
+
+A run that waits for CI, a landing agent and the tools that read or merge a pull request read its checks
+through the same filter (`SymphonyElixir.CiPoller.settle_runner_failures/2`): none is told that such a check failed.
 
 <!-- BEGIN mix pr_decision.table: generated from SymphonyElixir.PrDecision.rules/0, do not edit by hand -->
 
@@ -143,7 +151,7 @@ The flow decision: the first rule that matches decides what happens to the ticke
 | R19 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, and that run was rerun fewer than 2 times on the head | `wait` on `ci`: the upkeep (U2) reruns each new cancellation, no attempt spent |
 | R19a | Code Review, QA, Rework, CI Fix, Merging | Red only because a workflow run was cancelled again after 2 reruns on the head | `decision`: keep retrying it, or wait |
 | R19b | Code Review, QA, Rework, CI Fix, Merging | Red, and a workflow run with a failed check still has a check queued or running | `wait` on `ci` until the run finishes: GitHub refuses a rerun before that |
-| R19c | Code Review, QA, Rework, CI Fix, Merging | Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it | `wait` on `person`: no rerun, no CI Fix, no attempt spent |
+| R19c | Code Review, QA, Rework, CI Fix, Merging | Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it | `decision`: run it again, or leave it to the person; no CI Fix, no attempt spent |
 | R20a | Code Review, QA, Rework, CI Fix, Merging | Red on a failure, on a head that was red on the base branch too (R23) and whose branch was not updated from the base since: the check is no longer red on the base, and the head lacks the base's fix | `update_branch` from the base, once per head, with no rerun and no CI Fix: CI runs on the new head and the rules read it; a conflict goes to the conflict rules, and a head GitHub can't update gets R22 and R21 |
 | R20 | Code Review, QA, Rework, CI Fix, Merging | Red, and the same failure 3 fix runs in a row or `red_attempts` at `max_red_attempts` | `file_fix_ticket` for the failing check, waiting on `symphony` until it is terminal |
 | R21 | Code Review, QA, Rework, CI Fix, Merging | Red after a rerun | `ci_fix` for the red head, back to the phase it came from |
@@ -211,14 +219,14 @@ and since when it stands.
 | `agent` | A run that is working, or the agent that opens the PR (R5, R8, R9) | The run ends, or the PR is opened |
 | `ci` | GitHub Actions running the head's checks, or the base branch's (R19, R19b, R23, R24, R32) | The checks report, or the base goes green |
 | `github` | GitHub itself: its rate limit, a mergeability it hasn't computed, branch protection (R1, R16, R33) | The limit resets, GitHub computes it, or the merge wait passes |
-| `person` | A person: a Needs Decision hold, a draft PR, a question the watcher asked, a job Symphony's runner failed that is not run again (R4, R6, R7, R10, R17, R18, R19a, R19c) | The decision is recorded, the PR is marked ready, or the job is run again |
+| `person` | A person: a Needs Decision hold, a draft PR, a question the watcher asked, a job Symphony's runner failed that a person runs again themselves (R4, R6, R7, R10, R17, R18, R19a, R19c) | The decision is recorded, the PR is marked ready, or the job is run again |
 | `symphony` | Symphony itself: a Blocked hold, a fix ticket it filed, a competing PR it waits on (R4, R14a, R15, R20, R28) | The fix ticket or the competitors are done, and the hold clears by itself |
 
 An action Symphony carries out at once (`dispatch`, `ci_fix`, `update_branch` and the like) names
 `symphony` until it is done, so the block always says who acts next. A wait with no owner that
 nothing follows, or one past its bound, is reported as a silent wait (see
 [Silent waits](#silent-waits)). Only `person` waits ask anything of a person, and only R6, R7, R17,
-R18 and R19a ask a question. A conflict never does, and a check that keeps failing gets a fix ticket
+R18, R19a and R19c ask a question. A conflict never does, and a check that keeps failing gets a fix ticket
 instead (see [When CI keeps failing](#when-ci-keeps-failing)).
 
 While a `CI Fix` ticket's decision waits on CI (R23, R24), reruns a check (R19, R22, U2) or updates

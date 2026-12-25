@@ -319,9 +319,9 @@ defmodule SymphonyElixir.PrDecision do
         phases: @pr_phases,
         when:
           "Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it",
-        then: "`wait` on `person`: no rerun, no CI Fix, no attempt spent",
+        then: "`decision`: run it again, or leave it to the person; no CI Fix, no attempt spent",
         guard: &red_for_runner?/1,
-        build: &wait_for_runner_failure/1
+        build: &ask_about_runner_failure/1
       },
       %{
         id: "R20a",
@@ -703,7 +703,7 @@ defmodule SymphonyElixir.PrDecision do
     wait("R19b", "Checks are still running on #{pr(facts)}'s head, and #{check(facts)} already failed: Symphony acts once its workflow run finishes", :ci, "the workflow run finishes")
   end
 
-  defp wait_for_runner_failure(facts), do: wait("R19c", describe_runner_failure(facts), :person, "the job is run again on GitHub, or a new commit is pushed")
+  defp ask_about_runner_failure(facts), do: decision("R19c", describe_runner_failure(facts), ["Run it again", "Leave it to me"])
 
   defp describe_runner_failure(%{runner_failure: %{} = failure} = facts) do
     "#{subject(runner_failed(failure))} on #{pr(facts)} failed for the runner, not for the code. #{failure.reason} " <>

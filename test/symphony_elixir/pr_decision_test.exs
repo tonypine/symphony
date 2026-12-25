@@ -627,17 +627,17 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert beside.reason == "#{again} The `gate` check failed too: Symphony acts on it once its workflow run finishes"
     end
 
-    test "a check that failed for Symphony's runner and is not run again waits on a person, with no rerun and no CI Fix (R19c)" do
-      failure = runner_failure(%{no_rerun: "this was a second attempt already"})
+    test "a check that failed for Symphony's runner and is not run again asks a person, with no rerun and no CI Fix (R19c)" do
+      failure = runner_failure(%{no_rerun: "it had been run again already"})
 
       for phase <- [:qa, :rework, :ci_fix, :merging] do
         facts = [phase: phase, ci: :red, red_kind: :runner_failure, failing_check: "images", red_attempts: 10]
         action = decide(facts ++ [runner_failure: failure])
-        assert %Action{rule: "R19c", kind: :wait, owner: :person, clears_when: clears_when} = action
-        assert clears_when == "the job is run again on GitHub, or a new commit is pushed"
+        assert %Action{rule: "R19c", kind: :decision, owner: :person, clears_when: "a person answers", args: args} = action
+        assert args.options == ["Run it again", "Leave it to me"]
 
         assert action.reason ==
-                 "The `images` check on PR #42 failed for the runner, not for the code. #{@full} Symphony does not run it again: this was a second attempt already"
+                 "The `images` check on PR #42 failed for the runner, not for the code. #{@full} Symphony does not run it again: it had been run again already"
 
         assert %Action{rule: "R19c", reason: "The `images` check on PR #42 failed for the runner" <> _rest} = decide(facts)
       end

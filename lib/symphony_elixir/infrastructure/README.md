@@ -927,7 +927,9 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   once. Symphony then asks GitHub for the repository's jobs, unless a delivery said it already, and starts the next one's runner in the
   same look. A runner that took a job is no failed start.
 - A job whose runner broke, or that filled a disk of its runner's, runs again once. One that fails for its runner on a
-  later attempt too is recorded, once, as `infrastructure.github_job_not_rerun`, with why and the attempt; no one is asked. No fix
+  later attempt too is recorded, once, as `infrastructure.github_job_not_rerun`, with why and the attempt. So is a rerun GitHub refuses,
+  with its words and its HTTP status, once while GitHub says the same. For a check of a ticket's pull request the ticket then asks a person (rule
+  R19c), whose "Run it again" goes through the same rerun (`GitHubRunners.Reruns.request/1`); for any other job no one is asked. No fix
   ticket is filed on the repository for either attempt (`MainWorkflows`, `ReleaseBuild`), and a pull request's check that failed so
   is no failed check of its (`PrWatch.RunnerFailures`): all ask `GitHubRunners.JobFailures`. A job of `release.yml` never does by itself: a question asks a person. A job whose
   workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is

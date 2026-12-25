@@ -196,8 +196,10 @@ defmodule SymphonyElixir.RunEnd do
     do: {:next_run, "The pull request conflicts with its base; CI does not run on it"}
 
   defp pr_wait_cause({:ok, %{commit_sha: head, checks: [_ | _]} = ci_status}, head) do
+    ci_status = CiPoller.settle_runner_failures(ci_status, [])
+
     case CiPoller.ci_action(ci_status) do
-      :pending -> {:continue, "CI runs on the run's head"}
+      :pending -> {:continue, pending_cause(ci_status.checks)}
       :success -> {:next_run, "CI passed on the run's head; the ticket waits where it is"}
       :closed -> {:next_run, "The ticket's pull request is closed"}
       {:failure, _checks} -> {:next_run, "CI failed on the run's head"}
@@ -207,6 +209,12 @@ defmodule SymphonyElixir.RunEnd do
   defp pr_wait_cause({:ok, %{commit_sha: head}}, head), do: {:continue, "No CI check has reported on the run's head yet"}
   defp pr_wait_cause({:ok, %{commit_sha: pr_head}}, _head) when is_binary(pr_head), do: {:continue, "GitHub has not attached the run's head to its pull request yet"}
   defp pr_wait_cause(_unread, _head), do: {:continue, "GitHub could not be read for the ticket's pull request"}
+
+  defp pending_cause(checks) do
+    if Enum.any?(checks, &is_map_key(&1, :runner_failure)),
+      do: "A check failed on the run's head for its runner, not for the code, and has to run again",
+      else: "CI runs on the run's head"
+  end
 
   # An idle run's answered Rework hands its head back with the answer as the reason (TP-1596), ahead
   # of the handoff step's own handoff.

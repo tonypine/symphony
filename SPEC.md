@@ -4059,8 +4059,12 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   (R22), no `CI Fix` run (R21), no attempt spent. While Symphony's own rerun of the job is to report, or
   the VM has yet to say how the runner ended (two minutes at most from the job's end), the check reads as
   one still to report, and the decision's reason says why it waits. A job that is not run again leaves
-  the head red (`red_kind: runner_failure`), and R19c waits on a person without a `CI Fix` run. A check of
-  the same workflow run that only sums it up counts with it.
+  the head red (`red_kind: runner_failure`) without a `CI Fix` run, and R19c MUST ask a person whether to run it
+  again, naming the check, the pull request and the cause. Asked to, Symphony has GitHub rerun the job as it does its own
+  reruns, whatever the attempt; else it runs nothing again and the ticket waits on the person. An open question
+  is withdrawn once the head no longer waits on the job. A check of
+  the same workflow run that only sums it up counts with it. What reads a pull request's checks for a run (its CI wait,
+  its landing, its tools) MUST NOT report such a check as failed either.
 - An action is applied at most once per head and rule in a stay in the phase (the phase a move of
   the watcher put the ticket in starts a new stay), so a repeated poll never repeats a move, a
   rerun, an update-branch or a fix-ticket filing. An action that fails is not recorded, and the
@@ -5861,6 +5865,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A failed GitHub job that filled a disk is treated as one whose runner broke: it runs again once, on an empty disk, and a
   release's asks a person first. When a later attempt fails for its runner too (it broke, or its disk was full) it is not run
   again, and `infrastructure.github_job_not_rerun` says so, with why as its `cause` and the attempt (`run_attempt`).
+- A rerun GitHub refuses, on a pull request or on the default branch, MUST be recorded as `infrastructure.github_job_not_rerun`
+  with GitHub's words as its `cause` and the `http_status`, once while GitHub says the same; it is asked for again at each look.
+  A run still going, a rate limit and an answer that never came are no refusal.
 - The third GitHub runner in a row that fails on a host VM or a Mac for the same reason before it got a job (its start failed or was
   declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,

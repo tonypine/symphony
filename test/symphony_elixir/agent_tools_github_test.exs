@@ -1860,6 +1860,17 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       assert {:error, {:checks_not_passing, :pending}} = merge_with_checks.([pending_check], refuse_merge)
       assert {:ok, %{"merged" => true, "head_sha" => "abc123"}} = merge_with_checks.([], fn _args -> :ok end)
+
+      # A check that failed for Symphony's own runner is not told as a failed one.
+      :ok = SymphonyElixir.PrWatchSupport.put_broken_job!(1, 1, "abc123")
+      details_url = "https://github.com/acme/symphony/actions/runs/100/job/1"
+      broken_check = Map.merge(failing_check, %{"__typename" => "CheckRun", "name" => "images", "detailsUrl" => details_url})
+      assert {:error, {:checks_not_passing, :pending}} = merge_with_checks.([broken_check], refuse_merge)
+
+      gh_runner = merge_gh_runner(pr_url, "OPEN", [broken_check], refuse_merge)
+      opts = [git_runner: branch_runner(workspace), gh_runner: gh_runner]
+      assert {:ok, %{checks: [check]}} = GitHub.get_pr_checks(scoped_context(workspace), opts)
+      assert %{name: "images", conclusion: nil, runner_failure: %{reason: "The job's runner broke.", no_rerun: nil}} = check
     after
       File.rm_rf(workspace)
     end

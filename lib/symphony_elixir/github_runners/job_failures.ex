@@ -25,7 +25,8 @@ defmodule SymphonyElixir.GitHubRunners.JobFailures do
   @runner_end_timeout_ms 120_000
   # What `SymphonyElixir.GitHubRunners.Reruns` keeps on a job it does not run again.
   @no_rerun %{
-    "failed_again" => "this was a second attempt already",
+    "failed_again" => "it had been run again already",
+    "left" => "a person decides when it runs again",
     "unreadable" => "GitHub could not show the workflow run"
   }
 
@@ -78,11 +79,17 @@ defmodule SymphonyElixir.GitHubRunners.JobFailures do
     refusal = job[:rerun_refusal]
 
     cond do
-      (job.run_attempt || 1) > 1 -> @no_rerun["failed_again"]
       refusal -> "GitHub refused: #{String.trim_trailing(refusal, ".")}"
+      job[:rerun] in ["asked", "wanted"] -> nil
+      job[:rerun] == "left" -> @no_rerun["left"]
+      (job.run_attempt || 1) > 1 -> @no_rerun["failed_again"]
       true -> @no_rerun[job[:rerun]]
     end
   end
+
+  @doc "Whether a person chose not to have Symphony run the job of `failure` again (`SymphonyElixir.GitHubRunners.Reruns.leave/1`)."
+  @spec left?(failure()) :: boolean()
+  def left?(failure), do: failure.no_rerun == @no_rerun["left"]
 
   @doc """
   Why the job of each runner of `runner_ids` failed for it, by the runner's id: as `find/2`, but a runner that has not ended is
