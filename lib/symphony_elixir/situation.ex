@@ -26,10 +26,12 @@ defmodule SymphonyElixir.Situation do
   order leaves waiting reads `waiting_for_slot` with its place in line and the ticket just ahead of
   it, as the order read says, whatever the count of runs (a slot held with no run is not free). Once the dispatch pass paused it for that
   (`SymphonyElixir.PrWatch.StalledRun`), the pause itself reads "Not started" (`waiting_on_you`) and
-  the Inbox lists it from that pause. "Waiting for a slot" is never said while a slot is free. A
+  the Inbox lists it from that pause. "Waiting for a slot" is never said of a due run while a slot is free. A
   decision that waits on something else says what it waits on in its own words: CI or GitHub
   (`waiting_for_ci`), a person (`waiting_on_you`), Symphony's upkeep, or a run that already ended,
-  whose PR the watcher reads next. A ticket in `Code Review`, `QA` or `Merging` the watcher has not
+  whose PR the watcher reads next. One the watcher holds back until the ticket has a slot
+  (`SymphonyElixir.PrWatch.waits_for_slot?/1`) reads `waiting_for_slot` in the held rule's words, and a
+  wait on a hold (R4) that is off the ticket since reads "Reading the PR". A ticket in `Code Review`, `QA` or `Merging` the watcher has not
   decided on yet reads "Reading the PR", as the dispatch gate says. When Symphony can tell none of
   that, the situation says so ("Not known", `unknown`) and never borrows another one's words, and
   `sync/3` logs a warning naming the ticket and its phase when a ticket comes to it;
@@ -78,7 +80,7 @@ defmodule SymphonyElixir.Situation do
   require Logger
 
   alias SymphonyElixir.AgentProviders
-  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, Questions, RunStore, TicketEvents}
+  alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, PrWatch, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.Conductor.{Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.{DependsOn, Order}
@@ -1006,12 +1008,17 @@ defmodule SymphonyElixir.Situation do
     decision = decision(ctx)
 
     cond do
+      hold_lifted?(decision, ctx) -> :reading
       run = due_run(ctx) -> {:run, run}
       known_wait?(decision) -> {:wait, decision}
       is_nil(decision) and ctx.phase in @watched_phases -> :reading
       true -> :unknown
     end
   end
+
+  # The hold the watcher waited on when it decided is off the ticket: it reads the PR again next.
+  defp hold_lifted?(%{rule: "R4"}, ctx), do: PrWatch.Repo.hold(ctx.record) == :none
+  defp hold_lifted?(_decision, _ctx), do: false
 
   # A ticket with a phase is one Symphony tracks, and the Inbox lists it (`not_known?/2`).
   defp unknown_next(%{phase: phase}) when is_binary(phase), do: "It is listed in the Inbox; check it now from its page."
@@ -1089,8 +1096,7 @@ defmodule SymphonyElixir.Situation do
   # A run is due. Symphony's pause holds it; every slot in use holds it; with a slot free it starts on
   # the next dispatch pass, unless the watcher found it never started.
   defp due(run, %{live: %{symphony_pause: %{} = pause}}) do
-    stop = if pause[:reason], do: "Dispatch is paused: #{sentence(pause.reason)}", else: "Dispatch is paused."
-    base("paused_by_rule", "Paused", "#{stop} #{next_words(run)}", rule_lifts(:symphony_pause), pause[:paused_at] || run.since)
+    base("paused_by_rule", "Paused", "#{paused_words(pause)} #{next_words(run)}", rule_lifts(:symphony_pause), pause[:paused_at] || run.since)
   end
 
   defp due(run, ctx) do
@@ -1111,6 +1117,8 @@ defmodule SymphonyElixir.Situation do
     end
   end
 
+  defp paused_words(pause), do: if(pause[:reason], do: "Dispatch is paused: #{sentence(pause.reason)}", else: "Dispatch is paused.")
+
   defp slots_full?(%{live: live}), do: slots_full?(live)
   defp slots_full?(%{limit: limit, running: running}), do: is_integer(limit) and map_size(running) >= limit
 
@@ -1122,6 +1130,16 @@ defmodule SymphonyElixir.Situation do
 
   defp place_sentence(%{position: 1, wait: wait}, ctx), do: "It is next in line: #{sentence(holders_words(ctx) || to_string(wait))}"
   defp place_sentence(%{position: position, behind: behind}, _ctx), do: "It is #{Order.ordinal(position)} in line, behind #{behind}."
+
+  # What the watcher would do on the PR is held back until the ticket has a slot, and the reason says what.
+  # Symphony's pause gives none.
+  defp undecided(%{args: %{withheld: _kind}} = decision, %{live: %{symphony_pause: %{} = pause}}) do
+    base("paused_by_rule", "Paused", "#{paused_words(pause)} #{sentence(decision.reason)}", rule_lifts(:symphony_pause), pause[:paused_at] || decision[:since])
+  end
+
+  defp undecided(%{args: %{withheld: _kind}} = decision, _ctx) do
+    base("waiting_for_slot", "Waiting for a slot", sentence(decision.reason), "Starts when a slot frees.", decision[:since])
+  end
 
   # The decision waits on something that is not a run, and says on what in its own words.
   defp undecided(%{owner: owner, reason: reason} = decision, _ctx) when owner in [:ci, :github] do

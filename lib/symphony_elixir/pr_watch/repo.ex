@@ -1860,13 +1860,14 @@ defmodule SymphonyElixir.PrWatch.Repo do
     end
   end
 
-  # What pauses the ticket, as the facts name it: a decision request's open question
-  # (`SymphonyElixir.Questions`, asked with `request: true`), else its pause on anything but what holds
-  # its runs alone, an app update or a `WORKFLOW.md` that does not render (`SymphonyElixir.Pauses`;
-  # `counted?` picks the reasons that count).
-  defp hold(record, counted? \\ fn _reason -> true end)
-
-  defp hold(record, counted?) do
+  @doc """
+  What pauses the ticket of `record`, as the facts name it: a decision request's open question
+  (`SymphonyElixir.Questions`, asked with `request: true`), else its pause on anything but what holds
+  its runs alone, an app update or a `WORKFLOW.md` that does not render (`SymphonyElixir.Pauses`;
+  `counted?` picks the reasons that count).
+  """
+  @spec hold(map() | nil, (map() -> boolean())) :: :question | :blocked | :none
+  def hold(record, counted? \\ fn _reason -> true end) do
     cond do
       Enum.any?(Map.get(record || %{}, :questions) || [], &(&1.state == :open and &1.request == true)) -> :question
       record |> TicketState.pause_reasons() |> Enum.any?(&(&1.kind != :build and not WorkflowRenderHold.reason?(&1) and counted?.(&1))) -> :blocked

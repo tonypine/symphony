@@ -1289,6 +1289,30 @@ defmodule SymphonyElixir.SituationTest do
       end
     end
 
+    test "MA-46: a fix run the watcher holds back for a slot reads as the wait for the slot, in its rule's words, once the hold is off" do
+      hold = %{kind: :wait, rule: "R4", owner: :symphony, reason: "A Blocked hold pauses the ticket", clears_when: "what it waits on is done and the hold clears", args: %{}}
+      reason = "Waits for a slot before R21 acts (a CI Fix run starts): The `checks` check failed on PR #36: CI Fix run 2 of 3"
+      withheld = %{kind: :wait, rule: "R21", owner: :symphony, reason: reason, clears_when: "the ticket takes a slot", args: %{withheld: :ci_fix}}
+      red = fn decision -> put_in(conflicted("CI Fix", decision).pr_watch.facts.ci, :red) end
+      watched = live(%{skipped: %{@id => %{gate: :watch, since: @at, reason: "the PR watcher (R21): " <> reason}}})
+
+      # A person unblocked it, and the watcher has not read the PR since: the hold is no cause any more.
+      for live <- [live(), watched] do
+        assert %{kind: "waiting_for_ci", word: "Reading the PR", cause: "The PR watcher reads its PR next."} = compute(red.(hold), [], live)
+      end
+
+      held = %{red.(hold) | pause: pause([%{kind: :environment, text: "Its host is gone", waits_on: %{condition: "host"}, releasable: true}])}
+      assert %{kind: "paused_by_rule", cause: "Its host is gone."} = compute(held)
+
+      # Another ticket holds the only slot.
+      assert %{kind: "waiting_for_slot", word: "Waiting for a slot", next: "Starts when a slot frees.", since: @later} = situation = compute(red.(withheld), [], watched)
+      assert situation.cause == reason <> "."
+
+      paused = Map.put(watched, :symphony_pause, %{reason: "close to limit", paused_at: @at})
+      assert %{kind: "paused_by_rule", word: "Paused", cause: cause, since: @at} = compute(red.(withheld), [], paused)
+      assert cause == "Dispatch is paused: close to limit. " <> reason <> "."
+    end
+
     test "when Symphony can't tell what the ticket waits on, it says exactly that, and the Inbox lists it" do
       to_rework = conflicted("QA", %{kind: :to_rework, rule: "R15a", owner: nil, reason: "x"})
       unknowns = [to_rework, record(%{phase: "Human Review"})]
