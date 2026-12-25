@@ -101,7 +101,8 @@ defmodule SymphonyElixir.ChangedCoverage do
 
     with {:ok, files} <- files(Keyword.get(opts, :files, []), base, deps.git),
          {:ok, tests} <- touched_tests(files, base, deps.git, &{:ok, deps.read_file.(&1)}) do
-      {ignored, checked} = deps.modules.() |> touched_modules(files, tests) |> Enum.split_with(fn {{module, _file}, _touch} -> ignored?(module, ignores) end)
+      touched = touched_modules(deps.modules.(), files, tests)
+      {ignored, checked} = Enum.split_with(touched, fn {{module, _file}, _touch} -> ignored?(module, ignores) end)
 
       for {{module, _file}, {:test, how, test}} <- checked, do: deps.info.("checking #{inspect(module)}: named by #{how} #{test}")
       {ignored, checked} = {Enum.map(ignored, &elem(&1, 0)), Enum.map(checked, &elem(&1, 0))}
@@ -531,13 +532,10 @@ defmodule SymphonyElixir.ChangedCoverage do
   `mix cover.changed` and in CI's report (`SymphonyElixir.CoverageReport`) alike.
   """
   @spec touch({module(), Path.t() | nil}, [Path.t()], [touched_test()]) :: touch() | nil
-  def touch({module, file}, files, tests) do
-    if file in files do
-      :file
-    else
-      name = inspect(module)
-      Enum.find_value(tests, fn {how, test, source} -> if names?(source, name), do: {:test, how, test} end)
-    end
+  def touch({module, file}, files, tests), do: if(file in files, do: :file, else: touch_of_test(inspect(module), tests))
+
+  defp touch_of_test(name, tests) do
+    with {how, test, _source} <- Enum.find(tests, fn {_how, _test, source} -> names?(source, name) end), do: {:test, how, test}
   end
 
   # The app modules the change touches, `{module, file}` with how, by file then module.

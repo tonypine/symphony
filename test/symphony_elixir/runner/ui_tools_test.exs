@@ -558,7 +558,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       added = fn _workspace -> {:ok, %{manifest: manifest([placed_app(), other]), subjects: ["Web", "Other"]}} end
       coding = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: added)
       assert {%{"products" => [%{"product" => "Web"}, %{"product" => "Other", "places" => []}]}, true, _state} = call!(coding, "ui_places")
-      refused = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: fn _workspace -> {:error, "parts is missing"} end)
+      no_parts = fn _workspace -> {:error, "parts is missing"} end
+      refused = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: no_parts)
       assert {%{"error" => %{"code" => "invalid_params", "detail" => "parts is missing"}}, false, _state} = call!(refused, "ui_places")
     end
 

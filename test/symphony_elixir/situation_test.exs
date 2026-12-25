@@ -1301,7 +1301,8 @@ defmodule SymphonyElixir.SituationTest do
         assert %{kind: "waiting_for_ci", word: "Reading the PR", cause: "The PR watcher reads its PR next."} = compute(red.(hold), [], live)
       end
 
-      held = %{red.(hold) | pause: pause([%{kind: :environment, text: "Its host is gone", waits_on: %{condition: "host"}, releasable: true}])}
+      host_gone = %{kind: :environment, text: "Its host is gone", waits_on: %{condition: "host"}, releasable: true}
+      held = %{red.(hold) | pause: pause([host_gone])}
       assert %{kind: "paused_by_rule", cause: "Its host is gone."} = compute(held)
 
       # Another ticket holds the only slot.

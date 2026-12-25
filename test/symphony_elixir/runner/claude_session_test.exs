@@ -3,8 +3,8 @@ defmodule SymphonyElixir.Runner.ClaudeSessionTest do
   # and stops Symphony's application, which a sandbox does not run.
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.{AgentProcesses, Config, Workflow}
+  alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer}
   alias SymphonyElixir.TestSupport
 
