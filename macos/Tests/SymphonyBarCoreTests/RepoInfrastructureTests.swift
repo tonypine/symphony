@@ -123,7 +123,7 @@ final class RepoInfrastructureTests: XCTestCase {
         let (section, production) = try environment("rolling-back", "production")
         var detail = try detail("rolling-back")
         let place = try XCTUnwrap(detail.versions.firstIndex { $0.state == nil && $0.ran })
-        detail.versions[place].images = .none
+        detail.versions[place].status = .notPublished
         detail.versions[place].unpublished = ["admin"]
         XCTAssertEqual(section.versionRows(detail, of: production)[place].standing, .quiet("No image of admin"))
     }
@@ -180,7 +180,7 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertNotNil(section.attention(undone).first?.output, "what the undo printed")
         let (waiting, preview) = try environment("changes-waiting", "preview")
         XCTAssertEqual(waiting.attention(preview).map(\.sentence), ["Saved changes are not deployed"])
-        XCTAssertEqual(waiting.latestOffer(preview)?.commit, preview.latestCommit, "the live version is deployed again with them")
+        XCTAssertEqual(waiting.latestOffer(preview)?.commit, preview.deployableCommit, "the live version is deployed again with them")
     }
 
     func testNothingIsDeployedOnOrRemovedFromAHostThatDoesNotAnswer() throws {
@@ -306,12 +306,66 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(rows.map(\.hash), ["c749c2d", "785e85d", "8d7e96c", "8cfc666", "f5dd43f", "708e03c"])
         XCTAssertEqual(rows.map(\.merged), ["Today", "Yesterday", "Yesterday", "Yesterday", "Dec 10", "Dec 9"])
         XCTAssertEqual(rows[1].migrations, ["0004_reviews.sql"])
-        XCTAssertEqual(rows.map(\.standing), [.word("Latest"), nil, .quiet("No images"), .state(.done, "Live"), .quiet("Ran before"), .quiet("Ran before")])
+        XCTAssertEqual(rows.map(\.standing), [.word("Ready"), .word("Ready"), .failed("checks", more: 0), .state(.done, "Live"), .quiet("Ran before"), .quiet("Ran before")])
         XCTAssertEqual(rows.map(\.action), [nil, .deploy, nil, nil, .rollBack, .rollBack])
         XCTAssertEqual(section.latestOffer(production)?.primary, true)
         XCTAssertEqual(section.day(ISO8601DateFormatter().date(from: "2025-12-10T10:00:00Z")), "Dec 10, 2025")
         XCTAssertEqual(try detail("images-unread").versionsProblem, "The images could not be read: ghcr.io refused the pull credential (401).")
     }
+
+    func testAVersionThatIsNotBuiltSaysWhatStoppedItAndSinceWhen() throws {
+        let (section, production) = try environment("builds", "production")
+        let rows = section.versionRows(try detail("builds"), of: production)
+        XCTAssertEqual(rows.map(\.standing), [
+            .state(.working, "Building"), .failed("checks", more: 0), .failed("checks", more: 0),
+            .failed("Images / build and publish (linux/arm64)", more: 1), .word("Ready"), .quiet("ci cancelled"), .word("Ready"),
+            .quiet("Not built"), .quiet("Reading"), .state(.done, "Live"), .quiet("Ran before"), .quiet("No images"),
+        ])
+        XCTAssertEqual(rows.prefix(6).map(\.since), ["for 12 min", "2 h 12 min ago", "3 h 34 min ago", "7 h 15 min ago", nil, "1 day ago"])
+        XCTAssertEqual(rows[0].explanation, "ci started at \(section.moment(date("2026-12-17T23:12:00Z")))")
+        XCTAssertEqual(rows[3].explanation, "Images / build and publish (linux/arm64) and end-to-end failed at \(section.moment(date("2026-12-17T16:09:00Z")))")
+        XCTAssertEqual(rows[5].explanation, "ci was cancelled at \(section.moment(date("2026-12-16T22:12:00Z")))")
+        XCTAssertEqual(rows[1].url?.absoluteString, "https://github.com/acme/shop/actions/runs/20261202/job/3")
+        XCTAssertEqual(rows.map(\.reruns), [false, true, true, true, false, true, false, false, false, false, false, false])
+        XCTAssertEqual(rows.map(\.refusal), [nil, nil, "GitHub refused: This workflow run cannot be rerun because it is still running."] + Array(repeating: nil, count: 9))
+        let refused = section.versionRows(try detail("builds"), of: production, rerunProblems: [rows[1].commit: "Symphony isn't answering."])
+        XCTAssertEqual(refused[1].refusal, "Symphony isn't answering.")
+    }
+
+    func testABuildThatJustEndedOrWhoseRunIsBarelyKnownIsStillSaid() throws {
+        let (section, production) = try environment("builds", "production")
+        var detail = try detail("builds")
+        detail.versions = Array(detail.versions.prefix(5))
+        detail.versions[0].build = .init()
+        detail.versions[1].build = .init(workflow: "ci", finishedAt: section.now)
+        detail.versions[2].build = nil
+        (detail.versions[3].status, detail.versions[3].build) = (.buildCancelled, nil)
+        detail.versions[4].status = .nothingToDeploy
+        var rows = section.versionRows(detail, of: production)
+        XCTAssertEqual(rows.map(\.standing), [
+            .state(.working, "Building"), .failed("ci", more: 0), .failed("Build", more: 0), .quiet("Build cancelled"), .quiet("Nothing to deploy"),
+        ])
+        XCTAssertEqual(rows.map(\.since), [nil, "just now", nil, nil, nil])
+        detail.versions[0].status = .deployFailed
+        detail.versions[1].status = .unknown
+        detail.versions[2].status = .rollingBack
+        rows = section.versionRows(detail, of: production)
+        XCTAssertEqual(rows.prefix(3).map(\.standing), [.state(.problem, "Deploy failed"), .quiet("Not known"), .state(.working, "Rolling back")])
+    }
+
+    func testDeployLatestIsForTheNewestVersionThatCanBeDeployed() throws {
+        let (section, production) = try environment("builds", "production")
+        let offer = try XCTUnwrap(section.latestOffer(production))
+        XCTAssertNotEqual(offer.commit, production.latestCommit, "the newest one is still being built")
+        XCTAssertEqual(RepoInfrastructure.deployLatestTitle(offer.commit), "Deploy Latest c749c2d…")
+        let rows = section.versionRows(try detail("builds"), of: production)
+        XCTAssertEqual(rows.filter { $0.action == .deploy }.map(\.hash), ["785e85d"], "the one it is for has its button over the list")
+        var none = production
+        none.deployableCommit = nil
+        XCTAssertNil(section.latestOffer(none))
+    }
+
+    private func date(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
 
     // MARK: The services
 

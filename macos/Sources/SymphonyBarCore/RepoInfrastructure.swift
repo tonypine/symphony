@@ -23,7 +23,8 @@ public struct RepoInfrastructure: Equatable {
     public static let attentionTitle = "Needs attention"
     public static let editTitle = "Edit…"
     public static let removeTitle = "Remove…"
-    public static let deployLatestTitle = "Deploy Latest…"
+    public static let readingTitle = "Reading"
+    public static let askingGitHubReason = "GitHub is being asked"
     public static let deployTitle = "Deploy…"
     public static let rollBackTitle = "Roll Back…"
     public static let tryAgainTitle = "Try Again"
@@ -282,6 +283,8 @@ public struct RepoInfrastructure: Equatable {
         /// What is said of it: with a glyph and its colour, as a plain word, or as a quiet one.
         public enum Standing: Equatable {
             case state(DesignTokens.Status, String)
+            /// A check of its build failed, named as GitHub does, and `more` others.
+            case failed(String, more: Int)
             case word(String)
             case quiet(String)
         }
@@ -292,27 +295,76 @@ public struct RepoInfrastructure: Equatable {
         public let title: String
         public let merged: String
         public let migrations: [String]
-        public let standing: Standing?
+        public let standing: Standing
+        /// When its build failed, or for how long it has run: "2 h ago", "for 12 min".
+        public var since: String?
+        /// The standing in full, with the exact time.
+        public var explanation: String?
+        /// The run at GitHub.
+        public var url: URL?
         public let action: EnvironmentVersion.Action?
+        /// What failed of its build can be run again.
+        public var reruns = false
+        /// Why its build was not run again when that was last asked.
+        public var refusal: String?
     }
 
-    public func versionRows(_ detail: EnvironmentDetail, of environment: InfrastructureEnvironment) -> [VersionRow] {
-        detail.versions.map { version in
-            let standing: VersionRow.Standing? = switch version.state {
-            // As it last was: what a silent host serves now is not known.
-            case .live?: environment.hostSilent ? .quiet(lastReport(environment).map { "Live at \(moment($0))" } ?? "Live") : .state(.done, "Live")
-            case .deploying?: .state(.working, "Deploying")
-            case .rollingBack?: .state(.working, "Rolling back")
-            case .failed?: .state(.problem, "Failed")
-            case nil: version.images == .none ? .quiet(Self.noImages(version.unpublished)) : version.latest ? .word("Latest") : version.ran ? .quiet("Ran before") : nil
-            }
-            // The latest one has its own button over the list.
-            let offered = !environment.busy && environment.removal == nil && version.state != .live && !version.latest
-            return VersionRow(
+    /// The versions, newest first. `rerunProblems` says why a build could not be asked for again, by commit.
+    public func versionRows(
+        _ detail: EnvironmentDetail, of environment: InfrastructureEnvironment, rerunProblems: [String: String] = [:]
+    ) -> [VersionRow] {
+        let latest = latestOffer(environment)?.commit
+        return detail.versions.map { version in
+            // The one Deploy Latest is for has its button over the list.
+            let offered = !environment.busy && environment.removal == nil && version.state != .live && version.commit != latest
+            var row = VersionRow(
                 commit: version.commit, hash: EnvironmentVersion.shortHash(version.commit), title: version.title, merged: day(version.committedAt),
-                migrations: version.migrations, standing: standing, action: offered ? version.action : nil
+                migrations: version.migrations, standing: standing(version, in: environment), action: offered ? version.action : nil
             )
+            guard let build = version.build else { return row }
+            row.url = build.url
+            row.reruns = version.rerun
+            switch version.status {
+            case .building:
+                row.since = build.startedAt.map { "for \(Overview.duration(Int(now.timeIntervalSince($0))))" }
+                row.explanation = build.startedAt.map { "\(build.workflow ?? "Its build") started at \(moment($0))" }
+            case .buildFailed, .buildCancelled:
+                let ended = version.status == .buildFailed ? "\(build.checks.isEmpty ? Self.failedCheck(build) : Self.and(build.checks)) failed" : "\(build.workflow ?? "Its build") was cancelled"
+                row.since = build.finishedAt.map(ago)
+                row.explanation = build.finishedAt.map { "\(ended) at \(moment($0))" } ?? ended
+                row.refusal = rerunProblems[version.commit] ?? build.refusal
+            default: break
+            }
+            return row
         }
+    }
+
+    private func standing(_ version: EnvironmentVersion, in environment: InfrastructureEnvironment) -> VersionRow.Standing {
+        switch version.status {
+        // As it last was: what a silent host serves now is not known.
+        case .live: environment.hostSilent ? .quiet(lastReport(environment).map { "Live at \(moment($0))" } ?? "Live") : .state(.done, "Live")
+        case .deploying: .state(.working, "Deploying")
+        case .rollingBack: .state(.working, "Rolling back")
+        case .deployFailed: .state(.problem, "Deploy failed")
+        case .published: version.ran ? .quiet("Ran before") : .word("Ready")
+        case .building: .state(.working, "Building")
+        case .buildFailed: .failed(version.build.map(Self.failedCheck) ?? "Build", more: max((version.build?.checks.count ?? 0) - 1, 0))
+        case .buildCancelled: .quiet("\(version.build?.workflow ?? "Build") cancelled")
+        case .notPublished: .quiet(Self.noImages(version.unpublished))
+        case .neverBuilt: .quiet("Not built")
+        case .nothingToDeploy: .quiet("Nothing to deploy")
+        case .reading: .quiet(Self.readingTitle)
+        case .unknown: .quiet("Not known")
+        }
+    }
+
+    /// What failed first, as GitHub names it: the check, or the workflow when no check did.
+    private static func failedCheck(_ build: EnvironmentVersion.Build) -> String { build.checks.first ?? build.workflow ?? "Build" }
+
+    /// "just now", "2 h 5 min ago".
+    private func ago(_ date: Date) -> String {
+        let seconds = Int(now.timeIntervalSince(date))
+        return seconds < 60 ? "just now" : "\(Overview.duration(seconds)) ago"
     }
 
     /// "No images", or of a version that ran here, those switched on since that it never had: "No image of admin".
@@ -320,10 +372,13 @@ public struct RepoInfrastructure: Equatable {
         services.isEmpty ? "No images" : "No image\(services.count > 1 ? "s" : "") of \(and(services))"
     }
 
-    /// Whether Deploy Latest… shows, and whether it is the thing to do next: not while one runs, nor after the latest
-    /// failed, when Try Again does it. With saved changes to apply it shows though the latest is live.
+    /// "Deploy Latest c749c2d…": the version it deploys is named, since a newer one may not be built.
+    public static func deployLatestTitle(_ commit: String) -> String { "Deploy Latest \(EnvironmentVersion.shortHash(commit))…" }
+
+    /// The newest version that can be deployed, and whether deploying it is the thing to do next: none while one runs,
+    /// nor after it failed, when Try Again does it. With saved changes to apply it is offered though it is live.
     public func latestOffer(_ environment: InfrastructureEnvironment) -> (commit: String, primary: Bool)? {
-        guard let latest = environment.latestCommit, !environment.busy, environment.removal == nil else { return nil }
+        guard let latest = environment.deployableCommit, !environment.busy, environment.removal == nil else { return nil }
         let failed = environment.status == "failed" && environment.failedMove == nil ? environment.deploy?.commit : nil
         guard failed != latest, environment.live?.commit != latest || environment.changesWaiting else { return nil }
         return (latest, failed == nil)

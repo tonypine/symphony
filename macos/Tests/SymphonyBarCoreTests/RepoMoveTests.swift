@@ -192,7 +192,7 @@ final class RepoMoveTests: XCTestCase {
         XCTAssertTrue(try row(model).movable)
         var changed = try environment(model)
         changed.changesWaiting = true
-        changed.latestCommit = changed.deploy?.commit
+        changed.deployableCommit = changed.deploy?.commit
         XCTAssertEqual(try XCTUnwrap(model.section).latestOffer(changed)?.primary, true, "what was saved can still be deployed")
 
         // A deploy that failed after it is what is told.

@@ -81,7 +81,7 @@ defmodule SymphonyElixir.Infrastructure.RegistryTest do
 
   test "each refusal of the registry is its own sentence" do
     for {answer, reason, sentence} <- [
-          {{404, "{}"}, :not_published, "The image of api for aaaaaaa is not published: wait for the repository's CI, or run it again."},
+          {{404, "{}"}, :not_published, "The image of api for aaaaaaa is not published."},
           {{403, "{}"}, {:refused, 403}, "ghcr.io refused Symphony's image pull credential for the image of api (403): put one that may read it in Settings."},
           {{500, "{}"}, {:answered, 500}, "ghcr.io answered with an error (500) for the image of api: check again in a minute."},
           {:down, :unreachable, "ghcr.io could not be reached: check again in a minute."},

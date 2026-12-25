@@ -155,6 +155,7 @@
     "undo_late": false,
     "behind": null,
     "latest_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+    "deployable_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
     "changes_waiting": false,
     "removal": null,
     "addresses": [],
@@ -174,6 +175,9 @@
         "ran": false,
         "latest": true,
         "state": "deploying",
+        "status": "deploying",
+        "build": null,
+        "rerun": false,
         "action": null
       },
       {
@@ -188,6 +192,9 @@
         "ran": false,
         "latest": false,
         "state": null,
+        "status": "published",
+        "build": null,
+        "rerun": false,
         "action": null
       },
       {
@@ -200,6 +207,16 @@
         "ran": false,
         "latest": false,
         "state": null,
+        "status": "build_failed",
+        "build": {
+          "workflow": "ci",
+          "checks": ["checks"],
+          "url": "https://github.com/acme/shop/actions/runs/20261216/job/3",
+          "started_at": "2026-12-16T18:31:00Z",
+          "finished_at": "2026-12-16T18:42:00Z",
+          "refusal": null
+        },
+        "rerun": true,
         "action": null
       },
       {
@@ -212,6 +229,9 @@
         "ran": false,
         "latest": false,
         "state": null,
+        "status": "published",
+        "build": null,
+        "rerun": false,
         "action": null
       },
       {
@@ -226,6 +246,9 @@
         "ran": false,
         "latest": false,
         "state": null,
+        "status": "published",
+        "build": null,
+        "rerun": false,
         "action": null
       },
       {
@@ -238,6 +261,9 @@
         "ran": false,
         "latest": false,
         "state": null,
+        "status": "published",
+        "build": null,
+        "rerun": false,
         "action": null
       }
     ]

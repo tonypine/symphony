@@ -28,6 +28,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     Registry,
     RepositoryHistory,
     Store,
+    VersionBuilds,
+    Versions,
+    VersionStatus,
     VmCheck
   }
 
@@ -41,7 +44,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   @type subject :: %{environment: map(), revision: map() | nil, host: map() | nil, live: map() | nil, deploys: [map()]}
 
   @typedoc """
-  What is asked: the commit (nil: the newest of the repository's base branch) and, of a rollback, whether migrations are
+  What is asked: the commit (nil: the newest of the repository's base branch whose images are published) and, of a rollback, whether migrations are
   undone too. One that is `moving?` starts the version that is live on another host, beside a copy of its data, which is
   migrated already.
   """
@@ -77,14 +80,14 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   def build(subject, %{id: id, commit: commit} = asked) do
     with {:ok, platform} <- host_platform(subject.host),
          {:ok, clone, newest} <- fetched(subject.environment.repository_id),
-         {:ok, version} <- commit(clone, subject.environment.repository_id, commit),
+         {:ok, version} <- commit(clone, subject, commit),
          {:ok, before} <- version_before(clone, subject, version["commit"]),
          {:ok, deploy} <- deploy_block(clone, version["commit"], subject.environment.repository_id),
          deploy = if(asked[:moving?], do: %{deploy | migrate: nil}, else: deploy),
          {:ok, services, data} <- services(deploy, subject),
          :ok <- taken_over(subject.environment, data) do
       found = %{id: id, version: version, before: before, deploy: deploy, services: services, data: data}
-      {images, image_problems} = images(found, platform)
+      {images, image_problems} = images(found, subject.environment.repository_id, platform)
       {addresses, address_problems} = addresses(subject, deploy, services)
       found = Map.merge(found, %{images: images, addresses: addresses, wanted: hostnames_of(subject.revision, services)})
       database = database(clone, subject, found)
@@ -138,12 +141,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   @doc "Since when a host that is `silent?/1` has not answered, as a person reads it: \"pc has not answered since 14:02 UTC\"."
   @spec silence(map()) :: String.t()
-  def silence(%{name: name, last_reported_at: at}) when is_binary(at) do
-    {:ok, at, _offset} = DateTime.from_iso8601(at)
-    day = if DateTime.to_date(at) != Date.utc_today(), do: Calendar.strftime(at, " on %b %-d")
-    "#{name} has not answered since #{Calendar.strftime(at, "%H:%M UTC")}#{day}"
-  end
-
+  def silence(%{name: name, last_reported_at: at}) when is_binary(at), do: "#{name} has not answered since #{VersionStatus.clock(at)}"
   def silence(%{name: name}), do: "#{name} has not answered"
 
   defp platform(_host, %{"capacity" => %{"platform" => "linux-" <> _arch = platform}}), do: platform
@@ -177,7 +175,11 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     end
   end
 
-  defp commit(clone, repository_id, asked), do: resolve(clone, asked || "origin/#{Config.base_branch(repository_id)}", asked)
+  # With none asked for it is the newest that can be deployed. While none can, it is the newest, whose refusal says why.
+  defp commit(clone, %{environment: %{repository_id: repository_id}, revision: revision, live: live}, nil),
+    do: resolve(clone, Versions.newest_deployable(clone, repository_id, revision, live) || "origin/#{Config.base_branch(repository_id)}", nil)
+
+  defp commit(clone, _subject, asked), do: resolve(clone, asked, asked)
 
   # A commit is asked for by its hash only: a branch's name, or an option of git's, is no commit.
   defp resolve(clone, revision, asked) do
@@ -246,9 +248,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   # The images
 
-  defp images(found, platform) do
+  defp images(found, repository_id, platform) do
     case Infrastructure.stored_image_pull_credential() do
-      {:ok, credential} -> resolve_images(found, &Registry.digest(&1, &2, platform, credential), platform)
+      {:ok, credential} -> found |> resolve_images(&Registry.digest(&1, &2, platform, credential), platform) |> with_builds(repository_id, found)
       {:error, :pull_credential_refused} -> {[], [problem("#{Registry.host()} refused Symphony's image pull credential: put another in Settings.", "settings")]}
       {:error, :no_pull_credential} -> {[], [problem("Symphony has no image pull credential: add one in Settings.", "settings")]}
       {:error, unreadable} -> {[], [problem(Infrastructure.refusal_message(unreadable))]}
@@ -265,13 +267,34 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     problems =
       for {asked, {:error, reason}} <- Enum.sort(answers) do
         services = for name <- names, asked(name, deploy, ran, commit) == asked, do: name
-        asked = %{services: services, commit: commit, platform: platform, ran?: before != nil}
-        sentence = Registry.reason_message(reason, asked)
-        problem(sentence, if(match?({:refused, _status}, reason), do: "settings"))
+        # The tag of a version that never ran: what built the version, or did not, says why it is not there.
+        if reason == :not_published and before == nil,
+          do: {:not_published, services},
+          else: image_problem(reason, %{services: services, commit: commit, platform: platform, ran?: before != nil})
       end
 
     images = for name <- names, {:ok, digest} <- [answers[asked[name]]], do: %{"service" => name, "digest" => "#{elem(asked[name], 0)}@#{digest}"}
     {images, Enum.uniq(problems)}
+  end
+
+  defp image_problem({:refused, _status} = reason, image), do: reason |> Registry.reason_message(image) |> problem("settings")
+  defp image_problem(reason, image), do: reason |> Registry.reason_message(image) |> problem()
+
+  # GitHub is asked now how the version's builds went, as a person reads the refusal.
+  defp with_builds({images, problems}, repository_id, %{version: %{"commit" => commit}}) do
+    case for({:not_published, services} <- problems, do: services) do
+      [] ->
+        {images, problems}
+
+      missing ->
+        unanswered = with({:error, why} <- VersionBuilds.read(repository_id, commit), do: why)
+        unanswered = if unanswered != :ok, do: unanswered
+        now = DateTime.to_iso8601(DateTime.utc_now())
+        runs = VersionBuilds.by_commit(repository_id)[commit] || []
+        decided = VersionStatus.decide(%{deploys?: true, images: "none", images_checked_at: now, runs: runs, runs_read?: unanswered == nil, unanswered?: unanswered != nil})
+        sentences = missing |> Enum.map(&VersionStatus.refusal(decided, commit, &1, unanswered)) |> Enum.uniq()
+        {images, Enum.map(sentences, &problem/1) ++ Enum.reject(problems, &match?({:not_published, _services}, &1))}
+    end
   end
 
   defp asked(name, deploy, ran, commit), do: asked_image(ran[name], deploy.services[name].image, commit)

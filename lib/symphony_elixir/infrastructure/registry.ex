@@ -71,7 +71,7 @@ defmodule SymphonyElixir.Infrastructure.Registry do
     do: "The image of #{names(asked)} that #{String.slice(commit, 0, 7)} ran with is no longer on #{host()}."
 
   def reason_message(:not_published, %{commit: commit} = asked),
-    do: "The image of #{names(asked)} for #{String.slice(commit, 0, 7)} is not published: wait for the repository's CI, or run it again."
+    do: "The image of #{names(asked)} for #{String.slice(commit, 0, 7)} is not published."
 
   def reason_message({:other_platforms, platforms}, %{platform: platform} = asked),
     do: "The image of #{names(asked)} is built for #{Enum.join(platforms, " and ")}, not for #{platform}, which the host runs: have the repository's CI build it."

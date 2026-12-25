@@ -20,6 +20,43 @@ public struct EnvironmentVersion: Equatable, Identifiable {
         case rollBack = "roll_back"
     }
 
+    /// Where it stands: here first, else what GitHub built of it.
+    public enum Status: String, Equatable {
+        case live, deploying, published, building, reading, unknown
+        case rollingBack = "rolling_back"
+        case deployFailed = "deploy_failed"
+        case buildFailed = "build_failed"
+        case buildCancelled = "build_cancelled"
+        /// Built, though the registry lacks an image of it.
+        case notPublished = "not_published"
+        /// GitHub ran no workflow on it.
+        case neverBuilt = "never_built"
+        case nothingToDeploy = "nothing_to_deploy"
+    }
+
+    /// The workflow run that builds its images, or that stopped before it did.
+    public struct Build: Equatable {
+        public var workflow: String?
+        /// The checks that failed, as GitHub names them.
+        public var checks: [String]
+        public var url: URL?
+        public var startedAt: Date?
+        public var finishedAt: Date?
+        /// Why it was not run again when that was last asked, in Symphony's words with GitHub's.
+        public var refusal: String?
+
+        public init(
+            workflow: String? = nil, checks: [String] = [], url: URL? = nil, startedAt: Date? = nil, finishedAt: Date? = nil, refusal: String? = nil
+        ) {
+            self.workflow = workflow
+            self.checks = checks
+            self.url = url
+            self.startedAt = startedAt
+            self.finishedAt = finishedAt
+            self.refusal = refusal
+        }
+    }
+
     public var id: String { commit }
     public var commit: String
     public var title: String
@@ -34,12 +71,16 @@ public struct EnvironmentVersion: Equatable, Identifiable {
     /// The newest one that can be deployed.
     public var latest: Bool
     public var state: State?
+    public var status: Status
+    public var build: Build?
+    /// What failed of its build can be run again.
+    public var rerun: Bool
     /// What can be done with it now.
     public var action: Action?
 
     public init(
         commit: String, title: String, committedAt: Date? = nil, migrations: [String] = [], images: Images = .published, unpublished: [String] = [],
-        ran: Bool = false, latest: Bool = false, state: State? = nil, action: Action? = nil
+        ran: Bool = false, latest: Bool = false, state: State? = nil, status: Status = .published, build: Build? = nil, rerun: Bool = false, action: Action? = nil
     ) {
         self.commit = commit
         self.title = title
@@ -50,6 +91,9 @@ public struct EnvironmentVersion: Equatable, Identifiable {
         self.ran = ran
         self.latest = latest
         self.state = state
+        self.status = status
+        self.build = build
+        self.rerun = rerun
         self.action = action
     }
 
@@ -194,6 +238,22 @@ public struct EnvironmentDetail: Equatable {
             let list: [Version]
         }
 
+        struct Build: Decodable {
+            let workflow: String?
+            let checks: [String]?
+            let url: String?
+            let startedAt: String?
+            let finishedAt: String?
+            let refusal: String?
+
+            var build: EnvironmentVersion.Build {
+                EnvironmentVersion.Build(
+                    workflow: workflow, checks: checks ?? [], url: url.flatMap(URL.init(string:)), startedAt: startedAt.flatMap(SymphonyState.parseDate),
+                    finishedAt: finishedAt.flatMap(SymphonyState.parseDate), refusal: refusal
+                )
+            }
+        }
+
         struct Version: Decodable {
             let commit: String
             let title: String?
@@ -204,13 +264,17 @@ public struct EnvironmentDetail: Equatable {
             let ran: Bool?
             let latest: Bool?
             let state: String?
+            let status: String?
+            let build: Build?
+            let rerun: Bool?
             let action: String?
 
             var version: EnvironmentVersion {
                 EnvironmentVersion(
                     commit: commit, title: title ?? "", committedAt: committedAt.flatMap(SymphonyState.parseDate), migrations: migrations ?? [],
                     images: images.flatMap(EnvironmentVersion.Images.init) ?? .unknown, unpublished: unpublished ?? [], ran: ran ?? false, latest: latest ?? false,
-                    state: state.flatMap(EnvironmentVersion.State.init), action: action.flatMap(EnvironmentVersion.Action.init)
+                    state: state.flatMap(EnvironmentVersion.State.init), status: status.flatMap(EnvironmentVersion.Status.init) ?? .unknown,
+                    build: build?.build, rerun: rerun ?? false, action: action.flatMap(EnvironmentVersion.Action.init)
                 )
             }
         }

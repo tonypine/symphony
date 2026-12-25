@@ -1637,6 +1637,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [problem: :string] ++ @signal,
       idempotency: :writer
     },
+    # Notice only, never kept on a stream: a repository has a new version, or what is known of one's build changed.
+    "infrastructure.versions_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [repository_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # A person had a failed workflow run on a version run again; `refusal` says why GitHub did not.
+    "infrastructure.version_rerun" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [repository_id: :string, commit: :string],
+      optional: [workflow: {:string, 300}, by: :string, refusal: {:string, 500}] ++ @signal,
+      idempotency: :writer
+    },
     "infrastructure.deploy_started" => %{
       writers: [:machine],
       run_kinds: [],

@@ -1758,7 +1758,7 @@ public enum DesignTokens {
         public static let stateGlyph: Double = 13
         public static let stateGap: Double = 7
         public static let stateWeight = 600
-        public static let versionColumns: [Column] = [.rest, .fixed(86), .fixed(196), .fixed(124), .fixed(116)]
+        public static let versionColumns: [Column] = [.rest, .fixed(104), .fixed(150), .fixed(326), .fixed(116)]
         public static let variableColumns: [Column] = [.share(0.24), .rest, .fixed(150), .fixed(116), .fixed(132)]
         public static let environmentMenuWidth: Double = 150
 
