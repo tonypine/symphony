@@ -13,6 +13,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.AgentTools.SecretScanner
   alias SymphonyElixir.AgentTools.TicketLedger
   alias SymphonyElixir.AgentTools.TicketRepo
+  alias SymphonyElixir.CheckProof
   alias SymphonyElixir.CiFix
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
@@ -1635,8 +1636,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp record_step_proofs(context, issue_id, proofs) do
     with {:ok, repo_key} <- TicketRepo.resolve(context),
          {:ok, entries} <- Walkthrough.check_proofs(filed_description(issue_id), proofs),
-         :ok <- find_tests(context, entries, "evidence"),
-         {:ok, events} <- record_proof_events(context, entries) do
+         payloads = Enum.map(entries, &{"step #{&1.step}", %{"caption" => proof_caption(&1), "proof" => Map.put(&1.proof, "step", &1.step)}}),
+         {:ok, events} <- record_proofs(context, "evidence", payloads) do
       project_proofs(repo_key, issue_id)
       {:ok, %{"events" => events, "steps" => Enum.map(entries, & &1.step)}}
     end
@@ -1652,32 +1653,24 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # each is a `check.proved` (`by: test`), and the description is never read.
   defp record_check_proofs(context, issue_id, proofs) do
     with {:ok, entries} <- TicketJourney.check_proofs(issue_id, proofs),
-         :ok <- find_tests(context, entries, "check.proved"),
-         {:ok, events} <- record_check_events(context, entries) do
-      {:ok, Map.merge(%{"events" => events, "checks" => Enum.map(entries, & &1.check_id)}, TicketLedger.test_name_note(context))}
+         payloads = Enum.map(entries, &{"check #{&1.check_id}", Map.merge(&1.proof, %{"check_id" => &1.check_id, "by" => "test"})}),
+         {:ok, events} <- record_proofs(context, "check.proved", payloads) do
+      {:ok, %{"events" => events, "checks" => Enum.map(entries, & &1.check_id)}}
     end
   end
 
-  # Every proof's test is looked for in the checkout before any is recorded, so a refused call
-  # records none of them (`SymphonyElixir.AgentTools.TicketLedger.find_test/3`).
-  defp find_tests(context, entries, type) do
-    Enum.find_value(entries, :ok, fn %{test: test} ->
-      case TicketLedger.find_test(context, test, type) do
-        :ok -> nil
-        refused -> refused
-      end
-    end)
+  # Every proof is judged before any is recorded, so a refused call records none of them
+  # (`SymphonyElixir.AgentTools.TicketLedger.check_proofs/3`).
+  defp record_proofs(context, type, payloads) do
+    with {:ok, checked} <- TicketLedger.check_proofs(context, type, payloads),
+         do: Enum.reduce_while(checked, {:ok, []}, &record_proof(context, type, &1, &2))
   end
 
-  defp record_check_events(context, entries) do
-    Enum.reduce_while(entries, {:ok, []}, fn %{check_id: check_id, test: test}, {:ok, events} ->
-      payload = %{"check_id" => check_id, "by" => "test", "test" => test}
-
-      case TicketLedger.record(context, %{"type" => "check.proved", "payload" => payload}) do
-        {:ok, %{"event" => event}} -> {:cont, {:ok, events ++ [event]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
+  defp record_proof(context, type, payload, {:ok, events}) do
+    case TicketLedger.record(context, %{"type" => type, "payload" => payload}) do
+      {:ok, %{"event" => event}} -> {:cont, {:ok, events ++ [event]}}
+      {:error, _reason} = error -> {:halt, error}
+    end
   end
 
   # The description's `Proved by:` block is rendered from the proof events, in the pause
@@ -1687,22 +1680,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
     Projector.project_now({:ticket, repo_key, issue_id})
   end
 
-  defp record_proof_events(context, entries) do
-    Enum.reduce_while(entries, {:ok, []}, fn %{step: step, test: test}, {:ok, events} ->
-      payload = %{"caption" => proof_caption(step, test), "proof" => %{"step" => step, "test" => test}}
-
-      case TicketLedger.record(context, %{"type" => "evidence", "payload" => payload}) do
-        {:ok, %{"event" => event}} -> {:cont, {:ok, events ++ [event]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-  end
-
   @proof_caption_test_max 400
-  defp proof_caption(step, test), do: "Walkthrough step #{step} is proved by #{String.slice(test, 0, @proof_caption_test_max)}"
+  defp proof_caption(%{step: step, proof: proof}), do: "Walkthrough step #{step} is proved by #{proof |> CheckProof.text() |> to_string() |> String.slice(0, @proof_caption_test_max)}"
 
   defp proof_secret_fields(proofs) do
-    for %{"test" => test} when is_binary(test) <- List.wrap(proofs), do: {:test, test}
+    for %{} = proof <- List.wrap(proofs), %{} = named <- [proof | List.wrap(proof["tests"])], key <- ["test", "file", "name"], is_binary(named[key]), do: {:test, named[key]}
   end
 
   defp summary_secret_fields(summary) do

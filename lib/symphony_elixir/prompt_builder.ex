@@ -737,7 +737,7 @@ defmodule SymphonyElixir.PromptBuilder do
   defp records_line("implementation", harness) do
     "This implementation run records the ticket's brief first, as a `brief.written` (what it does and why, and its walkthrough, in a person's words), " <>
       "and again at the handoff when the work changed what the ticket does; `step.completed` for each delegated step as it ends it, #{@evidence_line}, and each walkthrough step's proof " <>
-      "as `evidence` with `proof` (the step and the test), which `#{tool(harness, "linear_record_walkthrough_proofs")}` records; a `note` keeps a choice worth knowing later."
+      "as `evidence` with `proof` (the step and its tests), which `#{tool(harness, "linear_record_walkthrough_proofs")}` records; a `note` keeps a choice worth knowing later."
   end
 
   defp records_line(kind, harness) when kind in ["rework", "review_feedback"] do

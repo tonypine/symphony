@@ -475,7 +475,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   # How a proved check was proved, and by which event: `by` (a `test`, `qa`, the `design`, an
   # `attached` file, or the `sub_tickets` the ticket finished through).
   defp proved_by(nil), do: nil
-  defp proved_by(proof), do: drop_nil(%{by: proof.by, test: proof.test, details: cut(proof.details, @text_max), event_id: proof.event_id})
+  defp proved_by(proof), do: drop_nil(%{by: proof.by, test: cut(proof.test, @text_max), details: cut(proof.details, @text_max), event_id: proof.event_id})
 
   defp junction_facts(record, junction, events, opts) do
     last_run = last_run(events)

@@ -328,8 +328,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `check.proved` is an agent's, in any run, or the machine's: a check of the current plan
   (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`,
   a `search` that found nothing (the machine's: `SymphonyElixir.CheckSearch`)
-  or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `test`
-  that proves it (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
+  or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `tests`
+  that prove it (at most 20, each a `file` and an optional `name`) and the first of them as `test` (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
   is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.reopened` is
   machine-only: a proved check (`check_id`) whose proof Symphony found not to hold, with the
   `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
@@ -570,6 +570,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
   @check_proofs ~w(test qa design attached search)
+  # The tests that prove a check or a walkthrough step together (`SymphonyElixir.CheckProof`): `test` is the first
+  # of them, all a build from before 2026-12-26 reads. A proof with a `test` alone names that one.
+  @proving_tests {:list, {:map, [file: {:string, 300}, name: {:optional, {:string, 500}}]}, 20}
+  @check_proof [test: {:string, 500}, tests: @proving_tests, evidence: {:string, 200}, details: {:string, 2_000}]
+  @step_proof [step: :non_neg_integer, test: {:optional, {:string, 500}}, tests: {:optional, @proving_tests}]
   # The types a check is written in (`SymphonyElixir.CheckType.types/0`).
   @check_types ~w(test qa_step design_match removed)
   # The tests a test run skipped or excluded (`SymphonyElixir.TestRunner.not_run_of_picked/1`).
@@ -1193,7 +1198,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [caption: {:string, 500}],
       optional:
         [
-          proof: {:map, [step: :non_neg_integer, test: {:string, 500}]},
+          proof: {:map, @step_proof},
           measures: @measures,
           step: {:string, 200},
           result: @step_answer,
@@ -2137,7 +2142,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine, :agent],
       run_kinds: :any,
       required: [check_id: {:string, 20}, by: {:enum, @proved_by_kinds}],
-      optional: [test: {:string, 500}, evidence: {:string, 200}, details: {:string, 2_000}] ++ @signal,
+      optional: @check_proof ++ @signal,
       idempotency: :writer
     },
     # A proof Symphony found not to hold: the check is open again (`SymphonyElixir.TicketChecks.reopen/4`).

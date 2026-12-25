@@ -546,7 +546,12 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       refute Enum.any?(Types.schema("evidence").optional, &(&1.name == "artifacts"))
       assert %{type: "enum", values: ~w(fixture live host)} = Enum.find(step_fields, &(&1.name == "environment"))
 
-      assert proof == [%{name: "step", type: "non_neg_integer"}, %{name: "test", type: "string", max: 500}]
+      assert [
+               %{name: "step", type: "non_neg_integer"},
+               %{name: "test", type: "string", max: 500, optional: true},
+               %{name: "tests", type: "list", max_items: 20, optional: true}
+             ] = proof
+
       assert %{optional: [_head, %{name: "evidence", type: "any_of", of: [%{type: "string"}, %{type: "list"}]}]} = Types.schema("finding.resolved")
       refute Enum.any?(Types.schema("phase.entered").optional, &(&1.name in ["signal", "signal_details"]))
       assert Types.schema("note").optional == [%{name: "tag", type: "enum", values: ["discovery", "base_fault"]}]
@@ -902,11 +907,23 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
   end
 
   describe "an evidence's proof" do
-    test "names the walkthrough step and the test, and nothing else" do
+    test "names the walkthrough step and its tests, and nothing else" do
       assert {:ok, %{proof: %{step: 2, test: "a_test.exs"}}} =
                Types.validate("evidence", %{"caption" => "c", "proof" => %{"step" => 2, "test" => "a_test.exs"}}, :agent, "rework")
 
-      for proof <- [%{step: 2}, %{step: "two", test: "t"}, %{step: 2, test: "t", extra: 1}, %{step: 2, test: nil}, "step 2"] do
+      tests = [%{file: "a.test.ts", name: "keeps `a`"}, %{file: "b.test.ts"}]
+
+      assert {:ok, %{proof: %{tests: ^tests}}} =
+               Types.validate("evidence", %{caption: "c", proof: %{step: 2, tests: tests}}, :agent, "rework")
+
+      for proof <- [
+            %{step: 2, tests: ["a.test.ts"]},
+            %{step: 2, tests: [%{name: "a"}]},
+            %{step: 2, tests: List.duplicate(hd(tests), 21)},
+            %{step: "two", test: "t"},
+            %{step: 2, test: "t", extra: 1},
+            "step 2"
+          ] do
         result = Types.validate("evidence", %{caption: "c", proof: proof}, :agent, "rework")
         assert {:error, {:invalid_payload, [:proof]}} = result, inspect(proof)
       end
@@ -965,7 +982,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("finding.resolved") == "{finding_id: string, how: string(2000), head?: string, evidence?: string or [string]}"
 
       assert Types.shape("evidence") ==
-               "{caption: string(500), proof?: {step: integer, test: string(500)}, measures?: [measure] (at most 20), step?: string(200), result?: step_answer, environment?: fixture|live|host, links?: [string]}"
+               "{caption: string(500), proof?: {step: integer, test?: string(500), tests?: [{file: string(300), name?: string(500)}] (at most 20)}, measures?: [measure] (at most 20), step?: string(200), result?: step_answer, environment?: fixture|live|host, links?: [string]}"
 
       # An agent records only a delegated step, so a machine or orchestrated step's own fields are left out.
       started = Types.shape("step.started")

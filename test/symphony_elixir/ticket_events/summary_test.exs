@@ -450,6 +450,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("check.proved", %{check_id: "c1", by: by, details: "Seen."}) == %{title: title, detail: "c1 · Seen."}
     end
 
+    several = %{check_id: "c1", by: "test", test: "a.test.ts: adds", tests: [%{file: "a.test.ts", name: "adds"}, %{file: "b.test.ts"}]}
+    assert render("check.proved", several) == %{title: "Check proved by a test", detail: "c1 · a.test.ts: adds; b.test.ts"}
+
     for {action, title} <- [{"replanned", "Plan changed"}, {"canceled", "Canceled"}, {"replaced", "Replaced"}, {"added", "Added"}] do
       assert render("conductor.intervention", %{action: action, reason: "Why.", by: "TP-1"}).title == title <> " by the Conductor of TP-1"
     end

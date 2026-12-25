@@ -623,6 +623,40 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert sent_head == String.trim(head)
   end
 
+  # MA-39 (2026-12-25): Symphony holds no checkout of a run on a host, so its
+  # proofs were first looked for 19 minutes later.
+  test "a proof by a test the run's workspace does not hold is refused before it is sent; one it holds goes to Symphony", context do
+    forwarding = context |> start_client(tool_result(~s({"event":{"id":"event-1"}}))) |> Map.put(:workspace, context.workspace)
+    {_out, 0} = System.cmd("git", ["init", "-q"], cd: context.workspace)
+    File.write!(Path.join(context.workspace, "a.test.ts"), ~s|it("keeps `a`", () => {})\n|)
+    here = %{"tests" => [%{"file" => "a.test.ts", "name" => "keeps `a`"}]}
+    gone = %{"tests" => [%{"file" => "a.test.ts", "name" => "keeps `a`"}, %{"file" => "b.test.ts"}]}
+    proofs = &Mcp.forward_tool("linear_record_walkthrough_proofs", %{"proofs" => &1}, forwarding)
+    record = &Mcp.forward_tool("ticket_record", %{"type" => &1, "payload" => &2}, forwarding)
+    check = &Map.merge(&1, %{"check_id" => "c1", "by" => "test"})
+    why = "test not found: `b.test.ts` is not in the checkout. Name each test in `tests`, by its `file` and its `name` as the file writes it."
+
+    for {refused, message} <- [
+          {proofs.([Map.put(here, "step", "c1"), Map.put(gone, "step", "c2")]), "check c2: " <> why},
+          {proofs.([Map.put(gone, "step", 2)]), "step 2: " <> why},
+          {record.("check.proved", check.(gone)), why},
+          {record.("evidence", %{"caption" => "x", "proof" => Map.put(gone, "step", 1)}), why}
+        ] do
+      assert %{"success" => false, "output" => output} = refused
+      assert %{"error" => %{"reason" => "test_not_found", "message" => ^message}} = Jason.decode!(output)
+    end
+
+    refute_received {:request, "POST", _path, _body}
+
+    assert %{"success" => true} = proofs.([Map.put(here, "step", "c1"), %{"step" => 1, "test" => "keeps `a`"}])
+    assert_received {:request, "POST", "/run-api/run-1/tools/linear_record_walkthrough_proofs", _body}
+    assert %{"success" => true} = record.("check.proved", check.(here))
+    assert_received {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"payload" => %{"tests" => [_one]}}}
+
+    # What names no test is Symphony's to refuse.
+    for out_of_shape <- [nil, [%{"step" => "c1"}], [%{"step" => %{}}], ["c1"]], do: assert(%{"success" => true} = proofs.(out_of_shape))
+  end
+
   test "an event the ledger tool recorded is remembered in the report buffer", context do
     event = %{"id" => "event-1", "type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => "passed"}}
     output = Jason.encode!(%{"event" => event})

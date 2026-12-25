@@ -134,6 +134,14 @@ final class TicketFactsTests: XCTestCase {
         XCTAssertNil(proved.testResult)
     }
 
+    func testACheckProvedBySeveralTestsNamesThemAll() throws {
+        let json = """
+        {"checkId": "c1", "by": "test", "test": "a.test.ts: keeps `a`", "tests": [{"file": "a.test.ts", "name": "keeps `a`"}, {"file": "b.test.ts"}]}
+        """
+        let fields = try JSONDecoder().decode(BlockFields.self, from: Data(json.utf8))
+        XCTAssertEqual(TicketProvedCheck(fields: fields), TicketProvedCheck(checkID: "c1", proof: "a.test.ts: keeps `a`; b.test.ts"))
+    }
+
     func testTheFactsFixturesTimelineBuildsAndEveryOtherEventCarriesNoFact() throws {
         let payload = try XCTUnwrap(TicketEventsPayload.decode(Self.factsFeed()))
 

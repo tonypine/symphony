@@ -326,7 +326,14 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
     test "check_proofs/2 takes a test for a `test` check of the plan" do
       assert TicketJourney.check_proofs(@issue_id, [%{"step" => " c1 ", "test" => " plan_test.exs › shows the plan "}, %{"check" => "c3", "test" => "attached_test.exs"}]) ==
-               {:ok, [%{check_id: "c1", test: "plan_test.exs › shows the plan"}, %{check_id: "c3", test: "attached_test.exs"}]}
+               {:ok,
+                [
+                  %{check_id: "c1", proof: %{"test" => " plan_test.exs › shows the plan "}},
+                  %{check_id: "c3", proof: %{"test" => "attached_test.exs"}}
+                ]}
+
+      tests = [%{"file" => "a.test.ts", "name" => "keeps `a`"}, %{"file" => "b.test.ts"}]
+      assert TicketJourney.check_proofs(@issue_id, [%{"step" => "c1", "tests" => tests}]) == {:ok, [%{check_id: "c1", proof: %{"tests" => tests}}]}
 
       unknown = [%{"check" => "c9", "test" => "x"}]
       assert {:error, {:invalid_walkthrough_proof, message}} = TicketJourney.check_proofs(@issue_id, unknown)
@@ -345,18 +352,13 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert {:error, {:invalid_walkthrough_proof, "check c5 is proved by Symphony's own search (a `removed` check in the plan): leave it out"}} =
                TicketJourney.check_proofs(@issue_id, [%{"check" => "c1", "test" => "x"}, %{"check" => "c5", "test" => "x"}])
 
-      for test <- ["  ", "a `b`", "a\nb"] do
-        assert {:error, {:invalid_walkthrough_proof, "check c1: the test must be one non-blank line without backticks"}} =
-                 TicketJourney.check_proofs(@issue_id, [%{"check" => "c1", "test" => test}])
-      end
-
       for proof <- [%{"step" => 1, "test" => "x"}, %{"step" => "c1"}, "c1"] do
-        assert {:error, {:invalid_walkthrough_proof, "this ticket has a plan: each proof needs the id of the check it proves as `step` (`c1`) and a string `test`"}} =
+        assert {:error, {:invalid_walkthrough_proof, "this ticket has a plan: each proof needs the id of the check it proves as `step` (`c1`) and its `tests`, each with a `file` and a `name`"}} =
                  TicketJourney.check_proofs(@issue_id, [proof])
       end
 
       for proofs <- [[], nil, %{}] do
-        assert {:error, {:invalid_walkthrough_proof, "`proofs` must be a non-empty list of objects, each with a check's id as `step` and a `test`"}} =
+        assert {:error, {:invalid_walkthrough_proof, "`proofs` must be a non-empty list of objects, each with a check's id as `step` and its `tests`"}} =
                  TicketJourney.check_proofs(@issue_id, proofs)
       end
     end
@@ -457,16 +459,16 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert message =~ "The plan has 2 open check(s) that the coding work proves, so the ticket is not handed off yet:"
       refute message =~ "removed` check"
       assert message =~ "- [c1] The page shows the plan. (test)\n- [c3] The design was compared. (test)"
-      assert message =~ "`linear_record_walkthrough_proofs` with the check's id as `step` and the test"
+      assert message =~ "`linear_record_walkthrough_proofs` with the check's id as `step` and every test that proves it in `tests`"
       assert message =~ "ask the Conductor to waive it: record `check.waiver_requested`"
 
       # The run that reads it in its prompt reads each tool as its harness calls it.
       for_claude = TicketJourney.unproved_message(unproved, "claude")
 
       assert for_claude =~
-               "record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, named `<test file>: <test name>` as `mcp__symphony__list_tests` names it)"
+               "record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and every test that proves it in `tests`, by its `file` and its `name` as `mcp__symphony__list_tests` gives it)"
 
-      assert for_claude =~ "it counts while this checkout holds the test."
+      assert for_claude =~ "it counts while this checkout holds each of them."
       assert SymphonyElixir.BareToolNames.in_text(for_claude) == []
       assert TicketJourney.unproved_message(unproved, "codex") == message
       refute message =~ "—"
@@ -506,7 +508,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
       claims = TicketJourney.proof_claims(@issue_id)
       assert [%{id: "c1", state: :proved, rests_on: on_test}, %{id: "c3", rests_on: on_file}] = claims
-      assert {on_test, on_file} == {%{test: "test/plan_test.exs"}, %{file: "docs/design.md"}}
+      assert {on_test, on_file} == {%{test: "test/plan_test.exs", tests: ["test/plan_test.exs: shows the plan"]}, %{file: "docs/design.md"}}
 
       {:ok, _reopened} = TicketChecks.reopen(@repo_key, @issue_id, "c1", %{reason: "never_ran", text: "never ran: nothing ran it."})
       assert [%{id: "c3"}] = TicketJourney.proof_claims(@issue_id)

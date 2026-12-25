@@ -1221,7 +1221,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     test "is advertised to both runners with its one field, and not to the read-only or QA scopes" do
       specs = Map.new(DynamicTool.tool_specs(), &{&1["name"], &1["inputSchema"]})
 
-      assert %{"required" => ["proofs"], "properties" => %{"proofs" => %{"items" => %{"required" => ["step", "test"]}}}} =
+      assert %{"required" => ["proofs"], "properties" => %{"proofs" => %{"items" => %{"required" => ["step"], "properties" => %{"tests" => _tests, "test" => _test}}}}} =
                specs["linear_record_walkthrough_proofs"]
 
       assert "linear_record_walkthrough_proofs" in Enum.map(SymphonyElixir.McpServer.tool_specs(), & &1["name"])
@@ -1334,12 +1334,30 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "records a check.proved for each check named, with no walkthrough in the description" do
-      assert %{"checks" => ["c1"], "events" => [%{"type" => "check.proved"}], "note" => "Symphony looks for the test by its name" <> _rest} =
+      assert %{"checks" => ["c1"], "events" => [%{"type" => "check.proved"}]} =
                record_check_proofs([%{"step" => "c1", "test" => " test/x_test.exs › records the proof "}])
 
       assert [%{id: "c1", state: :proved, proved_by: proved}, %{id: "c2", state: :open}] = SymphonyElixir.TicketChecks.list("issue-current")
       assert %{by: "test", test: "test/x_test.exs › records the proof", run_id: "run-1"} = proved
       assert TicketEvents.query("issue-current", types: ["evidence"]) == []
+    end
+
+    # MA-38 (2026-12-25): a name with backticks was refused, and the retry left the names out.
+    test "takes a test by the name its file writes, backticks included, and shows it whole" do
+      tests = [%{"file" => "a.test.ts", "name" => "refuses `kind`: a › b"}, %{"file" => "b.test.ts"}]
+      assert %{"checks" => ["c1"], "events" => [%{"payload" => payload}]} = record_check_proofs([%{"step" => "c1", "tests" => tests}])
+      assert payload == %{"check_id" => "c1", "by" => "test", "test" => "a.test.ts: refuses `kind`: a › b", "tests" => tests}
+
+      assert [%{proved_by: %{test: "a.test.ts: refuses `kind`: a › b; b.test.ts", tests: [%{file: "a.test.ts"}, %{file: "b.test.ts"}]}}, _qa] = SymphonyElixir.TicketChecks.list("issue-current")
+      assert [step] = SymphonyElixir.TicketJourney.proof_steps("issue-current")
+      assert SymphonyElixir.Walkthrough.proof_line(step) == "Proved by: ``a.test.ts: refuses `kind`: a › b; b.test.ts``"
+    end
+
+    test "a proof out of shape, and one holding a secret, record nothing" do
+      assert %{"error" => %{"reason" => "invalid_payload", "fields" => ["tests"]}} = record_check_proofs([%{"step" => "c1", "tests" => [%{"file" => "a.test.ts"}, %{"file" => " "}]}])
+      secret = "ghp_" <> String.duplicate("a", 36)
+      assert %{"error" => %{"code" => "secret_pattern_detected"}} = record_check_proofs([%{"step" => "c1", "tests" => [%{"file" => "a.test.ts", "name" => secret}]}])
+      assert TicketEvents.query("issue-current", types: ["check.proved"]) == []
     end
 
     test "refuses a check QA proves, a check the plan lacks and a step number, and records nothing" do
@@ -1360,16 +1378,17 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert TicketEvents.query("issue-current", types: ["check.proved"]) == []
     end
 
-    test "a test the run's checkout lacks is refused before any proof is recorded, naming the forms a test name takes" do
+    test "a test the run's checkout lacks is refused before any proof is recorded, each missing one named" do
       workspace = proof_checkout!()
       issue = %Issue{id: "issue-current", identifier: "TP-7"}
       opts = [issue: issue, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
-      found = %{"step" => "c1", "test" => "TimelineKeysTests testItWorks"}
-      missing = %{"step" => "c1", "test" => "TimelineKeysTests testNothing"}
+      test = &%{"step" => "c1", "tests" => [%{"file" => "Tests/TimelineKeysTests.swift", "name" => "TimelineKeysTests " <> &1}]}
+      found = test.("testItWorks")
+      missing = test.("testNothing")
 
-      response = DynamicTool.execute("linear_record_walkthrough_proofs", %{"proofs" => [found, missing]}, opts)
+      response = DynamicTool.execute("linear_record_walkthrough_proofs", %{"proofs" => [found, missing, test.("testNorThis")]}, opts)
       assert %{"error" => %{"reason" => "test_not_found", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "a Swift class plus method"
+      assert [_nothing, _nor_this] = Regex.scan(~r/check c1: test not found: `TimelineKeysTests test\w+` is not in/, message)
       assert TicketEvents.query("issue-current", types: ["check.proved"]) == []
 
       response = DynamicTool.execute("linear_record_walkthrough_proofs", %{"proofs" => [found]}, opts)

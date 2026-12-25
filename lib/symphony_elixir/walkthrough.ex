@@ -27,7 +27,7 @@ defmodule SymphonyElixir.Walkthrough do
   to walk them.
   """
 
-  alias SymphonyElixir.RunStore
+  alias SymphonyElixir.{CheckProof, CodeSpan, RunStore}
 
   @heading ~r/^\s*\#{1,6}\s+User walkthrough\s*:?\s*$/i
   @any_heading ~r/^\s*\#{1,6}\s+\S/
@@ -46,7 +46,8 @@ defmodule SymphonyElixir.Walkthrough do
   @proofs_start "<!-- symphony:proofs:start -->"
   @proofs_end "<!-- symphony:proofs:end -->"
   @proofs_intro "_Symphony shows here the test the implementer recorded for each step it proves; QA walks the others._"
-  @test_max 300
+  # A step may name several tests, shown together.
+  @test_max 1_000
 
   @type proof :: %{by: :test, test: String.t()} | %{by: :qa}
   # A groomed ticket's step names the check of its plan and, when the check sets one, where it is
@@ -110,27 +111,28 @@ defmodule SymphonyElixir.Walkthrough do
 
   @doc "The proof of `step` as its `Proved by:` line."
   @spec proof_line(step()) :: String.t()
-  def proof_line(%{proof: %{by: :test, test: test}}), do: "Proved by: `#{test}`"
+  def proof_line(%{proof: %{by: :test, test: test}}), do: "Proved by: " <> CodeSpan.of(test)
   def proof_line(_step), do: "Proved by: QA"
 
   @doc """
   Checks the implementer's `proofs` against `description`'s `## User walkthrough` and returns them
-  as `%{step: number, test: test}` (the test trimmed): the proofs are recorded as `evidence` events
+  as `%{step: number, proof: proof}` (its `tests`, or the `test` it names alone, as given): the proofs are recorded as `evidence` events
   on the ticket's history (`SymphonyElixir.AgentTools.Linear.record_walkthrough_proofs/3`), and the
   description stays as it is.
 
-  `proofs` is a non-empty list of `%{"step" => number, "test" => test}`. A proof names a test only,
-  never a check (CI runs the test and gates the merge), so a test with a ` › ` or ` > ` separator is
+  `proofs` is a non-empty list of `%{"step" => number, "tests" => [%{"file" => file, "name" => name}]}`,
+  or with one `"test"` as text. A proof names tests only,
+  never a check (CI runs the test and gates the merge), so a `test` with a ` › ` or ` > ` separator is
   refused, as is a step the walkthrough does not have and a step whose author wrote
   `Proved by: QA`: the author asked QA to walk it.
   """
   @spec check_proofs(String.t() | nil, term()) ::
-          {:ok, [recorded()]} | {:error, {:invalid_walkthrough_proof, String.t()}}
+          {:ok, [%{step: pos_integer(), proof: map()}]} | {:error, {:invalid_walkthrough_proof, String.t()}}
   def check_proofs(description, proofs) do
     with {:ok, entries} <- proof_entries(proofs),
          {:ok, steps} <- walkthrough_steps(description),
-         nil <- Enum.find_value(entries, fn {number, _test} -> unprovable(steps, number) end) do
-      {:ok, Enum.map(entries, fn {number, test} -> %{step: number, test: test} end)}
+         nil <- Enum.find_value(entries, fn {number, _proof} -> unprovable(steps, number) end) do
+      {:ok, Enum.map(entries, fn {number, proof} -> %{step: number, proof: proof} end)}
     end
   end
 
@@ -147,8 +149,8 @@ defmodule SymphonyElixir.Walkthrough do
   @spec proofs_of([map()]) :: [recorded()]
   def proofs_of(events) when is_list(events), do: Enum.flat_map(events, &event_proof/1)
 
-  defp event_proof(%{type: "evidence", payload: %{proof: %{step: step, test: test}}}) when is_integer(step) and step > 0 and is_binary(test),
-    do: [%{step: step, test: test}]
+  defp event_proof(%{type: "evidence", payload: %{proof: %{step: step} = proof}}) when is_integer(step) and step > 0,
+    do: for(test <- List.wrap(CheckProof.text(proof)), do: %{step: step, test: test})
 
   defp event_proof(_event), do: []
 
@@ -233,11 +235,11 @@ defmodule SymphonyElixir.Walkthrough do
   defp proofs_block([]), do: nil
 
   defp proofs_block(recorded) do
-    lines = recorded |> latest() |> Enum.sort() |> Enum.map(fn {number, test} -> "- Step #{number} · Proved by: `#{proof_text(test)}`" end)
+    lines = recorded |> latest() |> Enum.sort() |> Enum.map(fn {number, test} -> "- Step #{number} · Proved by: #{test |> proof_text() |> CodeSpan.of()}" end)
     Enum.join([@proofs_start, @proofs_intro, "" | lines] ++ [@proofs_end], "\n")
   end
 
-  defp proof_text(test), do: test |> String.replace(["<!--", "-->", "`"], "") |> String.replace(~r/\s+/u, " ") |> String.trim() |> String.slice(0, @test_max)
+  defp proof_text(test), do: test |> String.replace(["<!--", "-->"], "") |> String.replace(~r/\s+/u, " ") |> String.trim() |> String.slice(0, @test_max)
 
   # The block where the markers stand, any repeated block dropped. A start marker with no end is
   # read as a block running to the end of the walkthrough section's line it is on.
@@ -293,14 +295,16 @@ defmodule SymphonyElixir.Walkthrough do
     with {:ok, entries} <- reduce_ok(proofs, [], &prepend_entry/2), do: {:ok, Enum.reverse(entries)}
   end
 
-  defp proof_entries(_proofs), do: invalid_proof("`proofs` must be a non-empty list of objects, each with a `step` number and a `test`")
+  defp proof_entries(_proofs), do: invalid_proof("`proofs` must be a non-empty list of objects, each with a `step` number and its `tests`")
+
+  defp proof_entry(%{"step" => number, "tests" => [_ | _] = tests}) when is_integer(number) and number > 0, do: {:ok, {number, %{"tests" => tests}}}
 
   defp proof_entry(%{"step" => number, "test" => test}) when is_integer(number) and number > 0 and is_binary(test) do
     test = String.trim(test)
 
     cond do
-      test == "" or String.contains?(test, ["`", "\n"]) ->
-        invalid_proof("step #{number}: the test must be one non-blank line without backticks")
+      test == "" ->
+        invalid_proof("step #{number}: the test is blank")
 
       Regex.match?(@separator, test) ->
         invalid_proof(
@@ -312,11 +316,11 @@ defmodule SymphonyElixir.Walkthrough do
         invalid_proof("step #{number}: `#{test}` is not a test. Leave a step no test of this PR covers as it is, for QA")
 
       true ->
-        {:ok, {number, test}}
+        {:ok, {number, %{"test" => test}}}
     end
   end
 
-  defp proof_entry(_proof), do: invalid_proof("each proof needs a positive integer `step` and a string `test`")
+  defp proof_entry(_proof), do: invalid_proof("each proof needs a positive integer `step` and its `tests`, each with a `file` and a `name`")
 
   defp prepend_entry(proof, entries) do
     with {:ok, entry} <- proof_entry(proof), do: {:ok, [entry | entries]}

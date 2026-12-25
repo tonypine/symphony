@@ -287,8 +287,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "name" => "linear_record_walkthrough_proofs",
       "description" =>
         "Record which test of this PR proves each `## User walkthrough` step you covered with an automated test: each named step gets an `evidence` event " <>
-          "on the ticket's history with `proof` (the step and the test; a later proof of a step replaces an earlier one), and the description is left as it is. " <>
-          "Name the test as the code has it (its file path, or a test or scenario name as written), never a check: the proof is complete once recorded, and CI runs the test and gates the merge. " <>
+          "on the ticket's history with `proof` (the step and its tests; a later proof of a step replaces an earlier one), and the description is left as it is. " <>
+          "A proof is the test, or the several tests, that prove the step or check together: give each in `tests`, by its `file` and its `name`, never a check's name. " <>
+          "The proof is complete once recorded, and CI runs the tests and gates the merge. " <>
           "Leave a step no test of this PR covers out, for QA; a step its author marked `Proved by: QA` is refused. " <>
           "On a ticket with a plan (the prompt has a `## Checks` section), name the check instead: `step` is the check's id, the proof is recorded as a " <>
           "`check.proved`, and a check the plan proves by QA is refused.",
@@ -303,16 +304,34 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "items" => %{
               "type" => "object",
               "additionalProperties" => false,
-              "required" => ["step", "test"],
+              "required" => ["step"],
               "properties" => %{
                 "step" => %{
                   "type" => ["integer", "string"],
                   "description" => "The walkthrough step's number. On a ticket with a plan, the id of the check the test proves (`c1`)."
                 },
+                "tests" => %{
+                  "type" => "array",
+                  "minItems" => 1,
+                  "maxItems" => 20,
+                  "description" => "Every test that proves it. It counts while the checkout holds each of them.",
+                  "items" => %{
+                    "type" => "object",
+                    "additionalProperties" => false,
+                    "required" => ["file"],
+                    "properties" => %{
+                      "file" => %{"type" => "string", "description" => "The test's file, from the repository's root (`test/x_test.exs`)."},
+                      "name" => %{
+                        "type" => "string",
+                        "description" => "The test's name as `{{tool:list_tests}}` gives it, whatever characters it holds. Leave it out when the whole file is the proof."
+                      }
+                    }
+                  }
+                },
                 "test" => %{
                   "type" => "string",
                   "description" =>
-                    "The test as the code or `mix test` names it: a test file (`test/symphony_elixir/walkthrough_test.exs`), a test or scenario name " <>
+                    "One test as a text, in place of `tests`; a check's needs its file. The test as the code or `mix test` names it: a test file (`test/symphony_elixir/walkthrough_test.exs`), a test or scenario name " <>
                       "(`parses each step`), a describe plus a test name (`steps/2 parses each step`), or a file and a name " <>
                       "(`test/symphony_elixir/walkthrough_test.exs: parses each step`)."
                 }

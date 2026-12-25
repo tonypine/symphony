@@ -30,7 +30,7 @@ defmodule SymphonyElixir.TicketChecks do
   `SymphonyElixir.TicketPlan`'s do.
   """
 
-  alias SymphonyElixir.{CheckType, RunStore, TicketEvents, TicketPlan, TicketProjection}
+  alias SymphonyElixir.{CheckProof, CheckType, RunStore, TicketEvents, TicketPlan, TicketProjection}
   alias SymphonyElixir.TicketEvents.Event
 
   @types ["plan.written", "check.proved", "check.waived", "check.reopened"]
@@ -39,7 +39,7 @@ defmodule SymphonyElixir.TicketChecks do
   A check of the plan (`id`, `kind`, `statement`, `type` when one fits it (`SymphonyElixir.CheckType`), `proof`, a `removed` check's `search` and `path`, and a walked check's `state`, `action`,
   `expect`, `size` and `story`, which here sit under the keys the plan gives them but for `state`:
   the app state a `qa` check needs is `needs`), with where it stands (`state`), the newest proof
-  (`proved_by`: how, the test, the evidence event, the details, and the proof's event, time, head
+  (`proved_by`: how, the `test` or tests as one text, the `tests` when it names them by file and name, the evidence event, the details, and the proof's event, time, head
   and run), the waiver (`waived`: the reason, and the waiver's event and time) and, for an open
   check whose proof Symphony found not to hold, why (`reopened`: the `reason`, the `text` and the
   event).
@@ -111,7 +111,7 @@ defmodule SymphonyElixir.TicketChecks do
 
   @doc """
   Records that a check of the current plan of `repo_key`'s ticket `issue_id` is proved: `proof` is
-  the `check.proved` payload (`check_id`, `by`, and optionally `test`, `evidence`, `details`) and
+  the `check.proved` payload (`check_id`, `by`, and optionally `test`, `tests`, `evidence`, `details`) and
   `opts` are `SymphonyElixir.TicketEvents.record/5`'s. With a `head_sha:` the proof is recorded once
   for that check on that head. An id the plan does not hold is refused and nothing is written.
   """
@@ -202,7 +202,8 @@ defmodule SymphonyElixir.TicketChecks do
   defp proved_by(%Event{payload: payload} = event) do
     %{
       by: field(payload, :by),
-      test: field(payload, :test),
+      test: CheckProof.text(payload),
+      tests: field(payload, :tests),
       evidence: field(payload, :evidence),
       details: field(payload, :details),
       event_id: event.id,

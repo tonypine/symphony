@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   answers the MCP result the runner hands back. `session_options/3` puts this in a harness session's
   options; `forward_tool/3` is the forwarding.
 
-  Two forwarded tools are handled on the way:
+  Some forwarded tools are handled on the way:
 
     * the question tool (`linear_request_human_action`) is asked as the run's question at the step
       the agent works on (`POST /questions`, `SymphonyElixir.RemoteRuns.RunQuestions`), so the
@@ -26,6 +26,10 @@ defmodule SymphonyElixir.Runner.Mcp do
       while the run's own last `run_tests` of a file failed or left a coverage gap, read from the
       run's reports (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`): Symphony may not
       have them yet.
+    * a proof by a test (`linear_record_walkthrough_proofs`, and the ledger tool's `check.proved` and
+      `evidence`) is refused here, before it is forwarded, while the workspace does not hold a test it
+      names, as the plan's checks step would refuse it later
+      (`SymphonyElixir.AgentTools.TicketLedger.find_tests/3`): Symphony has no checkout to look in.
     * an event the ledger tool (`ticket_record`) recorded is kept in the report buffer
       (`SymphonyElixir.Runner.ReportBuffer.remember/2`), so the walk reads the agent's end of a step
       as it reads the ledger on the Mac.
@@ -39,7 +43,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       naming why, and nothing is sent.
   """
 
-  alias SymphonyElixir.AgentTools.RunTests
+  alias SymphonyElixir.AgentTools.{RunTests, TicketLedger}
+  alias SymphonyElixir.CheckProof
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.MachinePlatform
@@ -52,6 +57,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @ledger_tool "ticket_record"
+  @proofs_tool "linear_record_walkthrough_proofs"
   @verdict_tool "qa_verdict"
 
   @typedoc """
@@ -314,9 +320,19 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   def forward_tool(@ledger_tool, arguments, forwarding) do
-    case code_step_handoff(arguments, forwarding) do
-      :ok -> forward_ledger(arguments, forwarding)
-      {:refused, message} -> %{"output" => Jason.encode!(%{"error" => %{"reason" => "tests_not_passed", "message" => message}}), "success" => false}
+    with :ok <- code_step_handoff(arguments, forwarding),
+         :ok <- proofs_hold(recorded_proofs(arguments), forwarding) do
+      forward_ledger(arguments, forwarding)
+    else
+      {:refused, message} -> ledger_refusal(%{"reason" => "tests_not_passed", "message" => message})
+      {:error, {:ticket_ledger, error}} -> ledger_refusal(error)
+    end
+  end
+
+  def forward_tool(@proofs_tool, arguments, forwarding) do
+    case arguments |> Map.get("proofs") |> named_proofs() |> proofs_hold(forwarding) do
+      :ok -> forward(@proofs_tool, arguments, forwarding)
+      {:error, {:ticket_ledger, error}} -> ledger_refusal(error)
     end
   end
 
@@ -330,6 +346,30 @@ defmodule SymphonyElixir.Runner.Mcp do
        do: RunTests.handoff_refusal(Map.take(forwarding, [:report_buffer, :workspace, :manifest, :host]), nil)
 
   defp code_step_handoff(_arguments, _forwarding), do: :ok
+
+  defp ledger_refusal(error), do: %{"output" => Jason.encode!(%{"error" => error}), "success" => false}
+
+  # The proofs a call names, by the type of the event they are recorded as. One that names no test, or
+  # is out of shape, is Symphony's to refuse.
+  defp recorded_proofs(%{"type" => "check.proved", "payload" => %{"by" => "test"} = proof}), do: [{"check.proved", nil, proof}]
+  defp recorded_proofs(%{"type" => "evidence", "payload" => %{"proof" => %{} = proof}}), do: [{"evidence", nil, proof}]
+  defp recorded_proofs(_arguments), do: []
+
+  # A check's proof names it by its id, a walkthrough step's by its number.
+  defp named_proofs(proofs) do
+    for %{} = proof <- List.wrap(proofs), step = proof["check"] || proof["step"], is_integer(step) or is_binary(step) do
+      if is_integer(step), do: {"evidence", "step #{step}", proof}, else: {"check.proved", "check #{step}", proof}
+    end
+  end
+
+  defp proofs_hold(proofs, forwarding) do
+    context = Map.take(forwarding, [:workspace, :manifest])
+
+    proofs
+    |> Enum.reject(fn {_type, _name, proof} -> CheckProof.tests(proof) == [] end)
+    |> Enum.group_by(&elem(&1, 0), fn {_type, name, proof} -> {name, proof} end)
+    |> Enum.find_value(:ok, fn {type, named} -> with :ok <- TicketLedger.find_tests(context, type, named), do: nil end)
+  end
 
   defp forward_ledger(%{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
     with {:ok, files} <- artifact_files(paths, forwarding),
