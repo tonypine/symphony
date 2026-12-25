@@ -279,6 +279,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       opened: nil,
       view: "home",
       status_text: "Ready",
+      scrolled: false,
       name_value: "",
       revealed: MapSet.new(),
       menu_open: false,
@@ -379,6 +380,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
       {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
       drawn_in = if state.follows_appearance, do: effective_appearance(state), else: state.drawn_appearance
+      # Only a page with a storage of its own is drawn as scrolled: a load puts it back at its top.
+      drawn_in = if state.theme_key && state.scrolled, do: "scrolled", else: drawn_in
       {picture, state} = write_file(state, "look", "png", blank_picture(width, height, drawn_in))
       {{:result, %{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}, state}
     end
@@ -455,7 +458,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("scroll", %{"by" => distance} = params, state) do
     with {:ok, _key} <- scrolled_key(params, state) do
-      {{:result, %{"moved" => Map.merge(%{"x" => 0, "y" => 0}, distance)}}, state}
+      {{:result, %{"moved" => Map.merge(%{"x" => 0, "y" => 0}, distance)}}, %{state | scrolled: true}}
     end
     |> reply(state)
   end
@@ -488,7 +491,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("appearance", %{"mode" => mode, "local_storage" => entries}, state) do
     before = Map.new(entries, fn {key, _value} -> {key, state.local_storage[key]} end)
     stored = state.local_storage |> Map.merge(entries) |> Map.reject(fn {_key, value} -> is_nil(value) end)
-    {{:result, %{"mode" => mode, "stored_before" => before}}, %{state | local_storage: stored}}
+    # A page whose storage changed is loaded again, at its top.
+    scrolled = state.scrolled and before == entries
+    {{:result, %{"mode" => mode, "stored_before" => before}}, %{state | local_storage: stored, scrolled: scrolled}}
   end
 
   defp answer("appearance", %{"mode" => mode} = params, state) do
@@ -687,7 +692,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   # One colour, the appearance's.
   defp blank_picture(width, height, appearance) do
-    pixel = if appearance == "dark", do: <<0, 0, 0, 255>>, else: <<255, 255, 255, 255>>
+    pixel = Map.get(%{"dark" => <<0, 0, 0, 255>>, "scrolled" => <<128, 128, 128, 255>>}, appearance, <<255, 255, 255, 255>>)
     SymphonyElixir.PngFixture.encode(width, height, :binary.copy(pixel, width * height), 1)
   end
 

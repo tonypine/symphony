@@ -2793,7 +2793,8 @@ The QA agent:
   allows, and `ui_resize` sizes its window. For an app whose `appearance` setting says what its page's local
   storage holds in each appearance, `ui_start_app` MUST store exactly that before the first page loads, and
   `ui_appearance` MUST store it in the running app and load its page again, saying so; neither switches the
-  system's light and dark for it.
+  system's light and dark for it. Whether the page drew the switch MUST be told from two pictures of it freshly
+  loaded, one in each appearance, never from what a load alone changes.
 - A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
   cannot open without, the test data that holds its params' examples, one way to open it (`url`,
   `deep_link`, `request` or `steps`) and a proof. Opening one MUST be the same on every platform:

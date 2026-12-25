@@ -2289,7 +2289,9 @@ The `appearance` setting says how the app takes light and dark:
 - values that set `local_storage` (web): the app keeps its own in its page's storage, whatever the system prefers.
   `ui_start_app` puts it there before the first page loads. `ui_appearance` stores what the value says, removes a
   key only the other value stores, and loads the page the tab is on again; its answer says so (`reloaded`), and
-  comes once the page has drawn. The browser's `prefers-color-scheme` is left as it is.
+  comes once the page has drawn. The page is loaded in the other appearance too, and the two pictures of a freshly
+  loaded page are compared: a page that does not read the declared key fails with `app_not_redrawn`, however far
+  it was scrolled, and what it stored before is put back. The browser's `prefers-color-scheme` is left as it is.
 
 ```yaml
 launch_settings:

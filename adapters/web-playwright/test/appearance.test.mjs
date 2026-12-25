@@ -1,7 +1,7 @@
 // What a switch of the appearance reaches on a page with a theme switch of its own, in Chromium. The browser
 // is roles.test.mjs's.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,6 +86,41 @@ test("an app that keeps its theme in its page's storage starts in it, and is swi
 
   await driver.start({ target, window });
   assert.equal(await shown(), "light false none");
+});
+
+// Taller than its window, and at its top whenever it loads.
+const SCROLLED_PAGE = `<!doctype html><title>Scrolled</title><style>body { height: 3000px; background: linear-gradient(white, gray); } [data-theme=dark] body { background: black; }</style><script>
+history.scrollRestoration = "manual";
+if (localStorage.getItem("site-theme") === "dark") document.documentElement.dataset.theme = "dark";
+</script><h1>Scrolled</h1>`;
+
+test("a scrolled page loaded with a stored key it does not read is the page loaded without it, to the byte; with the key it reads it is another", async (t) => {
+  const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(SCROLLED_PAGE));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const launchOptions = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
+  const evidenceDirectory = await mkdtemp(join(tmpdir(), "web-playwright-scrolled-"));
+  const driver = createDriver({ playwright: { chromium, selectors }, evidenceDirectory, launchOptions });
+  t.after(() => driver.stop());
+  await driver.start({ target: { base_url: `http://127.0.0.1:${server.address().port}` }, window: { width: 400, height: 300 } });
+  const pictured = async () => readFile(join(evidenceDirectory, (await driver.look({ target: "window" })).picture));
+
+  // The loads Symphony compares (ui_tools.ex, compare_appearances): the one asked for, the other, the one asked for.
+  const compared = async (key) => {
+    assert.ok((await driver.scroll({ by: { y: 1200 } })).moved.y > 0);
+    const scrolled = await pictured();
+    await driver.appearance({ mode: "dark", local_storage: { [key]: "dark" } });
+    await driver.appearance({ mode: "light", local_storage: { [key]: null } });
+    const light = await pictured();
+    await driver.appearance({ mode: "dark", local_storage: { [key]: "dark" } });
+    assert.ok(!scrolled.equals(light), "the load alone changes what a scrolled page shows");
+    return { light, dark: await pictured() };
+  };
+
+  const unread = await compared("another-key");
+  assert.ok(unread.light.equals(unread.dark));
+  const read = await compared("site-theme");
+  assert.ok(!read.light.equals(read.dark));
 });
 
 test("a page follows the switch until its own theme is stored, which a new route keeps and a relaunch does not", async (t) => {

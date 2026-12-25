@@ -2341,7 +2341,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     defp storing(context, mode, options \\ []) do
-      fake = fixture(context, [theme_key: "site-theme"] ++ options)
+      fake = fixture(context, Keyword.put_new(options, :theme_key, "site-theme"))
       state = put_in(new_state(context, [storing_app()], %{"Site" => fake}).waits.redraw_ms, 60)
       {started, true, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => mode}})
       {fake, started, state}
@@ -2372,12 +2372,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {%{"mode" => "light", "was" => "dark"}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
       light = %{"mode" => "light", "local_storage" => %{"site-theme" => nil}}
       dark = %{"mode" => "dark", "local_storage" => @stored_dark}
-      assert switches(fake) == [dark, dark, light]
+      assert switches(fake) == [dark, light, dark, dark, light, dark, light]
 
       # A start that asks for the other one, and a route that names it, switch it the same way.
       {%{"reused" => true}, true, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => "dark"}})
       {_opened, true, _state} = call!(state, "ui_open", %{"route" => "/other", "appearance" => "light"})
-      assert Enum.drop(switches(fake), 3) == [dark, light]
+      assert Enum.drop(switches(fake), 7) == [dark, light, dark, light]
     end
 
     test "that the page does not draw fails with what was stored, and is put back", context do
@@ -2385,7 +2385,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
 
       assert detail ==
-               "Site was switched to dark, and 60 ms later its window looks as it did in light, its page loaded again with what its manifest declares for dark: `site-theme` = `dark` in its local storage. It was put back to light."
+               "Site was switched to dark, and 60 ms later its page looks as it does loaded in light, with what its manifest declares for dark: `site-theme` = `dark` in its local storage. It was put back to light."
 
       assert List.last(switches(fake)) == %{"mode" => "light", "local_storage" => %{"site-theme" => nil}}
 
@@ -2403,24 +2403,56 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert switches(fake) == []
     end
 
-    test "with neither stored before, needs no other picture: the page is loaded again, and its own is put back on a failure", context do
+    test "is not switched by the load alone: a scrolled page that reads another key than the one declared fails, and is put back", context do
+      {fake, _started, state} = storing(context, "light", theme_key: "another-key")
+      {_scrolled, true, state} = call!(state, "ui_scroll", %{"by" => %{"y" => 300}})
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      assert detail =~ "`site-theme` = `dark` in its local storage. It was put back to light."
+      light = %{"mode" => "light", "local_storage" => %{"site-theme" => nil}}
+      dark = %{"mode" => "dark", "local_storage" => @stored_dark}
+      assert switches(fake) == [dark, light, dark, light]
+
+      # The page that reads it is switched, scrolled as it was.
+      {_fake, _started, state} = storing(context, "light")
+      {_scrolled, true, state} = call!(state, "ui_scroll", %{"by" => %{"y" => 300}})
+      {%{"mode" => "dark", "was" => "light"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+    end
+
+    defp switched_to_light(context, looks, put_back) do
       opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", {:result, %{"width" => 1280, "height" => 800}}}]
-      switch = {"appearance", {:result, %{"mode" => "light", "stored_before" => %{"site-theme" => "light"}}}}
+      stored = fn mode, before -> {"appearance", {:result, %{"mode" => mode, "stored_before" => %{"site-theme" => before}}}} end
+      {in_dark, in_light} = looks |> Enum.with_index() |> Enum.map(fn {shade, at} -> window_look(context, "stored-#{at}.png", shade) end) |> Enum.split(2)
+      loads = [stored.("light", "sepia"), stored.("dark", nil)] ++ in_dark ++ [stored.("light", "dark")] ++ in_light
+      redraw_wait_ms = if put_back, do: 0, else: 2_000
+      fake = FakeAdapter.scripted(opening ++ if(put_back, do: Enum.take(loads, 4) ++ [stored.("light", "dark")], else: loads))
+      state = new_state(context, [storing_app()], %{"Site" => fake}, wait_poll_ms: 1, redraw_wait_ms: redraw_wait_ms)
+      {_started, true, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => "light"}})
+      {answer, _success, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+      {answer, fake}
+    end
 
-      switched_to_light = fn looks, put_back ->
-        [before | after_it] = for {shade, at} <- Enum.with_index(looks), do: window_look(context, "stored-#{at}.png", shade)
-        fake = FakeAdapter.scripted(opening ++ [before, switch] ++ after_it ++ put_back)
-        state = new_state(context, [storing_app()], %{"Site" => fake}, wait_poll_ms: 1, redraw_wait_ms: 0)
-        {_started, true, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => "light"}})
-        {answer, _success, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
-        {answer, fake}
-      end
+    test "with neither stored before is compared with the other one declared, and what was stored is put back on a failure", context do
+      assert {%{"mode" => "light", "was" => nil, "reloaded" => _why}, fake} = switched_to_light(context, [10, 10, 250, 250], false)
+      light = %{"mode" => "light", "local_storage" => %{"site-theme" => nil}}
+      assert switches(fake) == [light, %{"mode" => "dark", "local_storage" => @stored_dark}, light]
 
-      assert {%{"mode" => "light", "was" => nil, "reloaded" => _why}, _fake} = switched_to_light.([250, 250], [])
-      put_back = {"appearance", {:result, %{"mode" => "light", "stored_before" => %{"site-theme" => nil}}}}
-      assert {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, fake} = switched_to_light.([250, 10], [put_back])
-      assert detail =~ "its window was still changing. It was put back to what its page stored before."
-      assert List.last(switches(fake)) == %{"mode" => "light", "local_storage" => %{"site-theme" => "light"}}
+      # A page still changing as it is loaded is compared with nothing.
+      assert {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, fake} = switched_to_light(context, [10, 200], true)
+      assert detail =~ "was still changing 0 ms later, so whether it follows the switch is not known. It was put back to what its page stored before."
+      assert List.last(switches(fake)) == %{"mode" => "light", "local_storage" => %{"site-theme" => "sepia"}}
+    end
+
+    test "is compared once the page holds still in the other one", context do
+      stored = fn mode, before -> {"appearance", {:result, %{"mode" => mode, "stored_before" => %{"site-theme" => before}}}} end
+      look = fn name, shade -> window_look(context, "still-#{name}.png", shade) end
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", {:result, %{"width" => 1280, "height" => 800}}}]
+      in_light = [look.(1, 90), look.(2, 250), look.(3, 250)]
+      in_dark = [look.(4, 10), look.(5, 10)]
+      loads = [stored.("dark", nil), stored.("light", "dark")] ++ in_light ++ [stored.("dark", nil)] ++ in_dark
+      fake = FakeAdapter.scripted(opening ++ loads)
+      state = new_state(context, [storing_app()], %{"Site" => fake}, wait_poll_ms: 1, redraw_wait_ms: 2_000)
+      {_started, true, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => "light"}})
+      assert {%{"mode" => "dark", "was" => "light"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
     end
 
     test "is the catalog's own too, when a catalog that declares it opens beside the app", context do

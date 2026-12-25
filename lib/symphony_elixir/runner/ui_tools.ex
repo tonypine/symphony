@@ -126,7 +126,7 @@ defmodule SymphonyElixir.Runner.UiTools do
                   ~s|For example {{tool:ui_scroll}} {"target":{"test_id":"items"},"lines":5}, or {{tool:ui_scroll}} {"to":"bottom"}.|
   @target_revealed "No distance was given, so the element was brought into view. To scroll inside it, give `lines`, `by` or `to`."
   @target_not_needed "`reveal` brings its element into view by itself: `target` was not needed and not used."
-  @reloaded_for_appearance "the app keeps its appearance in its page's local storage, so what its manifest declares was stored and the page loaded again: what was done on it since it opened is gone"
+  @reloaded_for_appearance "the app keeps its appearance in its page's local storage, so what its manifest declares was stored and the page loaded again, in the other appearance too, to compare the two as freshly loaded: what was done on it since it opened is gone, and {{tool:ui_requests}} has what each load asked for"
   @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
   # The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
@@ -1217,15 +1217,79 @@ defmodule SymphonyElixir.Runner.UiTools do
   # the device's night mode), and the app goes on running. The answer waits until the app has drawn it:
   # its window's picture is another one, and then holds still. One that stays as it was does not follow
   # the system: the platform is put back, so a second call looks again, and the call fails saying so.
-  # An app that keeps its appearance in its page's storage is switched there, and its page is loaded again.
+  # An app that keeps its appearance in its page's storage is switched there (`switch_stored/3`).
   defp set_appearance(state, entry, action, picture) do
-    with {{:ok, before}, state} <- window_picture(state, entry),
-         {{:ok, result}, stored_before, state} <- switch_as_declared(state, entry, action),
-         {:ok, state} <- redrawn(state, entry, before, {result, stored_before}) do
+    switch = if LaunchSettings.stores_appearance?(entry.product), do: &switch_stored/3, else: &switch_platform/3
+
+    with {{:ok, result}, state} <- switch.(state, entry, action) do
       answer = {{:ok, result}, now_in(state, entry.product, result["mode"])}
       if picture, do: with_view(answer, entry, picture), else: answer
     end
   end
+
+  defp switch_platform(state, entry, action) do
+    with {{:ok, before}, state} <- window_picture(state, entry),
+         {{:ok, result}, state} <- act(state, entry, "appearance", action, nil),
+         {:ok, state} <- redrawn(state, entry, before, result) do
+      {{:ok, result}, state}
+    end
+  end
+
+  # Loading a page again changes more than its colours: its scroll, what was open in it. So the page is
+  # compared with itself, loaded with the other appearance's storage and then with the one asked for, each
+  # after a load that already dropped what was done on it. In the one it has already nothing is loaded.
+  defp switch_stored(state, entry, action) do
+    with {{:ok, result}, stored_before, state} <- switch_as_declared(state, entry, action) do
+      if result["was"] == result["mode"],
+        do: {{:ok, result}, state},
+        else: compare_appearances(state, entry, result, stored_before)
+    end
+  end
+
+  defp compare_appearances(state, %{product: product} = entry, %{"mode" => mode, "was" => was} = result, stored_before) do
+    other = was || Enum.find(LaunchSettings.values(product, "appearance"), &(&1 != mode))
+    other_storage = (other && LaunchSettings.get_appearance_storage(product, other)) || stored_before
+    asked = %{"mode" => mode, "local_storage" => LaunchSettings.get_appearance_storage(product, mode)}
+
+    with {{:ok, _loaded}, state} <- request(state, entry, "appearance", %{"mode" => other || mode, "local_storage" => other_storage}),
+         {{:ok, before}, state} <- settled_picture(state, entry),
+         {{:ok, _loaded}, state} <- request(state, entry, "appearance", asked),
+         deadline = System.monotonic_time(:millisecond) + state.waits.redraw_ms,
+         {:ok, state} <- await_redraw(state, entry, {before, before, %{result | "was" => other}}, deadline) do
+      {{:ok, result}, state}
+    else
+      {failed, state} ->
+        switch_back = %{"mode" => was || mode, "local_storage" => stored_before}
+        put_appearance_back(state, entry, {was || "what its page stored before", switch_back}, failed)
+    end
+  end
+
+  # The page's window once two looks agree, so what it shows on its way to being drawn is never compared.
+  defp settled_picture(state, entry) do
+    deadline = System.monotonic_time(:millisecond) + state.waits.redraw_ms
+
+    with {{:ok, bytes}, state} <- window_picture(state, entry),
+         {{:ok, first}, state} <- compared(state, entry, bytes, []) do
+      settled_picture(state, entry, first, deadline)
+    end
+  end
+
+  defp settled_picture(state, entry, last, deadline) do
+    Process.sleep(state.waits.poll_ms)
+    late? = System.monotonic_time(:millisecond) >= deadline
+
+    with {{:ok, bytes}, state} <- window_picture(state, entry),
+         {{:ok, now}, state} <- compared(state, entry, bytes, [last]) do
+      cond do
+        not UiRedraw.differ?(last, now) -> {{:ok, now}, state}
+        late? -> {{:error, "app_not_redrawn", never_settled(state, entry)}, state}
+        true -> settled_picture(state, entry, now, deadline)
+      end
+    end
+  end
+
+  defp never_settled(state, %{product: product}),
+    do: "#{product.name}'s page, loaded again to compare its light and dark, was still changing #{state.waits.redraw_ms} ms later, so whether it follows the switch is not known."
 
   defp switch_appearance(state, entry, nil, action, picture), do: set_appearance(state, entry, action, picture)
 
@@ -1272,9 +1336,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # The app's appearance switched the way its manifest says it takes it: what its page stores, else the
-  # platform's own. With the answer, what the page stored before (nil for the platform's), to put it back.
-  # Its `was` is then the declared appearance that storage is, nil when it is neither: what the page
-  # showed before is not known.
+  # platform's own. With the answer, what the page stored before (nil for the platform's). Its `was`
+  # is then the declared appearance that storage is, nil when it is neither: what the page showed before is
+  # not known.
   defp switch_as_declared(state, %{product: product} = entry, %{"mode" => mode} = action) do
     storage = LaunchSettings.get_appearance_storage(product, mode)
 
@@ -1295,22 +1359,19 @@ defmodule SymphonyElixir.Runner.UiTools do
   # With no `mode` it is refused as the protocol refuses it.
   defp switch_as_declared(state, entry, action), do: act(state, entry, "appearance", action, nil)
 
-  defp redrawn(state, _entry, _before, {%{"mode" => mode, "was" => mode}, _stored_before}), do: {:ok, state}
+  defp redrawn(state, _entry, _before, %{"mode" => mode, "was" => mode}), do: {:ok, state}
 
-  defp redrawn(state, entry, before, {result, _stored_before} = switched) do
+  defp redrawn(state, entry, before, result) do
     with {{:ok, before}, state} <- compared(state, entry, before, []),
          deadline = System.monotonic_time(:millisecond) + state.waits.redraw_ms,
          {:ok, state} <- await_redraw(state, entry, {before, before, result}, deadline) do
       {:ok, state}
     else
-      {failed, state} -> put_appearance_back(state, entry, switched, failed)
+      {failed, state} -> put_appearance_back(state, entry, {result["was"], %{"mode" => result["was"]}}, failed)
     end
   end
 
-  defp put_appearance_back(state, entry, {%{"mode" => mode} = result, stored_before}, failed) do
-    was = result["was"] || "what its page stored before"
-    switch_back = put_present(%{"mode" => result["was"] || mode}, "local_storage", stored_before)
-
+  defp put_appearance_back(state, entry, {was, switch_back}, failed) do
     case {failed, request(state, entry, "appearance", switch_back)} do
       {{:error, code, detail}, {{:ok, _put_back}, state}} -> {{:error, code, "#{detail} It was put back to #{was}."}, state}
       {{:error, code, detail}, {{:error, _code, why}, state}} -> {{:error, code, "#{detail} It could not be put back to #{was}: #{why}"}, state}
@@ -1329,9 +1390,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {{:ok, bytes}, state} <- window_picture(state, entry),
          {{:ok, now}, state} <- compared(state, entry, bytes, [last, before]) do
-      # A page that stored neither appearance may have shown the one asked for: loaded again, it is drawn anew
-      # all the same.
-      redrawn? = result["was"] == nil or UiRedraw.differ?(before, now)
+      redrawn? = UiRedraw.differ?(before, now)
 
       cond do
         redrawn? and not UiRedraw.differ?(last, now) -> {:ok, state}
@@ -1347,7 +1406,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     what =
       cond do
         redrawn? -> "its window was still changing"
-        storage -> "its window looks as it did in #{was}, its page loaded again with what its manifest declares for #{mode}: #{describe_storage(storage)}"
+        storage -> "its page looks as it does loaded in #{was || "what it stored before"}, with what its manifest declares for #{mode}: #{describe_storage(storage)}"
         true -> "its window looks as it did in #{was}: #{not_followed(product)}"
       end
 
@@ -3458,7 +3517,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_appearance",
-        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. An app whose manifest says it keeps its appearance in its page's local storage is switched there, not by the system: the page it is on is loaded again, and the answer says so (reloaded). A catalog entry whose address carries its appearance is opened again in the new one, in the same window, and the answer says so (opened_again). A menu that is open keeps its old colours: close it and open it again after the switch. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. An app whose manifest says it keeps its appearance in its page's local storage is switched there, not by the system: the page it is on is loaded again, in both appearances to compare them, so what was done on it is gone, and the answer says so (reloaded). A catalog entry whose address carries its appearance is opened again in the new one, in the same window, and the answer says so (opened_again). A menu that is open keeps its old colours: close it and open it again after the switch. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
         %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
         ["mode"]
       )
