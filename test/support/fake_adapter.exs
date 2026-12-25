@@ -165,7 +165,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   The app says its path and title in `status` (`report`), reads a request for `home` or `other`
   (`open` with a request of `view`), and tells whether an action changed it.
 
-  Options: `tells_changes` (false leaves out whether an action changed the app), `capabilities` (a document; a tool declared unsupported answers `gap`),
+  Options: `tells_changes` (false leaves out whether an action changed the app), `link_fields` (what its link says besides its name), `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
   `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
@@ -213,6 +213,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
       "choices" => [%{"control" => %{"test_id" => "size"}, "shows" => "Small", "select" => "Large", "then" => "Large"}],
       "tab_link" => "other-tab",
+      "optional_fields" => [
+        %{"element" => %{"test_id" => "other-tab"}, "says" => %{"url" => "http://app.test/other", "opens_new_tab" => true}},
+        %{"element" => %{"test_id" => "save"}, "says" => %{}}
+      ],
       "rebuilt" => "rebuild",
       "opens" => %{"menu" => %{"button" => "options", "item" => "Large"}, "modal" => %{"button" => "ask", "answers" => "OK"}},
       "motion" => "motion",
@@ -243,6 +247,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       follows_appearance: Keyword.get(opts, :follows_appearance, true),
       clicks_rebuilt: Keyword.get(opts, :clicks_rebuilt, true),
       tells_changes: Keyword.get(opts, :tells_changes, true),
+      link_fields: Keyword.get(opts, :link_fields, %{"url" => "http://app.test/other", "opens_new_tab" => true}),
       desktop: Keyword.get(opts, :desktop, own_desktop),
       drawn_appearance: "light",
       crowd_limit: Keyword.get(opts, :crowd_limit),
@@ -701,7 +706,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "delete", "button", "Delete"),
       element(state, "answer", "text", nil, text: state.answer_text),
       element(state, "size", "other", "Size", value: state.size),
-      element(state, "other-tab", "link", "Other in a new tab"),
+      state |> element("other-tab", "link", "Other in a new tab") |> Map.merge(state.link_fields),
       element(state, "motion", "text", nil, text: state.motion_text),
       element(state, "rebuild", "button", "Rebuilt #{state.rebuilds}"),
       element(state, "options", "button", "Options"),

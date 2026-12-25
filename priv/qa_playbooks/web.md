@@ -35,7 +35,8 @@ and dark (step 5); (c) the console check (step 6).
    with `reduced_motion: true` (and `false` to go back).
 3. After each step, judge the page the step's last action answered (`look: "window"`), or a
    `{{tool:ui_look}}` (`target: "window"`), against the ticket: the text, links
-   and controls it describes are there, have sensible labels, and react when used. Wait for the
+   and controls it describes are there, have sensible labels, and react when used. Judge where a link goes by its
+   `url`, which `{{tool:ui_find}}` answers, without a click. Wait for the
    page to settle (`{{tool:ui_wait_for}}` on the element or text you expect) before you judge it.
 4. Keep one picture per step from `{{tool:ui_look}}`, and name its path, as the tool answered it, in the
    step's `evidence`. A picture says what it shows; there is no default: `target: "window"` is the

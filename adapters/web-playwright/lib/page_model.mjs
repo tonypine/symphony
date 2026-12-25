@@ -146,6 +146,34 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return null;
   }
 
+  const MAX_URL_LENGTH = 2048;
+
+  function resolved(address) {
+    try {
+      return new URL(address, document.baseURI).href;
+    } catch {
+      return address;
+    }
+  }
+
+  // Where a link goes, or the file an image shows: none for a picture whose data is in the page.
+  function urlOf(node) {
+    const tag = node.tagName.toLowerCase();
+    const link = ["a", "area"].includes(tag) ? node.getAttribute("href") : null;
+    const url = link === null ? (tag === "img" ? node.currentSrc || node.src : "") : resolved(link);
+    return /^(data|blob):/.test(url) ? "" : url.slice(0, MAX_URL_LENGTH);
+  }
+
+  // The element model's optional fields: each only on an element that has it.
+  function optionalFieldsOf(node) {
+    const said = {};
+    const url = urlOf(node);
+    if (url) said.url = url;
+    if (url && node.getAttribute("target")?.toLowerCase() === "_blank" && node.tagName.toLowerCase() !== "img") said.opens_new_tab = true;
+    if (node.placeholder) said.placeholder = node.placeholder;
+    return said;
+  }
+
   function isVisible(node) {
     if (!node.isConnected) return false;
     const style = getComputedStyle(node);
@@ -192,6 +220,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
       test_id: testId || null,
       text: withText.has(role) ? squeeze(textOf(node)).slice(0, 2000) || null : null,
       value: valueOf(node),
+      ...optionalFieldsOf(node),
       states: statesOf(node),
       frame: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       id: idOf(node),

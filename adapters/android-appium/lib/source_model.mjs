@@ -184,7 +184,9 @@ export function describe(node) {
   if (focused === "true") states.push("focused");
   if ((role === "checkbox" || role === "switch") && value === true) states.push("checked");
   if (isVisible(node)) states.push("visible");
-  return { role, name, test_id: testIdOf(resourceId), text: elementText, value, states, frame: frameOf(node) };
+  const element = { role, name, test_id: testIdOf(resourceId), text: elementText, value, states, frame: frameOf(node) };
+  if (blank(hint)) element.placeholder = hint;
+  return element;
 }
 
 // The attributes describeNative reads of one element through UiAutomator2, besides its rect.

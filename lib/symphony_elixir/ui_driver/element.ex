@@ -6,7 +6,8 @@ defmodule SymphonyElixir.UiDriver.Element do
   platform's roles to it, so `"AXButton"` or `"android.widget.Button"` is refused. `test_id` is
   the element's test id as the adapter resolved it (on web the attribute the target names,
   `accessibilityIdentifier` on macOS, `resource-id` on Android). `frame` is `{x, y, width, height}`
-  in px. `handle` is opaque and valid for one view generation: after the view changes
+  in px. `url` is where a link goes or the file an image shows, `opens_new_tab` says a link opens another tab, and
+  `placeholder` is what an empty field shows of what to type: each only where the platform says it. `handle` is opaque and valid for one view generation: after the view changes
   it is `stale`. No field outside these crosses.
   """
 
@@ -14,10 +15,10 @@ defmodule SymphonyElixir.UiDriver.Element do
   @states ~w(enabled selected focused expanded checked visible)a
   @role_names Map.new(@roles, &{Atom.to_string(&1), &1})
   @state_names Map.new(@states, &{Atom.to_string(&1), &1})
-  @fields ~w(role name test_id text value states frame handle children)
+  @fields ~w(role name test_id text value url opens_new_tab placeholder states frame handle children)
 
   @enforce_keys [:role, :frame, :handle]
-  defstruct [:role, :name, :test_id, :text, :value, :frame, :handle, states: MapSet.new(), children: []]
+  defstruct [:role, :name, :test_id, :text, :value, :url, :placeholder, :frame, :handle, opens_new_tab: false, states: MapSet.new(), children: []]
 
   @type role ::
           :button
@@ -46,6 +47,9 @@ defmodule SymphonyElixir.UiDriver.Element do
           test_id: String.t() | nil,
           text: String.t() | nil,
           value: String.t() | number() | boolean() | nil,
+          url: String.t() | nil,
+          opens_new_tab: boolean(),
+          placeholder: String.t() | nil,
           states: MapSet.t(state()),
           frame: {number(), number(), number(), number()},
           handle: String.t(),
@@ -74,6 +78,8 @@ defmodule SymphonyElixir.UiDriver.Element do
          {:ok, test_id} <- optional_string(wire, "test_id", path),
          {:ok, text} <- optional_string(wire, "text", path),
          {:ok, value} <- value(wire["value"], path),
+         {:ok, url} <- optional_string(wire, "url", path),
+         {:ok, placeholder} <- optional_string(wire, "placeholder", path),
          {:ok, children} <- children(Map.get(wire, "children", []), path) do
       {:ok,
        %__MODULE__{
@@ -82,6 +88,9 @@ defmodule SymphonyElixir.UiDriver.Element do
          test_id: test_id,
          text: text,
          value: value,
+         url: url,
+         opens_new_tab: wire["opens_new_tab"] == true,
+         placeholder: placeholder,
          states: states,
          frame: frame,
          handle: handle,

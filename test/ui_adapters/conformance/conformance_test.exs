@@ -35,6 +35,7 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
   test("places: one that does not show says what was expected and what shows", %{context: context}, do: Cases.place_not_shown(context))
   test("a name nothing matches is answered with the nearest on the screen", %{context: context}, do: Cases.nearest_names(context))
   test("an action says whether the screen changed", %{context: context}, do: Cases.tells_changes(context))
+  test("an element says the optional fields it has", %{context: context}, do: Cases.optional_fields(context))
   test("an element the app builds again is acted on as it is now", %{context: context}, do: Cases.rebuilt_element(context))
   test("a click that opens a menu or a modal dialog answers", %{context: context}, do: Cases.click_opens(context))
   test("a control that holds a choice reads what is chosen", %{context: context}, do: Cases.chosen_value(context))

@@ -244,7 +244,9 @@ function elementOf({ type, attributes, frame, visible, children }) {
     if (elementValue === true) states.push("checked");
   }
   if (visible) states.push("visible");
-  return { role, name, test_id: blank(identifier), text, value: elementValue, states, frame };
+  const element = { role, name, test_id: blank(identifier), text, value: elementValue, states, frame };
+  if (blank(placeholderValue)) element.placeholder = placeholderValue;
+  return element;
 }
 
 // The protocol's element of one node of a page source, without its handle or children.

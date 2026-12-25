@@ -202,3 +202,29 @@ test("what an element's blocks and lines say is apart in its text, and that text
   assert.deepEqual(await idsOf({ text: "In the shadow" }), [null]);
   assert.deepEqual(await idsOf({ text: "Send" }), ["send"]);
 });
+
+test("a link says where it goes and whether that is a new tab, an image its file and a field its placeholder", async (t) => {
+  const page = `<!doctype html><html><head><title>Links</title><base href="http://site.test/shop/"></head><body>
+<a data-cy="relative" href="cart?x=1#pay">Cart</a><a data-cy="tab" href="https://example.test/" target="_BLANK">Out</a><a data-cy="framed" href="/a" target="side">Framed</a>
+<a data-cy="unreadable" href="http://[">Broken</a><a data-cy="as-button" role="button" href="/b">Go</a>
+<svg width="20" height="20"><a data-cy="drawn" href="/drawn"><text y="10">Drawn</text></a></svg>
+<img data-cy="logo" src="/logo.png" alt="Logo"><img data-cy="inline" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Inline">
+<input data-cy="email" aria-label="Email" placeholder="you@example.test" value="ada@example.test"><textarea data-cy="notes" aria-label="Notes" placeholder="Notes"></textarea><button data-cy="plain">Plain</button>
+</body></html>`;
+  const driver = await startedOn(t, page);
+  const said = async (testId) => {
+    const { url, opens_new_tab, placeholder } = (await driver.find({ test_id: testId })).elements[0];
+    return JSON.parse(JSON.stringify({ url, opens_new_tab, placeholder }));
+  };
+  assert.deepEqual(await said("relative"), { url: "http://site.test/shop/cart?x=1#pay" });
+  assert.deepEqual(await said("tab"), { url: "https://example.test/", opens_new_tab: true });
+  assert.deepEqual(await said("framed"), { url: "http://site.test/a" });
+  assert.deepEqual(await said("unreadable"), { url: "http://[" });
+  assert.deepEqual(await said("as-button"), { url: "http://site.test/b" });
+  assert.deepEqual(await said("drawn"), { url: "http://site.test/drawn" });
+  assert.deepEqual(await said("logo"), { url: "http://site.test/logo.png" });
+  assert.deepEqual(await said("inline"), {});
+  assert.deepEqual(await said("email"), { placeholder: "you@example.test" });
+  assert.deepEqual(await said("notes"), { placeholder: "Notes" });
+  assert.deepEqual(await said("plain"), {});
+});

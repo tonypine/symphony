@@ -80,6 +80,7 @@ test("each node is the protocol's element: role, name, test id without the packa
   });
   const name = describe(byTestId(root, "name"));
   assert.deepEqual([name.role, name.name, name.value, name.states], ["textbox", "Name", "", ["enabled", "focused", "visible"]]);
+  assert.equal(name.placeholder, "Name");
   assert.deepEqual([describe(byTestId(root, "status")).role, describe(byTestId(root, "status")).text], ["text", "Ready"]);
   const agree = describe(byText(root, "Agree"));
   assert.deepEqual([agree.role, agree.value, agree.states], ["checkbox", true, ["checked", "visible"]]);

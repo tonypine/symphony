@@ -32,6 +32,8 @@ test("each node reads as the protocol's element", () => {
   assert.equal(describe(status).text, "Ready");
   assert.equal(describe(status).name, null);
   assert.deepEqual([describe(name).role, describe(name).name, describe(name).value], ["textbox", "Name", ""]);
+  assert.equal(describe(name).placeholder, "Your name");
+  assert.equal("placeholder" in describe(save), false);
   assert.deepEqual([describe(agree).value, describe(agree).states], [true, ["checked", "visible"]]);
   assert.equal(describe(items).role, "list");
 });

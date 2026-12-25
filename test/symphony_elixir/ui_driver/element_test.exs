@@ -45,6 +45,13 @@ defmodule SymphonyElixir.UiDriver.ElementTest do
     end
   end
 
+  test "keeps where a link goes, that it opens a new tab, and a field's placeholder" do
+    link = Map.merge(@button, %{"role" => "link", "url" => "https://example.test/", "opens_new_tab" => true})
+    assert {:ok, %Element{url: "https://example.test/", opens_new_tab: true, placeholder: nil}} = Element.from_wire(link)
+    assert {:ok, %Element{url: nil, opens_new_tab: false, placeholder: "Your name"}} = Element.from_wire(Map.put(@button, "placeholder", "Your name"))
+    assert {:error, {:invalid, "element url is not text"}} = Element.from_wire(%{link | "url" => 1})
+  end
+
   test "refuses a platform's own role" do
     assert {:error, {:invalid, "element role \"AXButton\" is not one of: button, link" <> _}} = Element.from_wire(%{@button | "role" => "AXButton"})
   end

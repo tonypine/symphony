@@ -44,6 +44,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   it `shows` at the start, and, for one that takes another, how it is picked (`select`, an option's
   label, or the `clicks` in order) and what it reads `then`.
 
+  A fixture names its `optional_fields`: elements of its home view, each with its locator (`element`) and
+  what it `says` of the element model's optional fields (`url`, `opens_new_tab`, `placeholder`), none of
+  the others.
+
   Every fixture names `places`, as a product's manifest does (`ui.<platform>.places`): `home`, `other`
   proved by what only it shows, and `saved`, recorded steps that open `home` and click Save. A fixture
   whose app reads its requests from a file (`target.qa_root.open_request`) names two it knows: an
@@ -361,6 +365,25 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
       for test_id <- List.wrap(context.fixture["unsaid"]) do
         assert click.(test_id) == %{"changed" => true}, "a click on #{test_id}"
+      end
+    end)
+
+    :ok
+  end
+
+  @doc """
+  An element says each optional field it has, and no other, whichever call describes it: a find, a read and
+  a look (the fixture's `optional_fields`).
+  """
+  def optional_fields(context) do
+    with_app(context, fn session ->
+      for %{"element" => locator, "says" => said} <- context.fixture["optional_fields"] || [] do
+        %{"elements" => [found]} = call!(session, "find", locator)
+        %{"element" => read} = call!(session, "read", %{"handle" => found["handle"]})
+        %{"tree" => looked} = call!(session, "look", %{"target" => "window", "within" => found["handle"], "depth" => 1})
+
+        for {answered_by, element} <- [find: found, read: read, look: looked],
+            do: assert(Map.take(element, ~w(url opens_new_tab placeholder)) == said, "#{answered_by} describes #{inspect(locator)} as #{inspect(element)}")
       end
     end)
 

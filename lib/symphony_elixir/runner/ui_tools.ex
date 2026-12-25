@@ -3178,7 +3178,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). With a role alone, none is an answer: elements is empty.",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. With a role alone, none is an answer: elements is empty.",
         @locator
       )
 

@@ -2176,6 +2176,17 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "stopped"}, true, _state} = call!(state, "ui_stop_app")
   end
 
+  test "a link says where it goes and that it opens a new tab, whichever tool answers it", context do
+    {_fake, state} = started(context)
+    says = &(Map.take(&1, ~w(url opens_new_tab)) == %{"url" => "http://app.test/other", "opens_new_tab" => true})
+
+    {%{"elements" => [link]}, true, state} = call!(state, "ui_find", %{"test_id" => "other-tab"})
+    {%{"element" => read}, true, state} = call!(state, "ui_read", %{"handle" => link["handle"]})
+    {%{"element" => waited_for}, true, state} = call!(state, "ui_wait_for", %{"test_id" => "other-tab"})
+    {%{"tree" => looked}, true, _state} = call!(state, "ui_look", %{"target" => "window", "within" => link["handle"]})
+    assert Enum.all?([link, read, waited_for, looked], says)
+  end
+
   test "ui_look is scoped to the view or a handle, its tree shallow unless full; its picture and tree are evidence", context do
     {fake, state} = started(context)
     {_look, true, state} = call!(state, "ui_look", %{"target" => "window"})
