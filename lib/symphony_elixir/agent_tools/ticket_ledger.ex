@@ -729,8 +729,6 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     end)
   end
 
-  defp sources(type, paths, _context), do: artifact_refusal(type, paths, "artifacts must be a list of file paths")
-
   defp source(path, workspace, roots) when is_binary(path) and path != "" do
     expanded = if is_binary(workspace), do: Path.expand(path, workspace), else: Path.expand(path)
 

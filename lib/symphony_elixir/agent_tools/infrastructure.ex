@@ -154,8 +154,7 @@ defmodule SymphonyElixir.AgentTools.Infrastructure do
   defp refused({:error, reason}), do: refusal(reason |> tag() |> to_string(), "The infrastructure module refused the call: #{Context.refusal_message(reason)}")
   defp refused(result), do: result
 
-  defp tag(reason) when is_tuple(reason), do: elem(reason, 0)
-  defp tag(reason), do: reason
+  defp tag(reason), do: if(is_tuple(reason), do: elem(reason, 0), else: reason)
 
   defp refusal(reason, message), do: {:error, {:infrastructure, %{"reason" => reason, "message" => message}}}
 end
