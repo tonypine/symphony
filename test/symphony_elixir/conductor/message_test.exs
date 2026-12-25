@@ -1204,6 +1204,51 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     end
   end
 
+  describe "a turn whose task stopped, on a store that takes no write" do
+    setup do
+      writes = fn mode -> :mnesia.change_table_access_mode(:symphony_run_store_ticket_events, mode) end
+      on_exit(fn -> writes.(:read_write) end)
+      %{writes: writes}
+    end
+
+    test "is not counted, which is said: the ticket stays owed, and the next poll counts it before another turn", ctx do
+      conductor_on!()
+      fresh = ticket!("MSG-F#{ctx.n}", "msg-f-#{ctx.n}", %{})
+      issue_id = fresh.issue_id
+      say!(issue_id)
+      since = DateTime.utc_now()
+      {:ok, _run} = TicketEvents.record("default", issue_id, "run.started", %{run_id: "conductor-f", run_kind: "conductor", junction: "grooming"}, run_id: "conductor-f")
+
+      {:atomic, :ok} = ctx.writes.(:read_only)
+      assert {:error, _reason} = Message.stopped(issue_id, nil, "killed", settings: @on)
+
+      capture_log(fn ->
+        assert {:error, _reason} = left = Conductor.record_stopped_turn(issue_id, nil, :killed, since)
+        counting = make_ref()
+
+        state =
+          paused(%{
+            conductor_owed_read: true,
+            stopped_turns: %{issue_id => %{junction: nil, reason: :killed, since: since}},
+            tracker_tasks: %{counting => %{kind: :tree_turn, issue_ids: [issue_id], counts_stopped: true}}
+          })
+
+        {:noreply, state} = Orchestrator.handle_info({counting, {:tracker_task_result, {:ok, left}}}, state)
+        assert state.tracker_tasks == %{}
+        assert state.conductor_owed == MapSet.new([issue_id])
+        assert is_map_key(state.stopped_turns, issue_id)
+      end)
+
+      assert {status_notes(issue_id), events(issue_id, "run.ended")} == {[], []}
+
+      # The store takes writes again: the same count is made, and the run ends.
+      {:atomic, :ok} = ctx.writes.(:read_write)
+      capture_log(fn -> assert Conductor.record_stopped_turn(issue_id, nil, :killed, since) == :owed end)
+      assert status_notes(issue_id) == ["Grooming did not finish: the turn stopped before it ended: killed."]
+      assert [%{payload: %{exit: "failed (killed)"}}] = events(issue_id, "run.ended")
+    end
+  end
+
   describe "the orchestrator" do
     defp state(attrs) do
       struct!(%Orchestrator.State{max_concurrent_agents: 1, running: %{}, claimed: MapSet.new(), retry_attempts: %{}}, attrs)
