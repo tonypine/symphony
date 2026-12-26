@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Runner.KnownFacts do
   What Symphony already knows about a remote run's workspace, told to its agent up front so it
   never probes for it: the branch and its base, the ticket's pull request (none yet, or its number
   and state), the runtimes the repository's code runs on, the `python3` its own scripts have
-  (`SymphonyElixir.Runner.Runtimes`) and the one way to run the tests and checks.
+  (`SymphonyElixir.Runner.Runtimes`), the picture tools beside it and the one way to run the tests and checks.
 
   Read from the run spec alone (`repo`, `manifest`) and its ticket context
   (`SymphonyElixir.RemoteRuns.TicketContext`, `pull_request`, `pull_request_owed`). A few lines of facts, no advice.
@@ -52,8 +52,10 @@ defmodule SymphonyElixir.Runner.KnownFacts do
     listed = runtimes |> Enum.sort() |> Enum.map_join(", ", fn {name, version} -> "#{name} #{version}" end)
 
     "- Runtimes on every command's PATH: #{listed}. The repository's code runs on these, and another is added with `#{tool.("runtime_add")}`. " <>
-      "`python3` is there for your own scripts."
+      "`python3`, with Pillow, is there for your own scripts, and ImageMagick (`montage`, `convert`, `identify`) for pictures."
   end
 
-  defp runtimes(_toolchain, tool), do: "- The manifest names no runtimes: one the repository's code needs is added with `#{tool.("runtime_add")}`. `python3` is there for your own scripts."
+  defp runtimes(_toolchain, tool),
+    do:
+      "- The manifest names no runtimes: one the repository's code needs is added with `#{tool.("runtime_add")}`. `python3`, with Pillow, is there for your own scripts, and ImageMagick (`montage`, `convert`, `identify`) for pictures."
 end
