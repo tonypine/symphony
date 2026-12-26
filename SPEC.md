@@ -5033,7 +5033,9 @@ Slots:
 - The holders are stored on the ticket records (`slot_held_since`), so a restart keeps them. Each
   slot has a number from 1, stored with its holder (`slot_number`), so a restart keeps it: a new
   holder gets the lowest number no holder uses, and a sub-ticket running through its ancestor's slot
-  shares its number. A holder that runs through a slot lent to it (below) has the lender's issue id
+  shares its number while no other sub-ticket works on that number: the one that starts after the
+  sub-ticket sharing it is done takes it, whichever siblings still work on slots of their own, so a
+  parent and two sub-tickets read as two slots. A holder that runs through a slot lent to it (below) has the lender's issue id
   stored with it (`slot_lent_by`), so a restart keeps the loan.
 - A person's Start takes a slot: the one it names, else a free one, else the one taken most
   recently. A slot that is held is taken over: the runs working through it stop (the pull request
