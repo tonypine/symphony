@@ -604,7 +604,8 @@ when its identity, address or program changed). It needs tart and the agent buil
 skipped. Its agent runs the same machine mode with tart in place of Hyper-V (`host_agent/internal/tart`): the
 VM `symphony-host` is cloned from the copy of one set up before, or from a macOS image (`ghcr.io/cirruslabs/macos-tahoe-xcode`, pinned by its digest, pulled before the
 enrolment so the first boot window does not time the download), given its cores, memory and disk with
-`tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics`), and
+`tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics --no-audio`: no VM of Symphony's
+passes its sound to the Mac, where one sound played in a guest can hold its audio daemon for minutes), and
 provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
 (`platform` `macos`): it writes the token and address, installs mise at `/opt/homebrew/bin/mise` when
 missing, joins the tailnet, downloads the agent, has it make the desktop user (`symphony-desktop`, a

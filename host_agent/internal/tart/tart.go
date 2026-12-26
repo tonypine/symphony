@@ -181,7 +181,7 @@ func (v *VM) LockDown(context.Context) error {
 // EnsureNetwork has nothing to make: tart's VMs share the Mac's network through its NAT.
 func (v *VM) EnsureNetwork(context.Context) error { return nil }
 
-// EnsureAutoStart writes the launchd job that runs the VM (`tart run --no-graphics`, kept alive,
+// EnsureAutoStart writes the launchd job that runs the VM (RunCommand, kept alive,
 // started at login) and loads it when it is not: the VM then runs.
 func (v *VM) EnsureAutoStart(ctx context.Context) error {
 	if err := v.writeJob(); err != nil {
@@ -755,7 +755,7 @@ func (v *VM) jobLoaded(ctx context.Context) bool {
 	return err == nil
 }
 
-// writeJob writes the VM's launchd job: `tart run --no-graphics <name>`, kept alive and started at
+// writeJob writes the VM's launchd job: tart running the VM (RunCommand), kept alive and started at
 // load, its output in Dir.
 func (v *VM) writeJob() error {
 	return v.writeJobText(Job(v.Tart, v.Name, v.label(), v.runLog()))
@@ -770,10 +770,18 @@ func (v *VM) writeJobText(text string) error {
 	return os.WriteFile(v.jobPath(), []byte(text), 0o644)
 }
 
+// RunCommand starts the command that runs a VM of Symphony's with tart, for its options and the VM's name to follow: with
+// no window, and with no sound passed to the Mac. A guest's sound device plays through the Mac's own, and one sound
+// played in the guest (an app's alert in a UI test) can then hold the guest's audio daemon, and every program waiting on
+// it, for minutes. No VM of Symphony's has a use for sound, so none is given that way out.
+func RunCommand(tartPath string) []string {
+	return []string{tartPath, "run", "--no-graphics", "--no-audio"}
+}
+
 // Job is the launchd job called label that runs the VM name with tart, its output going to log. It gives way to what the
 // person does on the Mac (Nice).
 func Job(tartPath, name, label, log string) string {
-	return jobText([]string{tartPath, "run", "--no-graphics", name}, label, log, true)
+	return jobText(append(RunCommand(tartPath), name), label, log, true)
 }
 
 func jobText(command []string, label, log string, keptAlive bool) string {
