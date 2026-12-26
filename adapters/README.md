@@ -124,8 +124,15 @@ to `registry.yml`.
   `stale`, and a new find or look never answers a handle bound to the element that is gone.
 - An action answers once the platform answered it, and never before: a refusal that comes late is the
   call's error, with its reason. An action that gets no answer in time is a `timeout`.
-- A handle is valid for one view. After the view changes, the old handle answers `stale`; so does
-  one whose element left the view (a closed menu's item, a removed row). `not_found` is a locator
+- A handle is good for as long as its element is in the app, as far as the platform can tell the
+  element itself. The web can: a page keeps its elements, so a handle is good until its element is
+  removed or another page takes the page's place, and a change of the address that keeps the page
+  (`history.pushState`, a hash) ends none. macOS and Android can't: a handle stands for a place in the
+  page source, or for an id UiAutomator2 may find again by its query, and either may be another element in
+  another view. There every handle ends when the app is started or launched again and when a location, a
+  place or a catalog entry is opened, on Android also after a back and a change of the device or the appearance. A
+  handle that ended answers `stale`; so does, everywhere, one whose element left the view (a closed
+  menu's item, a removed row), never the element that took its place. `not_found` is a locator
   nothing matches, never a handle; the runner then answers `ui_find` with an empty list, and refuses
   an action's target or a wait.
 - `find` describes at most the first 20 elements its query matched (`FIND_LIMIT` in

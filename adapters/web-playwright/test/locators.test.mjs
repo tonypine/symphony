@@ -68,21 +68,21 @@ test("a test id is getByTestId, a text alone the innermost elements that contain
   assert.equal(locatorOf(scope, {}).written, "page.locator(*)");
 });
 
-test("the element engine resolves a page id to its element while it is in the page, under the root", () => {
+test("the element engine resolves a handle to its element while it is in the page, under the root", () => {
   const inside = { isConnected: true };
   const gone = { isConnected: false };
   const root = { contains: (node) => node === inside };
-  globalThis.window = { __symphonyElements: { elements: new Map([[1, inside], [2, gone]]) } };
+  globalThis.window = { __symphonyElements: { elements: new Map([["3.1", inside], ["3.2", gone]]) } };
   globalThis.document = {};
   try {
     const engine = elementEngine();
-    assert.equal(engine.query(root, "1"), inside);
-    assert.deepEqual(engine.queryAll(root, "2"), []);
-    assert.deepEqual(engine.queryAll(globalThis.document, "1"), [inside]);
-    assert.deepEqual(engine.queryAll({ contains: () => false }, "1"), []);
+    assert.equal(engine.query(root, "3.1"), inside);
+    assert.deepEqual(engine.queryAll(root, "3.2"), []);
+    assert.deepEqual(engine.queryAll(globalThis.document, "3.1"), [inside]);
+    assert.deepEqual(engine.queryAll({ contains: () => false }, "3.1"), []);
   } finally {
     delete globalThis.window;
     delete globalThis.document;
   }
-  assert.equal(elementLocator(recordingScope(), 7).written, "page.locator(symphony-element=7)");
+  assert.equal(elementLocator(recordingScope(), "3.7").written, "page.locator(symphony-element=3.7)");
 });

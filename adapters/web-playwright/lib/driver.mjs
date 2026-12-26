@@ -5,10 +5,11 @@
 // page or chained from the element it is found within. Only look reads the whole page, since
 // reporting the whole page is its job.
 //
-// Handles are "<generation>.<id>": the id the page gave the element (page_model.mjs), which the
-// page keeps mapped to the element itself, and the view's generation, which every navigation of
-// the page's main frame moves on. A handle of an earlier generation is stale, never looked up
-// again; so is one whose element left the page.
+// Handles are "<document>.<id>", given by the page (page_model.mjs), which keeps each mapped to the
+// element itself. A handle is good for as long as its element is in the page: a change of the address
+// that keeps the document (history.pushState, a hash) keeps its handles too. The document's number is
+// one the driver gives once, so a handle never names an element of another document, tab or launch:
+// it is stale there, and so is one whose element left the page.
 //
 // A page whose main thread never yields (a loop that never ends) answers no evaluate: each one is
 // bounded (`timeout`, the page not responding), and `stop`, which the protocol answers at once
@@ -134,7 +135,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let page = null;
   let target = null;
   let attribute = DEFAULT_TEST_ID_ATTRIBUTE;
+  // Moves on with every navigation of the page's main frame, one that keeps its document too, and with the tab.
   let generation = 0;
+  // The last number given to a document that has none yet, for its handles.
+  let lastDocument = 0;
   let crashed = false;
   // The window's size and what the page is told of the system's appearance, which every tab and a
   // relaunch keep, as a browser's window does; a start begins afresh. A start that names no size
@@ -406,7 +410,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   function model(args) {
-    return { attribute, ...args };
+    lastDocument += 1;
+    return { attribute, document: lastDocument, ...args };
   }
 
   // The page model of the whole page: page.evaluate hands a function only its argument, so the
@@ -415,28 +420,19 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return answered(running().evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`));
   }
 
-  function toWire(described) {
-    const { id, children, ...element } = described;
-    const wire = { ...element, handle: `${generation}.${id}` };
-    if (children) wire.children = children.map(toWire);
-    return wire;
-  }
-
-  function idOf(handle) {
-    const match = /^(\d+)\.(\d+)$/.exec(handle);
-    if (!match) throw new AdapterError("not_found", `${handle} is not a handle`);
-    if (Number(match[1]) !== generation) throw new AdapterError("stale", `${handle} belongs to an earlier view; find the element again`);
-    return Number(match[2]);
+  function checkHandle(handle) {
+    if (!/^\d+\.\d+$/.test(handle)) throw new AdapterError("not_found", `${handle} is not a handle`);
+    return handle;
   }
 
   async function element(handle) {
     const live = running();
-    const id = idOf(handle);
+    checkHandle(handle);
     const found = await answered(
       live.evaluateHandle((wanted) => {
         const node = window.__symphonyElements?.elements.get(wanted);
         return node?.isConnected ? node : null;
-      }, id),
+      }, handle),
     );
     const node = found.asElement();
     if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
@@ -444,7 +440,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   async function describe(node, mode = "describe") {
-    return toWire(await answered(node.evaluate(inPage, model({ mode }))));
+    return answered(node.evaluate(inPage, model({ mode })));
   }
 
   // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
@@ -537,7 +533,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     await node.focus();
     // The page as a whole takes its keys with nothing focused; the document says of a shadow root's own only its host.
     if (await answered(node.evaluate((each) => each.contains(document.activeElement) || each.matches(":focus-within")))) return;
-    const { elements } = await describeElements(elementLocator(running(), idOf(handle)).locator(TYPED_INTO), NAMED_FIELDS);
+    const { elements } = await describeElements(elementLocator(running(), checkHandle(handle)).locator(TYPED_INTO), NAMED_FIELDS);
     const fields = elements.map(({ handle: field, role, name }) => `${field}, ${JSON.stringify(name ? { role, name } : { role })}`);
     const next = fields.length > 0 ? `name the field in it: ${fields.join("; ")}` : "name the field itself, or click what opens it and type with no target";
     throw new AdapterError("invalid_params", `${handle} takes no keyboard focus, so nothing was typed: ${next}`);
@@ -553,14 +549,13 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
   // in one call, and how many it found.
   async function describeElements(query, limit = FIND_LIMIT) {
-    const { elements, matched } = await answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
-    return { elements: elements.map(toWire), matched };
+    return answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
   }
 
   // Where a find starts: the page, or the element of the handle it is found within.
   async function scopeOf(within) {
     if (within === undefined) return running();
-    const scope = elementLocator(running(), idOf(within));
+    const scope = elementLocator(running(), checkHandle(within));
     if ((await answered(scope.count())) === 0) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
     return scope;
   }
@@ -930,15 +925,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // window is the page as its visitor sees it, the viewport; there is no screen around it
     // (capabilities.json). crop is cut to the page, so the frame is what the picture shows.
     async look({ target: pictured, within, depth, crop, preview, least_pixel_density: leastDensity = 0 }) {
-      const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
+      const tree = await pageModel({ mode: "tree", within: within ? checkHandle(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const taken = pictured === "crop" ? await shotOf(crop) : { frame: { x: 0, y: 0, ...viewport }, shot: {} };
       const { frame, shot } = taken;
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
-      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(taken, leastDensity)), frame, pixel_density: leastDensity, tree: toWire(tree) };
+      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(taken, leastDensity)), frame, pixel_density: leastDensity, tree };
       const inPictures = (length) => Math.max(1, Math.round(length * density));
       const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
-      const answer = { picture: await picture("look", shot), frame, pixel_density: density, picture_size: size, tree: toWire(tree) };
+      const answer = { picture: await picture("look", shot), frame, pixel_density: density, picture_size: size, tree };
       // The same shot at one pixel a CSS px, when one is asked for and the picture is too large to be shown as it is.
       if (preview && density > 1 && Math.max(size.width, size.height) > SHOWN_WHOLE_SIDE) answer.preview = await picture("look-preview", { ...shot, scale: "css" }, page, 1);
       return answer;

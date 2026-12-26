@@ -963,14 +963,14 @@ defmodule SymphonyElixir.UiAdapterConformance do
     end)
   end
 
-  @doc "A handle from before a view change is `stale`, never quietly found again."
+  @doc "A handle whose element went with its view, another one opened in its place, is `stale`, never quietly found again."
   def stale_handle(context) do
     with_app(context, fn session ->
       save = find!(session, %{"test_id" => "save"})
       call!(session, "open", %{"location" => context.fixture["views"]["other"]})
 
       result = Session.call(session, "click", %{"target" => %{"handle" => save.handle}}, @call_timeout_ms)
-      assert match?({:error, %{code: :stale}}, result), "a handle from before the view changed was not stale: #{inspect(result)}"
+      assert match?({:error, %{code: :stale}}, result), "a handle whose view another took the place of was not stale: #{inspect(result)}"
     end)
   end
 

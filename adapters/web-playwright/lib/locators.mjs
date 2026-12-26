@@ -12,8 +12,8 @@
 // a button. Those are found by an XPath of the same rule (ROLE_OF_NO_ARIA_ROLE), named by their
 // label or title.
 //
-// A handle names an element by the id the page gave it (page_model.mjs); the selector engine
-// ELEMENT_ENGINE resolves that id to the element itself, so a find within a handle starts from
+// The page gives each element its handle (page_model.mjs); the selector engine
+// ELEMENT_ENGINE resolves it to the element itself, so a find within a handle starts from
 // that element and no other.
 
 import { textLocator } from "./text_engine.mjs";
@@ -78,11 +78,11 @@ function roleOfNoAriaRole(role, testIdAttribute) {
 
 export const ELEMENT_ENGINE_NAME = "symphony-element";
 
-// The selector engine that resolves an element's page id to the element, when it is still in the
+// The selector engine that resolves an element's handle to the element, when it is still in the
 // page under the root searched from. It runs in the page, so it uses nothing from outside itself.
 export function elementEngine() {
   const resolve = (root, selector) => {
-    const node = window.__symphonyElements?.elements.get(Number(selector));
+    const node = window.__symphonyElements?.elements.get(selector);
     return node?.isConnected && (root === document || root.contains(node)) ? node : null;
   };
   return {
@@ -94,9 +94,9 @@ export function elementEngine() {
   };
 }
 
-// The locator of the element the page gave `id`.
-export function elementLocator(page, id) {
-  return page.locator(`${ELEMENT_ENGINE_NAME}=${id}`);
+// The locator of the element the page gave `handle`.
+export function elementLocator(page, handle) {
+  return page.locator(`${ELEMENT_ENGINE_NAME}=${handle}`);
 }
 
 function anyOf(locators) {
