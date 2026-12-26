@@ -412,6 +412,7 @@ defmodule SymphonyElixir.RepoManifest do
 
   defp load(%{"version" => 6} = document, _read_e2e_tests) do
     with :ok <- v6_test_id_attributes(document),
+         :ok <- v6_data_services(document),
          :ok <- validate(document, 6),
          {:ok, upgraded} <- Upgrade.v6_to_v7(document) do
       load_current(upgraded)
@@ -419,6 +420,18 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   defp load(document, _read_e2e_tests), do: load_current(document)
+
+  # The v6 schema lists what a service may need, which file-storage came after.
+  defp v6_data_services(%{"deploy" => %{"services" => %{} = services}}) do
+    problems =
+      for {name, %{"needs" => needs}} <- Enum.sort(services), is_list(needs) and "file-storage" in needs do
+        "#/deploy/services/#{name}/needs: file-storage needs a version 7 manifest: upgrade it"
+      end
+
+    if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
+
+  defp v6_data_services(_document), do: :ok
 
   defp load_current(document) do
     with :ok <- test_id_attributes(document),

@@ -12,14 +12,20 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
 
   `problems/1` holds what the JSON schema cannot say: every service named is declared, what
   services need does not come back round, and no service sets the variables Symphony gives it
-  itself, and none has a name Symphony gives its own (`DATABASE_URL_FILE` and `REDIS_URL_FILE`, or the plain ones, which would put a secret in
-  an environment variable). A service has each variable from one place only, and is told the address of a web app only.
+  itself, and none has a name Symphony gives its own (`DATABASE_URL_FILE`, `REDIS_URL_FILE` and the `FILE_STORAGE_*` ones, or
+  the plain name of a file's, which would put a secret in an environment variable). A service has each variable from one place only, and is told the address of a web app only.
   """
 
-  @data_services ~w(postgres redis)
+  @data_services ~w(file-storage postgres redis)
   # A deploy's project holds these beside the app's services, or beside its data.
   @reserved @data_services ++ ~w(migrate undo)
-  @given ~w(DATABASE_URL DATABASE_URL_FILE REDIS_URL REDIS_URL_FILE)
+  # The variables Symphony gives a service that needs each data service, by that service.
+  @given %{
+    "postgres" => ~w(DATABASE_URL DATABASE_URL_FILE),
+    "redis" => ~w(REDIS_URL REDIS_URL_FILE),
+    "file-storage" =>
+      ~w(FILE_STORAGE_ENDPOINT FILE_STORAGE_REGION FILE_STORAGE_BUCKET FILE_STORAGE_ACCESS_KEY_ID FILE_STORAGE_ACCESS_KEY_ID_FILE FILE_STORAGE_SECRET_ACCESS_KEY FILE_STORAGE_SECRET_ACCESS_KEY_FILE)
+  }
 
   defmodule Service do
     @moduledoc "One app service of a `deploy` block."
@@ -132,8 +138,9 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
     for {name, service} <- sorted(deploy),
         {place, variables} <- places(service),
         variable <- variables,
-        variable in @given do
-      "#/deploy/services/#{name}/#{place}/#{variable}: Symphony gives it, as a file, to a service that needs postgres or redis; leave it out"
+        {data_service, given} <- @given,
+        variable in given do
+      "#/deploy/services/#{name}/#{place}/#{variable}: Symphony gives it to a service that needs #{data_service}; leave it out"
     end
   end
 

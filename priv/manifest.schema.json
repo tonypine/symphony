@@ -666,7 +666,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "From: postgres, mysql, mariadb, sqlite, redis, valkey, memcached, clickhouse, mongodb, elasticsearch, opensearch, rabbitmq, kafka, nats, minio, mailpit, mailhog, mailcatcher, localstack. Anything else: its image name."
+          "description": "From: postgres, mysql, mariadb, sqlite, redis, valkey, memcached, clickhouse, mongodb, elasticsearch, opensearch, rabbitmq, kafka, nats, minio, mailpit, mailhog, mailcatcher, localstack, file-storage (S3-compatible). Anything else: its image name."
         },
         "version": {
           "type": "string",
@@ -2150,7 +2150,7 @@
           "type": "object",
           "additionalProperties": false,
           "minProperties": 1,
-          "description": "Each app service by its name (site, api, admin). postgres, redis, migrate and undo are Symphony's own names.",
+          "description": "Each app service by its name (site, api, admin). postgres, redis, file-storage, migrate and undo are Symphony's own names.",
           "patternProperties": {
             "^[a-z][a-z0-9]{0,39}$|^(?=.{1,40}$)[a-z][a-z0-9]*(-[a-z0-9]+)+$": {
               "$ref": "#/$defs/deploy_service"
@@ -2251,7 +2251,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Its plain environment. Never a secret: postgres and redis come as DATABASE_URL_FILE and REDIS_URL_FILE, files Symphony writes. Another service is reached by its name, as http://api:3001. A value only a person has goes in secrets, one made from a web app's address in address_env."
+          "description": "Its plain environment. Never a secret: postgres and redis come as DATABASE_URL_FILE and REDIS_URL_FILE, files Symphony writes, and file-storage as the FILE_STORAGE_ variables (see needs). Another service is reached by its name, as http://api:3001. A value only a person has goes in secrets, one made from a web app's address in address_env."
         },
         "secrets": {
           "type": "object",
@@ -2306,7 +2306,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The services it needs. postgres and redis give it their URL's file; another app service is started and healthy first."
+          "description": "The services it needs. postgres and redis give it their URL's file. file-storage, an S3-compatible store with one bucket, gives it FILE_STORAGE_ENDPOINT, FILE_STORAGE_REGION and FILE_STORAGE_BUCKET, and its keys in the files FILE_STORAGE_ACCESS_KEY_ID_FILE and FILE_STORAGE_SECRET_ACCESS_KEY_FILE name: use path-style addresses. Another app service is started and healthy first."
         },
         "stack": {
           "type": "array",

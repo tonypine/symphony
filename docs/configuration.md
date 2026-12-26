@@ -279,7 +279,7 @@ entry owns, a removed path a part still claims).
 - `design_documents` (optional): the documents that say how the interface must look, each a `path`
   and what it `covers` in one line; QA judges by them after the ticket's own designs.
 - `shared`: paths no part owns and the parts a change to them reaches.
-- `services`: what production needs (postgres, redis...), which a Linux run starts beside its
+- `services`: what production needs (postgres, redis, file-storage...), which a Linux run starts beside its
   sandbox.
 
 A run goes to a `macos` host when a toolchain or a check in it targets macOS, else to a `linux` one;

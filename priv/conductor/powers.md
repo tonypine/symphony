@@ -10,7 +10,7 @@ out, or set to null or an empty list, the ones you do not use:
   "settle": [{"question_id": "<an id from open_questions>", "reason": "<what answered it, naming the ticket or event>"}],
   "items": [{"run_kind": "code_review" or "qa" or "implementation" or "rework", "text": "<a point that run must check and answer, at most 1000 characters>"}],
   "plan": {<this ticket's whole plan written again, with the "reason" it changes for>},
-  "services": ["<a service this ticket's runs start with: redis, postgres, ...>"],
+  "services": ["<a service this ticket's runs start with: redis, postgres, file-storage, ...>"],
   "tree": [<operations on this ticket's sub-tickets, when it has any>],
   "steer": {"message": "<what the working run should do now, at most 1500 characters>", "when": "next_turn" or "now"},
   "stop": {"reason": "<why the working run must end now>"},
@@ -176,7 +176,7 @@ The services (`services`): a database, a cache, a queue. The ones the repository
 an app or for the tests start by themselves, as that app starts or those tests run: attach none of
 them. Attach one when the plan's checks need it and the manifest does not name it for the part they
 prove: `services` is the whole list this ticket's runs start with, each a name from the manifest, a
-known name (`redis`, `postgres`) or a Docker Hub image. Every later run starts with them running, and
+known name (`redis`, `postgres`, `file-storage`) or a Docker Hub image. Every later run starts with them running, and
 one that does not start is a `note` on the ticket with why. Your `{{tool:services}}` tool reads them: what the
 manifest declares, what is attached, what is running. After a run that lacked such a service, attach it
 and send the ticket back (`route`).
