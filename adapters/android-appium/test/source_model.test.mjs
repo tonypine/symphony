@@ -133,6 +133,14 @@ test("a part of a text finds the nodes that contain it in any case, and none who
   assert.deepEqual(found("nowhere"), []);
 });
 
+test("a part of a name finds the nodes whose name contains it in any case, a text box by its hint", () => {
+  const root = parseSource(SOURCE.replace('content-desc="Name"', 'content-desc=""'));
+  const found = (fields) => evaluateXPath(xpathOf(fields, PACKAGE, { partOfName: true }), root).map((node) => describe(node).name);
+  assert.deepEqual(found({ name: "ITEM" }), ["Items", "Item 1", "Item 30 & more"]);
+  assert.deepEqual(found({ role: "textbox", name: "nam" }), ["Name"]);
+  assert.deepEqual(found({ role: "button", name: "item" }), []);
+});
+
 test("a text box is named by its hint, never by what was typed into it", () => {
   const typed = SOURCE.replace('text="Name" hint="Name"', 'text="Ada" hint="Name"').replace('content-desc="Name"', 'content-desc=""');
   const root = parseSource(typed);

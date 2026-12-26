@@ -2782,6 +2782,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "Nowhere"}})
 
+    # A field has a name and no text: its words are its name's.
+    {%{"matched_names" => %{"nam" => "Name"}}, true, state} = call!(state, "ui_click", %{"target" => %{"role" => "textbox", "text" => "nam"}})
+    assert {"click", %{"target" => %{"handle" => "1:name"}}} = clicked.()
+    {%{"elements" => [%{"name" => "Name"}]}, true, state} = call!(state, "ui_find", %{"role" => "textbox", "text" => "nam"})
+    {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"role" => "textbox", "text" => "nam", "absent" => true, "timeout_ms" => 50})
+
     # A find says every element that contains it, the whole ones first; it takes no way of matching.
     {%{"elements" => [%{"text" => "Line 17"} | _longer], "more" => true}, true, state} = call!(state, "ui_find", %{"text" => "line 17"})
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_find", %{"text" => "line 17", "whole_text_only" => true})

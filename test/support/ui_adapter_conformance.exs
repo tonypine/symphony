@@ -264,7 +264,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @doc """
   A find matches a name and a test id exactly: the whole one, case-sensitive. A text is contained in the element's,
-  in any case, and only with `whole_text_only` the whole one: Save is found by its name and never by a part of it,
+  in any case, and only with `whole_text_only` the whole one; one no element has is looked for in the names: Save is found by its name and never by a part of it,
   status by its text and by a part of it.
   """
   def exact_match(context) do
@@ -279,6 +279,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
         assert find!(session, %{"role" => "text", "text" => part}).test_id == "status"
       end
 
+      # A field has a name and no text: its words, asked for as a text, are its name's.
+      for part <- ["Name", "nam"], do: assert(find!(session, %{"role" => "textbox", "text" => part}).test_id == "name", "Name was not found by the text #{inspect(part)}")
+
       # The whole text comes before the longer ones that contain it (Item 10).
       assert find!(session, %{"text" => "item 1"}) |> text_or_name() == "Item 1"
       assert find!(session, %{"text" => "Ready", "whole_text_only" => true}).test_id == "status"
@@ -286,6 +289,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       for locator <- [
             %{"text" => "Read", "whole_text_only" => true},
             %{"text" => "ready", "whole_text_only" => true},
+            %{"role" => "textbox", "text" => "Name", "whole_text_only" => true},
             %{"name" => "save"},
             %{"name" => "Sav"},
             %{"role" => "button", "name" => "SAVE"},

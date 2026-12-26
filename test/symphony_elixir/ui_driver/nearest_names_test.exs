@@ -32,13 +32,16 @@ defmodule SymphonyElixir.UiDriver.NearestNamesTest do
       assert NearestNames.describe(%{"role" => "link", field => value}, @tree, %{}) =~ "It is there as role button:"
     end
 
+    assert NearestNames.describe(%{"role" => "link", "text" => "a cop"}, @tree, %{}) =~ "It is there as role button:"
     assert NearestNames.describe(%{"role" => "link", "text" => "SAV"}, @tree, %{}) =~ "It is there as role text:"
   end
 
   test "an element found by a part of its text is told by its text shortened, else by its name" do
-    assert NearestNames.text_told(%{"name" => "Save", "text" => String.duplicate("x", 61)}) == String.duplicate("x", 60) <> "…"
-    assert NearestNames.text_told(%{"name" => "Save", "text" => nil}) == "Save"
-    assert NearestNames.text_told(%{"name" => nil}) == nil
+    assert NearestNames.text_told(%{"name" => "Save", "text" => String.duplicate("x", 61)}, "XX") == String.duplicate("x", 60) <> "…"
+    assert NearestNames.text_told(%{"name" => "Save", "text" => nil}, "sav") == "Save"
+    assert NearestNames.text_told(%{"name" => "Close survey", "text" => "x"}, "close") == "Close survey"
+    assert NearestNames.text_told(%{"name" => nil, "text" => "Whole"}, "other") == "Whole"
+    assert NearestNames.text_told(%{"name" => nil}, "save") == nil
   end
 
   test "a name written in another case stands for the one that is it, though others hold it" do

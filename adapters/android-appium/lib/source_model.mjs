@@ -257,9 +257,10 @@ function containsInAnyCase(attribute, text) {
 // typed into it, its value); a text is the text, else the content description, of the roles with
 // a text. Every node is the app's package's: the system bars and the keyboard are not the app's.
 // Every comparison is exact and case-sensitive, but with `partOfText` the text is one the node's own contains and is not
-// (text_match.mjs): a find by text asks for the whole ones first, then for these. With a limit, the XPath keeps the first `limit`
+// (text_match.mjs): a find by text asks for the whole ones first, then for these. With `partOfName` a name is one the
+// node's own contains, in any case. With a limit, the XPath keeps the first `limit`
 // nodes in document order, so the device sends no more. A role no node has finds nothing: null.
-export function xpathOf({ role, name, test_id: testId, text }, appPackage, { within = false, limit = null, partOfText = false } = {}) {
+export function xpathOf({ role, name, test_id: testId, text }, appPackage, { within = false, limit = null, partOfText = false, partOfName = false } = {}) {
   const conditions = [`@package=${xpathString(appPackage)}`];
   if (role !== undefined) {
     const ofRole = roleCondition(role);
@@ -269,8 +270,9 @@ export function xpathOf({ role, name, test_id: testId, text }, appPackage, { wit
   // A resource id has no space, so the id followed by one ends it.
   if (testId !== undefined) conditions.push(either(`@resource-id=${xpathString(testId)} and not(contains(@resource-id, ":id/"))`, `contains(concat(@resource-id, " "), ${xpathString(`:id/${testId} `)})`));
   if (name !== undefined) {
-    const named = either(both(TEXTBOX, `@hint=${xpathString(name)}`), both(`not(${TEXTBOX})`, `@text=${xpathString(name)}`));
-    conditions.push(either(`@content-desc=${xpathString(name)}`, both(isBlank("content-desc"), named)));
+    const says = (attribute) => (partOfName ? containsInAnyCase(attribute, name) : `@${attribute}=${xpathString(name)}`);
+    const named = either(both(TEXTBOX, says("hint")), both(`not(${TEXTBOX})`, says("text")));
+    conditions.push(either(says("content-desc"), both(isBlank("content-desc"), named)));
   }
   if (text !== undefined) {
     const isWhole = textCondition((attribute) => `@${attribute}=${xpathString(text)}`);

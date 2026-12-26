@@ -941,7 +941,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async find({ role, name, test_id: testId, text, whole_text_only: isWholeTextOnly, within }) {
       const wanted = { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly };
-      const found = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
+      const scope = await scopeOf(within);
+      const query = (fields, options) => describeElements(locatorOf(scope, fields, { testIdAttribute: attribute, ...options }));
+      let found = await query(wanted);
+      // A text no element has is a name's, whole, else a part of it: a row, a field and a dialog have a name and no text.
+      if (found.matched === 0 && text?.trim() && name === undefined && !isWholeTextOnly) {
+        const byName = { role, name: text, test_id: testId };
+        found = await query(byName);
+        if (found.matched === 0) found = await query(byName, { partOfName: true });
+      }
       // The window's name is the page's title, which no query reads.
       const { elements, matched } = role === "window" && name !== undefined && found.elements[0]?.name !== name ? { elements: [], matched: 0 } : found;
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);

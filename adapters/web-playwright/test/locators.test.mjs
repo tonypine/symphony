@@ -55,6 +55,15 @@ test("a name alone is any ARIA role with that name; a list item is also named by
   assert.ok(written.includes("(page.role(listitem, hidden) & page.text(Item 30))"));
 });
 
+test("a part of a name is one the element's own contains, in any case, wherever a whole name is asked", () => {
+  const written = locatorOf(recordingScope(), { name: "Item" }, { testIdAttribute: "data-testid", partOfName: true }).written;
+  for (const role of Object.values(ARIA_ROLES).flat()) assert.ok(written.includes(`page.role(${role}, Item)`) && written.includes(`page.role(${role}, Item, hidden)[not visible]`), role);
+  assert.ok(written.includes("(page.role(listitem, hidden) & page.text(Item containing))"));
+  assert.ok(written.includes("(page.label(Item) | page.title(Item))"));
+  assert.ok(written.includes("(page.locator(xpath=.//summary[not(@role)]) & page.text(Item containing))"));
+  assert.ok(!written.includes("exact"));
+});
+
 test("a test id is getByTestId, a text alone the innermost elements that contain it, and the fields of one find all hold", () => {
   const scope = recordingScope();
   assert.equal(locatorOf(scope, { test_id: "save" }).written, "page.testId(save)");

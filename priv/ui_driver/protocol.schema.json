@@ -392,7 +392,7 @@
     "find_params": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Each field given must hold. A name and a test id are the whole one, case-sensitive, never a part of it. A text is contained in the element's text, white space collapsed and case ignored; with whole_text_only it is the element's whole text, case-sensitive.",
+      "description": "Each field given must hold. A name and a test id are the whole one, case-sensitive, never a part of it. A text is contained in the element's text, white space collapsed and case ignored, and one no element's text has is the element's whole name, else contained in it (never beside a name); with whole_text_only it is the element's whole text, case-sensitive.",
       "anyOf": [{ "required": ["role"] }, { "required": ["name"] }, { "required": ["test_id"] }, { "required": ["text"] }],
       "properties": {
         "role": { "$ref": "#/definitions/role" },

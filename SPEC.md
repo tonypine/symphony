@@ -2886,6 +2886,9 @@ The QA agent:
   words that say so and the names on the screen most like the one asked for. It MUST stay a failed call when
   nothing was searched (no app started, a refused argument, a `within` that names no element, an adapter's
   failure). An action whose target nothing matches, and a wait whose element never shows, MUST fail.
+- A `text` no element's text contains MUST be looked for in the elements' names, the whole name before a part
+  of one, on every platform and in a find, a target and a wait alike: a row, a field or a dialog has a name
+  and no text. It MUST NOT be when a `name` is given too, nor for a place's proof or steps.
 - An action's answer MUST say the screen changed, or did not, only where the adapter knows it, and
   otherwise leave it out.
 - A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a

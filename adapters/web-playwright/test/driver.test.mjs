@@ -630,7 +630,7 @@ function queriedPlaywright(answers) {
   });
   const scoped = (prefix) => ({
     getByTestId: (id) => locator(`${prefix}testId(${id})`),
-    getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}` : ""})`),
+    getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}${options.exact ? "" : " in part"}` : ""})`),
     getByLabel: (label) => locator(`${prefix}label(${label})`),
     getByTitle: (title) => locator(`${prefix}title(${title})`),
   });
@@ -685,6 +685,22 @@ test("find is Playwright's own query, from the page or from the element it is fo
   await assert.rejects(driver.find({ role: "window", name: "Other" }), (error) => error.code === "not_found");
   await assert.rejects(driver.find({ name: "Save", within: "0.8" }), (error) => error.code === "stale" && /0.8 is no longer in the view/.test(error.detail));
   await assert.rejects(driver.find({ name: "Save", within: "3.9" }), (error) => error.code === "stale");
+});
+
+test("a text no element has is looked for in the names, the whole one before a part, and never beside a name or as a whole text", async () => {
+  const row = (name, id) => ({ ...save, role: "row", name, test_id: null, text: null, handle: `0.${id}` });
+  const playwright = queriedPlaywright({
+    "role(row, Amostra)": [row("Amostra", 1)],
+    "role(row, Amostra in part)": [row("Amostra", 1), row("Amostra: obras", 2)],
+    "role(row, obras in part)": [row("Amostra: obras", 2)],
+  });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  const names = async (fields) => (await driver.find({ role: "row", ...fields })).elements.map((each) => each.name);
+
+  assert.deepEqual(await names({ text: "Amostra" }), ["Amostra"]);
+  assert.deepEqual(await names({ text: "obras" }), ["Amostra: obras"]);
+  for (const fields of [{ text: "licenc" }, { text: "Amostra", whole_text_only: true }, { text: "obras", name: "Amostra" }, { text: " " }]) await assert.rejects(names(fields), (error) => error.code === "not_found");
 });
 
 // A Playwright stand-in whose pages are a Storybook's: each story drawn, but for the one that fails.

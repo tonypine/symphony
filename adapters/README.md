@@ -142,7 +142,10 @@ to `registry.yml`.
 - `find`'s `text` is contained in the element's text, white space collapsed and case ignored; the elements whose
   whole text it is come first, then the shorter text before the longer (android-appium orders so among the ones
   UiAutomator2 answered). With `whole_text_only` it is the whole text, case-sensitive: Symphony asks so for a
-  place's proof and steps, and first for an action's target. A name and a test id are always the whole one.
+  place's proof and steps, and first for an action's target. A text no element has is then looked for in the
+  names, in the platform's order: the elements whose whole name it is, else those whose name contains it. A row, a
+  field and a dialog have a name and no text, and whoever reads their words on the screen asks for them as a
+  text. Not beside a `name`, nor with `whole_text_only`. A name and a test id are always the whole one.
 - `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
   runner puts the app back in it when another product of the pass, or an earlier step, changed it.
 - An app that keeps its light and dark in its page's local storage, as its manifest says, is not switched by the

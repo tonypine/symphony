@@ -1880,7 +1880,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # The element whose whole text is the one asked for is the target, whatever others contain it. When none is, the one
-  # that contains it is, and `matched_names` then says its text.
+  # whose text, else whose name, contains it is, and `matched_names` then says its text.
   defp found_by_text(state, entry, %{"text" => text} = locator) do
     with {{:error, "not_found", _detail}, state} <- request(state, entry, "find", Map.put(locator, "whole_text_only", true)),
          {{:ok, found}, state} <- request(state, entry, "find", locator),
@@ -1890,7 +1890,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp found_by_text(state, entry, locator), do: request(state, entry, "find", locator)
 
   defp matched_names(%{"elements" => elements, part_of_text: text}, handle),
-    do: %{text => elements |> Enum.find(&(&1["handle"] == handle)) |> NearestNames.text_told()}
+    do: %{text => elements |> Enum.find(&(&1["handle"] == handle)) |> NearestNames.text_told(text)}
 
   defp matched_names(found, _handle), do: Map.get(found, "matched_names", %{})
 
@@ -3376,7 +3376,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "text" => %{
       "type" => "string",
       "description" =>
-        "Words the element's visible text contains, in any case; elements whose whole text it is come first, then the shortest. Only these roles have a text: text, heading, listitem, cell, button, link, menuitem and tab. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
+        "Words the element's visible text contains, in any case; elements whose whole text it is come first, then the shortest. Words no element's text has are looked for in the names, a whole name before a part of one: a row, a field, a checkbox and a dialog have a name and no text. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
     },
     "within" => @handle
   }

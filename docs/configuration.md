@@ -2256,6 +2256,10 @@ the screen most like the one asked for, so a check that something is gone reads 
 searched: no app started, a refused argument, a `within` that names no element, or an adapter that failed. A
 click on an element that is not there, and a wait for one that never shows, fail as they did.
 
+A `text` is found in what an element says, as a part of it and in any case, the whole one first. When no element's
+text has it, it is looked for in the names, the whole one first: `{"role": "row", "text": "licen"}` finds the row
+named by its cells, which has no text of its own. A click and a wait take it the same.
+
 The answer of a look, or of an action's `look`, brings its picture with it, so the agent sees it in the same
 call: the adapter's `preview` (the same frame at one pixel a px), else the picture itself when its longer
 side is at most 1568 pixels. A larger one with no preview is a path to read. The element tree holds what
