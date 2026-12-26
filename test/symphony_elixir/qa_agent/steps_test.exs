@@ -618,6 +618,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       design = Enum.find(turns, &(&1.id == "design_check"))
       assert design.prompt =~ "judge each of these files, and no other entry:\n- gallery/button-1-dark.png\n- gallery/badge-1-dark.png"
       assert design.prompt =~ "Removed by the change, not judged: old-1-dark.png"
+      refute design.prompt =~ "montage"
 
       review = List.last(turns)
       assert review.prompt =~ "- `gallery` (Draw the Gallery and compare it with the base's): passed: Compared the Component Gallery of this change with its base's (commit base12345678)"
@@ -684,6 +685,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       design = Enum.find(turns(), &(&1.id == "design_check"))
       assert design.prompt =~ "no picture changed (2 the same): there is no Gallery picture to judge."
       assert design.prompt =~ ~s("screen": "Home")
+    end
+
+    test "a pass in the run image, which has the tools, is told to look at many pictures on sheets; one on a Mac is not", ctx do
+      for {host, told?} <- [linux: true, macos: false] do
+        answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+        assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{run_id: "sheets-#{host}"}, qa_host: host)
+        design = Enum.find(turns(), &(&1.id == "design_check"))
+        assert design.prompt =~ "- gallery/button-1-dark.png\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow" == told?
+      end
     end
 
     test "with no base to compare with, every picture is judged, and the step, the plan and the design check say so", ctx do

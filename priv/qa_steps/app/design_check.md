@@ -65,7 +65,7 @@ at full resolution. `target: "window"` is the usual picture and the evidence. Th
 For an alignment or a spacing the design states, measure it from the app where it names the elements: `{{tool:ui_measure}}` gives the sizes of
 elements and the gaps between them (`{{tool:ui_find}}` lists them), and `{{tool:ui_look}}`'s frames give other
 positions and sizes. They are in px, as a design's values are: compare them as they are, and
-take them from frames, never by measuring the picture file. A picture is for how a thing looks. Never write image code.
+take them from frames, never by measuring the picture file. A picture is for how a thing looks: never measure one with image code.
 
 Judge each picture side by side with its design, in the order "Design" below gives (the
 ticket's or the parent's Screens, then, when no Screens cover it, what that list names next; a brief

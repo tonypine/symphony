@@ -338,7 +338,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   `SymphonyElixir.Runner.QaSteps`), `:qa_tools` (the driver's tool names the plan checks needs
   against), `:qa_pass_services` (`SymphonyElixir.QaAgent.PassServices`), `:qa_parent` (the parent
   as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent
-  message, as the pass forwards them), `:qa_launch_settle_ms`, `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
+  message, as the pass forwards them), `:qa_host` (the platform the pass runs on, `SymphonyElixir.MachinePlatform`), `:qa_launch_settle_ms`, `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
   its context needs besides the pass's) and `:qa_session_options` (added to every agent session's
   options, which name the step as `step_id`).
   """
@@ -2259,7 +2259,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       driven_text(state),
       appearances_text(state),
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
-      gallery_pictures(state.gallery),
+      gallery_pictures(state.gallery) <> sheets_text(state),
       "The plan's briefs, for the screens to reach and how each is launched:\n" <> json(Map.get(plan, "walk", [])),
       earlier_passes(state, :design_check),
       state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode]),
@@ -2319,6 +2319,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp gallery_pictures(nil), do: "The Component Gallery: this pass's list draws no Gallery pictures for you; judge the app's screens alone."
+
+  # Only the run image, which every run on a Linux host is in, has the tools it names.
+  defp sheets_text(%{gallery: %{"files" => [_ | _]}, opts: opts}) do
+    if opts[:qa_host] == :linux,
+      do: "\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow, and open in full each one a sheet leaves a doubt about.",
+      else: ""
+  end
+
+  defp sheets_text(_state), do: ""
 
   defp removed_pictures(%{"removed" => [_ | _] = removed}), do: "\nRemoved by the change, not judged: " <> Enum.join(removed, ", ")
   defp removed_pictures(_changes), do: ""
