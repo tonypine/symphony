@@ -2323,7 +2323,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # Only the run image, which every run on a Linux host is in, has the tools it names.
   defp sheets_text(%{gallery: %{"files" => [_ | _]}, opts: opts}) do
     if opts[:qa_host] == :linux,
-      do: "\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow, and open in full each one a sheet leaves a doubt about.",
+      do:
+        "\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow, and open in full each one a sheet leaves a doubt about. A picture you saw on a sheet is one you viewed.",
       else: ""
   end
 
