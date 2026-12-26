@@ -4,8 +4,8 @@
 // the session. `servers` holds the servers (host.mjs startedEarly), the same ones for the adapter's
 // life; `close` stops Appium and leaves the emulator warm.
 //
-// A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device,
-// from the app's root or from the `within` element. Its answer carries each element's attributes
+// A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device (by text
+// two: the elements whose whole text it is, then those that contain it), from the app's root or from the `within` element. Its answer carries each element's attributes
 // and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
 // with no further call; were they missing, each element's are read, all at once. A reveal finds the
 // element's scroll area by XPath too, among the element's own ancestors, and scrolls it with
@@ -26,6 +26,7 @@ import { characterText, keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { createNightMode } from "./night_mode.mjs";
 import { changedBy } from "./screen_change.mjs";
+import { compareTextMatches, matchText, squeezed } from "./text_match.mjs";
 import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, chosenItemXpathOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -327,11 +328,26 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // a handle on its element id, and how many matched, counted up to one past the limit: the XPath
   // asks the device for no more.
   async function findElements(fields, { withinId = null, limit = FIND_LIMIT } = {}) {
-    const query = xpathOf(fields, target.app_package, { within: withinId !== null, limit: Number.isFinite(limit) ? limit + 1 : null });
-    if (query === null) return { elements: [], matched: 0 };
+    const most = limit + 1;
+    const whole = await findByFields(fields, { withinId, most });
+    if (fields.text === undefined || squeezed(fields.text) === "" || fields.whole_text_only || whole.length === most) return describeFirst(whole, limit);
+
+    // By text, those that contain it come after those whose whole text it is, the shorter text first.
+    const containing = await describeFirst(await findByFields(fields, { withinId, most: most - whole.length, partOfText: true }), limit - whole.length);
+    const matchOf = (element) => matchText(element.text, fields.text) ?? { rank: 2, length: Infinity };
+    const elements = [...(await describeFirst(whole, limit)).elements, ...containing.elements.sort((one, other) => compareTextMatches(matchOf(one), matchOf(other)))];
+    return { elements, matched: whole.length + containing.matched };
+  }
+
+  async function findByFields(fields, { withinId, most, partOfText = false }) {
+    const query = xpathOf(fields, target.app_package, { within: withinId !== null, limit: Number.isFinite(most) ? most : null, partOfText });
+    if (query === null) return [];
     const session = await running();
     const answer = withinId === null ? await bounded(session.findElements("xpath", query)) : await bounded(session.findElementsFromElement(withinId, "xpath", query));
-    const found = (Array.isArray(answer) ? answer : []).filter((each) => idOfFound(each) !== null);
+    return (Array.isArray(answer) ? answer : []).filter((each) => idOfFound(each) !== null);
+  }
+
+  async function describeFirst(found, limit) {
     return { elements: await Promise.all(found.slice(0, limit).map(describeFound)), matched: found.length };
   }
 
@@ -653,8 +669,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return { ...(await screenshot()), tree: toWire(node, depth ?? Infinity) };
     },
 
-    async find({ role, name, test_id: testId, text, within }) {
-      const wanted = { role, name, test_id: testId, text };
+    async find({ role, name, test_id: testId, text, whole_text_only: isWholeTextOnly, within }) {
+      const wanted = { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly };
       const { elements, matched } = await findElements(wanted, { withinId: within ? await elementIdOf(within) : null });
       if (elements.length === 0) throw new AdapterError("not_found", `nothing matches ${JSON.stringify(Object.fromEntries(Object.entries(wanted).filter(([, value]) => value !== undefined)))}`);
       return findResult(elements, matched);

@@ -74,7 +74,7 @@ test("an XPath names the path below the app, since WebDriverAgentMac reads it fr
   assert.equal(queryOf(all[2].path), "/XCUIElementTypeWindow[@identifier=\"main\"][1]/XCUIElementTypeButton[1]");
 });
 
-test("a find's fields match a node as WebDriverAgentMac's predicate of them did: every field, exact and case-sensitive", () => {
+test("a find's fields match a node as WebDriverAgentMac's predicate of them did: every field, a name and a test id exact and case-sensitive", () => {
   const all = flatten(parseSource(SOURCE));
   const [app, , save, status, name, , items] = all;
   assert.equal(matchesFind(save, { test_id: "save" }), true);
@@ -85,11 +85,24 @@ test("a find's fields match a node as WebDriverAgentMac's predicate of them did:
   assert.equal(matchesFind(name, { name: "Your name" }), true, "a text box is named by its placeholder");
   assert.equal(matchesFind(status, { name: "Your name" }), false);
   assert.equal(matchesFind(status, { text: "Ready" }), true);
-  assert.equal(matchesFind(status, { text: "Read" }), false);
+  assert.equal(matchesFind(status, { text: "READ" }), true, "a text is contained, in any case");
+  assert.equal(matchesFind(status, { text: "Saved" }), false);
+  assert.equal(matchesFind(status, { text: "Ready", whole_text_only: true }), true);
+  for (const text of ["Read", "ready"]) assert.equal(matchesFind(status, { text, whole_text_only: true }), false);
   assert.equal(matchesFind(items, { text: "items" }), false, "a list bears no text");
   assert.equal(matchesFind(app, { role: "other" }), false, "an Application is a window");
   assert.deepEqual(nodesMatching(app, { role: "text" }).map((node) => describe(node).text), ["Ready", "Item 1", "Item 30 & more"]);
   assert.deepEqual(nodesMatching(items, { role: "list" }), [], "a find within an element never matches the element itself");
+});
+
+test("a find by text answers the whole text first, then the shorter before the longer", () => {
+  const texts = ["All the runs of a ticket", "Past  runs", "runs", "Runs"].map((label) => `<XCUIElementTypeStaticText label="${label}"/>`).join("");
+  const app = parseSource(`<XCUIElementTypeApplication>${texts}</XCUIElementTypeApplication>`);
+  const found = (wanted) => nodesMatching(app, wanted).map((node) => node.attributes.label);
+  assert.deepEqual(found({ text: "Runs" }), ["Runs", "runs", "Past  runs", "All the runs of a ticket"]);
+  assert.deepEqual(found({ text: "past runs" }), ["Past  runs"]);
+  assert.deepEqual(found({ text: " " }), [], "a blank text is in no element");
+  assert.deepEqual(found({ text: "Runs", whole_text_only: true }), ["Runs"]);
 });
 
 test("a look's node is found again by its XPath narrowed by its identifier, else its label", () => {

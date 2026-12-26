@@ -131,6 +131,10 @@ to `registry.yml`.
   `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
   than that where its query can stop early, and read their attributes with its bulk call where it
   has one.
+- `find`'s `text` is contained in the element's text, white space collapsed and case ignored; the elements whose
+  whole text it is come first, then the shorter text before the longer (android-appium orders so among the ones
+  UiAutomator2 answered). With `whole_text_only` it is the whole text, case-sensitive: Symphony asks so for a
+  place's proof and steps, and first for an action's target. A name and a test id are always the whole one.
 - `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
   runner puts the app back in it when another product of the pass, or an earlier step, changed it.
 - An app that keeps its light and dark in its page's local storage, as its manifest says, is not switched by the

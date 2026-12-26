@@ -2,8 +2,9 @@
 // the role through getByRole (each ARIA role the protocol's role stands for, hidden elements
 // included, as getByTestId and the text engine include them), the name as the accessible name getByRole
 // matches (named: a shown element's without includeHidden, as look names it), the test id through getByTestId and the text through
-// the text engine (text_engine.mjs), the innermost elements that say it, or, beside a role, any that does. Every match is exact: whole string, case-sensitive, white space
-// trimmed and collapsed, as Playwright matches with `exact: true`.
+// the text engine (text_engine.mjs), the innermost elements that contain it, or, beside another field, any that does. A name
+// and a test id match exactly: whole string, case-sensitive, white space trimmed and collapsed, as Playwright matches with
+// `exact: true`; so does a text with whole_text_only.
 //
 // look's roles (page_model.mjs) follow the ARIA roles Playwright computes. Where an element has no
 // ARIA role, look still gives it one: a plain element with text of its own is a text, one with the
@@ -127,9 +128,12 @@ function named(scope, ariaRole, name) {
   return scope.getByRole(ariaRole, { name, exact: true }).or(hidden.filter({ visible: false }).or(hidden.and(scope.locator(HIDDEN_FOR_ARIA))));
 }
 
+// The roles that have a text (page_model.mjs, withText). Another role's element never has a text to contain the one asked for.
+const TEXT_ROLES = new Set(["text", "heading", "listitem", "cell", "button", "link", "menuitem", "tab"]);
+
 // The locator of every element under `scope` matching the fields. No ARIA role stands for the window, which
 // is the root element: its name is the page's title, for the caller to compare. testIdAttribute is the target's.
-export function locatorOf(scope, { role, name, test_id: testId, text }, { testIdAttribute = null } = {}) {
+export function locatorOf(scope, { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly = false }, { testIdAttribute = null } = {}) {
   const parts = [];
   if (role === "window") {
     parts.push(scope.locator(":root"));
@@ -144,11 +148,14 @@ export function locatorOf(scope, { role, name, test_id: testId, text }, { testId
       byRole.push(scope.getByRole(ariaRole, { includeHidden: true }).and(textLocator(scope, name)));
     }
     byRole.push(...withNoAriaRole(scope, role, name, testIdAttribute));
-    parts.push(text === undefined ? anyOf(byRole) : anyOf(byRole).and(textLocator(scope, text)));
-  } else if (text !== undefined) {
-    parts.push(textLocator(scope, text, { innermost: true }));
+    parts.push(anyOf(byRole));
   }
   if (testId !== undefined) parts.push(scope.getByTestId(testId));
+  // Last, for its order to be the find's.
+  if (text !== undefined && role !== "window") {
+    const containing = !isWholeTextOnly && (role === undefined || TEXT_ROLES.has(role));
+    parts.push(textLocator(scope, text, { innermost: parts.length === 0, containing }));
+  }
   if (parts.length === 0) return scope.locator("*");
   return parts.reduce((both, other) => both.and(other));
 }

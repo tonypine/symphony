@@ -392,13 +392,14 @@
     "find_params": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Each field given must hold: the whole name, test id or text as the element has it, case-sensitive, never a part of it.",
+      "description": "Each field given must hold. A name and a test id are the whole one, case-sensitive, never a part of it. A text is contained in the element's text, white space collapsed and case ignored; with whole_text_only it is the element's whole text, case-sensitive.",
       "anyOf": [{ "required": ["role"] }, { "required": ["name"] }, { "required": ["test_id"] }, { "required": ["text"] }],
       "properties": {
         "role": { "$ref": "#/definitions/role" },
         "name": { "type": "string", "minLength": 1 },
         "test_id": { "type": "string", "minLength": 1 },
         "text": { "type": "string", "minLength": 1 },
+        "whole_text_only": { "type": "boolean", "description": "The text given is the element's whole text, or on a web page a line of its own: what a place's proof and steps ask, and the first look for an action's target. Only with text; false when left out." },
         "within": { "$ref": "#/definitions/handle" }
       }
     },
@@ -406,7 +407,7 @@
       "type": "object",
       "required": ["elements"],
       "additionalProperties": false,
-      "description": "At least one element: a locator nothing matches is a not_found error. A find describes at most the first 20 elements that match, in the platform's order; more is true when others matched too, and a narrower locator (within, test_id, name) reaches them.",
+      "description": "At least one element: a locator nothing matches is a not_found error. A find describes at most the first 20 elements that match, in the platform's order, but by text the elements whose whole text it is come first, then the shorter text before the longer; more is true when others matched too, and a narrower locator (within, test_id, name) reaches them.",
       "properties": {
         "elements": { "allOf": [{ "$ref": "#/definitions/elements" }, { "minItems": 1, "maxItems": 20 }] },
         "more": { "type": "boolean", "description": "True when more elements matched than the ones described." }

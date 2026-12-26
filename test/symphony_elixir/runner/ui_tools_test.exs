@@ -2731,6 +2731,28 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"drag", %{"from" => %{"handle" => "1:save"}, "to" => %{"point" => %{"x" => 5, "y" => 5}}}} = fake |> FakeAdapter.calls() |> List.last()
   end
 
+  test "a target's text is the element whose whole text it is, else the one that contains it, whose text is then said", context do
+    {fake, state} = started(context)
+    clicked = fn -> fake |> FakeAdapter.calls() |> List.last() end
+
+    {answer, true, state} = call!(state, "ui_click", %{"target" => %{"text" => "Save"}})
+    refute Map.has_key?(answer, "matched_names")
+    assert {"click", %{"target" => %{"handle" => "1:save"}}} = clicked.()
+
+    {answer, true, state} = call!(state, "ui_click", %{"target" => %{"text" => "COLLAPSE"}})
+    assert answer["matched_names"] == %{"COLLAPSE" => "Collapse crowd"}
+    assert {"click", %{"target" => %{"handle" => "1:crowd-button"}}} = clicked.()
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "line 17"}})
+    assert detail =~ "narrow the locator"
+
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "Nowhere"}})
+
+    # A find says every element that contains it, the whole ones first; it takes no way of matching.
+    {%{"elements" => [%{"text" => "Line 17"} | _longer], "more" => true}, true, state} = call!(state, "ui_find", %{"text" => "line 17"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_find", %{"text" => "line 17", "whole_text_only" => true})
+  end
+
   test "a handle is told how it is written when it is given as a number, and taken as the target it is when given alone", context do
     {fake, state} = started(context)
     before = methods(fake)

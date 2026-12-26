@@ -24,8 +24,8 @@ function recordingScope(prefix = "page") {
 
 // A text engine's selector, as the text it asks for.
 function said(selector) {
-  const { text, innermost } = JSON.parse(decodeURIComponent(selector.slice(TEXT_ENGINE_NAME.length + 1)));
-  return `text(${text}${innermost ? " innermost" : ""})`;
+  const { text, innermost, containing } = JSON.parse(decodeURIComponent(selector.slice(TEXT_ENGINE_NAME.length + 1)));
+  return `text(${text}${innermost ? " innermost" : ""}${containing ? " containing" : ""})`;
 }
 
 const HOME = '(page.role(link, Home exact) | (page.role(link, Home exact, hidden)[not visible] | (page.role(link, Home exact, hidden) & page.locator(:is([aria-hidden="true"], [aria-hidden="true"] *)))))';
@@ -55,12 +55,15 @@ test("a name alone is any ARIA role with that name; a list item is also named by
   assert.ok(written.includes("(page.role(listitem, hidden) & page.text(Item 30))"));
 });
 
-test("a test id is getByTestId, a text alone the innermost elements that say it, and the fields of one find all hold", () => {
+test("a test id is getByTestId, a text alone the innermost elements that contain it, and the fields of one find all hold", () => {
   const scope = recordingScope();
   assert.equal(locatorOf(scope, { test_id: "save" }).written, "page.testId(save)");
-  assert.equal(locatorOf(scope, { text: "Ready" }).written, "page.text(Ready innermost)");
+  assert.equal(locatorOf(scope, { text: "Ready" }).written, "page.text(Ready innermost containing)");
+  assert.equal(locatorOf(scope, { text: "Ready", whole_text_only: true }).written, "page.text(Ready innermost)");
+  assert.equal(locatorOf(scope, { test_id: "status", text: "Ready" }).written, "(page.testId(status) & page.text(Ready containing))", "the text last, whose order the find's is");
+  assert.ok(locatorOf(scope, { role: "group", text: "Ready" }).written.endsWith(" & page.text(Ready))"), "a role with no text contains none");
   assert.equal(locatorOf(scope, { role: "link", name: "Home", test_id: "home" }).written, `(${HOME} & page.testId(home))`);
-  assert.ok(locatorOf(scope, { role: "link", text: "a.b" }).written.endsWith(" & page.text(a.b))"));
+  assert.ok(locatorOf(scope, { role: "link", text: "a.b" }).written.endsWith(" & page.text(a.b containing))"));
   assert.ok(!textLocator({ locator: (selector) => selector }, `it's "a" >> b`).slice(TEXT_ENGINE_NAME.length + 1).match(/['"> ]/), "nothing in it splits the selector");
   assert.equal(locatorOf(scope, {}).written, "page.locator(*)");
 });

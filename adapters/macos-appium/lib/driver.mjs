@@ -935,9 +935,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { ...(await pictureOf({ target: pictured, crop, node, root })), tree };
     },
 
-    async find({ role, name, test_id: testId, text, within }) {
+    async find({ role, name, test_id: testId, text, whole_text_only: isWholeTextOnly, within }) {
       const startedAt = Date.now();
-      const wanted = { role, name, test_id: testId, text };
+      const wanted = { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly };
       const root = await source();
       const matched = nodesMatching(within ? nodeOf(within, root) : root, wanted);
       stage(`find: ${matched.length} matched in one page source in ${Date.now() - startedAt} ms`);

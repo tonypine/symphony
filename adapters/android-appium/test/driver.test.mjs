@@ -307,6 +307,29 @@ test("a find describes the first FIND_LIMIT elements it matched and says more ma
   assert.equal((await driver.find({ test_id: "items" })).more, undefined);
 });
 
+test("a find by text answers the whole text first, then the shorter before the longer, within the limit", async () => {
+  const { driver, world } = await fixture();
+  const view = (text) => `<android.widget.TextView class="android.widget.TextView" text="${text}" resource-id="" bounds="[42,400][1038,526]" displayed="true" enabled="true"/>`;
+  const show = (texts) => (world.source = SOURCE.replace("</android.widget.LinearLayout>\n      </android.widget.ScrollView>", `${texts.map(view).join("\n")}</android.widget.LinearLayout>\n      </android.widget.ScrollView>`));
+  show(["All the runs of a ticket", "Past runs", "runs", "Runs"]);
+  await driver.start({ target });
+  world.finds = [];
+
+  const found = await driver.find({ text: "Runs" });
+  assert.deepEqual([found.elements.map((each) => each.text), found.more], [["Runs", "runs", "Past runs", "All the runs of a ticket"], undefined]);
+  assert.equal(world.finds.length, 2, "the whole ones, then those that contain it");
+  assert.deepEqual((await driver.find({ text: "Runs", whole_text_only: true })).elements.map((each) => each.text), ["Runs"]);
+  await assert.rejects(driver.find({ text: "past", whole_text_only: true }), (error) => error.code === "not_found");
+  assert.equal(world.finds.length, 4, "a whole text is one query");
+  await assert.rejects(driver.find({ text: " " }), (error) => error.code === "not_found", "a blank text is in no element");
+
+  show([...Array.from({ length: 30 }, (_none, index) => `Line ${index}`), "Line"]);
+  const broad = await driver.find({ text: "Line" });
+  assert.deepEqual([broad.elements.length, broad.more, broad.elements[0].text], [FIND_LIMIT, true, "Line"]);
+  show(Array.from({ length: 30 }, () => "Line"));
+  assert.deepEqual([(await driver.find({ text: "Line" })).elements.length, (await driver.find({ text: "Line" })).more], [FIND_LIMIT, true]);
+});
+
 test("an element UiAutomator2 no longer finds is stale, as it reports it, and so is a look's handle its XPath no longer finds", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });

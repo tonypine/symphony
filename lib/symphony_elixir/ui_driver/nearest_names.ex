@@ -46,6 +46,10 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   @spec describe_element(element(), Places.locator()) :: String.t()
   def describe_element(element, locator), do: element |> told(locator) |> said_fields() |> Jason.encode!()
 
+  @doc "The text of an `element` found by a part of it, shortened as an answer names it; its name when it has no text."
+  @spec text_told(element()) :: String.t() | nil
+  def text_told(element), do: with(text when is_binary(text) <- element["text"] || element["name"], do: shortened(text, @most_name_told))
+
   # A heading asked for as a plain text is told with its text, so that its role is seen to be all that differs.
   defp told(%{"text" => text, "name" => name} = element, locator) when is_binary(text) and (text != name or is_map_key(locator, "text")),
     do: element |> Map.take(~w(role name test_id)) |> Map.put("text", shortened(text))
@@ -187,11 +191,18 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   # The roles of the elements that are the one asked for in all but the role.
   defp other_roles(%{"role" => role} = locator, tree) when is_binary(role) do
     asked = Map.take(locator, @named_fields)
-    same? = fn element -> Enum.all?(asked, fn {field, value} -> value in [element[field], if(field == "name", do: element["text"])] end) end
+    same? = fn element -> Enum.all?(asked, &has_field?(element, &1)) end
     for element <- elements(tree), asked != %{}, same?.(element), element["role"] != role, uniq: true, do: element["role"]
   end
 
   defp other_roles(_locator, _tree), do: []
+
+  # As a find matches it: a text is contained in the element's.
+  defp has_field?(element, {"text", text}), do: is_binary(element["text"]) and String.contains?(as_read(element["text"]), as_read(text))
+  defp has_field?(element, {"name", name}), do: name in [element["name"], element["text"]]
+  defp has_field?(element, {field, value}), do: element[field] == value
+
+  defp as_read(text), do: text |> String.downcase() |> String.split() |> Enum.join(" ")
 
   defp told_of_role(locator, tree, whose) do
     case of_role(locator, tree) do

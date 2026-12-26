@@ -9,6 +9,8 @@
 // its identifier or label (boundQueryOf), which WebDriverAgentMac's XPath finds the element by the
 // first time an action needs its element id.
 
+import { compareTextMatches, matchText } from "./text_match.mjs";
+
 // XCUIElementType names onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
   Button: "button",
@@ -123,20 +125,38 @@ export function roleOf(node) {
 // Whether a node matches a find's fields, as WebDriverAgentMac's NSPredicate of the same fields
 // matched an element: each field given must hold. A role is the element types mapped onto it; a
 // name is the label, the title, or a text box's placeholder; a text is a text-bearing element's
-// value, label or title. Every comparison is exact and case-sensitive.
-export function matchesFind(node, { role, name, test_id: testId, text }) {
+// value, label or title, and one of them contains the text asked for (text_match.mjs), or with whole_text_only is
+// it. Every other comparison is exact and case-sensitive.
+export function matchesFind(node, { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly = false }) {
   const nodeRole = roleOf(node);
-  const { identifier, label, title, value, placeholderValue } = node.attributes;
+  const { identifier, label, title, placeholderValue } = node.attributes;
   if (role !== undefined && nodeRole !== role) return false;
   if (testId !== undefined && identifier !== testId) return false;
   if (name !== undefined && label !== name && title !== name && !(nodeRole === "textbox" && placeholderValue === name)) return false;
-  if (text !== undefined && !(TEXT_ROLES.has(nodeRole) && ((nodeRole !== "tab" && value === text) || label === text || title === text))) return false;
+  if (text !== undefined && !(isWholeTextOnly ? textsOf(node).includes(text) : bestTextMatch(node, text))) return false;
   return true;
 }
 
-// The nodes under scope (never scope itself) a find's fields match, in the page source's order.
+// The texts a find knows a node by: none for a role that has no text.
+function textsOf(node) {
+  const nodeRole = roleOf(node);
+  if (!TEXT_ROLES.has(nodeRole)) return [];
+  const { label, title, value } = node.attributes;
+  return [nodeRole === "tab" ? null : value, label, title].filter((text) => text !== null && text !== undefined);
+}
+
+function bestTextMatch(node, text) {
+  const matches = textsOf(node).map((said) => matchText(said, text)).filter(Boolean);
+  return matches.sort(compareTextMatches)[0] ?? null;
+}
+
+// The nodes under scope (never scope itself) a find's fields match, in the page source's order; by text, the whole
+// text first, then the shorter before the longer.
 export function nodesMatching(scope, wanted) {
-  return flatten(scope).filter((node) => node !== scope && matchesFind(node, wanted));
+  const found = flatten(scope).filter((node) => node !== scope && matchesFind(node, wanted));
+  if (wanted.text === undefined || wanted.whole_text_only) return found;
+  const matches = new Map(found.map((node) => [node, bestTextMatch(node, wanted.text)]));
+  return found.sort((one, other) => compareTextMatches(matches.get(one), matches.get(other)));
 }
 
 export function frameOf(node) {

@@ -263,9 +263,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp in_crowd_app(context, fun), do: with_app(context, fun)
 
   @doc """
-  A find matches exactly, as the platform's own query does with every adapter's options: the
-  whole name, text or test id, case-sensitive. Save is found by its name and status by its text,
-  and neither by a part of it or another case.
+  A find matches a name and a test id exactly: the whole one, case-sensitive. A text is contained in the element's,
+  in any case, and only with `whole_text_only` the whole one: Save is found by its name and never by a part of it,
+  status by its text and by a part of it.
   """
   def exact_match(context) do
     with_app(context, fn session ->
@@ -274,7 +274,23 @@ defmodule SymphonyElixir.UiAdapterConformance do
       # A button's words are its name and its text.
       assert find!(session, %{"role" => "button", "text" => "Save"}).test_id == "save"
 
-      for locator <- [%{"name" => "save"}, %{"name" => "Sav"}, %{"role" => "button", "name" => "SAVE"}, %{"test_id" => "sav"}, %{"text" => "Read"}, %{"text" => "ready"}] do
+      for part <- ["Read", "ready", " EAD "] do
+        assert find!(session, %{"text" => part}).test_id == "status", "status, which says Ready, was not found by the text #{inspect(part)}"
+        assert find!(session, %{"role" => "text", "text" => part}).test_id == "status"
+      end
+
+      # The whole text comes before the longer ones that contain it (Item 10).
+      assert find!(session, %{"text" => "item 1"}) |> text_or_name() == "Item 1"
+      assert find!(session, %{"text" => "Ready", "whole_text_only" => true}).test_id == "status"
+
+      for locator <- [
+            %{"text" => "Read", "whole_text_only" => true},
+            %{"text" => "ready", "whole_text_only" => true},
+            %{"name" => "save"},
+            %{"name" => "Sav"},
+            %{"role" => "button", "name" => "SAVE"},
+            %{"test_id" => "sav"}
+          ] do
         assert match?({:error, %{code: :not_found}}, Session.call(session, "find", locator, @call_timeout_ms)),
                "find #{inspect(locator)} matched: a find matches the whole value, case-sensitive"
       end
@@ -1250,6 +1266,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
     %{"elements" => [first | _rest]} = call!(session, "find", locator)
     element!(first)
   end
+
+  defp text_or_name(%Element{text: text, name: name}), do: text || name
 
   defp found_one(session, locator) do
     case Session.call(session, "find", locator, @call_timeout_ms) do

@@ -124,6 +124,15 @@ test("a find's XPath matches each node of the app by the role, name, test id and
   assert.deepEqual(evaluateXPath(xpathOf({ role: "text" }, PACKAGE, { within: true, limit: 1 }), root, items).map((node) => describe(node).text), ["Item 1"]);
 });
 
+test("a part of a text finds the nodes that contain it in any case, and none whose whole text it is", () => {
+  const root = parseSource(SOURCE.replace('text="Ready"', 'text="Áreas  à&#160;venda, it&apos;s &quot;new&quot;"'));
+  const found = (text) => evaluateXPath(xpathOf({ text }, PACKAGE, { partOfText: true }), root).map((node) => describe(node).text);
+  for (const part of ["áreas à", "ÁREAS À VENDA", `it's "NEW"`]) assert.deepEqual(found(part), [`Áreas  à\u00a0venda, it's "new"`], part);
+  assert.deepEqual(found("item"), ["Item 1", "Item 30 & more"]);
+  assert.deepEqual(found("Item 1"), [], "the whole text");
+  assert.deepEqual(found("nowhere"), []);
+});
+
 test("a text box is named by its hint, never by what was typed into it", () => {
   const typed = SOURCE.replace('text="Name" hint="Name"', 'text="Ada" hint="Name"').replace('content-desc="Name"', 'content-desc=""');
   const root = parseSource(typed);

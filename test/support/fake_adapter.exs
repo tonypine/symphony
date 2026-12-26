@@ -390,11 +390,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("find", params, state) do
     locator = Map.take(params, ~w(role name test_id text))
+    matcher = {state.match, params["whole_text_only"] == true}
 
     with {:ok, scope} <- subtree(params, state) do
-      case Enum.filter(flatten([scope], state.crowd_limit), &matches?(&1, locator, state.match)) do
+      case Enum.filter(flatten([scope], state.crowd_limit), &matches?(&1, locator, matcher)) do
         [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
-        found -> {{:result, described(found, state.find_limit)}, state}
+        found -> {{:result, found |> whole_text_first(locator["text"]) |> described(state.find_limit)}, state}
       end
     end
     |> reply(state)
@@ -808,7 +809,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "role" => role,
       "name" => name,
       "test_id" => if(state.attribute == @marked_with, do: key, else: nil),
-      "text" => Keyword.get(opts, :text, if(role == "button", do: name)),
+      "text" => Keyword.get(opts, :text, if(role in ["button", "listitem"], do: name)),
       "value" => Keyword.get(opts, :value),
       "states" => states,
       "frame" => Keyword.get(opts, :frame, %{"x" => 0, "y" => 0, "width" => 100, "height" => 20}),
@@ -834,7 +835,19 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp children(element, nil), do: Map.get(element, "children", [])
   defp children(element, limit), do: element |> Map.get("children", []) |> Enum.take(limit)
 
-  defp matches?(element, locator, match), do: Enum.all?(locator, fn {field, value} -> same?(element[field], value, match) end)
+  defp matches?(element, locator, {match, whole_text_only?}) do
+    Enum.all?(locator, fn
+      {"text", text} when not whole_text_only? -> contains?(element["text"], text)
+      {field, value} -> same?(element[field], value, match)
+    end)
+  end
+
+  defp contains?(said, text), do: is_binary(said) and String.contains?(as_read(said), as_read(text))
+
+  defp whole_text_first(found, nil), do: found
+  defp whole_text_first(found, text), do: Enum.sort_by(found, &{&1["text"] != text, as_read(&1["text"]) != as_read(text), String.length(&1["text"])})
+
+  defp as_read(text), do: text |> String.downcase() |> String.split() |> Enum.join(" ")
 
   defp same?(found, wanted, :exact), do: found == wanted
   defp same?(found, wanted, :prefix), do: is_binary(found) and String.starts_with?(found, wanted)
