@@ -550,6 +550,34 @@ defmodule SymphonyElixir.RunStoreTest do
     assert RunStore.update_ticket_pause(@repo_key, nil, at, fn _pause -> {:ok, nil} end) == {:error, :invalid_issue_id}
   end
 
+  test "the usage readings a previous release kept in a table move to files, the direct reads that repeat left out" do
+    table = :symphony_run_store_usage_readings
+    attributes = [:key, :provider, :window, :record]
+    {:atomic, :ok} = :mnesia.create_table(table, type: :ordered_set, attributes: attributes, disc_copies: [node()])
+    at = ~U[2026-12-20 10:00:00.000000Z]
+    run = %{id: "run-1", ticket_id: "issue-1", ticket: "TP-1", kind: "qa", model: "claude-opus-5-5", effort: "high"}
+
+    # Seconds after `at`, the window, its utilization, and the run that read it.
+    rows =
+      [{0, "seven_day", 0.5, nil}, {1, "five_hour", 0.5, nil}, {2, "seven_day", 0.5, nil}, {3, "seven_day", 0.5, run}, {4, "seven_day", 0.5, run}] ++
+        [{5, "seven_day", 0.5, nil}, {6, "seven_day", 0.6, nil}]
+
+    for {seconds, window, utilization, run} <- rows do
+      received_at = DateTime.add(at, seconds)
+      # The direct reads' reset time moves with each read of a window nothing used: no change of the window.
+      reading = %{received_at: received_at, provider: "anthropic", window: window, utilization: utilization, resets_at: DateTime.add(received_at, 3600), status: "allowed", run: run}
+      :ok = :mnesia.dirty_write({table, {DateTime.to_unix(received_at, :microsecond), seconds}, "anthropic", window, reading})
+    end
+
+    restart_run_store()
+
+    refute table in :mnesia.system_info(:tables)
+    kept = SymphonyElixir.UsageReadingFiles.list()
+    assert Enum.map(kept, &DateTime.diff(&1.received_at, at)) == [0, 1, 3, 4, 6]
+    assert %{run: ^run, utilization: 0.5, resets_at: ~U[2026-12-20 11:00:03.000000Z]} = Enum.at(kept, 2)
+    assert RunStore.move_usage_readings() == :ok
+  end
+
   test "TP-1611: the forced queue a previous release kept loads and is deleted, the other repo's too only by its own key" do
     entries = %{"issue-forced" => %{issue_id: "issue-forced", identifier: "MT-1", forced_since: ~U[2026-11-01 00:00:00Z]}}
     {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({:symphony_run_store_totals, {:forced, @repo_key}, entries}) end)

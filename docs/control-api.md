@@ -1467,7 +1467,8 @@ Every usage reading Symphony received, oldest first by when it received it: each
 reported in a `rate_limit_event` (allowed or a limit hit), with the run, ticket, run kind, model and
 effort that reported it, and each window of a direct read of a provider's usage (Anthropic,
 OpenCode Go), whose `run` is `null`. `utilization` is the number exactly as it arrived. A reading
-equal to the one before it is listed too: its time bounds the interval. The store keeps 90 days.
+equal to the one before it is listed too: its time bounds the interval. Symphony keeps 90 days. Of
+the direct reads before 2026-12-26, only the ones where the `utilization` or `status` changed are kept.
 
 Every parameter is optional: `provider` and `window` keep that provider's or window's readings, and
 `since` and `until` are inclusive ISO 8601 bounds on `received_at`. A `since` or `until` that is not

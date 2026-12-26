@@ -55,6 +55,10 @@ defmodule SymphonyElixir.Paths do
   @spec usage_dir() :: Path.t()
   def usage_dir, do: Path.join(state_root(), "usage")
 
+  @doc "Where the history of the providers' usage readings is kept (`SymphonyElixir.UsageReadingFiles`)."
+  @spec usage_readings_dir() :: Path.t()
+  def usage_readings_dir, do: Path.join(state_root(), "usage_readings")
+
   @spec audit_dir() :: Path.t()
   def audit_dir do
     Path.join(state_root(), "audit")

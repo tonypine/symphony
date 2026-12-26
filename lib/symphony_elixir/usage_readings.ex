@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.UsageReadings do
   @moduledoc """
-  The history of every usage reading Symphony receives (TP-1685), kept append-only in the run store
-  (`SymphonyElixir.RunStore.append_usage_reading/1`) for 90 days.
+  The history of every usage reading Symphony receives (TP-1685), kept append-only in files
+  (`SymphonyElixir.UsageReadingFiles`) for 90 days, never in memory.
 
   A reading is one window of one provider at the time Symphony received it:
 
@@ -20,13 +20,13 @@ defmodule SymphonyElixir.UsageReadings do
 
   Nothing reads the history to decide anything: the latest windows, the holds, the reserve and the
   Providers page keep their own latest reading (`SymphonyElixir.UsageLimit`,
-  `SymphonyElixir.ProviderUsage`). A reading that fails to store is logged and dropped, never
+  `SymphonyElixir.ProviderUsage`), which a start takes from it (`last_windows/1`). A reading that fails to store is logged and dropped, never
   breaking the run that reported it.
   """
 
   require Logger
 
-  alias SymphonyElixir.RunStore
+  alias SymphonyElixir.{ProviderUsage, UsageReadingFiles}
 
   # The windows a Claude `rate_limit_event` names that are usage windows (the same list the Claude
   # harness parses them with, `SymphonyElixir.ClaudeCode.AppServer`).
@@ -111,7 +111,7 @@ defmodule SymphonyElixir.UsageReadings do
   @doc "Stores `reading`, with `run` as the run that reported it (nil for none). A failed write is logged, never raised."
   @spec record(reading(), run() | nil) :: :ok
   def record(%{} = reading, run) do
-    case RunStore.append_usage_reading(%{reading | run: run}) do
+    case UsageReadingFiles.append(%{reading | run: run}) do
       :ok ->
         :ok
 
@@ -135,16 +135,42 @@ defmodule SymphonyElixir.UsageReadings do
   end
 
   @doc """
-  Wraps a run's `on_message` hook: a `{:usage_reading, reading}` is stored with `run` and not passed
-  on; every other message goes to `on_message`.
+  Wraps a run's `on_message` hook: a `{:usage_reading, reading}` is stored with `run`, becomes the
+  provider's latest (`SymphonyElixir.ProviderUsage`, `server` when given) and is not passed on; every
+  other message goes to `on_message`.
   """
-  @spec recording((term() -> term()), run()) :: (term() -> term())
-  def recording(on_message, run) when is_function(on_message, 1) do
+  @spec recording((term() -> term()), run(), keyword()) :: (term() -> term())
+  def recording(on_message, run, opts \\ []) when is_function(on_message, 1) do
     fn
-      {:usage_reading, %{} = reading} -> record(reading, run)
-      message -> on_message.(message)
+      {:usage_reading, %{} = reading} ->
+        :ok = ProviderUsage.remember(reading.provider, %{reading.window => window(reading)}, opts)
+        record(reading, run)
+
+      message ->
+        on_message.(message)
     end
   end
+
+  # A week, the longest window whose last reading a start needs: a longer one's is read again within it.
+  @last_windows_days 7
+
+  @doc """
+  Each provider's windows as last read before `now`, for a start to show until the next reading. A window that
+  reset since is left out: what was used of it says nothing of the new one.
+  """
+  @spec last_windows(DateTime.t()) :: %{optional(String.t()) => ProviderUsage.windows()}
+  def last_windows(%DateTime{} = now) do
+    last =
+      [since: DateTime.add(now, -@last_windows_days, :day), until: now]
+      |> UsageReadingFiles.list()
+      |> Map.new(&{{&1.provider, &1.window}, &1})
+
+    for {_window, %{resets_at: %DateTime{} = resets_at} = reading} <- last, DateTime.after?(resets_at, now), reduce: %{} do
+      windows -> Map.update(windows, reading.provider, %{reading.window => window(reading)}, &Map.put(&1, reading.window, window(reading)))
+    end
+  end
+
+  defp window(reading), do: Map.take(reading, [:status, :utilization, :resets_at])
 
   @doc "A reading as the read API answers it (`GET /api/v1/usage/readings`)."
   @spec json(reading()) :: map()
@@ -159,6 +185,36 @@ defmodule SymphonyElixir.UsageReadings do
       run: reading.run
     }
   end
+
+  @doc "The reading `json/1` wrote, decoded; nil for what is none."
+  @spec from_json(term()) :: reading() | nil
+  def from_json(%{"received_at" => at, "provider" => provider, "window" => window} = said) when is_binary(provider) and is_binary(window) do
+    with %DateTime{} = received_at <- datetime(at) do
+      %{
+        received_at: received_at,
+        provider: provider,
+        window: window,
+        utilization: said["utilization"],
+        resets_at: datetime(said["resets_at"]),
+        status: said["status"],
+        run: run_from_json(said["run"])
+      }
+    end
+  end
+
+  def from_json(_said), do: nil
+
+  defp run_from_json(%{} = run), do: Map.new([:id, :ticket_id, :ticket, :kind, :model, :effort], &{&1, run[to_string(&1)]})
+  defp run_from_json(_none), do: nil
+
+  defp datetime(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp datetime(_none), do: nil
 
   defp iso8601(%DateTime{} = at), do: DateTime.to_iso8601(at)
   defp iso8601(_at), do: nil

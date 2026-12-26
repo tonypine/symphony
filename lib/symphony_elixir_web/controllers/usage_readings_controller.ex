@@ -9,23 +9,21 @@ defmodule SymphonyElixirWeb.UsageReadingsController do
   reported it (`id`, `ticket_id`, `ticket`, `kind`, `model`, `effort`; null for a direct read of the
   provider's usage). Every parameter is optional: `provider` and `window` keep the readings of that
   provider or window, and `since` and `until` are inclusive ISO 8601 bounds on the received time;
-  another value of those is 400. The store keeps 90 days. Like the other reads of `/api/v1`, it needs
+  another value of those is 400. Symphony keeps 90 days. Like the other reads of `/api/v1`, it needs
   no token.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{RunStore, UsageReadings}
+  alias SymphonyElixir.{UsageReadingFiles, UsageReadings}
 
   @spec index(Conn.t(), map()) :: Conn.t()
   def index(conn, params) do
     with {:ok, since} <- time(params["since"], "since"),
-         {:ok, until} <- time(params["until"], "until"),
-         filters = [provider: text(params["provider"]), window: text(params["window"]), since: since, until: until],
-         # A store error raises, as the other reads' do.
-         readings when is_list(readings) <- RunStore.list_usage_readings(filters) do
-      json(conn, %{readings: Enum.map(readings, &UsageReadings.json/1)})
+         {:ok, until} <- time(params["until"], "until") do
+      filters = [provider: text(params["provider"]), window: text(params["window"]), since: since, until: until]
+      json(conn, %{readings: filters |> UsageReadingFiles.list() |> Enum.map(&UsageReadings.json/1)})
     else
       {:error, {:invalid, message}} ->
         conn

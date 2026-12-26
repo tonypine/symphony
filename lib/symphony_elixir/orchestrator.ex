@@ -11771,12 +11771,20 @@ defmodule SymphonyElixir.Orchestrator do
   # (`usage_read_gate/2`). Every read it makes, whoever asked, comes back here
   # (`handle_provider_usage_read/3`); the orchestrator never waits on one.
   defp read_provider_usage_at_boot(%State{} = state) do
+    state = Enum.reduce(UsageReadings.last_windows(DateTime.utc_now()), state, &restore_usage_windows/2)
+
     case ProviderUsage.subscribe(state.provider_usage) do
       :ok -> Enum.each(ProviderUsage.providers(), &ask_provider_usage(state, &1))
       {:error, :not_running} -> Logger.warning("Provider usage reader not running; usage is read from runs only")
     end
 
     state
+  end
+
+  # What was last read before the restart shows until the next reading. It places no hold: those are kept themselves.
+  defp restore_usage_windows({provider, windows}, %State{} = state) do
+    ProviderUsage.remember(provider, windows, server: state.provider_usage)
+    %{state | usage_windows: UsageLimit.remember_windows(state.usage_windows, windows, provider)}
   end
 
   defp read_provider_usage(%State{} = state, running_entry) do

@@ -1,16 +1,10 @@
 defmodule SymphonyElixir.UsageReadingsTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.UsageReadings
+  alias SymphonyElixir.{Paths, ProviderUsage, UsageReadingFiles, UsageReadings}
 
   @t0 ~U[2026-12-01 10:00:00.000000Z]
   @run %{id: "run-1", ticket_id: "issue-1", ticket: "TP-1", kind: "work", model: "claude-opus-5-5", effort: "high"}
-
-  setup do
-    :ok = RunStore.clear()
-    on_exit(fn -> RunStore.clear() end)
-    :ok
-  end
 
   defp reading(attrs \\ %{}) do
     Map.merge(
@@ -19,7 +13,7 @@ defmodule SymphonyElixir.UsageReadingsTest do
     )
   end
 
-  describe "the run store" do
+  describe "the files" do
     test "two identical readings of the same window are both kept, each with its own time" do
       later = DateTime.add(@t0, 60, :second)
 
@@ -28,46 +22,77 @@ defmodule SymphonyElixir.UsageReadingsTest do
       # The same instant twice is two rows, never an overwrite.
       :ok = UsageReadings.record(reading(%{received_at: later}), @run)
 
-      assert [first, second, third] = RunStore.list_usage_readings()
+      assert [first, second, third] = UsageReadingFiles.list()
       assert first == %{reading() | run: @run}
       assert second == %{reading(%{received_at: later}) | run: @run}
       assert third == second
     end
 
     test "lists in time order, narrowed by provider, window, since and until" do
-      :ok = RunStore.append_usage_reading(reading(%{received_at: DateTime.add(@t0, 120, :second), window: "seven_day"}))
-      :ok = RunStore.append_usage_reading(reading())
-      :ok = RunStore.append_usage_reading(reading(%{received_at: DateTime.add(@t0, 60, :second), provider: "opencode-go"}))
+      :ok = UsageReadingFiles.append(reading(%{received_at: DateTime.add(@t0, 120, :second), window: "seven_day"}))
+      :ok = UsageReadingFiles.append(reading())
+      :ok = UsageReadingFiles.append(reading(%{received_at: DateTime.add(@t0, 60, :second), provider: "opencode-go"}))
 
-      assert [@t0, t60, t120] = Enum.map(RunStore.list_usage_readings(), & &1.received_at)
+      assert [@t0, t60, t120] = Enum.map(UsageReadingFiles.list(), & &1.received_at)
       assert t60 == DateTime.add(@t0, 60, :second)
       assert t120 == DateTime.add(@t0, 120, :second)
 
-      assert [%{received_at: @t0}, %{window: "seven_day"}] = RunStore.list_usage_readings(provider: "anthropic")
-      assert [%{provider: "opencode-go"}] = RunStore.list_usage_readings(provider: "opencode-go")
-      assert [%{window: "seven_day"}] = RunStore.list_usage_readings(window: "seven_day")
-      assert [%{provider: "opencode-go"}, %{window: "seven_day"}] = RunStore.list_usage_readings(since: t60)
-      assert [%{received_at: @t0}, %{provider: "opencode-go"}] = RunStore.list_usage_readings(until: t60)
-      assert [%{provider: "opencode-go"}] = RunStore.list_usage_readings(since: t60, until: t60)
+      assert [%{received_at: @t0}, %{window: "seven_day"}] = UsageReadingFiles.list(provider: "anthropic")
+      assert [%{provider: "opencode-go"}] = UsageReadingFiles.list(provider: "opencode-go")
+      assert [%{window: "seven_day"}] = UsageReadingFiles.list(window: "seven_day")
+      assert [%{provider: "opencode-go"}, %{window: "seven_day"}] = UsageReadingFiles.list(since: t60)
+      assert [%{received_at: @t0}, %{provider: "opencode-go"}] = UsageReadingFiles.list(until: t60)
+      assert [%{provider: "opencode-go"}] = UsageReadingFiles.list(since: t60, until: t60)
     end
 
     test "readings received more than 90 days before the newest are dropped, newer ones kept" do
-      :ok = RunStore.append_usage_reading(reading(%{received_at: DateTime.add(@t0, -91 * 86_400, :second), utilization: 0.1}))
-      :ok = RunStore.append_usage_reading(reading(%{received_at: DateTime.add(@t0, -89 * 86_400, :second), utilization: 0.2}))
-      assert length(RunStore.list_usage_readings()) == 2
+      :ok = UsageReadingFiles.append(reading(%{received_at: DateTime.add(@t0, -91 * 86_400, :second), utilization: 0.1}))
+      :ok = UsageReadingFiles.append(reading(%{received_at: DateTime.add(@t0, -89 * 86_400, :second), utilization: 0.2}))
+      assert length(UsageReadingFiles.list()) == 2
 
-      :ok = RunStore.append_usage_reading(reading(%{utilization: 0.3}))
+      :ok = UsageReadingFiles.append(reading(%{utilization: 0.3}))
 
-      assert [0.2, 0.3] = Enum.map(RunStore.list_usage_readings(), & &1.utilization)
+      assert [0.2, 0.3] = Enum.map(UsageReadingFiles.list(), & &1.utilization)
     end
 
-    test "a reading without its time, provider or window is refused, and recording it is logged, not raised" do
-      assert RunStore.append_usage_reading(%{provider: "anthropic"}) == {:error, :invalid_usage_reading}
+    test "a reading that can't be written is logged, not raised" do
+      File.write!(Paths.usage_readings_dir(), "a file where the folder goes")
 
-      log = capture_log(fn -> assert UsageReadings.record(reading(%{window: nil}), @run) == :ok end)
+      log = capture_log(fn -> assert UsageReadings.record(reading(), @run) == :ok end)
 
-      assert log =~ "Usage reading not stored provider=anthropic window= run_id=\"run-1\" issue_identifier=\"TP-1\""
-      assert RunStore.list_usage_readings() == []
+      assert log =~ "Usage reading not stored provider=anthropic window=five_hour run_id=\"run-1\" issue_identifier=\"TP-1\""
+      assert UsageReadingFiles.list() == []
+      assert {:error, _reason} = UsageReadingFiles.put_all([reading()])
+    end
+
+    test "a line that is no reading, as a crash leaves one, is left out" do
+      :ok = UsageReadingFiles.append(reading())
+      path = Path.join(Paths.usage_readings_dir(), "2026-12-01.jsonl")
+
+      for line <- [~s({"received_at":"2026-1\n), ~s("text"\n), ~s({"received_at":"soon","provider":"a","window":"b"}\n), ~s({"received_at":1,"provider":"a","window":"b"}\n)],
+          do: File.write!(path, line, [:append])
+
+      :ok = UsageReadingFiles.append(reading(%{utilization: 0.5, resets_at: nil}))
+
+      assert UsageReadingFiles.list() == [reading(), reading(%{utilization: 0.5, resets_at: nil})]
+    end
+
+    test "an old day that can't be removed is logged and stays" do
+      old = Path.join(Paths.usage_readings_dir(), "2026-01-01.jsonl")
+      File.mkdir_p!(old)
+
+      assert capture_log(fn -> :ok = UsageReadingFiles.append(reading()) end) =~ "usage_readings.old_file_not_removed path=#{old}"
+      File.rmdir!(old)
+    end
+
+    test "readings put beside the ones a day has are in time order, and none twice" do
+      later = reading(%{received_at: DateTime.add(@t0, 60)})
+      next_day = reading(%{received_at: DateTime.add(@t0, 86_400)})
+      :ok = UsageReadingFiles.append(later)
+
+      for _again <- 1..2, do: assert(UsageReadingFiles.put_all([next_day, later, reading()]) == :ok)
+
+      assert UsageReadingFiles.list() == [reading(), later, next_day]
     end
   end
 
@@ -119,19 +144,22 @@ defmodule SymphonyElixir.UsageReadingsTest do
     assert [
              %{provider: "opencode-go", window: "five_hour", status: "rejected", utilization: 1.0, run: nil, received_at: @t0},
              %{provider: "opencode-go", window: "seven_day", status: "allowed", utilization: 0.61, resets_at: ~U[2026-12-07 00:00:00Z], run: nil}
-           ] = RunStore.list_usage_readings()
+           ] = UsageReadingFiles.list()
   end
 
   test "a run's hook stores the readings with the run and passes every other message on" do
     test = self()
-    on_message = UsageReadings.recording(fn message -> send(test, {:forwarded, message}) end, @run)
+    server = start_supervised!({ProviderUsage, name: Module.concat(__MODULE__, "Reader")})
+    on_message = UsageReadings.recording(fn message -> send(test, {:forwarded, message}) end, @run, server: server)
 
     on_message.({:usage_reading, reading()})
     on_message.({:agent_text, "hi"})
 
     assert_received {:forwarded, {:agent_text, "hi"}}
     refute_received {:forwarded, {:usage_reading, _reading}}
-    assert [%{run: @run}] = RunStore.list_usage_readings()
+    assert [%{run: @run}] = UsageReadingFiles.list()
+    # The provider's latest is this one, whichever kind of run read it.
+    assert ProviderUsage.latest("anthropic", server: server) == %{"five_hour" => %{status: "allowed", utilization: 0.4312, resets_at: ~U[2026-12-01 14:00:00Z]}}
   end
 
   test "the read API's shape" do

@@ -5,6 +5,7 @@ defmodule SymphonyElixir.OrchestratorUsageReadingsTest do
 
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
   alias SymphonyElixir.Harnesses.EventStream
+  alias SymphonyElixir.{ProviderUsage, UsageReadingFiles, UsageReadings}
 
   setup do
     test_root = Path.join(System.tmp_dir!(), "symphony-usage-readings-#{System.unique_integer([:positive])}")
@@ -113,7 +114,7 @@ defmodule SymphonyElixir.OrchestratorUsageReadingsTest do
 
     run = %{id: "run-issue-reading", ticket_id: "issue-reading", ticket: "TP-1685", kind: "work", model: "claude-opus-5-5", effort: "high"}
 
-    assert [first, second] = RunStore.list_usage_readings()
+    assert [first, second] = UsageReadingFiles.list()
 
     for reading <- [first, second] do
       assert %{provider: "anthropic", window: "seven_day", utilization: 0.83456, status: "allowed_warning", resets_at: ~U[2025-12-01 12:00:00Z], run: ^run} = reading
@@ -125,6 +126,20 @@ defmodule SymphonyElixir.OrchestratorUsageReadingsTest do
     assert %{{"anthropic", "seven_day"} => %{utilization: 0.83456}} = :sys.get_state(pid).usage_windows
   end
 
+  test "a start shows the windows last read before it, but for one that reset since" do
+    now = DateTime.utc_now()
+    read = %{received_at: DateTime.add(now, -60), provider: "anthropic", window: "seven_day", utilization: 0.96, resets_at: DateTime.add(now, 3600), status: "allowed_warning", run: nil}
+    :ok = UsageReadings.record(%{read | received_at: DateTime.add(now, -120), utilization: 0.95}, nil)
+    :ok = UsageReadings.record(read, nil)
+    :ok = UsageReadings.record(%{read | window: "five_hour", resets_at: DateTime.add(now, -30)}, nil)
+
+    pid = start_orchestrator()
+
+    assert %{usage_windows: %{{"anthropic", "seven_day"} => %{utilization: 0.96}} = windows, provider_usage: reader} = :sys.get_state(pid)
+    refute is_map_key(windows, {"anthropic", "five_hour"})
+    assert %{"seven_day" => %{utilization: 0.96, status: "allowed_warning"}} = ProviderUsage.latest("anthropic", server: reader)
+  end
+
   test "a reading for a ticket with no run in flight is stored with no run" do
     pid = start_orchestrator()
     reading = %{received_at: ~U[2026-12-01 10:00:00Z], provider: "anthropic", window: "five_hour", utilization: 1.0, resets_at: nil, status: "rejected", run: nil}
@@ -132,6 +147,6 @@ defmodule SymphonyElixir.OrchestratorUsageReadingsTest do
     send(pid, {:codex_worker_update, "issue-gone", {:usage_reading, reading}})
     :sys.get_state(pid)
 
-    assert RunStore.list_usage_readings() == [reading]
+    assert UsageReadingFiles.list() == [reading]
   end
 end

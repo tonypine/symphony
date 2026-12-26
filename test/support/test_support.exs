@@ -652,6 +652,8 @@ defmodule SymphonyElixir.TestSupport do
   end
 
   def clear_run_store! do
+    File.rm_rf!(SymphonyElixir.Paths.usage_readings_dir())
+
     case SymphonyElixir.RunStore.clear() do
       :ok ->
         :ok

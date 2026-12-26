@@ -117,7 +117,8 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 
 ### Store
 
-- **Main store:** Mnesia. Runs, ticket records, ticket events, pull requests, pauses, saved views of the Tickets page, the history of usage readings (90 days, `lib/symphony_elixir/usage_readings.ex`), the infrastructure tables. New tables are added here. `lib/symphony_elixir/run_store.ex`
+- **Main store:** Mnesia. Runs, ticket records, ticket events, pull requests, pauses, saved views of the Tickets page, the infrastructure tables. New tables are added here; each is held whole in memory, so a history that only grows goes to files. `lib/symphony_elixir/run_store.ex`
+- **Usage readings:** yes. The history of how much of each provider's limits was used, a file a day for 90 days, never in memory. `lib/symphony_elixir/usage_reading_files.ex`
 - **Ticket record:** yes. One record per ticket is the truth. A ticket is created in Linear and read once; after that no Linear edit changes the record. A Linear issue a Symphony ticket references is that ticket, never a new one: it is neither listed nor dispatched on its own. `lib/symphony_elixir/ticket_state.ex`
 - **Check types:** yes. A plan's check is written in one of four types (`test`, `qa_step`, `design_match`, `removed`), and the type fixes how it is proved inside the ticket's runs; a plan stored before types reads with the type its `kind` and `proof` derive to, and without the checks that fit no type. `lib/symphony_elixir/check_type.ex`
 - **Check search:** yes. Symphony proves a `removed` check itself: the plan's checks step searches the run's checkout for the check's text and records the proof when it finds nothing. `lib/symphony_elixir/check_search.ex`
